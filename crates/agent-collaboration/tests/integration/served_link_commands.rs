@@ -13,7 +13,7 @@ use collaboration_client::protocol::central_tool_port::{
 use collaboration_client::protocol::link_tool_result::LinkToolOutput;
 use collaboration_client::protocol::message_tools::{SessionId, SessionRef};
 use collaboration_client::protocol::workspace_list_tools::{
-    ChangePosition, ListCursor, ListOrder, PageLimit, PostScope, SearchQuery,
+    ChangePosition, ListCursor, ListOrder, PageLimit, PostScope, SearchQuery, TrailTag,
 };
 use collaboration_mcp::test_support::ServedCollaborationApi;
 use collaboration_service::{
@@ -363,4 +363,35 @@ async fn cli_post_list_and_search_refuse_the_project_scope_by_name_before_sendin
             "{refusal}"
         );
     }
+}
+
+#[tokio::test]
+async fn cli_work_trail_show_sends_every_tag_for_the_project() {
+    let tag = |tag: &str| TrailTag::try_from(tag.to_owned()).unwrap();
+    assert_command_contract(
+        &[
+            "work-trail",
+            "show",
+            "--workspace-id",
+            WORKSPACE,
+            ITEM,
+            "--tag",
+            "decision",
+            "--tag",
+            "release",
+            "--limit",
+            "4",
+        ],
+        &empty_page(),
+        EMPTY_PAGE_TEXT,
+        list(
+            ListQuery::WorkLog {
+                project_id: ITEM.parse().unwrap(),
+                tags: vec![tag("decision"), tag("release")],
+            },
+            ListOrder::NewestFirst,
+            4,
+        ),
+    )
+    .await;
 }

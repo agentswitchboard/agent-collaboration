@@ -1,7 +1,8 @@
 //! The text of each item Central shows: one fact per line, so an agent reads it at a glance.
 use collaboration_protocol::central_tool_port::{
     Addressee, DeliverableRole, ItemView, ListCursor, MemberRole, NotificationSetting, Post,
-    Project, ProjectRole, Thread, ThreadReaderView, ThreadState, WorkStatus,
+    Project, ProjectRole, Thread, ThreadReaderView, ThreadState, WorkLogBody, WorkLogEntry,
+    WorkStatus,
 };
 
 use super::done;
@@ -13,6 +14,7 @@ pub(super) fn item_view_text(item: &ItemView) -> String {
         ItemView::Thread { thread, me } => thread_text(thread, me.as_ref()),
         ItemView::Project(project) => project_text(project),
         ItemView::Post(post) => post_text(post),
+        ItemView::WorkLogEntry(entry) => work_log_entry_text(entry),
         ItemView::Workspace(_)
         | ItemView::Area(_)
         | ItemView::Initiative(_)
@@ -21,7 +23,6 @@ pub(super) fn item_view_text(item: &ItemView) -> String {
         | ItemView::ThreadMember(_)
         | ItemView::ProjectRole(_)
         | ItemView::DeliverableRole(_)
-        | ItemView::WorkLogEntry(_)
         | ItemView::BacklogItem(_)
         | ItemView::Reference(_)
         | ItemView::Link(_)
@@ -92,6 +93,32 @@ fn post_text(post: &Post) -> String {
     }
     lines.push(format!("Text: {}", post.body.as_str()));
     lines.join("\n")
+}
+
+/// The entry's facts; its text, which may span lines, comes last. A redacted entry has none.
+fn work_log_entry_text(entry: &WorkLogEntry) -> String {
+    let tags = if entry.tags.is_empty() {
+        "none".to_owned()
+    } else {
+        entry
+            .tags
+            .iter()
+            .map(|tag| tag.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let text = match &entry.body {
+        WorkLogBody::Visible(text) => format!("Text: {}", text.as_str()),
+        WorkLogBody::Redacted => "Text: redacted".to_owned(),
+    };
+    [
+        format!("Work log entry ID: {}", entry.entry_id),
+        format!("Project ID: {}", entry.project_id),
+        format!("Author: {}", entry.author),
+        format!("Tags: {tags}"),
+        text,
+    ]
+    .join("\n")
 }
 
 fn addressee_text(addressee: &Addressee) -> String {

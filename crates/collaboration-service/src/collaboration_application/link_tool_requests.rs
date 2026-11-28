@@ -3,7 +3,7 @@ use collaboration_protocol::central_tool_port::{
     ItemRef, ListQuery, WorkspaceOperation, WorkspaceRequest,
 };
 use collaboration_protocol::workspace_list_tools::{
-    PostListArguments, PostSearchArguments, ThreadListArguments,
+    PostListArguments, PostSearchArguments, ThreadListArguments, WorkTrailShowArguments,
 };
 use collaboration_protocol::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments, WorkspaceId,
@@ -83,6 +83,21 @@ pub(super) fn post_search_request(input: PostSearchArguments) -> WorkspaceReques
             query: ListQuery::SearchPosts {
                 scope: input.scope,
                 text: input.text,
+            },
+            cursor: input.cursor,
+            limit: input.limit,
+        },
+    )
+}
+
+/// `work_trail_show`: one List of the project's work log, filtered by every given tag.
+pub(super) fn work_trail_show_request(input: WorkTrailShowArguments) -> WorkspaceRequest {
+    workspace_read(
+        input.workspace_id,
+        WorkspaceOperation::List {
+            query: ListQuery::WorkLog {
+                project_id: input.project_id,
+                tags: input.tags,
             },
             cursor: input.cursor,
             limit: input.limit,

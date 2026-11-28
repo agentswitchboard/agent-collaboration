@@ -90,3 +90,22 @@ fn project_post_scope(value: &Value) -> Option<RemovedField> {
         == Some("project"))
     .then_some(RemovedField::ProjectPostScope)
 }
+
+pub const WORK_TRAIL_SHOW_DESCRIPTION: &str = "Read one page of a project's work log from Central by workspaceId and projectId. With tags, only entries that carry every listed tag (tags [\"decision\"] is the decision view); without, every entry. Pass cursor {\"order\":\"newestFirst\"} or {\"order\":\"oldestFirst\"} to start, and the answer's next cursor to continue. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkTrailShowArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub project_id: ProjectId,
+    /// Only entries that carry every listed tag; none listed matches every entry.
+    #[serde(default)]
+    pub tags: Vec<TrailTag>,
+    pub cursor: ListCursor,
+    pub limit: PageLimit,
+}
+
+impl LinkToolArguments for WorkTrailShowArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
+}

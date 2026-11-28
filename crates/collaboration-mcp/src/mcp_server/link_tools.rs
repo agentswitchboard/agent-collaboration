@@ -8,7 +8,8 @@ use collaboration_protocol::link_tool_result::{
 };
 use collaboration_protocol::workspace_list_tools::{
     POST_LIST_DESCRIPTION, POST_SEARCH_DESCRIPTION, PostListArguments, PostSearchArguments,
-    THREAD_LIST_DESCRIPTION, ThreadListArguments,
+    THREAD_LIST_DESCRIPTION, ThreadListArguments, WORK_TRAIL_SHOW_DESCRIPTION,
+    WorkTrailShowArguments,
 };
 use collaboration_protocol::workspace_tools::{
     POST_SHOW_DESCRIPTION, PROJECT_SHOW_DESCRIPTION, PostShowArguments, ProjectShowArguments,
@@ -79,6 +80,15 @@ impl CollaborationMcpServer {
         let tools = self.application.link_tools();
         answer(input, |input| tools.search_posts(input)).await
     }
+
+    #[tool(name = "work_trail_show", description = WORK_TRAIL_SHOW_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn work_trail_show(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<WorkTrailShowArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.show_work_trail(input)).await
+    }
 }
 
 /// Runs the tool on decoded input, or words the decoding refusal, then converts the answer.
@@ -147,3 +157,6 @@ mod test_fixture;
 #[cfg(test)]
 #[path = "link_tools_test.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "link_tools_work_trail_test.rs"]
+mod work_trail_tests;

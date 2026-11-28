@@ -4,7 +4,7 @@
 //! falls through to the retired-group refusal.
 use std::ffi::OsString;
 
-use crate::{post_commands, project_commands, thread_commands};
+use crate::{post_commands, project_commands, thread_commands, work_trail_commands};
 
 /// One group: its name, the commands it carries, and its runner.
 struct LinkCommandGroup {
@@ -28,6 +28,11 @@ const LINK_COMMAND_GROUPS: &[LinkCommandGroup] = &[
         name: "post",
         commands: post_commands::POST_COMMANDS,
         run: post_commands::run_post_command,
+    },
+    LinkCommandGroup {
+        name: "work-trail",
+        commands: work_trail_commands::WORK_TRAIL_COMMANDS,
+        run: work_trail_commands::run_work_trail_command,
     },
 ];
 

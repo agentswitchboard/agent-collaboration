@@ -13,7 +13,7 @@ use collaboration_protocol::link_tool_result::{
 };
 use collaboration_protocol::message_tools::{MessageToolRefusal, SessionId};
 use collaboration_protocol::workspace_list_tools::{
-    PostListArguments, PostSearchArguments, ThreadListArguments,
+    PostListArguments, PostSearchArguments, ThreadListArguments, WorkTrailShowArguments,
 };
 use collaboration_protocol::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
@@ -23,7 +23,7 @@ use super::link_answers::link_tool_output;
 use super::message_operations::MessageCallerAdmission;
 use link_tool_requests::{
     post_list_request, post_search_request, post_show_request, project_show_request,
-    thread_list_request, thread_show_request,
+    thread_list_request, thread_show_request, work_trail_show_request,
 };
 
 #[path = "link_tool_requests.rs"]
@@ -80,6 +80,12 @@ impl LinkToolOperations {
     pub async fn search_posts(&self, input: PostSearchArguments) -> LinkToolOutput {
         let caller = input.caller_session_id.clone();
         self.workspace(caller, post_search_request(input)).await
+    }
+
+    /// `work_trail_show`: one immediate List of the project's work log (R1).
+    pub async fn show_work_trail(&self, input: WorkTrailShowArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        self.workspace(caller, work_trail_show_request(input)).await
     }
 
     /// Submits one workspace request and words its result.
@@ -171,3 +177,6 @@ mod test_fixture;
 #[cfg(test)]
 #[path = "link_tool_operations_test.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "link_tool_work_trail_test.rs"]
+mod work_trail_tests;

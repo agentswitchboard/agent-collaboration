@@ -12,7 +12,7 @@ use collaboration_protocol::message_tools::{
     MessageStatusArguments, MessageToolResult, MessageWriteStatus,
 };
 use collaboration_protocol::workspace_list_tools::{
-    PostListArguments, PostSearchArguments, ThreadListArguments,
+    PostListArguments, PostSearchArguments, ThreadListArguments, WorkTrailShowArguments,
 };
 use collaboration_protocol::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
@@ -187,6 +187,15 @@ impl CollaborationClient {
         arguments: PostSearchArguments,
     ) -> Result<LinkToolOutput, ClientError> {
         self.link_call("post_search", &arguments).await
+    }
+
+    /// Reads one page of a project's work log from Central; a refusal arrives as the same
+    /// typed output.
+    pub async fn work_trail_show(
+        &self,
+        arguments: WorkTrailShowArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("work_trail_show", &arguments).await
     }
 
     /// Calls one Central-backed tool. Its tool errors carry the same typed output, so both a

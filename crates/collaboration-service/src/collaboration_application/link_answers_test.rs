@@ -410,3 +410,31 @@ fn a_page_counts_its_items_states_each_and_says_how_to_continue() {
     assert_eq!(empty.text, "Items on this page: 0\n\nNo more items");
     assert!(two.result.succeeded() && empty.result.succeeded());
 }
+
+#[test]
+fn a_work_log_entry_states_its_ids_author_tags_then_its_text_or_that_it_was_redacted() {
+    // Arrange
+    let entry = |body: Value, tags: Value| {
+        shown(
+            json!({"kind":"workLogEntry","item":{"entryId":ID,"projectId":OTHER_ID,
+            "author":"019a0000-0000-7000-8000-000000000043","body":body,"tags":tags}}),
+        )
+    };
+    let head = format!(
+        "Work log entry ID: {ID}\nProject ID: {OTHER_ID}\nAuthor: 019a0000-0000-7000-8000-000000000043"
+    );
+
+    // Act
+    let visible = link_tool_output(entry(
+        json!({"kind":"visible","body":"Picked option B"}),
+        json!(["decision", "release"]),
+    ));
+    let redacted = link_tool_output(entry(json!({"kind":"redacted"}), json!([])));
+
+    // Assert
+    assert_eq!(
+        visible.text,
+        format!("{head}\nTags: decision, release\nText: Picked option B")
+    );
+    assert_eq!(redacted.text, format!("{head}\nTags: none\nText: redacted"));
+}
