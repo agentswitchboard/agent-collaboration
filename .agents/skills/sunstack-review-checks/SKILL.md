@@ -18,6 +18,8 @@ The review checks are nudges: each one says "look here, this may break rule X", 
    node review/src/review-checks.ts --base <base> --head <head>
    ```
 
+   Judged checks need `OPENROUTER_API_KEY` in the environment. Launch the command under the secret-manager run command your workspace provides for agent credentials; never print the key or write it to a file. If you have no such command, run without it and handle the unavailable pieces as in step 4.
+
    With no arguments it checks `git merge-base origin/main HEAD` to `HEAD`. Read the result by its exit code and output:
    - **Exit 0, "nothing to check":** the change has no Rust files under `crates/`, or no rule selects a piece in them. The checks had nothing to say; the review is your reading alone.
    - **Exit 0 with a summary line:** the run completed. Go on to step 4.
@@ -29,7 +31,7 @@ The review checks are nudges: each one says "look here, this may break rule X", 
 4. Read every nudge at its line, with the function or file around it, against its rule in REVIEW.md. Each rule there names the check it maps to.
    - **finding:** confirm or dismiss it, with the reason.
    - **uncertain:** the check could not tell; read the code and decide.
-   - **unavailable:** the check could not evaluate that piece; its line gives the place and the reason. Read it yourself against the rule. Run the printed `sunstack lint` command, which makes small paid model requests, only when those pieces matter to the review's decision and your reading can't settle them. Never look for, read or supply a model credential.
+   - **unavailable:** the check could not evaluate that piece; its line gives the place and the reason. Read it yourself against the rule. Run the printed `sunstack lint` command, which makes small paid model requests, only when those pieces matter to the review's decision and your reading can't settle them. Never print, copy or store a model key.
 
    Completion: every nudge and every unavailable piece has your decision and its reason.
 5. Report each confirmed finding with its repository-relative `path:line`, its rule, and why. The check output holds absolute local paths: never paste it raw into a public pull request, issue or thread.

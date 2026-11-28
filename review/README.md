@@ -51,9 +51,10 @@ Control characters in paths and messages are shown escaped.
 
 When some pieces were not evaluated, the script also prints, once, the
 equivalent `sunstack lint --config review/sunstack.lint.json <files>` command.
-Today the SDK cannot reach the model credential from Node, so judged pieces come
-back `credential_unavailable` while the CLI evaluates them. The script never
-runs the CLI itself.
+Judged pieces need a model key in `OPENROUTER_API_KEY`; launch the script under
+your secret manager's run command so the key is never printed or written to a
+file. Without it they come back `credential_unavailable`. The script never reads
+a key itself and never runs the CLI.
 
 Exit codes:
 

@@ -204,9 +204,11 @@ copies, modifies or renames, and stops if the checked-out commit or any of those
 files differs from the requested head. [`review/README.md`](review/README.md)
 describes its output and exit codes.
 
-The script runs the checks through `@sunstack/sdk`. Until the SDK can reach the
-model credential from Node, judged checks come back unavailable, and the script
-prints the equivalent `sunstack` command for the same files:
+The script runs the checks through `@sunstack/sdk`. Judged checks need a model
+key in `OPENROUTER_API_KEY`. Launch the script under your secret manager's run
+command so the key reaches the process without being printed or stored in a
+file. Without a key, judged checks come back unavailable, and the script prints
+the equivalent `sunstack` command for the same files:
 
 ```sh
 sunstack lint --config review/sunstack.lint.json <the changed files>
