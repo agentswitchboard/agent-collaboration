@@ -4,7 +4,11 @@
 use std::future::Future;
 
 use collaboration_protocol::link_tool_result::{
-    LinkRefusal, LinkToolArguments, LinkToolOutput, LinkToolResult, RemovedField,
+    LinkRefusal, LinkToolArguments, LinkToolOutput, LinkToolResult,
+};
+use collaboration_protocol::workspace_list_tools::{
+    POST_LIST_DESCRIPTION, POST_SEARCH_DESCRIPTION, PostListArguments, PostSearchArguments,
+    THREAD_LIST_DESCRIPTION, ThreadListArguments,
 };
 use collaboration_protocol::workspace_tools::{
     POST_SHOW_DESCRIPTION, PROJECT_SHOW_DESCRIPTION, PostShowArguments, ProjectShowArguments,
@@ -47,6 +51,33 @@ impl CollaborationMcpServer {
     ) -> CallToolResult {
         let tools = self.application.link_tools();
         answer(input, |input| tools.show_post(input)).await
+    }
+
+    #[tool(name = "thread_list", description = THREAD_LIST_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn thread_list(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ThreadListArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.list_threads(input)).await
+    }
+
+    #[tool(name = "post_list", description = POST_LIST_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn post_list(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<PostListArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.list_posts(input)).await
+    }
+
+    #[tool(name = "post_search", description = POST_SEARCH_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn post_search(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<PostSearchArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.search_posts(input)).await
     }
 }
 
@@ -97,19 +128,16 @@ impl<'de, Arguments: LinkToolArguments> Deserialize<'de> for DecodedLinkInput<Ar
     fn deserialize<Decoder: Deserializer<'de>>(decoder: Decoder) -> Result<Self, Decoder::Error> {
         let value = Value::deserialize(decoder)?;
         Ok(Self(Arguments::deserialize(&value).map_err(|_| {
-            removed_input::<Arguments>(&value).map_or(LinkRefusal::InvalidArguments, |field| {
+            Arguments::removed_input(&value).map_or(LinkRefusal::InvalidArguments, |field| {
                 LinkRefusal::RemovedInput { field }
             })
         })))
     }
 }
 
-fn removed_input<Arguments: LinkToolArguments>(value: &Value) -> Option<RemovedField> {
-    Arguments::REMOVED_INPUTS
-        .iter()
-        .find_map(|(name, field)| value.get(name).map(|_| *field))
-}
-
+#[cfg(test)]
+#[path = "link_tools_list_test.rs"]
+mod list_tests;
 #[cfg(test)]
 #[path = "link_tools_show_test.rs"]
 mod show_tests;

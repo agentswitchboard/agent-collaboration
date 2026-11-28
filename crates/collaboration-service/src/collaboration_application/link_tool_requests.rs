@@ -1,5 +1,10 @@
 //! Each Central-backed tool's inputs mapped to its one request: no lookups, no extra calls.
-use collaboration_protocol::central_tool_port::{ItemRef, WorkspaceOperation, WorkspaceRequest};
+use collaboration_protocol::central_tool_port::{
+    ItemRef, ListQuery, WorkspaceOperation, WorkspaceRequest,
+};
+use collaboration_protocol::workspace_list_tools::{
+    PostListArguments, PostSearchArguments, ThreadListArguments,
+};
 use collaboration_protocol::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments, WorkspaceId,
 };
@@ -39,6 +44,48 @@ pub(super) fn post_show_request(input: PostShowArguments) -> WorkspaceRequest {
         input.workspace_id,
         WorkspaceOperation::Show {
             item: ItemRef::Post(input.post_id),
+        },
+    )
+}
+
+/// `thread_list`: one List of threads in the area, or the whole workspace without one.
+pub(super) fn thread_list_request(input: ThreadListArguments) -> WorkspaceRequest {
+    workspace_read(
+        input.workspace_id,
+        WorkspaceOperation::List {
+            query: ListQuery::Threads {
+                area_id: input.area_id,
+                followed_only: input.followed_only,
+            },
+            cursor: input.cursor,
+            limit: input.limit,
+        },
+    )
+}
+
+/// `post_list`: one List of posts in the workspace, an area or a thread.
+pub(super) fn post_list_request(input: PostListArguments) -> WorkspaceRequest {
+    workspace_read(
+        input.workspace_id,
+        WorkspaceOperation::List {
+            query: ListQuery::Posts { scope: input.scope },
+            cursor: input.cursor,
+            limit: input.limit,
+        },
+    )
+}
+
+/// `post_search`: one List of the posts in the scope that contain the text.
+pub(super) fn post_search_request(input: PostSearchArguments) -> WorkspaceRequest {
+    workspace_read(
+        input.workspace_id,
+        WorkspaceOperation::List {
+            query: ListQuery::SearchPosts {
+                scope: input.scope,
+                text: input.text,
+            },
+            cursor: input.cursor,
+            limit: input.limit,
         },
     )
 }

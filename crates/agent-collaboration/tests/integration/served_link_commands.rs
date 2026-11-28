@@ -8,10 +8,13 @@ use std::{
 };
 
 use collaboration_client::protocol::central_tool_port::{
-    CentralSubmission, CentralToolPayload, ItemRef, WorkspaceOperation, WorkspaceRequest,
+    CentralSubmission, CentralToolPayload, ItemRef, ListQuery, WorkspaceOperation, WorkspaceRequest,
 };
 use collaboration_client::protocol::link_tool_result::LinkToolOutput;
 use collaboration_client::protocol::message_tools::{SessionId, SessionRef};
+use collaboration_client::protocol::workspace_list_tools::{
+    ChangePosition, ListCursor, ListOrder, PageLimit, PostScope, SearchQuery,
+};
 use collaboration_mcp::test_support::ServedCollaborationApi;
 use collaboration_service::{
     ApplicationFixture, FakeCentralToolPort, ScriptedCentralOutcome,
@@ -185,4 +188,179 @@ async fn cli_post_show_prints_the_post_and_exits_three_unless_central_answered()
         show(ItemRef::Post(ITEM.parse().unwrap())),
     )
     .await;
+}
+
+#[expect(clippy::unwrap_used, reason = "the IDs and limit are literals")]
+fn list(query: ListQuery, order: ListOrder, limit: u16) -> CentralToolPayload {
+    CentralToolPayload::Workspace(WorkspaceRequest {
+        request_id: None,
+        workspace_id: Some(WORKSPACE.parse().unwrap()),
+        operation: WorkspaceOperation::List {
+            query,
+            cursor: ListCursor::start(order),
+            limit: PageLimit::try_from(limit).unwrap(),
+        },
+    })
+}
+
+const EMPTY_PAGE_TEXT: &str = "Items on this page: 0\n\nNo more items";
+
+fn empty_page() -> Value {
+    json!({"kind":"done","answer":{"kind":"page","nextCursor":null,"items":[]}})
+}
+
+#[tokio::test]
+async fn cli_thread_list_sends_the_area_follow_filter_and_page() {
+    assert_command_contract(
+        &[
+            "thread",
+            "list",
+            "--workspace-id",
+            WORKSPACE,
+            "--area-id",
+            OTHER,
+            "--followed-only",
+            "--order",
+            "oldest-first",
+            "--limit",
+            "7",
+        ],
+        &empty_page(),
+        EMPTY_PAGE_TEXT,
+        list(
+            ListQuery::Threads {
+                area_id: Some(OTHER.parse().unwrap()),
+                followed_only: true,
+            },
+            ListOrder::OldestFirst,
+            7,
+        ),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn cli_post_list_sends_the_thread_scope_and_continues_past_a_position() {
+    let continued = |payload: CentralToolPayload| match payload {
+        CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id,
+            workspace_id,
+            operation:
+                WorkspaceOperation::List {
+                    query,
+                    cursor,
+                    limit,
+                },
+        }) => CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id,
+            workspace_id,
+            operation: WorkspaceOperation::List {
+                query,
+                cursor: cursor.continue_past(ChangePosition::try_from(41).unwrap()),
+                limit,
+            },
+        }),
+        other => other,
+    };
+    assert_command_contract(
+        &[
+            "post",
+            "list",
+            "--workspace-id",
+            WORKSPACE,
+            "--thread-id",
+            ITEM,
+            "--position",
+            "41",
+            "--limit",
+            "3",
+        ],
+        &empty_page(),
+        EMPTY_PAGE_TEXT,
+        continued(list(
+            ListQuery::Posts {
+                scope: PostScope::Thread {
+                    thread_id: ITEM.parse().unwrap(),
+                },
+            },
+            ListOrder::NewestFirst,
+            3,
+        )),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn cli_post_search_sends_the_text_in_the_workspace_scope() {
+    assert_command_contract(
+        &[
+            "post",
+            "search",
+            "--workspace-id",
+            WORKSPACE,
+            "--text",
+            "release notes",
+            "--limit",
+            "5",
+        ],
+        &empty_page(),
+        EMPTY_PAGE_TEXT,
+        list(
+            ListQuery::SearchPosts {
+                scope: PostScope::Workspace,
+                text: SearchQuery::try_from("release notes".to_owned()).unwrap(),
+            },
+            ListOrder::NewestFirst,
+            5,
+        ),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn cli_post_list_and_search_refuse_the_project_scope_by_name_before_sending() {
+    // Arrange: no service is needed; the refusal comes before any connection.
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let commands: [&[&str]; 2] = [
+        &[
+            "post",
+            "list",
+            "--workspace-id",
+            WORKSPACE,
+            "--project-id",
+            ITEM,
+            "--limit",
+            "5",
+            "--json",
+        ],
+        &[
+            "post",
+            "search",
+            "--workspace-id",
+            WORKSPACE,
+            "--project-id",
+            ITEM,
+            "--text",
+            "x",
+            "--limit",
+            "5",
+            "--json",
+        ],
+    ];
+
+    for command in commands {
+        // Act
+        let (code, stdout) = run_cli(directory.path(), READER, command).await;
+
+        // Assert
+        assert_eq!(code, Some(2), "{command:?}");
+        let refusal: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(refusal["error"]["kind"], "removedInput", "{refusal}");
+        assert!(
+            refusal["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with("--project-id is no longer accepted")),
+            "{refusal}"
+        );
+    }
 }

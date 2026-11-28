@@ -1,7 +1,7 @@
 //! The text of each item Central shows: one fact per line, so an agent reads it at a glance.
 use collaboration_protocol::central_tool_port::{
-    Addressee, DeliverableRole, ItemView, MemberRole, NotificationSetting, Post, Project,
-    ProjectRole, Thread, ThreadReaderView, ThreadState, WorkStatus,
+    Addressee, DeliverableRole, ItemView, ListCursor, MemberRole, NotificationSetting, Post,
+    Project, ProjectRole, Thread, ThreadReaderView, ThreadState, WorkStatus,
 };
 
 use super::done;
@@ -125,4 +125,20 @@ const fn work_status(status: WorkStatus) -> &'static str {
         WorkStatus::OnHold => "on hold",
         WorkStatus::Closed => "closed",
     }
+}
+
+/// One page of a list: how many items it holds, each item's text, then how to continue.
+pub(super) fn page_text(items: &[ItemView], next_cursor: Option<&ListCursor>) -> String {
+    let mut blocks = vec![format!("Items on this page: {}", items.len())];
+    blocks.extend(items.iter().map(item_view_text));
+    blocks.push(next_cursor.map_or_else(
+        || "No more items".to_owned(),
+        |cursor| {
+            serde_json::to_string(cursor).map_or_else(
+                |_| "More items exist, but the next cursor could not be written".to_owned(),
+                |cursor| format!("Next page: pass cursor {cursor}"),
+            )
+        },
+    ));
+    blocks.join("\n\n")
 }

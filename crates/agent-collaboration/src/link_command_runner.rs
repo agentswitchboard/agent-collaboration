@@ -28,6 +28,13 @@ pub(crate) struct LinkCommandOptions {
     service_directory: Option<PathBuf>,
 }
 
+impl LinkCommandOptions {
+    /// Refuses an input this command no longer accepts, by name, before anything is sent.
+    pub(crate) fn refuse_removed_input(&self, message: &str) -> i32 {
+        report_failure("removedInput", message, USAGE_EXIT, self.json)
+    }
+}
+
 /// Calls one tool for the harness session running this command and prints its answer.
 pub(crate) fn run_link_call<Input, Call, Answer>(
     options: LinkCommandOptions,

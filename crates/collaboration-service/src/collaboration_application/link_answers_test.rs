@@ -101,6 +101,8 @@ fn every_link_refusal() -> Vec<LinkRefusal> {
         RemovedField::IncludeRedacted,
         RemovedField::ProjectQualifier,
         RemovedField::ProtocolVersion,
+        RemovedField::ProjectPostScope,
+        RemovedField::RangeTop,
     ]
     .map(|field| LinkRefusal::RemovedInput { field });
     let callers = [
@@ -198,7 +200,7 @@ fn every_router_refusal_and_lost_answer_names_its_state_and_a_next_step() {
     let refusals = every_link_refusal();
     assert_eq!(
         distinct_values(&refusals),
-        31,
+        33,
         "one sample per Router refusal"
     );
     let unanswered = [
@@ -357,4 +359,54 @@ fn a_shown_post_states_its_ids_author_addressees_then_its_text() {
             "{head}\nAddressed to: actor 019a0000-0000-7000-8000-000000000044; advisor of project {ID}; verifier of deliverable {OTHER_ID}\nText: Looks good"
         )
     );
+}
+
+fn page(items: Value, next_cursor: Value) -> LinkToolResult {
+    LinkToolResult::Answered {
+        reply: decode(
+            json!({"kind":"workspace","reply":{"actors":[],"result":{"kind":"done",
+            "answer":{"kind":"page","items":items,"nextCursor":next_cursor}}}}),
+        ),
+    }
+}
+
+#[test]
+fn a_page_counts_its_items_states_each_and_says_how_to_continue() {
+    // Arrange
+    let thread = |title: &str| {
+        json!({"kind":"thread","item":{"thread":{"threadId":ID,"areaId":OTHER_ID,
+            "title":title,"creator":OTHER_ID,"state":"open"},"me":null}})
+    };
+    let thread_text = |title: &str| {
+        format!(
+            "Thread: {title}\nState: open\nThread ID: {ID}\nArea ID: {OTHER_ID}\nCreated by: {OTHER_ID}"
+        )
+    };
+
+    // Act
+    let two = link_tool_output(page(
+        json!([thread("First"), thread("Second")]),
+        json!({"order":"oldestFirst","position":12}),
+    ));
+    let last = link_tool_output(page(json!([thread("Only")]), Value::Null));
+    let empty = link_tool_output(page(json!([]), Value::Null));
+
+    // Assert
+    assert_eq!(
+        two.text,
+        format!(
+            "Items on this page: 2\n\n{}\n\n{}\n\nNext page: pass cursor {{\"order\":\"oldestFirst\",\"position\":12}}",
+            thread_text("First"),
+            thread_text("Second")
+        )
+    );
+    assert_eq!(
+        last.text,
+        format!(
+            "Items on this page: 1\n\n{}\n\nNo more items",
+            thread_text("Only")
+        )
+    );
+    assert_eq!(empty.text, "Items on this page: 0\n\nNo more items");
+    assert!(two.result.succeeded() && empty.result.succeeded());
 }

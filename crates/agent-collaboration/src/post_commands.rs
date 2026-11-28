@@ -2,12 +2,16 @@
 use std::ffi::OsString;
 
 use clap::{Args, Parser, Subcommand};
+use collaboration_client::protocol::workspace_list_tools::{
+    PostListArguments, PostSearchArguments, SearchQuery,
+};
 use collaboration_client::protocol::workspace_tools::{PostId, PostShowArguments, WorkspaceId};
 
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
+use crate::list_page_arguments::{ListPageArguments, PROJECT_SCOPE_REMOVED, PostScopeArguments};
 
 /// The post commands this build carries; every other `post` subcommand stays retired.
-pub(crate) const POST_COMMANDS: &[&str] = &["show"];
+pub(crate) const POST_COMMANDS: &[&str] = &["show", "list", "search"];
 
 #[derive(Parser)]
 #[command(
@@ -26,6 +30,10 @@ struct PostArguments {
 enum PostCommand {
     /// Read one post from Central.
     Show(ShowArguments),
+    /// List one page of posts in the workspace, an area or a thread.
+    List(ListArguments),
+    /// Search one page of posts in the workspace, an area or a thread for text.
+    Search(SearchArguments),
 }
 
 #[derive(Args)]
@@ -33,6 +41,29 @@ struct ShowArguments {
     #[arg(long)]
     workspace_id: WorkspaceId,
     post_id: PostId,
+}
+
+#[derive(Args)]
+struct ListArguments {
+    #[arg(long)]
+    workspace_id: WorkspaceId,
+    #[command(flatten)]
+    scope: PostScopeArguments,
+    #[command(flatten)]
+    page: ListPageArguments,
+}
+
+#[derive(Args)]
+struct SearchArguments {
+    #[arg(long)]
+    workspace_id: WorkspaceId,
+    #[command(flatten)]
+    scope: PostScopeArguments,
+    /// The text the posts must contain.
+    #[arg(long, value_parser = parse_search_text)]
+    text: SearchQuery,
+    #[command(flatten)]
+    page: ListPageArguments,
 }
 
 /// Runs one post command through the collaboration API socket and returns the exit code.
@@ -52,5 +83,42 @@ pub(crate) fn run_post_command(arguments: Vec<OsString>) -> i32 {
             },
             |client, input| async move { client.post_show(input).await },
         ),
+        PostCommand::List(list) => {
+            let Some(scope) = list.scope.scope() else {
+                return args.options.refuse_removed_input(PROJECT_SCOPE_REMOVED);
+            };
+            run_link_call(
+                args.options,
+                |caller_session_id| PostListArguments {
+                    caller_session_id,
+                    workspace_id: list.workspace_id,
+                    scope,
+                    cursor: list.page.cursor(),
+                    limit: list.page.limit(),
+                },
+                |client, input| async move { client.post_list(input).await },
+            )
+        }
+        PostCommand::Search(search) => {
+            let Some(scope) = search.scope.scope() else {
+                return args.options.refuse_removed_input(PROJECT_SCOPE_REMOVED);
+            };
+            run_link_call(
+                args.options,
+                |caller_session_id| PostSearchArguments {
+                    caller_session_id,
+                    workspace_id: search.workspace_id,
+                    scope,
+                    text: search.text,
+                    cursor: search.page.cursor(),
+                    limit: search.page.limit(),
+                },
+                |client, input| async move { client.post_search(input).await },
+            )
+        }
     }
+}
+
+fn parse_search_text(value: &str) -> Result<SearchQuery, String> {
+    SearchQuery::try_from(value.to_owned()).map_err(|error| error.to_string())
 }

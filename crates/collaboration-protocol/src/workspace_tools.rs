@@ -16,6 +16,9 @@ pub const WORKSPACE_CLI_HELP: &str = concat!(
     "  thread show --workspace-id UUID THREAD_ID [--json]\n",
     "  project show --workspace-id UUID PROJECT_ID [--json]\n",
     "  post show --workspace-id UUID POST_ID [--json]\n",
+    "  thread list --workspace-id UUID [--area-id UUID] [--followed-only] [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
+    "  post list --workspace-id UUID [--area-id UUID|--thread-id UUID] [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
+    "  post search --workspace-id UUID [--area-id UUID|--thread-id UUID] --text TEXT [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
 );
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]

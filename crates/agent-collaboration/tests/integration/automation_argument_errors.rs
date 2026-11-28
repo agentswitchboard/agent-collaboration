@@ -20,7 +20,7 @@ const RETIRED_GROUP_COMMANDS: [[&str; 2]; 36] = [
     ["project", "list"],
     ["repository", "list"],
     ["post", "post"],
-    ["thread", "list"],
+    ["thread", "join"],
     ["inbox", "fetch"],
     ["search", "resources"],
     ["workstream", "list"],
@@ -223,13 +223,16 @@ fn top_level_help_no_longer_lists_retired_command_groups() {
     assert!(help.contains("  thread show "));
     assert!(help.contains("  project show "));
     assert!(help.contains("  post show "));
+    assert!(help.contains("  thread list "));
+    assert!(help.contains("  post list "));
+    assert!(help.contains("  post search "));
 }
 
 /// Each link group's carried commands, as its help must list them.
 const LINK_GROUP_COMMANDS: [(&str, &[&str]); 3] = [
-    ("thread", &["show"]),
+    ("thread", &["show", "list"]),
     ("project", &["show"]),
-    ("post", &["show"]),
+    ("post", &["show", "list", "search"]),
 ];
 
 #[test]

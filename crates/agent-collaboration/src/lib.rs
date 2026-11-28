@@ -47,6 +47,7 @@ mod message_commands;
 pub use message_commands::{is_message_command, run_message_command};
 mod link_command_groups;
 mod link_command_runner;
+mod list_page_arguments;
 mod post_commands;
 mod project_commands;
 mod thread_commands;

@@ -11,6 +11,9 @@ use collaboration_protocol::message_tools::{
     MessageInboxArguments, MessageInboxPage, MessageSendArguments, MessageSendOutcome,
     MessageStatusArguments, MessageToolResult, MessageWriteStatus,
 };
+use collaboration_protocol::workspace_list_tools::{
+    PostListArguments, PostSearchArguments, ThreadListArguments,
+};
 use collaboration_protocol::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
 };
@@ -160,6 +163,30 @@ impl CollaborationClient {
         arguments: PostShowArguments,
     ) -> Result<LinkToolOutput, ClientError> {
         self.link_call("post_show", &arguments).await
+    }
+
+    /// Lists one page of threads from Central; a refusal arrives as the same typed output.
+    pub async fn thread_list(
+        &self,
+        arguments: ThreadListArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("thread_list", &arguments).await
+    }
+
+    /// Lists one page of posts from Central; a refusal arrives as the same typed output.
+    pub async fn post_list(
+        &self,
+        arguments: PostListArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("post_list", &arguments).await
+    }
+
+    /// Searches one page of posts in Central; a refusal arrives as the same typed output.
+    pub async fn post_search(
+        &self,
+        arguments: PostSearchArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("post_search", &arguments).await
     }
 
     /// Calls one Central-backed tool. Its tool errors carry the same typed output, so both a

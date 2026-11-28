@@ -4,6 +4,7 @@
 //! collaboration application writes for it. Central's own reply is carried unchanged.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 
 use crate::central_tool_port::{
     CentralMailResult, ReplyPayload, RequestId, Timestamp, WorkspaceReply, WorkspaceResult,
@@ -130,9 +131,32 @@ pub enum RemovedField {
     ProjectQualifier,
     /// `protocolVersion`: the link versions itself.
     ProtocolVersion,
+    /// A post scope of kind `project`: threads belong to areas, so a project's posts are not
+    /// one query.
+    ProjectPostScope,
+    /// `rangeTop`: the old top-of-range bound froze a register for read marks, and reads no
+    /// longer move them.
+    RangeTop,
 }
 
-/// A tool's arguments, with the old input names it refuses as removed rather than unknown.
+/// A tool's arguments, with the old inputs it refuses as removed rather than unknown.
 pub trait LinkToolArguments: DeserializeOwned + JsonSchema {
     const REMOVED_INPUTS: &'static [(&'static str, RemovedField)];
+
+    /// The removed input `value` carries, when it does not decode; by default, the first
+    /// removed name it holds.
+    fn removed_input(value: &Value) -> Option<RemovedField> {
+        removed_input_by_name(Self::REMOVED_INPUTS, value)
+    }
+}
+
+/// The first of `removed` that `value` names.
+#[must_use]
+pub fn removed_input_by_name(
+    removed: &[(&str, RemovedField)],
+    value: &Value,
+) -> Option<RemovedField> {
+    removed
+        .iter()
+        .find_map(|(name, field)| value.get(name).map(|_| *field))
 }

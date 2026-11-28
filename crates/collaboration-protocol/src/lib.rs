@@ -3,6 +3,7 @@ pub mod central_tool_port;
 mod cli_output_contract;
 pub mod link_tool_result;
 pub mod message_tools;
+pub mod workspace_list_tools;
 pub mod workspace_tools;
 pub use cli_output_contract::{
     ConversationRecord, ConversationTerminalReason, EffortChange, FiniteCommandRecord,

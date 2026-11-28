@@ -8,9 +8,10 @@ use std::{future::Future, pin::Pin};
 pub use central_link_protocol::ReplyPayload;
 pub use workspace_ids::{AdmittedLocalSession, RequestId};
 pub use workspace_model::{
-    Addressee, DeliverableRole, ItemRef, ItemView, MemberRole, NotificationSetting, Post, Project,
-    ProjectRole, RefusalReason, Thread, ThreadReaderView, ThreadState, Timestamp, WorkStatus,
-    WorkspaceAnswer, WorkspaceOperation, WorkspaceReply, WorkspaceRequest, WorkspaceResult,
+    Addressee, DeliverableRole, ItemRef, ItemView, ListCursor, ListQuery, MemberRole,
+    NotificationSetting, Post, Project, ProjectRole, RefusalReason, Thread, ThreadReaderView,
+    ThreadState, Timestamp, WorkStatus, WorkspaceAnswer, WorkspaceOperation, WorkspaceReply,
+    WorkspaceRequest, WorkspaceResult,
     central_mail::{
         CentralMailRefusal, CentralMailRequest, CentralMailResult, SendMessageRequest,
         TimingRequirement,

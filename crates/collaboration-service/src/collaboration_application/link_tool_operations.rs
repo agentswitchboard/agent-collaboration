@@ -12,13 +12,19 @@ use collaboration_protocol::link_tool_result::{
     LinkRefusal, LinkToolOutput, LinkToolResult, MessageCallerRefusal,
 };
 use collaboration_protocol::message_tools::{MessageToolRefusal, SessionId};
+use collaboration_protocol::workspace_list_tools::{
+    PostListArguments, PostSearchArguments, ThreadListArguments,
+};
 use collaboration_protocol::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
 };
 
 use super::link_answers::link_tool_output;
 use super::message_operations::MessageCallerAdmission;
-use link_tool_requests::{post_show_request, project_show_request, thread_show_request};
+use link_tool_requests::{
+    post_list_request, post_search_request, post_show_request, project_show_request,
+    thread_list_request, thread_show_request,
+};
 
 #[path = "link_tool_requests.rs"]
 mod link_tool_requests;
@@ -56,6 +62,24 @@ impl LinkToolOperations {
     pub async fn show_post(&self, input: PostShowArguments) -> LinkToolOutput {
         let caller = input.caller_session_id.clone();
         self.workspace(caller, post_show_request(input)).await
+    }
+
+    /// `thread_list`: one immediate List of threads (R1).
+    pub async fn list_threads(&self, input: ThreadListArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        self.workspace(caller, thread_list_request(input)).await
+    }
+
+    /// `post_list`: one immediate List of posts in a workspace, area or thread scope (R1).
+    pub async fn list_posts(&self, input: PostListArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        self.workspace(caller, post_list_request(input)).await
+    }
+
+    /// `post_search`: one immediate List of the posts that contain the text (R1).
+    pub async fn search_posts(&self, input: PostSearchArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        self.workspace(caller, post_search_request(input)).await
     }
 
     /// Submits one workspace request and words its result.
@@ -135,6 +159,9 @@ fn admission_refusal(refusal: MessageToolRefusal) -> LinkRefusal {
     }
 }
 
+#[cfg(test)]
+#[path = "link_tool_list_test.rs"]
+mod list_tests;
 #[cfg(test)]
 #[path = "link_tool_show_test.rs"]
 mod show_tests;

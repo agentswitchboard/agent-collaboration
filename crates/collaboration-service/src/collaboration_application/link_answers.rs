@@ -9,7 +9,7 @@ use collaboration_protocol::link_tool_result::{
     InvalidRequestReason, LinkRefusal, LinkToolOutput, LinkToolResult, MessageCallerRefusal,
     MessageFrontRefusal, RemovedField,
 };
-use item_wording::item_view_text;
+use item_wording::{item_view_text, page_text};
 use workspace_refusal_wording::{mail_refusal, workspace_refusal};
 
 #[path = "link_answers_items.rs"]
@@ -86,6 +86,7 @@ fn done() -> String {
 fn workspace_answer_text(answer: &WorkspaceAnswer) -> String {
     match answer {
         WorkspaceAnswer::Item { item } => item_view_text(item),
+        WorkspaceAnswer::Page { items, next_cursor } => page_text(items, next_cursor.as_ref()),
         WorkspaceAnswer::MessageStatus { .. }
         | WorkspaceAnswer::WorkspaceCreated { .. }
         | WorkspaceAnswer::WorkspaceUpdated { .. }
@@ -93,7 +94,6 @@ fn workspace_answer_text(answer: &WorkspaceAnswer) -> String {
         | WorkspaceAnswer::Updated { .. }
         | WorkspaceAnswer::Removed { .. }
         | WorkspaceAnswer::Unchanged { .. }
-        | WorkspaceAnswer::Page { .. }
         | WorkspaceAnswer::References { .. }
         | WorkspaceAnswer::Links { .. }
         | WorkspaceAnswer::Inbox { .. }
@@ -211,6 +211,14 @@ fn removed_input(field: RemovedField) -> Wording {
         RemovedField::ProtocolVersion => Wording::new(
             "protocolVersion is no longer accepted: the link versions itself",
             "Omit protocolVersion and call again.",
+        ),
+        RemovedField::ProjectPostScope => Wording::new(
+            "A project scope is no longer accepted for posts: threads belong to areas, so a project's posts are not one query",
+            "List the threads that reference the project's deliverables, then list each thread's posts with a thread scope.",
+        ),
+        RemovedField::RangeTop => Wording::new(
+            "rangeTop is no longer accepted: reads no longer freeze a top-of-range bound",
+            "Omit rangeTop and page with the list cursor.",
         ),
     }
 }
