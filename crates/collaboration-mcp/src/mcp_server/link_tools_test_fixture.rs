@@ -114,6 +114,19 @@ pub(super) async fn assert_success_only_for_done(
     done_text: &str,
     payload: CentralToolPayload,
 ) {
+    assert_success_only_for_done_with_own_posts(tool, args, done, done_text, payload, None).await;
+}
+
+/// The same rule for a thread read that also lists the caller's own pending posts: every
+/// answer after admission carries `own_posts`, the port's empty outbox here.
+pub(super) async fn assert_success_only_for_done_with_own_posts(
+    tool: &str,
+    args: Value,
+    done: &Value,
+    done_text: &str,
+    payload: CentralToolPayload,
+    own_posts: Option<Value>,
+) {
     // Arrange
     let refused = json!({"kind":"refused","answer":{"kind":"workspaceNotAllowed"}});
     let unavailable = json!({"kind":"centralUnavailable"});
@@ -152,16 +165,21 @@ pub(super) async fn assert_success_only_for_done(
 
     // Assert
     assert_ne!(success.is_error, Some(true), "{tool}: {success:?}");
-    assert_eq!(
-        success.structured_content,
-        Some(json!({"result":{"state":"answered","reply":reply(done)},"text":done_text})),
-        "{tool}"
-    );
+    let mut expected = json!({"result":{"state":"answered","reply":reply(done)},"text":done_text});
+    if let Some(own_posts) = &own_posts {
+        expected["ownPendingPosts"] = own_posts.clone();
+    }
+    assert_eq!(success.structured_content, Some(expected), "{tool}");
     assert_eq!(text_of(&success), done_text, "{tool}");
     for ((expected, _), error) in failing.iter().zip(errors) {
         assert_eq!(error.is_error, Some(true), "{tool}: {expected}");
         let structured = error.structured_content.clone().unwrap();
         assert_eq!(structured["result"], *expected, "{tool}");
+        assert_eq!(
+            structured.get("ownPendingPosts"),
+            own_posts.as_ref(),
+            "{tool}: {expected}"
+        );
         let text = structured["text"].as_str().unwrap();
         assert!(text.len() > "Central answered.".len(), "{tool}: {text}");
         assert_eq!(

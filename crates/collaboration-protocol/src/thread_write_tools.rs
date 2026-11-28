@@ -1,16 +1,42 @@
-//! Arguments of the Central-backed tools that change a thread at once.
+//! Arguments of the Central-backed tools that write to a thread.
 //!
 //! Each is a write: the caller may send its own request ID for a safe resend within 24 hours
-//! (R11); without one, the Router mints a fresh one.
+//! (R11); without one, the Router mints a fresh one. Resolve and leave apply at once; a post
+//! waits in the Mac's outbox for the next minute mark.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-pub use workspace_model::{PostText, RequestId};
+pub use workspace_model::{Addressee, PostText, RequestId};
 
 use crate::link_tool_result::{LinkToolArguments, RemovedField};
 use crate::workspace_tools::{SessionId, ThreadId, WorkspaceId};
 
 pub const THREAD_RESOLVE_DESCRIPTION: &str = "Resolve one thread in Central by workspaceId and threadId; reason becomes the closing post, written in the same step. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";
 pub const THREAD_LEAVE_DESCRIPTION: &str = "Leave one thread in Central by workspaceId and threadId. Leaving neither resolves nor hands over the thread: call thread_resolve first to resolve it. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";
+pub const THREAD_POST_DESCRIPTION: &str = "Post to one thread in Central by workspaceId and threadId. The post waits in this Mac's outbox and leaves at the next minute mark; until Central confirms it, your own thread_show and post_list reads list it as pending. Check it with request_status. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadPostArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub thread_id: ThreadId,
+    pub body: PostText,
+    /// Who the post is addressed to; none by default.
+    #[serde(default)]
+    pub addressees: Vec<Addressee>,
+    /// The caller's own write ID, for a safe resend.
+    #[serde(default)]
+    pub request_id: Option<RequestId>,
+}
+
+impl LinkToolArguments for ThreadPostArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = &[
+        ("protocolVersion", RemovedField::ProtocolVersion),
+        ("projectId", RemovedField::ProjectQualifier),
+        ("project", RemovedField::ProjectQualifier),
+        ("actingFor", RemovedField::ActingFor),
+    ];
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

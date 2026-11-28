@@ -6,13 +6,18 @@
 use std::sync::Arc;
 
 use collaboration_protocol::central_tool_port::{
-    CentralSubmission, CentralToolPayload, CentralToolPort, RequestId, WorkspaceRequest,
+    AdmittedLocalSession, CentralSubmission, CentralToolPayload, CentralToolPort, RequestId,
+    RequestScope, WorkspaceRequest,
 };
 use collaboration_protocol::link_tool_result::{
     LinkRefusal, LinkToolOutput, LinkToolResult, MessageCallerRefusal,
 };
 use collaboration_protocol::message_tools::{MessageToolRefusal, SessionId};
-use collaboration_protocol::thread_write_tools::{ThreadLeaveArguments, ThreadResolveArguments};
+use collaboration_protocol::outgoing_write_tools::RequestStatusArguments;
+use collaboration_protocol::thread_write_tools::{
+    ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
+};
+use collaboration_protocol::workspace_list_tools::PostScope;
 use collaboration_protocol::workspace_list_tools::{
     PostListArguments, PostSearchArguments, ThreadListArguments, WorkTrailShowArguments,
     WorkspaceListArguments,
@@ -22,17 +27,20 @@ use collaboration_protocol::workspace_tools::{
 };
 use router_clock::RuntimeClock;
 
-use super::link_answers::link_tool_output;
+use super::link_answers::{link_tool_output, read_output_with_own_posts};
 use super::message_operations::MessageCallerAdmission;
 use super::request_id_mint::mint_request_id;
 use link_tool_requests::{
     post_list_request, post_search_request, post_show_request, project_show_request,
-    thread_leave_request, thread_list_request, thread_resolve_request, thread_show_request,
-    work_trail_show_request, workspace_list_request,
+    thread_leave_request, thread_list_request, thread_post_request, thread_resolve_request,
+    thread_show_request, work_trail_show_request, workspace_list_request,
 };
+use own_pending_posts::{OwnPostsInRead, own_pending_posts};
 
 #[path = "link_tool_requests.rs"]
 mod link_tool_requests;
+#[path = "link_tool_own_posts.rs"]
+mod own_pending_posts;
 
 struct LinkToolServices {
     admission: Arc<dyn MessageCallerAdmission>,
@@ -58,10 +66,16 @@ impl LinkToolOperations {
         })))
     }
 
-    /// `thread_show`: one immediate workspace Show of the thread itself (R1, R9).
+    /// `thread_show`: one immediate workspace Show of the thread itself, with the caller's own
+    /// posts to it still on their way (R1, R9).
     pub async fn show_thread(&self, input: ThreadShowArguments) -> LinkToolOutput {
         let caller = input.caller_session_id.clone();
-        self.workspace(caller, thread_show_request(input)).await
+        let shown = OwnPostsInRead::Thread {
+            workspace_id: input.workspace_id.clone(),
+            thread_id: input.thread_id.clone(),
+        };
+        self.read_with_own_posts(caller, thread_show_request(input), shown)
+            .await
     }
 
     /// `project_show`: one immediate workspace Show of the project (R1).
@@ -82,10 +96,26 @@ impl LinkToolOperations {
         self.workspace(caller, thread_list_request(input)).await
     }
 
-    /// `post_list`: one immediate List of posts in a workspace, area or thread scope (R1).
+    /// `post_list`: one immediate List of posts in a workspace, area or thread scope (R1). A
+    /// workspace or thread page lists the caller's own posts there still on their way (R9); an
+    /// area page does not, as the outbox does not know a thread's area.
     pub async fn list_posts(&self, input: PostListArguments) -> LinkToolOutput {
         let caller = input.caller_session_id.clone();
-        self.workspace(caller, post_list_request(input)).await
+        let shown = match &input.scope {
+            PostScope::Workspace => Some(OwnPostsInRead::Workspace {
+                workspace_id: input.workspace_id.clone(),
+            }),
+            PostScope::Thread { thread_id } => Some(OwnPostsInRead::Thread {
+                workspace_id: input.workspace_id.clone(),
+                thread_id: thread_id.clone(),
+            }),
+            PostScope::Area { .. } => None,
+        };
+        let request = post_list_request(input);
+        match shown {
+            Some(shown) => self.read_with_own_posts(caller, request, shown).await,
+            None => self.workspace(caller, request).await,
+        }
     }
 
     /// `post_search`: one immediate List of the posts that contain the text (R1).
@@ -126,6 +156,61 @@ impl LinkToolOperations {
         .await
     }
 
+    /// `thread_post`: one ThreadPost, kept in this Mac's outbox until the next minute mark
+    /// (R1, R5, R11).
+    pub async fn post_to_thread(&self, input: ThreadPostArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        let requested = input.request_id.clone();
+        self.write(caller, requested, |request_id| {
+            thread_post_request(input, request_id)
+        })
+        .await
+    }
+
+    /// `request_status` (#16): what became of one of the caller's own writes, in its
+    /// workspace or, without one, in the organization.
+    pub async fn request_status(&self, input: RequestStatusArguments) -> LinkToolOutput {
+        let (services, caller) = match self.admitted(input.caller_session_id).await {
+            Ok(admitted) => admitted,
+            Err(code) => return link_tool_output(refused(code)),
+        };
+        let scope = input
+            .workspace_id
+            .map_or(RequestScope::Organization, RequestScope::Workspace);
+        let request_id = input.request_id;
+        let result = match services
+            .central
+            .request_status(&caller, request_id.clone(), scope)
+            .await
+        {
+            Ok(status) => LinkToolResult::Status { request_id, status },
+            Err(code) => refused(code),
+        };
+        link_tool_output(result)
+    }
+
+    /// Reads Central, then the caller's own posts still on their way, and lists those the read
+    /// covers beside Central's answer. Central is read first, so a post committed meanwhile is
+    /// already confirmed in the outbox and Central's page drops it by its ID.
+    async fn read_with_own_posts(
+        &self,
+        caller: SessionId,
+        request: WorkspaceRequest,
+        shown: OwnPostsInRead,
+    ) -> LinkToolOutput {
+        let (services, caller) = match self.admitted(caller).await {
+            Ok(admitted) => admitted,
+            Err(code) => return link_tool_output(refused(code)),
+        };
+        let result = send(services, &caller, |_| {
+            Ok(CentralToolPayload::Workspace(request))
+        })
+        .await;
+        let pending = services.central.pending_thread_posts(&caller).await;
+        let own = own_pending_posts(pending, &shown, &result);
+        read_output_with_own_posts(result, own)
+    }
+
     /// Submits one workspace read and words its result.
     async fn workspace(&self, caller: SessionId, request: WorkspaceRequest) -> LinkToolOutput {
         link_tool_output(
@@ -161,26 +246,45 @@ impl LinkToolOperations {
         caller: SessionId,
         payload_for: impl FnOnce(&LinkToolServices) -> Result<CentralToolPayload, LinkRefusal>,
     ) -> LinkToolResult {
+        match self.admitted(caller).await {
+            Ok((services, caller)) => send(services, &caller, payload_for).await,
+            Err(code) => refused(code),
+        }
+    }
+
+    /// The configured services and the admitted caller, or the refusal that ends the call.
+    async fn admitted(
+        &self,
+        caller: SessionId,
+    ) -> Result<(&LinkToolServices, AdmittedLocalSession), LinkRefusal> {
         let Some(services) = self.0.as_deref() else {
-            return refused(LinkRefusal::CentralUnavailable);
+            return Err(LinkRefusal::CentralUnavailable);
         };
         // The Router's readiness comes first: a Router that is not enrolled or not ready cannot
         // judge the caller, so it must not answer "unknown caller".
-        if let Err(code) = services.central.check_available() {
-            return refused(code);
-        }
-        let caller = match services.admission.admit(Some(caller)).await {
-            Ok(caller) => caller,
-            Err(refusal) => return refused(admission_refusal(refusal)),
-        };
-        let payload = match payload_for(services) {
-            Ok(payload) => payload,
-            Err(code) => return refused(code),
-        };
-        match services.central.submit(&caller, payload).await {
-            Ok(submission) => answered(submission),
-            Err(code) => refused(code),
-        }
+        services.central.check_available()?;
+        let caller = services
+            .admission
+            .admit(Some(caller))
+            .await
+            .map_err(admission_refusal)?;
+        Ok((services, caller))
+    }
+}
+
+/// Builds the one payload for an admitted caller and submits it.
+async fn send(
+    services: &LinkToolServices,
+    caller: &AdmittedLocalSession,
+    payload_for: impl FnOnce(&LinkToolServices) -> Result<CentralToolPayload, LinkRefusal>,
+) -> LinkToolResult {
+    let payload = match payload_for(services) {
+        Ok(payload) => payload,
+        Err(code) => return refused(code),
+    };
+    match services.central.submit(caller, payload).await {
+        Ok(submission) => answered(submission),
+        Err(code) => refused(code),
     }
 }
 
@@ -237,8 +341,14 @@ fn admission_refusal(refusal: MessageToolRefusal) -> LinkRefusal {
 #[path = "link_tool_list_test.rs"]
 mod list_tests;
 #[cfg(test)]
+#[path = "link_tool_own_posts_test.rs"]
+mod own_posts_tests;
+#[cfg(test)]
 #[path = "link_tool_show_test.rs"]
 mod show_tests;
+#[cfg(test)]
+#[path = "link_tool_status_test.rs"]
+mod status_tests;
 #[cfg(test)]
 #[path = "link_tool_test_fixture.rs"]
 mod test_fixture;

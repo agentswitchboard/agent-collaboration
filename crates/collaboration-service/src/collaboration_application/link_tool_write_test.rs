@@ -1,5 +1,5 @@
-//! `thread_resolve` and `thread_leave`: each is one immediate write carrying the caller's own
-//! request ID unchanged, or a fresh UUIDv7 stamped from the injected clock.
+//! `thread_resolve`, `thread_leave` and `thread_post`: each is one write carrying the caller's
+//! own request ID unchanged, or a fresh UUIDv7 stamped from the injected clock.
 use std::sync::Arc;
 
 use collaboration_protocol::central_tool_port::{
@@ -7,7 +7,7 @@ use collaboration_protocol::central_tool_port::{
 };
 use collaboration_protocol::link_tool_result::{LinkRefusal, LinkToolResult};
 use collaboration_protocol::thread_write_tools::{
-    PostText, ThreadLeaveArguments, ThreadResolveArguments,
+    Addressee, PostText, ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
 };
 use collaboration_protocol::workspace_tools::{ThreadId, WorkspaceId};
 use hegel::generators as gs;
@@ -197,6 +197,79 @@ fn thread_leave_submits_one_leave_under_the_right_id(case: hegel::TestCase) {
         assert_eq!(output.text, format!("Updated: thread {thread}\nChange: 5"));
     } else {
         assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+    }
+}
+
+#[hegel::test(test_cases = 100)]
+fn thread_post_submits_one_post_under_the_right_id_and_reports_its_outbox_mark(
+    case: hegel::TestCase,
+) {
+    // Arrange
+    let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
+    let thread: ThreadId = draw_id(&case, "019f0000-0000-7000-8001");
+    let text = case.draw(
+        gs::text()
+            .alphabet("abcdefghijklmnopqrstuvwxyz .")
+            .min_size(1)
+            .max_size(80),
+    );
+    let addressees: Vec<Addressee> = if case.draw(gs::booleans()) {
+        vec![Addressee::Actor {
+            actor_identity_id: draw_id(&case, "019f0000-0000-7000-8009"),
+        }]
+    } else {
+        vec![]
+    };
+    let requested = draw_requested(&case);
+    let (clock_millis, clock) = draw_clock(&case);
+    let echo: RequestId = draw_id(&case, "019f0000-0000-7000-8008");
+    let flush_at = "2026-11-28T12:01:00Z".parse().unwrap();
+    let mut answers = write_answers(&thread, &echo);
+    answers.push((
+        Ok(CentralSubmission::InOutbox {
+            request_id: echo.clone(),
+            flush_at,
+        }),
+        true,
+    ));
+    let (answer, success) = pick(&case, answers);
+    let port = Arc::new(FakeCentralToolPort::answering([answer.clone()]));
+    let input = ThreadPostArguments {
+        caller_session_id: CALLER.parse().unwrap(),
+        workspace_id: workspace.clone(),
+        thread_id: thread.clone(),
+        body: PostText::try_from(text.clone()).unwrap(),
+        addressees: addressees.clone(),
+        request_id: requested.clone(),
+    };
+
+    // Act
+    let output = run(link_tools_at(port.clone(), clock).post_to_thread(input));
+
+    // Assert
+    let (sent, payload) = submitted_write(&port);
+    assert_write_id(&sent, requested.as_ref(), clock_millis);
+    assert_eq!(
+        payload,
+        CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id: Some(sent),
+            workspace_id: Some(workspace),
+            operation: WorkspaceOperation::ThreadPost {
+                thread_id: thread,
+                body: PostText::try_from(text).unwrap(),
+                addressees,
+            },
+        })
+    );
+    assert_eq!(output.result, expected_result(answer.clone()));
+    assert_eq!(output.result.succeeded(), success, "{output:?}");
+    if matches!(answer, Ok(CentralSubmission::InOutbox { .. })) {
+        assert_eq!(
+            output.text,
+            format!(
+                "In outbox as request {echo}; it leaves this Mac at 2026-11-28T12:01:00+00:00. Check it with request_status."
+            )
+        );
     }
 }
 

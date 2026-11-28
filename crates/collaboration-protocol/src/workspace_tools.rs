@@ -22,6 +22,8 @@ pub const WORKSPACE_CLI_HELP: &str = concat!(
     "  work-trail show --workspace-id UUID PROJECT_ID [--tag TAG]... [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
     "  thread resolve --workspace-id UUID THREAD_ID --reason TEXT [--request-id UUID] [--json]\n",
     "  thread leave --workspace-id UUID THREAD_ID [--request-id UUID] [--json]\n",
+    "  thread post --workspace-id UUID THREAD_ID --body TEXT [--addressee JSON]... [--request-id UUID] [--json]\n",
+    "  request status REQUEST_ID [--workspace-id UUID] [--json]\n",
     "  workspace list [--include-archived] [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
 );
 

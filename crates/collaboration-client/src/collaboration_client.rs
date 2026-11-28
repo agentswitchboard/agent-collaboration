@@ -11,7 +11,10 @@ use collaboration_protocol::message_tools::{
     MessageInboxArguments, MessageInboxPage, MessageSendArguments, MessageSendOutcome,
     MessageStatusArguments, MessageToolResult, MessageWriteStatus,
 };
-use collaboration_protocol::thread_write_tools::{ThreadLeaveArguments, ThreadResolveArguments};
+use collaboration_protocol::outgoing_write_tools::RequestStatusArguments;
+use collaboration_protocol::thread_write_tools::{
+    ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
+};
 use collaboration_protocol::workspace_list_tools::{
     PostListArguments, PostSearchArguments, ThreadListArguments, WorkTrailShowArguments,
     WorkspaceListArguments,
@@ -214,6 +217,24 @@ impl CollaborationClient {
         arguments: ThreadLeaveArguments,
     ) -> Result<LinkToolOutput, ClientError> {
         self.link_call("thread_leave", &arguments).await
+    }
+
+    /// Posts to one thread through this Mac's outbox; a refusal arrives as the same typed
+    /// output.
+    pub async fn thread_post(
+        &self,
+        arguments: ThreadPostArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("thread_post", &arguments).await
+    }
+
+    /// Reads what became of one of the caller's own writes; a refusal arrives as the same
+    /// typed output.
+    pub async fn request_status(
+        &self,
+        arguments: RequestStatusArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("request_status", &arguments).await
     }
 
     /// Lists one page of the workspaces this Mac may serve; a refusal arrives as the same typed

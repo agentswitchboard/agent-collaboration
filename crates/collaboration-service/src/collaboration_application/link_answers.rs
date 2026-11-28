@@ -10,11 +10,15 @@ use collaboration_protocol::link_tool_result::{
     InvalidRequestReason, LinkRefusal, LinkToolOutput, LinkToolResult, MessageCallerRefusal,
     MessageFrontRefusal, RemovedField,
 };
+use collaboration_protocol::outgoing_write_tools::OwnPendingPosts;
 use item_wording::{item_view_text, page_text};
+use outgoing_wording::{own_pending_posts_text, request_status_text};
 use workspace_refusal_wording::{mail_refusal, workspace_refusal};
 
 #[path = "link_answers_items.rs"]
 mod item_wording;
+#[path = "link_answers_outgoing.rs"]
+mod outgoing_wording;
 #[path = "link_answers_refusals.rs"]
 mod workspace_refusal_wording;
 
@@ -42,7 +46,33 @@ impl Wording {
 #[must_use]
 pub fn link_tool_output(result: LinkToolResult) -> LinkToolOutput {
     let text = link_tool_text(&result);
-    LinkToolOutput { result, text }
+    LinkToolOutput {
+        result,
+        own_pending_posts: None,
+        text,
+    }
+}
+
+/// A thread read's result with the caller's own pending posts beside it: Central's answer
+/// first, then the posts on their way, when there are any or they could not be read.
+#[must_use]
+pub fn read_output_with_own_posts(
+    result: LinkToolResult,
+    own_pending_posts: OwnPendingPosts,
+) -> LinkToolOutput {
+    let mut text = link_tool_text(&result);
+    if let Some(pending) = own_pending_posts_text(&own_pending_posts) {
+        text = format!(
+            "{text}
+
+{pending}"
+        );
+    }
+    LinkToolOutput {
+        result,
+        own_pending_posts: Some(own_pending_posts),
+        text,
+    }
 }
 
 fn link_tool_text(result: &LinkToolResult) -> String {
@@ -61,7 +91,7 @@ fn link_tool_text(result: &LinkToolResult) -> String {
             request_id,
             flush_at,
         } => format!(
-            "In outbox as request {request_id}; it leaves this Mac at {}.",
+            "In outbox as request {request_id}; it leaves this Mac at {}. Check it with request_status.",
             flush_at.to_rfc3339()
         ),
         LinkToolResult::Uncertain { request_id } => Wording::new(
@@ -75,6 +105,7 @@ fn link_tool_text(result: &LinkToolResult) -> String {
         )
         .sentence(),
         LinkToolResult::Refused { code } => refusal_wording(code).sentence(),
+        LinkToolResult::Status { request_id, status } => request_status_text(request_id, status),
     }
 }
 

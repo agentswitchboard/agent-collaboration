@@ -6242,6 +6242,7 @@ dependencies = [
  "futures-util",
  "hegeltest",
  "router-clock",
+ "runtime-primitives",
  "serde",
  "state-machine-core",
  "switchboard-central-link",

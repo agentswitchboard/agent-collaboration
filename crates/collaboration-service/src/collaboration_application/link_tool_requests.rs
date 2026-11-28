@@ -2,7 +2,9 @@
 use collaboration_protocol::central_tool_port::{
     ItemRef, ListQuery, RequestId, WorkspaceOperation, WorkspaceRequest,
 };
-use collaboration_protocol::thread_write_tools::{ThreadLeaveArguments, ThreadResolveArguments};
+use collaboration_protocol::thread_write_tools::{
+    ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
+};
 use collaboration_protocol::workspace_list_tools::{
     PostListArguments, PostSearchArguments, ThreadListArguments, WorkTrailShowArguments,
     WorkspaceListArguments,
@@ -146,6 +148,22 @@ pub(super) fn thread_leave_request(
         request_id,
         WorkspaceOperation::LeaveThread {
             thread_id: input.thread_id,
+        },
+    )
+}
+
+/// `thread_post`: one ThreadPost; the link keeps it in the outbox for the next minute mark.
+pub(super) fn thread_post_request(
+    input: ThreadPostArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::ThreadPost {
+            thread_id: input.thread_id,
+            body: input.body,
+            addressees: input.addressees,
         },
     )
 }

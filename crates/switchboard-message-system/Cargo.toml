@@ -34,6 +34,7 @@ workspace-model.workspace = true
 
 [dev-dependencies]
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+runtime-primitives.workspace = true
 
 [[test]]
 name = "integration"

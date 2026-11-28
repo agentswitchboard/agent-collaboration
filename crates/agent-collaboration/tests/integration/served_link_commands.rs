@@ -26,13 +26,13 @@ use collaboration_service::{
 };
 use serde_json::{Value, json};
 
-const MACHINE: &str = "019a0000-0000-7000-8000-000000000091";
-const WORKSPACE: &str = "019a0000-0000-7000-8000-000000000092";
-const ITEM: &str = "019a0000-0000-7000-8000-000000000093";
+pub(super) const MACHINE: &str = "019a0000-0000-7000-8000-000000000091";
+pub(super) const WORKSPACE: &str = "019a0000-0000-7000-8000-000000000092";
+pub(super) const ITEM: &str = "019a0000-0000-7000-8000-000000000093";
 const OTHER: &str = "019a0000-0000-7000-8000-000000000094";
-const READER: &str = "board-reader";
+pub(super) const READER: &str = "board-reader";
 
-struct OneKnownSession;
+pub(super) struct OneKnownSession;
 
 impl MessageSessionDirectory for OneKnownSession {
     fn lookup<'lookup>(
@@ -48,7 +48,11 @@ impl MessageSessionDirectory for OneKnownSession {
 }
 
 #[expect(clippy::unwrap_used, reason = "the CLI fixture must execute")]
-async fn run_cli(directory: &Path, caller: &str, arguments: &[&str]) -> (Option<i32>, Vec<u8>) {
+pub(super) async fn run_cli(
+    directory: &Path,
+    caller: &str,
+    arguments: &[&str],
+) -> (Option<i32>, Vec<u8>) {
     let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
         .args(arguments)
         .arg("--service-directory")
@@ -73,7 +77,7 @@ fn central_answer(result: &Value) -> CentralSubmission {
     )
 }
 
-fn answered(result: &Value) -> ScriptedCentralOutcome {
+pub(super) fn answered(result: &Value) -> ScriptedCentralOutcome {
     Ok(central_answer(result))
 }
 
@@ -81,7 +85,7 @@ fn answered(result: &Value) -> ScriptedCentralOutcome {
 /// by Central exits 3 with the same typed output, an unknown caller exits 3 before Central, and
 /// every call sends `payload` for the admitted caller.
 #[expect(clippy::unwrap_used, reason = "the served fixture must start")]
-async fn assert_command_contract(
+pub(super) async fn assert_command_contract(
     command: &[&str],
     done: &Value,
     done_text: &str,

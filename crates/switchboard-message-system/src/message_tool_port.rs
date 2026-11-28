@@ -240,7 +240,7 @@ fn submit_refusal(reason: SubmitRefusal) -> MessageSubmitRefusal {
     }
 }
 
-fn write_refusal(reason: OutboxRefusal) -> MessageWriteRefusal {
+pub(crate) fn write_refusal(reason: OutboxRefusal) -> MessageWriteRefusal {
     match reason {
         OutboxRefusal::Local(LocalOutboxRefusal::RequestIdConflict) => {
             MessageWriteRefusal::RequestIdConflict

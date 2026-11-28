@@ -10,7 +10,8 @@ use collaboration_client::protocol::link_tool_result::{LinkToolOutput, RemovedFi
 
 use crate::link_command_runner::print_output;
 use crate::{
-    post_commands, project_commands, thread_commands, work_trail_commands, workspace_commands,
+    post_commands, project_commands, request_commands, thread_commands, work_trail_commands,
+    workspace_commands,
 };
 
 /// One carried command: its verb and the removed inputs its tool refuses by name.
@@ -51,6 +52,11 @@ const LINK_COMMAND_GROUPS: &[LinkCommandGroup] = &[
         name: "workspace",
         commands: workspace_commands::WORKSPACE_COMMANDS,
         run: workspace_commands::run_workspace_command,
+    },
+    LinkCommandGroup {
+        name: "request",
+        commands: request_commands::REQUEST_COMMANDS,
+        run: request_commands::run_request_command,
     },
 ];
 

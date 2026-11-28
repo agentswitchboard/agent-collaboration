@@ -3,7 +3,8 @@ use std::ffi::OsString;
 
 use clap::{Args, Parser, Subcommand};
 use collaboration_client::protocol::thread_write_tools::{
-    PostText, RequestId, ThreadLeaveArguments, ThreadResolveArguments,
+    Addressee, PostText, RequestId, ThreadLeaveArguments, ThreadPostArguments,
+    ThreadResolveArguments,
 };
 use collaboration_client::protocol::workspace_list_tools::{AreaId, ThreadListArguments};
 use collaboration_client::protocol::workspace_tools::{ThreadId, ThreadShowArguments, WorkspaceId};
@@ -32,6 +33,10 @@ pub(crate) const THREAD_COMMANDS: &[LinkCommand] = &[
         verb: "leave",
         removed_inputs: ThreadLeaveArguments::REMOVED_INPUTS,
     },
+    LinkCommand {
+        verb: "post",
+        removed_inputs: ThreadPostArguments::REMOVED_INPUTS,
+    },
 ];
 
 #[derive(Parser)]
@@ -57,6 +62,8 @@ enum ThreadCommand {
     Resolve(ResolveArguments),
     /// Leave one thread. Leaving neither resolves nor hands it over.
     Leave(LeaveArguments),
+    /// Post to one thread; the post waits in this Mac's outbox for the next minute mark.
+    Post(PostArguments),
 }
 
 #[derive(Args)]
@@ -98,6 +105,22 @@ struct LeaveArguments {
     #[arg(long)]
     workspace_id: WorkspaceId,
     thread_id: ThreadId,
+    /// Your own write ID, for a safe resend within 24 hours.
+    #[arg(long)]
+    request_id: Option<RequestId>,
+}
+
+#[derive(Args)]
+struct PostArguments {
+    #[arg(long)]
+    workspace_id: WorkspaceId,
+    thread_id: ThreadId,
+    /// The post's text.
+    #[arg(long, value_parser = parse_post_text)]
+    body: PostText,
+    /// One addressee as JSON, such as {"kind":"actor","actorIdentityId":"UUID"}; repeat for more.
+    #[arg(long = "addressee", value_parser = parse_addressee)]
+    addressees: Vec<Addressee>,
     /// Your own write ID, for a safe resend within 24 hours.
     #[arg(long)]
     request_id: Option<RequestId>,
@@ -153,9 +176,25 @@ pub(crate) fn run_thread_command(arguments: Vec<OsString>) -> i32 {
             },
             |client, input| async move { client.thread_leave(input).await },
         ),
+        ThreadCommand::Post(post) => run_link_call(
+            args.options,
+            |caller_session_id| ThreadPostArguments {
+                caller_session_id,
+                workspace_id: post.workspace_id,
+                thread_id: post.thread_id,
+                body: post.body,
+                addressees: post.addressees,
+                request_id: post.request_id,
+            },
+            |client, input| async move { client.thread_post(input).await },
+        ),
     }
 }
 
 fn parse_post_text(value: &str) -> Result<PostText, String> {
     PostText::try_from(value.to_owned()).map_err(|error| error.to_string())
+}
+
+fn parse_addressee(value: &str) -> Result<Addressee, String> {
+    serde_json::from_str(value).map_err(|error| error.to_string())
 }

@@ -5,7 +5,7 @@
 //! the message unit's own port, so a local tool never gains a path to Central.
 use std::{future::Future, pin::Pin};
 
-pub use central_link_protocol::ReplyPayload;
+pub use central_link_protocol::{ReplyPayload, RequestScope};
 pub use workspace_ids::{AdmittedLocalSession, RequestId};
 pub use workspace_model::{
     Addressee, ChangePosition, DeliverableRole, ItemRef, ItemView, ListCursor, ListQuery,
@@ -20,6 +20,7 @@ pub use workspace_model::{
 };
 
 use crate::link_tool_result::LinkRefusal;
+use crate::outgoing_write_tools::{PendingThreadPost, RequestStatus};
 
 /// The request a tool hands to Central, one variant per path the link carries.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -53,6 +54,14 @@ pub enum CentralSubmission {
 pub type CentralToolFuture<'call> =
     Pin<Box<dyn Future<Output = Result<CentralSubmission, LinkRefusal>> + Send + 'call>>;
 
+/// The port resolves one status read of the caller's own write.
+pub type CentralStatusFuture<'call> =
+    Pin<Box<dyn Future<Output = Result<RequestStatus, LinkRefusal>> + Send + 'call>>;
+
+/// The port resolves the caller's own thread posts its outbox still accounts for.
+pub type CentralPendingPostsFuture<'call> =
+    Pin<Box<dyn Future<Output = Result<Vec<PendingThreadPost>, LinkRefusal>> + Send + 'call>>;
+
 /// Submits one request for an admitted local session; the only way a tool reaches Central.
 pub trait CentralToolPort: Send + Sync {
     /// Whether the link can take a request now; checked before the caller is admitted, so a
@@ -64,4 +73,20 @@ pub trait CentralToolPort: Send + Sync {
         caller: &'call AdmittedLocalSession,
         payload: CentralToolPayload,
     ) -> CentralToolFuture<'call>;
+
+    /// What became of the caller's own write with this request ID in this scope: from this
+    /// Mac's outbox, or from Central's retained answer. Another caller's write is not found.
+    fn request_status<'call>(
+        &'call self,
+        caller: &'call AdmittedLocalSession,
+        request_id: RequestId,
+        scope: RequestScope,
+    ) -> CentralStatusFuture<'call>;
+
+    /// The caller's own thread posts this Mac's outbox still accounts for, oldest first;
+    /// never another caller's, and never a direct message.
+    fn pending_thread_posts<'call>(
+        &'call self,
+        caller: &'call AdmittedLocalSession,
+    ) -> CentralPendingPostsFuture<'call>;
 }

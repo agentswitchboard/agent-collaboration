@@ -10,12 +10,17 @@ use crate::central_tool_port::{
     CentralMailResult, ReplyPayload, RequestId, Timestamp, WorkspaceReply, WorkspaceResult,
 };
 pub use crate::message_tools::{MessageCallerRefusal, MessageFrontRefusal};
+use crate::outgoing_write_tools::{OwnPendingPosts, RequestStatus};
 
 /// The wire shape of a Central-backed tool's answer.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LinkToolOutput {
     pub result: LinkToolResult,
+    /// The caller's own posts still on their way, on the thread reads that list them
+    /// (`thread_show` and `post_list`) once the caller is admitted; absent on every other tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_pending_posts: Option<OwnPendingPosts>,
     pub text: String,
 }
 
@@ -41,11 +46,16 @@ pub enum LinkToolResult {
     ReadAnswerLost,
     /// Nothing reached Central, or the link refused the request before it was sent.
     Refused { code: LinkRefusal },
+    /// What became of one of the caller's own writes (`request_status`).
+    Status {
+        request_id: RequestId,
+        status: RequestStatus,
+    },
 }
 
 impl LinkToolResult {
-    /// Only Central's done answer and an outbox receipt are successes; every other answer is
-    /// a tool error that still carries this typed result.
+    /// Only Central's done answer, an outbox receipt and a status that was read are successes;
+    /// every other answer is a tool error that still carries this typed result.
     #[must_use]
     pub fn succeeded(&self) -> bool {
         match self {
@@ -67,6 +77,7 @@ impl LinkToolResult {
                 },
             },
             Self::InOutbox { .. } => true,
+            Self::Status { status, .. } => status.was_read(),
             Self::Uncertain { .. } | Self::ReadAnswerLost | Self::Refused { .. } => false,
         }
     }
@@ -194,6 +205,7 @@ impl LinkToolOutput {
             result: LinkToolResult::Refused {
                 code: LinkRefusal::RemovedInput { field },
             },
+            own_pending_posts: None,
             text: format!("{state}. {next_step}"),
         }
     }

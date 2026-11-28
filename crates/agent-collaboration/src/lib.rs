@@ -50,6 +50,7 @@ mod link_command_runner;
 mod list_page_arguments;
 mod post_commands;
 mod project_commands;
+mod request_commands;
 mod thread_commands;
 mod work_trail_commands;
 mod workspace_commands;

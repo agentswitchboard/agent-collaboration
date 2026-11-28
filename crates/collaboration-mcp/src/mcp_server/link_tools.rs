@@ -6,9 +6,12 @@ use std::future::Future;
 use collaboration_protocol::link_tool_result::{
     LinkRefusal, LinkToolArguments, LinkToolOutput, LinkToolResult,
 };
+use collaboration_protocol::outgoing_write_tools::{
+    REQUEST_STATUS_DESCRIPTION, RequestStatusArguments,
+};
 use collaboration_protocol::thread_write_tools::{
-    THREAD_LEAVE_DESCRIPTION, THREAD_RESOLVE_DESCRIPTION, ThreadLeaveArguments,
-    ThreadResolveArguments,
+    THREAD_LEAVE_DESCRIPTION, THREAD_POST_DESCRIPTION, THREAD_RESOLVE_DESCRIPTION,
+    ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
 };
 use collaboration_protocol::workspace_list_tools::{
     POST_LIST_DESCRIPTION, POST_SEARCH_DESCRIPTION, PostListArguments, PostSearchArguments,
@@ -120,6 +123,24 @@ impl CollaborationMcpServer {
         let tools = self.application.link_tools();
         answer(input, |input| tools.list_workspaces(input)).await
     }
+
+    #[tool(name = "thread_post", description = THREAD_POST_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn thread_post(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ThreadPostArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.post_to_thread(input)).await
+    }
+
+    #[tool(name = "request_status", description = REQUEST_STATUS_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn request_status(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<RequestStatusArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.request_status(input)).await
+    }
 }
 
 /// Runs the tool on decoded input, or words the decoding refusal, then converts the answer.
@@ -179,6 +200,9 @@ impl<'de, Arguments: LinkToolArguments> Deserialize<'de> for DecodedLinkInput<Ar
 #[cfg(test)]
 #[path = "link_tools_list_test.rs"]
 mod list_tests;
+#[cfg(test)]
+#[path = "link_tools_outgoing_test.rs"]
+mod outgoing_tests;
 #[cfg(test)]
 #[path = "link_tools_show_test.rs"]
 mod show_tests;

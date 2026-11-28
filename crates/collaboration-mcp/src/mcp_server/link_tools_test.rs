@@ -82,13 +82,19 @@ async fn thread_show_is_a_success_only_for_central_s_done_answer() {
     assert_ne!(done.is_error, Some(true), "{done:?}");
     assert_eq!(
         done.structured_content,
-        Some(json!({"result":{"state":"answered","reply":reply(&found)},"text":SHOWN_THREAD}))
+        Some(json!({"result":{"state":"answered","reply":reply(&found)},
+            "ownPendingPosts":{"state":"listed","posts":[]},"text":SHOWN_THREAD}))
     );
     assert_eq!(text_of(&done), SHOWN_THREAD);
     for ((expected, _), error) in failing.iter().zip(errors) {
         assert_eq!(error.is_error, Some(true), "{expected}");
         let structured = error.structured_content.clone().unwrap();
         assert_eq!(structured["result"], *expected);
+        assert_eq!(
+            structured["ownPendingPosts"],
+            json!({"state":"listed","posts":[]}),
+            "every answer after admission lists the caller's pending posts: {expected}"
+        );
         let text = structured["text"].as_str().unwrap();
         assert!(text.len() > "Central answered.".len(), "{expected}: {text}");
         assert_eq!(text_of(&error), text, "the content text is the typed text");

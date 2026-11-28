@@ -8,7 +8,8 @@ use collaboration_protocol::workspace_list_tools::{
 use serde_json::{Value, json};
 
 use super::test_fixture::{
-    READER, WORKSPACE, assert_refused_before_central, assert_success_only_for_done, with, without,
+    READER, WORKSPACE, assert_refused_before_central, assert_success_only_for_done,
+    assert_success_only_for_done_with_own_posts, with, without,
 };
 
 const AREA: &str = "019a0000-0000-7000-8000-000000000069";
@@ -135,7 +136,7 @@ async fn thread_list_refuses_removed_invalid_and_unadmitted_input_before_central
 #[tokio::test]
 async fn post_list_is_a_success_only_for_central_s_done_answer() {
     let (done, text) = post_page();
-    assert_success_only_for_done(
+    assert_success_only_for_done_with_own_posts(
         "post_list",
         post_list_args(),
         &done,
@@ -145,6 +146,7 @@ async fn post_list_is_a_success_only_for_central_s_done_answer() {
                 thread_id: AREA.parse().unwrap(),
             },
         }),
+        Some(json!({"state":"listed","posts":[]})),
     )
     .await;
 }
