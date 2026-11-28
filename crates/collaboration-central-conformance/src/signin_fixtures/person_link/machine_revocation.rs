@@ -37,12 +37,13 @@ pub enum RevokeCallCase {
     OtherOrganization,
 }
 
+/// Returns the operation id of the call that revoked, for the audit readback.
 pub async fn check_machine_revoke(
     fixture: PersonLinkFixture<'_>,
     enrollment: &str,
     case: RevokeCallCase,
     post: impl AsyncFn(&str, &Value, Vec<(&'static str, String)>) -> Result<(u16, Vec<u8>)>,
-) -> Result<()> {
+) -> Result<String> {
     let organization = fixture.organization;
     install_floors(organization, &post).await?;
     let mut person = Person::owner(organization, NOW_SECONDS)?;
@@ -123,7 +124,7 @@ pub async fn check_machine_revoke(
             expect_pong(&mut machine).await?;
         }
     }
-    Ok(())
+    Ok(operation)
 }
 
 async fn expect_revoked_close(machine: &mut WebSocket, label: &str) -> Result<()> {
@@ -239,4 +240,106 @@ pub fn check_revocation_readback(
         return Err(format!("revocation must commit once for the acting person: {after:?}").into());
     }
     Ok(())
+}
+
+/// Every change record the acting person wrote with `machine:revoke`, bound
+/// to the person's id.
+pub const REVOCATION_AUDIT: &str = "SELECT request_id,kind,target_id,workspace_id,allowance_state FROM signin_change_records WHERE actor_person_id=? AND permission_checked='machine:revoke' ORDER BY request_id";
+
+/// A revocation writes one `machineRevoked` record for the enrollment and one
+/// withdrawn `machineAllowanceChanged` record for each allowance that was
+/// active before, each keyed by the submitted operation id. A refusal writes
+/// none.
+pub fn check_revocation_audit(
+    case: RevokeCallCase,
+    operation: &str,
+    enrollment: &str,
+    before: &[Vec<central_storage::SqlValue>],
+    audit: &[Vec<central_storage::SqlValue>],
+) -> Result<()> {
+    use central_storage::SqlValue;
+    if !case.revokes() {
+        if !audit.is_empty() {
+            return Err(format!("a refused revoke wrote change records: {audit:?}").into());
+        }
+        return Ok(());
+    }
+    let [row] = before else {
+        return Err("the fixture enrollment was not read before the revocation".into());
+    };
+    let Some(SqlValue::Text(active)) = row.get(1) else {
+        return Err("the active allowances were not read before the revocation".into());
+    };
+    let workspaces: Vec<String> = serde_json::from_str(active)?;
+    if workspaces.is_empty() {
+        return Err("the fixture machine held no allowance to withdraw".into());
+    }
+    let mut expected = vec![vec![
+        SqlValue::Text(format!("{operation}:machineRevoked:{enrollment}")),
+        SqlValue::Text("machineRevoked".into()),
+        SqlValue::Text(enrollment.to_owned()),
+        SqlValue::Null,
+        SqlValue::Null,
+    ]];
+    let mut withdrawn = Vec::new();
+    for workspace in &workspaces {
+        let request = format!("{operation}:machineAllowanceChanged:{workspace}");
+        let Some(found) = audit
+            .iter()
+            .find(|row| row.first() == Some(&SqlValue::Text(request.clone())))
+        else {
+            return Err(format!("no withdrawn allowance record for {workspace}: {audit:?}").into());
+        };
+        if found.get(1) != Some(&SqlValue::Text("machineAllowanceChanged".into()))
+            || found.get(3) != Some(&SqlValue::Text(workspace.clone()))
+            || found.get(4) != Some(&SqlValue::Text("withdrawn".into()))
+        {
+            return Err(format!("the allowance record for {workspace} is wrong: {found:?}").into());
+        }
+        withdrawn.push(found.clone());
+    }
+    expected.extend(withdrawn);
+    // The readback orders by request id.
+    expected.sort_by_key(|row| match row.first() {
+        Some(SqlValue::Text(request)) => request.clone(),
+        _ => String::new(),
+    });
+    if audit != expected.as_slice() {
+        return Err(format!("unexpected revocation change records: {audit:?}").into());
+    }
+    Ok(())
+}
+
+/// The workspace the seeded machine is allowed into before a revocation.
+pub const REVOKED_MACHINE_WORKSPACE: &str = "019f0000-0000-7000-8000-00000000c9a1";
+
+/// Gives the fixture machine one active allowance so the revocation has an
+/// allowance to withdraw. Run it before the first readback.
+#[must_use]
+pub fn revocation_allowance_seed(machine_id: &str) -> central_storage::StatementBatch {
+    use central_storage::{
+        AlarmUpdate, GuardedStatement, RowExpectation, SqlValue, Statement, StatementBatch,
+    };
+    StatementBatch {
+        statements: vec![
+            GuardedStatement {
+                statement: Statement {
+                    sql: "INSERT INTO directory_workspaces(workspace_id,name,description,state,created_at,updated_at) VALUES (?1,'Revoked machine workspace','','active','1970-01-01T00:00:00Z','1970-01-01T00:00:00Z')",
+                    args: vec![SqlValue::Text(REVOKED_MACHINE_WORKSPACE.to_owned())],
+                },
+                expect: RowExpectation::Exactly(1),
+            },
+            GuardedStatement {
+                statement: Statement {
+                    sql: crate::REPLACE_FIXTURE_ALLOWANCES_SQL,
+                    args: vec![
+                        SqlValue::Text(format!("[\"{REVOKED_MACHINE_WORKSPACE}\"]")),
+                        SqlValue::Text(machine_id.to_owned()),
+                    ],
+                },
+                expect: RowExpectation::Exactly(1),
+            },
+        ],
+        alarm: AlarmUpdate::Unchanged,
+    }
 }

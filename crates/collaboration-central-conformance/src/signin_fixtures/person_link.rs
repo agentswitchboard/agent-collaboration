@@ -16,7 +16,8 @@ mod create_workspace;
 pub use create_workspace::{CreateCallCase, check_workspace_create};
 mod machine_revocation;
 pub use machine_revocation::{
-    REVOCATION_READBACK, RevokeCallCase, check_machine_revoke, check_revocation_readback,
+    REVOCATION_AUDIT, REVOCATION_READBACK, RevokeCallCase, check_machine_revoke,
+    check_revocation_audit, check_revocation_readback, revocation_allowance_seed,
 };
 
 const REVISIONS: &str = "/internal/organization-authorization-revisions";

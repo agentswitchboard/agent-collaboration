@@ -1,14 +1,15 @@
 //! A person revokes a machine's enrollment on the Worker person socket.
 
-use super::{Fixture, ORGANIZATION, person_admission::person_link_url};
+use super::{Fixture, ORGANIZATION, fixture::MACHINE_ID, person_admission::person_link_url};
 use central_storage::{SqlValue, Statement};
 use collaboration_central_conformance::{
     ConformanceResult,
     signin_fixtures::{
         OWNER,
         person_link::{
-            PersonLinkFixture, REVOCATION_READBACK, RevokeCallCase, check_machine_revoke,
-            check_revocation_readback,
+            PersonLinkFixture, REVOCATION_AUDIT, REVOCATION_READBACK, RevokeCallCase,
+            check_machine_revoke, check_revocation_audit, check_revocation_readback,
+            revocation_allowance_seed,
         },
     },
 };
@@ -23,10 +24,19 @@ async fn check_revoke(case: RevokeCallCase) -> ConformanceResult<()> {
         ],
     };
     let result = async {
+        if !matches!(
+            fixture
+                .runtime()
+                .run_batch(revocation_allowance_seed(MACHINE_ID))
+                .await?,
+            central_storage::BatchOutcome::Applied { .. }
+        ) {
+            return Err("the allowance seed was not applied".into());
+        }
         let before = fixture.runtime().read(readback()).await?.rows;
         let machine_url = fixture.link_url(ORGANIZATION);
         let person_url = person_link_url(fixture.host.public_origin());
-        check_machine_revoke(
+        let operation = check_machine_revoke(
             PersonLinkFixture {
                 client: &fixture.client,
                 person_url: &person_url,
@@ -50,7 +60,22 @@ async fn check_revoke(case: RevokeCallCase) -> ConformanceResult<()> {
         )
         .await?;
         let after = fixture.runtime().read(readback()).await?.rows;
-        check_revocation_readback(case, &before, &after)
+        let audit = fixture
+            .runtime()
+            .read(Statement {
+                sql: REVOCATION_AUDIT,
+                args: vec![SqlValue::Text(OWNER.to_owned())],
+            })
+            .await?
+            .rows;
+        check_revocation_readback(case, &before, &after)?;
+        check_revocation_audit(
+            case,
+            &operation,
+            fixture.enrollment.as_str(),
+            &before,
+            &audit,
+        )
     }
     .await;
     fixture.close().await?;
