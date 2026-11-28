@@ -109,3 +109,21 @@ pub struct WorkTrailShowArguments {
 impl LinkToolArguments for WorkTrailShowArguments {
     const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
 }
+
+pub const WORKSPACE_LIST_DESCRIPTION: &str = "List one page of the workspaces Central allows this Mac to serve. includeArchived adds archived ones. Pass cursor {\"order\":\"newestFirst\"} or {\"order\":\"oldestFirst\"} to start, and the answer's next cursor to continue. Report your current callerSessionId.";
+
+/// The directory read names no workspace: it lists the ones this Mac may serve.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceListArguments {
+    pub caller_session_id: SessionId,
+    /// Also list archived workspaces.
+    #[serde(default)]
+    pub include_archived: bool,
+    pub cursor: ListCursor,
+    pub limit: PageLimit,
+}
+
+impl LinkToolArguments for WorkspaceListArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
+}

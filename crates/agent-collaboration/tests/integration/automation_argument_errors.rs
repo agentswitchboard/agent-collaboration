@@ -2,7 +2,7 @@
 
 /// The groups whose carried commands reach Central-backed tools; their other commands stay
 /// retired, and their own help lists the carried ones.
-const LINK_GROUPS: [&str; 4] = ["thread", "project", "post", "work-trail"];
+const LINK_GROUPS: [&str; 5] = ["thread", "project", "post", "work-trail", "workspace"];
 
 /// Retired command groups paired with an argument they once accepted.
 const RETIRED_GROUP_COMMANDS: [[&str; 2]; 36] = [
@@ -16,7 +16,7 @@ const RETIRED_GROUP_COMMANDS: [[&str; 2]; 36] = [
     ["operation", "show"],
     ["board", "workspace"],
     ["request-effects", "show"],
-    ["workspace", "list"],
+    ["workspace", "create"],
     ["project", "list"],
     ["repository", "list"],
     ["post", "post"],
@@ -229,14 +229,16 @@ fn top_level_help_no_longer_lists_retired_command_groups() {
     assert!(help.contains("  work-trail show "));
     assert!(help.contains("  thread resolve "));
     assert!(help.contains("  thread leave "));
+    assert!(help.contains("  workspace list "));
 }
 
 /// Each link group's carried commands, as its help must list them.
-const LINK_GROUP_COMMANDS: [(&str, &[&str]); 4] = [
+const LINK_GROUP_COMMANDS: [(&str, &[&str]); 5] = [
     ("thread", &["show", "list", "resolve", "leave"]),
     ("project", &["show"]),
     ("post", &["show", "list", "search"]),
     ("work-trail", &["show"]),
+    ("workspace", &["list"]),
 ];
 
 #[test]

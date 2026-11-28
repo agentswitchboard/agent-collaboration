@@ -508,3 +508,24 @@ async fn cli_thread_leave_refuses_to_and_resolve_by_name_before_sending() {
         );
     }
 }
+
+#[tokio::test]
+async fn cli_workspace_list_sends_the_directory_list_with_no_workspace() {
+    assert_command_contract(
+        &["workspace", "list", "--include-archived", "--limit", "9"],
+        &empty_page(),
+        EMPTY_PAGE_TEXT,
+        CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id: None,
+            workspace_id: None,
+            operation: WorkspaceOperation::List {
+                query: ListQuery::Workspaces {
+                    include_archived: true,
+                },
+                cursor: ListCursor::start(ListOrder::NewestFirst),
+                limit: PageLimit::try_from(9).unwrap(),
+            },
+        }),
+    )
+    .await;
+}

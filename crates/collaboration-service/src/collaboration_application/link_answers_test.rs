@@ -472,3 +472,26 @@ fn an_applied_write_states_what_changed_and_its_change_position() {
     );
     assert!(updated.result.succeeded() && unchanged.result.succeeded());
 }
+
+#[test]
+fn a_workspace_states_its_name_state_id_then_its_description_when_it_has_one() {
+    // Arrange
+    let workspace = |description: &str| {
+        shown(
+            json!({"kind":"workspace","item":{"workspaceId":ID,"name":"Operations",
+            "description":description,"state":"active"}}),
+        )
+    };
+
+    // Act
+    let described = link_tool_output(workspace("Shared runbooks"));
+    let bare = link_tool_output(workspace(""));
+
+    // Assert
+    let head = format!("Workspace: Operations\nState: active\nWorkspace ID: {ID}");
+    assert_eq!(
+        described.text,
+        format!("{head}\nDescription: Shared runbooks")
+    );
+    assert_eq!(bare.text, head);
+}

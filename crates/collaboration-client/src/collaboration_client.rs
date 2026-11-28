@@ -14,6 +14,7 @@ use collaboration_protocol::message_tools::{
 use collaboration_protocol::thread_write_tools::{ThreadLeaveArguments, ThreadResolveArguments};
 use collaboration_protocol::workspace_list_tools::{
     PostListArguments, PostSearchArguments, ThreadListArguments, WorkTrailShowArguments,
+    WorkspaceListArguments,
 };
 use collaboration_protocol::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
@@ -213,6 +214,15 @@ impl CollaborationClient {
         arguments: ThreadLeaveArguments,
     ) -> Result<LinkToolOutput, ClientError> {
         self.link_call("thread_leave", &arguments).await
+    }
+
+    /// Lists one page of the workspaces this Mac may serve; a refusal arrives as the same typed
+    /// output.
+    pub async fn workspace_list(
+        &self,
+        arguments: WorkspaceListArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("workspace_list", &arguments).await
     }
 
     /// Calls one Central-backed tool. Its tool errors carry the same typed output, so both a

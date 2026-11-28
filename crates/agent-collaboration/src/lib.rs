@@ -52,6 +52,7 @@ mod post_commands;
 mod project_commands;
 mod thread_commands;
 mod work_trail_commands;
+mod workspace_commands;
 pub use link_command_groups::{is_link_command, run_link_command};
 mod endpoint_commands;
 mod permission_diagnostic_reporting;

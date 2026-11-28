@@ -15,6 +15,7 @@ use collaboration_protocol::message_tools::{MessageToolRefusal, SessionId};
 use collaboration_protocol::thread_write_tools::{ThreadLeaveArguments, ThreadResolveArguments};
 use collaboration_protocol::workspace_list_tools::{
     PostListArguments, PostSearchArguments, ThreadListArguments, WorkTrailShowArguments,
+    WorkspaceListArguments,
 };
 use collaboration_protocol::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
@@ -27,7 +28,7 @@ use super::request_id_mint::mint_request_id;
 use link_tool_requests::{
     post_list_request, post_search_request, post_show_request, project_show_request,
     thread_leave_request, thread_list_request, thread_resolve_request, thread_show_request,
-    work_trail_show_request,
+    work_trail_show_request, workspace_list_request,
 };
 
 #[path = "link_tool_requests.rs"]
@@ -97,6 +98,12 @@ impl LinkToolOperations {
     pub async fn show_work_trail(&self, input: WorkTrailShowArguments) -> LinkToolOutput {
         let caller = input.caller_session_id.clone();
         self.workspace(caller, work_trail_show_request(input)).await
+    }
+
+    /// `workspace_list`: one immediate List of the workspaces this Mac may serve (D79).
+    pub async fn list_workspaces(&self, input: WorkspaceListArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        self.workspace(caller, workspace_list_request(input)).await
     }
 
     /// `thread_resolve`: one immediate ResolveThread whose closing post is the reason (R1, R6).
@@ -241,6 +248,9 @@ mod tests;
 #[cfg(test)]
 #[path = "link_tool_work_trail_test.rs"]
 mod work_trail_tests;
+#[cfg(test)]
+#[path = "link_tool_workspace_test.rs"]
+mod workspace_tests;
 #[cfg(test)]
 #[path = "link_tool_write_test.rs"]
 mod write_tests;

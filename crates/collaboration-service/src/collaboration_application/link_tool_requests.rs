@@ -5,6 +5,7 @@ use collaboration_protocol::central_tool_port::{
 use collaboration_protocol::thread_write_tools::{ThreadLeaveArguments, ThreadResolveArguments};
 use collaboration_protocol::workspace_list_tools::{
     PostListArguments, PostSearchArguments, ThreadListArguments, WorkTrailShowArguments,
+    WorkspaceListArguments,
 };
 use collaboration_protocol::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments, WorkspaceId,
@@ -147,4 +148,20 @@ pub(super) fn thread_leave_request(
             thread_id: input.thread_id,
         },
     )
+}
+
+/// `workspace_list`: one List of the workspace directory. It names no workspace, which
+/// Central requires of this query.
+pub(super) fn workspace_list_request(input: WorkspaceListArguments) -> WorkspaceRequest {
+    WorkspaceRequest {
+        request_id: None,
+        workspace_id: None,
+        operation: WorkspaceOperation::List {
+            query: ListQuery::Workspaces {
+                include_archived: input.include_archived,
+            },
+            cursor: input.cursor,
+            limit: input.limit,
+        },
+    }
 }

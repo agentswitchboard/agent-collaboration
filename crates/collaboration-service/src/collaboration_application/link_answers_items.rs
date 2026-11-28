@@ -2,7 +2,7 @@
 use collaboration_protocol::central_tool_port::{
     Addressee, DeliverableRole, ItemView, ListCursor, MemberRole, NotificationSetting, Post,
     Project, ProjectRole, Thread, ThreadReaderView, ThreadState, WorkLogBody, WorkLogEntry,
-    WorkStatus,
+    WorkStatus, Workspace, WorkspaceState,
 };
 
 use super::done;
@@ -15,8 +15,8 @@ pub(super) fn item_view_text(item: &ItemView) -> String {
         ItemView::Project(project) => project_text(project),
         ItemView::Post(post) => post_text(post),
         ItemView::WorkLogEntry(entry) => work_log_entry_text(entry),
-        ItemView::Workspace(_)
-        | ItemView::Area(_)
+        ItemView::Workspace(workspace) => workspace_text(workspace),
+        ItemView::Area(_)
         | ItemView::Initiative(_)
         | ItemView::Deliverable { .. }
         | ItemView::Issue(_)
@@ -92,6 +92,23 @@ fn post_text(post: &Post) -> String {
         lines.push(format!("Addressed to: {addressees}"));
     }
     lines.push(format!("Text: {}", post.body.as_str()));
+    lines.join("\n")
+}
+
+/// The workspace's facts; its description, when it has one, comes last.
+fn workspace_text(workspace: &Workspace) -> String {
+    let state = match workspace.state {
+        WorkspaceState::Active => "active",
+        WorkspaceState::Archived => "archived",
+    };
+    let mut lines = vec![
+        format!("Workspace: {}", workspace.name.as_str()),
+        format!("State: {state}"),
+        format!("Workspace ID: {}", workspace.workspace_id),
+    ];
+    if !workspace.description.as_str().is_empty() {
+        lines.push(format!("Description: {}", workspace.description.as_str()));
+    }
     lines.join("\n")
 }
 

@@ -13,7 +13,7 @@ use collaboration_protocol::thread_write_tools::{
 use collaboration_protocol::workspace_list_tools::{
     POST_LIST_DESCRIPTION, POST_SEARCH_DESCRIPTION, PostListArguments, PostSearchArguments,
     THREAD_LIST_DESCRIPTION, ThreadListArguments, WORK_TRAIL_SHOW_DESCRIPTION,
-    WorkTrailShowArguments,
+    WORKSPACE_LIST_DESCRIPTION, WorkTrailShowArguments, WorkspaceListArguments,
 };
 use collaboration_protocol::workspace_tools::{
     POST_SHOW_DESCRIPTION, PROJECT_SHOW_DESCRIPTION, PostShowArguments, ProjectShowArguments,
@@ -111,6 +111,15 @@ impl CollaborationMcpServer {
         let tools = self.application.link_tools();
         answer(input, |input| tools.leave_thread(input)).await
     }
+
+    #[tool(name = "workspace_list", description = WORKSPACE_LIST_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn workspace_list(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<WorkspaceListArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.list_workspaces(input)).await
+    }
 }
 
 /// Runs the tool on decoded input, or words the decoding refusal, then converts the answer.
@@ -182,6 +191,9 @@ mod tests;
 #[cfg(test)]
 #[path = "link_tools_work_trail_test.rs"]
 mod work_trail_tests;
+#[cfg(test)]
+#[path = "link_tools_workspace_test.rs"]
+mod workspace_tests;
 #[cfg(test)]
 #[path = "link_tools_write_test.rs"]
 mod write_tests;
