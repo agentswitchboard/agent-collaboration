@@ -1,6 +1,7 @@
 //! Apply signed person-link authority to the owning organization's live floors.
 
 mod change_record_projection;
+mod machine_revocation;
 
 use crate::{
     AdminRefusal, OrganizationAdminResult, PersonApprovalAnswer, WorkspaceRuntime,
@@ -18,7 +19,7 @@ use central_link_protocol::{
         LookupOrganizationWorkspace, LookupOrganizationWorkspaceResult,
         LookupOrganizationWorkspaceRpc, OrganizationReadRefusal, OrganizationWorkspace,
         OrganizationWorkspacePage, OrganizationWorkspaceState, ReadOrganizationChangeRecordsRpc,
-        ReadPersonApprovalRpc,
+        ReadPersonApprovalRpc, RevokeOrganizationMachineEnrollmentRpc,
     },
 };
 use central_person_link::{PersonFrame, PersonSocketAttachment, dispatch};
@@ -182,6 +183,38 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 let result = match answer {
                     Ok(answer) => TypedCallResult::Answered {
                         reply: CreateOrganizationWorkspaceRpc::reply(Envelope {
+                            target: request.target,
+                            body: answer,
+                        }),
+                    },
+                    Err(_) => TypedCallResult::Refused {
+                        reason: LinkCallRefusal::CentralFault,
+                    },
+                };
+                person_call_reply(correlation, result)
+            }
+            PersonFrame::RevokeMachineEnrollment {
+                correlation,
+                request,
+            } => {
+                let now = self.execution.now()?;
+                if !connection.is_current(now.timestamp_millis()) {
+                    return Ok(PersonLinkReply::Reconnect);
+                }
+                let answer = self
+                    .revoke_machine_enrollment_on_person_link(
+                        connection,
+                        request.body,
+                        now,
+                        &organization,
+                        &person,
+                    )
+                    .await;
+                drop(turn);
+                let _ = self.after_event().await;
+                let result = match answer {
+                    Ok(answer) => TypedCallResult::Answered {
+                        reply: RevokeOrganizationMachineEnrollmentRpc::reply(Envelope {
                             target: request.target,
                             body: answer,
                         }),

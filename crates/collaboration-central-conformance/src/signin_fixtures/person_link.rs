@@ -14,6 +14,10 @@ use serde_json::{Value, json};
 
 mod create_workspace;
 pub use create_workspace::{CreateCallCase, check_workspace_create};
+mod machine_revocation;
+pub use machine_revocation::{
+    REVOCATION_READBACK, RevokeCallCase, check_machine_revoke, check_revocation_readback,
+};
 
 const REVISIONS: &str = "/internal/organization-authorization-revisions";
 
@@ -44,9 +48,18 @@ pub async fn check_person_link_admission(
     *expired.get_mut("exp").ok_or("missing fixture expiry")? = json!(NOW_SECONDS);
     let admin_token = person.token(NOW_SECONDS, &|_| {})?;
     let person_token = sign_bearer(&normal)?;
+    // Only the owner's person floor is installed, so a member is not admitted.
+    let non_member = person_link_bearer(
+        &Person::member(fixture.organization, NOW_SECONDS)?,
+        NOW_SECONDS,
+        100,
+        140,
+    )?;
 
     install_floors(fixture.organization, &post).await?;
+    check_non_upgrade_refused(&fixture, &person_token).await?;
     for (url, token, label) in [
+        (fixture.person_url, non_member, "person without a floor"),
         (
             fixture.person_url,
             sign_bearer(&wrong_audience)?,
@@ -150,6 +163,29 @@ pub async fn check_person_link_admission(
         "organization revision",
     )?;
     expect_reconnect(&mut organization_socket, "pushed organization revision").await
+}
+
+/// A valid person bearer that does not ask for a WebSocket, or asks with the
+/// wrong method, is refused with 405 and admits nothing.
+async fn check_non_upgrade_refused(fixture: &PersonLinkFixture<'_>, token: &str) -> Result<()> {
+    let plain_get = fixture
+        .client
+        .get(fixture.person_url)
+        .bearer_auth(token)
+        .send()
+        .await?;
+    let plain_post = fixture
+        .client
+        .post(fixture.person_url)
+        .bearer_auth(token)
+        .send()
+        .await?;
+    for (refused, label) in [(plain_get, "GET without an upgrade"), (plain_post, "POST")] {
+        if refused.status().as_u16() != 405 {
+            return Err(format!("{label}: expected HTTP 405, got {}", refused.status()).into());
+        }
+    }
+    Ok(())
 }
 
 pub async fn install_floors(

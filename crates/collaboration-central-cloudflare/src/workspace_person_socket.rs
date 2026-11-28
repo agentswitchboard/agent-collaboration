@@ -29,7 +29,7 @@ impl CentralObject {
         request: &Request,
     ) -> Result<Response> {
         if !crate::workspace_link_entry::is_upgrade(request)? {
-            return Response::error("websocket upgrade required", 426);
+            return Response::empty().map(|response| response.with_status(405));
         }
         let Some(token) = crate::workspace_link_entry::bearer(request)? else {
             return Response::empty().map(|response| response.with_status(401));

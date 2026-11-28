@@ -154,7 +154,10 @@ impl MacReplyExpectation {
             | CentralCall::ReadOrganizationChangeRecords(_)
             | CentralCall::ListPersonApprovals(_)
             | CentralCall::ReadPersonApproval(_)
-            | CentralCall::DecidePersonApproval(_) => return Err(NonMacWorkCall::Person),
+            | CentralCall::DecidePersonApproval(_)
+            | CentralCall::RevokeOrganizationMachineEnrollment(_) => {
+                return Err(NonMacWorkCall::Person);
+            }
         };
         Ok(Self(check))
     }

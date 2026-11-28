@@ -15,7 +15,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         request: &VerifiedPersonRequest,
         enrollment_id: &EnrollmentId,
-        mut statements: Vec<GuardedStatement>,
+        statements: Vec<GuardedStatement>,
         now_ms: i64,
     ) -> Result<OrganizationAdminAnswer, StoreFailure> {
         let authority = AdmittedRevoke {
@@ -31,6 +31,22 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .map_err(|_| corrupt("person_request.request_id"))?,
             permission: RevokePermission::MachineRevoke,
         };
+        Ok(OrganizationAdminAnswer::MachineEnrollmentRevocation(
+            self.revoke_machine_enrollment(authority, enrollment_id, statements, now_ms)
+                .await?,
+        ))
+    }
+
+    /// Ends one enrollment for an admitted person, commits it with the caller's
+    /// floor guards, then closes the machine's links. The caller holds the
+    /// central turn.
+    pub(crate) async fn revoke_machine_enrollment(
+        &self,
+        authority: AdmittedRevoke,
+        enrollment_id: &EnrollmentId,
+        mut statements: Vec<GuardedStatement>,
+        now_ms: i64,
+    ) -> Result<ResultKind, StoreFailure> {
         let prepared = self
             .machine_login_service()
             .prepare_revoke_enrollment(authority, enrollment_id, DecisionTime { now_ms })
@@ -49,6 +65,6 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         if let Some(invalidation) = invalidation {
             (self.enrollment_invalidated)(invalidation);
         }
-        Ok(OrganizationAdminAnswer::MachineEnrollmentRevocation(result))
+        Ok(result)
     }
 }

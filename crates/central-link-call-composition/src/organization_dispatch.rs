@@ -292,6 +292,7 @@ where
                 | CentralCall::CreateOrganizationWorkspace(_)
                 | CentralCall::LookupOrganizationWorkspace(_)
                 | CentralCall::ReadOrganizationChangeRecords(_)
+                | CentralCall::RevokeOrganizationMachineEnrollment(_)
                 | CentralCall::ListPersonApprovals(_)
                 | CentralCall::ReadPersonApproval(_)
                 | CentralCall::DecidePersonApproval(_) => Ok(TypedCallResult::Refused {

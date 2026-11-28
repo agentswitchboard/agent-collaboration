@@ -174,7 +174,7 @@ async fn workerd_missing_keys_on_person_upgrade_rejects_unconfigured_verifier_bu
     upgrade
 }
 
-fn person_link_url(origin: &str) -> String {
+pub(super) fn person_link_url(origin: &str) -> String {
     format!("{origin}/v1/organizations/{ORGANIZATION}/person-link")
 }
 
