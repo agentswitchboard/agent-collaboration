@@ -497,3 +497,86 @@ async fn a_post_central_refuses_reads_as_refused_with_central_s_reason() {
     assert_eq!(mac.system.close().await, CloseReport::Closed);
     central.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_post_that_cannot_leave_within_15_minutes_reads_as_ended_and_stays_listed() {
+    // Arrange
+    let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
+    let central = start_machine_link_fixture(clock.clone()).await.unwrap();
+    let enrolled = EnrolledFixtureMac::enroll(
+        &central,
+        "offline-mac",
+        "019f0000-0000-7000-8000-00000000ce13".parse().unwrap(),
+    )
+    .await;
+    let author_address = enrolled.address.clone();
+    let mut mac = enrolled
+        .start(
+            &central,
+            Arc::new(KnownRecipient(author_address.session_id.clone())),
+            None,
+        )
+        .await;
+    let author = AdmittedLocalSession::admitted_by_local_session_directory(author_address);
+    let front = mac.front.clone();
+    let (workspace, thread) = board(&central, &front, &author).await;
+    let unsent: RequestId = "019f0000-0000-7000-8000-00000000ce23".parse().unwrap();
+    let kept = submit(
+        &front,
+        &author,
+        Some(&workspace),
+        Some(unsent.clone()),
+        WorkspaceOperation::ThreadPost {
+            thread_id: thread.clone(),
+            body: PostText::try_from(POST_TEXT.to_owned()).unwrap(),
+            addressees: vec![],
+        },
+    )
+    .await;
+    let CentralSubmission::InOutbox { flush_at: mark, .. } = kept else {
+        panic!("the post was not kept in the outbox: {kept:?}");
+    };
+    // Central goes away before the mark, so the post can never leave this Mac.
+    central.close().await.unwrap();
+
+    // Act: past the write's 15-minute end, on the one injected clock.
+    clock
+        .advance(std::time::Duration::from_secs(15 * 60 + 1))
+        .unwrap();
+    loop {
+        match mac.events.recv().await.unwrap() {
+            switchboard_message_custody::custody_task::CustodyTaskEvent::Flush(report)
+                if report.ended.iter().any(|ended| ended.request_id == unsent) =>
+            {
+                break;
+            }
+            switchboard_message_custody::custody_task::CustodyTaskEvent::Failed(failure) => {
+                panic!("custody failed before ending the write: {failure:?}");
+            }
+            _ => {}
+        }
+    }
+
+    // Assert: ended, not dropped, on both reads.
+    assert_eq!(
+        status(&front, &author, &unsent, RequestScope::Workspace(workspace.clone())).await,
+        RequestStatus::Ended {
+            reason: collaboration_protocol::outgoing_write_tools::RequestEndReason::NotSentWithin15Minutes,
+        }
+    );
+    assert_eq!(
+        front.pending_thread_posts(&author).await.unwrap(),
+        vec![PendingThreadPost {
+            request_id: unsent,
+            workspace_id: Some(workspace),
+            thread_id: thread,
+            flush_at: mark,
+            state: PendingPostState::Ended {
+                reason: collaboration_protocol::outgoing_write_tools::RequestEndReason::NotSentWithin15Minutes,
+            },
+        }],
+        "the ended post stays listed with its reason, without its text"
+    );
+
+    assert_eq!(mac.system.close().await, CloseReport::Closed);
+}
