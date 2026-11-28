@@ -6,6 +6,7 @@ use collaboration_protocol::thread_write_tools::{
     ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
     ThreadResolveArguments,
 };
+use collaboration_protocol::work_trail_write_tools::WorkTrailAddArguments;
 use collaboration_protocol::workspace_list_tools::{
     AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
     WorkTrailShowArguments, WorkspaceListArguments,
@@ -115,6 +116,15 @@ impl CollaborationClient {
         arguments: ThreadJoinArguments,
     ) -> Result<LinkToolOutput, ClientError> {
         self.link_call("thread_join", &arguments).await
+    }
+
+    /// Adds one entry to a project's work log at once; a refusal arrives as the same typed
+    /// output.
+    pub async fn work_trail_add(
+        &self,
+        arguments: WorkTrailAddArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("work_trail_add", &arguments).await
     }
 
     /// Lists one page of a workspace's areas; a refusal arrives as the same typed output.

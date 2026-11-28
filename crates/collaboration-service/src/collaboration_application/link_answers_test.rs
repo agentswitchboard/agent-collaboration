@@ -415,12 +415,13 @@ fn a_page_counts_its_items_states_each_and_says_how_to_continue() {
 }
 
 #[test]
-fn a_work_log_entry_states_its_ids_author_tags_then_its_text_or_that_it_was_redacted() {
+fn a_work_log_entry_states_its_ids_category_standing_deliverable_tags_then_its_text() {
     // Arrange
-    let entry = |body: Value, tags: Value| {
+    let entry = |category: &str, standing: Value, deliverable: Value, tags: Value| {
         shown(
             json!({"kind":"workLogEntry","item":{"entryId":ID,"projectId":OTHER_ID,
-            "author":"019a0000-0000-7000-8000-000000000043","body":body,"tags":tags}}),
+            "author":"019a0000-0000-7000-8000-000000000043","body":"Picked option B","tags":tags,
+            "category":category,"standing":standing,"deliverableId":deliverable}}),
         )
     };
     let head = format!(
@@ -428,18 +429,32 @@ fn a_work_log_entry_states_its_ids_author_tags_then_its_text_or_that_it_was_reda
     );
 
     // Act
-    let visible = link_tool_output(entry(
-        json!({"kind":"visible","body":"Picked option B"}),
+    let current = link_tool_output(entry(
+        "decisionOwner",
+        json!({"state":"current"}),
+        json!(OTHER_ID),
         json!(["decision", "release"]),
     ));
-    let redacted = link_tool_output(entry(json!({"kind":"redacted"}), json!([])));
+    let superseded = link_tool_output(entry(
+        "log",
+        json!({"state":"superseded","by":OTHER_ID}),
+        Value::Null,
+        json!([]),
+    ));
 
     // Assert
     assert_eq!(
-        visible.text,
-        format!("{head}\nTags: decision, release\nText: Picked option B")
+        current.text,
+        format!(
+            "{head}\nCategory: decision by the owner\nStanding: current\nDeliverable ID: {OTHER_ID}\nTags: decision, release\nText: Picked option B"
+        )
     );
-    assert_eq!(redacted.text, format!("{head}\nTags: none\nText: redacted"));
+    assert_eq!(
+        superseded.text,
+        format!(
+            "{head}\nCategory: log\nStanding: superseded by entry {OTHER_ID}\nTags: none\nText: Picked option B"
+        )
+    );
 }
 
 fn done(answer: Value) -> LinkToolResult {

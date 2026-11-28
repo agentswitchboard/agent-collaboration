@@ -408,6 +408,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 project_id,
                 body,
                 tags: labels,
+                category,
+                supersedes,
+                deliverable_id,
             } => {
                 for _ in labels {
                     tags.push(self.execution.mint()?);
@@ -417,11 +420,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     project_id: project_id.clone(),
                     body: body.clone(),
                     tags: labels.clone(),
-                })
-            }
-            Op::WorkLogRedact { entry_id } => {
-                m::WorkspaceCommand::WorkLog(m::WorkLogCommand::Redact {
-                    entry_id: entry_id.clone(),
+                    category: *category,
+                    supersedes: supersedes.clone(),
+                    deliverable_id: deliverable_id.clone(),
                 })
             }
             Op::MarkRead { scope, through } => m::WorkspaceCommand::MarkRead {

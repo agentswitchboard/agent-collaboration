@@ -39,7 +39,6 @@ impl StoredChange {
             "removed" => ChangeEvent::Removed,
             "posted" => ChangeEvent::Posted,
             "resolved" => ChangeEvent::Resolved,
-            "redacted" => ChangeEvent::Redacted,
             "stateChanged" => ChangeEvent::StateChanged,
             "joined" => ChangeEvent::Joined { member: member()? },
             "left" => ChangeEvent::Left { member: member()? },

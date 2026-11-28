@@ -6,6 +6,7 @@ pub mod message_tools;
 mod outgoing_write_status;
 pub mod outgoing_write_tools;
 pub mod thread_write_tools;
+pub mod work_trail_write_tools;
 pub mod workspace_list_tools;
 pub mod workspace_tools;
 pub use cli_output_contract::{

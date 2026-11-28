@@ -368,7 +368,10 @@ fn roles_project_issues_work_log_tags_and_archived_areas_filter_as_named() {
             entry_id: id(value),
             project_id: id(5),
             author: id(2),
-            body: workspace_model::WorkLogBody::Redacted,
+            body: workspace_model::TrailText::try_from("An entry".to_owned()).unwrap(),
+            category: workspace_model::WorkLogCategory::Log,
+            standing: workspace_model::WorkLogStanding::Current {},
+            deliverable_id: None,
             tags,
         })
     };

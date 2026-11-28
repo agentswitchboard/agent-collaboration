@@ -20,6 +20,7 @@ pub const WORKSPACE_CLI_HELP: &str = concat!(
     "  post list --workspace-id UUID [--area-id UUID|--thread-id UUID] [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
     "  post search --workspace-id UUID [--area-id UUID|--thread-id UUID] --text TEXT [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
     "  work-trail show --workspace-id UUID PROJECT_ID [--tag TAG]... [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
+    "  work-trail add --workspace-id UUID PROJECT_ID --category decision-agent|decision-owner|log --body TEXT [--tag TAG]... [--supersedes ENTRY_ID] [--deliverable-id UUID] [--request-id UUID] [--json]\n",
     "  thread resolve --workspace-id UUID THREAD_ID --reason TEXT [--request-id UUID] [--json]\n",
     "  thread leave --workspace-id UUID THREAD_ID [--request-id UUID] [--json]\n",
     "  thread post --workspace-id UUID THREAD_ID --body TEXT [--addressee JSON]... [--request-id UUID] [--json]\n",

@@ -220,13 +220,18 @@ pub enum WorkspaceOperation {
     RemoveLink {
         link_id: LinkId,
     },
+    /// A new entry in a project's work log. `supersedes` marks an earlier entry of the same
+    /// project superseded by this one, in the same step; `deliverable_id` names a deliverable of
+    /// the same project.
     WorkLogAdd {
         project_id: ProjectId,
         body: TrailText,
         tags: Vec<TrailTag>,
-    },
-    WorkLogRedact {
-        entry_id: WorkLogEntryId,
+        category: crate::WorkLogCategory,
+        #[serde(default)]
+        supersedes: Option<WorkLogEntryId>,
+        #[serde(default)]
+        deliverable_id: Option<crate::DeliverableId>,
     },
     Show {
         item: ItemRef,

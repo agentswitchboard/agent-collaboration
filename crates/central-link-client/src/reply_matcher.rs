@@ -197,9 +197,6 @@ impl WorkspaceSuccess {
                 Self::ItemRemoved(ItemRef::Reference(reference_id.clone()))
             }
             Op::RemoveLink { link_id } => Self::ItemRemoved(ItemRef::Link(link_id.clone())),
-            Op::WorkLogRedact { entry_id } => {
-                Self::ItemUpdated(ItemRef::WorkLogEntry(entry_id.clone()))
-            }
             Op::Show { item } => Self::ItemRead(item.clone()),
             Op::Inbox { .. } => Self::InboxRead,
             Op::MarkRead { scope, .. } => Self::ScopeMarked(scope.clone()),

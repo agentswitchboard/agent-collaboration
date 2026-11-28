@@ -423,6 +423,9 @@ async fn new_lists_page_newest_first_and_filter_members_roles_issues_and_tags() 
                     project_id: project.clone(),
                     body: "Entry".to_owned().try_into().unwrap(),
                     tags,
+                    category: m::WorkLogCategory::Log,
+                    supersedes: None,
+                    deliverable_id: None,
                 },
             )
             .await,

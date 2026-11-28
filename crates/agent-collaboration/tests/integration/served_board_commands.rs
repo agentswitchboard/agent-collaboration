@@ -124,3 +124,47 @@ async fn cli_area_list_sends_one_list_of_the_workspace_s_areas() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn cli_work_trail_add_sends_the_category_tags_supersede_and_deliverable() {
+    use collaboration_client::protocol::work_trail_write_tools::{
+        TrailTag, TrailText, WorkLogCategory,
+    };
+    assert_command_contract(
+        &[
+            "work-trail",
+            "add",
+            "--workspace-id",
+            WORKSPACE,
+            AREA,
+            "--category",
+            "log",
+            "--body",
+            "Deployed to staging",
+            "--tag",
+            "release",
+            "--supersedes",
+            ITEM,
+            "--deliverable-id",
+            REQUEST,
+            "--request-id",
+            REQUEST,
+        ],
+        &json!({"kind":"done","answer":{"kind":"created",
+            "item":{"kind":"workLogEntry","id":ITEM},"position":11}}),
+        &format!("Created: workLogEntry {ITEM}\nChange: 11"),
+        write(WorkspaceOperation::WorkLogAdd {
+            project_id: AREA.parse().unwrap(),
+            body: TrailText::try_from("Deployed to staging".to_owned()).unwrap(),
+            tags: vec![TrailTag::try_from("release".to_owned()).unwrap()],
+            category: WorkLogCategory::Log,
+            supersedes: Some(ITEM.parse().unwrap()),
+            deliverable_id: Some(REQUEST.parse().unwrap()),
+        }),
+        &[
+            ("--protocol-version", RemovedField::ProtocolVersion),
+            ("--acting-for", RemovedField::ActingFor),
+        ],
+    )
+    .await;
+}

@@ -18,6 +18,7 @@ use collaboration_protocol::thread_write_tools::{
     ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
     ThreadResolveArguments,
 };
+use collaboration_protocol::work_trail_write_tools::WorkTrailAddArguments;
 use collaboration_protocol::workspace_list_tools::PostScope;
 use collaboration_protocol::workspace_list_tools::{
     AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
@@ -35,7 +36,7 @@ use link_tool_requests::{
     area_list_request, post_list_request, post_search_request, post_show_request,
     project_show_request, thread_create_request, thread_join_request, thread_leave_request,
     thread_list_request, thread_post_request, thread_resolve_request, thread_show_request,
-    work_trail_show_request, workspace_list_request,
+    work_trail_add_request, work_trail_show_request, workspace_list_request,
 };
 use own_pending_posts::{OwnPostsInRead, own_pending_posts};
 
@@ -175,6 +176,16 @@ impl LinkToolOperations {
         let requested = input.request_id.clone();
         self.write(caller, requested, |request_id| {
             thread_join_request(input, request_id)
+        })
+        .await
+    }
+
+    /// `work_trail_add`: one immediate WorkLogAdd in the project's work log (R4, D1).
+    pub async fn add_work_trail_entry(&self, input: WorkTrailAddArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        let requested = input.request_id.clone();
+        self.write(caller, requested, |request_id| {
+            work_trail_add_request(input, request_id)
         })
         .await
     }

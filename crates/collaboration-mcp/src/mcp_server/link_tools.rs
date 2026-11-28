@@ -14,6 +14,9 @@ use collaboration_protocol::thread_write_tools::{
     THREAD_POST_DESCRIPTION, THREAD_RESOLVE_DESCRIPTION, ThreadCreateArguments,
     ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
 };
+use collaboration_protocol::work_trail_write_tools::{
+    WORK_TRAIL_ADD_DESCRIPTION, WorkTrailAddArguments,
+};
 use collaboration_protocol::workspace_list_tools::{
     AREA_LIST_DESCRIPTION, AreaListArguments, POST_LIST_DESCRIPTION, POST_SEARCH_DESCRIPTION,
     PostListArguments, PostSearchArguments, THREAD_LIST_DESCRIPTION, ThreadListArguments,
@@ -151,6 +154,15 @@ impl CollaborationMcpServer {
     ) -> CallToolResult {
         let tools = self.application.link_tools();
         answer(input, |input| tools.join_thread(input)).await
+    }
+
+    #[tool(name = "work_trail_add", description = WORK_TRAIL_ADD_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn work_trail_add(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<WorkTrailAddArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.add_work_trail_entry(input)).await
     }
 
     #[tool(name = "area_list", description = AREA_LIST_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]

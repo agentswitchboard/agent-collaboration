@@ -137,15 +137,19 @@ pub(crate) fn read_statement(
             text(link_id),
             SqlValue::Null,
         ),
-        Op::WorkLogAdd { project_id, .. } => (
+        // The entry it supersedes and its deliverable travel together in the second slot.
+        Op::WorkLogAdd {
+            project_id,
+            supersedes,
+            deliverable_id,
+            ..
+        } => (
             include_str!("workspace_sql/work_log.sql"),
             text(project_id),
-            SqlValue::Null,
-        ),
-        Op::WorkLogRedact { entry_id } => (
-            include_str!("workspace_sql/work_log.sql"),
-            text(entry_id),
-            SqlValue::Null,
+            text(
+                serde_json::json!({"supersedes": supersedes, "deliverable": deliverable_id})
+                    .to_string(),
+            ),
         ),
         Op::MarkRead { .. } => (
             include_str!("workspace_sql/read_marks.sql"),

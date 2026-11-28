@@ -257,5 +257,13 @@ fn workspace_refusal(reason: &RefusalReason) -> &'static str {
         RefusalReason::UnknownActor { .. } => "Central does not know the actor",
         RefusalReason::UnheldAddressee => "the addressed role has no holder",
         RefusalReason::InvalidInput { .. } => "Central rejected invalid workspace input",
+        RefusalReason::OwnerDecisionNeedsPerson => "an owner decision needs a signed-in person",
+        RefusalReason::OwnerDecisionSupersededOnlyByOwner { .. } => {
+            "only an owner decision may supersede an owner decision"
+        }
+        RefusalReason::WorkLogEntryAlreadySuperseded { .. } => {
+            "the work-log entry is already superseded"
+        }
+        RefusalReason::OutsideProject { .. } => "the item is not in this project",
     }
 }

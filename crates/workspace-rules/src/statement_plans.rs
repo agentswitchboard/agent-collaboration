@@ -9,8 +9,17 @@ use workspace_model::{
 pub struct WriteContext {
     pub workspace_id: WorkspaceId,
     pub actor: ActorIdentityId,
+    /// Whether the actor is an agent session or a signed-in person; some writes need a person.
+    pub caller: CallerKind,
     pub change_id: ChangeId,
     pub now: Timestamp,
+}
+
+/// The kind of caller a write comes from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CallerKind {
+    Session,
+    Person,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct RulePlan {

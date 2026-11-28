@@ -70,7 +70,7 @@ SELECT 'deliverableRole' AS row_kind,json_object('deliverableRoleId',r.deliverab
 UNION ALL
 SELECT 'post' AS row_kind,json_object('postId',p.post_id,'threadId',p.thread_id,'author',p.author,'body',p.body,'addressees',p.addressees) AS payload FROM workspace_posts p WHERE EXISTS(SELECT 1 FROM view_items v WHERE v.kind='post' AND v.id=p.post_id)
 UNION ALL
-SELECT 'entry' AS row_kind,json_object('entryId',e.entry_id,'projectId',e.project_id,'author',e.author,'body',json(CASE e.redacted WHEN 1 THEN CASE WHEN e.body IS NULL THEN '{"kind":"redacted"}' ELSE NULL END WHEN 0 THEN json_object('kind','visible','body',e.body) ELSE NULL END),'tags',json((SELECT json_group_array(tag) FROM workspace_work_log_tags g WHERE g.entry_id=e.entry_id ORDER BY g.work_log_tag_id))) AS payload FROM workspace_work_log_entries e WHERE EXISTS(SELECT 1 FROM view_items v WHERE v.kind='workLogEntry' AND v.id=e.entry_id)
+SELECT 'entry' AS row_kind,json_object('entryId',e.entry_id,'projectId',e.project_id,'author',e.author,'body',e.body,'tags',json((SELECT json_group_array(tag) FROM workspace_work_log_tags g WHERE g.entry_id=e.entry_id ORDER BY g.work_log_tag_id)),'category',e.category,'standing',json(CASE WHEN e.status='current' AND e.superseded_by_entry_id IS NULL THEN '{"state":"current"}' WHEN e.status='superseded' AND e.superseded_by_entry_id IS NOT NULL THEN json_object('state','superseded','by',e.superseded_by_entry_id) ELSE NULL END),'deliverableId',e.deliverable_id) AS payload FROM workspace_work_log_entries e WHERE EXISTS(SELECT 1 FROM view_items v WHERE v.kind='workLogEntry' AND v.id=e.entry_id)
 )
 UNION ALL
 SELECT * FROM (

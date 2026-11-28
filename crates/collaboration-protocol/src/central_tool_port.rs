@@ -10,9 +10,9 @@ pub use workspace_ids::{AdmittedLocalSession, RequestId};
 pub use workspace_model::{
     Addressee, Area, AreaState, ChangePosition, DeliverableRole, ItemRef, ItemView, ListCursor,
     ListQuery, MemberRole, NotificationSetting, Post, Project, ProjectRole, RefusalReason, Thread,
-    ThreadReaderView, ThreadState, Timestamp, WorkLogBody, WorkLogEntry, WorkStatus, Workspace,
-    WorkspaceAnswer, WorkspaceOperation, WorkspaceReply, WorkspaceRequest, WorkspaceResult,
-    WorkspaceState,
+    ThreadReaderView, ThreadState, Timestamp, WorkLogCategory, WorkLogEntry, WorkLogStanding,
+    WorkStatus, Workspace, WorkspaceAnswer, WorkspaceOperation, WorkspaceReply, WorkspaceRequest,
+    WorkspaceResult, WorkspaceState,
     central_mail::{
         CentralMailRefusal, CentralMailRequest, CentralMailResult, SendMessageRequest,
         TimingRequirement,

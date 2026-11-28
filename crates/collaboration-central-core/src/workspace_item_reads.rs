@@ -264,7 +264,6 @@ pub(crate) fn actor_ids(result: &m::WorkspaceResult) -> Vec<m::ActorIdentityId> 
                     | m::ChangeEvent::Removed
                     | m::ChangeEvent::Posted
                     | m::ChangeEvent::Resolved
-                    | m::ChangeEvent::Redacted
                     | m::ChangeEvent::StateChanged => {}
                 }
             }

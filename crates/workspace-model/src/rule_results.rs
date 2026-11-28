@@ -1,8 +1,8 @@
 use crate::{
     ActorIdentityId, Area, BacklogItem, Change, ChangePosition, Deliverable, DeliverableId,
     DeliverableRoleAssignment, DeliverableStatus, Initiative, Issue, ItemRef, Post, Project,
-    ProjectRoleAssignment, ReadScope, Thread, ThreadId, ThreadMember, WorkLogEntry, WorkStatus,
-    Workspace,
+    ProjectId, ProjectRoleAssignment, ReadScope, Thread, ThreadId, ThreadMember, WorkLogEntry,
+    WorkLogEntryId, WorkStatus, Workspace,
 };
 use serde::{Deserialize, Serialize};
 
@@ -103,6 +103,17 @@ pub enum RefusalReason {
     UnheldAddressee,
     #[error("invalid command input: {field}")]
     InvalidInput { field: String },
+    #[error("an owner decision needs a signed-in person as its author")]
+    OwnerDecisionNeedsPerson,
+    #[error("only an owner decision may supersede owner decision {entry_id}")]
+    OwnerDecisionSupersededOnlyByOwner { entry_id: WorkLogEntryId },
+    #[error("work-log entry {entry_id} is already superseded")]
+    WorkLogEntryAlreadySuperseded { entry_id: WorkLogEntryId },
+    #[error("{item:?} is not in project {project_id}")]
+    OutsideProject {
+        item: ItemRef,
+        project_id: ProjectId,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

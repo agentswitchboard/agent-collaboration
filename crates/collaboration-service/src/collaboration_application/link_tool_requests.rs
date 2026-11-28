@@ -6,6 +6,7 @@ use collaboration_protocol::thread_write_tools::{
     ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
     ThreadResolveArguments,
 };
+use collaboration_protocol::work_trail_write_tools::WorkTrailAddArguments;
 use collaboration_protocol::workspace_list_tools::{
     AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
     WorkTrailShowArguments, WorkspaceListArguments,
@@ -211,6 +212,25 @@ pub(super) fn area_list_request(input: AreaListArguments) -> WorkspaceRequest {
             },
             cursor: input.cursor,
             limit: input.limit,
+        },
+    )
+}
+
+/// `work_trail_add`: one WorkLogAdd, applied at once.
+pub(super) fn work_trail_add_request(
+    input: WorkTrailAddArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::WorkLogAdd {
+            project_id: input.project_id,
+            body: input.body,
+            tags: input.tags,
+            category: input.category,
+            supersedes: input.supersedes,
+            deliverable_id: input.deliverable_id,
         },
     )
 }

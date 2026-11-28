@@ -193,3 +193,69 @@ async fn area_list_refuses_removed_invalid_and_unadmitted_input_before_central()
     )
     .await;
 }
+
+fn trail_args() -> Value {
+    json!({"callerSessionId":READER,"workspaceId":WORKSPACE,"projectId":AREA,
+        "category":"decisionAgent","body":"Chose the outbox","tags":["decision"],
+        "supersedes":THREAD,"requestId":REQUEST})
+}
+
+#[tokio::test]
+async fn work_trail_add_is_a_success_only_for_central_s_done_answer() {
+    use collaboration_protocol::work_trail_write_tools::{TrailTag, TrailText, WorkLogCategory};
+    assert_success_only_for_done(
+        "work_trail_add",
+        trail_args(),
+        &json!({"kind":"done","answer":{"kind":"created",
+            "item":{"kind":"workLogEntry","id":THREAD},"position":9}}),
+        &format!("Created: workLogEntry {THREAD}\nChange: 9"),
+        write(WorkspaceOperation::WorkLogAdd {
+            project_id: AREA.parse().unwrap(),
+            body: TrailText::try_from("Chose the outbox".to_owned()).unwrap(),
+            tags: vec![TrailTag::try_from("decision".to_owned()).unwrap()],
+            category: WorkLogCategory::DecisionAgent,
+            supersedes: Some(THREAD.parse().unwrap()),
+            deliverable_id: None,
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn work_trail_add_refuses_removed_invalid_and_unadmitted_input_before_central() {
+    let args = trail_args();
+    assert_refused_before_central(
+        "work_trail_add",
+        vec![
+            (
+                with(&args, "protocolVersion", json!(1)),
+                json!({"kind":"removedInput","field":"protocolVersion"}),
+            ),
+            (
+                with(&args, "actingFor", json!("human:owner")),
+                json!({"kind":"removedInput","field":"actingFor"}),
+            ),
+            (
+                without(&args, "category"),
+                json!({"kind":"invalidArguments"}),
+            ),
+            (
+                with(&args, "category", json!("decision")),
+                json!({"kind":"invalidArguments"}),
+            ),
+            (
+                with(&args, "redacted", json!(true)),
+                json!({"kind":"invalidArguments"}),
+            ),
+            (
+                with(&args, "body", json!("")),
+                json!({"kind":"invalidArguments"}),
+            ),
+            (
+                with(&args, "callerSessionId", json!("someone-else")),
+                json!({"kind":"caller","reason":"unknownSession"}),
+            ),
+        ],
+    )
+    .await;
+}

@@ -26,6 +26,9 @@ async fn reference_link_backlog_and_work_log_rows_are_real_and_removals_refuse_a
                 project_id: project.clone(),
                 body: "original log".to_owned().try_into().unwrap(),
                 tags: vec!["tag".to_owned().try_into().unwrap()],
+                category: m::WorkLogCategory::Log,
+                supersedes: None,
+                deliverable_id: None,
             },
         )
         .await,
@@ -110,33 +113,18 @@ async fn reference_link_backlog_and_work_log_rows_are_real_and_removals_refuse_a
         matches!(&search.result,m::WorkspaceResult::Done(m::WorkspaceAnswer::Page{items,..}) if items.len()==1 && items[0].item_ref()==post),
         "{search:?}"
     );
-    let redact = f
-        .call(
-            109,
-            m::WorkspaceOperation::WorkLogRedact {
-                entry_id: entry_id.clone(),
-            },
-        )
-        .await;
-    assert!(
-        matches!(
-            redact.result,
-            m::WorkspaceResult::Done(m::WorkspaceAnswer::Updated { .. })
-        ),
-        "{redact:?}"
-    );
     let shown = f.call(0, m::WorkspaceOperation::Show { item: entry }).await;
     assert!(
         matches!(
-            shown.result,
+            &shown.result,
             m::WorkspaceResult::Done(m::WorkspaceAnswer::Item {
-                item: m::ItemView::WorkLogEntry(m::WorkLogEntry {
-                    body: m::WorkLogBody::Redacted,
-                    ..
-                })
-            })
+                item: m::ItemView::WorkLogEntry(stored)
+            }) if stored.body.as_str() == "original log"
+                && stored.category == m::WorkLogCategory::Log
+                && stored.standing == m::WorkLogStanding::Current {}
+                && stored.entry_id == entry_id
         ),
-        "{shown:?}"
+        "an entry reads back as written: {shown:?}"
     );
     let backlog = created(
         f.call(

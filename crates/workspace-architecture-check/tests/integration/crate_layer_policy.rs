@@ -302,7 +302,10 @@ const LAYER_POLICY: [(&str, &[&str]); 52] = [
         "fleet-store-sqlx",
         &["central-storage", "fleet-runtime-ports"],
     ),
-    ("workspace-rules", &["workspace-model", "central-storage"]),
+    (
+        "workspace-rules",
+        &["workspace-model", "central-storage", "state-machine-core"],
+    ),
     ("router-clock", &[]),
     ("node-test-fixture", &[]),
     ("ui-preference-store", &[]),

@@ -9,6 +9,7 @@ autotests = false
 [dependencies]
 workspace-model.workspace = true
 central-storage.workspace = true
+state-machine-core.workspace = true
 
 [dev-dependencies]
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

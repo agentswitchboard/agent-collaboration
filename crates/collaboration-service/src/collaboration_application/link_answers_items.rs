@@ -2,7 +2,7 @@
 use collaboration_protocol::central_tool_port::{
     Addressee, Area, AreaState, DeliverableRole, ItemView, ListCursor, MemberRole,
     NotificationSetting, Post, Project, ProjectRole, Thread, ThreadReaderView, ThreadState,
-    WorkLogBody, WorkLogEntry, WorkStatus, Workspace, WorkspaceState,
+    WorkLogCategory, WorkLogEntry, WorkLogStanding, WorkStatus, Workspace, WorkspaceState,
 };
 
 use super::done;
@@ -127,7 +127,7 @@ fn workspace_text(workspace: &Workspace) -> String {
     lines.join("\n")
 }
 
-/// The entry's facts; its text, which may span lines, comes last. A redacted entry has none.
+/// The entry's facts; its text, which may span lines, comes last.
 fn work_log_entry_text(entry: &WorkLogEntry) -> String {
     let tags = if entry.tags.is_empty() {
         "none".to_owned()
@@ -139,18 +139,28 @@ fn work_log_entry_text(entry: &WorkLogEntry) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let text = match &entry.body {
-        WorkLogBody::Visible(text) => format!("Text: {}", text.as_str()),
-        WorkLogBody::Redacted => "Text: redacted".to_owned(),
+    let category = match entry.category {
+        WorkLogCategory::DecisionAgent => "decision by an agent",
+        WorkLogCategory::DecisionOwner => "decision by the owner",
+        WorkLogCategory::Log => "log",
     };
-    [
+    let standing = match &entry.standing {
+        WorkLogStanding::Current {} => "current".to_owned(),
+        WorkLogStanding::Superseded { by } => format!("superseded by entry {by}"),
+    };
+    let mut lines = vec![
         format!("Work log entry ID: {}", entry.entry_id),
         format!("Project ID: {}", entry.project_id),
         format!("Author: {}", entry.author),
-        format!("Tags: {tags}"),
-        text,
-    ]
-    .join("\n")
+        format!("Category: {category}"),
+        format!("Standing: {standing}"),
+    ];
+    if let Some(deliverable_id) = &entry.deliverable_id {
+        lines.push(format!("Deliverable ID: {deliverable_id}"));
+    }
+    lines.push(format!("Tags: {tags}"));
+    lines.push(format!("Text: {}", entry.body.as_str()));
+    lines.join("\n")
 }
 
 fn addressee_text(addressee: &Addressee) -> String {

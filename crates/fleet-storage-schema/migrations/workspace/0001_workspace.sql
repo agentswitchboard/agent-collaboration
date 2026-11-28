@@ -19,7 +19,8 @@ CREATE UNIQUE INDEX thread_members_current ON workspace_thread_members(thread_id
 CREATE TABLE workspace_posts (post_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES workspace_threads(thread_id), author TEXT NOT NULL, body TEXT NOT NULL, addressees TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE INDEX posts_by_thread ON workspace_posts(thread_id, post_id);
 
-CREATE TABLE workspace_work_log_entries (entry_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES workspace_projects(project_id), author TEXT NOT NULL, body TEXT, redacted INTEGER NOT NULL CHECK (redacted IN (0, 1)), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+-- category and status are validated in Rust (no CHECK); a superseded entry points at the entry that superseded it, and only a superseded one does.
+CREATE TABLE workspace_work_log_entries (entry_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES workspace_projects(project_id), author TEXT NOT NULL, body TEXT NOT NULL, category TEXT NOT NULL, status TEXT NOT NULL, superseded_by_entry_id TEXT REFERENCES workspace_work_log_entries(entry_id), deliverable_id TEXT REFERENCES workspace_deliverables(deliverable_id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE INDEX work_log_by_project ON workspace_work_log_entries(project_id, entry_id);
 CREATE TABLE workspace_work_log_tags (work_log_tag_id TEXT PRIMARY KEY, entry_id TEXT NOT NULL REFERENCES workspace_work_log_entries(entry_id), tag TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE INDEX work_log_tags_by_tag ON workspace_work_log_tags(tag, entry_id);

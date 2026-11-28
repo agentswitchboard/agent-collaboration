@@ -45,7 +45,8 @@ fn work_trail_show_submits_one_list_of_the_project_s_work_log_with_the_generated
     };
     let done = json!({"kind":"done","answer":{"kind":"page","nextCursor":null,"items":[
         {"kind":"workLogEntry","item":{"entryId":ENTRY,"projectId":project,"author":ACTOR,
-            "body":{"kind":"visible","body":"Chose the shared port"},"tags":["decision"]}}]}});
+            "body":"Chose the shared port","tags":["decision"],"category":"decisionAgent",
+            "standing":{"state":"current"},"deliverableId":null}}]}});
     let answers = read_answers(done, &workspace, json!({"kind":"project","id":project}));
     let (answer, success, port) = draw_answer(&case, answers);
     let input = WorkTrailShowArguments {
@@ -86,10 +87,97 @@ fn work_trail_show_submits_one_list_of_the_project_s_work_log_with_the_generated
         assert_eq!(
             output.text,
             format!(
-                "Items on this page: 1\n\nWork log entry ID: {ENTRY}\nProject ID: {project}\nAuthor: {ACTOR}\nTags: decision\nText: Chose the shared port\n\nNo more items"
+                "Items on this page: 1\n\nWork log entry ID: {ENTRY}\nProject ID: {project}\nAuthor: {ACTOR}\nCategory: decision by an agent\nStanding: current\nTags: decision\nText: Chose the shared port\n\nNo more items"
             )
         );
     } else {
         assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+    }
+}
+
+#[hegel::test(test_cases = 100)]
+fn work_trail_add_submits_one_entry_with_its_category_supersede_and_deliverable_under_one_id(
+    case: hegel::TestCase,
+) {
+    use collaboration_protocol::central_tool_port::{CentralSubmission, RequestId};
+    use collaboration_protocol::work_trail_write_tools::{
+        DeliverableId, TrailText, WorkLogCategory, WorkLogEntryId, WorkTrailAddArguments,
+    };
+
+    // Arrange
+    let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
+    let project: ProjectId = draw_id(&case, "019f0000-0000-7000-8006");
+    let category = match case.draw(gs::integers::<u8>().min_value(0).max_value(2)) {
+        0 => WorkLogCategory::DecisionAgent,
+        1 => WorkLogCategory::DecisionOwner,
+        _ => WorkLogCategory::Log,
+    };
+    let supersedes: Option<WorkLogEntryId> = case
+        .draw(gs::booleans())
+        .then(|| draw_id(&case, "019f0000-0000-7000-8030"));
+    let deliverable_id: Option<DeliverableId> = case
+        .draw(gs::booleans())
+        .then(|| draw_id(&case, "019f0000-0000-7000-8031"));
+    let request_id: RequestId = draw_id(&case, "019f0000-0000-7000-8032");
+    let refused = json!({"kind":"refused","answer":{"kind":"ownerDecisionNeedsPerson"}});
+    let created = json!({"kind":"done","answer":{"kind":"created",
+        "item":{"kind":"workLogEntry","id":ENTRY},"position":9}});
+    let (result, success) = if case.draw(gs::booleans()) {
+        (created, true)
+    } else {
+        (refused, false)
+    };
+    let port = std::sync::Arc::new(crate::FakeCentralToolPort::answering([Ok(
+        CentralSubmission::Answered(super::test_fixture::workspace_reply(result)),
+    )]));
+    let input = WorkTrailAddArguments {
+        caller_session_id: CALLER.parse().unwrap(),
+        workspace_id: workspace.clone(),
+        project_id: project.clone(),
+        body: TrailText::try_from("Chose the outbox".to_owned()).unwrap(),
+        category,
+        tags: vec![TrailTag::try_from("decision".to_owned()).unwrap()],
+        supersedes: supersedes.clone(),
+        deliverable_id: deliverable_id.clone(),
+        request_id: Some(request_id.clone()),
+    };
+
+    // Act
+    let output = run(link_tools(port.clone()).add_work_trail_entry(input));
+
+    // Assert
+    assert_eq!(
+        port.submitted(),
+        vec![(
+            admitted_caller(),
+            CentralToolPayload::Workspace(WorkspaceRequest {
+                request_id: Some(request_id),
+                workspace_id: Some(workspace),
+                operation: WorkspaceOperation::WorkLogAdd {
+                    project_id: project,
+                    body: TrailText::try_from("Chose the outbox".to_owned()).unwrap(),
+                    tags: vec![TrailTag::try_from("decision".to_owned()).unwrap()],
+                    category,
+                    supersedes,
+                    deliverable_id,
+                },
+            })
+        )],
+        "exactly one immediate WorkLogAdd under the caller's request ID"
+    );
+    assert_eq!(output.result.succeeded(), success, "{output:?}");
+    if success {
+        assert_eq!(
+            output.text,
+            format!("Created: workLogEntry {ENTRY}\nChange: 9")
+        );
+    } else {
+        assert!(
+            output
+                .text
+                .starts_with("Refused by Central: an owner decision needs a signed-in person"),
+            "{}",
+            output.text
+        );
     }
 }
