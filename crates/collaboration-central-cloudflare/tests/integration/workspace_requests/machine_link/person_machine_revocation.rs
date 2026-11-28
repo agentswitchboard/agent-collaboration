@@ -73,6 +73,7 @@ async fn check_revoke(case: RevokeCallCase) -> ConformanceResult<()> {
             case,
             &operation,
             fixture.enrollment.as_str(),
+            MACHINE_ID,
             &before,
             &audit,
         )

@@ -208,11 +208,12 @@ impl RevokeCallCase {
 
 /// Each host reads this for the fixture enrollment before and after the case,
 /// binding the acting person's id then the enrollment id.
-pub const REVOCATION_READBACK: &str = "SELECT m.state,(SELECT json_group_array(workspace_id) FROM (SELECT workspace_id FROM login_machine_allowances WHERE machine_id=m.machine_id AND state='active' ORDER BY allowance_id)),m.enrollment_generation,a.state,a.end_reason,a.permission_checked,(SELECT COUNT(*) FROM signin_change_records WHERE kind='machineRevoked' AND target_id=a.approval_id AND actor_person_id=? AND permission_checked='machine:revoke') FROM login_machine_approvals a JOIN login_machines m USING(machine_id) WHERE a.approval_id=?";
+pub const REVOCATION_READBACK: &str = "SELECT m.state,(SELECT json_group_array(workspace_id) FROM (SELECT workspace_id FROM login_machine_allowances WHERE machine_id=m.machine_id AND state='active' ORDER BY allowance_id)),m.enrollment_generation,a.state,a.end_reason,a.permission_checked,(SELECT COUNT(*) FROM signin_change_records WHERE kind='machineRevoked' AND target_id=a.approval_id AND actor_person_id=? AND permission_checked='machine:revoke'),(SELECT COUNT(*) FROM signin_change_records) FROM login_machine_approvals a JOIN login_machines m USING(machine_id) WHERE a.approval_id=?";
 
 /// A revocation ends the machine, withdraws every allowance, bumps the
 /// enrollment generation and writes one audit record for the acting person.
-/// Every other case leaves the same row unchanged.
+/// Every other case leaves the same row unchanged, including the total
+/// number of change records in the organization.
 pub fn check_revocation_readback(
     case: RevokeCallCase,
     before: &[Vec<central_storage::SqlValue>],
@@ -227,6 +228,15 @@ pub fn check_revocation_readback(
         }
         return Ok(());
     }
+    let [row] = before else {
+        return Err("the fixture enrollment was not read before the revocation".into());
+    };
+    let (Some(SqlValue::Text(active)), Some(SqlValue::Integer(records))) = (row.get(1), row.get(7))
+    else {
+        return Err("the revocation readback is missing its allowance or record columns".into());
+    };
+    let allowances = serde_json::from_str::<Vec<String>>(active)?.len();
+    let records_after = i64::from(*records) + 1 + i64::try_from(allowances)?;
     let expected = vec![vec![
         SqlValue::Text("revoked".into()),
         SqlValue::Text("[]".into()),
@@ -235,6 +245,7 @@ pub fn check_revocation_readback(
         SqlValue::Text("owner".into()),
         SqlValue::Text("machine:enroll".into()),
         SqlValue::Integer(1.try_into()?),
+        SqlValue::Integer(records_after.try_into()?),
     ]];
     if after != expected {
         return Err(format!("revocation must commit once for the acting person: {after:?}").into());
@@ -254,6 +265,7 @@ pub fn check_revocation_audit(
     case: RevokeCallCase,
     operation: &str,
     enrollment: &str,
+    machine: &str,
     before: &[Vec<central_storage::SqlValue>],
     audit: &[Vec<central_storage::SqlValue>],
 ) -> Result<()> {
@@ -281,24 +293,15 @@ pub fn check_revocation_audit(
         SqlValue::Null,
         SqlValue::Null,
     ]];
-    let mut withdrawn = Vec::new();
-    for workspace in &workspaces {
-        let request = format!("{operation}:machineAllowanceChanged:{workspace}");
-        let Some(found) = audit
-            .iter()
-            .find(|row| row.first() == Some(&SqlValue::Text(request.clone())))
-        else {
-            return Err(format!("no withdrawn allowance record for {workspace}: {audit:?}").into());
-        };
-        if found.get(1) != Some(&SqlValue::Text("machineAllowanceChanged".into()))
-            || found.get(3) != Some(&SqlValue::Text(workspace.clone()))
-            || found.get(4) != Some(&SqlValue::Text("withdrawn".into()))
-        {
-            return Err(format!("the allowance record for {workspace} is wrong: {found:?}").into());
-        }
-        withdrawn.push(found.clone());
-    }
-    expected.extend(withdrawn);
+    expected.extend(workspaces.iter().map(|workspace| {
+        vec![
+            SqlValue::Text(format!("{operation}:machineAllowanceChanged:{workspace}")),
+            SqlValue::Text("machineAllowanceChanged".into()),
+            SqlValue::Text(machine.to_owned()),
+            SqlValue::Text(workspace.clone()),
+            SqlValue::Text("withdrawn".into()),
+        ]
+    }));
     // The readback orders by request id.
     expected.sort_by_key(|row| match row.first() {
         Some(SqlValue::Text(request)) => request.clone(),

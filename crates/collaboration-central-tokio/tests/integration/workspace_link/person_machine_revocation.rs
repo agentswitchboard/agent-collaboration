@@ -97,6 +97,7 @@ async fn check_revoke(case: RevokeCallCase) -> ConformanceResult<()> {
             case,
             &operation,
             fixture.enrollment_id.as_str(),
+            collaboration_central_tokio::test_support::MACHINE_LINK_FIXTURE_MACHINE,
             &before,
             &audit,
         )
