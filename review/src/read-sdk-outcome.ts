@@ -131,18 +131,36 @@ function nameIncompleteGap(gap: IncompleteGap): IncompletePieceReason {
   return gap.provider_failure === undefined ? "choice_options_exceeded" : "provider_failure";
 }
 
+type IncompletePart = ReportInput["incomplete"][number];
+
+/** The file a gap is about: its own, or the one a selection gap names. */
+function fileOfGap(part: IncompletePart): string | null {
+  if (part.file !== null) return part.file;
+  return part.reason.kind === "selection_unavailable" ? part.reason.file : null;
+}
+
 /**
- * Files the SDK names in a gap with no piece result of their own, such as when evidence
- * selection failed before any piece was made. Gaps on pieces with a result are listed with
- * those pieces instead.
+ * Files the SDK names in a gap with no piece result of their own for that gap's rule, such as
+ * when evidence selection failed before any piece was made. A gap on a rule that has a piece
+ * result in the file is listed with that piece instead; a gap tied to no rule is covered by
+ * any result in the file.
  */
 function findUnreachedFiles(report: ReportInput): readonly UnreachedFile[] {
   const filesWithResults = new Set(report.results.map((result) => result.file));
+  const ruleFilesWithResults = new Set(
+    report.results.map((result) => `${result.file}\0${result.name}`),
+  );
   const unreached = new Map<string, UnreachedFile>();
   for (const part of report.incomplete) {
-    if (part.file === null || filesWithResults.has(part.file)) continue;
+    const gapFile = fileOfGap(part);
+    if (gapFile === null) continue;
+    const covered =
+      part.rule === null
+        ? filesWithResults.has(gapFile)
+        : ruleFilesWithResults.has(`${gapFile}\0${part.rule}`);
+    if (covered) continue;
     const file: UnreachedFile = {
-      file: part.file,
+      file: gapFile,
       rule: part.rule ?? undefined,
       reason: part.reason.kind,
     };

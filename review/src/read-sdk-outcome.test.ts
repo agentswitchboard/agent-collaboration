@@ -1,5 +1,5 @@
-// Keyless: the SDK outcomes here are built in the test, or come from a real run with no model
-// key, which can make no model request.
+// Keyless: the SDK outcomes here are built in the test, or come from real SDK calls that stop
+// at load or admission, before anything could be dispatched.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -207,6 +207,48 @@ describe("readReport", () => {
   });
 });
 
+describe("readReport unreached files", () => {
+  test("lists a gap for one rule even when another rule has a result in the same file", () => {
+    const report = readReport(
+      {
+        ...emptyInput,
+        results: [{ ...piece("crates/host.rs", 1n, { outcome: "pass" }), name: "review.other" }],
+        incomplete: [{ rule, file: "crates/host.rs", reason: { kind: "selection_failed" } }],
+      },
+      asked,
+    );
+
+    assert.deepEqual(report.unreached, [
+      { file: "crates/host.rs", rule, reason: "selection_failed" },
+    ]);
+  });
+
+  test("takes the file from a selection gap that carries it only in its reason", () => {
+    const report = readReport(
+      {
+        ...emptyInput,
+        incomplete: [
+          {
+            rule,
+            file: null,
+            reason: {
+              kind: "selection_unavailable",
+              evidence_kind: "rust_file",
+              file: "crates/host.rs",
+              selection_kind: "rust_file",
+            },
+          },
+        ],
+      },
+      asked,
+    );
+
+    assert.deepEqual(report.unreached, [
+      { file: "crates/host.rs", rule, reason: "selection_unavailable" },
+    ]);
+  });
+});
+
 describe("countIncompleteReasons", () => {
   test("gives one count per reason, in the order first seen", () => {
     assert.deepEqual(countIncompleteReasons(mixedInput.incomplete), [
@@ -382,10 +424,9 @@ describe("the real SDK without a model key", () => {
     }
   });
 
-  test("a judged piece comes back incomplete, listed as unavailable with its place", async () => {
-    // With no key the SDK cannot dispatch, so the judged Host piece is unavailable. The budget of
-    // one request bounds the cost if a key were ever reachable here.
-    delete process.env["OPENROUTER_API_KEY"];
+  test("a configuration with no model request budget stops at check, before any run", async () => {
+    // The SDK refuses a zero budget at admission, so nothing is dispatched and no credential is
+    // looked up, whatever this machine holds.
     const loaded = await loadReviewConfiguration(reviewDirectory);
     assert.equal(loaded.kind, "loaded");
     if (loaded.kind !== "loaded") return;
@@ -393,7 +434,7 @@ describe("the real SDK without a model key", () => {
       ...loaded.configuration,
       configuration: {
         ...loaded.configuration.configuration,
-        limits: { ...loaded.configuration.configuration.limits, max_model_requests: 1 },
+        limits: { ...loaded.configuration.configuration.limits, max_model_requests: 0 },
       },
     };
 
@@ -403,25 +444,11 @@ describe("the real SDK without a model key", () => {
       absolutePaths: [resolve(fixtureRoot, "crates/codex-router-host/src/service_wiring.rs")],
     });
 
-    assert.deepEqual(outcome, {
-      kind: "incomplete",
-      gaps: ["1 unavailable"],
-      report: {
-        nudges: [],
-        unchecked: [
-          {
-            kind: "unavailable",
-            file: "crates/codex-router-host/src/service_wiring.rs",
-            line: 1n,
-            rule: "review.crate.file_within_stated_job",
-            reason: "credential_unavailable",
-          },
-        ],
-        unreached: [],
-        piecesSelected: 1,
-        piecesEvaluated: 0,
-        modelRequests: 0,
-      },
-    });
+    assert.equal(outcome.kind, "stopped");
+    if (outcome.kind !== "stopped") return;
+    assert.equal(outcome.stage, "check");
+    assert.equal(outcome.ending, "invalid");
+    assert.notEqual(outcome.problems.length, 0);
+    assert.equal(outcome.partial, undefined);
   });
 });
