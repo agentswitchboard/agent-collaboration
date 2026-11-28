@@ -257,6 +257,9 @@ pub enum MessageRefusal {
     UnknownSession,
     /// More than one local harness claims the same provider session id.
     AmbiguousSession,
+    /// The recipient session was in a turn and its harness cannot take a
+    /// notice into a running turn. The Mac holds nothing for later.
+    CannotSteer,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

@@ -8,8 +8,8 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use switchboard_machine_core_store::{
-    DirectHandoff, DirectHandoffChange, HandoffCommit, InboxStore, NoticeAttemptId,
-    SeenReceiptState,
+    DirectHandoff, DirectHandoffChange, HandoffCommit, HandoffReceiptState, InboxStore,
+    NoticeAttemptId,
 };
 use switchboard_message_custody::flush_marks::next_mark_after;
 use workspace_ids::SessionRef;
@@ -53,7 +53,7 @@ fn a_kept_message_yields_one_managed_notice_and_an_owned_seen_status_at_central(
         );
         let taken_at = case.link.clock.utc_now();
         assert_eq!(case.link.clock.monotonic_now(), winner);
-        wait_for_seen(&mut case.inbox, taken_at, SeenReceiptState::Owed).await;
+        wait_for_seen(&mut case.inbox, taken_at, HandoffReceiptState::Owed).await;
 
         // Await the first current or later admitted receipt opportunity.
         let matching = |frame: &super::InFlightFrame| {
@@ -91,7 +91,7 @@ fn a_kept_message_yields_one_managed_notice_and_an_owned_seen_status_at_central(
             )
             .await;
         case.link.network.release_and_wait().await;
-        wait_for_seen(&mut case.inbox, taken_at, SeenReceiptState::Recorded).await;
+        wait_for_seen(&mut case.inbox, taken_at, HandoffReceiptState::Recorded).await;
         assert_eq!(
             case.central_status(&message).await,
             MessageStatus::Seen {
@@ -255,7 +255,7 @@ fn recovered_writing_is_suppressed_and_only_an_admitted_read_owes_seen() {
             case.inbox.scan_direct_handoffs().await.unwrap().healthy[0].handoff,
             DirectHandoff::Seen {
                 completed_at: taken_at,
-                receipt: SeenReceiptState::Owed
+                receipt: HandoffReceiptState::Owed
             }
         );
         let repeated = RecipientInboxRead::for_session(&admitted, vec![message.message_id.clone()]);
@@ -288,7 +288,7 @@ pub(super) async fn advance_local_mark(case: &NetworkCustody) -> ClockInstant {
 pub(super) async fn wait_for_seen(
     inbox: &mut InboxStore,
     completed_at: Timestamp,
-    receipt: SeenReceiptState,
+    receipt: HandoffReceiptState,
 ) {
     let expected = DirectHandoff::Seen {
         completed_at,
@@ -314,7 +314,7 @@ pub(super) async fn wait_for_seen(
             );
             assert_eq!(
                 observed_receipt,
-                SeenReceiptState::Owed,
+                HandoffReceiptState::Owed,
                 "only an owed receipt may still be awaiting confirmation"
             );
         }

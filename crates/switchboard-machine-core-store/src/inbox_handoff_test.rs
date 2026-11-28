@@ -3,8 +3,8 @@ use super::super::{
     tests::{fixture_expiry, message},
 };
 use super::{
-    DirectHandoff, DirectHandoffChange, HandoffCommit, InboxStoreError, NoticeAttemptId,
-    NoticeRefusalReason, SeenReceiptState,
+    DirectHandoff, DirectHandoffChange, HandoffCommit, HandoffReceiptState, InboxStoreError,
+    NoticeAttemptId, NoticeRefusalReason,
 };
 use crate::{MachineLocalStore, RowCorruptionReason};
 use uuid::Uuid;
@@ -36,7 +36,7 @@ async fn keep(store: &mut InboxStore, delivery: &MessageRecord) {
 }
 
 #[tokio::test]
-async fn reopening_a_refused_notice_keeps_the_reason_and_never_offers_it_again() {
+async fn reopening_a_refused_notice_keeps_its_owed_receipt_and_never_offers_or_shows_it() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("machine_local.sqlite");
     let mut store = InboxStore::new(MachineLocalStore::open(&path).await.unwrap());
@@ -45,6 +45,7 @@ async fn reopening_a_refused_notice_keeps_the_reason_and_never_offers_it_again()
     let writing = DirectHandoff::Writing { attempt: attempt() };
     let refused = DirectHandoff::NoticeRefused {
         reason: NoticeRefusalReason::CannotSteer,
+        receipt: HandoffReceiptState::Owed,
     };
     for (expected, next) in [(DirectHandoff::Waiting, writing), (writing, refused)] {
         let committed = store
@@ -78,7 +79,16 @@ async fn reopening_a_refused_notice_keeps_the_reason_and_never_offers_it_again()
             .expect_clean()
             .is_empty()
     );
-    assert!(!reopened.has_seen_receipt_owed().await.unwrap());
+    // The refusal still owes central its receipt, and the session never reads it.
+    assert!(reopened.has_handoff_receipt_owed().await.unwrap());
+    assert!(
+        reopened
+            .direct_inbox_messages(&message.target, 20, at(ARRIVAL + 1))
+            .await
+            .unwrap()
+            .expect_clean()
+            .is_empty()
+    );
     assert_eq!(
         reopened
             .message_for(&message.message_id)
@@ -423,7 +433,7 @@ async fn owed_seen_is_independent_of_delivery_confirmation_and_sixty_day_retenti
     let completed_at = at(ARRIVAL + 10);
     let seen = DirectHandoff::Seen {
         completed_at,
-        receipt: SeenReceiptState::Owed,
+        receipt: HandoffReceiptState::Owed,
     };
     assert_eq!(
         store

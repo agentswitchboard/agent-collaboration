@@ -31,8 +31,8 @@ use switchboard_central_link::{
     link_driver::{DriverSettings, LinkDriver},
 };
 use switchboard_machine_core_store::{
-    DirectHandoff, DirectHandoffRow, InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalStore,
-    load_or_create_machine_id,
+    DirectHandoff, DirectHandoffRow, HandoffReceiptState, InboxStore, MACHINE_LOCAL_DATABASE,
+    MachineLocalStore, NoticeRefusalReason, load_or_create_machine_id,
 };
 use switchboard_message_custody::{
     custody_task::CustodyTaskEvent,
@@ -72,6 +72,7 @@ const CENTRAL_AWAITING_KEEP: &str =
     "Central has no delivery confirmation from the recipient's Mac.";
 const DELIVERED_WORDS: &str = "Delivered to the recipient's Mac.";
 const SEEN_WORDS: &str = "Seen: the recipient session was told.";
+const CANNOT_STEER_WORDS: &str = "Refused by the recipient's Mac: the session was in a turn and its harness cannot take a message mid-turn, so nothing was kept. Send again after that turn ends; an idle session starts a turn with the notice.";
 
 struct EnrolledFixtureMac {
     root: PathBuf,
@@ -246,6 +247,16 @@ async fn first_message_local_two_macs_prompt_required_retries_at_the_next_notice
     first_message_local(FirstMessageCase::PromptRequiredThenWrite).await;
 }
 
+#[tokio::test]
+async fn first_message_local_two_macs_hides_an_unseen_message_once_it_expires() {
+    first_message_local(FirstMessageCase::ExpiredUnseen).await;
+}
+
+#[tokio::test]
+async fn first_message_local_two_macs_cannot_steer_tells_the_sender_refused_and_holds_nothing() {
+    first_message_local(FirstMessageCase::CannotSteerRefusal).await;
+}
+
 #[derive(Clone, Copy)]
 enum FirstMessageCase {
     NoticeThenRead,
@@ -253,6 +264,8 @@ enum FirstMessageCase {
     ReadAfterDeliveryWindow,
     ReadBeforeNotice,
     PromptRequiredThenWrite,
+    ExpiredUnseen,
+    CannotSteerRefusal,
 }
 
 async fn first_message_local(journey: FirstMessageCase) {
@@ -289,6 +302,7 @@ async fn first_message_local(journey: FirstMessageCase) {
     let notice_result = match journey {
         FirstMessageCase::RestartDuringNotice => NoticeResultScript::HoldAfterWriterTake,
         FirstMessageCase::PromptRequiredThenWrite => NoticeResultScript::PromptRequiredThenWrite,
+        FirstMessageCase::CannotSteerRefusal => NoticeResultScript::CannotSteer,
         _ => NoticeResultScript::ReturnWriterTake,
     };
     let port = Arc::new(ManagedPromptPort {
@@ -392,6 +406,72 @@ async fn first_message_local(journey: FirstMessageCase) {
     )
     .await;
 
+    if matches!(journey, FirstMessageCase::ExpiredUnseen) {
+        // R24 / MG-2 through the public inbox: shown while it can still
+        // reach the session, hidden once it expired without a send.
+        let shown = read_inbox_page(&mac_b.front, &recipient).await;
+        assert_inbox_words(&shown, message_id, None);
+        let expiry = handoff_row(&mut inbox, message_id)
+            .await
+            .unwrap()
+            .expires_at;
+        clock
+            .advance_to(SyncTime::from_unix_millis(expiry.timestamp_millis()))
+            .unwrap();
+        let hidden = read_inbox_page(&mac_b.front, &recipient).await;
+        assert!(hidden.messages.is_empty(), "{:?}", hidden.messages);
+        assert_eq!(takes.load(Ordering::SeqCst), 0);
+        assert!(written.try_recv().is_err());
+        assert_eq!(mac_a.system.close().await, CloseReport::Closed);
+        assert_eq!(mac_b.system.close().await, CloseReport::Closed);
+        central.close().await.unwrap();
+        return;
+    }
+
+    if matches!(journey, FirstMessageCase::CannotSteerRefusal) {
+        enabled.store(true, Ordering::SeqCst);
+        let notice_mark = next_mark_after(clock.now());
+        move_clock(&clock, clock.wall_deadline(notice_mark));
+        let notice = written.recv().await.unwrap();
+        assert_eq!(notice.target(), recipient.address());
+        observe_handoff(&mut inbox, message_id, |state| {
+            matches!(state, DirectHandoff::NoticeRefused { .. })
+        })
+        .await;
+        run_receipt_turn(
+            &clock,
+            anchor,
+            &recipient_mac,
+            notice_mark,
+            &mut mac_b.events,
+        )
+        .await;
+        assert_sender_words(
+            &mac_a.front,
+            &sender,
+            &request_id,
+            message_id,
+            CANNOT_STEER_WORDS,
+        )
+        .await;
+        assert_eq!(
+            handoff_row(&mut inbox, message_id).await.unwrap().handoff,
+            DirectHandoff::NoticeRefused {
+                reason: NoticeRefusalReason::CannotSteer,
+                receipt: HandoffReceiptState::Recorded,
+            }
+        );
+        // Nothing is held: no second notice, and the session never reads it.
+        assert_quiet_notice_mark(&clock, &mut written).await;
+        assert_eq!(takes.load(Ordering::SeqCst), 1);
+        let page = read_inbox_page(&mac_b.front, &recipient).await;
+        assert!(page.messages.is_empty(), "{:?}", page.messages);
+        assert_eq!(mac_a.system.close().await, CloseReport::Closed);
+        assert_eq!(mac_b.system.close().await, CloseReport::Closed);
+        central.close().await.unwrap();
+        return;
+    }
+
     if matches!(journey, FirstMessageCase::ReadBeforeNotice) {
         // messages/D11: reading the inbox is not a send into the session.
         read_and_acknowledge(
@@ -408,7 +488,7 @@ async fn first_message_local(journey: FirstMessageCase) {
             handoff_row(&mut inbox, message_id).await.unwrap().handoff,
             DirectHandoff::Waiting
         );
-        assert!(!inbox.has_seen_receipt_owed().await.unwrap());
+        assert!(!inbox.has_handoff_receipt_owed().await.unwrap());
         assert_sender_words(
             &mac_a.front,
             &sender,
@@ -524,6 +604,9 @@ async fn first_message_local(journey: FirstMessageCase) {
                 unchanged: 0,
             }
         }
+        NoticeResultScript::CannotSteer => {
+            panic!("the CannotSteer journey settles before the shared notice path")
+        }
     };
 
     if matches!(journey, FirstMessageCase::ReadAfterDeliveryWindow) {
@@ -564,6 +647,21 @@ async fn first_message_local(journey: FirstMessageCase) {
     assert_eq!(mac_a.system.close().await, CloseReport::Closed);
     assert_eq!(mac_b.system.close().await, CloseReport::Closed);
     central.close().await.unwrap();
+}
+
+async fn read_inbox_page(
+    front: &MessageFront,
+    recipient: &AdmittedLocalSession,
+) -> MessageInboxPage {
+    let page = front
+        .read_inbox(
+            recipient,
+            MessageInboxRead::from_arguments(None, None).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.acknowledgment, None);
+    page
 }
 
 async fn read_and_acknowledge(

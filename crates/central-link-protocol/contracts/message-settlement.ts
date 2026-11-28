@@ -13,7 +13,12 @@ export type MessageRefusal =
 /**  The receiving Router has no harness that owns this session. */
 "unknownSession" |
 /**  More than one local harness claims the same provider session id. */
-"ambiguousSession";
+"ambiguousSession" |
+/**
+ *  The recipient session was in a turn and its harness cannot take a
+ *  notice into a running turn. The Mac holds nothing for later.
+ */
+"cannotSteer";
 
 /**  The sender's view of a direct message's delivery. */
 export type MessageStatus = { kind: "sent"; deadlinePassed: boolean } | { kind: "delivered"; arrivedAt: string; deadlinePassed: boolean } | { kind: "seen"; completedAt: string } | { kind: "refused"; reason: MessageRefusal } | { kind: "notFound" };

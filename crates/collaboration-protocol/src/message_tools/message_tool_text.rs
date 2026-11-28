@@ -111,6 +111,9 @@ fn delivery_text(observation: MessageDeliveryObservation) -> &'static str {
                 workspace_model::central_mail::MessageRefusal::AmbiguousSession => {
                     "Refused by the recipient's Mac: two sessions match."
                 }
+                workspace_model::central_mail::MessageRefusal::CannotSteer => {
+                    "Refused by the recipient's Mac: the session was in a turn and its harness cannot take a message mid-turn, so nothing was kept. Send again after that turn ends; an idle session starts a turn with the notice."
+                }
             },
             MessageStatus::NotFound {} => "Central has no record of this message.",
         },

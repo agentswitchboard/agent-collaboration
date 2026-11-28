@@ -4,7 +4,7 @@ use provider_session_machines::session_turn_machine::SessionTurn;
 #[tokio::test]
 async fn managed_notice_started_new_turn_after_the_old_turn_ends_is_seen_once() {
     use state_machine_core::StateMachine;
-    use switchboard_machine_core_store::{DirectHandoff, SeenReceiptState};
+    use switchboard_machine_core_store::{DirectHandoff, HandoffReceiptState};
     use switchboard_message_custody::handover::{
         DirectHandoffMachine, Handoff, HandoffEffect, HandoffEvent,
     };
@@ -88,7 +88,7 @@ async fn managed_notice_started_new_turn_after_the_old_turn_ends_is_seen_once() 
         settled.phase,
         DirectHandoff::Seen {
             completed_at: clock.utc_now(),
-            receipt: SeenReceiptState::Owed,
+            receipt: HandoffReceiptState::Owed,
         }
     );
     assert_eq!(effects, [HandoffEffect::WakeReceiptPump]);
