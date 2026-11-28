@@ -3,6 +3,10 @@
 //! error carrying the same typed output and text.
 use std::future::Future;
 
+use collaboration_protocol::inbox_tools::{
+    INBOX_ACKNOWLEDGE_DESCRIPTION, INBOX_FETCH_DESCRIPTION, InboxAcknowledgeArguments,
+    InboxFetchArguments,
+};
 use collaboration_protocol::link_tool_result::{
     LinkRefusal, LinkToolArguments, LinkToolOutput, LinkToolResult,
 };
@@ -163,6 +167,24 @@ impl CollaborationMcpServer {
     ) -> CallToolResult {
         let tools = self.application.link_tools();
         answer(input, |input| tools.add_work_trail_entry(input)).await
+    }
+
+    #[tool(name = "inbox_fetch", description = INBOX_FETCH_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn inbox_fetch(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<InboxFetchArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.fetch_inbox(input)).await
+    }
+
+    #[tool(name = "inbox_acknowledge", description = INBOX_ACKNOWLEDGE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn inbox_acknowledge(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<InboxAcknowledgeArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.acknowledge_inbox(input)).await
     }
 
     #[tool(name = "area_list", description = AREA_LIST_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]

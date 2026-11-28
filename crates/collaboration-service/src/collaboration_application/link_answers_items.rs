@@ -1,8 +1,9 @@
 //! The text of each item Central shows: one fact per line, so an agent reads it at a glance.
 use collaboration_protocol::central_tool_port::{
-    Addressee, Area, AreaState, DeliverableRole, ItemView, ListCursor, MemberRole,
-    NotificationSetting, Post, Project, ProjectRole, Thread, ThreadReaderView, ThreadState,
-    WorkLogCategory, WorkLogEntry, WorkLogStanding, WorkStatus, Workspace, WorkspaceState,
+    Addressee, Area, AreaState, ChangeEvent, ChangePosition, DeliverableRole, InboxEntry, ItemView,
+    ListCursor, MemberRole, NotificationSetting, Post, Project, ProjectRole, ReadScope, Thread,
+    ThreadReaderView, ThreadState, WorkLogCategory, WorkLogEntry, WorkLogStanding, WorkStatus,
+    Workspace, WorkspaceState,
 };
 
 use super::done;
@@ -210,4 +211,89 @@ pub(super) fn page_text(items: &[ItemView], next_cursor: Option<&ListCursor>) ->
         },
     ));
     blocks.join("\n\n")
+}
+
+/// One page of unread changes: how many, each change with the item as it is now, then where
+/// the caller has read through and how to continue.
+pub(super) fn inbox_text(
+    entries: &[InboxEntry],
+    next_after: Option<ChangePosition>,
+    read_through: ChangePosition,
+) -> String {
+    let mut blocks = vec![format!("Unread changes on this page: {}", entries.len())];
+    blocks.extend(entries.iter().map(|entry| {
+        let (kind, id) = entry.change.item.kind_and_id();
+        format!(
+            "Change {}: {} {kind} {id} by {}\n{}",
+            entry.position.get(),
+            change_event_text(&entry.change.event),
+            entry.change.actor,
+            item_view_text(&entry.item)
+        )
+    }));
+    blocks.push(format!(
+        "You have read through change {}",
+        read_through.get()
+    ));
+    blocks.push(next_after.map_or_else(
+        || "No more unread changes".to_owned(),
+        |position| format!("More unread changes: pass after {}", position.get()),
+    ));
+    blocks.join("\n\n")
+}
+
+/// A read mark moved: what it covers and through which change.
+pub(super) fn marked_text(scope: &ReadScope, through: ChangePosition) -> String {
+    match scope {
+        ReadScope::Inbox => format!("Marked read: your inbox through change {}", through.get()),
+        ReadScope::Thread { thread_id } => format!(
+            "Marked read: thread {thread_id} through change {}",
+            through.get()
+        ),
+    }
+}
+
+/// Every change kind Central reports is worded, so a new one fails to compile until it is.
+fn change_event_text(event: &ChangeEvent) -> String {
+    match event {
+        ChangeEvent::Created => "created".to_owned(),
+        ChangeEvent::Updated => "updated".to_owned(),
+        ChangeEvent::Removed => "removed".to_owned(),
+        ChangeEvent::Posted => "posted to".to_owned(),
+        ChangeEvent::Resolved => "resolved".to_owned(),
+        ChangeEvent::StateChanged => "changed the state of".to_owned(),
+        ChangeEvent::Joined { member } => format!("{member} joined"),
+        ChangeEvent::Left { member } => format!("{member} left"),
+        ChangeEvent::NotificationsOff { member } => {
+            format!("{member} turned notifications off for")
+        }
+        ChangeEvent::NotificationsOn { member } => format!("{member} turned notifications on for"),
+        ChangeEvent::ProjectRoleGranted { holder, role } => {
+            format!("{holder} was granted {} on", project_role(*role))
+        }
+        ChangeEvent::ProjectRoleEnded { holder, role } => {
+            format!("{holder} no longer holds {} on", project_role(*role))
+        }
+        ChangeEvent::DeliverableRoleGranted { holder, role } => {
+            format!("{holder} was granted {} on", deliverable_role(*role))
+        }
+        ChangeEvent::DeliverableRoleEnded { holder, role } => {
+            format!("{holder} no longer holds {} on", deliverable_role(*role))
+        }
+    }
+}
+
+const fn project_role(role: ProjectRole) -> &'static str {
+    match role {
+        ProjectRole::Lead => "lead",
+        ProjectRole::Advisor => "advisor",
+    }
+}
+
+const fn deliverable_role(role: DeliverableRole) -> &'static str {
+    match role {
+        DeliverableRole::Implementer => "implementer",
+        DeliverableRole::Verifier => "verifier",
+        DeliverableRole::Reviewer => "reviewer",
+    }
 }

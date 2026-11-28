@@ -168,3 +168,56 @@ async fn cli_work_trail_add_sends_the_category_tags_supersede_and_deliverable() 
     )
     .await;
 }
+
+#[tokio::test]
+async fn cli_inbox_fetch_and_acknowledge_send_the_workspace_inbox_read_and_mark() {
+    use collaboration_client::protocol::inbox_tools::{ChangePosition, PageLimit, ReadScope};
+    assert_command_contract(
+        &[
+            "inbox",
+            "fetch",
+            "--workspace-id",
+            WORKSPACE,
+            "--after",
+            "4",
+            "--limit",
+            "20",
+        ],
+        &json!({"kind":"done","answer":{"kind":"inbox","entries":[],
+            "nextAfterPosition":null,"readThrough":4}}),
+        "Unread changes on this page: 0\n\nYou have read through change 4\n\nNo more unread changes",
+        CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id: None,
+            workspace_id: Some(WORKSPACE.parse().unwrap()),
+            operation: WorkspaceOperation::Inbox {
+                after: Some(ChangePosition::try_from(4).unwrap()),
+                limit: PageLimit::try_from(20).unwrap(),
+            },
+        }),
+        &[
+            ("--area-id", RemovedField::InboxScope),
+            ("--project-id", RemovedField::InboxScope),
+        ],
+    )
+    .await;
+    assert_command_contract(
+        &[
+            "inbox",
+            "acknowledge",
+            "--workspace-id",
+            WORKSPACE,
+            "--through",
+            "9",
+            "--request-id",
+            REQUEST,
+        ],
+        &json!({"kind":"done","answer":{"kind":"marked","scope":{"kind":"inbox"},"through":9}}),
+        "Marked read: your inbox through change 9",
+        write(WorkspaceOperation::MarkRead {
+            scope: ReadScope::Inbox,
+            through: ChangePosition::try_from(9).unwrap(),
+        }),
+        &[("--area-id", RemovedField::InboxScope)],
+    )
+    .await;
+}

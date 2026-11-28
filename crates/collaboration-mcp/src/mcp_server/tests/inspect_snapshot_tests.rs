@@ -134,8 +134,8 @@ fn success_schema_branches_match_main_golden_snapshot() {
             .expect("write resolved MCP success schemas");
         return;
     }
-    assert_eq!(actual.len(), 40);
-    assert_eq!(expected.len(), 40);
+    assert_eq!(actual.len(), 42);
+    assert_eq!(expected.len(), 42);
     for (name, success) in actual {
         assert_eq!(success, expected[&name], "{name} success schema drifted");
     }

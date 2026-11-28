@@ -46,6 +46,7 @@ mod current_session_identity;
 mod message_commands;
 pub use message_commands::{is_message_command, run_message_command};
 mod area_commands;
+mod inbox_commands;
 mod link_command;
 mod link_command_groups;
 mod link_command_runner;

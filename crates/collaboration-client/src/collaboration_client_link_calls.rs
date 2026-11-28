@@ -1,5 +1,6 @@
 //! The Central-backed tools of the collaboration client: each sends its arguments to the tool of
 //! the same name and decodes the one typed output, whether the tool answered or refused.
+use collaboration_protocol::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
 use collaboration_protocol::link_tool_result::LinkToolOutput;
 use collaboration_protocol::outgoing_write_tools::RequestStatusArguments;
 use collaboration_protocol::thread_write_tools::{
@@ -125,6 +126,24 @@ impl CollaborationClient {
         arguments: WorkTrailAddArguments,
     ) -> Result<LinkToolOutput, ClientError> {
         self.link_call("work_trail_add", &arguments).await
+    }
+
+    /// Reads one page of the caller's unread board changes; a refusal arrives as the same
+    /// typed output.
+    pub async fn inbox_fetch(
+        &self,
+        arguments: InboxFetchArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("inbox_fetch", &arguments).await
+    }
+
+    /// Marks board changes read through a position; a refusal arrives as the same typed
+    /// output.
+    pub async fn inbox_acknowledge(
+        &self,
+        arguments: InboxAcknowledgeArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("inbox_acknowledge", &arguments).await
     }
 
     /// Lists one page of a workspace's areas; a refusal arrives as the same typed output.

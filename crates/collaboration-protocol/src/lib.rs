@@ -1,6 +1,7 @@
 //! Public communication contracts without process, storage or transport ownership.
 pub mod central_tool_port;
 mod cli_output_contract;
+pub mod inbox_tools;
 pub mod link_tool_result;
 pub mod message_tools;
 mod outgoing_write_status;

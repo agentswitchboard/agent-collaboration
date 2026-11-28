@@ -11,7 +11,7 @@ use collaboration_protocol::link_tool_result::{
     MessageFrontRefusal, RemovedField,
 };
 use collaboration_protocol::outgoing_write_tools::OwnPendingPosts;
-use item_wording::{item_view_text, page_text};
+use item_wording::{inbox_text, item_view_text, marked_text, page_text};
 use outgoing_wording::{own_pending_posts_text, request_status_text};
 use workspace_refusal_wording::{mail_refusal, workspace_refusal};
 
@@ -126,13 +126,17 @@ fn workspace_answer_text(answer: &WorkspaceAnswer) -> String {
             let (kind, id) = item.kind_and_id();
             format!("Unchanged: {kind} {id} was already in that state")
         }
+        WorkspaceAnswer::Inbox {
+            entries,
+            next_after_position,
+            read_through,
+        } => inbox_text(entries, *next_after_position, *read_through),
+        WorkspaceAnswer::Marked { scope, through } => marked_text(scope, *through),
         WorkspaceAnswer::MessageStatus { .. }
         | WorkspaceAnswer::WorkspaceCreated { .. }
         | WorkspaceAnswer::WorkspaceUpdated { .. }
         | WorkspaceAnswer::References { .. }
-        | WorkspaceAnswer::Links { .. }
-        | WorkspaceAnswer::Inbox { .. }
-        | WorkspaceAnswer::Marked { .. } => done(),
+        | WorkspaceAnswer::Links { .. } => done(),
     }
 }
 

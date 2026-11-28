@@ -2,6 +2,7 @@
 use collaboration_protocol::central_tool_port::{
     ItemRef, ListQuery, RequestId, WorkspaceOperation, WorkspaceRequest,
 };
+use collaboration_protocol::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
 use collaboration_protocol::thread_write_tools::{
     ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
     ThreadResolveArguments,
@@ -231,6 +232,32 @@ pub(super) fn work_trail_add_request(
             category: input.category,
             supersedes: input.supersedes,
             deliverable_id: input.deliverable_id,
+        },
+    )
+}
+
+/// `inbox_fetch`: one Inbox read of the workspace's unread changes.
+pub(super) fn inbox_fetch_request(input: InboxFetchArguments) -> WorkspaceRequest {
+    workspace_read(
+        input.workspace_id,
+        WorkspaceOperation::Inbox {
+            after: input.after,
+            limit: input.limit,
+        },
+    )
+}
+
+/// `inbox_acknowledge`: one MarkRead of the inbox or one thread through a position.
+pub(super) fn inbox_acknowledge_request(
+    input: InboxAcknowledgeArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::MarkRead {
+            scope: input.scope,
+            through: input.through,
         },
     )
 }

@@ -259,3 +259,84 @@ async fn work_trail_add_refuses_removed_invalid_and_unadmitted_input_before_cent
     )
     .await;
 }
+
+#[tokio::test]
+async fn inbox_fetch_is_a_success_only_for_central_s_done_answer() {
+    use collaboration_protocol::inbox_tools::{ChangePosition, PageLimit};
+    assert_success_only_for_done(
+        "inbox_fetch",
+        json!({"callerSessionId":READER,"workspaceId":WORKSPACE,"after":4,"limit":20}),
+        &json!({"kind":"done","answer":{"kind":"inbox","entries":[],
+            "nextAfterPosition":null,"readThrough":4}}),
+        "Unread changes on this page: 0\n\nYou have read through change 4\n\nNo more unread changes",
+        CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id: None,
+            workspace_id: Some(WORKSPACE.parse().unwrap()),
+            operation: WorkspaceOperation::Inbox {
+                after: Some(ChangePosition::try_from(4).unwrap()),
+                limit: PageLimit::try_from(20).unwrap(),
+            },
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn inbox_acknowledge_is_a_success_only_for_central_s_done_answer() {
+    use collaboration_protocol::inbox_tools::{ChangePosition, ReadScope};
+    assert_success_only_for_done(
+        "inbox_acknowledge",
+        json!({"callerSessionId":READER,"workspaceId":WORKSPACE,
+            "scope":{"kind":"thread","thread_id":THREAD},"through":7,"requestId":REQUEST}),
+        &json!({"kind":"done","answer":{"kind":"marked",
+            "scope":{"kind":"thread","thread_id":THREAD},"through":7}}),
+        &format!("Marked read: thread {THREAD} through change 7"),
+        write(WorkspaceOperation::MarkRead {
+            scope: ReadScope::Thread {
+                thread_id: THREAD.parse().unwrap(),
+            },
+            through: ChangePosition::try_from(7).unwrap(),
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_inbox_tools_refuse_an_area_or_project_scope_by_name_before_central() {
+    let fetch = json!({"callerSessionId":READER,"workspaceId":WORKSPACE,"limit":20});
+    let acknowledge = json!({"callerSessionId":READER,"workspaceId":WORKSPACE,
+        "scope":{"kind":"inbox"},"through":7,"requestId":REQUEST});
+    for (tool, args) in [("inbox_fetch", fetch), ("inbox_acknowledge", acknowledge)] {
+        assert_refused_before_central(
+            tool,
+            vec![
+                (
+                    with(&args, "areaId", json!(AREA)),
+                    json!({"kind":"removedInput","field":"inboxScope"}),
+                ),
+                (
+                    with(&args, "projectId", json!(AREA)),
+                    json!({"kind":"removedInput","field":"inboxScope"}),
+                ),
+                (
+                    with(&args, "protocolVersion", json!(1)),
+                    json!({"kind":"removedInput","field":"protocolVersion"}),
+                ),
+                (
+                    with(&args, "callerSessionId", json!("someone-else")),
+                    json!({"kind":"caller","reason":"unknownSession"}),
+                ),
+            ],
+        )
+        .await;
+    }
+    assert_refused_before_central(
+        "inbox_acknowledge",
+        vec![(
+            json!({"callerSessionId":READER,"workspaceId":WORKSPACE,
+                "scope":{"kind":"area","areaId":AREA},"through":7}),
+            json!({"kind":"invalidArguments"}),
+        )],
+    )
+    .await;
+}

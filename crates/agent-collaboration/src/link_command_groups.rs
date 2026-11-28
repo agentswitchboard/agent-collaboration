@@ -11,8 +11,8 @@ use collaboration_client::protocol::link_tool_result::{LinkToolOutput, RemovedFi
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::print_output;
 use crate::{
-    area_commands, post_commands, project_commands, request_commands, thread_commands,
-    work_trail_commands, workspace_commands,
+    area_commands, inbox_commands, post_commands, project_commands, request_commands,
+    thread_commands, work_trail_commands, workspace_commands,
 };
 
 /// One group: its name, the commands it carries, and its runner.
@@ -52,6 +52,11 @@ const LINK_COMMAND_GROUPS: &[LinkCommandGroup] = &[
         name: "area",
         commands: area_commands::AREA_COMMANDS,
         run: area_commands::run_area_command,
+    },
+    LinkCommandGroup {
+        name: "inbox",
+        commands: inbox_commands::INBOX_COMMANDS,
+        run: inbox_commands::run_inbox_command,
     },
     LinkCommandGroup {
         name: "request",

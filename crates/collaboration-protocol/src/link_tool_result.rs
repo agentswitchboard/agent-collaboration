@@ -155,6 +155,8 @@ pub enum RemovedField {
     /// `afterLeave`, `to` or `resolve` on leave: leaving neither resolves nor hands over the
     /// thread.
     AfterLeave,
+    /// `areaId` or `projectId` on the inbox: the inbox is a workspace's, or one thread's.
+    InboxScope,
 }
 
 impl RemovedField {
@@ -186,6 +188,10 @@ impl RemovedField {
             Self::ActingFor => (
                 "actingFor is no longer accepted: the calling session is the attribution",
                 "Omit actingFor and call again.",
+            ),
+            Self::InboxScope => (
+                "areaId and projectId are no longer accepted on the inbox: the inbox is the workspace's, across the threads you follow",
+                "Omit them; acknowledge one thread with scope {\"kind\":\"thread\",\"thread_id\":...}.",
             ),
             Self::AfterLeave => (
                 "afterLeave, to and resolve are no longer accepted: leaving neither resolves nor hands over the thread",

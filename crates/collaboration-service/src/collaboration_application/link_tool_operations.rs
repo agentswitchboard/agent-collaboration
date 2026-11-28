@@ -9,6 +9,7 @@ use collaboration_protocol::central_tool_port::{
     AdmittedLocalSession, CentralSubmission, CentralToolPayload, CentralToolPort, RequestId,
     RequestScope, WorkspaceRequest,
 };
+use collaboration_protocol::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
 use collaboration_protocol::link_tool_result::{
     LinkRefusal, LinkToolOutput, LinkToolResult, MessageCallerRefusal,
 };
@@ -33,10 +34,11 @@ use super::link_answers::{link_tool_output, read_output_with_own_posts};
 use super::message_operations::MessageCallerAdmission;
 use super::request_id_mint::mint_request_id;
 use link_tool_requests::{
-    area_list_request, post_list_request, post_search_request, post_show_request,
-    project_show_request, thread_create_request, thread_join_request, thread_leave_request,
-    thread_list_request, thread_post_request, thread_resolve_request, thread_show_request,
-    work_trail_add_request, work_trail_show_request, workspace_list_request,
+    area_list_request, inbox_acknowledge_request, inbox_fetch_request, post_list_request,
+    post_search_request, post_show_request, project_show_request, thread_create_request,
+    thread_join_request, thread_leave_request, thread_list_request, thread_post_request,
+    thread_resolve_request, thread_show_request, work_trail_add_request, work_trail_show_request,
+    workspace_list_request,
 };
 use own_pending_posts::{OwnPostsInRead, own_pending_posts};
 
@@ -186,6 +188,22 @@ impl LinkToolOperations {
         let requested = input.request_id.clone();
         self.write(caller, requested, |request_id| {
             work_trail_add_request(input, request_id)
+        })
+        .await
+    }
+
+    /// `inbox_fetch`: one immediate read of the workspace's unread changes (R4, D1, 2A).
+    pub async fn fetch_inbox(&self, input: InboxFetchArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        self.workspace(caller, inbox_fetch_request(input)).await
+    }
+
+    /// `inbox_acknowledge`: one immediate MarkRead of the inbox or a thread (R4, D1, 2A).
+    pub async fn acknowledge_inbox(&self, input: InboxAcknowledgeArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        let requested = input.request_id.clone();
+        self.write(caller, requested, |request_id| {
+            inbox_acknowledge_request(input, request_id)
         })
         .await
     }
@@ -377,6 +395,9 @@ fn admission_refusal(refusal: MessageToolRefusal) -> LinkRefusal {
     }
 }
 
+#[cfg(test)]
+#[path = "link_tool_inbox_test.rs"]
+mod inbox_tests;
 #[cfg(test)]
 #[path = "link_tool_list_test.rs"]
 mod list_tests;
