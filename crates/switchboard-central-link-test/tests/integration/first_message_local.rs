@@ -716,14 +716,23 @@ async fn run_receipt_turn(
     let following_mark = next_mark_after(mark);
     let following_wake =
         wake_for_mark(anchor, following_mark, jitter.jitter_millis(following_mark));
+    let last_mark = next_mark_after(following_mark);
+    let last_wake = wake_for_mark(anchor, last_mark, jitter.jitter_millis(last_mark));
     // Keep or Seen may land on either side of B's receipt wake. Wait for the current
     // answer or for B to arm the following mark before moving past the open window.
+    // If B arms the mark after that with no answer, the owed receipt was never sent.
     let outcome = tokio::select! {
         biased;
         outcome = next_receipt(events) => outcome,
         () = clock.not_due_check_now(following_wake) => {
             move_clock(clock, following_wake);
-            next_receipt(events).await
+            tokio::select! {
+                biased;
+                outcome = next_receipt(events) => outcome,
+                () = clock.not_due_check_now(last_wake) => {
+                    panic!("no receipt frame was confirmed on the two receipt marks after {mark:?}")
+                }
+            }
         }
     };
     assert_eq!(
