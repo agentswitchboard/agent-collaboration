@@ -20,6 +20,7 @@ const WRITE_REMOVED_FLAGS: &[(&str, RemovedField)] = &[
     ("--acting-for", RemovedField::ActingFor),
 ];
 
+#[expect(clippy::unwrap_used, reason = "the IDs are literals")]
 fn write(operation: WorkspaceOperation) -> CentralToolPayload {
     CentralToolPayload::Workspace(WorkspaceRequest {
         request_id: Some(REQUEST.parse().unwrap()),
