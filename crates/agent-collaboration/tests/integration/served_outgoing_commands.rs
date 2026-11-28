@@ -25,7 +25,6 @@ use super::served_link_commands::{
 const REQUEST: &str = "019a0000-0000-7000-8000-000000000096";
 const ACTOR: &str = "019a0000-0000-7000-8000-000000000097";
 
-#[expect(clippy::unwrap_used, reason = "the IDs are literals")]
 #[tokio::test]
 async fn cli_thread_post_sends_the_body_and_addressees_under_the_given_request_id() {
     let done = json!({"kind":"done","answer":{"kind":"created",
@@ -68,10 +67,6 @@ async fn cli_thread_post_sends_the_body_and_addressees_under_the_given_request_i
     .await;
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "the served fixture must start and its output must decode"
-)]
 #[tokio::test]
 async fn cli_request_status_reads_the_scope_it_names_and_exits_three_only_when_unreadable() {
     // Arrange

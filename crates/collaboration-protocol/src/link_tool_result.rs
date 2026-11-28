@@ -10,7 +10,7 @@ use crate::central_tool_port::{
     CentralMailResult, ReplyPayload, RequestId, Timestamp, WorkspaceReply, WorkspaceResult,
 };
 pub use crate::message_tools::{MessageCallerRefusal, MessageFrontRefusal};
-use crate::outgoing_write_tools::{OwnPendingPosts, RequestStatus};
+use crate::outgoing_write_status::{PendingThreadPost, RequestStatus};
 
 /// The wire shape of a Central-backed tool's answer.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -231,4 +231,20 @@ pub fn removed_input_by_name(
     removed
         .iter()
         .find_map(|(name, field)| value.get(name).map(|_| *field))
+}
+
+/// The caller's own posts on their way to the thread or workspace a read shows, listed beside
+/// Central's answer and never mixed into it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum OwnPendingPosts {
+    /// Every matching post this Mac still accounts for that Central's answer does not show.
+    Listed { posts: Vec<PendingThreadPost> },
+    /// This Mac's outbox could not be read, so pending posts are unknown, not absent.
+    Unavailable { code: LinkRefusal },
 }

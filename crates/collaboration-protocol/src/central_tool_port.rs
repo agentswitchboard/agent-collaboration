@@ -20,7 +20,7 @@ pub use workspace_model::{
 };
 
 use crate::link_tool_result::LinkRefusal;
-use crate::outgoing_write_tools::{PendingThreadPost, RequestStatus};
+use crate::outgoing_write_status::{PendingThreadPost, RequestStatus};
 
 /// The request a tool hands to Central, one variant per path the link carries.
 #[derive(Clone, Debug, Eq, PartialEq)]

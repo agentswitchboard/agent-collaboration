@@ -215,7 +215,7 @@ fn a_workspace_page_lists_every_thread_of_that_workspace_and_no_other() {
     );
 
     // Act
-    let output = run(link_tools(port.clone()).list_posts(post_list(PostScope::Workspace)));
+    let output = run(link_tools(port).list_posts(post_list(PostScope::Workspace)));
 
     // Assert
     assert_eq!(
@@ -288,7 +288,7 @@ fn without_a_done_answer_every_covered_post_is_listed_with_the_answer_unchanged(
     );
 
     // Act
-    let output = run(link_tools(port.clone()).list_posts(post_list(thread_scope())));
+    let output = run(link_tools(port).list_posts(post_list(thread_scope())));
 
     // Assert
     assert_eq!(
@@ -315,7 +315,7 @@ fn an_unreadable_outbox_says_pending_posts_are_unknown_and_keeps_central_s_answe
     );
 
     // Act
-    let output = run(link_tools(port.clone()).list_posts(post_list(thread_scope())));
+    let output = run(link_tools(port).list_posts(post_list(thread_scope())));
 
     // Assert
     assert_eq!(

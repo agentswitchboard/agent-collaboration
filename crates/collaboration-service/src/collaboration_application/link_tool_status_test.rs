@@ -97,7 +97,7 @@ fn request_status_reads_the_caller_s_write_in_the_named_scope_and_returns_it_unc
     assert!(port.submitted().is_empty(), "a status read submits nothing");
     let expected = match status {
         Ok(status) => LinkToolResult::Status {
-            request_id: request.clone(),
+            request_id: request,
             status,
         },
         Err(code) => LinkToolResult::Refused { code },
