@@ -10,7 +10,7 @@ use std::{
 use collaboration_client::protocol::central_tool_port::{
     CentralSubmission, CentralToolPayload, ItemRef, ListQuery, WorkspaceOperation, WorkspaceRequest,
 };
-use collaboration_client::protocol::link_tool_result::LinkToolOutput;
+use collaboration_client::protocol::link_tool_result::{LinkToolOutput, RemovedField};
 use collaboration_client::protocol::message_tools::{SessionId, SessionRef};
 use collaboration_client::protocol::thread_write_tools::PostText;
 use collaboration_client::protocol::workspace_list_tools::{
@@ -86,6 +86,7 @@ async fn assert_command_contract(
     done: &Value,
     done_text: &str,
     payload: CentralToolPayload,
+    removed_flags: &[(&str, RemovedField)],
 ) {
     // Arrange
     let directory = tempfile::tempdir_in("/tmp").unwrap();
@@ -122,6 +123,14 @@ async fn assert_command_contract(
     let done_json = run_cli(path, READER, &json_command).await;
     let refused_json = run_cli(path, READER, &json_command).await;
     let unknown = run_cli(path, "someone-else", &json_command).await;
+    let mut removed = Vec::new();
+    for (flag, _) in removed_flags {
+        removed.push(run_cli(path, READER, &[command, &[flag, "--json"]].concat()).await);
+    }
+    let removed_text = match removed_flags.first() {
+        Some((flag, _)) => Some(run_cli(path, READER, &[command, &[flag]].concat()).await),
+        None => None,
+    };
 
     // Assert
     assert_eq!(text.0, Some(0), "{command:?}");
@@ -148,6 +157,22 @@ async fn assert_command_contract(
         serde_json::to_value(&unknown.result).unwrap(),
         json!({"state":"refused","code":{"kind":"caller","reason":"unknownSession"}})
     );
+    for ((flag, field), (code, stdout)) in removed_flags.iter().zip(removed) {
+        assert_eq!(code, Some(3), "{command:?} {flag}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&stdout).unwrap(),
+            serde_json::to_value(LinkToolOutput::removed_input(*field)).unwrap(),
+            "{command:?} {flag} answers as the tool does"
+        );
+    }
+    if let (Some((flag, field)), Some((code, stdout))) = (removed_flags.first(), removed_text) {
+        assert_eq!(code, Some(3), "{command:?} {flag}");
+        assert_eq!(
+            String::from_utf8(stdout).unwrap(),
+            format!("{}\n", LinkToolOutput::removed_input(*field).text)
+        );
+    }
+    // Only the three admitted calls above reached the port: no removed flag sent anything.
     let caller = SessionRef {
         machine_id: MACHINE.parse().unwrap(),
         session_id: READER.parse().unwrap(),
@@ -177,6 +202,7 @@ async fn cli_project_show_prints_the_project_and_exits_three_unless_central_answ
             "Project: Router release\nStatus: closed\nProject ID: {ITEM}\nArea ID: {OTHER}\nLead: {OTHER}\nDescription: Ship it"
         ),
         show(ItemRef::Project(ITEM.parse().unwrap())),
+        &[("--protocol-version", RemovedField::ProtocolVersion)]
     )
     .await;
 }
@@ -190,6 +216,7 @@ async fn cli_post_show_prints_the_post_and_exits_three_unless_central_answered()
         &done,
         &format!("Post ID: {ITEM}\nThread ID: {OTHER}\nAuthor: {OTHER}\nText: Merged"),
         show(ItemRef::Post(ITEM.parse().unwrap())),
+        &[("--protocol-version", RemovedField::ProtocolVersion)],
     )
     .await;
 }
@@ -239,6 +266,10 @@ async fn cli_thread_list_sends_the_area_follow_filter_and_page() {
             ListOrder::OldestFirst,
             7,
         ),
+        &[
+            ("--protocol-version", RemovedField::ProtocolVersion),
+            ("--range-top", RemovedField::RangeTop),
+        ],
     )
     .await;
 }
@@ -290,6 +321,11 @@ async fn cli_post_list_sends_the_thread_scope_and_continues_past_a_position() {
             ListOrder::NewestFirst,
             3,
         )),
+        &[
+            ("--protocol-version", RemovedField::ProtocolVersion),
+            ("--range-top", RemovedField::RangeTop),
+            ("--project-id", RemovedField::ProjectPostScope),
+        ],
     )
     .await;
 }
@@ -317,56 +353,13 @@ async fn cli_post_search_sends_the_text_in_the_workspace_scope() {
             ListOrder::NewestFirst,
             5,
         ),
+        &[
+            ("--protocol-version", RemovedField::ProtocolVersion),
+            ("--range-top", RemovedField::RangeTop),
+            ("--project-id", RemovedField::ProjectPostScope),
+        ],
     )
     .await;
-}
-
-#[tokio::test]
-async fn cli_post_list_and_search_refuse_the_project_scope_by_name_before_sending() {
-    // Arrange: no service is needed; the refusal comes before any connection.
-    let directory = tempfile::tempdir_in("/tmp").unwrap();
-    let commands: [&[&str]; 2] = [
-        &[
-            "post",
-            "list",
-            "--workspace-id",
-            WORKSPACE,
-            "--project-id",
-            ITEM,
-            "--limit",
-            "5",
-            "--json",
-        ],
-        &[
-            "post",
-            "search",
-            "--workspace-id",
-            WORKSPACE,
-            "--project-id",
-            ITEM,
-            "--text",
-            "x",
-            "--limit",
-            "5",
-            "--json",
-        ],
-    ];
-
-    for command in commands {
-        // Act
-        let (code, stdout) = run_cli(directory.path(), READER, command).await;
-
-        // Assert
-        assert_eq!(code, Some(2), "{command:?}");
-        let refusal: Value = serde_json::from_slice(&stdout).unwrap();
-        assert_eq!(refusal["error"]["kind"], "removedInput", "{refusal}");
-        assert!(
-            refusal["error"]["message"]
-                .as_str()
-                .is_some_and(|message| message.starts_with("--project-id is no longer accepted")),
-            "{refusal}"
-        );
-    }
 }
 
 #[tokio::test]
@@ -396,6 +389,10 @@ async fn cli_work_trail_show_sends_every_tag_for_the_project() {
             ListOrder::NewestFirst,
             4,
         ),
+        &[
+            ("--protocol-version", RemovedField::ProtocolVersion),
+            ("--range-top", RemovedField::RangeTop),
+        ],
     )
     .await;
 }
@@ -440,6 +437,12 @@ async fn cli_thread_resolve_sends_the_reason_as_closing_post_under_the_given_req
             thread_id: ITEM.parse().unwrap(),
             closing_post: Some(PostText::try_from("Shipped".to_owned()).unwrap()),
         }),
+        &[
+            ("--protocol-version", RemovedField::ProtocolVersion),
+            ("--project-id", RemovedField::ProjectQualifier),
+            ("--project", RemovedField::ProjectQualifier),
+            ("--acting-for", RemovedField::ActingFor),
+        ],
     )
     .await;
 }
@@ -462,51 +465,16 @@ async fn cli_thread_leave_sends_one_leave_under_the_given_request_id() {
         thread_write(WorkspaceOperation::LeaveThread {
             thread_id: ITEM.parse().unwrap(),
         }),
+        &[
+            ("--protocol-version", RemovedField::ProtocolVersion),
+            ("--project-id", RemovedField::ProjectQualifier),
+            ("--project", RemovedField::ProjectQualifier),
+            ("--after-leave", RemovedField::AfterLeave),
+            ("--to", RemovedField::AfterLeave),
+            ("--resolve", RemovedField::AfterLeave),
+        ],
     )
     .await;
-}
-
-#[tokio::test]
-async fn cli_thread_leave_refuses_to_and_resolve_by_name_before_sending() {
-    // Arrange: no service is needed; the refusal comes before any connection.
-    let directory = tempfile::tempdir_in("/tmp").unwrap();
-    let commands: [&[&str]; 2] = [
-        &[
-            "thread",
-            "leave",
-            "--workspace-id",
-            WORKSPACE,
-            ITEM,
-            "--to",
-            "someone",
-            "--json",
-        ],
-        &[
-            "thread",
-            "leave",
-            "--workspace-id",
-            WORKSPACE,
-            ITEM,
-            "--resolve",
-            "--json",
-        ],
-    ];
-
-    for command in commands {
-        // Act
-        let (code, stdout) = run_cli(directory.path(), READER, command).await;
-
-        // Assert
-        assert_eq!(code, Some(2), "{command:?}");
-        let refusal: Value = serde_json::from_slice(&stdout).unwrap();
-        assert_eq!(refusal["error"]["kind"], "removedInput", "{refusal}");
-        assert!(
-            refusal["error"]["message"].as_str().is_some_and(
-                |message| message.starts_with("--to and --resolve are no longer accepted")
-            ),
-            "{refusal}"
-        );
-    }
 }
 
 #[tokio::test]
@@ -526,6 +494,10 @@ async fn cli_workspace_list_sends_the_directory_list_with_no_workspace() {
                 limit: PageLimit::try_from(9).unwrap(),
             },
         }),
+        &[
+            ("--protocol-version", RemovedField::ProtocolVersion),
+            ("--range-top", RemovedField::RangeTop),
+        ],
     )
     .await;
 }

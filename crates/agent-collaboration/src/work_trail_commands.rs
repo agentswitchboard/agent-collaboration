@@ -5,12 +5,18 @@ use clap::{Args, Parser, Subcommand};
 use collaboration_client::protocol::workspace_list_tools::{TrailTag, WorkTrailShowArguments};
 use collaboration_client::protocol::workspace_tools::{ProjectId, WorkspaceId};
 
+use collaboration_client::protocol::link_tool_result::LinkToolArguments;
+
+use crate::link_command_groups::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
 use crate::list_page_arguments::ListPageArguments;
 
 /// The work-trail commands this build carries; every other `work-trail` subcommand stays
 /// retired.
-pub(crate) const WORK_TRAIL_COMMANDS: &[&str] = &["show"];
+pub(crate) const WORK_TRAIL_COMMANDS: &[LinkCommand] = &[LinkCommand {
+    verb: "show",
+    removed_inputs: WorkTrailShowArguments::REMOVED_INPUTS,
+}];
 
 #[derive(Parser)]
 #[command(

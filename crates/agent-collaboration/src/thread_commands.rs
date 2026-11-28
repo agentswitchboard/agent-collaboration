@@ -8,11 +8,31 @@ use collaboration_client::protocol::thread_write_tools::{
 use collaboration_client::protocol::workspace_list_tools::{AreaId, ThreadListArguments};
 use collaboration_client::protocol::workspace_tools::{ThreadId, ThreadShowArguments, WorkspaceId};
 
+use collaboration_client::protocol::link_tool_result::LinkToolArguments;
+
+use crate::link_command_groups::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
 use crate::list_page_arguments::ListPageArguments;
 
 /// The thread commands this build carries; every other `thread` subcommand stays retired.
-pub(crate) const THREAD_COMMANDS: &[&str] = &["show", "list", "resolve", "leave"];
+pub(crate) const THREAD_COMMANDS: &[LinkCommand] = &[
+    LinkCommand {
+        verb: "show",
+        removed_inputs: ThreadShowArguments::REMOVED_INPUTS,
+    },
+    LinkCommand {
+        verb: "list",
+        removed_inputs: ThreadListArguments::REMOVED_INPUTS,
+    },
+    LinkCommand {
+        verb: "resolve",
+        removed_inputs: ThreadResolveArguments::REMOVED_INPUTS,
+    },
+    LinkCommand {
+        verb: "leave",
+        removed_inputs: ThreadLeaveArguments::REMOVED_INPUTS,
+    },
+];
 
 #[derive(Parser)]
 #[command(
@@ -81,16 +101,7 @@ struct LeaveArguments {
     /// Your own write ID, for a safe resend within 24 hours.
     #[arg(long)]
     request_id: Option<RequestId>,
-    /// Kept only to refuse it by name: leaving hands the thread to no one.
-    #[arg(long, hide = true)]
-    to: Option<String>,
-    /// Kept only to refuse it by name: resolve with `thread resolve` first.
-    #[arg(long, hide = true)]
-    resolve: bool,
 }
-
-/// The `--to` and `--resolve` refusal: leaving neither resolves nor hands over the thread.
-const LEAVE_EXTRAS_REMOVED: &str = "--to and --resolve are no longer accepted: leaving neither resolves nor hands over the thread. To resolve it, run thread resolve first, then thread leave with only the thread.";
 
 /// Runs one thread command through the collaboration API socket and returns the exit code.
 pub(crate) fn run_thread_command(arguments: Vec<OsString>) -> i32 {
@@ -132,21 +143,16 @@ pub(crate) fn run_thread_command(arguments: Vec<OsString>) -> i32 {
             },
             |client, input| async move { client.thread_resolve(input).await },
         ),
-        ThreadCommand::Leave(leave) => {
-            if leave.to.is_some() || leave.resolve {
-                return args.options.refuse_removed_input(LEAVE_EXTRAS_REMOVED);
-            }
-            run_link_call(
-                args.options,
-                |caller_session_id| ThreadLeaveArguments {
-                    caller_session_id,
-                    workspace_id: leave.workspace_id,
-                    thread_id: leave.thread_id,
-                    request_id: leave.request_id,
-                },
-                |client, input| async move { client.thread_leave(input).await },
-            )
-        }
+        ThreadCommand::Leave(leave) => run_link_call(
+            args.options,
+            |caller_session_id| ThreadLeaveArguments {
+                caller_session_id,
+                workspace_id: leave.workspace_id,
+                thread_id: leave.thread_id,
+                request_id: leave.request_id,
+            },
+            |client, input| async move { client.thread_leave(input).await },
+        ),
     }
 }
 

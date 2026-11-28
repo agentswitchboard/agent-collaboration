@@ -4,8 +4,8 @@ use collaboration_protocol::central_tool_port::{
     CentralMailRefusal, CentralMailResult, RefusalReason, WorkspaceResult,
 };
 use collaboration_protocol::link_tool_result::{
-    InvalidRequestReason, LinkRefusal, LinkToolResult, MessageCallerRefusal, MessageFrontRefusal,
-    RemovedField,
+    InvalidRequestReason, LinkRefusal, LinkToolOutput, LinkToolResult, MessageCallerRefusal,
+    MessageFrontRefusal, RemovedField,
 };
 use serde_json::{Value, json};
 
@@ -494,4 +494,27 @@ fn a_workspace_states_its_name_state_id_then_its_description_when_it_has_one() {
         format!("{head}\nDescription: Shared runbooks")
     );
     assert_eq!(bare.text, head);
+}
+
+#[test]
+fn every_removed_input_refusal_is_the_same_output_the_command_line_prints() {
+    // Arrange
+    let removed = every_link_refusal()
+        .into_iter()
+        .filter_map(|code| match code {
+            LinkRefusal::RemovedInput { field } => Some(field),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(removed.len(), 7, "one sample per removed field");
+
+    for field in removed {
+        // Act
+        let tool = link_tool_output(LinkToolResult::Refused {
+            code: LinkRefusal::RemovedInput { field },
+        });
+
+        // Assert
+        assert_eq!(tool, LinkToolOutput::removed_input(field), "{field:?}");
+    }
 }

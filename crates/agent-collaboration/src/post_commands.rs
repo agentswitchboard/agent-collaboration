@@ -7,11 +7,27 @@ use collaboration_client::protocol::workspace_list_tools::{
 };
 use collaboration_client::protocol::workspace_tools::{PostId, PostShowArguments, WorkspaceId};
 
+use collaboration_client::protocol::link_tool_result::{LinkToolArguments, RemovedField};
+
+use crate::link_command_groups::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
-use crate::list_page_arguments::{ListPageArguments, PROJECT_SCOPE_REMOVED, PostScopeArguments};
+use crate::list_page_arguments::{ListPageArguments, PostScopeArguments};
 
 /// The post commands this build carries; every other `post` subcommand stays retired.
-pub(crate) const POST_COMMANDS: &[&str] = &["show", "list", "search"];
+pub(crate) const POST_COMMANDS: &[LinkCommand] = &[
+    LinkCommand {
+        verb: "show",
+        removed_inputs: PostShowArguments::REMOVED_INPUTS,
+    },
+    LinkCommand {
+        verb: "list",
+        removed_inputs: PostListArguments::REMOVED_INPUTS,
+    },
+    LinkCommand {
+        verb: "search",
+        removed_inputs: PostSearchArguments::REMOVED_INPUTS,
+    },
+];
 
 #[derive(Parser)]
 #[command(
@@ -85,7 +101,9 @@ pub(crate) fn run_post_command(arguments: Vec<OsString>) -> i32 {
         ),
         PostCommand::List(list) => {
             let Some(scope) = list.scope.scope() else {
-                return args.options.refuse_removed_input(PROJECT_SCOPE_REMOVED);
+                return args
+                    .options
+                    .refuse_removed_input(RemovedField::ProjectPostScope);
             };
             run_link_call(
                 args.options,
@@ -101,7 +119,9 @@ pub(crate) fn run_post_command(arguments: Vec<OsString>) -> i32 {
         }
         PostCommand::Search(search) => {
             let Some(scope) = search.scope.scope() else {
-                return args.options.refuse_removed_input(PROJECT_SCOPE_REMOVED);
+                return args
+                    .options
+                    .refuse_removed_input(RemovedField::ProjectPostScope);
             };
             run_link_call(
                 args.options,

@@ -6,10 +6,16 @@ use collaboration_client::protocol::workspace_tools::{
     ProjectId, ProjectShowArguments, WorkspaceId,
 };
 
+use collaboration_client::protocol::link_tool_result::LinkToolArguments;
+
+use crate::link_command_groups::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
 
 /// The project commands this build carries; every other `project` subcommand stays retired.
-pub(crate) const PROJECT_COMMANDS: &[&str] = &["show"];
+pub(crate) const PROJECT_COMMANDS: &[LinkCommand] = &[LinkCommand {
+    verb: "show",
+    removed_inputs: ProjectShowArguments::REMOVED_INPUTS,
+}];
 
 #[derive(Parser)]
 #[command(

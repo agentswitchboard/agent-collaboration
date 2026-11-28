@@ -1,17 +1,28 @@
 //! Dispatch for the command groups whose commands reach Central-backed tools.
 //!
 //! A group's carried commands and its own help run here; every other command in the group
-//! falls through to the retired-group refusal.
+//! falls through to the retired-group refusal. A carried command given a flag its tool
+//! refuses as removed answers as the MCP tool does, from that tool's own removed-input table,
+//! before anything is parsed or sent.
 use std::ffi::OsString;
 
+use collaboration_client::protocol::link_tool_result::{LinkToolOutput, RemovedField};
+
+use crate::link_command_runner::print_output;
 use crate::{
     post_commands, project_commands, thread_commands, work_trail_commands, workspace_commands,
 };
 
+/// One carried command: its verb and the removed inputs its tool refuses by name.
+pub(crate) struct LinkCommand {
+    pub(crate) verb: &'static str,
+    pub(crate) removed_inputs: &'static [(&'static str, RemovedField)],
+}
+
 /// One group: its name, the commands it carries, and its runner.
 struct LinkCommandGroup {
     name: &'static str,
-    commands: &'static [&'static str],
+    commands: &'static [LinkCommand],
     run: fn(Vec<OsString>) -> i32,
 }
 
@@ -51,11 +62,13 @@ fn carried_group(arguments: &[OsString]) -> Option<&'static LinkCommandGroup> {
     arguments
         .get(1)
         .is_none_or(|verb| {
-            verb == "--help"
-                || verb == "-h"
-                || group.commands.iter().any(|command| verb == *command)
+            verb == "--help" || verb == "-h" || carried_command(group, verb).is_some()
         })
         .then_some(group)
+}
+
+fn carried_command(group: &LinkCommandGroup, verb: &OsString) -> Option<&'static LinkCommand> {
+    group.commands.iter().find(|command| verb == command.verb)
 }
 
 /// Whether the arguments name a carried command, or a group's own help (`thread`,
@@ -66,8 +79,49 @@ pub fn is_link_command(arguments: &[OsString]) -> bool {
 
 /// Runs a carried command and returns its exit code; anything else is a usage error.
 pub fn run_link_command(arguments: Vec<OsString>) -> i32 {
-    match carried_group(&arguments) {
-        Some(group) => (group.run)(arguments),
-        None => 2,
+    let Some(group) = carried_group(&arguments) else {
+        return 2;
+    };
+    let command = arguments
+        .get(1)
+        .and_then(|verb| carried_command(group, verb));
+    if let Some(field) =
+        command.and_then(|command| removed_flag(&arguments, command.removed_inputs))
+    {
+        let json = arguments.iter().any(|argument| argument == "--json");
+        return print_output(&LinkToolOutput::removed_input(field), json);
     }
+    (group.run)(arguments)
+}
+
+/// The first removed input the command's own arguments name as a flag: `--include-redacted`
+/// or `--include-redacted=VALUE` for the tool's `includeRedacted`. Arguments after `--` are
+/// values, not flags.
+fn removed_flag(arguments: &[OsString], removed: &[(&str, RemovedField)]) -> Option<RemovedField> {
+    arguments
+        .iter()
+        .skip(2)
+        .take_while(|argument| *argument != "--")
+        .filter_map(|argument| argument.to_str()?.strip_prefix("--"))
+        .find_map(|flag| {
+            let name = flag.split_once('=').map_or(flag, |(name, _)| name);
+            removed
+                .iter()
+                .find(|(input, _)| flag_name(input) == name)
+                .map(|(_, field)| *field)
+        })
+}
+
+/// The command-line flag name of a tool input: `includeRedacted` becomes `include-redacted`.
+fn flag_name(input: &str) -> String {
+    let mut flag = String::with_capacity(input.len() + 4);
+    for character in input.chars() {
+        if character.is_ascii_uppercase() {
+            flag.push('-');
+            flag.push(character.to_ascii_lowercase());
+        } else {
+            flag.push(character);
+        }
+    }
+    flag
 }

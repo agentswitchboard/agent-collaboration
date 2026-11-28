@@ -213,36 +213,8 @@ fn invalid_request(reason: &InvalidRequestReason) -> Wording {
 }
 
 fn removed_input(field: RemovedField) -> Wording {
-    match field {
-        RemovedField::IncludeRedacted => Wording::new(
-            "includeRedacted is no longer accepted: redaction deletes the text, so there is nothing to include",
-            "Omit includeRedacted and call again.",
-        ),
-        RemovedField::ProjectQualifier => Wording::new(
-            "The project qualifier (projectId or project) is no longer accepted: a thread ID alone names the thread",
-            "Omit it and identify the thread with workspaceId and threadId.",
-        ),
-        RemovedField::ProtocolVersion => Wording::new(
-            "protocolVersion is no longer accepted: the link versions itself",
-            "Omit protocolVersion and call again.",
-        ),
-        RemovedField::ProjectPostScope => Wording::new(
-            "A project scope is no longer accepted for posts: threads belong to areas, so a project's posts are not one query",
-            "List the threads that reference the project's deliverables, then list each thread's posts with a thread scope.",
-        ),
-        RemovedField::RangeTop => Wording::new(
-            "rangeTop is no longer accepted: reads no longer freeze a top-of-range bound",
-            "Omit rangeTop and page with the list cursor.",
-        ),
-        RemovedField::ActingFor => Wording::new(
-            "actingFor is no longer accepted: the calling session is the attribution",
-            "Omit actingFor and call again.",
-        ),
-        RemovedField::AfterLeave => Wording::new(
-            "afterLeave, to and resolve are no longer accepted: leaving neither resolves nor hands over the thread",
-            "To resolve it, call thread_resolve first, then leave with only the thread.",
-        ),
-    }
+    let (state, next_step) = field.refusal_wording();
+    Wording::new(state, next_step)
 }
 
 fn caller(reason: MessageCallerRefusal) -> Wording {

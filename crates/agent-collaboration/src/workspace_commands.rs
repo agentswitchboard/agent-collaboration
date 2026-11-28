@@ -4,12 +4,18 @@ use std::ffi::OsString;
 use clap::{Args, Parser, Subcommand};
 use collaboration_client::protocol::workspace_list_tools::WorkspaceListArguments;
 
+use collaboration_client::protocol::link_tool_result::LinkToolArguments;
+
+use crate::link_command_groups::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
 use crate::list_page_arguments::ListPageArguments;
 
 /// The workspace commands this build carries; every other `workspace` subcommand stays
 /// retired.
-pub(crate) const WORKSPACE_COMMANDS: &[&str] = &["list"];
+pub(crate) const WORKSPACE_COMMANDS: &[LinkCommand] = &[LinkCommand {
+    verb: "list",
+    removed_inputs: WorkspaceListArguments::REMOVED_INPUTS,
+}];
 
 #[derive(Parser)]
 #[command(

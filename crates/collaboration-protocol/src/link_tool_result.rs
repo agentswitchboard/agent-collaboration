@@ -146,6 +146,59 @@ pub enum RemovedField {
     AfterLeave,
 }
 
+impl RemovedField {
+    /// The refusal's state and its next step. The MCP server and the command line both
+    /// word a removed input from here, so the two say the same thing.
+    #[must_use]
+    pub const fn refusal_wording(self) -> (&'static str, &'static str) {
+        match self {
+            Self::IncludeRedacted => (
+                "includeRedacted is no longer accepted: redaction deletes the text, so there is nothing to include",
+                "Omit includeRedacted and call again.",
+            ),
+            Self::ProjectQualifier => (
+                "The project qualifier (projectId or project) is no longer accepted: a thread ID alone names the thread",
+                "Omit it and identify the thread with workspaceId and threadId.",
+            ),
+            Self::ProtocolVersion => (
+                "protocolVersion is no longer accepted: the link versions itself",
+                "Omit protocolVersion and call again.",
+            ),
+            Self::ProjectPostScope => (
+                "A project scope is no longer accepted for posts: threads belong to areas, so a project's posts are not one query",
+                "List the threads that reference the project's deliverables, then list each thread's posts with a thread scope.",
+            ),
+            Self::RangeTop => (
+                "rangeTop is no longer accepted: reads no longer freeze a top-of-range bound",
+                "Omit rangeTop and page with the list cursor.",
+            ),
+            Self::ActingFor => (
+                "actingFor is no longer accepted: the calling session is the attribution",
+                "Omit actingFor and call again.",
+            ),
+            Self::AfterLeave => (
+                "afterLeave, to and resolve are no longer accepted: leaving neither resolves nor hands over the thread",
+                "To resolve it, call thread_resolve first, then leave with only the thread.",
+            ),
+        }
+    }
+}
+
+impl LinkToolOutput {
+    /// The refusal of a removed input, before anything is sent: the result and text the MCP
+    /// server returns for it.
+    #[must_use]
+    pub fn removed_input(field: RemovedField) -> Self {
+        let (state, next_step) = field.refusal_wording();
+        Self {
+            result: LinkToolResult::Refused {
+                code: LinkRefusal::RemovedInput { field },
+            },
+            text: format!("{state}. {next_step}"),
+        }
+    }
+}
+
 /// A tool's arguments, with the old inputs it refuses as removed rather than unknown.
 pub trait LinkToolArguments: DeserializeOwned + JsonSchema {
     const REMOVED_INPUTS: &'static [(&'static str, RemovedField)];

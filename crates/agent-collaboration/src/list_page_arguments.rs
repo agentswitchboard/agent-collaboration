@@ -49,15 +49,13 @@ pub(crate) struct PostScopeArguments {
     area_id: Option<AreaId>,
     #[arg(long)]
     thread_id: Option<ThreadId>,
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
     project_id: Option<String>,
 }
 
-/// The `--project-id` refusal: threads belong to areas, so a project's posts are not one query.
-pub(crate) const PROJECT_SCOPE_REMOVED: &str = "--project-id is no longer accepted: threads belong to areas, so a project's posts are not one query. List the threads that reference the project's deliverables, then list each thread's posts with --thread-id.";
-
 impl PostScopeArguments {
-    /// The scope, or `None` when the removed project scope was given.
+    /// The scope, or `None` when the removed project scope was given; the command then
+    /// refuses it as the tool refuses `{"kind":"project"}`.
     pub(crate) fn scope(self) -> Option<PostScope> {
         if self.project_id.is_some() {
             return None;

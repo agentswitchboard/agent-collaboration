@@ -8,7 +8,10 @@ use std::{future::Future, io::Write, path::PathBuf};
 use clap::Args;
 use collaboration_client::{
     ClientError, CollaborationClient,
-    protocol::{link_tool_result::LinkToolOutput, workspace_tools::SessionId},
+    protocol::{
+        link_tool_result::{LinkToolOutput, RemovedField},
+        workspace_tools::SessionId,
+    },
 };
 
 use crate::{
@@ -19,7 +22,8 @@ use crate::{
 const REFUSED_EXIT: i32 = 3;
 const USAGE_EXIT: i32 = 2;
 
-/// The options every Central-backed command group takes.
+// The options every Central-backed command group takes. A plain comment: clap would show a
+// doc comment on a flattened struct as each group's description.
 #[derive(Args)]
 pub(crate) struct LinkCommandOptions {
     #[arg(long, global = true)]
@@ -29,9 +33,10 @@ pub(crate) struct LinkCommandOptions {
 }
 
 impl LinkCommandOptions {
-    /// Refuses an input this command no longer accepts, by name, before anything is sent.
-    pub(crate) fn refuse_removed_input(&self, message: &str) -> i32 {
-        report_failure("removedInput", message, USAGE_EXIT, self.json)
+    /// Refuses an input this command no longer accepts, as its tool does, before anything is
+    /// sent.
+    pub(crate) fn refuse_removed_input(&self, field: RemovedField) -> i32 {
+        print_output(&LinkToolOutput::removed_input(field), self.json)
     }
 }
 
@@ -94,7 +99,7 @@ where
     }
 }
 
-fn print_output(output: &LinkToolOutput, json: bool) -> i32 {
+pub(crate) fn print_output(output: &LinkToolOutput, json: bool) -> i32 {
     let mut stdout = std::io::stdout().lock();
     let printed = if json {
         serde_json::to_writer(&mut stdout, output).is_ok() && writeln!(stdout).is_ok()
