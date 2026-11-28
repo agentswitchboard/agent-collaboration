@@ -218,7 +218,10 @@ const PURE_CRATES: [(&str, &[&str]); 8] = [
         "central-engine-model",
         &["central-storage", "state-machine-core"],
     ),
-    ("workspace-rules", &["workspace-model", "central-storage"]),
+    (
+        "workspace-rules",
+        &["workspace-model", "central-storage", "state-machine-core"],
+    ),
     ("vendor-protocol", &[]),
 ];
 const PROXY_CRATES: &[&str] = &[
