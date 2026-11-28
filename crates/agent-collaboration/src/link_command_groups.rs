@@ -8,17 +8,12 @@ use std::ffi::OsString;
 
 use collaboration_client::protocol::link_tool_result::{LinkToolOutput, RemovedField};
 
+use crate::link_command::LinkCommand;
 use crate::link_command_runner::print_output;
 use crate::{
     post_commands, project_commands, request_commands, thread_commands, work_trail_commands,
     workspace_commands,
 };
-
-/// One carried command: its verb and the removed inputs its tool refuses by name.
-pub(crate) struct LinkCommand {
-    pub(crate) verb: &'static str,
-    pub(crate) removed_inputs: &'static [(&'static str, RemovedField)],
-}
 
 /// One group: its name, the commands it carries, and its runner.
 struct LinkCommandGroup {

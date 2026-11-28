@@ -11,7 +11,7 @@ use collaboration_client::protocol::workspace_tools::{ThreadId, ThreadShowArgume
 
 use collaboration_client::protocol::link_tool_result::LinkToolArguments;
 
-use crate::link_command_groups::LinkCommand;
+use crate::link_command::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
 use crate::list_page_arguments::ListPageArguments;
 
