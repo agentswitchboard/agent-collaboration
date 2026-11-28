@@ -163,31 +163,35 @@ fn the_declared_handover_table_matches_the_reducer() {
 }
 
 #[test]
-fn acknowledging_while_waiting_owes_seen_and_cannot_claim_a_notice() {
+fn acknowledging_a_waiting_read_is_not_seen_and_the_notice_is_still_offered() {
     let completed_at = at(CUTOFF - 1);
     let state = Handoff {
         expires_at: at(CUTOFF),
         phase: DirectHandoff::Waiting,
     };
     let acknowledgment = HandoffEvent::ReadAcknowledged { completed_at };
-    let transitioned = Handoff {
-        phase: seen(completed_at),
-        ..state
-    };
-    assert_eq!(
-        DirectHandoffMachine::transition(&state, acknowledgment),
-        Ok((transitioned, vec![HandoffEffect::WakeReceiptPump]))
-    );
     assert!(matches!(
+        DirectHandoffMachine::transition(&state, acknowledgment),
+        Err(TransitionError::NotAllowed { .. })
+    ));
+    assert_eq!(
         DirectHandoffMachine::transition(
-            &transitioned,
+            &state,
             HandoffEvent::EligibleAtMark {
                 attempt: attempt(1),
                 now: completed_at
             }
         ),
-        Err(TransitionError::NotAllowed { .. })
-    ));
+        Ok((
+            Handoff {
+                phase: DirectHandoff::Writing {
+                    attempt: attempt(1)
+                },
+                ..state
+            },
+            vec![HandoffEffect::OfferClaimedNotice]
+        ))
+    );
     let missed = Handoff {
         phase: DirectHandoff::NotSeen,
         ..state
@@ -306,10 +310,7 @@ impl NoticeHistory {
                 self.cannot_offer_again = true;
             }
             HandoffEvent::ReadAcknowledged { completed_at } => {
-                if !matches!(
-                    self.phase(),
-                    DirectHandoff::Waiting | DirectHandoff::NotKnown
-                ) {
+                if !matches!(self.phase(), DirectHandoff::NotKnown) {
                     return Err(ExpectedFailure::Inapplicable);
                 }
                 self.cannot_offer_again = true;

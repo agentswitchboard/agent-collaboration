@@ -328,7 +328,7 @@ impl RecipientInbox {
         let target = session.address();
         let scan = self
             .store
-            .direct_inbox_messages(target, limit)
+            .direct_inbox_messages(target, limit, self.clock.utc_now())
             .await
             .map_err(InboxCustodyError::from)?;
         let messages = inbox_scan(scan, &mut self.operator_events);
@@ -362,10 +362,9 @@ impl RecipientInbox {
                 .await
                 .map_err(InboxCustodyError::from)?
                 .ok_or(InboxReadError::MessageNotKept)?;
-            if matches!(
-                row.handoff,
-                DirectHandoff::Waiting | DirectHandoff::NotKnown
-            ) {
+            // messages/D11: reading from the inbox is not a send into the
+            // session, so an acknowledged Waiting row stays Waiting.
+            if matches!(row.handoff, DirectHandoff::NotKnown) {
                 rows.push(row);
             }
         }

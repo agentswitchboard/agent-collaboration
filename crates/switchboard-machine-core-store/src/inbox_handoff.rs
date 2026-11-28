@@ -157,6 +157,25 @@ impl StoredDelivery {
         }
     }
 
+    /// R24: a message that expired before it reached the session is not shown.
+    /// A row caught mid-write or with an unknown write outcome may have reached
+    /// the session, so it stays readable after expiry (messages/D5).
+    fn shown_in_inbox_at(&self, now: Timestamp) -> bool {
+        match self.direct_handoff() {
+            Some(DirectHandoff::NotSeen) => false,
+            Some(DirectHandoff::Waiting) => {
+                self.expires_at.is_none_or(|expires_at| now < expires_at)
+            }
+            Some(
+                DirectHandoff::Writing { .. }
+                | DirectHandoff::NotKnown
+                | DirectHandoff::NoticeRefused { .. }
+                | DirectHandoff::Seen { .. },
+            )
+            | None => true,
+        }
+    }
+
     fn into_direct_handoff(self) -> Option<DirectHandoffRow> {
         let handoff = self.direct_handoff()?;
         let message = self.message?;
@@ -175,15 +194,19 @@ impl StoredDelivery {
 }
 
 impl InboxStore {
-    /// Lists the newest direct messages retained for the recipient.
+    /// Lists the newest direct messages retained for the recipient that are
+    /// still shown at `now`. Expired messages that never reached the session
+    /// are hidden before the limit applies (R24, MG-2).
     pub async fn direct_inbox_messages(
         &mut self,
         target: &SessionRef,
         limit: usize,
+        now: Timestamp,
     ) -> Result<StoreScan<Vec<workspace_model::central_mail::MessageRecord>>, InboxStoreError> {
         Ok(self.scan_direct_rows().await?.map_healthy(|rows| {
             rows.into_iter()
                 .rev()
+                .filter(|row| row.shown_in_inbox_at(now))
                 .filter_map(|row| row.message)
                 .filter(|message| &message.target == target)
                 .take(limit)

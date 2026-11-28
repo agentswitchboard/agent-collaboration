@@ -123,13 +123,13 @@ async fn inbox_page_is_recent_ordered_limited_and_notice_selection_only_returns_
         .unwrap();
     let target = &waiting.target;
     let page = store
-        .direct_inbox_messages(target, 2)
+        .direct_inbox_messages(target, 2, at(ARRIVAL + 3))
         .await
         .unwrap()
         .expect_clean();
     assert_eq!(page, [queued.clone(), completed.clone()]);
     let page = store
-        .direct_inbox_messages(target, 20)
+        .direct_inbox_messages(target, 20, at(ARRIVAL + 3))
         .await
         .unwrap()
         .expect_clean();
@@ -145,6 +145,88 @@ async fn inbox_page_is_recent_ordered_limited_and_notice_selection_only_returns_
             .map(|row| row.message_id)
             .collect::<Vec<_>>(),
         [expired.message_id, waiting.message_id]
+    );
+}
+
+#[tokio::test]
+async fn inbox_page_hides_messages_that_expired_before_reaching_the_session() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("machine_local.sqlite");
+    let mut store = InboxStore::new(MachineLocalStore::open(&path).await.unwrap());
+    let older_waiting = message(1);
+    let expired_waiting = message(2);
+    let not_seen = message(3);
+    let writing_past_expiry = message(4);
+    let not_known_past_expiry = message(5);
+    let cutoff = ARRIVAL + 11;
+    for (row, arrival, expires_at) in [
+        (&older_waiting, ARRIVAL, ARRIVAL + 900_000),
+        (&expired_waiting, ARRIVAL + 1, cutoff),
+        (&not_seen, ARRIVAL + 2, ARRIVAL + 900_000),
+        (&writing_past_expiry, ARRIVAL + 3, ARRIVAL + 8),
+        (&not_known_past_expiry, ARRIVAL + 4, ARRIVAL + 9),
+    ] {
+        store
+            .record_delivery(
+                row,
+                InboxDecision::Accepted,
+                arrival,
+                InboxOfferExpiry::DirectWithExpiry(at(expires_at)),
+            )
+            .await
+            .unwrap();
+    }
+    for (row, next) in [
+        (&not_seen, DirectHandoff::NotSeen),
+        (
+            &writing_past_expiry,
+            DirectHandoff::Writing { attempt: attempt() },
+        ),
+    ] {
+        let committed = store
+            .compare_and_set_direct_handoffs(
+                &row.target,
+                &[DirectHandoffChange {
+                    message_id: row.message_id.clone(),
+                    expected: DirectHandoff::Waiting,
+                    next,
+                }],
+                at(ARRIVAL + 5),
+            )
+            .await
+            .unwrap();
+        assert_eq!(committed, HandoffCommit::Committed);
+    }
+    store
+        .record_handoff(&not_known_past_expiry.message_id, ARRIVAL + 5)
+        .await
+        .unwrap();
+    let target = &older_waiting.target;
+
+    let before_cutoff = store
+        .direct_inbox_messages(target, 20, at(cutoff - 1))
+        .await
+        .unwrap()
+        .expect_clean();
+    assert_eq!(
+        before_cutoff,
+        [
+            not_known_past_expiry.clone(),
+            writing_past_expiry.clone(),
+            expired_waiting,
+            older_waiting.clone(),
+        ]
+    );
+
+    // The scheduled Cutoff has not run yet: the row is still stored Waiting.
+    let at_cutoff = store
+        .direct_inbox_messages(target, 3, at(cutoff))
+        .await
+        .unwrap()
+        .expect_clean();
+    assert_eq!(
+        at_cutoff,
+        [not_known_past_expiry, writing_past_expiry, older_waiting]
     );
 }
 

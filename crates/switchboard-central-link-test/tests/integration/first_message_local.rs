@@ -236,7 +236,8 @@ async fn first_message_local_two_macs_can_read_and_ack_after_the_delivery_window
 }
 
 #[tokio::test]
-async fn first_message_local_two_macs_acknowledging_while_waiting_records_seen_without_a_notice() {
+async fn first_message_local_two_macs_acknowledging_while_waiting_stays_delivered_until_the_notice()
+{
     first_message_local(FirstMessageCase::ReadBeforeNotice).await;
 }
 
@@ -392,37 +393,30 @@ async fn first_message_local(journey: FirstMessageCase) {
     .await;
 
     if matches!(journey, FirstMessageCase::ReadBeforeNotice) {
-        let completed_at = clock.utc_now();
+        // messages/D11: reading the inbox is not a send into the session.
         read_and_acknowledge(
             &mac_b.front,
             &recipient,
             message_id,
             MessageInboxAcknowledgment {
-                changed: 1,
-                unchanged: 0,
+                changed: 0,
+                unchanged: 1,
             },
         )
         .await;
-        assert!(matches!(
+        assert_eq!(
             handoff_row(&mut inbox, message_id).await.unwrap().handoff,
-            DirectHandoff::Seen { completed_at: at, .. } if at == completed_at
-        ));
-        enabled.store(true, Ordering::SeqCst);
-        let notice_mark = assert_quiet_notice_mark(&clock, &mut written).await;
-        assert_eq!(takes.load(Ordering::SeqCst), 0);
-        run_receipt_turn(
-            &clock,
-            anchor,
-            &recipient_mac,
-            notice_mark,
-            &mut mac_b.events,
+            DirectHandoff::Waiting
+        );
+        assert!(!inbox.has_seen_receipt_owed().await.unwrap());
+        assert_sender_words(
+            &mac_a.front,
+            &sender,
+            &request_id,
+            message_id,
+            DELIVERED_WORDS,
         )
         .await;
-        assert_sender_words(&mac_a.front, &sender, &request_id, message_id, SEEN_WORDS).await;
-        assert_eq!(mac_a.system.close().await, CloseReport::Closed);
-        assert_eq!(mac_b.system.close().await, CloseReport::Closed);
-        central.close().await.unwrap();
-        return;
     }
 
     enabled.store(true, Ordering::SeqCst);

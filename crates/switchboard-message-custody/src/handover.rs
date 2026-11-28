@@ -212,14 +212,16 @@ impl StateMachine for DirectHandoffMachine {
                 }
             }
             (Writing { .. }, RecoverWriting) => (NotKnown, vec![]),
-            (Waiting | NotKnown, ReadAcknowledged { completed_at }) => seen(completed_at),
+            // messages/D11: only a completed send into the session counts as
+            // Seen. Reading a Waiting row from the inbox leaves it Waiting.
+            (NotKnown, ReadAcknowledged { completed_at }) => seen(completed_at),
             (
                 Waiting | NotKnown | NotSeen | NoticeRefused { .. } | Seen { .. },
                 WriteFinished { .. },
             ) => {
                 return Err(TransitionError::Stale);
             }
-            (Waiting, RecoverWriting)
+            (Waiting, RecoverWriting | ReadAcknowledged { .. })
             | (Writing { .. }, EligibleAtMark { .. } | ReadAcknowledged { .. })
             | (NotKnown, EligibleAtMark { .. } | Cutoff { .. } | RecoverWriting)
             | (
@@ -247,7 +249,6 @@ impl StateMachine for DirectHandoffMachine {
             edge("Writing", "WriteFinished", "Seen", true),
             edge("Writing", "WriteFinished", "NotKnown", false),
             edge("Writing", "RecoverWriting", "NotKnown", false),
-            edge("Waiting", "ReadAcknowledged", "Seen", true),
             edge("NotKnown", "ReadAcknowledged", "Seen", true),
         ];
         TRANSITIONS
