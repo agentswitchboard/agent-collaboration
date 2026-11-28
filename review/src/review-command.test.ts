@@ -3,13 +3,15 @@
 // run-review-checks.test.ts.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { promisify } from "node:util";
 
 import { reviewExitCodes, runReviewCommand } from "./review-command.ts";
 import type { RunChecksOnFiles } from "./review-command.ts";
-import type { ReviewReport, ReviewRunOutcome } from "./run-review-checks.ts";
+import type { ReviewReport, ReviewRunOutcome } from "./review-report.ts";
 import { TemporaryGitRepository } from "./test-support/temporary-git-repository.ts";
 
 const runExecFile = promisify(execFile);
@@ -45,7 +47,8 @@ async function runCommand(
 
 const emptyReport: ReviewReport = {
   nudges: [],
-  unavailable: [],
+  unchecked: [],
+  unreached: [],
   piecesSelected: 0,
   piecesEvaluated: 0,
   modelRequests: 0,
@@ -104,6 +107,48 @@ describe("runReviewCommand arguments and revisions", () => {
     });
   }
 
+  test("an unknown --head exits 1 and names it", async () => {
+    const run = await runCommand(repository.root, ["--head", "no-such-rev"], completedWithNothing);
+
+    assert.equal(run.exitCode, reviewExitCodes.notCompleted);
+    assert.deepEqual(run.errors, ["Unknown revision for --head: no-such-rev"]);
+    assert.deepEqual(run.runnerCalls, []);
+  });
+
+  test("with no arguments and no origin/main, exits 1 naming the merge-base failure", async () => {
+    const run = await runCommand(repository.root, [], completedWithNothing);
+
+    assert.equal(run.exitCode, reviewExitCodes.notCompleted);
+    assert.match(run.errors[0] ?? "", /^git merge-base origin\/main .* failed: /u);
+    assert.deepEqual(run.runnerCalls, []);
+  });
+
+  test("with no arguments, checks from where the head left origin/main", async () => {
+    repository.git("update-ref", "refs/remotes/origin/main", range.docsChange);
+    const run = await runCommand(repository.root, [], completedWithNothing);
+    repository.git("update-ref", "-d", "refs/remotes/origin/main");
+
+    assert.equal(run.exitCode, reviewExitCodes.completed);
+    assert.equal(
+      run.lines[0],
+      "Checking 1 changed Rust files in merge-base(origin/main, HEAD)...HEAD",
+    );
+    assert.deepEqual(run.runnerCalls, [[resolve(range.root, "crates/alpha/src/clock.rs")]]);
+  });
+
+  test("outside a git repository, exits 1 before the runner", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "review-checks-not-a-repository-"));
+    try {
+      const run = await runCommand(outside, [], completedWithNothing);
+
+      assert.equal(run.exitCode, reviewExitCodes.notCompleted);
+      assert.match(run.errors[0] ?? "", /^Not inside a git repository: /u);
+      assert.deepEqual(run.runnerCalls, []);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   test("an unknown revision exits 1 and names it", async () => {
     const run = await runCommand(repository.root, ["--base", "no-such-rev"], completedWithNothing);
 
@@ -148,8 +193,9 @@ describe("runReviewCommand run outcomes", () => {
         gaps: ["1 unavailable"],
         report: {
           ...emptyReport,
-          unavailable: [
+          unchecked: [
             {
+              kind: "unavailable",
               file: "crates/alpha/src/clock.rs",
               line: 1n,
               rule: "review.example",
@@ -168,6 +214,25 @@ describe("runReviewCommand run outcomes", () => {
       ),
     );
     assert.deepEqual(run.errors, ["The review run is incomplete: 1 unavailable."]);
+  });
+
+  test("an incomplete run with no pieces ends in its summary, not 'nothing to check'", async () => {
+    const run = await runCommand(repository.root, ["--base", range.base], {
+      kind: "incomplete",
+      gaps: ["1 selection_failed"],
+      report: {
+        ...emptyReport,
+        unreached: [
+          { file: "crates/alpha/src/clock.rs", rule: undefined, reason: "selection_failed" },
+        ],
+      },
+    });
+
+    assert.equal(run.exitCode, reviewExitCodes.notCompleted);
+    assert.ok(run.lines.includes("crates/alpha/src/clock.rs  not reached (selection_failed)"));
+    assert.match(run.lines.at(-1) ?? "", /^0 pieces selected, .*, 1 files not reached$/u);
+    assert.ok(!run.lines.some((line) => line.includes("nothing to check")));
+    assert.deepEqual(run.errors, ["The review run is incomplete: 1 selection_failed."]);
   });
 
   test("a completed run with a mechanical nudge exits 0", async () => {
@@ -192,6 +257,45 @@ describe("runReviewCommand run outcomes", () => {
 
     assert.equal(run.exitCode, reviewExitCodes.completed);
     assert.ok(run.lines.includes("crates/alpha/src/clock.rs:1  review.example  Look here."));
+  });
+});
+
+describe("runReviewCommand stopped runs", () => {
+  const range = useRangeRepository();
+  const { repository } = range;
+
+  test("a stopped run with no results exits 1 and reports its stage, ending and problems", async () => {
+    const run = await runCommand(repository.root, ["--base", range.base], {
+      kind: "stopped",
+      stage: "check",
+      ending: "invalid",
+      problems: ["unknown_field: bad\nline"],
+      partial: undefined,
+    });
+
+    assert.equal(run.exitCode, reviewExitCodes.notCompleted);
+    assert.deepEqual(run.errors, [
+      "The review stopped at check: invalid.",
+      "  unknown_field: bad\\nline",
+    ]);
+    assert.deepEqual(run.lines, [`Checking 1 changed Rust files in ${range.base}...HEAD`]);
+  });
+
+  test("a stopped run with partial results prints them, marked incomplete, with a summary", async () => {
+    const run = await runCommand(repository.root, ["--base", range.base], {
+      kind: "stopped",
+      stage: "run",
+      ending: "failed",
+      problems: ["after_dispatch: native_call_failed: lost"],
+      partial: { ...emptyReport },
+    });
+
+    assert.equal(run.exitCode, reviewExitCodes.notCompleted);
+    assert.deepEqual(run.lines.slice(1), [
+      "Partial results from before it stopped (incomplete):",
+      "0 pieces selected, 0 evaluated, 0 unavailable, 0 incomplete, 0 findings, 0 uncertain, 0 model requests",
+    ]);
+    assert.equal(run.errors[0], "The review stopped at run: failed.");
   });
 });
 

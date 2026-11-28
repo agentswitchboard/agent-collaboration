@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 
-import { checkCheckoutMatchesHead, resolveCommit } from "./git-revisions.ts";
+import {
+  checkCheckoutMatchesHead,
+  findRepositoryRoot,
+  resolveCommit,
+  resolveDefaultBase,
+} from "./git-revisions.ts";
 import { TemporaryGitRepository } from "./test-support/temporary-git-repository.ts";
 
 describe("resolveCommit", () => {
@@ -85,5 +91,64 @@ describe("checkCheckoutMatchesHead", () => {
 
     assert.deepEqual(state, { kind: "modified_files", repositoryRelativePaths: selected });
     repository.git("restore", "--staged", "--worktree", "--", "crates/alpha/src/lib.rs");
+  });
+
+  test("matches with no files to read, even with an unrelated edit in the working tree", async () => {
+    repository.write("crates/alpha/src/other.rs", "pub fn other() { let _ = 4; }\n");
+
+    const state = await checkCheckoutMatchesHead(repository.root, second, []);
+
+    assert.deepEqual(state, { kind: "matches" });
+    repository.git("checkout", "--quiet", "--", "crates/alpha/src/other.rs");
+  });
+});
+
+describe("findRepositoryRoot and resolveDefaultBase", () => {
+  const repository = new TemporaryGitRepository();
+  let base = "";
+  let head = "";
+
+  before(() => {
+    repository.write("crates/alpha/src/lib.rs", "pub fn alpha() {}\n");
+    base = repository.commitAll("base");
+    repository.write("crates/alpha/src/clock.rs", "pub fn clock() {}\n");
+    head = repository.commitAll("head");
+  });
+
+  after(() => repository.remove());
+
+  test("finds the repository root from a subdirectory", async () => {
+    const root = await findRepositoryRoot(join(repository.root, "crates", "alpha"));
+
+    assert.deepEqual(root, {
+      kind: "found",
+      path: repository.git("rev-parse", "--show-toplevel"),
+    });
+  });
+
+  test("says when a directory is not inside a git repository", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "review-checks-not-a-repository-"));
+    try {
+      const root = await findRepositoryRoot(outside);
+
+      assert.equal(root.kind, "not_a_repository");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  test("resolves the default base to where the head left origin/main", async () => {
+    repository.git("update-ref", "refs/remotes/origin/main", base);
+
+    const defaultBase = await resolveDefaultBase(repository.root, head);
+    repository.git("update-ref", "-d", "refs/remotes/origin/main");
+
+    assert.deepEqual(defaultBase, { kind: "resolved", objectId: base });
+  });
+
+  test("fails the default base when there is no origin/main", async () => {
+    const defaultBase = await resolveDefaultBase(repository.root, head);
+
+    assert.equal(defaultBase.kind, "git_failed");
   });
 });

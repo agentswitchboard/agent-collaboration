@@ -9,7 +9,7 @@ import {
   resolveCommit,
   resolveDefaultBase,
 } from "./git-revisions.ts";
-import type { ReviewRunOutcome } from "./run-review-checks.ts";
+import type { ReviewRunOutcome } from "./review-report.ts";
 
 export const reviewExitCodes = {
   /** The run completed, nudges and uncertain results included, or there was nothing to check. */
@@ -159,10 +159,14 @@ function printOutcome(
 ): ReviewExitCode {
   switch (outcome.kind) {
     case "completed":
-      for (const line of formatReport(outcome.report, absolutePaths)) output.line(line);
+      for (const line of formatReport(outcome.report, absolutePaths, "completed")) {
+        output.line(line);
+      }
       return reviewExitCodes.completed;
     case "incomplete":
-      for (const line of formatReport(outcome.report, absolutePaths)) output.line(line);
+      for (const line of formatReport(outcome.report, absolutePaths, "not_completed")) {
+        output.line(line);
+      }
       output.error(`The review run is incomplete: ${outcome.gaps.join("; ")}.`);
       return reviewExitCodes.notCompleted;
     case "stopped":
@@ -170,7 +174,9 @@ function printOutcome(
       for (const problem of outcome.problems) output.error(`  ${displayText(problem)}`);
       if (outcome.partial !== undefined) {
         output.line("Partial results from before it stopped (incomplete):");
-        for (const line of formatReport(outcome.partial, absolutePaths)) output.line(line);
+        for (const line of formatReport(outcome.partial, absolutePaths, "not_completed")) {
+          output.line(line);
+        }
       }
       return reviewExitCodes.notCompleted;
     default:

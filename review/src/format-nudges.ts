@@ -2,8 +2,12 @@ import type {
   LastJudgment,
   ReviewNudge,
   ReviewReport,
-  UnavailablePiece,
-} from "./run-review-checks.ts";
+  UncheckedPiece,
+  UnreachedFile,
+} from "./review-report.ts";
+
+/** Whether the run that produced a report finished; a report from an unfinished run is partial. */
+export type ReportCompleteness = "completed" | "not_completed";
 
 const namedEscapes: Readonly<Record<string, string>> = { "\n": "\\n", "\r": "\\r", "\t": "\\t" };
 
@@ -57,35 +61,58 @@ function assertNever(value: never): never {
   throw new Error(`Unhandled nudge: ${JSON.stringify(value)}`);
 }
 
-export function formatUnavailablePiece(piece: UnavailablePiece): string {
-  return `${formatPlace(piece.file, piece.line, piece.rule)}  unavailable (${piece.reason})`;
+/** `path:line  rule  unavailable (<reason>)` or `path:line  rule  incomplete (<reason>)`. */
+export function formatUncheckedPiece(piece: UncheckedPiece): string {
+  return `${formatPlace(piece.file, piece.line, piece.rule)}  ${piece.kind} (${piece.reason})`;
 }
 
+/** `path  rule  not reached (<reason>)`, without the rule when the gap names none. */
+export function formatUnreachedFile(unreached: UnreachedFile): string {
+  const rule = unreached.rule === undefined ? "" : `  ${displayText(unreached.rule)}`;
+  return `${displayText(unreached.file)}${rule}  not reached (${unreached.reason})`;
+}
+
+/** Selected pieces equal evaluated plus unavailable plus incomplete. */
 export function formatSummary(report: ReviewReport): string {
   const findings = report.nudges.filter((nudge) => nudge.kind === "finding").length;
   const uncertain = report.nudges.length - findings;
-  return [
+  const unavailable = report.unchecked.filter((piece) => piece.kind === "unavailable").length;
+  const incomplete = report.unchecked.length - unavailable;
+  const counts = [
     `${report.piecesSelected} pieces selected`,
     `${report.piecesEvaluated} evaluated`,
-    `${report.unavailable.length} unavailable`,
+    `${unavailable} unavailable`,
+    `${incomplete} incomplete`,
     `${findings} findings`,
     `${uncertain} uncertain`,
     `${report.modelRequests} model requests`,
-  ].join(", ");
+  ];
+  if (report.unreached.length > 0) counts.push(`${report.unreached.length} files not reached`);
+  return counts.join(", ");
 }
 
-/** Every line a report prints: nudges, unavailable pieces, the CLI fallback once, the summary. */
+/**
+ * Every line a report prints: nudges, the pieces and files not evaluated, the CLI fallback
+ * once, the summary. Only a completed run with nothing selected says there was nothing to
+ * check; a report from an unfinished run always ends in its summary.
+ */
 export function formatReport(
   report: ReviewReport,
   absolutePaths: readonly string[],
+  completeness: ReportCompleteness,
 ): readonly string[] {
-  if (report.piecesSelected === 0) {
+  if (
+    completeness === "completed" &&
+    report.piecesSelected === 0 &&
+    report.unreached.length === 0
+  ) {
     return [`No rule pieces selected in ${absolutePaths.length} files: nothing to check.`];
   }
   return [
     ...report.nudges.map(formatNudge),
-    ...report.unavailable.map(formatUnavailablePiece),
-    ...formatCliFallback(report.unavailable, absolutePaths),
+    ...report.unchecked.map(formatUncheckedPiece),
+    ...report.unreached.map(formatUnreachedFile),
+    ...formatCliFallback(report, absolutePaths),
     formatSummary(report),
   ];
 }
@@ -113,14 +140,15 @@ function shellQuote(argument: string): string {
 }
 
 /**
- * Names the `sunstack` CLI command that evaluates the same files, when some pieces were not
- * evaluated. The script never runs that command itself.
+ * Names the `sunstack` CLI command that evaluates the same files, when some pieces or files
+ * were not evaluated. The script never runs that command itself.
  */
 export function formatCliFallback(
-  unavailable: readonly UnavailablePiece[],
+  report: Pick<ReviewReport, "unchecked" | "unreached">,
   absolutePaths: readonly string[],
 ): readonly string[] {
-  if (unavailable.length === 0) return [];
+  const notEvaluated = report.unchecked.length + report.unreached.length;
+  if (notEvaluated === 0) return [];
   const command = [
     "sunstack",
     "lint",
@@ -129,7 +157,7 @@ export function formatCliFallback(
     ...absolutePaths.map(shellQuote),
   ].join(" ");
   return [
-    `${unavailable.length} pieces were not evaluated. Read them yourself, or run the same checks with the sunstack CLI from the repository root:`,
+    `${notEvaluated} pieces or files listed above were not evaluated. Read them yourself, or run the same checks with the sunstack CLI from the repository root:`,
     `  ${command}`,
   ];
 }

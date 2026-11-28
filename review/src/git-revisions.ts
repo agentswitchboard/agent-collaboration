@@ -72,6 +72,8 @@ export async function checkCheckoutMatchesHead(
       checkedOutObjectId: checkedOut.kind === "resolved" ? checkedOut.objectId : undefined,
     };
   }
+  // No paths means nothing to read; a bare `--` would diff the whole working tree.
+  if (repositoryRelativePaths.length === 0) return { kind: "matches" };
   // Literal pathspecs: a file name is matched as written, never as a glob.
   const output = await runGit(repositoryRoot, [
     "--literal-pathspecs",

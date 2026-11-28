@@ -42,14 +42,21 @@ or unstaged changes against it.
 It prints one line per nudge, `path:line  rule  message`. A judged nudge also
 shows the probability of the last question the model answered on its decision
 path, as `(p(<question>)=0.82)`; an uncertain one says
-`uncertain: read the code and decide`. Each piece the run could not evaluate
-gets its own line, `path:line  rule  unavailable (<reason>)`. A summary line
-counts the pieces selected, evaluated and unavailable, the findings, the
-uncertain results and the model requests. When there are no changed Rust files,
-or no rule selects a piece in them, one line says there was nothing to check.
-Control characters in paths and messages are shown escaped.
+`uncertain: read the code and decide`. Each piece the run did not evaluate gets
+its own line with its reason: `path:line  rule  unavailable (<reason>)` when the
+run could not evaluate it at all, or `path:line  rule  incomplete (<reason>)`
+when it started and did not finish, such as after a provider failure. A file
+the run stopped short on before any piece in it had a result gets
+`path  rule  not reached (<reason>)`. A summary line counts the pieces
+selected, evaluated, unavailable and incomplete, the findings, the uncertain
+results and the model requests, and the files not reached when there are any;
+selected pieces equal evaluated plus unavailable plus incomplete. When there
+are no changed Rust files, or a completed run selects no piece in them, one line
+says there was nothing to check. A run that did not complete always ends in its
+summary line instead. Control characters in paths and messages are shown
+escaped.
 
-When some pieces were not evaluated, the script also prints, once, the
+When some pieces or files were not evaluated, the script also prints, once, the
 equivalent `sunstack lint --config review/sunstack.lint.json <files>` command.
 Judged pieces need a model key in `OPENROUTER_API_KEY`; launch the script under
 your secret manager's run command so the key is never printed or written to a

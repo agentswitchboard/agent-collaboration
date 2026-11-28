@@ -23,17 +23,18 @@ The review checks are nudges: each one says "look here, this may break rule X", 
    With no arguments it checks `git merge-base origin/main HEAD` to `HEAD`. Read the result by its exit code and output:
    - **Exit 0, "nothing to check":** the change has no Rust files under `crates/`, or no rule selects a piece in them. The checks had nothing to say; the review is your reading alone.
    - **Exit 0 with a summary line:** the run completed. Go on to step 4.
-   - **Exit 1 with a summary line:** the run is incomplete. Its stderr names each gap, and every unavailable piece has its own line. Go on to step 4, and treat each gap as places to read yourself.
-   - **Exit 1 with no summary line:** an unknown revision, a git failure, a checkout that differs from the head, an invalid configuration, or a run that did not complete stopped the checks. Fix the checkout or the revision when that is the cause and rerun; otherwise report stderr.
+   - **Exit 1, stderr says "The review run is incomplete":** stdout lists every piece the run left unevaluated (`unavailable` or `incomplete`) and every file it never reached (`not reached`), each with its place and reason, then the summary line. Go on to step 4, and treat each of those as places to read yourself.
+   - **Exit 1, stderr says "The review stopped at":** the configuration, its admission or the run stopped. Any results printed under "Partial results from before it stopped" are real but incomplete: read them in step 4, and treat every changed file they don't cover as unchecked. Report stderr.
+   - **Exit 1 with neither:** an unknown revision, a git failure, or a checkout that differs from the head stopped the checks before they ran. Fix the checkout or the revision and rerun; otherwise report stderr.
    - **Exit 2:** the arguments were wrong. Fix them and rerun.
 
    Completion: the exit code and the summary line or "nothing to check" line are recorded.
 4. Read every nudge at its line, with the function or file around it, against its rule in REVIEW.md. Each rule there names the check it maps to.
    - **finding:** confirm or dismiss it, with the reason.
    - **uncertain:** the check could not tell; read the code and decide.
-   - **unavailable:** the check could not evaluate that piece; its line gives the place and the reason. Read it yourself against the rule. Run the printed `sunstack lint` command, which makes small paid model requests, only when those pieces matter to the review's decision and your reading can't settle them. Never print, copy or store a model key.
+   - **unavailable, incomplete or not reached:** the check did not evaluate that piece or file; its line gives the place and the reason. Read it yourself against the rule. Run the printed `sunstack lint` command, which makes small paid model requests, only when those pieces matter to the review's decision and your reading can't settle them. Never print, copy or store a model key.
 
-   Completion: every nudge and every unavailable piece has your decision and its reason.
+   Completion: every nudge and every piece or file not evaluated has your decision and its reason.
 5. Report each confirmed finding with its repository-relative `path:line`, its rule, and why. The check output holds absolute local paths: never paste it raw into a public pull request, issue or thread.
 
-The review is not done while any nudge or unavailable piece lacks a decision.
+The review is not done while any nudge, or any piece or file not evaluated, lacks a decision.

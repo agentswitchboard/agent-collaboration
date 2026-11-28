@@ -7,12 +7,8 @@ import { describe, test } from "node:test";
 import { check, inspect, run } from "@sunstack/sdk";
 import type { LoadedConfiguration } from "@sunstack/sdk";
 
-import {
-  collectAskedQuestions,
-  findLastJudgment,
-  loadReviewConfiguration,
-  runLoadedReviewChecks,
-} from "./run-review-checks.ts";
+import { collectAskedQuestions, findLastJudgment } from "./read-sdk-outcome.ts";
+import { loadReviewConfiguration, runLoadedReviewChecks } from "./run-review-checks.ts";
 
 const reviewDirectory = resolve(import.meta.dirname, "..");
 const fixtureRoot = resolve(reviewDirectory, "test-fixtures");
@@ -113,7 +109,8 @@ describe("mechanical route", () => {
     if (outcome.kind !== "completed") return;
     assert.deepEqual(outcome.report, {
       nudges: [],
-      unavailable: [],
+      unchecked: [],
+      unreached: [],
       piecesSelected: 1,
       piecesEvaluated: 1,
       modelRequests: 0,
