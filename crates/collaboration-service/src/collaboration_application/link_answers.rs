@@ -3,7 +3,8 @@
 //! Every non-success answer names the state and a valid next step (R10). Each match is
 //! exhaustive, so a new Central or Router variant fails to compile until it is worded here.
 use collaboration_protocol::central_tool_port::{
-    CentralMailResult, ReplyPayload, WorkspaceAnswer, WorkspaceReply, WorkspaceResult,
+    CentralMailResult, ChangePosition, ItemRef, ReplyPayload, WorkspaceAnswer, WorkspaceReply,
+    WorkspaceResult,
 };
 use collaboration_protocol::link_tool_result::{
     InvalidRequestReason, LinkRefusal, LinkToolOutput, LinkToolResult, MessageCallerRefusal,
@@ -87,18 +88,27 @@ fn workspace_answer_text(answer: &WorkspaceAnswer) -> String {
     match answer {
         WorkspaceAnswer::Item { item } => item_view_text(item),
         WorkspaceAnswer::Page { items, next_cursor } => page_text(items, next_cursor.as_ref()),
+        WorkspaceAnswer::Created { item, position } => changed_text("Created", item, *position),
+        WorkspaceAnswer::Updated { item, position } => changed_text("Updated", item, *position),
+        WorkspaceAnswer::Removed { item, position } => changed_text("Removed", item, *position),
+        WorkspaceAnswer::Unchanged { item } => {
+            let (kind, id) = item.kind_and_id();
+            format!("Unchanged: {kind} {id} was already in that state")
+        }
         WorkspaceAnswer::MessageStatus { .. }
         | WorkspaceAnswer::WorkspaceCreated { .. }
         | WorkspaceAnswer::WorkspaceUpdated { .. }
-        | WorkspaceAnswer::Created { .. }
-        | WorkspaceAnswer::Updated { .. }
-        | WorkspaceAnswer::Removed { .. }
-        | WorkspaceAnswer::Unchanged { .. }
         | WorkspaceAnswer::References { .. }
         | WorkspaceAnswer::Links { .. }
         | WorkspaceAnswer::Inbox { .. }
         | WorkspaceAnswer::Marked { .. } => done(),
     }
+}
+
+/// A write Central applied: what changed, then the change position it holds.
+fn changed_text(change: &str, item: &ItemRef, position: ChangePosition) -> String {
+    let (kind, id) = item.kind_and_id();
+    format!("{change}: {kind} {id}\nChange: {}", position.get())
 }
 
 /// The wording of a Central workspace answer; a done answer needs none.
@@ -171,6 +181,10 @@ pub fn refusal_wording(code: &LinkRefusal) -> Wording {
         ),
         LinkRefusal::Caller { reason } => caller(*reason),
         LinkRefusal::RouterNotReady { state } => router_not_ready(*state),
+        LinkRefusal::RequestIdUnavailable => Wording::new(
+            "Request ID unavailable: the Router's clock could not stamp a new request ID; nothing was sent",
+            "Pass your own requestId, or try again shortly.",
+        ),
     }
 }
 
@@ -219,6 +233,14 @@ fn removed_input(field: RemovedField) -> Wording {
         RemovedField::RangeTop => Wording::new(
             "rangeTop is no longer accepted: reads no longer freeze a top-of-range bound",
             "Omit rangeTop and page with the list cursor.",
+        ),
+        RemovedField::ActingFor => Wording::new(
+            "actingFor is no longer accepted: the calling session is the attribution",
+            "Omit actingFor and call again.",
+        ),
+        RemovedField::AfterLeave => Wording::new(
+            "afterLeave, to and resolve are no longer accepted: leaving neither resolves nor hands over the thread",
+            "To resolve it, call thread_resolve first, then leave with only the thread.",
         ),
     }
 }

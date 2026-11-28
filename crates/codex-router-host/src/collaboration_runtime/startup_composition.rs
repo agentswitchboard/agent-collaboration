@@ -517,7 +517,7 @@ impl CollaborationRuntime {
                         Arc::new(front.clone()),
                         worker_clock.clone(),
                     ),
-                    LinkToolOperations::new(admission, Arc::new(front)),
+                    LinkToolOperations::new(admission, Arc::new(front), worker_clock.clone()),
                 )
             }
             None => (

@@ -103,6 +103,8 @@ fn every_link_refusal() -> Vec<LinkRefusal> {
         RemovedField::ProtocolVersion,
         RemovedField::ProjectPostScope,
         RemovedField::RangeTop,
+        RemovedField::ActingFor,
+        RemovedField::AfterLeave,
     ]
     .map(|field| LinkRefusal::RemovedInput { field });
     let callers = [
@@ -129,6 +131,7 @@ fn every_link_refusal() -> Vec<LinkRefusal> {
         LinkRefusal::OutboxUnavailable,
         LinkRefusal::RequestIdConflict,
         LinkRefusal::InvalidArguments,
+        LinkRefusal::RequestIdUnavailable,
     ]
     .into_iter()
     .chain(invalid)
@@ -200,7 +203,7 @@ fn every_router_refusal_and_lost_answer_names_its_state_and_a_next_step() {
     let refusals = every_link_refusal();
     assert_eq!(
         distinct_values(&refusals),
-        33,
+        36,
         "one sample per Router refusal"
     );
     let unanswered = [
@@ -437,4 +440,35 @@ fn a_work_log_entry_states_its_ids_author_tags_then_its_text_or_that_it_was_reda
         format!("{head}\nTags: decision, release\nText: Picked option B")
     );
     assert_eq!(redacted.text, format!("{head}\nTags: none\nText: redacted"));
+}
+
+fn done(answer: Value) -> LinkToolResult {
+    LinkToolResult::Answered {
+        reply: decode(
+            json!({"kind":"workspace","reply":{"actors":[],"result":{"kind":"done",
+            "answer":answer}}}),
+        ),
+    }
+}
+
+#[test]
+fn an_applied_write_states_what_changed_and_its_change_position() {
+    // Arrange
+    let thread = json!({"kind":"thread","id":ID});
+
+    // Act
+    let updated = link_tool_output(done(json!({"kind":"updated","item":thread,"position":12})));
+    let created = link_tool_output(done(json!({"kind":"created","item":thread,"position":3})));
+    let removed = link_tool_output(done(json!({"kind":"removed","item":thread,"position":4})));
+    let unchanged = link_tool_output(done(json!({"kind":"unchanged","item":thread})));
+
+    // Assert
+    assert_eq!(updated.text, format!("Updated: thread {ID}\nChange: 12"));
+    assert_eq!(created.text, format!("Created: thread {ID}\nChange: 3"));
+    assert_eq!(removed.text, format!("Removed: thread {ID}\nChange: 4"));
+    assert_eq!(
+        unchanged.text,
+        format!("Unchanged: thread {ID} was already in that state")
+    );
+    assert!(updated.result.succeeded() && unchanged.result.succeeded());
 }

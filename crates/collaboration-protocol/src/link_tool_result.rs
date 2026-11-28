@@ -97,6 +97,8 @@ pub enum LinkRefusal {
     Caller { reason: MessageCallerRefusal },
     /// The Router's link to Central is not running for this call.
     RouterNotReady { state: MessageFrontRefusal },
+    /// The Router's clock could not stamp a fresh write ID, so nothing was sent.
+    RequestIdUnavailable,
 }
 
 /// The link's reason for not framing a request, as a closed public code.
@@ -137,6 +139,11 @@ pub enum RemovedField {
     /// `rangeTop`: the old top-of-range bound froze a register for read marks, and reads no
     /// longer move them.
     RangeTop,
+    /// `actingFor`: the caller is the attribution until sign-in gives a person one.
+    ActingFor,
+    /// `afterLeave`, `to` or `resolve` on leave: leaving neither resolves nor hands over the
+    /// thread.
+    AfterLeave,
 }
 
 /// A tool's arguments, with the old inputs it refuses as removed rather than unknown.

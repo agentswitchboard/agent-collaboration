@@ -6,6 +6,10 @@ use std::future::Future;
 use collaboration_protocol::link_tool_result::{
     LinkRefusal, LinkToolArguments, LinkToolOutput, LinkToolResult,
 };
+use collaboration_protocol::thread_write_tools::{
+    THREAD_LEAVE_DESCRIPTION, THREAD_RESOLVE_DESCRIPTION, ThreadLeaveArguments,
+    ThreadResolveArguments,
+};
 use collaboration_protocol::workspace_list_tools::{
     POST_LIST_DESCRIPTION, POST_SEARCH_DESCRIPTION, PostListArguments, PostSearchArguments,
     THREAD_LIST_DESCRIPTION, ThreadListArguments, WORK_TRAIL_SHOW_DESCRIPTION,
@@ -89,6 +93,24 @@ impl CollaborationMcpServer {
         let tools = self.application.link_tools();
         answer(input, |input| tools.show_work_trail(input)).await
     }
+
+    #[tool(name = "thread_resolve", description = THREAD_RESOLVE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn thread_resolve(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ThreadResolveArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.resolve_thread(input)).await
+    }
+
+    #[tool(name = "thread_leave", description = THREAD_LEAVE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn thread_leave(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ThreadLeaveArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.leave_thread(input)).await
+    }
 }
 
 /// Runs the tool on decoded input, or words the decoding refusal, then converts the answer.
@@ -160,3 +182,6 @@ mod tests;
 #[cfg(test)]
 #[path = "link_tools_work_trail_test.rs"]
 mod work_trail_tests;
+#[cfg(test)]
+#[path = "link_tools_write_test.rs"]
+mod write_tests;

@@ -77,6 +77,9 @@ pub(super) async fn serve(
             Arc::new(OneKnownSession),
         )),
         port,
+        Arc::new(router_clock::ManualClock::new(
+            "2026-11-28T12:00:00Z".parse().unwrap(),
+        )),
     );
     ServedApi::tcp(&api_config(
         test_identity().build().with_link_tools(link_tools),

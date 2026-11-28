@@ -227,11 +227,13 @@ fn top_level_help_no_longer_lists_retired_command_groups() {
     assert!(help.contains("  post list "));
     assert!(help.contains("  post search "));
     assert!(help.contains("  work-trail show "));
+    assert!(help.contains("  thread resolve "));
+    assert!(help.contains("  thread leave "));
 }
 
 /// Each link group's carried commands, as its help must list them.
 const LINK_GROUP_COMMANDS: [(&str, &[&str]); 4] = [
-    ("thread", &["show", "list"]),
+    ("thread", &["show", "list", "resolve", "leave"]),
     ("project", &["show"]),
     ("post", &["show", "list", "search"]),
     ("work-trail", &["show"]),

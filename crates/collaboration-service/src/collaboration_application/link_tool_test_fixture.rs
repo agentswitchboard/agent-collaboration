@@ -11,6 +11,7 @@ use collaboration_protocol::link_tool_result::{LinkRefusal, LinkToolResult, Mess
 use collaboration_protocol::message_tools::{SessionId, SessionRef};
 use collaboration_protocol::workspace_tools::WorkspaceId;
 use hegel::generators as gs;
+use router_clock::ManualClock;
 use serde_json::{Value, json};
 
 use super::LinkToolOperations;
@@ -38,12 +39,24 @@ impl MessageSessionDirectory for OneKnownSession {
 }
 
 pub(super) fn link_tools(port: Arc<FakeCentralToolPort>) -> LinkToolOperations {
+    link_tools_at(
+        port,
+        Arc::new(ManualClock::new("2026-11-28T12:00:00Z".parse().unwrap())),
+    )
+}
+
+/// The family over `port`, minting write IDs from `clock`.
+pub(super) fn link_tools_at(
+    port: Arc<FakeCentralToolPort>,
+    clock: Arc<ManualClock>,
+) -> LinkToolOperations {
     LinkToolOperations::new(
         Arc::new(V0MessageAdmission::new(
             MACHINE.parse().unwrap(),
             Arc::new(OneKnownSession),
         )),
         port,
+        clock,
     )
 }
 

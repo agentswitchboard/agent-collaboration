@@ -154,6 +154,9 @@ async fn a_router_that_is_not_ready_says_so_before_judging_the_caller() {
             sessions.clone(),
         )),
         port.clone(),
+        Arc::new(router_clock::ManualClock::new(
+            "2026-11-28T12:00:00Z".parse().unwrap(),
+        )),
     );
 
     // Act

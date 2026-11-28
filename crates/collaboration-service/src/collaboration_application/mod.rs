@@ -20,6 +20,7 @@ mod observation_failure;
 #[cfg(any(test, feature = "test-support"))]
 pub use observation_call_driver::test_support as observation_test_support;
 mod provider_observation_operations;
+mod request_id_mint;
 mod session_native_control;
 mod session_operations;
 pub use crate::inventory_failures::{

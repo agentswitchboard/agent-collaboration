@@ -1,7 +1,8 @@
 //! Each Central-backed tool's inputs mapped to its one request: no lookups, no extra calls.
 use collaboration_protocol::central_tool_port::{
-    ItemRef, ListQuery, WorkspaceOperation, WorkspaceRequest,
+    ItemRef, ListQuery, RequestId, WorkspaceOperation, WorkspaceRequest,
 };
+use collaboration_protocol::thread_write_tools::{ThreadLeaveArguments, ThreadResolveArguments};
 use collaboration_protocol::workspace_list_tools::{
     PostListArguments, PostSearchArguments, ThreadListArguments, WorkTrailShowArguments,
 };
@@ -101,6 +102,49 @@ pub(super) fn work_trail_show_request(input: WorkTrailShowArguments) -> Workspac
             },
             cursor: input.cursor,
             limit: input.limit,
+        },
+    )
+}
+
+/// A write names its workspace and carries its write ID.
+fn workspace_write(
+    workspace_id: WorkspaceId,
+    request_id: RequestId,
+    operation: WorkspaceOperation,
+) -> WorkspaceRequest {
+    WorkspaceRequest {
+        request_id: Some(request_id),
+        workspace_id: Some(workspace_id),
+        operation,
+    }
+}
+
+/// `thread_resolve`: one ResolveThread; the reason is the closing post, written in the same
+/// step.
+pub(super) fn thread_resolve_request(
+    input: ThreadResolveArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::ResolveThread {
+            thread_id: input.thread_id,
+            closing_post: Some(input.reason),
+        },
+    )
+}
+
+/// `thread_leave`: one LeaveThread.
+pub(super) fn thread_leave_request(
+    input: ThreadLeaveArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::LeaveThread {
+            thread_id: input.thread_id,
         },
     )
 }

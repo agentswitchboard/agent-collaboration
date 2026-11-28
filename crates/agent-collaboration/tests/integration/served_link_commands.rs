@@ -12,6 +12,7 @@ use collaboration_client::protocol::central_tool_port::{
 };
 use collaboration_client::protocol::link_tool_result::LinkToolOutput;
 use collaboration_client::protocol::message_tools::{SessionId, SessionRef};
+use collaboration_client::protocol::thread_write_tools::PostText;
 use collaboration_client::protocol::workspace_list_tools::{
     ChangePosition, ListCursor, ListOrder, PageLimit, PostScope, SearchQuery, TrailTag,
 };
@@ -101,6 +102,9 @@ async fn assert_command_contract(
             Arc::new(OneKnownSession),
         )),
         port.clone(),
+        Arc::new(router_clock::ManualClock::new(
+            "2026-11-28T12:00:00Z".parse().unwrap(),
+        )),
     );
     let application = ApplicationFixture::new(
         "00000000-0000-4000-8000-000000000321",
@@ -394,4 +398,113 @@ async fn cli_work_trail_show_sends_every_tag_for_the_project() {
         ),
     )
     .await;
+}
+
+const REQUEST: &str = "019a0000-0000-7000-8000-000000000095";
+
+#[expect(clippy::unwrap_used, reason = "the IDs are literals")]
+fn thread_write(operation: WorkspaceOperation) -> CentralToolPayload {
+    CentralToolPayload::Workspace(WorkspaceRequest {
+        request_id: Some(REQUEST.parse().unwrap()),
+        workspace_id: Some(WORKSPACE.parse().unwrap()),
+        operation,
+    })
+}
+
+fn updated_thread() -> (Value, String) {
+    (
+        json!({"kind":"done","answer":{"kind":"updated",
+            "item":{"kind":"thread","id":ITEM},"position":6}}),
+        format!("Updated: thread {ITEM}\nChange: 6"),
+    )
+}
+
+#[tokio::test]
+async fn cli_thread_resolve_sends_the_reason_as_closing_post_under_the_given_request_id() {
+    let (done, text) = updated_thread();
+    assert_command_contract(
+        &[
+            "thread",
+            "resolve",
+            "--workspace-id",
+            WORKSPACE,
+            ITEM,
+            "--reason",
+            "Shipped",
+            "--request-id",
+            REQUEST,
+        ],
+        &done,
+        &text,
+        thread_write(WorkspaceOperation::ResolveThread {
+            thread_id: ITEM.parse().unwrap(),
+            closing_post: Some(PostText::try_from("Shipped".to_owned()).unwrap()),
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn cli_thread_leave_sends_one_leave_under_the_given_request_id() {
+    let (done, text) = updated_thread();
+    assert_command_contract(
+        &[
+            "thread",
+            "leave",
+            "--workspace-id",
+            WORKSPACE,
+            ITEM,
+            "--request-id",
+            REQUEST,
+        ],
+        &done,
+        &text,
+        thread_write(WorkspaceOperation::LeaveThread {
+            thread_id: ITEM.parse().unwrap(),
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn cli_thread_leave_refuses_to_and_resolve_by_name_before_sending() {
+    // Arrange: no service is needed; the refusal comes before any connection.
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let commands: [&[&str]; 2] = [
+        &[
+            "thread",
+            "leave",
+            "--workspace-id",
+            WORKSPACE,
+            ITEM,
+            "--to",
+            "someone",
+            "--json",
+        ],
+        &[
+            "thread",
+            "leave",
+            "--workspace-id",
+            WORKSPACE,
+            ITEM,
+            "--resolve",
+            "--json",
+        ],
+    ];
+
+    for command in commands {
+        // Act
+        let (code, stdout) = run_cli(directory.path(), READER, command).await;
+
+        // Assert
+        assert_eq!(code, Some(2), "{command:?}");
+        let refusal: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(refusal["error"]["kind"], "removedInput", "{refusal}");
+        assert!(
+            refusal["error"]["message"].as_str().is_some_and(
+                |message| message.starts_with("--to and --resolve are no longer accepted")
+            ),
+            "{refusal}"
+        );
+    }
 }

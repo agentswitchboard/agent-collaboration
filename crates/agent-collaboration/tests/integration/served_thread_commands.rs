@@ -98,6 +98,9 @@ async fn cli_thread_show_prints_the_tool_s_output_and_exits_non_zero_unless_cent
             Arc::new(OneKnownSession),
         )),
         port.clone(),
+        Arc::new(router_clock::ManualClock::new(
+            "2026-11-28T12:00:00Z".parse().unwrap(),
+        )),
     );
     let application = ApplicationFixture::new(
         "00000000-0000-4000-8000-000000000311",

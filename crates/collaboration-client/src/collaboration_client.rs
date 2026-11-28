@@ -11,6 +11,7 @@ use collaboration_protocol::message_tools::{
     MessageInboxArguments, MessageInboxPage, MessageSendArguments, MessageSendOutcome,
     MessageStatusArguments, MessageToolResult, MessageWriteStatus,
 };
+use collaboration_protocol::thread_write_tools::{ThreadLeaveArguments, ThreadResolveArguments};
 use collaboration_protocol::workspace_list_tools::{
     PostListArguments, PostSearchArguments, ThreadListArguments, WorkTrailShowArguments,
 };
@@ -196,6 +197,22 @@ impl CollaborationClient {
         arguments: WorkTrailShowArguments,
     ) -> Result<LinkToolOutput, ClientError> {
         self.link_call("work_trail_show", &arguments).await
+    }
+
+    /// Resolves one thread in Central; a refusal arrives as the same typed output.
+    pub async fn thread_resolve(
+        &self,
+        arguments: ThreadResolveArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("thread_resolve", &arguments).await
+    }
+
+    /// Leaves one thread in Central; a refusal arrives as the same typed output.
+    pub async fn thread_leave(
+        &self,
+        arguments: ThreadLeaveArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("thread_leave", &arguments).await
     }
 
     /// Calls one Central-backed tool. Its tool errors carry the same typed output, so both a

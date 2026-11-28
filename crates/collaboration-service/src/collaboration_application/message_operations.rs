@@ -165,20 +165,7 @@ impl MessageOperations {
 }
 
 fn mint_request_id(clock: &dyn RuntimeClock) -> Result<RequestId, MessageToolRefusal> {
-    let sampled = clock.utc_now();
-    let millis = u64::try_from(sampled.timestamp_millis())
-        .ok()
-        .filter(|millis| *millis < 1_u64 << 48)
-        .ok_or(MessageToolRefusal::RequestIdUnavailable)?;
-    let stamp = uuid::Timestamp::from_unix(
-        uuid::ContextV7::new(),
-        millis / 1_000,
-        sampled.timestamp_subsec_nanos(),
-    );
-    uuid::Uuid::new_v7(stamp)
-        .to_string()
-        .parse()
-        .map_err(|_| MessageToolRefusal::RequestIdUnavailable)
+    super::request_id_mint::mint_request_id(clock).ok_or(MessageToolRefusal::RequestIdUnavailable)
 }
 
 #[cfg(test)]
