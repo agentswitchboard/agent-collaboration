@@ -34,9 +34,6 @@ fn cannot_steer_owes_the_sender_a_refusal_and_never_offers_the_notice_again() {
             attempt: attempt(2),
             now: at(30),
         },
-        HandoffEvent::ReadAcknowledged {
-            completed_at: at(30),
-        },
     ] {
         assert!(matches!(
             DirectHandoffMachine::transition(&settled, later),
@@ -90,7 +87,7 @@ fn seen(completed_at: Timestamp) -> DirectHandoff {
     }
 }
 
-fn events(active: NoticeAttemptId, stale: NoticeAttemptId) -> [HandoffEvent; 19] {
+fn events(active: NoticeAttemptId, stale: NoticeAttemptId) -> [HandoffEvent; 18] {
     let before = at(CUTOFF - 1);
     let cutoff = at(CUTOFF);
     let after = at(CUTOFF + 1);
@@ -162,9 +159,6 @@ fn events(active: NoticeAttemptId, stale: NoticeAttemptId) -> [HandoffEvent; 19]
             outcome: NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::CannotSteer),
             now: before,
         },
-        HandoffEvent::ReadAcknowledged {
-            completed_at: after,
-        },
         HandoffEvent::ReceiptAnswered {
             result: ReceiptResult::Recorded,
         },
@@ -204,43 +198,21 @@ fn the_declared_handover_table_matches_the_reducer() {
 }
 
 #[test]
-fn acknowledging_a_waiting_read_is_not_seen_and_the_notice_is_still_offered() {
-    let completed_at = at(CUTOFF - 1);
+fn a_not_known_row_is_settled_never_offered_again_and_never_becomes_seen() {
+    // messages/D11: only a write into the session makes a row Seen. A row
+    // whose write outcome was lost stays readable and settles at central's
+    // deadline as delivered, not seen.
     let state = Handoff {
         expires_at: at(CUTOFF),
-        phase: DirectHandoff::Waiting,
+        phase: DirectHandoff::NotKnown,
     };
-    let acknowledgment = HandoffEvent::ReadAcknowledged { completed_at };
-    assert!(matches!(
-        DirectHandoffMachine::transition(&state, acknowledgment),
-        Err(TransitionError::NotAllowed { .. })
-    ));
-    assert_eq!(
-        DirectHandoffMachine::transition(
-            &state,
-            HandoffEvent::EligibleAtMark {
-                attempt: attempt(1),
-                now: completed_at
-            }
-        ),
-        Ok((
-            Handoff {
-                phase: DirectHandoff::Writing {
-                    attempt: attempt(1)
-                },
-                ..state
-            },
-            vec![HandoffEffect::OfferClaimedNotice]
-        ))
-    );
-    let missed = Handoff {
-        phase: DirectHandoff::NotSeen,
-        ..state
-    };
-    assert!(matches!(
-        DirectHandoffMachine::transition(&missed, acknowledgment),
-        Err(TransitionError::NotAllowed { .. })
-    ));
+    assert!(state.is_terminal());
+    for event in events(attempt(1), attempt(2)) {
+        assert!(
+            DirectHandoffMachine::transition(&state, event).is_err(),
+            "{event:?}"
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -366,14 +338,6 @@ impl NoticeHistory {
                     return Err(ExpectedFailure::Inapplicable);
                 }
                 self.cannot_offer_again = true;
-            }
-            HandoffEvent::ReadAcknowledged { completed_at } => {
-                if !matches!(self.phase(), DirectHandoff::NotKnown) {
-                    return Err(ExpectedFailure::Inapplicable);
-                }
-                self.cannot_offer_again = true;
-                self.confirmed_at = Some(completed_at);
-                return Ok(vec![HandoffEffect::WakeReceiptPump]);
             }
             HandoffEvent::ReceiptAnswered { result } => {
                 let owes_receipt = self.refused || self.confirmed_at.is_some();

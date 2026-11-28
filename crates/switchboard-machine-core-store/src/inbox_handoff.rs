@@ -220,18 +220,6 @@ impl InboxStore {
         }))
     }
 
-    /// Resolves an exact kept direct message for the recipient of an inbox acknowledgment.
-    pub async fn direct_handoff_for_recipient(
-        &mut self,
-        target: &SessionRef,
-        message_id: &MessageId,
-    ) -> Result<Option<DirectHandoffRow>, InboxStoreError> {
-        Ok(read_delivery(&mut self.store.connection, message_id)
-            .await?
-            .and_then(StoredDelivery::into_direct_handoff)
-            .filter(|row| &row.target == target))
-    }
-
     pub async fn has_handoff_receipt_owed(&mut self) -> Result<bool, InboxStoreError> {
         let owed = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM inbox_messages

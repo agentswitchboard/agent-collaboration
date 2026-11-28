@@ -37,7 +37,7 @@ use switchboard_machine_core_store::{
 use switchboard_message_custody::{
     custody_task::CustodyTaskEvent,
     flush_clock::{FlushJitter, MachineFlushJitter, wake_for_mark},
-    flush_marks::{earliest_open_mark, next_mark_after},
+    flush_marks::next_mark_after,
     handover_notice::{ClaimedNotice, ManagedNoticePort},
     receipt_delivery::ReceiptFrameOutcome,
     recipient_sessions::{RecipientSessionAnswer, RecipientSessionDirectory},
@@ -46,10 +46,9 @@ use switchboard_message_system::{
     CloseReport, MessageFront, MessageRoots, MessageSystem, MessageSystemEvents,
     MessageSystemStatus,
     test_support::{
-        AdmittedLocalSession, DirectMessageWrite, LinkFixture, MessageInboxAcknowledgment,
-        MessageInboxPage, MessageInboxRead, MessageSendOutcome, MessageToolResult, MessageUnitPort,
-        MessageWriteStatus, message_inbox_text, message_send_text, message_status_text,
-        start_with_link_fixture,
+        AdmittedLocalSession, DirectMessageWrite, LinkFixture, MessageInboxPage, MessageInboxRead,
+        MessageSendOutcome, MessageToolResult, MessageUnitPort, MessageWriteStatus,
+        message_inbox_text, message_send_text, message_status_text, start_with_link_fixture,
     },
 };
 use tokio::sync::{mpsc, watch};
@@ -232,13 +231,12 @@ async fn first_message_local_two_macs_restart_does_not_repeat_an_unconfirmed_not
 }
 
 #[tokio::test]
-async fn first_message_local_two_macs_can_read_and_ack_after_the_delivery_window() {
+async fn first_message_local_two_macs_can_read_a_seen_message_after_the_delivery_window() {
     first_message_local(FirstMessageCase::ReadAfterDeliveryWindow).await;
 }
 
 #[tokio::test]
-async fn first_message_local_two_macs_acknowledging_while_waiting_stays_delivered_until_the_notice()
-{
+async fn first_message_local_two_macs_reading_while_waiting_stays_delivered_until_the_notice() {
     first_message_local(FirstMessageCase::ReadBeforeNotice).await;
 }
 
@@ -410,7 +408,7 @@ async fn first_message_local(journey: FirstMessageCase) {
         // R24 / MG-2 through the public inbox: shown while it can still
         // reach the session, hidden once it expired without a send.
         let shown = read_inbox_page(&mac_b.front, &recipient).await;
-        assert_inbox_words(&shown, message_id, None);
+        assert_inbox_words(&shown, message_id);
         let expiry = handoff_row(&mut inbox, message_id)
             .await
             .unwrap()
@@ -474,16 +472,7 @@ async fn first_message_local(journey: FirstMessageCase) {
 
     if matches!(journey, FirstMessageCase::ReadBeforeNotice) {
         // messages/D11: reading the inbox is not a send into the session.
-        read_and_acknowledge(
-            &mac_b.front,
-            &recipient,
-            message_id,
-            MessageInboxAcknowledgment {
-                changed: 0,
-                unchanged: 1,
-            },
-        )
-        .await;
+        read_inbox_once(&mac_b.front, &recipient, message_id).await;
         assert_eq!(
             handoff_row(&mut inbox, message_id).await.unwrap().handoff,
             DirectHandoff::Waiting
@@ -538,7 +527,7 @@ async fn first_message_local(journey: FirstMessageCase) {
         } else {
             (notice_mark, 1)
         };
-    let expected_acknowledgment = match notice_result {
+    match notice_result {
         NoticeResultScript::ReturnWriterTake | NoticeResultScript::PromptRequiredThenWrite => {
             observe_handoff(&mut inbox, message_id, |state| {
                 matches!(state, DirectHandoff::Seen { .. })
@@ -546,26 +535,13 @@ async fn first_message_local(journey: FirstMessageCase) {
             .await;
             run_receipt_turn(&clock, anchor, &recipient_mac, seen_mark, &mut mac_b.events).await;
             assert_sender_words(&mac_a.front, &sender, &request_id, message_id, SEEN_WORDS).await;
-            MessageInboxAcknowledgment {
-                changed: 0,
-                unchanged: 1,
-            }
         }
         NoticeResultScript::HoldAfterWriterTake => {
             assert!(matches!(
                 handoff_row(&mut inbox, message_id).await.unwrap().handoff,
                 DirectHandoff::Writing { .. }
             ));
-            read_and_acknowledge(
-                &mac_b.front,
-                &recipient,
-                message_id,
-                MessageInboxAcknowledgment {
-                    changed: 0,
-                    unchanged: 1,
-                },
-            )
-            .await;
+            read_inbox_once(&mac_b.front, &recipient, message_id).await;
             assert!(matches!(
                 handoff_row(&mut inbox, message_id).await.unwrap().handoff,
                 DirectHandoff::Writing { .. }
@@ -587,27 +563,11 @@ async fn first_message_local(journey: FirstMessageCase) {
                 "recovered Writing must suppress a second writer take"
             );
             assert!(written.try_recv().is_err());
-            assert_eq!(
-                handoff_row(&mut inbox, message_id).await.unwrap().handoff,
-                DirectHandoff::NotKnown
-            );
-            assert_sender_words(
-                &mac_a.front,
-                &sender,
-                &request_id,
-                message_id,
-                DELIVERED_WORDS,
-            )
-            .await;
-            MessageInboxAcknowledgment {
-                changed: 1,
-                unchanged: 0,
-            }
         }
         NoticeResultScript::CannotSteer => {
             panic!("the CannotSteer journey settles before the shared notice path")
         }
-    };
+    }
 
     if matches!(journey, FirstMessageCase::ReadAfterDeliveryWindow) {
         let expiry = handoff_row(&mut inbox, message_id)
@@ -619,27 +579,23 @@ async fn first_message_local(journey: FirstMessageCase) {
             .unwrap();
         assert!(clock.utc_now() > expiry);
     }
-    read_and_acknowledge(
-        &mac_b.front,
-        &recipient,
-        message_id,
-        expected_acknowledgment,
-    )
-    .await;
+    // A message that reached the session, or may have, stays readable; reading
+    // it changes nothing (messages/D5, D11).
+    read_inbox_once(&mac_b.front, &recipient, message_id).await;
     if matches!(notice_result, NoticeResultScript::HoldAfterWriterTake) {
-        observe_handoff(&mut inbox, message_id, |state| {
-            matches!(state, DirectHandoff::Seen { .. })
-        })
-        .await;
-        run_receipt_turn(
-            &clock,
-            anchor,
-            &recipient_mac,
-            earliest_open_mark(clock.now(), None),
-            &mut mac_b.events,
+        assert_eq!(
+            handoff_row(&mut inbox, message_id).await.unwrap().handoff,
+            DirectHandoff::NotKnown
+        );
+        assert!(!inbox.has_handoff_receipt_owed().await.unwrap());
+        assert_sender_words(
+            &mac_a.front,
+            &sender,
+            &request_id,
+            message_id,
+            DELIVERED_WORDS,
         )
         .await;
-        assert_sender_words(&mac_a.front, &sender, &request_id, message_id, SEEN_WORDS).await;
     }
     assert_eq!(takes.load(Ordering::SeqCst), expected_takes);
     assert!(written.try_recv().is_err());
@@ -653,42 +609,19 @@ async fn read_inbox_page(
     front: &MessageFront,
     recipient: &AdmittedLocalSession,
 ) -> MessageInboxPage {
-    let page = front
-        .read_inbox(
-            recipient,
-            MessageInboxRead::from_arguments(None, None).unwrap(),
-        )
+    front
+        .read_inbox(recipient, MessageInboxRead::from_arguments(None).unwrap())
         .await
-        .unwrap();
-    assert_eq!(page.acknowledgment, None);
-    page
+        .unwrap()
 }
 
-async fn read_and_acknowledge(
+async fn read_inbox_once(
     front: &MessageFront,
     recipient: &AdmittedLocalSession,
     message_id: &MessageId,
-    expected_acknowledgment: MessageInboxAcknowledgment,
 ) {
-    let shown = front
-        .read_inbox(
-            recipient,
-            MessageInboxRead::from_arguments(None, None).unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(shown.acknowledgment, None);
-    assert_inbox_words(&shown, message_id, None);
-    let acknowledged = front
-        .read_inbox(
-            recipient,
-            MessageInboxRead::from_arguments(None, Some(&shown.read_token)).unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(acknowledged.acknowledgment, Some(expected_acknowledgment));
-    assert_eq!(acknowledged.messages, shown.messages);
-    assert_inbox_words(&acknowledged, message_id, Some(expected_acknowledgment));
+    let shown = read_inbox_page(front, recipient).await;
+    assert_inbox_words(&shown, message_id);
 }
 
 async fn assert_sender_words(
@@ -708,27 +641,16 @@ async fn assert_sender_words(
     );
 }
 
-fn assert_inbox_words(
-    page: &MessageInboxPage,
-    message: &MessageId,
-    acknowledgment: Option<MessageInboxAcknowledgment>,
-) {
+fn assert_inbox_words(page: &MessageInboxPage, message: &MessageId) {
     let [shown] = page.messages.as_slice() else {
         panic!("expected one message in B's inbox: {:?}", page.messages);
     };
     assert_eq!(&shown.message_id, message);
-    let prefix = acknowledgment.map_or_else(String::new, |ack| {
-        format!(
-            "Acknowledged. {} changed, {} unchanged.\n",
-            ack.changed, ack.unchanged
-        )
-    });
     assert_eq!(
         message_inbox_text(&MessageToolResult::Returned(page.clone())),
         format!(
-            "{prefix}{} · {message}\n{MESSAGE_TEXT}\nRead token {}.",
+            "{} · {message}\n{MESSAGE_TEXT}",
             shown.created_at.to_rfc3339(),
-            page.read_token
         )
     );
 }

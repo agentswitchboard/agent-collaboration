@@ -19,10 +19,7 @@ use crate::{
         Submission, SubmissionPayload, SubmissionRoute, SubmitRefusal, choose_submission_route,
         wire_scope,
     },
-    inbox_read::{
-        AdmittedLocalSession, InboxReadError, InboxReadSettlement, RecipientInboxPage,
-        RecipientInboxRead,
-    },
+    inbox_read::{AdmittedLocalSession, InboxReadError, RecipientInboxPage},
 };
 
 /// Custody's command queue has stopped accepting work.
@@ -90,11 +87,6 @@ pub(super) enum CustodyCommand {
         limit: usize,
         reply: oneshot::Sender<Result<RecipientInboxPage, InboxReadError>>,
     },
-    RecordInboxRead {
-        session: AdmittedLocalSession,
-        read: RecipientInboxRead,
-        reply: oneshot::Sender<Result<InboxReadSettlement, InboxReadError>>,
-    },
 }
 
 impl CustodyCommand {
@@ -115,9 +107,6 @@ impl CustodyCommand {
                 let _ = reply.send(Err(CustodyLinkError::TaskClosed));
             }
             Self::ReadInbox { reply, .. } => {
-                let _ = reply.send(Err(InboxReadError::Closed));
-            }
-            Self::RecordInboxRead { reply, .. } => {
                 let _ = reply.send(Err(InboxReadError::Closed));
             }
         }
@@ -170,19 +159,6 @@ impl CustodyTaskHandle {
             .await
             .map_err(|_| InboxReadError::Closed)?
             .read_inbox(session, limit)
-            .resolve()
-            .await
-    }
-
-    pub async fn record_inbox_read(
-        &self,
-        session: AdmittedLocalSession,
-        read: RecipientInboxRead,
-    ) -> Result<InboxReadSettlement, InboxReadError> {
-        self.reserve()
-            .await
-            .map_err(|_| InboxReadError::Closed)?
-            .record_inbox_read(session, read)
             .resolve()
             .await
     }
@@ -317,22 +293,6 @@ impl CustodyAdmission {
             move |reply| CustodyCommand::ReadInbox {
                 session,
                 limit,
-                reply,
-            },
-            Err(InboxReadError::Closed),
-            Err(InboxReadError::Closed),
-        )
-    }
-
-    pub fn record_inbox_read(
-        self,
-        session: AdmittedLocalSession,
-        read: RecipientInboxRead,
-    ) -> PendingCustodyReply<Result<InboxReadSettlement, InboxReadError>> {
-        self.commit(
-            move |reply| CustodyCommand::RecordInboxRead {
-                session,
-                read,
                 reply,
             },
             Err(InboxReadError::Closed),

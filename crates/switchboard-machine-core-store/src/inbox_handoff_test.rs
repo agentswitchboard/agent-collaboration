@@ -66,11 +66,17 @@ async fn reopening_a_refused_notice_keeps_its_owed_receipt_and_never_offers_or_s
 
     let mut reopened = InboxStore::new(MachineLocalStore::open(&path).await.unwrap());
     let retained = reopened
-        .direct_handoff_for_recipient(&message.target, &message.message_id)
+        .scan_direct_handoffs()
         .await
         .unwrap()
-        .unwrap();
-    assert_eq!(retained.handoff, refused);
+        .expect_clean();
+    assert_eq!(
+        retained
+            .iter()
+            .map(|row| (&row.message_id, row.handoff))
+            .collect::<Vec<_>>(),
+        [(&message.message_id, refused)]
+    );
     assert!(
         reopened
             .scan_waiting_notice_handoffs()

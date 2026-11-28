@@ -39,16 +39,15 @@ impl StateTag for Handoff {
     }
 
     /// Seen and a refused notice settle once central answers the receipt
-    /// they owe.
+    /// they owe. NotKnown stays readable and is never offered again; central
+    /// settles it at its deadline as delivered, not seen.
     fn is_terminal(&self) -> bool {
         match self.phase {
-            DirectHandoff::NotSeen => true,
+            DirectHandoff::NotSeen | DirectHandoff::NotKnown => true,
             DirectHandoff::NoticeRefused { receipt, .. } | DirectHandoff::Seen { receipt, .. } => {
                 !matches!(receipt, HandoffReceiptState::Owed)
             }
-            DirectHandoff::Waiting | DirectHandoff::Writing { .. } | DirectHandoff::NotKnown => {
-                false
-            }
+            DirectHandoff::Waiting | DirectHandoff::Writing { .. } => false,
         }
     }
 }
@@ -96,9 +95,6 @@ pub enum HandoffEvent {
         now: Timestamp,
     },
     RecoverWriting,
-    ReadAcknowledged {
-        completed_at: Timestamp,
-    },
     /// Central answered the Seen or notice-refusal receipt the row owes.
     ReceiptAnswered {
         result: ReceiptResult,
@@ -112,7 +108,6 @@ impl EventTag for HandoffEvent {
             Self::Cutoff { .. } => "Cutoff",
             Self::WriteFinished { .. } => "WriteFinished",
             Self::RecoverWriting => "RecoverWriting",
-            Self::ReadAcknowledged { .. } => "ReadAcknowledged",
             Self::ReceiptAnswered { .. } => "ReceiptAnswered",
         }
     }
@@ -166,8 +161,7 @@ impl StateMachine for DirectHandoffMachine {
     fn transition(state: &Handoff, event: HandoffEvent) -> StateMachineResult<Self> {
         use DirectHandoff::{NotKnown, NotSeen, NoticeRefused, Seen, Waiting, Writing};
         use HandoffEvent::{
-            Cutoff, EligibleAtMark, ReadAcknowledged, ReceiptAnswered, RecoverWriting,
-            WriteFinished,
+            Cutoff, EligibleAtMark, ReceiptAnswered, RecoverWriting, WriteFinished,
         };
         use HandoffReceiptState::{Owed, Recorded, Rejected};
 
@@ -194,6 +188,8 @@ impl StateMachine for DirectHandoffMachine {
                 if active != attempt {
                     return Err(TransitionError::Stale);
                 }
+                // messages/D11: a notice written into the session before expiry
+                // is the only way a message becomes Seen.
                 match outcome {
                     NoticeWriteOutcome::Written { taken_at } if taken_at < state.expires_at => {
                         seen(taken_at)
@@ -227,9 +223,6 @@ impl StateMachine for DirectHandoffMachine {
                 }
             }
             (Writing { .. }, RecoverWriting) => (NotKnown, vec![]),
-            // messages/D11: only a completed send into the session counts as
-            // Seen. Reading a Waiting row from the inbox leaves it Waiting.
-            (NotKnown, ReadAcknowledged { completed_at }) => seen(completed_at),
             (
                 Seen {
                     completed_at,
@@ -262,8 +255,8 @@ impl StateMachine for DirectHandoffMachine {
             ) => {
                 return Err(TransitionError::Stale);
             }
-            (Waiting, RecoverWriting | ReadAcknowledged { .. })
-            | (Writing { .. }, EligibleAtMark { .. } | ReadAcknowledged { .. })
+            (Waiting, RecoverWriting)
+            | (Writing { .. }, EligibleAtMark { .. })
             | (NotKnown, EligibleAtMark { .. } | Cutoff { .. } | RecoverWriting)
             | (Waiting | Writing { .. } | NotKnown | NotSeen, ReceiptAnswered { .. })
             | (
@@ -279,7 +272,7 @@ impl StateMachine for DirectHandoffMachine {
             )
             | (
                 NotSeen | NoticeRefused { .. } | Seen { .. },
-                EligibleAtMark { .. } | Cutoff { .. } | RecoverWriting | ReadAcknowledged { .. },
+                EligibleAtMark { .. } | Cutoff { .. } | RecoverWriting,
             ) => {
                 return Err(TransitionError::NotAllowed {
                     state: state.state_tag(),
@@ -300,9 +293,8 @@ impl StateMachine for DirectHandoffMachine {
             edge("Writing", "WriteFinished", "NotSeen", true),
             edge("Writing", "WriteFinished", "NoticeRefused", false),
             edge("Writing", "WriteFinished", "Seen", false),
-            edge("Writing", "WriteFinished", "NotKnown", false),
-            edge("Writing", "RecoverWriting", "NotKnown", false),
-            edge("NotKnown", "ReadAcknowledged", "Seen", false),
+            edge("Writing", "WriteFinished", "NotKnown", true),
+            edge("Writing", "RecoverWriting", "NotKnown", true),
             edge("Seen", "ReceiptAnswered", "Seen", true),
             edge("NoticeRefused", "ReceiptAnswered", "NoticeRefused", true),
         ];
