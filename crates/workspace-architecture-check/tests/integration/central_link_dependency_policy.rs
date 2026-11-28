@@ -175,6 +175,8 @@ const REAL_TEST_DEV: &[Edge] = &[
     workspace(ENROLLMENT_STORE, &["test-support"]),
     workspace("switchboard-message-custody", &[]),
     workspace("switchboard-message-system", &["test-support"]),
+    // The Central port's contracts, to drive the real message system as the tools do.
+    workspace("collaboration-protocol", &[]),
     workspace("workspace-ids", &[]),
     workspace("workspace-model", &[]),
     registry(

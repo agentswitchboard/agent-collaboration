@@ -158,7 +158,9 @@ impl CustodyEventSink for RecordCustody {
     }
 }
 
-async fn next_flush(events: &mut mpsc::UnboundedReceiver<CustodyTaskEvent>) -> FlushReport {
+pub(super) async fn next_flush(
+    events: &mut mpsc::UnboundedReceiver<CustodyTaskEvent>,
+) -> FlushReport {
     loop {
         match events.recv().await.unwrap() {
             CustodyTaskEvent::Flush(report) => return report,

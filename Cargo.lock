@@ -6094,6 +6094,7 @@ dependencies = [
  "central-storage",
  "collaboration-central-conformance",
  "collaboration-central-tokio",
+ "collaboration-protocol",
  "fleet-runtime",
  "reqwest 0.12.28",
  "router-clock",
