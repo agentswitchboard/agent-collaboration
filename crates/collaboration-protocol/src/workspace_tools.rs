@@ -2,12 +2,21 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use workspace_ids::SessionId;
-pub use workspace_model::{ThreadId, WorkspaceId};
+pub use workspace_model::{PostId, ProjectId, ThreadId, WorkspaceId};
 
 use crate::link_tool_result::{LinkToolArguments, RemovedField};
 
 pub const THREAD_SHOW_DESCRIPTION: &str = "Read one thread from Central by workspaceId and threadId. Report your current callerSessionId. This reads the thread itself, not its posts.";
-pub const THREAD_CLI_HELP: &str = "  thread show --workspace-id UUID THREAD_ID [--json]\n";
+pub const PROJECT_SHOW_DESCRIPTION: &str = "Read one project from Central by workspaceId and projectId. Report your current callerSessionId.";
+pub const POST_SHOW_DESCRIPTION: &str =
+    "Read one post from Central by workspaceId and postId. Report your current callerSessionId.";
+
+/// The command-line forms of the Central-backed tools, one line each.
+pub const WORKSPACE_CLI_HELP: &str = concat!(
+    "  thread show --workspace-id UUID THREAD_ID [--json]\n",
+    "  project show --workspace-id UUID PROJECT_ID [--json]\n",
+    "  post show --workspace-id UUID POST_ID [--json]\n",
+);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -24,4 +33,30 @@ impl LinkToolArguments for ThreadShowArguments {
         ("projectId", RemovedField::ProjectQualifier),
         ("project", RemovedField::ProjectQualifier),
     ];
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectShowArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub project_id: ProjectId,
+}
+
+impl LinkToolArguments for ProjectShowArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] =
+        &[("protocolVersion", RemovedField::ProtocolVersion)];
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PostShowArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub post_id: PostId,
+}
+
+impl LinkToolArguments for PostShowArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] =
+        &[("protocolVersion", RemovedField::ProtocolVersion)];
 }

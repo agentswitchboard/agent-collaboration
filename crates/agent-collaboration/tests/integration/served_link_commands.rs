@@ -1,0 +1,188 @@
+//! The board tools' command-line forms, through the real binary over a served socket.
+use std::{
+    future::{Future, ready},
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    pin::Pin,
+    sync::Arc,
+};
+
+use collaboration_client::protocol::central_tool_port::{
+    CentralSubmission, CentralToolPayload, ItemRef, WorkspaceOperation, WorkspaceRequest,
+};
+use collaboration_client::protocol::link_tool_result::LinkToolOutput;
+use collaboration_client::protocol::message_tools::{SessionId, SessionRef};
+use collaboration_mcp::test_support::ServedCollaborationApi;
+use collaboration_service::{
+    ApplicationFixture, FakeCentralToolPort, ScriptedCentralOutcome,
+    collaboration_application::{
+        link_tool_operations::LinkToolOperations,
+        message_operations::{MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission},
+    },
+};
+use serde_json::{Value, json};
+
+const MACHINE: &str = "019a0000-0000-7000-8000-000000000091";
+const WORKSPACE: &str = "019a0000-0000-7000-8000-000000000092";
+const ITEM: &str = "019a0000-0000-7000-8000-000000000093";
+const OTHER: &str = "019a0000-0000-7000-8000-000000000094";
+const READER: &str = "board-reader";
+
+struct OneKnownSession;
+
+impl MessageSessionDirectory for OneKnownSession {
+    fn lookup<'lookup>(
+        &'lookup self,
+        session_id: &'lookup SessionId,
+    ) -> Pin<Box<dyn Future<Output = MessageSessionPresence> + Send + 'lookup>> {
+        Box::pin(ready(if session_id.as_str() == READER {
+            MessageSessionPresence::KnownOnce
+        } else {
+            MessageSessionPresence::UnknownSession
+        }))
+    }
+}
+
+#[expect(clippy::unwrap_used, reason = "the CLI fixture must execute")]
+async fn run_cli(directory: &Path, caller: &str, arguments: &[&str]) -> (Option<i32>, Vec<u8>) {
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
+        .args(arguments)
+        .arg("--service-directory")
+        .arg(directory)
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CURSOR_CONVERSATION_ID")
+        .env("CLAUDE_CODE_SESSION_ID", caller)
+        .output()
+        .await
+        .unwrap();
+    (output.status.code(), output.stdout)
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "each sample is a literal of Central's schema"
+)]
+fn central_answer(result: &Value) -> CentralSubmission {
+    CentralSubmission::Answered(
+        serde_json::from_value(json!({"kind":"workspace","reply":{"result":result,"actors":[]}}))
+            .unwrap(),
+    )
+}
+
+fn answered(result: &Value) -> ScriptedCentralOutcome {
+    Ok(central_answer(result))
+}
+
+/// One command's contract: plain text and `--json` exit 0 on Central's done answer, a refusal
+/// by Central exits 3 with the same typed output, an unknown caller exits 3 before Central, and
+/// every call sends `payload` for the admitted caller.
+#[expect(clippy::unwrap_used, reason = "the served fixture must start")]
+async fn assert_command_contract(
+    command: &[&str],
+    done: &Value,
+    done_text: &str,
+    payload: CentralToolPayload,
+) {
+    // Arrange
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let refused = json!({"kind":"refused","answer":{"kind":"workspaceNotAllowed"}});
+    let port = Arc::new(FakeCentralToolPort::answering([
+        answered(done),
+        answered(done),
+        answered(&refused),
+    ]));
+    let link_tools = LinkToolOperations::new(
+        Arc::new(V0MessageAdmission::new(
+            MACHINE.parse().unwrap(),
+            Arc::new(OneKnownSession),
+        )),
+        port.clone(),
+    );
+    let application = ApplicationFixture::new(
+        "00000000-0000-4000-8000-000000000321",
+        "00000000-0000-4000-8000-000000000322",
+    )
+    .unwrap()
+    .build()
+    .with_link_tools(link_tools);
+    let api = ServedCollaborationApi::start(directory.path(), application).unwrap();
+    let path = directory.path();
+    let json_command = [command, &["--json"]].concat();
+
+    // Act
+    let text = run_cli(path, READER, command).await;
+    let done_json = run_cli(path, READER, &json_command).await;
+    let refused_json = run_cli(path, READER, &json_command).await;
+    let unknown = run_cli(path, "someone-else", &json_command).await;
+
+    // Assert
+    assert_eq!(text.0, Some(0), "{command:?}");
+    assert_eq!(String::from_utf8(text.1).unwrap(), format!("{done_text}\n"));
+    assert_eq!(done_json.0, Some(0), "{command:?}");
+    let schemas = collaboration_client::protocol::protocol_type_schemas().unwrap();
+    let done_json: Value = serde_json::from_slice(&done_json.1).unwrap();
+    assert!(
+        schemas
+            .get("LinkToolOutput")
+            .is_some_and(|schema| jsonschema::is_valid(schema, &done_json)),
+        "{done_json}"
+    );
+    assert_eq!(done_json.get("text"), Some(&json!(done_text)));
+    assert_eq!(refused_json.0, Some(3), "{command:?}");
+    let refused_json: LinkToolOutput = serde_json::from_slice(&refused_json.1).unwrap();
+    assert_eq!(
+        serde_json::to_value(&refused_json.result).unwrap(),
+        json!({"state":"answered","reply":{"kind":"workspace","reply":{"result":refused,"actors":[]}}})
+    );
+    assert_eq!(unknown.0, Some(3), "{command:?}");
+    let unknown: LinkToolOutput = serde_json::from_slice(&unknown.1).unwrap();
+    assert_eq!(
+        serde_json::to_value(&unknown.result).unwrap(),
+        json!({"state":"refused","code":{"kind":"caller","reason":"unknownSession"}})
+    );
+    let caller = SessionRef {
+        machine_id: MACHINE.parse().unwrap(),
+        session_id: READER.parse().unwrap(),
+    };
+    assert_eq!(port.submitted(), vec![(caller, payload); 3], "{command:?}");
+    api.stop().await.unwrap();
+}
+
+#[expect(clippy::unwrap_used, reason = "the IDs are literals")]
+fn show(item: ItemRef) -> CentralToolPayload {
+    CentralToolPayload::Workspace(WorkspaceRequest {
+        request_id: None,
+        workspace_id: Some(WORKSPACE.parse().unwrap()),
+        operation: WorkspaceOperation::Show { item },
+    })
+}
+
+#[tokio::test]
+async fn cli_project_show_prints_the_project_and_exits_three_unless_central_answered() {
+    let done = json!({"kind":"done","answer":{"kind":"item","item":{"kind":"project","item":{
+        "projectId":ITEM,"areaId":OTHER,"title":"Router release","description":"Ship it",
+        "status":"closed","lead":OTHER}}}});
+    assert_command_contract(
+        &["project", "show", "--workspace-id", WORKSPACE, ITEM],
+        &done,
+        &format!(
+            "Project: Router release\nStatus: closed\nProject ID: {ITEM}\nArea ID: {OTHER}\nLead: {OTHER}\nDescription: Ship it"
+        ),
+        show(ItemRef::Project(ITEM.parse().unwrap())),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn cli_post_show_prints_the_post_and_exits_three_unless_central_answered() {
+    let done = json!({"kind":"done","answer":{"kind":"item","item":{"kind":"post","item":{
+        "postId":ITEM,"threadId":OTHER,"author":OTHER,"body":"Merged","addressees":[]}}}});
+    assert_command_contract(
+        &["post", "show", "--workspace-id", WORKSPACE, ITEM],
+        &done,
+        &format!("Post ID: {ITEM}\nThread ID: {OTHER}\nAuthor: {OTHER}\nText: Merged"),
+        show(ItemRef::Post(ITEM.parse().unwrap())),
+    )
+    .await;
+}

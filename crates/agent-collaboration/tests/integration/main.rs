@@ -26,6 +26,7 @@ mod provider_observation_commands;
 mod provider_session_list_cli;
 mod provider_source_actions;
 mod served_command_groups;
+mod served_link_commands;
 mod served_message_commands;
 mod served_thread_commands;
 mod skill_cli_contract;

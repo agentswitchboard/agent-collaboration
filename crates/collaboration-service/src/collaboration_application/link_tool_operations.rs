@@ -6,17 +6,22 @@
 use std::sync::Arc;
 
 use collaboration_protocol::central_tool_port::{
-    CentralSubmission, CentralToolPayload, CentralToolPort, ItemRef, WorkspaceOperation,
-    WorkspaceRequest,
+    CentralSubmission, CentralToolPayload, CentralToolPort, WorkspaceRequest,
 };
 use collaboration_protocol::link_tool_result::{
     LinkRefusal, LinkToolOutput, LinkToolResult, MessageCallerRefusal,
 };
 use collaboration_protocol::message_tools::{MessageToolRefusal, SessionId};
-use collaboration_protocol::workspace_tools::{ThreadId, ThreadShowArguments, WorkspaceId};
+use collaboration_protocol::workspace_tools::{
+    PostShowArguments, ProjectShowArguments, ThreadShowArguments,
+};
 
 use super::link_answers::link_tool_output;
 use super::message_operations::MessageCallerAdmission;
+use link_tool_requests::{post_show_request, project_show_request, thread_show_request};
+
+#[path = "link_tool_requests.rs"]
+mod link_tool_requests;
 
 struct LinkToolServices {
     admission: Arc<dyn MessageCallerAdmission>,
@@ -37,13 +42,27 @@ impl LinkToolOperations {
 
     /// `thread_show`: one immediate workspace Show of the thread itself (R1, R9).
     pub async fn show_thread(&self, input: ThreadShowArguments) -> LinkToolOutput {
-        let request = thread_show_request(input.workspace_id, input.thread_id);
+        let caller = input.caller_session_id.clone();
+        self.workspace(caller, thread_show_request(input)).await
+    }
+
+    /// `project_show`: one immediate workspace Show of the project (R1).
+    pub async fn show_project(&self, input: ProjectShowArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        self.workspace(caller, project_show_request(input)).await
+    }
+
+    /// `post_show`: one immediate workspace Show of the post (R1).
+    pub async fn show_post(&self, input: PostShowArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        self.workspace(caller, post_show_request(input)).await
+    }
+
+    /// Submits one workspace request and words its result.
+    async fn workspace(&self, caller: SessionId, request: WorkspaceRequest) -> LinkToolOutput {
         link_tool_output(
-            self.submit(
-                input.caller_session_id,
-                CentralToolPayload::Workspace(request),
-            )
-            .await,
+            self.submit(caller, CentralToolPayload::Workspace(request))
+                .await,
         )
     }
 
@@ -64,17 +83,6 @@ impl LinkToolOperations {
             Ok(submission) => answered(submission),
             Err(code) => refused(code),
         }
-    }
-}
-
-/// A read carries the workspace it names and no write ID; the thread ID alone names the thread.
-fn thread_show_request(workspace_id: WorkspaceId, thread_id: ThreadId) -> WorkspaceRequest {
-    WorkspaceRequest {
-        request_id: None,
-        workspace_id: Some(workspace_id),
-        operation: WorkspaceOperation::Show {
-            item: ItemRef::Thread(thread_id),
-        },
     }
 }
 
@@ -127,6 +135,12 @@ fn admission_refusal(refusal: MessageToolRefusal) -> LinkRefusal {
     }
 }
 
+#[cfg(test)]
+#[path = "link_tool_show_test.rs"]
+mod show_tests;
+#[cfg(test)]
+#[path = "link_tool_test_fixture.rs"]
+mod test_fixture;
 #[cfg(test)]
 #[path = "link_tool_operations_test.rs"]
 mod tests;

@@ -3,15 +3,17 @@
 //! Every non-success answer names the state and a valid next step (R10). Each match is
 //! exhaustive, so a new Central or Router variant fails to compile until it is worded here.
 use collaboration_protocol::central_tool_port::{
-    CentralMailResult, ItemView, MemberRole, NotificationSetting, ReplyPayload, Thread,
-    ThreadReaderView, ThreadState, WorkspaceAnswer, WorkspaceReply, WorkspaceResult,
+    CentralMailResult, ReplyPayload, WorkspaceAnswer, WorkspaceReply, WorkspaceResult,
 };
 use collaboration_protocol::link_tool_result::{
     InvalidRequestReason, LinkRefusal, LinkToolOutput, LinkToolResult, MessageCallerRefusal,
     MessageFrontRefusal, RemovedField,
 };
+use item_wording::item_view_text;
 use workspace_refusal_wording::{mail_refusal, workspace_refusal};
 
+#[path = "link_answers_items.rs"]
+mod item_wording;
 #[path = "link_answers_refusals.rs"]
 mod workspace_refusal_wording;
 
@@ -97,59 +99,6 @@ fn workspace_answer_text(answer: &WorkspaceAnswer) -> String {
         | WorkspaceAnswer::Inbox { .. }
         | WorkspaceAnswer::Marked { .. } => done(),
     }
-}
-
-fn item_view_text(item: &ItemView) -> String {
-    match item {
-        ItemView::Thread { thread, me } => thread_text(thread, me.as_ref()),
-        ItemView::Workspace(_)
-        | ItemView::Area(_)
-        | ItemView::Project(_)
-        | ItemView::Initiative(_)
-        | ItemView::Deliverable { .. }
-        | ItemView::Issue(_)
-        | ItemView::ThreadMember(_)
-        | ItemView::ProjectRole(_)
-        | ItemView::DeliverableRole(_)
-        | ItemView::Post(_)
-        | ItemView::WorkLogEntry(_)
-        | ItemView::BacklogItem(_)
-        | ItemView::Reference(_)
-        | ItemView::Link(_)
-        | ItemView::Removed { .. } => done(),
-    }
-}
-
-/// One line per fact: the thread, then the caller's own standing when Central reports one.
-fn thread_text(thread: &Thread, me: Option<&ThreadReaderView>) -> String {
-    let state = match thread.state {
-        ThreadState::Open => "open",
-        ThreadState::Resolved => "resolved",
-    };
-    let mut lines = vec![
-        format!("Thread: {}", thread.title.as_str()),
-        format!("State: {state}"),
-        format!("Thread ID: {}", thread.thread_id),
-        format!("Area ID: {}", thread.area_id),
-        format!("Created by: {}", thread.creator),
-    ];
-    if let Some(me) = me {
-        let role = match me.role {
-            MemberRole::Participant => "participant",
-            MemberRole::Observer => "observer",
-        };
-        let notifications = match me.notifications {
-            NotificationSetting::On => "on",
-            NotificationSetting::Off => "off",
-        };
-        lines.push(format!("Your role: {role}"));
-        lines.push(format!("Your notifications: {notifications}"));
-        lines.push(me.read_through.map_or_else(
-            || "You have not read this thread yet".to_owned(),
-            |position| format!("You have read through change {}", position.get()),
-        ));
-    }
-    lines.join("\n")
 }
 
 /// The wording of a Central workspace answer; a done answer needs none.

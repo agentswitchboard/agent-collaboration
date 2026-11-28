@@ -1,65 +1,19 @@
-use std::{
-    future::{Future, ready},
-    pin::Pin,
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use collaboration_protocol::central_tool_port::{
     CentralSubmission, CentralToolPayload, ItemRef, WorkspaceOperation, WorkspaceRequest,
 };
 use collaboration_protocol::link_tool_result::{LinkRefusal, MessageFrontRefusal};
-use collaboration_protocol::message_tools::{SessionId, SessionRef};
 use collaboration_service::FakeCentralToolPort;
-use collaboration_service::collaboration_application::link_tool_operations::LinkToolOperations;
-use collaboration_service::collaboration_application::message_operations::{
-    MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission,
-};
-use rmcp::model::ContentBlock;
 use serde_json::{Value, json};
 
-use crate::api_test_harness::{ServedApi, api_config, test_identity};
+use super::test_fixture::{
+    WORKSPACE, admitted_reader, answered, reply, serve, text_of, with, without,
+};
 
-const MACHINE: &str = "019a0000-0000-7000-8000-000000000061";
-const WORKSPACE: &str = "019a0000-0000-7000-8000-000000000062";
 const THREAD: &str = "019a0000-0000-7000-8000-000000000063";
 /// The text a shown thread reads as, one fact per line.
 const SHOWN_THREAD: &str = "Thread: A stored topic\nState: open\nThread ID: 019a0000-0000-7000-8000-000000000063\nArea ID: 019a0000-0000-7000-8000-000000000064\nCreated by: 019a0000-0000-7000-8000-000000000065";
-
-struct OneKnownSession;
-
-impl MessageSessionDirectory for OneKnownSession {
-    fn lookup<'lookup>(
-        &'lookup self,
-        session_id: &'lookup SessionId,
-    ) -> Pin<Box<dyn Future<Output = MessageSessionPresence> + Send + 'lookup>> {
-        Box::pin(ready(if session_id.as_str() == "reader" {
-            MessageSessionPresence::KnownOnce
-        } else {
-            MessageSessionPresence::UnknownSession
-        }))
-    }
-}
-
-fn reply(result: &Value) -> Value {
-    json!({"kind":"workspace","reply":{"result":result,"actors":[]}})
-}
-
-fn central_answer(result: &Value) -> CentralSubmission {
-    CentralSubmission::Answered(serde_json::from_value(reply(result)).unwrap())
-}
-
-fn answered(result: &Value) -> Result<CentralSubmission, LinkRefusal> {
-    Ok(central_answer(result))
-}
-
-fn text_of(result: &rmcp::model::CallToolResult) -> String {
-    result
-        .content
-        .first()
-        .and_then(ContentBlock::as_text)
-        .map(|text| text.text.clone())
-        .unwrap_or_default()
-}
 
 #[tokio::test]
 async fn thread_show_is_a_success_only_for_central_s_done_answer() {
@@ -114,18 +68,7 @@ async fn thread_show_is_a_success_only_for_central_s_done_answer() {
         std::iter::once(answered(&found)).chain(failing.iter().map(|(_, outcome)| outcome.clone())),
     ));
     let directory = tempfile::tempdir().unwrap();
-    let link_tools = LinkToolOperations::new(
-        Arc::new(V0MessageAdmission::new(
-            MACHINE.parse().unwrap(),
-            Arc::new(OneKnownSession),
-        )),
-        port.clone(),
-    );
-    let served = ServedApi::tcp(&api_config(
-        test_identity().build().with_link_tools(link_tools),
-        directory.path(),
-    ))
-    .await;
+    let served = serve(port.clone(), directory.path()).await;
     let args = json!({"callerSessionId":"reader","workspaceId":WORKSPACE,"threadId":THREAD});
 
     // Act
@@ -150,10 +93,7 @@ async fn thread_show_is_a_success_only_for_central_s_done_answer() {
         assert!(text.len() > "Central answered.".len(), "{expected}: {text}");
         assert_eq!(text_of(&error), text, "the content text is the typed text");
     }
-    let caller = SessionRef {
-        machine_id: MACHINE.parse().unwrap(),
-        session_id: "reader".parse().unwrap(),
-    };
+    let caller = admitted_reader();
     let show = CentralToolPayload::Workspace(WorkspaceRequest {
         request_id: None,
         workspace_id: Some(WORKSPACE.parse().unwrap()),
@@ -171,32 +111,10 @@ async fn thread_show_refuses_removed_invalid_and_unadmitted_input_before_central
     // Arrange
     let port = Arc::new(FakeCentralToolPort::default());
     let directory = tempfile::tempdir().unwrap();
-    let link_tools = LinkToolOperations::new(
-        Arc::new(V0MessageAdmission::new(
-            MACHINE.parse().unwrap(),
-            Arc::new(OneKnownSession),
-        )),
-        port.clone(),
-    );
-    let served = ServedApi::tcp(&api_config(
-        test_identity().build().with_link_tools(link_tools),
-        directory.path(),
-    ))
-    .await;
+    let served = serve(port.clone(), directory.path()).await;
     let args = json!({"callerSessionId":"reader","workspaceId":WORKSPACE,"threadId":THREAD});
-    let with = |name: &str, value: Value| {
-        let mut input = args.clone();
-        input
-            .as_object_mut()
-            .unwrap()
-            .insert(name.to_owned(), value);
-        input
-    };
-    let without = |name: &str| {
-        let mut input = args.clone();
-        input.as_object_mut().unwrap().remove(name);
-        input
-    };
+    let with = |name: &str, value: Value| with(&args, name, value);
+    let without = |name: &str| without(&args, name);
     let cases = [
         (
             with("includeRedacted", json!(true)),

@@ -1,10 +1,15 @@
 //! MCP transport for the Central-backed tools: decode the input, call the link family, and
 //! convert its one result. Only a success is an MCP success; every other answer is a tool
 //! error carrying the same typed output and text.
+use std::future::Future;
+
 use collaboration_protocol::link_tool_result::{
     LinkRefusal, LinkToolArguments, LinkToolOutput, LinkToolResult, RemovedField,
 };
-use collaboration_protocol::workspace_tools::{THREAD_SHOW_DESCRIPTION, ThreadShowArguments};
+use collaboration_protocol::workspace_tools::{
+    POST_SHOW_DESCRIPTION, PROJECT_SHOW_DESCRIPTION, PostShowArguments, ProjectShowArguments,
+    THREAD_SHOW_DESCRIPTION, ThreadShowArguments,
+};
 use collaboration_service::collaboration_application::link_answers::link_tool_output;
 use rmcp::{handler::server::tool::schema_for_type, model::ContentBlock, schemars};
 use serde::{Deserialize, Deserializer};
@@ -22,14 +27,44 @@ impl CollaborationMcpServer {
         &self,
         Parameters(input): Parameters<DecodedLinkInput<ThreadShowArguments>>,
     ) -> CallToolResult {
-        let output = match input.0 {
-            Ok(input) => self.application.link_tools().show_thread(input).await,
-            Err(code) => link_tool_output(LinkToolResult::Refused { code }),
-        };
-        link_tool_call_result(&output)
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.show_thread(input)).await
+    }
+
+    #[tool(name = "project_show", description = PROJECT_SHOW_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn project_show(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ProjectShowArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.show_project(input)).await
+    }
+
+    #[tool(name = "post_show", description = POST_SHOW_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn post_show(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<PostShowArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.show_post(input)).await
     }
 }
 
+/// Runs the tool on decoded input, or words the decoding refusal, then converts the answer.
+async fn answer<Arguments, Call, Answer>(
+    input: DecodedLinkInput<Arguments>,
+    call: Call,
+) -> CallToolResult
+where
+    Call: FnOnce(Arguments) -> Answer,
+    Answer: Future<Output = LinkToolOutput>,
+{
+    let output = match input.0 {
+        Ok(input) => call(input).await,
+        Err(code) => link_tool_output(LinkToolResult::Refused { code }),
+    };
+    link_tool_call_result(&output)
+}
 /// The one converter every Central-backed tool's answer goes through.
 fn link_tool_call_result(output: &LinkToolOutput) -> CallToolResult {
     let Ok(structured) = serde_json::to_value(output) else {
@@ -75,6 +110,12 @@ fn removed_input<Arguments: LinkToolArguments>(value: &Value) -> Option<RemovedF
         .find_map(|(name, field)| value.get(name).map(|_| *field))
 }
 
+#[cfg(test)]
+#[path = "link_tools_show_test.rs"]
+mod show_tests;
+#[cfg(test)]
+#[path = "link_tools_test_fixture.rs"]
+mod test_fixture;
 #[cfg(test)]
 #[path = "link_tools_test.rs"]
 mod tests;

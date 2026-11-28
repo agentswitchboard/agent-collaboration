@@ -1,5 +1,9 @@
 //! Argument rejection is machine-readable before service discovery or native dispatch.
 
+/// The groups whose carried commands reach Central-backed tools; their other commands stay
+/// retired, and their own help lists the carried ones.
+const LINK_GROUPS: [&str; 3] = ["thread", "project", "post"];
+
 /// Retired command groups paired with an argument they once accepted.
 const RETIRED_GROUP_COMMANDS: [[&str; 2]; 36] = [
     ["wake", "send"],
@@ -15,7 +19,7 @@ const RETIRED_GROUP_COMMANDS: [[&str; 2]; 36] = [
     ["workspace", "list"],
     ["project", "list"],
     ["repository", "list"],
-    ["post", "show"],
+    ["post", "post"],
     ["thread", "list"],
     ["inbox", "fetch"],
     ["search", "resources"],
@@ -77,8 +81,8 @@ fn retired_command_groups_answer_not_available_in_json_and_never_reach_the_picke
 fn retired_command_groups_and_their_help_refuse_in_plain_output() {
     let service = tempfile::tempdir().expect("empty service directory");
     for [group, leaf] in RETIRED_GROUP_COMMANDS {
-        // `thread --help` is the live `thread show` command's help; its retired leaves still refuse.
-        let group_help = (group != "thread").then_some([group, "--help"]);
+        // A link group.s `--help` is its carried commands. help; its retired leaves still refuse.
+        let group_help = (!LINK_GROUPS.contains(&group)).then_some([group, "--help"]);
         for arguments in std::iter::once([group, leaf]).chain(group_help) {
             let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
                 .args(arguments)
@@ -203,7 +207,7 @@ fn top_level_help_no_longer_lists_retired_command_groups() {
     assert!(output.status.success());
     let help = String::from_utf8_lossy(&output.stdout);
     for [group, leaf] in RETIRED_GROUP_COMMANDS {
-        let retired = if group == "message" || group == "thread" {
+        let retired = if group == "message" || LINK_GROUPS.contains(&group) {
             format!("  {group} {leaf}")
         } else {
             format!("  {group} ")
@@ -217,49 +221,63 @@ fn top_level_help_no_longer_lists_retired_command_groups() {
     assert!(help.contains("  message send "));
     assert!(help.contains("  message status "));
     assert!(help.contains("  thread show "));
+    assert!(help.contains("  project show "));
+    assert!(help.contains("  post show "));
 }
 
+/// Each link group's carried commands, as its help must list them.
+const LINK_GROUP_COMMANDS: [(&str, &[&str]); 3] = [
+    ("thread", &["show"]),
+    ("project", &["show"]),
+    ("post", &["show"]),
+];
+
 #[test]
-fn thread_help_and_bare_thread_print_the_thread_help_listing_show() {
+fn a_link_group_s_help_and_the_bare_group_list_its_carried_commands() {
     let run = |arguments: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
             .args(arguments)
             .output()
             .expect("CLI executes")
     };
+    let lists = |text: &str, command: &str| {
+        text.lines()
+            .any(|line| line.trim_start().starts_with(&format!("{command} ")))
+    };
+    assert_eq!(LINK_GROUP_COMMANDS.map(|(group, _)| group), LINK_GROUPS);
 
-    let help = run(&["thread", "--help"]);
-    let bare = run(&["thread"]);
+    for (group, commands) in LINK_GROUP_COMMANDS {
+        let help = run(&[group, "--help"]);
+        let bare = run(&[group]);
 
-    assert_eq!(help.status.code(), Some(0));
-    let help_text = String::from_utf8_lossy(&help.stdout);
-    assert!(
-        help_text.contains("agent-collaboration thread"),
-        "{help_text}"
-    );
-    assert!(
-        help_text
-            .lines()
-            .any(|line| line.trim_start().starts_with("show ")),
-        "thread help lists show: {help_text}"
-    );
-    assert!(
-        !help_text.contains("not available in this build"),
-        "{help_text}"
-    );
-    // With no subcommand clap prints the same help as a usage error, on stderr.
-    assert_eq!(bare.status.code(), Some(2));
-    let bare_text = String::from_utf8_lossy(&bare.stderr);
-    assert!(
-        bare_text
-            .lines()
-            .any(|line| line.trim_start().starts_with("show ")),
-        "bare thread lists show: {bare_text}"
-    );
-    assert!(
-        !bare_text.contains("not available in this build"),
-        "{bare_text}"
-    );
+        assert_eq!(help.status.code(), Some(0), "{group} --help");
+        let help_text = String::from_utf8_lossy(&help.stdout);
+        assert!(
+            help_text.contains(&format!("agent-collaboration {group}")),
+            "{help_text}"
+        );
+        assert!(
+            !help_text.contains("not available in this build"),
+            "{help_text}"
+        );
+        // With no subcommand clap prints the same help as a usage error, on stderr.
+        assert_eq!(bare.status.code(), Some(2), "bare {group}");
+        let bare_text = String::from_utf8_lossy(&bare.stderr);
+        assert!(
+            !bare_text.contains("not available in this build"),
+            "{bare_text}"
+        );
+        for command in commands {
+            assert!(
+                lists(&help_text, command),
+                "{group} help lists {command}: {help_text}"
+            );
+            assert!(
+                lists(&bare_text, command),
+                "bare {group} lists {command}: {bare_text}"
+            );
+        }
+    }
 }
 
 #[test]

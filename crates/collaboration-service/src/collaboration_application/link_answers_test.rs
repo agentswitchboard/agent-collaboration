@@ -289,3 +289,72 @@ fn a_shown_thread_is_stated_one_fact_per_line_with_the_caller_s_standing_when_re
     );
     assert!(with_me.result.succeeded() && without_me.result.succeeded());
 }
+
+fn shown(item: Value) -> LinkToolResult {
+    LinkToolResult::Answered {
+        reply: decode(
+            json!({"kind":"workspace","reply":{"actors":[],"result":{"kind":"done",
+            "answer":{"kind":"item","item":item}}}}),
+        ),
+    }
+}
+
+#[test]
+fn a_shown_project_states_title_status_ids_lead_then_its_description() {
+    // Arrange
+    let statuses = [
+        ("backlog", "backlog"),
+        ("open", "open"),
+        ("onHold", "on hold"),
+        ("closed", "closed"),
+    ];
+
+    for (stored, worded) in statuses {
+        // Act
+        let output = link_tool_output(shown(json!({"kind":"project","item":{
+            "projectId":ID,"areaId":OTHER_ID,"title":"Router release",
+            "description":"Two lines\nof scope","status":stored,
+            "lead":"019a0000-0000-7000-8000-000000000043"}})));
+
+        // Assert
+        assert_eq!(
+            output.text,
+            format!(
+                "Project: Router release\nStatus: {worded}\nProject ID: {ID}\nArea ID: {OTHER_ID}\nLead: 019a0000-0000-7000-8000-000000000043\nDescription: Two lines\nof scope"
+            )
+        );
+        assert!(output.result.succeeded());
+    }
+}
+
+#[test]
+fn a_shown_post_states_its_ids_author_addressees_then_its_text() {
+    // Arrange
+    let post = |addressees: Value| {
+        shown(
+            json!({"kind":"post","item":{"postId":ID,"threadId":OTHER_ID,
+            "author":"019a0000-0000-7000-8000-000000000043","body":"Looks good","addressees":addressees}}),
+        )
+    };
+    let every_addressee = json!([
+        {"kind":"actor","actorIdentityId":"019a0000-0000-7000-8000-000000000044"},
+        {"kind":"projectRole","projectId":ID,"role":"advisor"},
+        {"kind":"deliverableRole","deliverableId":OTHER_ID,"role":"verifier"},
+    ]);
+
+    // Act
+    let unaddressed = link_tool_output(post(json!([])));
+    let addressed = link_tool_output(post(every_addressee));
+
+    // Assert
+    let head = format!(
+        "Post ID: {ID}\nThread ID: {OTHER_ID}\nAuthor: 019a0000-0000-7000-8000-000000000043"
+    );
+    assert_eq!(unaddressed.text, format!("{head}\nText: Looks good"));
+    assert_eq!(
+        addressed.text,
+        format!(
+            "{head}\nAddressed to: actor 019a0000-0000-7000-8000-000000000044; advisor of project {ID}; verifier of deliverable {OTHER_ID}\nText: Looks good"
+        )
+    );
+}

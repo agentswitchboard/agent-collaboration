@@ -11,7 +11,9 @@ use collaboration_protocol::message_tools::{
     MessageInboxArguments, MessageInboxPage, MessageSendArguments, MessageSendOutcome,
     MessageStatusArguments, MessageToolResult, MessageWriteStatus,
 };
-use collaboration_protocol::workspace_tools::ThreadShowArguments;
+use collaboration_protocol::workspace_tools::{
+    PostShowArguments, ProjectShowArguments, ThreadShowArguments,
+};
 use collaboration_protocol::{
     EndpointInventory, MachineLabel, SERVICE_MANIFEST_VERSION, SchemaDigest, ServiceManifest,
     UuidIdentity,
@@ -141,15 +143,41 @@ impl CollaborationClient {
         &self,
         arguments: ThreadShowArguments,
     ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("thread_show", &arguments).await
+    }
+
+    /// Reads one project from Central; a refusal arrives as the same typed output.
+    pub async fn project_show(
+        &self,
+        arguments: ProjectShowArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("project_show", &arguments).await
+    }
+
+    /// Reads one post from Central; a refusal arrives as the same typed output.
+    pub async fn post_show(
+        &self,
+        arguments: PostShowArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("post_show", &arguments).await
+    }
+
+    /// Calls one Central-backed tool. Its tool errors carry the same typed output, so both a
+    /// success and a refusal decode into it.
+    async fn link_call<Args: Serialize>(
+        &self,
+        tool: &str,
+        arguments: &Args,
+    ) -> Result<LinkToolOutput, ClientError> {
         let arguments = serde_json::to_value(arguments)
-            .map_err(|_| ClientError::InvalidRequest("invalid thread_show arguments"))?;
+            .map_err(|_| ClientError::InvalidRequest("invalid Central tool arguments"))?;
         match self
             .connection
-            .answer_with_timeout("thread_show", arguments, DEFAULT_CALL_TIMEOUT)
+            .answer_with_timeout(tool, arguments, DEFAULT_CALL_TIMEOUT)
             .await?
         {
             ToolAnswer::Success(value) => serde_json::from_value(value)
-                .map_err(|_| ClientError::Protocol("invalid thread_show result")),
+                .map_err(|_| ClientError::Protocol("invalid Central tool result")),
             ToolAnswer::Failure(value) => {
                 <LinkToolOutput as serde::Deserialize>::deserialize(&value)
                     .map_err(|_| rejection_from_tool_failure(value))
