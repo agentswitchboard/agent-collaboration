@@ -3,10 +3,10 @@ use std::ffi::OsString;
 
 use clap::{Args, Parser, Subcommand};
 use collaboration_client::protocol::thread_write_tools::{
-    Addressee, PostText, RequestId, ThreadLeaveArguments, ThreadPostArguments,
-    ThreadResolveArguments,
+    Addressee, AreaId, MemberRole, PostText, RequestId, ResourceName, ThreadCreateArguments,
+    ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
 };
-use collaboration_client::protocol::workspace_list_tools::{AreaId, ThreadListArguments};
+use collaboration_client::protocol::workspace_list_tools::ThreadListArguments;
 use collaboration_client::protocol::workspace_tools::{ThreadId, ThreadShowArguments, WorkspaceId};
 
 use collaboration_client::protocol::link_tool_result::LinkToolArguments;
@@ -37,6 +37,14 @@ pub(crate) const THREAD_COMMANDS: &[LinkCommand] = &[
         verb: "post",
         removed_inputs: ThreadPostArguments::REMOVED_INPUTS,
     },
+    LinkCommand {
+        verb: "create",
+        removed_inputs: ThreadCreateArguments::REMOVED_INPUTS,
+    },
+    LinkCommand {
+        verb: "join",
+        removed_inputs: ThreadJoinArguments::REMOVED_INPUTS,
+    },
 ];
 
 #[derive(Parser)]
@@ -64,6 +72,10 @@ enum ThreadCommand {
     Leave(LeaveArguments),
     /// Post to one thread; the post waits in this Mac's outbox for the next minute mark.
     Post(PostArguments),
+    /// Create one thread in an area, with its first post; you become a participant.
+    Create(CreateArguments),
+    /// Join one thread as a participant (who may post) or an observer.
+    Join(JoinArguments),
 }
 
 #[derive(Args)]
@@ -121,6 +133,39 @@ struct PostArguments {
     /// One addressee as JSON, such as {"kind":"actor","actorIdentityId":"UUID"}; repeat for more.
     #[arg(long = "addressee", value_parser = parse_addressee)]
     addressees: Vec<Addressee>,
+    /// Your own write ID, for a safe resend within 24 hours.
+    #[arg(long)]
+    request_id: Option<RequestId>,
+}
+
+#[derive(Args)]
+struct CreateArguments {
+    #[arg(long)]
+    workspace_id: WorkspaceId,
+    /// The area the thread belongs to; find it with `area list`.
+    #[arg(long)]
+    area_id: AreaId,
+    #[arg(long, value_parser = parse_resource_name)]
+    title: ResourceName,
+    /// The thread's first post.
+    #[arg(long, value_parser = parse_post_text)]
+    body: PostText,
+    /// One addressee of the first post as JSON; repeat for more.
+    #[arg(long = "addressee", value_parser = parse_addressee)]
+    addressees: Vec<Addressee>,
+    /// Your own write ID, for a safe resend within 24 hours.
+    #[arg(long)]
+    request_id: Option<RequestId>,
+}
+
+#[derive(Args)]
+struct JoinArguments {
+    #[arg(long)]
+    workspace_id: WorkspaceId,
+    thread_id: ThreadId,
+    /// participant (may post) or observer.
+    #[arg(long, value_parser = parse_member_role, default_value = "participant")]
+    role: MemberRole,
     /// Your own write ID, for a safe resend within 24 hours.
     #[arg(long)]
     request_id: Option<RequestId>,
@@ -188,11 +233,49 @@ pub(crate) fn run_thread_command(arguments: Vec<OsString>) -> i32 {
             },
             |client, input| async move { client.thread_post(input).await },
         ),
+        ThreadCommand::Create(create) => run_link_call(
+            args.options,
+            |caller_session_id| ThreadCreateArguments {
+                caller_session_id,
+                workspace_id: create.workspace_id,
+                area_id: create.area_id,
+                title: create.title,
+                body: create.body,
+                addressees: create.addressees,
+                request_id: create.request_id,
+            },
+            |client, input| async move { client.thread_create(input).await },
+        ),
+        ThreadCommand::Join(join) => run_link_call(
+            args.options,
+            |caller_session_id| ThreadJoinArguments {
+                caller_session_id,
+                workspace_id: join.workspace_id,
+                thread_id: join.thread_id,
+                role: join.role,
+                request_id: join.request_id,
+            },
+            |client, input| async move { client.thread_join(input).await },
+        ),
     }
 }
 
 fn parse_post_text(value: &str) -> Result<PostText, String> {
     PostText::try_from(value.to_owned()).map_err(|error| error.to_string())
+}
+
+fn parse_resource_name(value: &str) -> Result<ResourceName, String> {
+    ResourceName::try_from(value.to_owned()).map_err(|error| error.to_string())
+}
+
+fn parse_member_role(value: &str) -> Result<MemberRole, String> {
+    match value {
+        "participant" => Ok(MemberRole::Participant),
+        "observer" => Ok(MemberRole::Observer),
+        other => Err(format!(
+            "{other} is not a role: use participant or observer"
+        )),
+    }
 }
 
 fn parse_addressee(value: &str) -> Result<Addressee, String> {

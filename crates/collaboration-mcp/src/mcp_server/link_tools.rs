@@ -10,13 +10,15 @@ use collaboration_protocol::outgoing_write_tools::{
     REQUEST_STATUS_DESCRIPTION, RequestStatusArguments,
 };
 use collaboration_protocol::thread_write_tools::{
-    THREAD_LEAVE_DESCRIPTION, THREAD_POST_DESCRIPTION, THREAD_RESOLVE_DESCRIPTION,
-    ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
+    THREAD_CREATE_DESCRIPTION, THREAD_JOIN_DESCRIPTION, THREAD_LEAVE_DESCRIPTION,
+    THREAD_POST_DESCRIPTION, THREAD_RESOLVE_DESCRIPTION, ThreadCreateArguments,
+    ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
 };
 use collaboration_protocol::workspace_list_tools::{
-    POST_LIST_DESCRIPTION, POST_SEARCH_DESCRIPTION, PostListArguments, PostSearchArguments,
-    THREAD_LIST_DESCRIPTION, ThreadListArguments, WORK_TRAIL_SHOW_DESCRIPTION,
-    WORKSPACE_LIST_DESCRIPTION, WorkTrailShowArguments, WorkspaceListArguments,
+    AREA_LIST_DESCRIPTION, AreaListArguments, POST_LIST_DESCRIPTION, POST_SEARCH_DESCRIPTION,
+    PostListArguments, PostSearchArguments, THREAD_LIST_DESCRIPTION, ThreadListArguments,
+    WORK_TRAIL_SHOW_DESCRIPTION, WORKSPACE_LIST_DESCRIPTION, WorkTrailShowArguments,
+    WorkspaceListArguments,
 };
 use collaboration_protocol::workspace_tools::{
     POST_SHOW_DESCRIPTION, PROJECT_SHOW_DESCRIPTION, PostShowArguments, ProjectShowArguments,
@@ -133,6 +135,33 @@ impl CollaborationMcpServer {
         answer(input, |input| tools.post_to_thread(input)).await
     }
 
+    #[tool(name = "thread_create", description = THREAD_CREATE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn thread_create(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ThreadCreateArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.create_thread(input)).await
+    }
+
+    #[tool(name = "thread_join", description = THREAD_JOIN_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn thread_join(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ThreadJoinArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.join_thread(input)).await
+    }
+
+    #[tool(name = "area_list", description = AREA_LIST_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn area_list(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<AreaListArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.list_areas(input)).await
+    }
+
     #[tool(name = "request_status", description = REQUEST_STATUS_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
     async fn request_status(
         &self,
@@ -197,6 +226,9 @@ impl<'de, Arguments: LinkToolArguments> Deserialize<'de> for DecodedLinkInput<Ar
     }
 }
 
+#[cfg(test)]
+#[path = "link_tools_board_test.rs"]
+mod board_tests;
 #[cfg(test)]
 #[path = "link_tools_list_test.rs"]
 mod list_tests;

@@ -3,11 +3,12 @@ use collaboration_protocol::central_tool_port::{
     ItemRef, ListQuery, RequestId, WorkspaceOperation, WorkspaceRequest,
 };
 use collaboration_protocol::thread_write_tools::{
-    ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
+    ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
+    ThreadResolveArguments,
 };
 use collaboration_protocol::workspace_list_tools::{
-    PostListArguments, PostSearchArguments, ThreadListArguments, WorkTrailShowArguments,
-    WorkspaceListArguments,
+    AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
+    WorkTrailShowArguments, WorkspaceListArguments,
 };
 use collaboration_protocol::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments, WorkspaceId,
@@ -164,6 +165,52 @@ pub(super) fn thread_post_request(
             thread_id: input.thread_id,
             body: input.body,
             addressees: input.addressees,
+        },
+    )
+}
+
+/// `thread_create`: one CreateThread, applied at once; its body is the thread's first post.
+pub(super) fn thread_create_request(
+    input: ThreadCreateArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::CreateThread {
+            area_id: input.area_id,
+            title: input.title,
+            body: input.body,
+            addressees: input.addressees,
+        },
+    )
+}
+
+/// `thread_join`: one JoinThread in the given role, applied at once.
+pub(super) fn thread_join_request(
+    input: ThreadJoinArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::JoinThread {
+            thread_id: input.thread_id,
+            role: input.role,
+        },
+    )
+}
+
+/// `area_list`: one List of the workspace's areas.
+pub(super) fn area_list_request(input: AreaListArguments) -> WorkspaceRequest {
+    workspace_read(
+        input.workspace_id,
+        WorkspaceOperation::List {
+            query: ListQuery::Areas {
+                include_archived: input.include_archived,
+            },
+            cursor: input.cursor,
+            limit: input.limit,
         },
     )
 }

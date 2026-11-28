@@ -1,8 +1,8 @@
 //! The text of each item Central shows: one fact per line, so an agent reads it at a glance.
 use collaboration_protocol::central_tool_port::{
-    Addressee, DeliverableRole, ItemView, ListCursor, MemberRole, NotificationSetting, Post,
-    Project, ProjectRole, Thread, ThreadReaderView, ThreadState, WorkLogBody, WorkLogEntry,
-    WorkStatus, Workspace, WorkspaceState,
+    Addressee, Area, AreaState, DeliverableRole, ItemView, ListCursor, MemberRole,
+    NotificationSetting, Post, Project, ProjectRole, Thread, ThreadReaderView, ThreadState,
+    WorkLogBody, WorkLogEntry, WorkStatus, Workspace, WorkspaceState,
 };
 
 use super::done;
@@ -16,8 +16,8 @@ pub(super) fn item_view_text(item: &ItemView) -> String {
         ItemView::Post(post) => post_text(post),
         ItemView::WorkLogEntry(entry) => work_log_entry_text(entry),
         ItemView::Workspace(workspace) => workspace_text(workspace),
-        ItemView::Area(_)
-        | ItemView::Initiative(_)
+        ItemView::Area(area) => area_text(area),
+        ItemView::Initiative(_)
         | ItemView::Deliverable { .. }
         | ItemView::Issue(_)
         | ItemView::ThreadMember(_)
@@ -93,6 +93,21 @@ fn post_text(post: &Post) -> String {
     }
     lines.push(format!("Text: {}", post.body.as_str()));
     lines.join("\n")
+}
+
+/// The area's facts; its description, which may span lines, comes last.
+fn area_text(area: &Area) -> String {
+    let state = match area.state {
+        AreaState::Open => "open",
+        AreaState::Archived => "archived",
+    };
+    [
+        format!("Area: {}", area.name.as_str()),
+        format!("State: {state}"),
+        format!("Area ID: {}", area.area_id),
+        format!("Description: {}", area.description.as_str()),
+    ]
+    .join("\n")
 }
 
 /// The workspace's facts; its description, when it has one, comes last.

@@ -4,8 +4,8 @@ use collaboration_protocol::central_tool_port::{
     CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest,
 };
 use collaboration_protocol::workspace_list_tools::{
-    AreaId, ChangePosition, ListCursor, ListOrder, PageLimit, PostListArguments, PostScope,
-    PostSearchArguments, SearchQuery, ThreadListArguments,
+    AreaId, AreaListArguments, ChangePosition, ListCursor, ListOrder, PageLimit, PostListArguments,
+    PostScope, PostSearchArguments, SearchQuery, ThreadListArguments,
 };
 use collaboration_protocol::workspace_tools::WorkspaceId;
 use hegel::generators as gs;
@@ -251,5 +251,57 @@ fn post_search_submits_one_search_of_the_generated_text_in_the_generated_scope(
         assert_eq!(output.text, paged(POST_TEXT));
     } else {
         assert!(output.text.len() > "Central answered.".len(), "{output:?}");
+    }
+}
+
+#[hegel::test(test_cases = 100)]
+fn area_list_submits_one_list_of_the_workspace_s_areas_and_words_each_area(case: hegel::TestCase) {
+    // Arrange
+    let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
+    let include_archived = case.draw(gs::booleans());
+    let cursor = draw_cursor(&case);
+    let limit = draw_limit(&case);
+    let area = json!({"kind":"area","item":{"areaId":AREA,"workspaceId":workspace,
+        "name":"Releases","description":"Release coordination","state":"open"}});
+    let answers = read_answers(
+        page_of(area),
+        &workspace,
+        json!({"kind":"workspace","id":workspace}),
+    );
+    let (answer, success, port) = draw_answer(&case, answers);
+    let input = AreaListArguments {
+        caller_session_id: CALLER.parse().unwrap(),
+        workspace_id: workspace.clone(),
+        include_archived,
+        cursor,
+        limit,
+    };
+
+    // Act
+    let output = run(link_tools(port.clone()).list_areas(input));
+
+    // Assert
+    assert_eq!(
+        port.submitted(),
+        vec![(
+            admitted_caller(),
+            list_request(
+                workspace,
+                ListQuery::Areas { include_archived },
+                cursor,
+                limit
+            )
+        )],
+        "exactly one List of areas, with no write ID"
+    );
+    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result.succeeded(), success, "{output:?}");
+    if success {
+        assert_eq!(
+            output.text,
+            paged(&format!(
+                "Area: Releases\nState: open\nArea ID: {AREA}\nDescription: Release coordination"
+            ))
+        );
     }
 }

@@ -15,12 +15,13 @@ use collaboration_protocol::link_tool_result::{
 use collaboration_protocol::message_tools::{MessageToolRefusal, SessionId};
 use collaboration_protocol::outgoing_write_tools::RequestStatusArguments;
 use collaboration_protocol::thread_write_tools::{
-    ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
+    ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
+    ThreadResolveArguments,
 };
 use collaboration_protocol::workspace_list_tools::PostScope;
 use collaboration_protocol::workspace_list_tools::{
-    PostListArguments, PostSearchArguments, ThreadListArguments, WorkTrailShowArguments,
-    WorkspaceListArguments,
+    AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
+    WorkTrailShowArguments, WorkspaceListArguments,
 };
 use collaboration_protocol::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
@@ -31,9 +32,10 @@ use super::link_answers::{link_tool_output, read_output_with_own_posts};
 use super::message_operations::MessageCallerAdmission;
 use super::request_id_mint::mint_request_id;
 use link_tool_requests::{
-    post_list_request, post_search_request, post_show_request, project_show_request,
-    thread_leave_request, thread_list_request, thread_post_request, thread_resolve_request,
-    thread_show_request, work_trail_show_request, workspace_list_request,
+    area_list_request, post_list_request, post_search_request, post_show_request,
+    project_show_request, thread_create_request, thread_join_request, thread_leave_request,
+    thread_list_request, thread_post_request, thread_resolve_request, thread_show_request,
+    work_trail_show_request, workspace_list_request,
 };
 use own_pending_posts::{OwnPostsInRead, own_pending_posts};
 
@@ -154,6 +156,33 @@ impl LinkToolOperations {
             thread_leave_request(input, request_id)
         })
         .await
+    }
+
+    /// `thread_create`: one immediate CreateThread in an area; the caller becomes a participant
+    /// (R4, D1).
+    pub async fn create_thread(&self, input: ThreadCreateArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        let requested = input.request_id.clone();
+        self.write(caller, requested, |request_id| {
+            thread_create_request(input, request_id)
+        })
+        .await
+    }
+
+    /// `thread_join`: one immediate JoinThread (R4, D1).
+    pub async fn join_thread(&self, input: ThreadJoinArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        let requested = input.request_id.clone();
+        self.write(caller, requested, |request_id| {
+            thread_join_request(input, request_id)
+        })
+        .await
+    }
+
+    /// `area_list`: one immediate List of the workspace's areas (R4, D1).
+    pub async fn list_areas(&self, input: AreaListArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        self.workspace(caller, area_list_request(input)).await
     }
 
     /// `thread_post`: one ThreadPost, kept in this Mac's outbox until the next minute mark

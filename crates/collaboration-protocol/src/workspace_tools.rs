@@ -23,6 +23,9 @@ pub const WORKSPACE_CLI_HELP: &str = concat!(
     "  thread resolve --workspace-id UUID THREAD_ID --reason TEXT [--request-id UUID] [--json]\n",
     "  thread leave --workspace-id UUID THREAD_ID [--request-id UUID] [--json]\n",
     "  thread post --workspace-id UUID THREAD_ID --body TEXT [--addressee JSON]... [--request-id UUID] [--json]\n",
+    "  thread create --workspace-id UUID --area-id UUID --title TEXT --body TEXT [--addressee JSON]... [--request-id UUID] [--json]\n",
+    "  thread join --workspace-id UUID THREAD_ID [--role participant|observer] [--request-id UUID] [--json]\n",
+    "  area list --workspace-id UUID [--include-archived] [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
     "  request status REQUEST_ID [--workspace-id UUID] [--json]\n",
     "  workspace list [--include-archived] [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
 );

@@ -28,7 +28,7 @@ fn retired_cancel_tools_and_cli_commands_are_absent() {
     assert!(tools.iter().any(|tool| tool.name == "conversation_cancel"));
 }
 
-const RETIRED_BOARD_TOOLS: [&str; 85] = [
+const RETIRED_BOARD_TOOLS: [&str; 83] = [
     "request_effects",
     "workstream_create",
     "workstream_rename",
@@ -103,9 +103,7 @@ const RETIRED_BOARD_TOOLS: [&str; 85] = [
     "thread_unwatch",
     "project_watch",
     "project_unwatch",
-    "thread_create",
     "thread_refile",
-    "thread_join",
     "thread_participant_list",
     "thread_subscribe",
     "thread_unsubscribe",
@@ -266,14 +264,14 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer() {
 fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     let server = CollaborationMcpServer::catalog_only();
     let tools = server.resolved_tools();
-    assert_eq!(tools.len(), 36);
+    assert_eq!(tools.len(), 39);
     let mut names = tools
         .iter()
         .map(|tool| tool.name.as_ref())
         .collect::<Vec<_>>();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 36);
+    assert_eq!(names.len(), 39);
     assert!(names.contains(&"message_send"));
     assert!(names.contains(&"message_status"));
     assert!(names.contains(&"message_inbox"));
@@ -289,6 +287,9 @@ fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     assert!(names.contains(&"workspace_list"));
     assert!(names.contains(&"thread_post"));
     assert!(names.contains(&"request_status"));
+    assert!(names.contains(&"thread_create"));
+    assert!(names.contains(&"thread_join"));
+    assert!(names.contains(&"area_list"));
     assert!(names.contains(&"conversation_resume"));
     assert!(names.contains(&"installation_show"));
     assert!(names.contains(&"conversation_close"));

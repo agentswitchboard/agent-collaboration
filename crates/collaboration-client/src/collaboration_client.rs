@@ -6,21 +6,9 @@
 use crate::api_connection::{
     ApiConnection, DEFAULT_CALL_TIMEOUT, ToolAnswer, rejection_from_tool_failure,
 };
-use collaboration_protocol::link_tool_result::LinkToolOutput;
 use collaboration_protocol::message_tools::{
     MessageInboxArguments, MessageInboxPage, MessageSendArguments, MessageSendOutcome,
     MessageStatusArguments, MessageToolResult, MessageWriteStatus,
-};
-use collaboration_protocol::outgoing_write_tools::RequestStatusArguments;
-use collaboration_protocol::thread_write_tools::{
-    ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
-};
-use collaboration_protocol::workspace_list_tools::{
-    PostListArguments, PostSearchArguments, ThreadListArguments, WorkTrailShowArguments,
-    WorkspaceListArguments,
-};
-use collaboration_protocol::workspace_tools::{
-    PostShowArguments, ProjectShowArguments, ThreadShowArguments,
 };
 use collaboration_protocol::{
     EndpointInventory, MachineLabel, SERVICE_MANIFEST_VERSION, SchemaDigest, ServiceManifest,
@@ -144,129 +132,6 @@ impl CollaborationClient {
         arguments: MessageInboxArguments,
     ) -> Result<MessageToolResult<MessageInboxPage>, ClientError> {
         self.message_call("message_inbox", &arguments).await
-    }
-
-    /// Reads one thread from Central; a refusal arrives as the same typed output.
-    pub async fn thread_show(
-        &self,
-        arguments: ThreadShowArguments,
-    ) -> Result<LinkToolOutput, ClientError> {
-        self.link_call("thread_show", &arguments).await
-    }
-
-    /// Reads one project from Central; a refusal arrives as the same typed output.
-    pub async fn project_show(
-        &self,
-        arguments: ProjectShowArguments,
-    ) -> Result<LinkToolOutput, ClientError> {
-        self.link_call("project_show", &arguments).await
-    }
-
-    /// Reads one post from Central; a refusal arrives as the same typed output.
-    pub async fn post_show(
-        &self,
-        arguments: PostShowArguments,
-    ) -> Result<LinkToolOutput, ClientError> {
-        self.link_call("post_show", &arguments).await
-    }
-
-    /// Lists one page of threads from Central; a refusal arrives as the same typed output.
-    pub async fn thread_list(
-        &self,
-        arguments: ThreadListArguments,
-    ) -> Result<LinkToolOutput, ClientError> {
-        self.link_call("thread_list", &arguments).await
-    }
-
-    /// Lists one page of posts from Central; a refusal arrives as the same typed output.
-    pub async fn post_list(
-        &self,
-        arguments: PostListArguments,
-    ) -> Result<LinkToolOutput, ClientError> {
-        self.link_call("post_list", &arguments).await
-    }
-
-    /// Searches one page of posts in Central; a refusal arrives as the same typed output.
-    pub async fn post_search(
-        &self,
-        arguments: PostSearchArguments,
-    ) -> Result<LinkToolOutput, ClientError> {
-        self.link_call("post_search", &arguments).await
-    }
-
-    /// Reads one page of a project's work log from Central; a refusal arrives as the same
-    /// typed output.
-    pub async fn work_trail_show(
-        &self,
-        arguments: WorkTrailShowArguments,
-    ) -> Result<LinkToolOutput, ClientError> {
-        self.link_call("work_trail_show", &arguments).await
-    }
-
-    /// Resolves one thread in Central; a refusal arrives as the same typed output.
-    pub async fn thread_resolve(
-        &self,
-        arguments: ThreadResolveArguments,
-    ) -> Result<LinkToolOutput, ClientError> {
-        self.link_call("thread_resolve", &arguments).await
-    }
-
-    /// Leaves one thread in Central; a refusal arrives as the same typed output.
-    pub async fn thread_leave(
-        &self,
-        arguments: ThreadLeaveArguments,
-    ) -> Result<LinkToolOutput, ClientError> {
-        self.link_call("thread_leave", &arguments).await
-    }
-
-    /// Posts to one thread through this Mac's outbox; a refusal arrives as the same typed
-    /// output.
-    pub async fn thread_post(
-        &self,
-        arguments: ThreadPostArguments,
-    ) -> Result<LinkToolOutput, ClientError> {
-        self.link_call("thread_post", &arguments).await
-    }
-
-    /// Reads what became of one of the caller's own writes; a refusal arrives as the same
-    /// typed output.
-    pub async fn request_status(
-        &self,
-        arguments: RequestStatusArguments,
-    ) -> Result<LinkToolOutput, ClientError> {
-        self.link_call("request_status", &arguments).await
-    }
-
-    /// Lists one page of the workspaces this Mac may serve; a refusal arrives as the same typed
-    /// output.
-    pub async fn workspace_list(
-        &self,
-        arguments: WorkspaceListArguments,
-    ) -> Result<LinkToolOutput, ClientError> {
-        self.link_call("workspace_list", &arguments).await
-    }
-
-    /// Calls one Central-backed tool. Its tool errors carry the same typed output, so both a
-    /// success and a refusal decode into it.
-    async fn link_call<Args: Serialize>(
-        &self,
-        tool: &str,
-        arguments: &Args,
-    ) -> Result<LinkToolOutput, ClientError> {
-        let arguments = serde_json::to_value(arguments)
-            .map_err(|_| ClientError::InvalidRequest("invalid Central tool arguments"))?;
-        match self
-            .connection
-            .answer_with_timeout(tool, arguments, DEFAULT_CALL_TIMEOUT)
-            .await?
-        {
-            ToolAnswer::Success(value) => serde_json::from_value(value)
-                .map_err(|_| ClientError::Protocol("invalid Central tool result")),
-            ToolAnswer::Failure(value) => {
-                <LinkToolOutput as serde::Deserialize>::deserialize(&value)
-                    .map_err(|_| rejection_from_tool_failure(value))
-            }
-        }
     }
 
     async fn message_call<Args: Serialize, Outcome: DeserializeOwned>(
@@ -573,6 +438,9 @@ pub(crate) fn read_manifest(directory: &Path) -> Result<ServiceManifest, ClientE
         ))
     })
 }
+
+#[path = "collaboration_client_link_calls.rs"]
+mod link_calls;
 
 #[cfg(test)]
 mod tests {

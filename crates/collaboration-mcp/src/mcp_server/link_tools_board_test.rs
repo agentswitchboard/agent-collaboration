@@ -1,0 +1,195 @@
+//! `thread_create`, `thread_join` and `area_list` over MCP: each is a success only for
+//! Central's done answer, and removed or bad input is refused before Central.
+use collaboration_protocol::central_tool_port::{
+    CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest,
+};
+use collaboration_protocol::thread_write_tools::{MemberRole, PostText, ResourceName};
+use collaboration_protocol::workspace_list_tools::{ListCursor, ListOrder, PageLimit};
+use serde_json::{Value, json};
+
+use super::test_fixture::{
+    READER, WORKSPACE, assert_refused_before_central, assert_success_only_for_done, with, without,
+};
+
+const AREA: &str = "019a0000-0000-7000-8000-000000000070";
+const THREAD: &str = "019a0000-0000-7000-8000-000000000071";
+const REQUEST: &str = "019a0000-0000-7000-8000-000000000072";
+
+fn write(operation: WorkspaceOperation) -> CentralToolPayload {
+    CentralToolPayload::Workspace(WorkspaceRequest {
+        request_id: Some(REQUEST.parse().unwrap()),
+        workspace_id: Some(WORKSPACE.parse().unwrap()),
+        operation,
+    })
+}
+
+fn create_args() -> Value {
+    json!({"callerSessionId":READER,"workspaceId":WORKSPACE,"areaId":AREA,
+        "title":"Release 0.2","body":"Opening the thread","requestId":REQUEST})
+}
+
+fn join_args() -> Value {
+    json!({"callerSessionId":READER,"workspaceId":WORKSPACE,"threadId":THREAD,"requestId":REQUEST})
+}
+
+fn area_args() -> Value {
+    json!({"callerSessionId":READER,"workspaceId":WORKSPACE,
+        "cursor":{"order":"oldestFirst"},"limit":20})
+}
+
+/// The refusals every thread write shares.
+fn write_refusals(args: &Value) -> Vec<(Value, Value)> {
+    vec![
+        (
+            with(args, "protocolVersion", json!(1)),
+            json!({"kind":"removedInput","field":"protocolVersion"}),
+        ),
+        (
+            with(args, "projectId", json!(THREAD)),
+            json!({"kind":"removedInput","field":"projectQualifier"}),
+        ),
+        (
+            with(args, "actingFor", json!("human:owner")),
+            json!({"kind":"removedInput","field":"actingFor"}),
+        ),
+        (
+            with(args, "requestId", json!("not-a-uuid")),
+            json!({"kind":"invalidArguments"}),
+        ),
+        (
+            with(args, "callerSessionId", json!("someone-else")),
+            json!({"kind":"caller","reason":"unknownSession"}),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn thread_create_is_a_success_only_for_central_s_done_answer() {
+    assert_success_only_for_done(
+        "thread_create",
+        create_args(),
+        &json!({"kind":"done","answer":{"kind":"created",
+            "item":{"kind":"thread","id":THREAD},"position":4}}),
+        &format!("Created: thread {THREAD}\nChange: 4"),
+        write(WorkspaceOperation::CreateThread {
+            area_id: AREA.parse().unwrap(),
+            title: ResourceName::try_from("Release 0.2".to_owned()).unwrap(),
+            body: PostText::try_from("Opening the thread".to_owned()).unwrap(),
+            addressees: vec![],
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn thread_create_refuses_removed_invalid_and_unadmitted_input_before_central() {
+    let args = create_args();
+    let mut cases = write_refusals(&args);
+    cases.extend([
+        (without(&args, "areaId"), json!({"kind":"invalidArguments"})),
+        (without(&args, "title"), json!({"kind":"invalidArguments"})),
+        (
+            with(&args, "title", json!("")),
+            json!({"kind":"invalidArguments"}),
+        ),
+        (
+            with(&args, "body", json!("")),
+            json!({"kind":"invalidArguments"}),
+        ),
+    ]);
+    assert_refused_before_central("thread_create", cases).await;
+}
+
+#[tokio::test]
+async fn thread_join_joins_as_a_participant_unless_asked_to_observe() {
+    let done = json!({"kind":"done","answer":{"kind":"updated",
+        "item":{"kind":"thread","id":THREAD},"position":6}});
+    let text = format!("Updated: thread {THREAD}\nChange: 6");
+    let join = |role| {
+        write(WorkspaceOperation::JoinThread {
+            thread_id: THREAD.parse().unwrap(),
+            role,
+        })
+    };
+    assert_success_only_for_done(
+        "thread_join",
+        join_args(),
+        &done,
+        &text,
+        join(MemberRole::Participant),
+    )
+    .await;
+    assert_success_only_for_done(
+        "thread_join",
+        with(&join_args(), "role", json!("observer")),
+        &done,
+        &text,
+        join(MemberRole::Observer),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn thread_join_refuses_removed_invalid_and_unadmitted_input_before_central() {
+    let args = join_args();
+    let mut cases = write_refusals(&args);
+    cases.push((
+        with(&args, "role", json!("owner")),
+        json!({"kind":"invalidArguments"}),
+    ));
+    assert_refused_before_central("thread_join", cases).await;
+}
+
+#[tokio::test]
+async fn area_list_is_a_success_only_for_central_s_done_answer() {
+    let page = json!({"kind":"done","answer":{"kind":"page","items":[{"kind":"area","item":{
+        "areaId":AREA,"workspaceId":WORKSPACE,"name":"Releases",
+        "description":"Release coordination","state":"archived"}}],"nextCursor":null}});
+    assert_success_only_for_done(
+        "area_list",
+        with(&area_args(), "includeArchived", json!(true)),
+        &page,
+        &format!(
+            "Items on this page: 1\n\nArea: Releases\nState: archived\nArea ID: {AREA}\nDescription: Release coordination\n\nNo more items"
+        ),
+        CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id: None,
+            workspace_id: Some(WORKSPACE.parse().unwrap()),
+            operation: WorkspaceOperation::List {
+                query: ListQuery::Areas {
+                    include_archived: true,
+                },
+                cursor: ListCursor::start(ListOrder::OldestFirst),
+                limit: PageLimit::try_from(20).unwrap(),
+            },
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn area_list_refuses_removed_invalid_and_unadmitted_input_before_central() {
+    let args = area_args();
+    assert_refused_before_central(
+        "area_list",
+        vec![
+            (
+                with(&args, "protocolVersion", json!(1)),
+                json!({"kind":"removedInput","field":"protocolVersion"}),
+            ),
+            (
+                with(&args, "rangeTop", json!(9)),
+                json!({"kind":"removedInput","field":"rangeTop"}),
+            ),
+            (
+                without(&args, "workspaceId"),
+                json!({"kind":"invalidArguments"}),
+            ),
+            (
+                with(&args, "callerSessionId", json!("someone-else")),
+                json!({"kind":"caller","reason":"unknownSession"}),
+            ),
+        ],
+    )
+    .await;
+}

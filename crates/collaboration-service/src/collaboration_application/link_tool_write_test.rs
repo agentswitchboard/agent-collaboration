@@ -7,7 +7,8 @@ use collaboration_protocol::central_tool_port::{
 };
 use collaboration_protocol::link_tool_result::{LinkRefusal, LinkToolResult};
 use collaboration_protocol::thread_write_tools::{
-    Addressee, PostText, ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
+    Addressee, AreaId, MemberRole, PostText, ResourceName, ThreadCreateArguments,
+    ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
 };
 use collaboration_protocol::workspace_tools::{ThreadId, WorkspaceId};
 use hegel::generators as gs;
@@ -271,6 +272,119 @@ fn thread_post_submits_one_post_under_the_right_id_and_reports_its_outbox_mark(
             )
         );
     }
+}
+
+#[hegel::test(test_cases = 100)]
+fn thread_create_submits_one_create_in_the_area_with_its_first_post_under_the_right_id(
+    case: hegel::TestCase,
+) {
+    // Arrange
+    let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
+    let area: AreaId = draw_id(&case, "019f0000-0000-7000-8010");
+    let title = case.draw(
+        gs::text()
+            .alphabet("abcdefghijklmnopqrstuvwxyz")
+            .min_size(1)
+            .max_size(40),
+    );
+    let text = case.draw(
+        gs::text()
+            .alphabet("abcdefghijklmnopqrstuvwxyz .")
+            .min_size(1)
+            .max_size(80),
+    );
+    let requested = draw_requested(&case);
+    let (clock_millis, clock) = draw_clock(&case);
+    let thread: ThreadId = draw_id(&case, "019f0000-0000-7000-8011");
+    let echo: RequestId = draw_id(&case, "019f0000-0000-7000-8008");
+    let mut answers = write_answers(&thread, &echo);
+    answers[0] = (
+        Ok(CentralSubmission::Answered(workspace_reply(
+            json!({"kind":"done","answer":{"kind":"created",
+                "item":{"kind":"thread","id":thread},"position":5}}),
+        ))),
+        true,
+    );
+    let (answer, success) = pick(&case, answers);
+    let port = Arc::new(FakeCentralToolPort::answering([answer.clone()]));
+    let input = ThreadCreateArguments {
+        caller_session_id: CALLER.parse().unwrap(),
+        workspace_id: workspace.clone(),
+        area_id: area.clone(),
+        title: ResourceName::try_from(title.clone()).unwrap(),
+        body: PostText::try_from(text.clone()).unwrap(),
+        addressees: vec![],
+        request_id: requested.clone(),
+    };
+
+    // Act
+    let output = run(link_tools_at(port.clone(), clock).create_thread(input));
+
+    // Assert
+    let (sent, payload) = submitted_write(&port);
+    assert_write_id(&sent, requested.as_ref(), clock_millis);
+    assert_eq!(
+        payload,
+        CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id: Some(sent),
+            workspace_id: Some(workspace),
+            operation: WorkspaceOperation::CreateThread {
+                area_id: area,
+                title: ResourceName::try_from(title).unwrap(),
+                body: PostText::try_from(text).unwrap(),
+                addressees: vec![],
+            },
+        })
+    );
+    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result.succeeded(), success, "{output:?}");
+    if success {
+        assert_eq!(output.text, format!("Created: thread {thread}\nChange: 5"));
+    }
+}
+
+#[hegel::test(test_cases = 100)]
+fn thread_join_submits_one_join_in_the_chosen_role_under_the_right_id(case: hegel::TestCase) {
+    // Arrange
+    let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
+    let thread: ThreadId = draw_id(&case, "019f0000-0000-7000-8001");
+    let role = if case.draw(gs::booleans()) {
+        MemberRole::Participant
+    } else {
+        MemberRole::Observer
+    };
+    let requested = draw_requested(&case);
+    let (clock_millis, clock) = draw_clock(&case);
+    let echo: RequestId = draw_id(&case, "019f0000-0000-7000-8008");
+    let (answer, success) = pick(&case, write_answers(&thread, &echo));
+    let port = Arc::new(FakeCentralToolPort::answering([answer.clone()]));
+    let input = ThreadJoinArguments {
+        caller_session_id: CALLER.parse().unwrap(),
+        workspace_id: workspace.clone(),
+        thread_id: thread.clone(),
+        role,
+        request_id: requested.clone(),
+    };
+
+    // Act
+    let output = run(link_tools_at(port.clone(), clock).join_thread(input));
+
+    // Assert
+    let (sent, payload) = submitted_write(&port);
+    assert_write_id(&sent, requested.as_ref(), clock_millis);
+    assert_eq!(
+        payload,
+        CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id: Some(sent),
+            workspace_id: Some(workspace),
+            operation: WorkspaceOperation::JoinThread {
+                thread_id: thread,
+                role,
+            },
+        })
+    );
+    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result.succeeded(), success, "{output:?}");
 }
 
 #[tokio::test]
