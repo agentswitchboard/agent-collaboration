@@ -1890,7 +1890,6 @@ name = "collaboration-protocol"
 version = "0.1.169"
 dependencies = [
  "agent-automation",
- "base64 0.22.1",
  "central-link-protocol",
  "chrono",
  "collaboration-mail-protocol",
