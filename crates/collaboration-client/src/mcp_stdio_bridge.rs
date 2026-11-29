@@ -230,8 +230,13 @@ pub async fn run_mcp_stdio_bridge(
     match drained {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => {
+            // Still holding the sender means the client stopped reading
+            // before the writer was awaited; otherwise the writer itself ended.
+            if let Some(lines) = held_lines {
+                return stop_for_closed_output(in_flight, lines, writer).await;
+            }
             in_flight.abort_all();
-            writer.abort();
+            while in_flight.join_next().await.is_some() {}
             Err(error)
         }
         Err(_) => {

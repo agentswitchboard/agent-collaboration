@@ -629,12 +629,16 @@ async fn a_client_that_stops_reading_during_the_drain_ends_it_without_waiting() 
     ));
     let (mut client_input, bridge_input) = duplex(1 << 16);
     let (bridge_output, client_output) = duplex(1 << 16);
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let running = tokio::spawn(run_mcp_stdio_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
         clock.clone(),
         bridge_input,
-        bridge_output,
+        DropFlagWriter {
+            inner: bridge_output,
+            dropped: Arc::clone(&dropped),
+        },
     ));
     drop(client_output);
     client_input
@@ -663,6 +667,10 @@ async fn a_client_that_stops_reading_during_the_drain_ends_it_without_waiting() 
             .iter()
             .any(|wait| wait.first_polled_at.is_some()),
         "the drain bound was armed first"
+    );
+    assert!(
+        dropped.load(std::sync::atomic::Ordering::Acquire),
+        "the output is released before ClientStoppedReading returns"
     );
 }
 
@@ -695,41 +703,58 @@ async fn until_waits_are_armed(clock: &router_clock::ManualClock, checkpoint: us
     }
 }
 
-/// Oracle: Sol Medium — with every place in flight taken by hung requests, a
-/// client that stops reading still ends the bridge. A closed output shows
-/// only when written to, so the hung requests' deadline is what writes.
+/// Oracle: Sol Medium — with every place in flight taken by hung requests and
+/// one more request waiting for a place, a client that stops reading ends the
+/// bridge from that wait, with the clock never moved: a writer stalled on the
+/// client's full output fails as soon as the output closes.
 #[tokio::test]
 async fn a_saturated_bridge_ends_when_its_client_stops_reading() {
-    // Arrange: 64 hung requests and one more waiting for a place.
+    // Arrange: a reply stalls the writer on an 8-byte output, then 64 hung
+    // requests take every place and one more waits.
     let (endpoint, received) = serve_stub().await;
     let clock = Arc::new(router_clock::ManualClock::new(
         "2026-11-29T00:00:00Z".parse().expect("fixed instant"),
     ));
     let checkpoint = clock.wait_checkpoint();
     let (mut client_input, bridge_input) = duplex(1 << 16);
-    let (bridge_output, client_output) = duplex(1 << 16);
+    let (bridge_output, mut client_output) = duplex(8);
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let running = tokio::spawn(run_mcp_stdio_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
         clock.clone(),
         bridge_input,
-        bridge_output,
+        DropFlagWriter {
+            inner: bridge_output,
+            dropped: Arc::clone(&dropped),
+        },
     ));
+    client_input
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"first\",\"method\":\"tools/list\"}\n")
+        .await
+        .expect("client writes");
+    let mut first = [0_u8; 1];
+    tokio::io::AsyncReadExt::read_exact(&mut client_output, &mut first)
+        .await
+        .expect("the writer starts the first reply");
     saturate(&mut client_input, 64).await;
-    until_waits_are_armed(&clock, checkpoint, 64).await;
-    while received.messages.lock().expect("received").len() < 64 {
+    until_waits_are_armed(&clock, checkpoint, 65).await;
+    while received.messages.lock().expect("received").len() < 65 {
         tokio::task::yield_now().await;
     }
 
-    // Act: the client stops reading; the hung requests reach their deadline.
+    // Act: the client stops reading; the clock never moves.
     drop(client_output);
-    clock.advance(REQUEST_TIMEOUT).expect("advance");
     let result = running.await.expect("bridge task");
 
     // Assert
     assert!(
         matches!(result, Err(McpStdioBridgeError::ClientStoppedReading)),
         "{result:?}"
+    );
+    assert!(
+        dropped.load(std::sync::atomic::Ordering::Acquire),
+        "the output is released before ClientStoppedReading returns"
     );
     drop(client_input);
 }
