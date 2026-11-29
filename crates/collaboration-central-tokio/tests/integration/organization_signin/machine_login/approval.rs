@@ -426,3 +426,62 @@ async fn approval_rejects_peer_mismatch_unknown_workspace_and_wrong_closed_wire_
     );
     f.close().await
 }
+
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Each refusal must name the workspace and leave every owning row unchanged."
+)]
+#[tokio::test]
+async fn approval_refuses_a_workspace_that_is_not_active_and_changes_nothing() -> Result<()> {
+    let f = MachineFixture::new().await?;
+    // Central owns workspace state: a workspace being archived or archived can
+    // no longer be allowed, whatever the approver's page offered.
+    for (state, request_id) in [("archiving", 0xc311), ("archived", 0xc312)] {
+        f.execute(
+            "UPDATE directory_workspaces SET state=? WHERE workspace_id=?",
+            vec![text(state), text(WORKSPACE_TWO)],
+        )
+        .await?;
+        let before = snapshot(&f).await?;
+        let request = approval(
+            request_id,
+            INSTALLATION,
+            "Inactive workspace",
+            &[WORKSPACE, WORKSPACE_TWO],
+            f.now(),
+        );
+        assert_eq!(
+            f.post(DEVICE, &request).await?,
+            (
+                200,
+                json!({"result":"refused","reason":{"kind":"unknownWorkspace"}})
+            ),
+            "{state}"
+        );
+        assert!(snapshot(&f).await? == before, "{state} changed owning rows");
+    }
+    // A state this build does not know is corrupt, never allowed.
+    f.execute(
+        "UPDATE directory_workspaces SET state='unrecognized' WHERE workspace_id=?",
+        vec![text(WORKSPACE_TWO)],
+    )
+    .await?;
+    let before = snapshot(&f).await?;
+    let corrupt = approval(
+        0xc314,
+        INSTALLATION,
+        "Corrupt workspace",
+        &[WORKSPACE, WORKSPACE_TWO],
+        f.now(),
+    );
+    assert_ne!(f.post(DEVICE, &corrupt).await?.1["result"], "approved");
+    assert!(
+        snapshot(&f).await? == before,
+        "a corrupt workspace changed owning rows"
+    );
+    let only_active = approval(0xc313, INSTALLATION, "Active only", &[WORKSPACE], f.now());
+    let (status, reply) = f.post(DEVICE, &only_active).await?;
+    assert_eq!(status, 200);
+    assert_eq!(reply["allowedWorkspaces"], json!([WORKSPACE]));
+    f.close().await
+}

@@ -61,7 +61,7 @@ pub fn decide_device_login(
     if deadline_ms <= time.now_ms {
         return refuse(DeviceLoginRefusal::NotPermitted {});
     }
-    if !facts.missing_workspaces.is_empty() {
+    if !facts.unavailable_workspaces.is_empty() {
         return refuse(DeviceLoginRefusal::UnknownWorkspace {});
     }
     if facts.organization_has_enrollment
