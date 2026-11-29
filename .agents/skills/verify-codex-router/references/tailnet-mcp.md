@@ -6,7 +6,7 @@ The outcome comes from [Tailnet Specification R1–R7](../../../../docs/specs/20
 
 ## Entry and required inputs
 
-Run from the repository root. The [Rust Host driver](../../../../crates/tailnet-verification-host/README.md) owns the Host lifetime, profile guard and process cleanup. The TypeScript [peer/readback CLI](../../../../verification/observations/tailnet/tailnet-mcp.ts), [BoardPlan](../../../../verification/observations/tailnet/tailnet-plans.ts) and [transport](../../../../verification/observations/tailnet/tailnet-transport.ts) own peer operations. One agent owns each instance for its whole run. The caller sequences the two machines and any separately authorized transport.
+Run from the repository root. The [Rust Host driver](../../../../crates/tailnet-verification-host/README.md) owns the Host lifetime, profile guard and process cleanup. The TypeScript [transport](../../../../verification/observations/tailnet/tailnet-transport.ts) provides HTTP probes and local fixture coverage. One agent owns each instance for its whole run. The caller sequences the two machines and any separately authorized transport.
 
 Install the pinned Node dependencies with `pnpm --dir verification install --frozen-lockfile` and build the Host with `cargo build -p codex-router-tailnet-verification-host`. Bind source and executable hashes on both machines; the Host records them in `driver-binding.json`.
 
@@ -15,9 +15,8 @@ Peer HTTPS observations use the ordinary system `/usr/bin/curl`, version8.4 or n
 Have the caller supply actual values for these plans before any live command:
 
 - **HostPlan on each machine:** source repository/head, immutable normal three-binary qualification and its SHA256, expected version, a nonexistent direct `/private/tmp` root, a freshly checked free proxy port, private node HTTPS `/mcp/session` URL and HTTPS port, the installed Tailscale executable, original debug-profile SHA256, protected process identities and an aware future deadline. The qualification shape is `sourceHead` plus `artifacts` containing `name`, absolute `path`, `sha256`, `features` and `version`; the driver rechecks bytes, normal features, actual versions and strict debug signing. The caller binds the actual source/diff to those artifacts; matching HEAD alone does not establish a binary’s source.
-- **BoardPlan per direction:** destination root, destination service ID **and epoch**, HTTPS endpoint, actual Session actor attribution, local canonical 0700 evidence directory, and allocation deadline. Its marker requires `topic_id`, `root_message_id`, fresh `message_id` and text. All three IDs must already be canonical lowercase RFC UUIDv7 strings. The caller seeds the owned private test-board/topic and an unresolved Thread under its grant, using `board_thread_create` with the same actual Session actor, an explicit permitted role and `watch: false`. Record its real root-message ID; the driver never creates or joins a thread or invents an actor. Topic-only plans fail validation. Derive service ID/epoch from actual readiness. Both Hosts must have distinct service IDs.
 
-`HOST_PLAN` and `BOARD_PLAN` below denote caller-supplied absolute JSON plan paths, not example payloads. The two Host roots and local evidence paths belong to the declared allocation. Preserve real owner HOME and normal Codex home. The driver checks those homes, disables unrelated external providers only in its fresh root and permits only a hash-bound temporary port projection in the normal debug profile. It does not copy credentials or account data. Stop at a permission, ownership, existing-root, profile-hash or selected-port conflict; do not change identity, use sudo, alter Tailscale policy or substitute a different backend to get past it.
+`HOST_PLAN` denotes the caller-supplied absolute JSON plan path. The two Host roots and local evidence paths belong to the declared allocation. Preserve real owner HOME and normal Codex home. The driver checks those homes, disables unrelated external providers only in its fresh root and permits only a hash-bound temporary port projection in the normal debug profile. It does not copy credentials or account data. Stop at a permission, ownership, existing-root, profile-hash or selected-port conflict; do not change identity, use sudo, alter Tailscale policy or substitute a different backend to get past it.
 
 ## Start and establish readiness
 
@@ -46,27 +45,7 @@ The adopted path is CLI Host configuration → `HostCollaborationInputs` → pre
 
 ## Reciprocal board journey — R2, R5, R6
 
-On the allowed peer, run exactly one operation for that direction:
-
-```sh
-node verification/observations/tailnet/tailnet-mcp.ts peer "$BOARD_PLAN"
-```
-
-The driver checks service ID/epoch, actual `tools/list`, Origin-free success, and 403 for the destination’s actual HTTPS Origin plus a foreign Origin. It reads the seeded root and requires the exact root ID/topic/Session actor and Topic placement that identifies the root. It saves exclusive `peer-intent.json`, including exact post arguments, before one `board_message_post` with `placement: {kind: thread, rootMessageId: <the seeded root>}`. Session actors cannot post directly at Topic placement; [the storage owner](../../../../crates/message-board-storage/src/message_write_operations.rs) rejects that before insertion and requires an open participant for Thread replies.
-
-Before interpreting the post result, the driver saves `peer-post-response.json` with exact arguments, HTTP status and the unparsed MCP body encoded losslessly as base64. Transport failure instead retains `peer-post-transport-error.json` with an unknown outcome; the prior intent still forbids replay. HTTP/MCP/parse errors stay failed and their raw evidence remains. A successful post and subsequent peer HTTPS readback must match the exact ID/text/topic/Session actor **and Thread placement/root ID**. Keep the intent, raw response and `peer-result.json`. If the outcome is unknown, the caller may inspect that exact message through separately authorized supported reads; do not replay the post. Reusing its evidence directory refuses a second write, including after an MCP error.
-
-The caller allocation is checked at peer entry and rechecked immediately before the sole post, after preflight reads and durable intent. Expiry at that boundary prevents the request and leaves intent retained; it does not authorize a new attempt. Long read-only TLS preflight cannot carry stale write authority past the deadline.
-
-On the **destination machine**, use the destination-local BoardPlan/evidence path:
-
-```sh
-node verification/observations/tailnet/tailnet-mcp.ts readback "$BOARD_PLAN"
-```
-
-This independently checks the destination manifest/service/epoch, reads the exact message through its owner-only Unix MCP socket, then opens that root’s existing `agent-communication/project-board.sqlite` read-only and verifies the persisted message joined to its actual actor, including `board_messages.root_id` matching the seeded Thread. Wrong or null root fails even when ID/topic/text/actor match. Keep `destination-readback.json`. Two reads through the proxy alone cannot establish this destination-store binding; no database copy or source-machine substitute is an input. This proves the scoped persisted marker, not persistence across a Host restart.
-
-Repeat the reciprocal direction with the other service ID/epoch and another unique marker. Keep directions and their physical machines explicit. Actor fields remain application attribution; the existing Tailscale policy is the network authorization boundary. This model-free journey supplies no provider callback, native mutation or paid-turn authority.
+Peer board write and destination readback remain open. This checkout has the Rust Host driver and TypeScript HTTP transport, and the peer/readback CLI was retired. The session MCP endpoint supplies local readiness and tool-inventory evidence. A future joined driver needs a declared two-machine allocation and must bind the peer write and owning-store readback to the exact destination and marker.
 
 ## Normal shutdown and restoration — R3, R4
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 import { join } from "node:path";
@@ -9,7 +9,12 @@ import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { test } from "node:test";
 import { createFixtureDirectory } from "../../test-support/fixture-directory.ts";
-import { curlHttpReply, curlPostArguments, requireSystemCurl } from "./tailnet-transport.ts";
+import {
+  curlHttpReply,
+  curlPostArguments,
+  httpPost,
+  requireSystemCurl,
+} from "./tailnet-transport.ts";
 import { processExit } from "../runtime/runtime-plan.ts";
 
 interface CurlCompletion {
@@ -226,3 +231,44 @@ test(
     assert.throws(() => curlHttpReply(result), /exit 60/);
   },
 );
+
+test("local Tailnet probes post only to the session route over TCP and the Unix socket", async (context) => {
+  const root = mkdtempSync("/tmp/tailnet-post.");
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const socketPath = join(root, "control.sock");
+  const received: Array<{ method: string | undefined; path: string | undefined }> = [];
+  const receive = (
+    request: import("node:http").IncomingMessage,
+    response: import("node:http").ServerResponse,
+  ): void => {
+    received.push({ method: request.method, path: request.url });
+    request.resume();
+    response.writeHead(200).end("{}");
+  };
+  const loopback = createServer(receive);
+  const unix = createServer(receive);
+  context.after(() => {
+    loopback.close();
+    unix.close();
+  });
+  loopback.listen(0, "127.0.0.1");
+  unix.listen(socketPath);
+  await Promise.all([once(loopback, "listening"), once(unix, "listening")]);
+  const address = loopback.address();
+  assert.ok(address !== null && typeof address !== "string");
+  const origin = "http://127.0.0.1:" + String(address.port);
+  const payload = { jsonrpc: "2.0", id: 1n, method: "tools/list" };
+  assert.equal(
+    (await httpPost({ kind: "loopback", url: origin + "/mcp/session" }, payload)).status,
+    200,
+  );
+  assert.equal((await httpPost({ kind: "unix", path: socketPath }, payload)).status, 200);
+  await assert.rejects(
+    httpPost({ kind: "loopback", url: origin + "/mcp" }, payload),
+    /expected local MCP/,
+  );
+  assert.deepEqual(received, [
+    { method: "POST", path: "/mcp/session" },
+    { method: "POST", path: "/mcp/session" },
+  ]);
+});
