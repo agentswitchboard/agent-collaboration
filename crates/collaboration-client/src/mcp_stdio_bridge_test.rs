@@ -510,6 +510,54 @@ async fn a_client_that_stops_reading_ends_the_bridge_while_its_input_is_silent()
     drop(client_input);
 }
 
+/// An output that records when the bridge lets go of it.
+struct DropFlagWriter<W> {
+    inner: W,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl<W> Drop for DropFlagWriter<W> {
+    fn drop(&mut self) {
+        self.dropped
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl<W: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for DropFlagWriter<W> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(context, bytes)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(context)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(context)
+    }
+}
+
+/// Yields until `clock` shows a wait made after `checkpoint` being polled.
+async fn until_a_wait_is_armed(clock: &router_clock::ManualClock, checkpoint: usize) {
+    while !clock
+        .wait_registrations_since(checkpoint)
+        .iter()
+        .any(|wait| wait.first_polled_at.is_some())
+    {
+        tokio::task::yield_now().await;
+    }
+}
+
 #[tokio::test]
 async fn a_writer_stalled_on_a_full_output_cannot_hold_the_exit_past_the_drain_bound() {
     use tokio::io::AsyncReadExt as _;
@@ -521,12 +569,16 @@ async fn a_writer_stalled_on_a_full_output_cannot_hold_the_exit_past_the_drain_b
     ));
     let (mut client_input, bridge_input) = duplex(1 << 16);
     let (bridge_output, mut unread_output) = duplex(8);
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let running = tokio::spawn(run_mcp_stdio_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
         clock.clone(),
         bridge_input,
-        bridge_output,
+        DropFlagWriter {
+            inner: bridge_output,
+            dropped: Arc::clone(&dropped),
+        },
     ));
     client_input
         .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"full\",\"method\":\"tools/list\"}\n")
@@ -542,20 +594,18 @@ async fn a_writer_stalled_on_a_full_output_cannot_hold_the_exit_past_the_drain_b
     // Act: the input ends; once the drain bound is armed, it passes once.
     let checkpoint = clock.wait_checkpoint();
     drop(client_input);
-    while !clock
-        .wait_registrations_since(checkpoint)
-        .iter()
-        .any(|wait| wait.first_polled_at.is_some())
-    {
-        tokio::task::yield_now().await;
-    }
+    until_a_wait_is_armed(&clock, checkpoint).await;
     clock.advance(EOF_DRAIN).expect("advance");
     let result = running.await.expect("bridge task");
 
-    // Assert: the bridge gave up and released its output first.
+    // Assert: the bridge gave up and had already let go of its output.
     assert!(
         matches!(result, Err(McpStdioBridgeError::DrainTimedOut)),
         "{result:?}"
+    );
+    assert!(
+        dropped.load(std::sync::atomic::Ordering::Acquire),
+        "the output is released before DrainTimedOut returns"
     );
     let mut rest = Vec::new();
     unread_output
@@ -563,36 +613,55 @@ async fn a_writer_stalled_on_a_full_output_cannot_hold_the_exit_past_the_drain_b
         .await
         .expect("the output reaches its end");
     assert_eq!(first, [b'{']);
+    assert!(
+        rest.len() <= 8 && !rest.contains(&b'\n'),
+        "the writer was stopped mid-reply, not left to finish it: {rest:?}"
+    );
 }
 
 #[tokio::test]
 async fn a_client_that_stops_reading_during_the_drain_ends_it_without_waiting() {
-    // Arrange: one request that never answers and one that does.
-    let (endpoint, _received) = serve_stub().await;
+    // Arrange: one request that never answers, one answered only when the
+    // test says, and a client that no longer reads.
+    let (endpoint, received) = serve_stub().await;
+    let clock = Arc::new(router_clock::ManualClock::new(
+        "2026-11-29T00:00:00Z".parse().expect("fixed instant"),
+    ));
     let (mut client_input, bridge_input) = duplex(1 << 16);
     let (bridge_output, client_output) = duplex(1 << 16);
     let running = tokio::spawn(run_mcp_stdio_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
-        manual_clock(),
+        clock.clone(),
         bridge_input,
         bridge_output,
     ));
+    drop(client_output);
     client_input
         .write_all(
-            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hang\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n",
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hang\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"slow/first\"}\n",
         )
         .await
         .expect("client writes");
 
-    // Act: the client stops reading and closes its input; the clock never moves.
-    drop(client_output);
+    // Act: the input ends and the drain is armed; only then does the answered
+    // request reply, into an output nobody reads. The clock never moves.
+    let checkpoint = clock.wait_checkpoint();
     drop(client_input);
+    until_a_wait_is_armed(&clock, checkpoint).await;
+    received.second_arrived.notify_one();
     let result = running.await.expect("bridge task");
 
-    // Assert
+    // Assert: the drain, not the read loop, ended on the closed output.
     assert!(
         matches!(result, Err(McpStdioBridgeError::ClientStoppedReading)),
         "{result:?}"
+    );
+    assert!(
+        clock
+            .wait_registrations_since(checkpoint)
+            .iter()
+            .any(|wait| wait.first_polled_at.is_some()),
+        "the drain bound was armed first"
     );
 }
