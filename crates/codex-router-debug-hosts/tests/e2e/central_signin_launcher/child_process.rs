@@ -1,4 +1,5 @@
-//! Owned launcher process, typed private IPC and the real Unix HTTP client.
+//! Owned launcher process, typed private IPC, the real Unix HTTP client and
+//! the launcher's public TCP link listener.
 use super::TestResult;
 use collaboration_central_conformance::signin_fixtures as signed;
 use collaboration_central_core::signin_test_observation::SignInObservation;
@@ -37,6 +38,12 @@ pub(super) fn launcher_command(
         .arg(signed::ADMIN_AUDIENCE)
         .arg("--machine-audience")
         .arg(signed::MACHINE_AUDIENCE)
+        .arg("--web-link-audience")
+        .arg(signed::WEB_LINK_AUDIENCE)
+        .arg("--cli-link-audience")
+        .arg(signed::CLI_LINK_AUDIENCE)
+        .arg("--allowed-web-origin")
+        .arg(signed::ALLOWED_WEB_ORIGIN)
         .arg("--public-origin")
         .arg(signed::PUBLIC_ORIGIN)
         .arg("--jwks-url")
@@ -59,6 +66,7 @@ pub(super) fn launcher_command(
 struct Readiness {
     base_url: String,
     socket: PathBuf,
+    link_origin: String,
 }
 
 #[derive(Serialize)]
@@ -112,6 +120,9 @@ pub(super) struct LauncherChild {
     socket: PathBuf,
     base_url: String,
     client: reqwest::Client,
+    /// The TCP origin of `/ws/web`, `/ws/cli` and `/link`.
+    link_origin: String,
+    public_client: reqwest::Client,
 }
 
 impl LauncherChild {
@@ -144,6 +155,15 @@ impl LauncherChild {
         if ready.base_url != "http://localhost" || ready.socket != socket {
             return Err("launcher readiness authority/socket differs from the request".into());
         }
+        let link_origin = reqwest::Url::parse(&ready.link_origin)
+            .map_err(|_| "launcher readiness link origin is not a URL")?;
+        if link_origin.scheme() != "http"
+            || link_origin.host_str() != Some("127.0.0.1")
+            || link_origin.port().is_none_or(|port| port == 0)
+            || link_origin.origin().ascii_serialization() != ready.link_origin
+        {
+            return Err("launcher readiness link origin is not a loopback TCP origin".into());
+        }
         let metadata = std::fs::symlink_metadata(socket)?;
         if !metadata.file_type().is_socket() || metadata.permissions().mode() & 0o777 != 0o600 {
             return Err("ready private socket is not an owner-only Unix socket".into());
@@ -161,6 +181,8 @@ impl LauncherChild {
             socket: socket.to_owned(),
             base_url: ready.base_url,
             client,
+            link_origin: ready.link_origin,
+            public_client: reqwest::Client::builder().no_proxy().build()?,
         })
     }
 
@@ -236,6 +258,40 @@ impl LauncherChild {
                 Err("launcher did not return an observation for the addressed organization".into())
             }
         }
+    }
+
+    /// The owner's direct socket on the public TCP listener's `route`.
+    pub(super) async fn open_owner_person_link(
+        &self,
+        route: signed::person_link::LinkRoute,
+        now_seconds: i64,
+    ) -> TestResult<reqwest_websocket::WebSocket> {
+        let owner = signed::Person::owner(signed::ORGANIZATION, now_seconds)?;
+        let bearer = signed::person_link::client_link_bearer(&owner, route, now_seconds, 100, 140)?;
+        signed::person_link::dial(&self.public_client, &self.route_url(route), &bearer).await
+    }
+
+    /// `route`'s URL on the public TCP listener.
+    pub(super) fn route_url(&self, route: signed::person_link::LinkRoute) -> String {
+        let suffix = match route {
+            signed::person_link::LinkRoute::Web => "ws/web",
+            signed::person_link::LinkRoute::Cli => "ws/cli",
+            signed::person_link::LinkRoute::Machine => "link",
+        };
+        format!(
+            "{}/v1/organizations/{}/{suffix}",
+            self.link_origin,
+            signed::ORGANIZATION
+        )
+    }
+
+    /// The private Unix socket and its authority, for routes it must not serve.
+    pub(super) fn private_endpoint(&self) -> (&reqwest::Client, &str) {
+        (&self.client, &self.base_url)
+    }
+
+    pub(super) fn public_client(&self) -> &reqwest::Client {
+        &self.public_client
     }
 
     pub(super) async fn post(

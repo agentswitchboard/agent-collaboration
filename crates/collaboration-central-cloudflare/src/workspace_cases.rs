@@ -215,11 +215,20 @@ pub(crate) async fn route(
         )
         .await?));
     }
-    let address = ObjectAddress::Central(organization);
+    let address = ObjectAddress::Central(organization.clone());
 
     let headers = Headers::new();
     crate::cloudflare_transport::address_header(&headers, &address)?;
     let body = request.bytes().await?;
+    if operation == "clock"
+        && let Ok(milliseconds) = serde_json::from_slice::<i64>(&body)
+    {
+        // The front door verifies bearers on the time this object is told.
+        crate::workspace_link_entry::front_door_probe::record_held_time(
+            &organization,
+            milliseconds,
+        );
+    }
     let mut init = RequestInit::new();
     init.with_method(Method::Post)
         .with_headers(headers)

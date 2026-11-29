@@ -6,7 +6,12 @@ mod link_attachment;
 mod link_token;
 mod refusal;
 pub use link_attachment::PersonSocketAttachment;
-pub use link_token::{CheckedPersonLink, PersonLinkFacts, PersonLinkSecondFactor};
+#[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]
+pub use link_token::PersonLinkClaims;
+pub use link_token::{
+    CheckedPersonLink, PersonClientType, PersonLinkExpectation, PersonLinkFacts,
+    PersonLinkSecondFactor, PersonLinkTokenId,
+};
 mod signed_claims;
 mod verifier;
 

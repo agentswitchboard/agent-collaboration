@@ -9,10 +9,12 @@ use reqwest_websocket::{Message, RequestBuilderExt, WebSocket};
 use std::collections::VecDeque;
 
 use crate::{
-    FleetTarget, PersonLinkError,
+    PersonLinkError,
     connection_machine::{CallAttempt, ConnectionEvent},
-    fleet_credential::UpgradeCredential,
+    fleet_credential::CliWsUpgrade,
 };
+
+const LINK_SUBPROTOCOL: &str = "switchboard.v1";
 
 #[cfg(test)]
 type PeerReplies = Box<dyn FnMut(&str) -> VecDeque<String> + Send>;
@@ -40,23 +42,35 @@ impl PersonSocket {
 
 pub(crate) async fn upgrade(
     http: &Client,
-    target: &FleetTarget,
-    credential: UpgradeCredential,
+    credential: CliWsUpgrade,
 ) -> Result<PersonSocket, PersonLinkError> {
     let config = tungstenite::protocol::WebSocketConfig::default()
         .max_frame_size(Some(LINK_MAX_TEXT_BYTES))
         .max_message_size(Some(LINK_MAX_TEXT_BYTES));
     let response = http
-        .get(target.person_link_url())
-        .header(header::AUTHORIZATION, credential.authorization)
-        .header("dpop", credential.proof)
+        .get(credential.url)
         .upgrade()
+        .protocols([
+            LINK_SUBPROTOCOL.to_owned(),
+            format!("bearer.{}", credential.token.as_str()),
+        ])
         .web_socket_config(config)
         .send()
         .await
         .map_err(|_| PersonLinkError::Upgrade)?;
     if response.status() != StatusCode::SWITCHING_PROTOCOLS {
         return Err(PersonLinkError::UpgradeRefused(response.status()));
+    }
+    let mut selected = response
+        .headers()
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter();
+    if selected
+        .next()
+        .is_none_or(|value| value != LINK_SUBPROTOCOL)
+        || selected.next().is_some()
+    {
+        return Err(PersonLinkError::Upgrade);
     }
     response
         .into_websocket()

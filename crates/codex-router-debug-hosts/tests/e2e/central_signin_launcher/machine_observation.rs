@@ -1,5 +1,5 @@
 //! Actual launcher machine decisions followed by its private observation IPC.
-use super::{TestResult, child_process::LauncherChild, provision, push_floors_and_read};
+use super::{TestResult, child_process::LauncherChild, provision, push_floors};
 use collaboration_central_conformance::signin_fixtures as signed;
 use collaboration_central_core::signin_test_observation::SignInObservation;
 use serde_json::{Value, json};
@@ -114,32 +114,27 @@ fn machine_arrays(observation: &SignInObservation) -> TestResult<(Value, Value)>
     Ok((machines, approvals))
 }
 
+/// Device approvals require existing workspaces; the owner creates them over
+/// the CLI's direct socket on the launcher's public TCP listener.
 async fn create_workspaces(child: &LauncherChild) -> TestResult {
-    push_floors_and_read(child).await?;
-    for (operation, name) in [
-        (FIRST_WORKSPACE, "Machine observation first"),
-        (SECOND_WORKSPACE, "Machine observation second"),
+    push_floors(child).await?;
+    let mut socket = child
+        .open_owner_person_link(signed::person_link::LinkRoute::Cli, signed::NOW_SECONDS)
+        .await?;
+    for (serial, workspace, name) in [
+        (1, FIRST_WORKSPACE, "First observed workspace"),
+        (2, SECOND_WORKSPACE, "Second observed workspace"),
     ] {
-        let body = json!({"organizationId":signed::ORGANIZATION,"operationId":operation,
-            "name":name,"description":"Created over the launcher's signed private route"});
-        let intent = json!({"v":1,"operation":"CreateWorkspace",
-            "organization":signed::ORGANIZATION,"target":signed::ORGANIZATION,
-            "operationId":operation,"params":{"name":name,
-            "description":"Created over the launcher's signed private route"}});
-        let owner = signed::Person::owner(signed::ORGANIZATION, signed::NOW_SECONDS)?;
-        let headers = owner.headers(
-            signed::CREATE,
-            &intent,
-            &signed::fresh_request_id(signed::NOW_SECONDS)?,
-            signed::NOW_SECONDS,
-        )?;
-        let answer = child.post(signed::CREATE, &body, &headers).await?;
-        if answer
-            != json!({"result":"applied","workspace":{"workspaceId":operation,
-            "name":name,"description":"Created over the launcher's signed private route",
-            "state":"active"}})
-        {
-            return Err("machine observation workspace precondition was not created".into());
+        let answer = signed::person_link::create_workspace_on_person_link(
+            &mut socket,
+            signed::ORGANIZATION,
+            workspace,
+            name,
+            serial,
+        )
+        .await?;
+        if serde_json::to_value(&answer)?.get("result") != Some(&json!("created")) {
+            return Err(format!("the owner could not create workspace {workspace}").into());
         }
     }
     Ok(())

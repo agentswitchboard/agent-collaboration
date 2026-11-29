@@ -297,7 +297,9 @@ pub struct EnrollmentFacts {
     pub machine: Option<MachineRow>,
     pub current: Option<CurrentEnrollment>,
     pub superseded_client: Option<EndedMachineClient>,
-    pub missing_workspaces: Vec<WorkspaceId>,
+    /// Requested workspaces that cannot be allowed: absent from this
+    /// organization, being archived, or archived.
+    pub unavailable_workspaces: Vec<WorkspaceId>,
     pub(crate) allowances: AllowanceInputs,
 }
 
@@ -323,7 +325,7 @@ impl EnrollmentFacts {
             machine,
             current,
             superseded_client: None,
-            missing_workspaces: Vec::new(),
+            unavailable_workspaces: Vec::new(),
             allowances: AllowanceInputs::Unused,
         })
     }

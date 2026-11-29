@@ -1,17 +1,9 @@
 use crate::identity_contract::{AuthorizationRevision, AuthorizationRevisionAcknowledgement};
-use crate::organization_admin_contract::{
-    ListWorkspacesResult, OrganizationAdminResult, OrganizationChangeRecord,
-};
-use crate::person_request::{
-    AdminOperation, AdminRoute, CreateWorkspaceRequest, ListWorkspacesRequest,
-    OrganizationAdminIntent, PersonClaims, PersonTokenHeader, ProofClaims, ProofHeader,
-    ReadChangeRecordsRequest, WorkspaceLookupRequest,
-};
+use crate::person_request::{PersonClaims, PersonTokenHeader};
 use fleet_contracts::{
     AllowedWorkspaces, DecideDeviceLogin, DecideMachineToken, DeviceLoginDecision,
     DeviceLoginRefusal, DeviceLoginRequestId, EndedMachineClient, EnrollPermission,
-    MachineEnrollmentRevocationResult, MachineTokenDecision, MachineTokenRefusal, PersonId,
-    PresentedMachine, RevokeMachineEnrollmentRequest,
+    MachineTokenDecision, MachineTokenRefusal, PersonId, PresentedMachine,
 };
 use fleet_contracts::{
     ClientId, MachinePrincipal, MachineTokenClaims, OrganizationStatementDigestReply,
@@ -22,6 +14,7 @@ use fleet_signin::{
     FleetPermission,
     machine_token::{MachineAccessTokenClaims, MachineAccessTokenHeader},
     organization_authority::{OrganizationStampClaims, OrganizationStampHeader},
+    person_proof::PersonLinkClaims,
 };
 use message_board::MachineLabel;
 use serde_json::{Value, json};
@@ -38,8 +31,7 @@ mod signin_schema_parity_test;
 #[path = "signin_wire_specimens_test.rs"]
 mod signin_wire_specimens_test;
 use signin_wire_specimens_test::{
-    checked_signed_specimens, description_codec_specimens, fleet_permission_specimens,
-    numeric_boundary_specimens, signed_intent_vector,
+    checked_signed_specimens, fleet_permission_specimens, numeric_boundary_specimens,
 };
 
 #[derive(Clone, Copy)]
@@ -100,21 +92,12 @@ const SIGNIN_ROOTS: &[WireRoot] = &[
     wire_root!(PresentedMachine, core_request),
     wire_root!(MachinePrincipal, core_request),
     wire_root!(read_only MachineTokenClaims, core_request),
-    wire_root!(CreateWorkspaceRequest, core_request),
-    wire_root!(WorkspaceLookupRequest, core_request),
-    wire_root!(ListWorkspacesRequest, core_request),
-    wire_root!(ListWorkspacesResult, core_reply),
-    wire_root!(ReadChangeRecordsRequest, change_records_requests),
-    wire_root!(OrganizationAdminResult, core_reply),
-    wire_root!(OrganizationChangeRecord, change_records_replies),
     wire_root!(ProvisionOrganization, core_request),
     wire_root!(ProvisionOrganizationResult, core_reply),
     wire_root!(ReadOrganizationStatementDigest, core_request),
     wire_root!(OrganizationStatementDigestReply, core_reply),
     wire_root!(AuthorizationRevision, core_request),
     wire_root!(AuthorizationRevisionAcknowledgement, core_reply),
-    wire_root!(RevokeMachineEnrollmentRequest, core_request),
-    wire_root!(MachineEnrollmentRevocationResult, core_reply),
     wire_root!(AllowedWorkspaces, core_request),
     wire_root!(ClientId, core_request),
     wire_root!(DeviceLoginRequestId, core_request),
@@ -126,11 +109,9 @@ const SIGNIN_ROOTS: &[WireRoot] = &[
     wire_root!(OrganizationId, identity_specimens),
     wire_root!(UnixSeconds, identity_specimens),
     wire_root!(UnixMillis, identity_specimens),
-    wire_root!(OrganizationAdminIntent, admin_intent_specimens),
     wire_root!(read_only PersonTokenHeader, checked_signed_specimens),
     wire_root!(read_only PersonClaims, checked_signed_specimens),
-    wire_root!(read_only ProofHeader, checked_signed_specimens),
-    wire_root!(read_only ProofClaims, checked_signed_specimens),
+    wire_root!(read_only PersonLinkClaims, checked_signed_specimens),
     wire_root!(read_only OrganizationStampHeader, checked_signed_specimens),
     wire_root!(read_only OrganizationStampClaims, checked_signed_specimens),
     wire_root!(read_only MachineAccessTokenHeader, checked_signed_specimens),
@@ -200,28 +181,6 @@ fn identity_specimens(name: &str) -> Vec<WireSpecimen> {
     )
 }
 
-fn change_records_requests(name: &str) -> Vec<WireSpecimen> {
-    let mut specimens = core_request(name);
-    let mut omitted_cursor = specimens
-        .first()
-        .expect("change-record read fixture")
-        .value
-        .clone();
-    omitted_cursor
-        .as_object_mut()
-        .expect("change-record read object")
-        .remove("after");
-    let read = serde_json::from_value::<ReadChangeRecordsRequest>(omitted_cursor.clone())
-        .expect("omitting the read cursor is legal");
-    assert_eq!(serde_json::to_value(read).unwrap()["after"], Value::Null);
-    specimens.push(WireSpecimen {
-        label: "change-record request omits after".into(),
-        phase: Deserialize,
-        value: omitted_cursor,
-    });
-    specimens
-}
-
 fn machine_decision_specimens(name: &str) -> Vec<WireSpecimen> {
     let mut specimens = core_reply(name);
     let mut nullable_grant = specimens
@@ -243,47 +202,6 @@ fn machine_decision_specimens(name: &str) -> Vec<WireSpecimen> {
     specimens
 }
 
-fn change_records_replies(_: &str) -> Vec<WireSpecimen> {
-    // The canonical aggregate is already the authoritative corpus for these records.
-    core_reply("OrganizationAdminResult")
-        .into_iter()
-        .flat_map(|specimen| {
-            match serde_json::from_value::<OrganizationAdminResult>(specimen.value).unwrap() {
-                OrganizationAdminResult::Records { records } => records,
-                _ => Vec::new(),
-            }
-        })
-        .flat_map(|record| {
-            let record = serde_json::to_value(record).unwrap();
-            [Serialize, Deserialize].map(|phase| WireSpecimen {
-                label: format!("change record {} ({})", record["requestId"], phase.suffix()),
-                phase,
-                value: record.clone(),
-            })
-        })
-        .collect()
-}
-
-fn admin_intent_specimens(name: &str) -> Vec<WireSpecimen> {
-    let mut specimens = core_reply(name);
-    let raw = json!({
-        "v": 1,
-        "operation": "RevokeMachineEnrollment",
-        "organization": "019a3dce-2000-7000-8000-000000000001",
-        "target": "019a3dce-2000-7000-8000-000000000002",
-        "operationId": null,
-        "params": {"actor": "019a3dce-2000-7000-8000-000000000003", "secondFactorAt": null}
-    });
-    let intent: OrganizationAdminIntent = serde_json::from_value(raw.clone()).unwrap();
-    assert_eq!(serde_json::to_value(intent).unwrap(), raw);
-    specimens.push(WireSpecimen {
-        label: "revocation intent with a null operation ID".into(),
-        phase: Serialize,
-        value: raw,
-    });
-    specimens
-}
-
 fn exported_typescript() -> String {
     let mut types = SIGNIN_ROOTS
         .iter()
@@ -300,7 +218,7 @@ fn exported_typescript() -> String {
     let mut header = concat!(
         "// Phase suffixes are from Central's perspective.\n",
         "// Use _Deserialize for requests and signed payloads Central only reads.\n",
-        "// Use _Serialize for replies Central produces and the canonical admin intent it recomputes.\n",
+        "// Use _Serialize for replies Central produces.\n",
         "// Use the unsuffixed type when there are no separate phase aliases.\n",
         "// Central only reads these signed roots:\n",
     )
@@ -316,8 +234,6 @@ fn exported_typescript() -> String {
     for line in exported.lines() {
         writeln!(generated, "{}", line.trim_end()).expect("append TypeScript line");
     }
-    generated
-        .push_str("\nexport type OrganizationChangeKind = OrganizationChangeRecord[\"kind\"];\n");
     generated
 }
 
@@ -476,14 +392,4 @@ fn invalid_signin_fixtures_fail_at_marked_specimens() {
 #[test]
 fn signin_wire_numbers_accept_only_safe_integers() {
     numeric_boundary_specimens();
-}
-
-#[test]
-fn signin_description_codecs_preserve_wire_strings() {
-    description_codec_specimens();
-}
-
-#[test]
-fn canonical_signin_intent_hash_matches_shared_vector() {
-    signed_intent_vector();
 }

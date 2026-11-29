@@ -1,6 +1,6 @@
-//! F2: the ledger's 24-hour window does not expire directory identity or names.
-use super::{owned_rows, support::*};
-use central_storage::SqlValue;
+//! F2: operation replay expires; the workspace identity and unique name do not.
+use super::support::*;
+use central_storage::{SqlValue, Statement};
 use std::time::Duration;
 
 async fn unchanged_directory(f: &Fixture) -> Vec<Vec<Vec<SqlValue>>> {
@@ -17,180 +17,148 @@ async fn unchanged_directory(f: &Fixture) -> Vec<Vec<Vec<SqlValue>>> {
     }
     rows
 }
-async fn ledger(f: &Fixture) -> Vec<Vec<SqlValue>> {
-    f.read("SELECT caller,content_digest,answer,created_at,updated_at FROM runtime_request_log ORDER BY request_id").await.rows
+
+async fn ledger(f: &Fixture, operation: &str) -> Result<Vec<Vec<SqlValue>>> {
+    Ok(f.runtime().await.read(Statement {
+        sql: "SELECT caller,content_digest,answer,created_at,updated_at FROM runtime_request_log WHERE request_id=?",
+        args: vec![text(operation)],
+    }).await?.rows)
 }
 
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Independent late retries must expose the exact retained refusal or fully rolled-back PK conflict over the real person link."
+)]
 #[tokio::test]
-async fn admin_create_after_ledger_expiry_retains_name_refusal_and_rolls_back_identity_conflict() {
-    // Isolated fixtures ensure the retained nameInUse answer never masks the
-    // expired-ledger miss that must reach the directory's existing primary key.
+async fn person_create_after_ledger_expiry_retains_name_refusal_and_rolls_back_identity_conflict()
+-> Result<()> {
+    // Each path owns its original Applied ledger row. The same-name refusal
+    // cannot replace the row before the changed-name PK path is exercised.
     for changed_name in [false, true] {
         let f = ready().await;
-        let owner = f.owner();
+        let owner = signed::Person::owner(ORG, NOW_SECONDS)?;
         let operation = operation(if changed_name { 0x7f2 } else { 0x7f1 });
-        let (original_body, original_intent) =
-            create(&operation, "Original workspace", "Original description");
-        let first = f
-            .post_bytes(
-                signed::CREATE,
-                &original_body,
-                &headers(&owner, &original_intent, NOW_SECONDS),
-            )
-            .await;
-        assert_eq!(first.0, 200);
+        let first = create(
+            &f,
+            &owner,
+            &operation,
+            "Original workspace",
+            "Original description",
+        )
+        .await?;
         let workspace = json!({"workspaceId":operation,"name":"Original workspace","description":"Original description","state":"active"});
-        assert_eq!(
-            serde_json::from_slice::<Value>(&first.1).unwrap(),
-            json!({"result":"applied","workspace":workspace})
-        );
-        let original = ledger(&f).await;
+        assert_eq!(first, json!({"result":"created","workspace":workspace}));
+        let original = ledger(&f, &operation).await?;
         assert_eq!(original.len(), 1);
-        assert!(
-            original.first().and_then(|row| row.get(2))
-                == Some(&SqlValue::Text(String::from_utf8(first.1.clone()).unwrap())),
-            "original Applied bytes must actually be retained"
+        let Some(SqlValue::Text(answer)) = original.first().and_then(|row| row.get(2)) else {
+            return Err("initial ledger answer missing".into());
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(answer)?,
+            json!({"result":"applied","workspace":workspace}),
+            "initial ledger must hold the original Applied answer"
         );
         let directory = unchanged_directory(&f).await;
-        f.clock.advance(Duration::from_millis(86_400_001)).unwrap();
+        f.clock.advance(Duration::from_millis(86_400_001))?;
         f.runtime().await;
         let now = NOW_SECONDS * 1000 + 86_400_001;
-        let now_seconds = now.div_euclid(1000);
         let now_text = chrono::DateTime::from_timestamp_millis(now)
-            .unwrap()
+            .ok_or("fixture UTC range")?
             .to_rfc3339();
-        let owner = signed::Person::owner(ORG, now_seconds).unwrap();
+        let owner = signed::Person::owner(ORG, f.clock_time())?;
         let name = if changed_name {
             "Changed unused name"
         } else {
             "Original workspace"
         };
-        let proof_id = signed::fresh_request_id(now_seconds).unwrap();
-        let (body, intent) = create(&operation, name, "Original description");
-        let proof = owner
-            .headers(signed::CREATE, &intent, &proof_id, now_seconds)
-            .unwrap();
         if changed_name {
-            assert!(f.read("SELECT workspace_id FROM directory_workspaces WHERE lower(trim(name))=lower(trim('Changed unused name'))").await.rows.is_empty(),"the changed name must be free so only workspace_id can conflict");
+            assert!(
+                f.read("SELECT workspace_id FROM directory_workspaces WHERE lower(trim(name))=lower(trim('Changed unused name'))")
+                    .await
+                    .rows
+                    .is_empty(),
+                "changed-name path must reach the existing workspace PK, not name collision"
+            );
         }
-        let before = owned_rows(&f).await;
-        let late = f.post_bytes(signed::CREATE, &body, &proof).await;
-        assert_eq!(late.0, 200);
+        let before = all_effects(&f).await;
+        let late = create(&f, &owner, &operation, name, "Original description").await?;
         if changed_name {
+            assert_eq!(late, refused("conflict"));
+            assert!(
+                all_effects(&f).await == before,
+                "PK conflict retained an answer or partial effect"
+            );
+            assert!(
+                ledger(&f, &operation).await? == original,
+                "unretained PK conflict replaced the original Applied ledger row"
+            );
             assert_eq!(
-                serde_json::from_slice::<Value>(&late.1).unwrap(),
-                json!({"result":"refused","reason":"conflict"})
+                create(&f, &owner, &operation, name, "Original description").await?,
+                late,
+                "the identical retry must conflict again"
             );
             assert!(
-                owned_rows(&f).await == before,
-                "PK conflict partially committed an effect, marker or replacement answer"
-            );
-            assert!(
-                ledger(&f).await == original,
-                "unretained PK conflict replaced the original Applied answer"
-            );
-            let retry = f.post_bytes(signed::CREATE, &body, &proof).await;
-            assert_eq!(retry.0, 200);
-            assert!(
-                retry.1 == late.1,
-                "same proof must conflict again rather than requestReused"
-            );
-            assert!(
-                owned_rows(&f).await == before,
-                "same-proof PK retry consumed or changed state"
+                all_effects(&f).await == before,
+                "PK retry changed owning rows"
             );
         } else {
-            assert_eq!(
-                serde_json::from_slice::<Value>(&late.1).unwrap(),
-                json!({"result":"refused","reason":"nameInUse"})
-            );
-            let refusal = ledger(&f).await;
+            assert_eq!(late, refused("nameInUse"));
+            let refusal = ledger(&f, &operation).await?;
+            let row = refusal.first().ok_or("new refusal ledger row missing")?;
+            let old = original.first().ok_or("original ledger row missing")?;
             assert_eq!(refusal.len(), 1);
-            let row = refusal.first().unwrap();
-            let old = original.first().unwrap();
             assert!(
                 row.first() == old.first() && row.get(1) == old.get(1),
-                "same-name late decision preserves actor/content identity"
+                "late same-name decision changes neither actor nor content identity"
             );
             assert_eq!(
                 row.get(2),
-                Some(&SqlValue::Text(
-                    "{\"result\":\"refused\",\"reason\":\"nameInUse\"}".into()
-                ))
+                Some(&text("{\"result\":\"refused\",\"reason\":\"nameInUse\"}"))
             );
-            assert_eq!(row.get(3), Some(&SqlValue::Text(now_text.clone())));
-            assert_eq!(row.get(4), Some(&SqlValue::Text(now_text)));
+            assert_eq!(row.get(3), Some(&text(&now_text)));
+            assert_eq!(row.get(4), Some(&text(&now_text)));
             assert!(
                 refusal != original,
-                "late same-name retry must retain a new refusal, not old Applied"
+                "the expired Applied answer was not replaced by a newly retained refusal"
             );
             assert!(
                 unchanged_directory(&f).await == directory,
-                "late name refusal changed directory, audit, actor or authority"
+                "late name refusal changed workspace, audit, actor or authority"
             );
             assert_eq!(
-                f.read("SELECT COUNT(*) FROM admin_used_requests")
-                    .await
-                    .rows,
-                vec![vec![number(2)]]
-            );
-            let reused = f.post_bytes(signed::CREATE, &body, &proof).await;
-            assert_eq!(reused.0, 200);
-            assert_eq!(
-                serde_json::from_slice::<Value>(&reused.1).unwrap(),
-                json!({"result":"refused","reason":"requestReused"})
-            );
-            let replay = f
-                .post_bytes(
-                    signed::CREATE,
-                    &body,
-                    &headers(&owner, &intent, now_seconds),
+                create(
+                    &f,
+                    &owner,
+                    &operation,
+                    "Original workspace",
+                    "Original description"
                 )
-                .await;
-            assert_eq!(replay.0, 200);
-            assert!(
-                replay.1 == late.1,
-                "new proof must replay the newly retained refusal bytes"
+                .await?,
+                late,
+                "a replay serves the newly retained refusal"
             );
             assert!(
-                ledger(&f).await == refusal,
-                "refusal replay must preserve its new timestamp and answer"
+                ledger(&f, &operation).await? == refusal,
+                "refusal replay rewrote the new decision timestamp"
             );
         }
-        // Lookup is the consumer's recovery for its own operation ID. On the
-        // PK path, successfully reserving this prior failed request's jti also
-        // proves both conflict attempts left the proof marker unconsumed.
-        let lookup_id = if changed_name {
-            proof_id
-        } else {
-            signed::fresh_request_id(now_seconds).unwrap()
-        };
-        let lookup_proof = owner
-            .headers(
-                LOOKUP,
-                &signed::lookup_intent(ORG, &operation),
-                &lookup_id,
-                now_seconds,
-            )
-            .unwrap();
+        // A late same-name caller can recover its real workspace by operation ID.
         let lookup = f
-            .post_with(
-                LOOKUP,
-                &json!({"organizationId":ORG,"workspaceId":operation}),
-                &lookup_proof,
+            .person_answer(
+                &owner,
+                "lookupOrganizationWorkspace",
+                json!({"workspaceId":operation}),
             )
-            .await;
-        assert_eq!(
-            lookup,
-            (200, json!({"result":"found","workspace":workspace}))
-        );
+            .await?;
+        assert_eq!(lookup, json!({"result":"found","workspace":workspace}));
         assert!(
             unchanged_directory(&f).await == directory,
-            "late retries or lookup changed the original workspace/audit"
+            "lookup or late retry changed the original directory or audit"
         );
         if changed_name {
-            assert!(ledger(&f).await == original);
+            assert!(ledger(&f, &operation).await? == original);
         }
         f.close().await;
     }
+    Ok(())
 }

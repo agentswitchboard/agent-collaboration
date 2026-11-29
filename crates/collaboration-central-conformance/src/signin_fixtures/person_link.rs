@@ -1,10 +1,27 @@
 //! The production person upgrade and lifecycle on either Central host.
+//!
+//! A person dials `/ws/web` (with the web app's `Origin`) or `/ws/cli` (with
+//! none), carrying the bearer as `Sec-WebSocket-Protocol: switchboard.v1,
+//! bearer.<jwt>`. The machine `/link` keeps `Authorization: Bearer`.
 
 pub mod organization_reads;
 
+mod admission_edges;
+pub use admission_edges::{
+    AdmissionRefusalCase, PersonLinkDeadline, check_person_link_admission_refusal,
+    check_person_link_deadline_edge,
+};
+mod edge_host;
+pub use edge_host::{HeldCentralTurn, PersonLinkEdgeHost};
+mod workspace_edges;
+pub use workspace_edges::{
+    WorkspaceListRefusalCase, check_held_create_serializes_floor_revision,
+    check_workspace_list_refusal, list_workspace_page,
+};
+
 use super::{
-    ADMIN_AUDIENCE, ISSUER, LIST_WORKSPACES, NOW_SECONDS, OWNER, OWNER_SUBJECT, POLICY, Person,
-    fresh_request_id, list_workspaces_body, list_workspaces_intent, sign,
+    ADMIN_AUDIENCE, ALLOWED_WEB_ORIGIN, CLI_LINK_AUDIENCE, ISSUER, NOW_SECONDS, OWNER,
+    OWNER_SUBJECT, POLICY, Person, WEB_LINK_AUDIENCE, fresh_request_id, sign,
 };
 use crate::{ConformanceResult as Result, fixture_link_reader::read_fixture_frame};
 use central_link_protocol::PersonLinkCloseCode;
@@ -13,14 +30,25 @@ use reqwest_websocket::{Message, RequestBuilderExt, WebSocket};
 use serde_json::{Value, json};
 
 mod create_workspace;
-pub use create_workspace::{CreateCallCase, check_workspace_create};
+pub use create_workspace::{
+    CreateCallCase, check_workspace_create, create as create_workspace_on_person_link,
+};
 mod machine_revocation;
 pub use machine_revocation::{
     REVOCATION_AUDIT, REVOCATION_READBACK, REVOKED_MACHINE_WORKSPACE, RevocationStored,
     RevokeCallCase, RevokeStoreFault, check_machine_revoke, check_machine_revoke_with_store_fault,
     check_revocation_audit, check_revocation_readback, revocation_allowance_seed,
-    revoke_with_chosen_operation_id,
+    revoke_on_person_link, revoke_with_chosen_operation_id,
 };
+mod revocation_journey;
+pub use revocation_journey::RevocationJourney;
+mod client_routes;
+pub use client_routes::{
+    LINK_SUBPROTOCOL, LinkRoute, check_client_route_allowlist, check_person_link_replay,
+    client_link_bearer, refused_upgrade, upgrade_request,
+};
+mod route_gate;
+pub use route_gate::check_link_request_gate;
 
 const REVISIONS: &str = "/internal/organization-authorization-revisions";
 
@@ -90,39 +118,13 @@ pub async fn check_person_link_admission(
             "person token on the machine route",
         ),
     ] {
-        let refused = fixture
-            .client
-            .get(url)
-            .bearer_auth(token)
-            .header("connection", "Upgrade")
-            .header("upgrade", "websocket")
-            .header("sec-websocket-version", "13")
-            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
-            .send()
-            .await?;
-        if refused.status().as_u16() != 401 {
-            return Err(format!("{label}: expected HTTP 401, got {}", refused.status()).into());
+        let (status, body) = refused_upgrade(fixture.client, url, &token).await?;
+        if status != 401 {
+            return Err(format!("{label}: expected HTTP 401, got {status}").into());
         }
-        if url == fixture.person_url && !refused.bytes().await?.is_empty() {
+        if url == fixture.person_url && !body.is_empty() {
             return Err(format!("{label}: refused person upgrade must have an empty body").into());
         }
-    }
-
-    let headers = person.headers_with(
-        LIST_WORKSPACES,
-        &list_workspaces_intent(fixture.organization, None, 100),
-        &fresh_request_id(NOW_SECONDS)?,
-        NOW_SECONDS,
-        &|claims| *claims = normal.clone(),
-    )?;
-    let refused = post(
-        LIST_WORKSPACES,
-        &list_workspaces_body(fixture.organization, None, None),
-        headers,
-    )
-    .await?;
-    if refused.0 != 401 || !refused.1.is_empty() {
-        return Err("person-link token entered the private admin route".into());
     }
 
     let mut snapshot = dial(fixture.client, fixture.person_url, &person_token).await?;
@@ -171,16 +173,19 @@ pub async fn check_person_link_admission(
 /// A valid person bearer that does not ask for a WebSocket, or asks with the
 /// wrong method, is refused with 405 and admits nothing.
 async fn check_non_upgrade_refused(fixture: &PersonLinkFixture<'_>, token: &str) -> Result<()> {
+    let carried = format!("{LINK_SUBPROTOCOL}, bearer.{token}");
     let plain_get = fixture
         .client
         .get(fixture.person_url)
-        .bearer_auth(token)
+        .header("origin", ALLOWED_WEB_ORIGIN)
+        .header("sec-websocket-protocol", &carried)
         .send()
         .await?;
     let plain_post = fixture
         .client
         .post(fixture.person_url)
-        .bearer_auth(token)
+        .header("origin", ALLOWED_WEB_ORIGIN)
+        .header("sec-websocket-protocol", &carried)
         .send()
         .await?;
     for (refused, label) in [(plain_get, "GET without an upgrade"), (plain_post, "POST")] {
@@ -218,9 +223,25 @@ fn person_revision(organization: &str, revision: u8) -> Value {
 }
 
 fn claims(person: &Person, now: i64, snapshot: i64, session: i64) -> Result<Value> {
+    client_claims(person, LinkRoute::Web, now, snapshot, session)
+}
+
+/// The claims Sign-in mints for `route`'s bearer: its audience and token profile.
+fn client_claims(
+    person: &Person,
+    route: LinkRoute,
+    now: i64,
+    snapshot: i64,
+    session: i64,
+) -> Result<Value> {
+    let (audience, profile) = match route {
+        LinkRoute::Web => (WEB_LINK_AUDIENCE, "person-ws-web"),
+        LinkRoute::Cli => (CLI_LINK_AUDIENCE, "person-ws-cli"),
+        LinkRoute::Machine => return Err("a person bearer names a person route".into()),
+    };
     Ok(json!({
-        "iss":ISSUER, "aud":format!("{ISSUER}/audiences/central-person-link"), "sub":person.id,
-        "iat":now-1, "exp":now+59, "jti":fresh_request_id(now)?, "token_profile":"person-link",
+        "iss":ISSUER, "aud":audience, "sub":person.id, "sid":person.session,
+        "iat":now-1, "exp":now+59, "jti":fresh_request_id(now)?, "token_profile":profile,
         "organization_id":person.organization, "authorization_subject_id":person.subject,
         "person_revision":person.revision, "organization_revision":person.organization_revision,
         "permission_policy_digest":person.policy_digest, "permissions":person.permissions,
@@ -263,15 +284,42 @@ pub async fn open_person(
     .await
 }
 
+/// Opens a socket on `url`'s route with the bearer carried as that route
+/// requires. A person route must answer with exactly the constant subprotocol.
 pub async fn dial(client: &reqwest::Client, url: &str, token: &str) -> Result<WebSocket> {
-    Ok(client
-        .get(url)
-        .bearer_auth(token)
-        .upgrade()
-        .send()
-        .await?
-        .into_websocket()
-        .await?)
+    let route = LinkRoute::of(url)?;
+    let request = match route {
+        LinkRoute::Machine => client.get(url).bearer_auth(token).upgrade(),
+        LinkRoute::Web => client
+            .get(url)
+            .header("origin", ALLOWED_WEB_ORIGIN)
+            .upgrade()
+            .protocols([LINK_SUBPROTOCOL.to_owned(), format!("bearer.{token}")]),
+        LinkRoute::Cli => client
+            .get(url)
+            .upgrade()
+            .protocols([LINK_SUBPROTOCOL.to_owned(), format!("bearer.{token}")]),
+    };
+    let response = request.send().await?;
+    let echoed: Vec<_> = response
+        .headers()
+        .get_all("sec-websocket-protocol")
+        .iter()
+        .map(|value| value.to_str().unwrap_or("\u{fffd}").to_owned())
+        .collect();
+    let expected: &[&str] = if route == LinkRoute::Machine {
+        &[]
+    } else {
+        &[LINK_SUBPROTOCOL]
+    };
+    if echoed != expected {
+        return Err(format!(
+            "the 101 must name exactly {expected:?} as its subprotocol, got {} values",
+            echoed.len()
+        )
+        .into());
+    }
+    Ok(response.into_websocket().await?)
 }
 
 pub fn expect_http(
@@ -350,26 +398,14 @@ pub async fn check_workspace_list(
         fresh_request_id(NOW_SECONDS)?,
         "Second person-link workspace",
     );
-    for (create_id, name) in [&first, &second] {
-        let headers = person.headers(
-            super::CREATE,
-            &super::create_intent(organization, create_id, name),
-            &fresh_request_id(NOW_SECONDS)?,
-            NOW_SECONDS,
-        )?;
-        expect_http(
-            post(
-                super::CREATE,
-                &super::create_body(organization, create_id, name),
-                headers,
-            )
-            .await?,
-            200,
-            "workspace creation",
+    let mut socket = open_person(&fixture, &person, NOW_SECONDS, 100, 140).await?;
+    for (serial, (create_id, name)) in [(101, &first), (102, &second)] {
+        create_workspace::expect_created(
+            &create_workspace::create(&mut socket, organization, create_id, name, serial).await?,
+            create_id,
+            name,
         )?;
     }
-
-    let mut socket = open_person(&fixture, &person, NOW_SECONDS, 100, 140).await?;
     let operation: workspace_ids::RequestId = fresh_request_id(NOW_SECONDS)?.parse()?;
     let list = |serial, after| -> Result<LinkFrame> {
         Ok(LinkFrame::Data(DataFrame::CallCentral {

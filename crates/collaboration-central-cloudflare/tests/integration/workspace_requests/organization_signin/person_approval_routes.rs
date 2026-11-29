@@ -137,7 +137,7 @@ socket_approval_case!(
 );
 
 #[tokio::test]
-async fn private_entry_returns_404_for_removed_approval_routes() -> ConformanceResult<()> {
+async fn private_entry_returns_404_for_removed_private_routes() -> ConformanceResult<()> {
     let fixture = Fixture::new().await;
     if fixture.provision().await.0 != 200 {
         return Err("fixture provisioning refused".into());
@@ -145,7 +145,7 @@ async fn private_entry_returns_404_for_removed_approval_routes() -> ConformanceR
     fixture.floors().await;
     let client = reqwest::Client::builder().no_proxy().build()?;
     let observed =
-        collaboration_central_conformance::signin_fixtures::check_removed_approval_routes(
+        collaboration_central_conformance::signin_fixtures::check_removed_private_routes(
             &client,
             &fixture.host.signin_origin(),
             Some("collaboration-central-link-entry"),

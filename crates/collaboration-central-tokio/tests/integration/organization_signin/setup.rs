@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 const OPERATION: &str = "019f0000-0000-7000-8000-00000000d701";
 
 mod authorization;
-mod deadlines;
 mod directory;
 mod ledger_expiry;
 mod recovery;
@@ -27,79 +26,46 @@ async fn admission_rows(fixture: &Fixture) -> Result<Vec<Vec<Vec<central_storage
 
 #[expect(
     clippy::panic_in_result_fn,
-    reason = "Real signed HTTP and owning-store assertions must fail while fixture errors propagate."
+    reason = "Real person-link calls and owning-store assertions must fail while fixture errors propagate."
 )]
 #[tokio::test]
 async fn create_lookup_replay_and_name_uniqueness_are_atomic() -> Result {
-    // Arrange: real sign-in keys, private Unix HTTP route and current floors.
+    // Arrange: real sign-in keys, the public person link and current floors.
     let fixture = Fixture::new().await?;
     fixture.ready().await?;
     let owner = signed::Person::owner(A, signed::NOW_SECONDS)?;
-    let body = signed::create_body(A, OPERATION, "Research");
-    let intent = signed::create_intent(A, OPERATION, "Research");
 
-    // Act: the signed setup request must reach the actual mounted create route.
-    let first_proof = signed::fresh_request_id(signed::NOW_SECONDS)?;
-    let reply = fixture
-        .person(signed::CREATE, &body, &owner, &intent, &first_proof)
-        .await?;
+    // Act: the person's create reaches the owning organization through the link.
+    let reply = support::create(&fixture, &owner, OPERATION, "Research", "").await?;
 
-    // Assert: literal wire contract, with operation identity owning the workspace.
-    assert_eq!(
-        reply.status, 200,
-        "the signed setup create route must apply"
-    );
-    assert_eq!(
-        reply.value()?,
-        json!({"result":"applied","workspace":{
-            "workspaceId":OPERATION,"name":"Research","description":"","state":"active"
-        }})
-    );
+    // Assert: operation identity owns the workspace.
+    assert_eq!(reply, support::created(OPERATION, "Research", ""));
     let rows = fixture.rows(A,
         "SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM signin_change_records WHERE kind='workspaceCreated')", vec![]).await?;
     assert_eq!(rows, vec![vec![number(1)?, number(1)?, number(1)?]]);
     let member = signed::Person::member(A, signed::NOW_SECONDS)?;
     let lookup = fixture
-        .person(
-            signed::LOOKUP,
-            &json!({"organizationId":A,"workspaceId":OPERATION}),
+        .person_answer(
             &member,
-            &signed::lookup_intent(A, OPERATION),
-            &signed::fresh_request_id(signed::NOW_SECONDS)?,
+            "lookupOrganizationWorkspace",
+            json!({"workspaceId":OPERATION}),
         )
         .await?;
-    assert_eq!(lookup.status, 200);
     assert_eq!(
-        lookup.value()?,
+        lookup,
         json!({"result":"found","workspace":{
             "workspaceId":OPERATION,"name":"Research","description":"","state":"active"
         }})
     );
     let before = support::durable_effects(&fixture).await?;
     let retried = support::create(&fixture, &owner, OPERATION, "Research", "").await?;
-    assert_eq!(retried.status, 200);
-    assert_eq!(
-        retried.body, reply.body,
-        "a fresh proof replays the exact first answer bytes"
-    );
+    assert_eq!(retried, reply, "a replay answers the first retained answer");
     assert!(
         support::durable_effects(&fixture).await? == before,
         "replay rewrote directory, ledger, audit or actor"
     );
-    let reused = fixture
-        .person(signed::CREATE, &body, &owner, &intent, &first_proof)
-        .await?;
-    assert_eq!(reused.status, 200);
-    assert_eq!(
-        reused.value()?,
-        json!({"result":"refused","reason":"requestReused"})
-    );
     let changed = support::create(&fixture, &owner, OPERATION, "Different name", "").await?;
-    assert_eq!(changed.status, 200);
-    assert_eq!(
-        changed.value()?,
-        json!({"result":"refused","reason":"conflict"})
-    );
+    assert_eq!(changed, support::refused("conflict"));
     assert!(support::durable_effects(&fixture).await? == before);
     let same_name = support::create(
         &fixture,
@@ -109,22 +75,15 @@ async fn create_lookup_replay_and_name_uniqueness_are_atomic() -> Result {
         "",
     )
     .await?;
-    assert_eq!(same_name.status, 200);
-    assert_eq!(
-        same_name.value()?,
-        json!({"result":"refused","reason":"nameInUse"})
-    );
-    assert_eq!(fixture.rows(A,"SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM signin_change_records WHERE kind='workspaceCreated'),(SELECT COUNT(*) FROM admin_used_requests)",vec![]).await?,vec![vec![number(1)?,number(2)?,number(1)?,number(5)?]]);
+    assert_eq!(same_name, support::refused("nameInUse"));
+    assert_eq!(fixture.rows(A,"SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM signin_change_records WHERE kind='workspaceCreated'),(SELECT COUNT(*) FROM admin_used_requests)",vec![]).await?,vec![vec![number(1)?,number(2)?,number(1)?,number(0)?]]);
     let records = fixture
-        .person(
-            signed::RECORDS,
-            &json!({"organizationId":A,"after":null,"limit":100}),
+        .person_answer(
             &owner,
-            &signed::records_intent(A, None, 100),
-            &signed::fresh_request_id(signed::NOW_SECONDS)?,
+            "readOrganizationChangeRecords",
+            json!({"limit":100}),
         )
         .await?;
-    let records = records.value()?;
     let created = records
         .get("records")
         .and_then(Value::as_array)
@@ -172,36 +131,11 @@ async fn expired_digest_returns_verified_facts_but_create_stays_refused() -> Res
     );
     assert!(expires < fixture.clock_time());
     let owner = signed::Person::owner(A, later)?;
-    let body = signed::create_body(A, OPERATION, "Expired authority");
-    let intent = signed::create_intent(A, OPERATION, "Expired authority");
-    let refused = fixture
-        .person(
-            signed::CREATE,
-            &body,
-            &owner,
-            &intent,
-            &signed::fresh_request_id(later)?,
-        )
-        .await?;
     assert_eq!(
-        refused.status, 503,
-        "facts read must not authorize a create"
+        fixture.person_upgrade_status(&owner).await?,
+        503,
+        "facts read must not admit a person to create or read"
     );
-    assert!(refused.body.is_empty());
-    let read = fixture
-        .person(
-            signed::RECORDS,
-            &json!({"organizationId":A,"after":Value::Null,"limit":100}),
-            &owner,
-            &signed::records_intent(A, None, 100),
-            &signed::fresh_request_id(later)?,
-        )
-        .await?;
-    assert_eq!(
-        read.status, 503,
-        "existing admin admission still needs Valid standing"
-    );
-    assert!(read.body.is_empty());
     assert!(
         fixture.snapshot().await? == before,
         "facts and refusals changed stored rows"
@@ -215,7 +149,7 @@ async fn expired_digest_returns_verified_facts_but_create_stays_refused() -> Res
 
 #[expect(
     clippy::panic_in_result_fn,
-    reason = "Facts and refusal assertions use real signed HTTP while fixture errors propagate."
+    reason = "Facts and refusal assertions use the real person link while fixture errors propagate."
 )]
 #[tokio::test]
 async fn not_yet_valid_digest_returns_facts_without_live_authority() -> Result {
@@ -240,22 +174,11 @@ async fn not_yet_valid_digest_returns_facts_without_live_authority() -> Result {
         "expiresAt":signed::NOW_SECONDS-60+signed::LIFETIME_SECONDS,"signingKeyId":"stamp-a"})
     );
     let owner = signed::Person::owner(A, before_issuance)?;
-    let body = signed::create_body(A, OPERATION, "Before issuance");
-    let intent = signed::create_intent(A, OPERATION, "Before issuance");
-    let reply = fixture
-        .person(
-            signed::CREATE,
-            &body,
-            &owner,
-            &intent,
-            &signed::fresh_request_id(before_issuance)?,
-        )
-        .await?;
     assert_eq!(
-        reply.status, 503,
-        "facts must not authorize a future organization stamp"
+        fixture.person_upgrade_status(&owner).await?,
+        503,
+        "facts must not admit a person under a future organization stamp"
     );
-    assert!(reply.body.is_empty());
     assert!(admission_rows(&fixture).await? == before);
     assert!(fixture.snapshot().await? == identity);
     fixture.close().await

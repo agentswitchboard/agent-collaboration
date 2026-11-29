@@ -4,7 +4,7 @@ use fleet_contracts::MachinePrincipal;
 use serde_json::json;
 
 #[tokio::test]
-async fn private_signed_revocation_commits_and_closes_the_idle_machine_link() -> Result<()> {
+async fn person_link_revocation_commits_and_closes_the_idle_machine_link() -> Result<()> {
     let fixture = Fixture::new().await?;
     let result = revocation_journey(&fixture).await;
     fixture.close().await?;
@@ -14,20 +14,17 @@ async fn private_signed_revocation_commits_and_closes_the_idle_machine_link() ->
 async fn revocation_journey(fixture: &Fixture) -> Result<()> {
     let mut link = ConnectedLink::open(fixture).await?;
     let origin = fixture.host.signin_origin();
+    let person_url = super::person_admission::person_link_url(fixture.host.public_origin());
     let revocation = signed::RevocationJourney {
-        client: &fixture.client,
-        origin: &origin,
+        private_client: &fixture.client,
+        private_origin: &origin,
+        person_client: &fixture.client,
+        person_url: &person_url,
         organization: ORGANIZATION,
         now: signed::NOW_SECONDS,
     };
-    let mut owner = revocation.prepare().await?;
+    let owner = revocation.prepare().await?;
     let enrollment = fixture.enrollment.as_str();
-    revocation.check_refusals(&mut owner, enrollment).await?;
-    link.socket.send(Message::Text("ping".into())).await?;
-    if !matches!(read_fixture_frame(&mut link.socket, "revocation link frame").await?, Some(Ok(Message::Text(value))) if value == "pong")
-    {
-        return Err("a refused revocation must leave the original link open".into());
-    }
 
     revocation
         .expect(&owner, enrollment, json!({"result":"revoked"}))
@@ -101,7 +98,7 @@ fn issuer_one_machine_id_vectors_are_closed_on_this_host() -> Result<()> {
 }
 
 #[tokio::test]
-async fn signed_revocation_closes_the_worker_link_with_an_unread_reply() -> Result<()> {
+async fn person_link_revocation_closes_the_worker_link_with_an_unread_reply() -> Result<()> {
     let fixture = Fixture::new().await?;
     let result = revoke_with_unread_reply(&fixture).await;
     fixture.close().await?;
@@ -114,9 +111,12 @@ async fn revoke_with_unread_reply(fixture: &Fixture) -> Result<()> {
 
     let mut link = ConnectedLink::open(fixture).await?;
     let origin = fixture.host.signin_origin();
+    let person_url = super::person_admission::person_link_url(fixture.host.public_origin());
     let revocation = signed::RevocationJourney {
-        client: &fixture.client,
-        origin: &origin,
+        private_client: &fixture.client,
+        private_origin: &origin,
+        person_client: &fixture.client,
+        person_url: &person_url,
         organization: ORGANIZATION,
         now: signed::NOW_SECONDS,
     };

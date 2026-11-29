@@ -108,23 +108,6 @@ impl Fixture {
     pub async fn post(&self, path: &str, body: &Value) -> Result<Reply> {
         post(&self.client, path, serde_json::to_string(body)?, vec![]).await
     }
-    pub async fn person(
-        &self,
-        path: &str,
-        body: &Value,
-        person: &signed::Person,
-        intent: &Value,
-        jti: &str,
-    ) -> Result<Reply> {
-        let now = self.clock_time();
-        post(
-            &self.client,
-            path,
-            serde_json::to_string(body)?,
-            person.headers(path, intent, jti, now)?,
-        )
-        .await
-    }
     pub fn clock_time(&self) -> i64 {
         use runtime_primitives::Clock;
         self.clock.now().unix_millis().div_euclid(1000)
@@ -317,12 +300,14 @@ pub(super) async fn post(
         body: response.bytes().await?.to_vec(),
     })
 }
-fn settings(url: &str) -> Result<SignInTrustSettings> {
+pub(super) fn settings(url: &str) -> Result<SignInTrustSettings> {
     Ok(SignInTrustSettings {
         issuer: signed::ISSUER.into(),
         audience: signed::AUDIENCE.into(),
         admin_audience: signed::ADMIN_AUDIENCE.into(),
-        person_link_audience: Some(format!("{}/audiences/central-person-link", signed::ISSUER)),
+        web_link_audience: signed::WEB_LINK_AUDIENCE.into(),
+        cli_link_audience: signed::CLI_LINK_AUDIENCE.into(),
+        allowed_web_origin: signed::ALLOWED_WEB_ORIGIN.into(),
         machine_audience: signed::MACHINE_AUDIENCE.into(),
         public_origin: signed::PUBLIC_ORIGIN.into(),
         jwks_url: url.into(),
@@ -332,4 +317,149 @@ fn settings(url: &str) -> Result<SignInTrustSettings> {
                 .try_into()?,
         ),
     })
+}
+
+/// The public machine and person links on a loopback listener over this
+/// fixture's host, for cases that need the person link's typed calls.
+pub(super) struct PublicLink {
+    origin: String,
+    link: collaboration_central_tokio::WorkspaceLink,
+    shutdown: tokio_util::sync::CancellationToken,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+impl PublicLink {
+    pub async fn start(host: &Arc<TokioWorkspaceHost>) -> Result<Self> {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let link = collaboration_central_tokio::WorkspaceLink::new(host.clone());
+        let router = link.router();
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let stopped = shutdown.clone();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(stopped.cancelled_owned())
+                .await
+        });
+        Ok(Self {
+            origin,
+            link,
+            shutdown,
+            task,
+        })
+    }
+    pub fn machine_url(&self, organization: &str) -> String {
+        format!("{}/v1/organizations/{organization}/link", self.origin)
+    }
+    pub fn person_url(&self, organization: &str) -> String {
+        format!("{}/v1/organizations/{organization}/ws/web", self.origin)
+    }
+    pub async fn close(self) -> Result {
+        self.link.begin_shutdown();
+        self.shutdown.cancel();
+        self.task.await??;
+        self.link.shutdown().await;
+        Ok(())
+    }
+}
+
+/// Person-link calls by a signed person, with the token issued at the fixture clock.
+impl Fixture {
+    /// The status of a person-link upgrade by `person`; 101 when admitted.
+    pub async fn person_upgrade_status(&self, person: &signed::Person) -> Result<u16> {
+        let bearer = signed::person_link::person_link_bearer(person, self.clock_time(), 100, 140)?;
+        let public = PublicLink::start(&self.host).await?;
+        let response = signed::person_link::upgrade_request(
+            &reqwest::Client::builder().no_proxy().build()?,
+            &public.person_url(&person.organization),
+            &bearer,
+        )?
+        .send()
+        .await;
+        public.close().await?;
+        Ok(response?.status().as_u16())
+    }
+
+    /// One typed call on a fresh person link; returns the call's `result`.
+    pub async fn person_call(
+        &self,
+        person: &signed::Person,
+        call: &str,
+        body: Value,
+    ) -> Result<Value> {
+        self.person_call_task(person, call, body)?.await?
+    }
+
+    /// As `person_call`, already running, so a case can hold it at a pause point.
+    pub fn person_call_task(
+        &self,
+        person: &signed::Person,
+        call: &str,
+        body: Value,
+    ) -> Result<tokio::task::JoinHandle<Result<Value>>> {
+        let bearer = signed::person_link::person_link_bearer(person, self.clock_time(), 100, 140)?;
+        Ok(tokio::spawn(person_call_on(
+            self.host.clone(),
+            bearer,
+            person.organization.clone(),
+            call.to_owned(),
+            body,
+        )))
+    }
+
+    /// The answered body of one typed call; a link refusal is an error.
+    pub async fn person_answer(
+        &self,
+        person: &signed::Person,
+        call: &str,
+        body: Value,
+    ) -> Result<Value> {
+        answered_body(call, &self.person_call(person, call, body).await?)
+    }
+}
+
+/// The answered body of a person-link call `result`.
+pub(super) fn answered_body(call: &str, result: &Value) -> Result<Value> {
+    result
+        .pointer("/reply/envelope/body")
+        .cloned()
+        .ok_or_else(|| format!("{call} was not answered: {result}").into())
+}
+
+async fn person_call_on(
+    host: Arc<TokioWorkspaceHost>,
+    bearer: String,
+    organization: String,
+    call: String,
+    body: Value,
+) -> Result<Value> {
+    use futures_util::{SinkExt, StreamExt};
+    use reqwest_websocket::Message;
+    let public = PublicLink::start(&host).await?;
+    let result = async {
+        let mut socket = signed::person_link::dial(
+            &reqwest::Client::builder().no_proxy().build()?,
+            &public.person_url(&organization),
+            &bearer,
+        )
+        .await?;
+        let correlation = "019f0000-0000-7000-8000-00000000cfa1";
+        let frame = json!({"kind":"callCentral","correlationId":correlation,"request":{
+            "call":call,"envelope":{"target":organization,"body":body}
+        }});
+        socket.send(Message::Text(frame.to_string())).await?;
+        let Some(Ok(Message::Text(reply))) = socket.next().await else {
+            return Err(format!("{call} was not answered").into());
+        };
+        let reply: Value = serde_json::from_str(&reply)?;
+        if reply.get("correlationId") != Some(&json!(correlation)) {
+            return Err(format!("uncorrelated {call} reply: {reply}").into());
+        }
+        reply
+            .get("result")
+            .cloned()
+            .ok_or_else(|| format!("{call} reply without a result: {reply}").into())
+    }
+    .await;
+    public.close().await?;
+    result
 }

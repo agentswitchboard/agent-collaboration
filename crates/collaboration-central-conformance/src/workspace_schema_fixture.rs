@@ -22,6 +22,7 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "login_machine_allowances",
     "login_machine_approvals",
     "login_machines",
+    "login_used_client_link_jtis",
     "mail_messages",
     "mail_notification_window_items",
     "mail_notification_windows",

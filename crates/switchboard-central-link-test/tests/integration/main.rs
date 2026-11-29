@@ -374,9 +374,17 @@ async fn real_revocation_and_supersession_end_the_exact_lease_binding() {
                     .unix_socket(journey.central.signin_socket.clone())
                     .build()
                     .unwrap();
+                let public = journey.central.client().unwrap();
+                let person_url = format!(
+                    "{}/v1/organizations/{}/ws/web",
+                    journey.central.origin(),
+                    organization.as_str()
+                );
                 let action = signed::RevocationJourney {
-                    client: &client,
-                    origin: "http://localhost",
+                    private_client: &client,
+                    private_origin: "http://localhost",
+                    person_client: &public,
+                    person_url: &person_url,
                     organization: organization.as_str(),
                     now,
                 };

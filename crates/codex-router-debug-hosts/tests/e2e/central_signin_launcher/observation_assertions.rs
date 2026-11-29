@@ -90,10 +90,8 @@ pub(super) fn assert_record(
     clippy::panic_in_result_fn,
     reason = "Floors and used proof rows must come from the real modern HTTP interaction."
 )]
-pub(super) fn assert_floors_and_used_request(
-    observation: &SignInObservation,
-    request: &str,
-) -> TestResult {
+/// The pushed floors are retained; no signed person request reserves a proof.
+pub(super) fn assert_floors_without_used_requests(observation: &SignInObservation) -> TestResult {
     let floor = observation
         .organization_floor
         .as_ref()
@@ -114,14 +112,9 @@ pub(super) fn assert_floors_and_used_request(
             && floor.state == PersonFenceState::Active,
         "person floor differs"
     );
-    assert_eq!(observation.used_requests.len(), 1);
-    let used = observation
-        .used_requests
-        .first()
-        .ok_or("used proof row missing")?;
     assert!(
-        used.id.to_string() == request,
-        "actual used proof identity differs"
+        observation.used_requests.is_empty(),
+        "no signed person request may reserve a proof"
     );
     Ok(())
 }

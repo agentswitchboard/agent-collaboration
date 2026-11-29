@@ -3,7 +3,7 @@
 
 use super::{
     NOW_SECONDS, Person, PersonLinkFixture, correlation, dial, expect_pong, fresh_request_id,
-    install_floors, open_person, read, read_wire, send_frame,
+    install_floors, open_person, person_link_bearer, read, read_wire, send_frame,
 };
 use crate::ConformanceResult as Result;
 use central_link_protocol::{
@@ -142,6 +142,25 @@ pub async fn revoke_with_chosen_operation_id(
     revoke(&mut socket, fixture.organization, operation, enrollment, 1).await
 }
 
+/// One revoke by `person` on a fresh person link whose token is issued at
+/// `now`, the host's injected clock in seconds.
+pub async fn revoke_on_person_link(
+    client: &reqwest::Client,
+    person_url: &str,
+    person: &Person,
+    now: i64,
+    enrollment: &str,
+    operation: &str,
+) -> Result<Answer> {
+    let mut socket = dial(
+        client,
+        person_url,
+        &person_link_bearer(person, now, 100, 140)?,
+    )
+    .await?;
+    revoke(&mut socket, &person.organization, operation, enrollment, 1).await
+}
+
 /// A store fault a host arms just before the person's revoke reaches central.
 #[derive(Clone, Copy, Debug)]
 pub enum RevokeStoreFault {
@@ -242,7 +261,7 @@ async fn expect_revoked_close(machine: &mut WebSocket, label: &str) -> Result<()
     Ok(())
 }
 
-async fn revoke(
+pub(super) async fn revoke(
     socket: &mut WebSocket,
     organization: &str,
     operation: &str,

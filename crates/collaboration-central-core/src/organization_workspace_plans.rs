@@ -1,8 +1,6 @@
 //! Verified setup decisions share one org-owned directory, ledger and audit batch.
 use crate::{
-    AdminRefusal, OrganizationAdminResult, WorkspaceRuntime,
-    organization_admin_contract::RetainedOrganizationAdminAnswer,
-    person_request::{AdminOperation, CreateWorkspaceRequest},
+    AdminRefusal, OrganizationAdminResult, WorkspaceRuntime, person_request::CreateWorkspaceRequest,
 };
 use central_storage::{AlarmUpdate, BatchOutcome, GuardedStatement, StatementBatch, StoreFailure};
 use fleet_contracts::{DirectoryWorkspace, WorkspaceDirectory};
@@ -25,24 +23,17 @@ struct WorkspaceCreatePlan {
     pub result: OrganizationAdminResult,
     pub statements: Vec<GuardedStatement>,
     pub operation: RequestId,
-    pub retained: Option<RetainedOrganizationAdminAnswer>,
 }
 
-pub(crate) struct WorkspaceCreateAnswer {
-    pub result: OrganizationAdminResult,
-    pub retained: Option<RetainedOrganizationAdminAnswer>,
-}
-
-/// Both ingress paths admit their person and reserve their guards under the owning organization turn.
+/// The person link admits its person and reserves its floor guards under the owning organization turn.
 pub(crate) async fn apply_workspace_create<H: CentralStore, S: WorkspaceStores>(
     runtime: &WorkspaceRuntime<H, S>,
     person: &PersonId,
     request: &CreateWorkspaceRequest,
     now: Timestamp,
     mut statements: Vec<GuardedStatement>,
-) -> Result<WorkspaceCreateAnswer, StoreFailure> {
-    // Both paths must use the existing ledger digest, including for receipts committed via HTTP.
-    let intent_digest = AdminOperation::CreateWorkspace(request.clone())
+) -> Result<OrganizationAdminResult, StoreFailure> {
+    let intent_digest = request
         .intent_digest()
         .map_err(|_| StoreFailure::Unavailable)?;
     let created = runtime
@@ -71,17 +62,11 @@ pub(crate) async fn apply_workspace_create<H: CentralStore, S: WorkspaceStores>(
             }
             #[cfg(not(feature = "test-support"))]
             let _operation = created.operation;
-            Ok(WorkspaceCreateAnswer {
-                result: created.result,
-                retained: created.retained,
-            })
+            Ok(created.result)
         }
         BatchOutcome::StatementRejected { .. } => Err(StoreFailure::Unavailable),
         BatchOutcome::GuardFailed { .. } | BatchOutcome::ConstraintViolated { .. } => {
-            Ok(WorkspaceCreateAnswer {
-                result: refused(AdminRefusal::Conflict),
-                retained: None,
-            })
+            Ok(refused(AdminRefusal::Conflict))
         }
     }
 }
@@ -150,18 +135,12 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             let stored_actor: ActorIdentityId = string(&logged, row, "caller")?
                 .parse()
                 .map_err(|_| corrupt("runtime_request_log.caller"))?;
-            let (result, retained) = if stored_actor != actor.actor
+            let result = if stored_actor != actor.actor
                 || string(&logged, row, "content_digest")? != intent_digest
             {
-                (refused(AdminRefusal::Conflict), None)
+                refused(AdminRefusal::Conflict)
             } else {
-                let encoded = string(&logged, row, "answer")?;
-                (
-                    retained_result(encoded, request)?,
-                    Some(RetainedOrganizationAdminAnswer::validated(
-                        encoded.to_owned(),
-                    )),
-                )
+                retained_result(string(&logged, row, "answer")?, request)?
             };
             // Replay consumes only its new admitted proof. Neither the retained
             // operation answer nor actor mapping is written a second time.
@@ -169,7 +148,6 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 result,
                 statements: vec![],
                 operation,
-                retained,
             });
         }
         let name: ResourceName = request
@@ -237,7 +215,6 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             result,
             statements,
             operation,
-            retained: None,
         })
     }
 }

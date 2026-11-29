@@ -1,4 +1,4 @@
-use super::{admin_operations::canonical_json, compact_jwt::sha256_url};
+use super::{compact_jwt::sha256_url, workspace_create_request::canonical_json};
 use serde_json::Value;
 
 #[test]

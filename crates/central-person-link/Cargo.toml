@@ -17,3 +17,6 @@ fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.
 workspace-ids.workspace = true
 workspace-model.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

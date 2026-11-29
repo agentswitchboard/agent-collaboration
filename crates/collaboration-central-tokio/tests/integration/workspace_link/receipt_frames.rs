@@ -98,9 +98,17 @@ async fn revoke_between_receipts(fixture: &Fixture) -> Result<()> {
         .no_proxy()
         .unix_socket(fixture.signin_socket.clone())
         .build()?;
+    let public = fixture.client()?;
+    let person_url = fixture
+        .url(signed::ORGANIZATION)
+        .strip_suffix("/link")
+        .map(|origin| format!("{origin}/ws/web"))
+        .ok_or("machine route fixture")?;
     let revocation = signed::RevocationJourney {
-        client: &private,
-        origin: "http://localhost",
+        private_client: &private,
+        private_origin: "http://localhost",
+        person_client: &public,
+        person_url: &person_url,
         organization: signed::ORGANIZATION,
         now: signed::NOW_SECONDS,
     };

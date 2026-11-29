@@ -184,7 +184,7 @@ pub(super) async fn open_sign_in(
     let mut settings = json!({"textBindings":{
         "CENTRAL_SIGN_IN_ISSUER":signed::ISSUER,"CENTRAL_SIGN_IN_AUDIENCE":signed::AUDIENCE,
         "CENTRAL_MACHINE_AUDIENCE":signed::MACHINE_AUDIENCE,
-        "CENTRAL_ADMIN_AUDIENCE":signed::ADMIN_AUDIENCE,"CENTRAL_PERSON_LINK_AUDIENCE":format!("{}/audiences/central-person-link", signed::ISSUER),"CENTRAL_PUBLIC_ORIGIN":signed::PUBLIC_ORIGIN,
+        "CENTRAL_ADMIN_AUDIENCE":signed::ADMIN_AUDIENCE,"CENTRAL_WEB_LINK_AUDIENCE":signed::WEB_LINK_AUDIENCE,"CENTRAL_CLI_LINK_AUDIENCE":signed::CLI_LINK_AUDIENCE,"CENTRAL_ALLOWED_WEB_ORIGIN":signed::ALLOWED_WEB_ORIGIN,"CENTRAL_PUBLIC_ORIGIN":signed::PUBLIC_ORIGIN,
         "CENTRAL_SIGN_IN_SERVICE_ID":"019f0000-0000-7000-8000-00000000cf04",
         "TEST_SUPPORT_LINK_CALLS":if fixture_link_calls { "legacy" } else { "production" }
     }});

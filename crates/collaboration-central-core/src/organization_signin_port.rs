@@ -1,16 +1,11 @@
 //! The private sign-in link delegates organization work to a scoped runtime.
-use crate::{
-    identity_contract::{AuthorizationRevision, AuthorizationRevisionAcknowledgement},
-    organization_admin_contract::OrganizationAdminAnswer,
-    person_request::PersonRequestInput,
-};
+use crate::identity_contract::{AuthorizationRevision, AuthorizationRevisionAcknowledgement};
 use central_storage::StoreFailure;
 use fleet_contracts::AuthorizationRevisionFailure;
 use fleet_contracts::{
     OrganizationStatementDigestReply, ProvisionOrganization, ProvisionOrganizationResult,
     ReadOrganizationStatementDigest,
 };
-use fleet_identity_protocol::OrganizationId;
 use std::future::Future;
 
 /// Hosts supply routing to the named organization's runtime; this port does
@@ -35,12 +30,6 @@ pub trait OrganizationSignInPort: Send + Sync + 'static {
     ) -> impl Future<
         Output = Result<AuthorizationRevisionAcknowledgement, AuthorizationRevisionFailure>,
     > + Send;
-
-    fn admin(
-        &self,
-        organization: OrganizationId,
-        input: PersonRequestInput,
-    ) -> impl Future<Output = Result<OrganizationAdminAnswer, StoreFailure>> + Send;
 
     fn device_login(
         &self,
@@ -78,19 +67,6 @@ impl<H: fleet_runtime_ports::CentralStore, S: fleet_runtime_ports::WorkspaceStor
         self.after_signin_event().await;
         answer
     }
-    async fn admin(
-        &self,
-        organization: OrganizationId,
-        input: PersonRequestInput,
-    ) -> Result<OrganizationAdminAnswer, StoreFailure> {
-        if &organization != self.execution.organization() {
-            return Ok(OrganizationAdminAnswer::Unauthenticated);
-        }
-        let answer = self.admin_person_request(&input).await;
-        self.after_signin_event().await;
-        answer
-    }
-
     async fn device_login(
         &self,
         request: &fleet_contracts::DecideDeviceLogin,

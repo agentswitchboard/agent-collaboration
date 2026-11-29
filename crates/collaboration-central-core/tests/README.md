@@ -19,11 +19,11 @@ test `<root>::<case>`. Library test identities do not change. Nextest preserves
 one process per case and the existing scheduling and deadline rules.
 
 Sign-in policy unit cases retain B2's statement, key-cache, signature and replacement
-assertions. New floor/admission cases check the static plans and row decoders; host
-integration suites prove the private route, real cryptography and owning SQL batch.
+assertions. New floor cases check the row decoders; host integration suites prove the private
+routes, real cryptography and owning SQL batch.
 The standalone unit selection needs `test-support` for its existing turn seams.
 
-`organization_admin_contracts` also exports the existing AuthorizationRevision
+`authorization_revision_contracts` exports the existing AuthorizationRevision
 and AuthorizationRevisionAcknowledgement types as schema, positive fixtures and
 negatives. Ordinary runs compare committed artifacts with update mode unset;
 `UPDATE_FLEET_IDENTITY_CONTRACTS=1` is reserved for explicit regeneration.

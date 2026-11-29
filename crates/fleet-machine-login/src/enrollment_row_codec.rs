@@ -112,7 +112,8 @@ projected_row!(StoredApprovalHistory {
     has_enrollment: Integer
 });
 projected_row!(StoredWorkspacePresence {
-    workspace_id: OptionalText
+    workspace_id: OptionalText,
+    state: Text
 });
 
 pub fn machine(rows: &ReadOutcome, row: &[SqlValue]) -> Result<MachineRow, StoreFailure> {
@@ -368,9 +369,19 @@ impl StoredApprovalHistory {
 }
 
 impl StoredWorkspacePresence {
-    pub(crate) fn decode(self) -> Result<message_board::WorkspaceId, StoreFailure> {
+    /// The workspace and its state; a state this build does not know is corrupt.
+    pub(crate) fn decode(
+        self,
+    ) -> Result<(message_board::WorkspaceId, message_board::WorkspaceState), StoreFailure> {
         let field = "directory_workspaces.workspace_id";
-        values::identifier(&required(self.workspace_id, field)?, field)
+        let workspace = values::identifier(&required(self.workspace_id, field)?, field)?;
+        let state = match self.state.as_str() {
+            "active" => message_board::WorkspaceState::Active,
+            "archiving" => message_board::WorkspaceState::Archiving,
+            "archived" => message_board::WorkspaceState::Archived,
+            _ => return Err(corrupt("directory_workspaces.state")),
+        };
+        Ok((workspace, state))
     }
 }
 

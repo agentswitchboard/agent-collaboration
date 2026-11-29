@@ -66,6 +66,8 @@ impl VerifiedMachineToken {
 pub enum MachineTokenRefusal {
     #[error("machine token rejected")]
     Rejected,
+    #[error("machine token belongs to another organization")]
+    WrongOrganization,
     #[error("machine token verification unavailable")]
     Unavailable,
 }
@@ -90,11 +92,18 @@ impl<Ed: Ed25519Verification, Keys: IssuerKeySource> MachineTokenVerifier<Ed, Ke
         }
     }
 
-    pub async fn verify(&self, token: &str) -> Result<VerifiedMachineToken, MachineTokenRefusal> {
+    pub async fn verify(
+        &self,
+        token: &str,
+        expected_organization: Option<&OrganizationId>,
+    ) -> Result<VerifiedMachineToken, MachineTokenRefusal> {
         if self.policy.issuer.is_empty() || self.policy.audience.is_empty() {
             return Err(MachineTokenRefusal::Unavailable);
         }
         let parsed = CompactMachineToken::parse(token)?;
+        if parsed.signature.len() != 64 {
+            return Err(MachineTokenRefusal::Rejected);
+        }
         let header: MachineAccessTokenHeader =
             serde_json::from_slice(&parsed.header).map_err(|_| MachineTokenRefusal::Rejected)?;
         if header.alg != "EdDSA" || header.typ != "at+jwt" || header.kid.is_empty() {
@@ -102,8 +111,10 @@ impl<Ed: Ed25519Verification, Keys: IssuerKeySource> MachineTokenVerifier<Ed, Ke
         }
         let claims: MachineAccessTokenClaims =
             serde_json::from_slice(&parsed.claims).map_err(|_| MachineTokenRefusal::Rejected)?;
-        if claims.iss != self.policy.issuer {
-            return Err(MachineTokenRefusal::Rejected);
+        let now = self.clock.now().unix_millis().div_euclid(1000);
+        let validated = claims.validate(&self.policy, now)?;
+        if expected_organization.is_some_and(|expected| validated.organization_id() != expected) {
+            return Err(MachineTokenRefusal::WrongOrganization);
         }
         match self
             .signatures
@@ -116,14 +127,17 @@ impl<Ed: Ed25519Verification, Keys: IssuerKeySource> MachineTokenVerifier<Ed, Ke
                 fleet_contracts::IssuerSignatureRefusal::Keys(
                     fleet_contracts::IssuerKeysUnavailable::MalformedKeySet
                     | fleet_contracts::IssuerKeysUnavailable::CacheUnavailable
+                    | fleet_contracts::IssuerKeysUnavailable::RefreshThrottled
                     | fleet_contracts::IssuerKeysUnavailable::InvalidClock
                     | fleet_contracts::IssuerKeysUnavailable::Fetch { .. },
                 )
                 | fleet_contracts::IssuerSignatureRefusal::Crypto { .. },
             ) => return Err(MachineTokenRefusal::Unavailable),
         }
-        let now = self.clock.now().unix_millis().div_euclid(1000);
-        claims.validate(&self.policy, now)
+        if self.clock.now().unix_millis().div_euclid(1000) >= validated.effective_expires_at().0 {
+            return Err(MachineTokenRefusal::Rejected);
+        }
+        Ok(validated)
     }
 }
 

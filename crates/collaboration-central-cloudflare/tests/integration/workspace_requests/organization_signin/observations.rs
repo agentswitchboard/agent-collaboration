@@ -236,6 +236,9 @@ async fn unreachable_real_jwks_source_emits_one_unavailable_classification_witho
         9,
     )
     .unwrap();
+    // C1: an unknown kid forces a refresh only 30 seconds after the last fetch.
+    f.clock.advance(std::time::Duration::from_secs(30)).unwrap();
+    f.runtime().await;
     let before = f.counts().await;
     assert_eq!(
         f.post(

@@ -15,10 +15,7 @@ use collaboration_central_core::{
 use fleet_contracts::mail_link::MailReceiptSettlement;
 use fleet_contracts::{EnrollmentInvalidation, MachineConnectionAttachment};
 use fleet_runtime_ports::{Clock, IdSource};
-use worker::{
-    Request, Response, Result, WebSocket, WebSocketIncomingMessage, WebSocketPair,
-    WebSocketRequestResponsePair,
-};
+use worker::{Request, Response, Result, WebSocket, WebSocketIncomingMessage, WebSocketPair};
 
 enum IncomingRequests {
     #[cfg(feature = "test-support")]
@@ -64,11 +61,14 @@ impl CentralObject {
         organization: OrganizationId,
         request: &Request,
     ) -> Result<Response> {
-        if !crate::workspace_link_entry::is_upgrade(request)? {
-            return Response::error("websocket upgrade required", 426);
-        }
-        let Some(token) = crate::workspace_link_entry::bearer(request)? else {
-            return Response::error("machine token required", 401);
+        // The front door's checks again: upgrade, no Origin, one bearer.
+        let token = match crate::workspace_link_entry::gate(
+            collaboration_central_core::central_link_gate::CentralLinkRoute::Machine,
+            request,
+            "",
+        )? {
+            Ok(token) => token,
+            Err(status) => return crate::workspace_link_entry::empty(status),
         };
         let runtime = self.runtime(organization.clone()).await?;
         let connection = match runtime.admit_machine_link(&token).await {
@@ -97,11 +97,6 @@ impl CentralObject {
         };
         let pair = WebSocketPair::new()?;
         SocketAttachment::new(connection.attachment()).save(&pair.server)?;
-        if self.state.get_websocket_auto_response().is_none() {
-            let heartbeat =
-                WebSocketRequestResponsePair::new("ping", "pong").map_err(worker::Error::from)?;
-            self.state.set_websocket_auto_response(&heartbeat);
-        }
         // Queue before the safety call; only send after its attempt has completed.
         let welcome = DataFrame::Welcome {
             machine_id: connection.machine_id().clone(),

@@ -6,7 +6,7 @@ pub use connection_registry::{PersonConnectionRegistry, RegisteredPersonConnecti
 
 use fleet_identity_protocol::OrganizationId;
 use fleet_signin::FleetPermission;
-pub use fleet_signin::person_proof::PersonSocketAttachment;
+pub use fleet_signin::person_proof::{PersonClientType, PersonSocketAttachment};
 use workspace_ids::PersonId;
 
 /// The only transition is Admitted to Ended. The transport drops Ended sockets.
@@ -117,6 +117,10 @@ fn approval(
     correlation: CorrelationId,
     operation: ApprovalPersonOperation,
 ) -> PersonFrame {
+    // The client-type policy for approvals, consulted on every approval frame.
+    if !connection.client_type().allows_approval() {
+        return refusal(correlation, LinkCallRefusal::NotPermitted);
+    }
     if operation.organization() != connection.organization() {
         return refusal(correlation, LinkCallRefusal::WrongTarget);
     }
@@ -294,3 +298,7 @@ fn refusal(correlation_id: CorrelationId, reason: LinkCallRefusal) -> PersonFram
 fn reply(frame: DataFrame) -> PersonFrame {
     PersonFrame::Reply(vec![LinkFrame::Data(frame)])
 }
+
+#[cfg(test)]
+#[path = "dispatch_test.rs"]
+mod dispatch_tests;

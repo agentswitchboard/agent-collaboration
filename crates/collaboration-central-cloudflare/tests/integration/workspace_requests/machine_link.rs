@@ -377,13 +377,23 @@ async fn route_and_caller_refusals(fixture: &Fixture) -> Result<()> {
         signed::NOW_SECONDS,
         signed::NOW_SECONDS + 600,
     )?;
-    for request in [
-        fixture.client.get(fixture.link_url(ORGANIZATION)),
-        fixture.client.get(format!(
+    // No route takes a query string: the front door answers 400 first.
+    let queried = fixture
+        .client
+        .get(format!(
             "{}?token={}",
             fixture.link_url(ORGANIZATION),
             fixture.token
-        )),
+        ))
+        .upgrade()
+        .send()
+        .await
+        .map_err(|_| "query refusal transport failed")?;
+    if queried.status().as_u16() != 400 {
+        return Err("a query-carried token must be refused with 400".into());
+    }
+    for request in [
+        fixture.client.get(fixture.link_url(ORGANIZATION)),
         fixture
             .client
             .get(fixture.link_url(ORGANIZATION))

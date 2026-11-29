@@ -63,7 +63,7 @@ pub(super) fn empty_facts() -> EnrollmentFacts {
             [(workspace(50), None), (workspace(51), None)].into(),
         ),
         superseded_client: None,
-        missing_workspaces: Vec::new(),
+        unavailable_workspaces: Vec::new(),
     }
 }
 pub(super) fn approval() -> DecideDeviceLogin {

@@ -110,7 +110,9 @@ async fn retained_approval_returns_before_reading_any_mutable_decision_facts() {
         "First approval"
     );
     assert!(
-        found.machine.is_none() && found.current.is_none() && found.missing_workspaces.is_empty()
+        found.machine.is_none()
+            && found.current.is_none()
+            && found.unavailable_workspaces.is_empty()
     );
     assert!(host.0.lock().unwrap().is_empty());
 }

@@ -35,7 +35,9 @@ fn settings(jwks_url: String) -> SignInTrustSettings {
         issuer: "https://sign-in.example.invalid".into(),
         audience: "https://central.example.invalid/identity".into(),
         admin_audience: "https://central.example.invalid/admin".into(),
-        person_link_audience: None,
+        web_link_audience: "https://central.example.invalid/ws-web".into(),
+        cli_link_audience: "https://central.example.invalid/ws-cli".into(),
+        allowed_web_origin: "https://sign-in.example.invalid".into(),
         machine_audience: "https://central.example.invalid/machine".into(),
         public_origin: "https://central.example.invalid".into(),
         jwks_url,
@@ -181,8 +183,10 @@ async fn native_factory_preserves_org_binding_refresh_bound_and_current_clock() 
     ));
     assert_eq!((first_fetches, inside_fetches, boundary_fetches), (1, 1, 2));
 
-    // Restore publication, then cross statement expiry using that same clock.
+    // Restore publication; past the 30 second forced-refresh cooldown (C1) the
+    // unknown kid refreshes. Then cross statement expiry using that same clock.
     keys.retired.store(false, Ordering::SeqCst);
+    clock.advance(Duration::from_secs(30))?;
     assert!(verifier.verify_statement(&stamp).await.is_ok());
     clock.advance(Duration::from_secs(300))?;
     assert!(matches!(
@@ -199,19 +203,117 @@ async fn native_factory_preserves_org_binding_refresh_bound_and_current_clock() 
 )]
 #[tokio::test]
 async fn native_factory_refuses_invalid_trust_configuration() -> TestResult {
-    let mut invalid = settings("http://127.0.0.1:1/jwks".into());
-    invalid.issuer.clear();
-    let trust = NativeSignInTrust::new(invalid)?;
-    let clock = Arc::new(ManualClock::starting_at(SyncTime::from_unix_millis(
-        NOW_SECONDS * 1000,
-    ))?);
-    let verifier = trust.for_organization(
-        OrganizationId::try_from(ORGANIZATION.to_owned())?,
-        Arc::new(SignInTestClock(clock)),
-    );
-    assert!(matches!(
-        verifier,
-        Err(fleet_signin::organization_authority::InvalidStampTrust)
-    ));
+    let invalid_settings: [fn(&mut SignInTrustSettings); 4] = [
+        |settings| settings.issuer.clear(),
+        // H2: the five audiences are pairwise distinct.
+        |settings| settings.cli_link_audience = settings.web_link_audience.clone(),
+        |settings| settings.web_link_audience = settings.admin_audience.clone(),
+        // C3: the allowed web origin is canonical and never falls back.
+        |settings| settings.allowed_web_origin = "https://sign-in.example.invalid/".into(),
+    ];
+    for change in invalid_settings {
+        let mut invalid = settings("http://127.0.0.1:1/jwks".into());
+        change(&mut invalid);
+        let trust = NativeSignInTrust::new(invalid)?;
+        let clock = Arc::new(ManualClock::starting_at(SyncTime::from_unix_millis(
+            NOW_SECONDS * 1000,
+        ))?);
+        let verifier = trust.for_organization(
+            OrganizationId::try_from(ORGANIZATION.to_owned())?,
+            Arc::new(SignInTestClock(clock)),
+        );
+        assert!(matches!(
+            verifier,
+            Err(fleet_signin::organization_authority::InvalidStampTrust)
+        ));
+    }
+    Ok(())
+}
+
+/// L1: the key fetch follows no redirect and reads at most 64 KiB.
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Assertions compare the real key routes' hits while fixture errors propagate."
+)]
+#[tokio::test]
+async fn native_keys_refuse_a_redirect_and_an_oversized_document() -> TestResult {
+    let keys = PublishedKeys::start().await?;
+    let published = keys.url.clone();
+    let signer =
+        Ed25519KeyPair::from_seed_unchecked(&[7; 32]).map_err(|_| "fixture Ed25519 key")?;
+    let public_key = URL_SAFE_NO_PAD.encode(signer.public_key().as_ref());
+    let router = axum::Router::new()
+        .route(
+            "/moved",
+            axum::routing::get(move || {
+                let published = published.clone();
+                async move { axum::response::Redirect::temporary(&published) }
+            }),
+        )
+        .route(
+            "/large",
+            axum::routing::get(move || {
+                // A valid key document, padded past the cap with JSON whitespace.
+                let mut document = serde_json::to_vec(&json!({"keys":[{"kid":"stamp-a",
+                    "kty":"OKP","crv":"Ed25519","alg":"EdDSA","x":public_key}]}))
+                .unwrap_or_default();
+                document.resize(64 * 1024 + 1, b' ');
+                async move { document }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    for path in ["/moved", "/large"] {
+        let clock = Arc::new(ManualClock::starting_at(SyncTime::from_unix_millis(
+            NOW_SECONDS * 1000,
+        ))?);
+        let trust = NativeSignInTrust::new(settings(format!("{origin}{path}")))?;
+        let verifier = trust
+            .for_organization(
+                OrganizationId::try_from(ORGANIZATION.to_owned())?,
+                Arc::new(SignInTestClock(clock)),
+            )
+            .map_err(|_| "fixture trust")?;
+        assert!(
+            verifier
+                .verify_statement(&statement(ORGANIZATION)?)
+                .await
+                .is_err(),
+            "{path}"
+        );
+    }
+    assert_eq!(keys.fetches.load(Ordering::SeqCst), 0);
+    server.abort();
+    keys.shutdown().await?;
+    Ok(())
+}
+
+/// H2/C3 boot check: a host with colliding audiences or a non-canonical web
+/// origin never opens, so it can serve no link.
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Each invalid deployment must be refused before the host opens."
+)]
+#[tokio::test]
+async fn a_host_with_invalid_link_trust_never_opens() -> TestResult {
+    let changes: [fn(&mut SignInTrustSettings); 3] = [
+        |settings| settings.cli_link_audience = settings.machine_audience.clone(),
+        |settings| settings.web_link_audience = settings.audience.clone(),
+        |settings| settings.allowed_web_origin = "null".into(),
+    ];
+    for change in changes {
+        let root = tempfile::tempdir()?;
+        let mut invalid = settings("http://127.0.0.1:1/jwks".into());
+        change(&mut invalid);
+        let clock = Arc::new(ManualClock::starting_at(SyncTime::from_unix_millis(
+            NOW_SECONDS * 1000,
+        ))?);
+        assert!(
+            crate::TokioWorkspaceHost::open_with_signin(root.path(), clock, invalid)
+                .await
+                .is_err()
+        );
+    }
     Ok(())
 }

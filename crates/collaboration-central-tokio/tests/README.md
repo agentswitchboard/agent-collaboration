@@ -68,20 +68,33 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   loopback JWKS publication, with the owning SQLite files and one `ManualClock`.
   Cases cover stamp initialization/repeats/renewals and competing writers,
   invalid and cold-damaged statements, retired-key refresh, floor delivery,
-  signed audit reads and null workspace lookup, person admission and fresh-proof
-  replay, pre-sample expiry and post-sample org-turn linearization, and the first
-  real stamp activating a pending wake through the native alarm owner.
+  post-sample org-turn linearization, and the first real stamp activating a
+  pending wake through the native alarm owner. The removed signed
+  `/organization-admin/v1/*` routes answer exactly as unknown routes.
   Shared signers live in `collaboration-central-conformance`'s non-default
-  `signin-test-support` feature. Setup cases exercise signed workspace creation,
-  non-null lookup, byte-identical operation replay, shared canonical name uniqueness,
-  atomic directory/ledger/audit writes, and stored stamp facts outside both time
-  bounds without granting live authority.
+  `signin-test-support` feature. Setup cases exercise workspace creation over the
+  person link, non-null lookup, retained operation replay, ledger expiry, lost-answer
+  recovery, shared canonical name uniqueness, atomic directory/ledger/audit writes,
+  and stored stamp facts outside both time bounds without admitting a person.
 
 - `organization_signin::person_approval_routes` drives list, read and decide on
   the person websocket and checks visibility, deadlines, authority and retained
-  replies in the owning store. The signed-route cases still check proof binding,
-  replay and admission. `workspace_link::approval_calls` checks that a socket
+  replies in the owning store. `workspace_link::approval_calls` checks that a socket
   decision reaches the registered machine holder and settles once.
+
+- `organization_signin::person_link_edges` runs the shared person-link edge
+  oracles: upgrades refused for a wrong subject, a policy-digest mismatch, a
+  stopped, deleted or unstamped organization, and at each bearer deadline
+  (admitted one millisecond before); a list refused without `organization:view`
+  or over a corrupt directory row; and a held create that keeps the organization
+  turn while a floor revision waits. It also runs the shared route oracles: every
+  malformed, cross-origin, wrongly carried, forged, foreign-audience,
+  foreign-organization or expired request on `/ws/web`, `/ws/cli` and `/link`
+  gets its empty 400, 405/426, 403 or 401 with no owning row changed; one bearer
+  opens one socket (a replay is an empty 401, a 503 records nothing, and the
+  record is pruned at the bearer's expiry on the injected clock); and both
+  person routes answer the five organization calls and the three approval calls
+  (approvals/D1, D5) through the client-type policy.
 
 - `organization_signin::machine_login`: the real private device/token decision
   routes, exact immutable three-field approval replies across reopen, both BA1
@@ -165,11 +178,14 @@ Ported from the paused reliability branch (alarm robustness):
 
 The `workspace_link` integration module opens actual loopback WebSockets
 using the modern workspace host. It exercises signed admission, renewal,
-batch, immediate request and reply correlation, delivery replay, and private
-signed revocation of an idle link. The fixture owns the host, private Unix
+batch, immediate request and reply correlation, delivery replay, and an owner's
+person-link revocation of an idle link. The fixture owns the host, private Unix
 listener, public socket and signing keys for each case. The person read cases
-compare workspace lookup and audit pages against signed HTTP and check the
-distinct permissions and the organization and machine boundaries.
+check workspace lookup and audit pages, the distinct permissions and the
+organization and machine boundaries. People dial the public `/ws/web` and
+`/ws/cli` routes; `workspace_link::private_person_link` proves the private
+sign-in socket answers 404 for every WebSocket route (`/person-link` included),
+that a public person link creates a workspace, and that shutdown closes it.
 
 `codex-router central serve --config FILE` starts the same link and a private
 `signin.sock`. In the JSONC file, `listen` is the TCP address and port the

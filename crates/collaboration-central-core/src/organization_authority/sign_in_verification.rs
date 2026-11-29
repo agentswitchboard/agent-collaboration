@@ -1,9 +1,10 @@
 //! An organization's injected checks against the sign-in service's keys: its
-//! organization stamp, a person's DPoP-bound admin request and machine access tokens.
-use crate::person_request::{
-    PersonRequestInput, PersonRequestRefusal, PersonRequestVerifier, VerifiedPersonRequest,
-};
+//! organization stamp, a person's link bearer for the web or CLI route and
+//! machine access tokens.
+use crate::central_link_gate::CentralLinkRoute;
+use crate::person_request::{PersonRequestRefusal, PersonRequestVerifier};
 use fleet_contracts::FleetOrganizationStatementRefusal;
+use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::Es256Verification;
 use fleet_runtime_ports::{Ed25519Verification, IssuerKeySource};
 use fleet_signin::machine_token::{
@@ -12,36 +13,53 @@ use fleet_signin::machine_token::{
 use fleet_signin::organization_authority::{
     FleetOrganizationStatementVerifier, StoredStatementFacts, VerifiedFleetOrganizationStatement,
 };
+use fleet_signin::person_proof::{PersonClientType, PersonLinkExpectation};
 use futures_util::future::BoxFuture;
+use http::StatusCode;
 use std::sync::Arc;
+
+/// The configured audiences of the web and CLI person bearers.
+#[derive(Clone, Debug)]
+pub struct PersonLinkAudiences {
+    pub web: String,
+    pub cli: String,
+}
+
+impl PersonLinkAudiences {
+    #[must_use]
+    pub fn from_settings(settings: &crate::SignInTrustSettings) -> Self {
+        Self {
+            web: settings.web_link_audience.clone(),
+            cli: settings.cli_link_audience.clone(),
+        }
+    }
+}
 
 /// Hosts build one per organization runtime, bound to that organization, the
 /// sign-in issuer and audiences, its published keys and the host's crypto.
 pub trait SignInVerification: fleet_signin::StampVerification + 'static {
+    /// Checks a person bearer presented on `client`'s route for `organization`.
     fn verify_person_link<'a>(
         &'a self,
         token: &'a str,
+        client: PersonClientType,
+        organization: &'a OrganizationId,
     ) -> BoxFuture<'a, Result<fleet_signin::person_proof::CheckedPersonLink, PersonRequestRefusal>>
     {
-        let _ = token;
+        let _ = (token, client, organization);
         Box::pin(async { Err(PersonRequestRefusal::Audience) })
     }
-
-    fn verify_person_request<'a>(
-        &'a self,
-        input: &'a PersonRequestInput,
-    ) -> BoxFuture<'a, Result<VerifiedPersonRequest, PersonRequestRefusal>>;
 
     fn verify_machine_token<'a>(
         &'a self,
         token: &'a str,
+        expected_organization: Option<&'a OrganizationId>,
     ) -> BoxFuture<'a, Result<VerifiedMachineToken, MachineTokenRefusal>> {
-        let _ = token;
+        let _ = (token, expected_organization);
         Box::pin(async { Err(MachineTokenRefusal::Unavailable) })
     }
 
     /// Origin recorded for writes made by the sign-in authority for a person.
-    /// Admin calls require this origin to be configured.
     fn sign_in_service(&self) -> Option<message_board::ServiceId>;
 
     #[cfg(feature = "test-support")]
@@ -56,7 +74,7 @@ pub struct SignInVerifiers<Ed, Es, StatementKeys, PersonKeys> {
     pub persons: PersonRequestVerifier<Ed, Es, PersonKeys>,
     pub machines: MachineTokenVerifier<Ed, PersonKeys>,
     pub sign_in_service: Option<message_board::ServiceId>,
-    person_link_audience: Option<String>,
+    link_audiences: PersonLinkAudiences,
     #[cfg(feature = "test-support")]
     issuer_cache: Arc<fleet_signin::IssuerKeyCache>,
 }
@@ -70,7 +88,7 @@ impl<Ed, Es, StatementKeys, PersonKeys> SignInVerifiers<Ed, Es, StatementKeys, P
         machines: MachineTokenVerifier<Ed, PersonKeys>,
         sign_in_service: Option<message_board::ServiceId>,
         issuer_cache: &Arc<fleet_signin::IssuerKeyCache>,
-        person_link_audience: Option<String>,
+        link_audiences: PersonLinkAudiences,
     ) -> Self {
         #[cfg(not(feature = "test-support"))]
         let _ = issuer_cache;
@@ -79,7 +97,7 @@ impl<Ed, Es, StatementKeys, PersonKeys> SignInVerifiers<Ed, Es, StatementKeys, P
             persons,
             machines,
             sign_in_service,
-            person_link_audience,
+            link_audiences,
             #[cfg(feature = "test-support")]
             issuer_cache: Arc::clone(issuer_cache),
         }
@@ -132,29 +150,34 @@ where
     fn verify_person_link<'a>(
         &'a self,
         token: &'a str,
+        client: PersonClientType,
+        organization: &'a OrganizationId,
     ) -> BoxFuture<'a, Result<fleet_signin::person_proof::CheckedPersonLink, PersonRequestRefusal>>
     {
         Box::pin(async move {
-            let audience = self
-                .person_link_audience
-                .as_deref()
-                .ok_or(PersonRequestRefusal::Audience)?;
-            self.persons.verify_person_link(token, audience).await
+            let audience = match client {
+                PersonClientType::Web => &self.link_audiences.web,
+                PersonClientType::Cli => &self.link_audiences.cli,
+            };
+            self.persons
+                .verify_person_link(
+                    token,
+                    PersonLinkExpectation {
+                        client_type: client,
+                        audience,
+                        organization,
+                    },
+                )
+                .await
         })
-    }
-
-    fn verify_person_request<'a>(
-        &'a self,
-        input: &'a PersonRequestInput,
-    ) -> BoxFuture<'a, Result<VerifiedPersonRequest, PersonRequestRefusal>> {
-        Box::pin(self.persons.verify(input))
     }
 
     fn verify_machine_token<'a>(
         &'a self,
         token: &'a str,
+        expected_organization: Option<&'a OrganizationId>,
     ) -> BoxFuture<'a, Result<VerifiedMachineToken, MachineTokenRefusal>> {
-        Box::pin(self.machines.verify(token))
+        Box::pin(self.machines.verify(token, expected_organization))
     }
 
     #[cfg(feature = "test-support")]
@@ -165,5 +188,32 @@ where
 
     fn sign_in_service(&self) -> Option<message_board::ServiceId> {
         self.sign_in_service.clone()
+    }
+}
+
+impl dyn SignInVerification {
+    /// Verify the bearer before opening an organization, returning its millisecond deadline.
+    pub async fn verify_public_link(
+        &self,
+        route: CentralLinkRoute,
+        token: &str,
+        organization: &OrganizationId,
+    ) -> Result<i64, StatusCode> {
+        match route.client_type() {
+            Some(client) => match self.verify_person_link(token, client, organization).await {
+                Ok(verified) => Ok(verified.upgrade_expires_at_ms()),
+                Err(
+                    PersonRequestRefusal::VerificationUnavailable | PersonRequestRefusal::Policy,
+                ) => Err(StatusCode::SERVICE_UNAVAILABLE),
+                Err(_) => Err(StatusCode::UNAUTHORIZED),
+            },
+            None => match self.verify_machine_token(token, Some(organization)).await {
+                Ok(verified) => Ok(verified.effective_expires_at().0 * 1000),
+                Err(MachineTokenRefusal::Rejected | MachineTokenRefusal::WrongOrganization) => {
+                    Err(StatusCode::UNAUTHORIZED)
+                }
+                Err(MachineTokenRefusal::Unavailable) => Err(StatusCode::SERVICE_UNAVAILABLE),
+            },
+        }
     }
 }

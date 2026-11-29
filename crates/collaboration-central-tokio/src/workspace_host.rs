@@ -28,10 +28,9 @@ use central_storage::{
     BatchOutcome, ReadOutcome, Statement, StatementBatch, StoreCall, StoreFailure, StoreReply,
 };
 use collaboration_central_core::{
-    MacCallResult, OrganizationAdminAnswer, OrganizationSignInPort, SignInTrustSettings,
-    TYPED_LINK_CALL_TIMEOUT, WorkspaceRuntime, finish_mac_call,
+    MacCallResult, OrganizationSignInPort, SignInTrustSettings, TYPED_LINK_CALL_TIMEOUT,
+    WorkspaceRuntime, finish_mac_call,
     identity_contract::{AuthorizationRevision, AuthorizationRevisionAcknowledgement},
-    person_request::PersonRequestInput,
 };
 use fleet_contracts::AuthorizationRevisionFailure;
 use fleet_identity_protocol::OrganizationId;
@@ -171,11 +170,16 @@ impl TokioWorkspaceHost {
     }
 
     /// Sign-in trust is supplied before reopening any on-disk organization.
+    /// A deployment whose audiences collide or whose web origin is not
+    /// canonical is refused here, before it can serve any link.
     pub async fn open_with_signin(
         root: &Path,
         clock: Arc<dyn RuntimeClock>,
         settings: SignInTrustSettings,
     ) -> Result<Self, StoreFailure> {
+        if !settings.link_trust_is_valid() {
+            return Err(StoreFailure::Unavailable);
+        }
         let trust = NativeSignInTrust::new(settings).map_err(|_| StoreFailure::Unavailable)?;
         Self::open_configured(root, clock, Some(Arc::new(trust))).await
     }
@@ -347,8 +351,43 @@ impl TokioWorkspaceHost {
         self.clock.as_ref()
     }
 
+    /// Verify a public upgrade without opening the organization runtime or its store.
+    pub(crate) async fn verify_public_link_bearer(
+        &self,
+        route: collaboration_central_core::central_link_gate::CentralLinkRoute,
+        token: &str,
+        organization: &OrganizationId,
+    ) -> Result<
+        Arc<dyn collaboration_central_core::organization_authority::SignInVerification>,
+        axum::http::StatusCode,
+    > {
+        use axum::http::StatusCode;
+        let trust = self
+            .sign_in
+            .as_ref()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let clock: Arc<dyn Clock> = Arc::new(ClockHandle(self.clock.clone()));
+        let verification = trust
+            .for_link_upgrade(organization.clone(), clock.clone())
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let verified_expires_at_ms = verification
+            .verify_public_link(route, token, organization)
+            .await?;
+        if clock.now().unix_millis() >= verified_expires_at_ms {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        Ok(verification)
+    }
+
     pub fn current_time(&self) -> runtime_primitives::SyncTime {
         self.clock.now()
+    }
+
+    /// The one browser origin `/ws/web` admits, present only with sign-in trust.
+    pub(crate) fn allowed_web_origin(&self) -> Option<&str> {
+        self.sign_in
+            .as_ref()
+            .map(|trust| trust.settings().allowed_web_origin.as_str())
     }
 
     /// Route a registered RPC to the current socket for this organization machine.
@@ -521,16 +560,6 @@ impl OrganizationSignInPort for TokioWorkspaceHost {
             .await
     }
 
-    async fn admin(
-        &self,
-        organization: OrganizationId,
-        input: PersonRequestInput,
-    ) -> Result<OrganizationAdminAnswer, StoreFailure> {
-        self.central(&organization)
-            .await?
-            .admin(organization, input)
-            .await
-    }
     async fn device_login(
         &self,
         request: &fleet_contracts::DecideDeviceLogin,

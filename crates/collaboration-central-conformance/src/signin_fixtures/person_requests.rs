@@ -1,4 +1,4 @@
-//! Person tokens and independent intent vectors, using real P-256 proofs.
+//! Signed person fixtures: identities, admin-audience tokens and real P-256 proofs.
 use super::{ADMIN_AUDIENCE, ISSUER, PUBLIC_ORIGIN, sign};
 use crate::ConformanceResult;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -14,10 +14,6 @@ pub const MEMBER_SUBJECT: &str = "019f0000-0000-7000-8000-00000000d205";
 pub const SESSION: &str = "019f0000-0000-7000-8000-00000000d206";
 // switchboard@b1c9f6f6: packages/sign-in-core/src/organizations/fleet-permission-policy-digest.ts
 pub const POLICY: &str = "af40ec7fb999c4ef7f9611f322bab013e05666b56cd1d3101fac1e9e001d074a";
-pub const CREATE: &str = "/organization-admin/v1/create-workspace";
-pub const LOOKUP: &str = "/organization-admin/v1/workspace-lookup";
-pub const LIST_WORKSPACES: &str = "/organization-admin/v1/list-workspaces";
-pub const RECORDS: &str = "/organization-admin/v1/change-records";
 
 /// Signed fixture identity; its key and credentials deliberately have no Debug.
 pub struct Person {
@@ -138,36 +134,6 @@ impl Person {
             ("dpop", proof),
         ])
     }
-}
-
-/// Explicit expected intent objects, independent of the production encoder.
-pub fn create_intent(organization: &str, operation: &str, name: &str) -> Value {
-    json!({"v":1,"operation":"CreateWorkspace","organization":organization,"target":organization,
-        "operationId":operation,"params":{"name":name,"description":""}})
-}
-pub fn create_body(organization: &str, operation: &str, name: &str) -> Value {
-    json!({"organizationId":organization,"operationId":operation,"name":name,"description":""})
-}
-pub fn lookup_intent(organization: &str, workspace: &str) -> Value {
-    json!({"v":1,"operation":"WorkspaceLookup","organization":organization,"target":workspace,"operationId":null,"params":{}})
-}
-pub fn records_intent(organization: &str, after: Option<&str>, limit: u32) -> Value {
-    json!({"v":1,"operation":"ReadChangeRecords","organization":organization,"target":organization,"operationId":null,"params":{"after":after,"limit":limit}})
-}
-
-pub fn list_workspaces_body(organization: &str, after: Option<&str>, limit: Option<u32>) -> Value {
-    let mut body = serde_json::Map::from_iter([("organizationId".to_owned(), json!(organization))]);
-    if let Some(after) = after {
-        body.insert("after".to_owned(), json!(after));
-    }
-    if let Some(limit) = limit {
-        body.insert("limit".to_owned(), json!(limit));
-    }
-    Value::Object(body)
-}
-
-pub fn list_workspaces_intent(organization: &str, after: Option<&str>, limit: u32) -> Value {
-    json!({"v":1,"operation":"ListWorkspaces","organization":organization,"target":organization,"operationId":null,"params":{"after":after,"limit":limit}})
 }
 
 /// A person's DPoP key, generated per test; its public JWK is what the token binds.
