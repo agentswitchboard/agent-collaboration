@@ -234,13 +234,14 @@ pub(super) fn work_trail_add_request(
     )
 }
 
-/// `inbox_fetch`: one Inbox read of the workspace's unread changes.
+/// `inbox_fetch`: one Inbox read of the workspace's, or one thread's, unread changes.
 pub(super) fn inbox_fetch_request(input: InboxFetchArguments) -> WorkspaceRequest {
     workspace_read(
         input.workspace_id,
         WorkspaceOperation::Inbox {
             after: input.after,
             limit: input.limit,
+            thread_id: input.thread_id,
         },
     )
 }

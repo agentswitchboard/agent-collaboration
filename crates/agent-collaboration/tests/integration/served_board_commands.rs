@@ -195,6 +195,7 @@ async fn cli_inbox_fetch_and_acknowledge_send_the_workspace_inbox_read_and_mark(
             request_id: None,
             workspace_id: Some(WORKSPACE.parse().unwrap()),
             operation: WorkspaceOperation::Inbox {
+                thread_id: None,
                 after: Some(ChangePosition::try_from(4).unwrap()),
                 limit: PageLimit::try_from(20).unwrap(),
             },
@@ -203,6 +204,32 @@ async fn cli_inbox_fetch_and_acknowledge_send_the_workspace_inbox_read_and_mark(
             ("--area-id", RemovedField::InboxScope),
             ("--project-id", RemovedField::InboxScope),
         ],
+    )
+    .await;
+    assert_command_contract(
+        &[
+            "inbox",
+            "fetch",
+            "--workspace-id",
+            WORKSPACE,
+            "--thread-id",
+            ITEM,
+            "--limit",
+            "5",
+        ],
+        &json!({"kind":"done","answer":{"kind":"inbox","entries":[],
+            "nextAfterPosition":null,"readThrough":9}}),
+        "Unread changes on this page: 0\n\nYou have read through change 9\n\nNo more unread changes",
+        CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id: None,
+            workspace_id: Some(WORKSPACE.parse().unwrap()),
+            operation: WorkspaceOperation::Inbox {
+                thread_id: Some(ITEM.parse().unwrap()),
+                after: None,
+                limit: PageLimit::try_from(5).unwrap(),
+            },
+        }),
+        &[],
     )
     .await;
     assert_command_contract(

@@ -25,7 +25,7 @@ pub(crate) fn configured_request()
             r#"{
             "version":1,"routers":[{"name":"Sunbook",
             "connection":{"kind":"remote","serviceId":"00000000-0000-4000-8000-000000000001",
-                "mcpUrl":"https://machine.example.invalid:443/mcp",
+                "mcpUrl":"https://machine.example.invalid:443/mcp/session",
                 "nativeCodex":{"address":"wss://machine.example.invalid:443/"}},
             "defaultRemoteCwd":"/remote/only/project"}]
         }"#,

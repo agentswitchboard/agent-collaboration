@@ -25,7 +25,7 @@ const AREA: &str = "019a0000-0000-7000-8000-0000000000a4";
 
 fn thread_view() -> Value {
     json!({"kind":"thread","item":{"thread":{"threadId":THREAD,"areaId":AREA,
-        "title":"Release","creator":ACTOR,"state":"open"},"me":null}})
+        "title":"Release","creator":ACTOR,"state":"open"},"me":null,"observed_through":0}})
 }
 
 /// One inbox entry per change kind Central reports, with the wording each must read as.
@@ -96,6 +96,7 @@ fn every_change_kind_central_keeps_is_listed_and_worded() {
         workspace_id: "019a0000-0000-7000-8000-0000000000a5".parse().unwrap(),
         after: None,
         limit: PageLimit::try_from(20).unwrap(),
+        thread_id: None,
     };
 
     // Act
@@ -131,9 +132,12 @@ fn every_change_kind_central_keeps_is_listed_and_worded() {
 }
 
 #[hegel::test(test_cases = 100)]
-fn inbox_fetch_submits_one_inbox_read_from_the_given_position(case: hegel::TestCase) {
+fn inbox_fetch_submits_one_inbox_read_in_its_scope_from_the_given_position(case: hegel::TestCase) {
     // Arrange
     let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8040");
+    let thread_id: Option<ThreadId> = case
+        .draw(gs::booleans())
+        .then(|| draw_id(&case, "019f0000-0000-7000-8042"));
     let after = case.draw(gs::booleans()).then(|| {
         ChangePosition::try_from(case.draw(gs::integers::<u64>().min_value(0).max_value(1_000_000)))
             .unwrap()
@@ -148,6 +152,7 @@ fn inbox_fetch_submits_one_inbox_read_from_the_given_position(case: hegel::TestC
         workspace_id: workspace.clone(),
         after,
         limit,
+        thread_id: thread_id.clone(),
     };
 
     // Act
@@ -161,7 +166,11 @@ fn inbox_fetch_submits_one_inbox_read_from_the_given_position(case: hegel::TestC
             CentralToolPayload::Workspace(WorkspaceRequest {
                 request_id: None,
                 workspace_id: Some(workspace),
-                operation: WorkspaceOperation::Inbox { after, limit },
+                operation: WorkspaceOperation::Inbox {
+                    after,
+                    limit,
+                    thread_id
+                },
             })
         )],
         "exactly one Inbox read, with no write ID"

@@ -28,9 +28,7 @@ pub struct MachineLinkFixture {
     pub signin_socket: std::path::PathBuf,
     signin_link: OrganizationSignInLink,
     address: std::net::SocketAddr,
-    link: WorkspaceLink,
-    stop: CancellationToken,
-    serving: JoinHandle<std::io::Result<()>>,
+    served: Option<ServedLink>,
     keys: signed::SignInKeys,
     _root: tempfile::TempDir,
 }
@@ -105,15 +103,7 @@ async fn open_machine_link_fixture(
         tokio::net::TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))).await?;
     let address = listener.local_addr()?;
     let signin_link = OrganizationSignInLink::start(host.clone(), &signin_socket)?;
-    let link = WorkspaceLink::new(host.clone());
-    let router = link.router();
-    let stop = CancellationToken::new();
-    let stopped = stop.clone();
-    let serving = tokio::spawn(async move {
-        axum::serve(listener, router)
-            .with_graceful_shutdown(stopped.cancelled_owned())
-            .await
-    });
+    let served = ServedLink::serve(host.clone(), listener);
     Ok(MachineLinkFixture {
         host,
         clock,
@@ -123,9 +113,7 @@ async fn open_machine_link_fixture(
         signin_socket,
         signin_link,
         address,
-        link,
-        stop,
-        serving,
+        served: Some(served),
         keys,
         _root: root,
     })
@@ -194,17 +182,70 @@ impl MachineLinkFixture {
             .await?)
     }
 
-    pub async fn close(self) -> Result<()> {
+    /// Stops serving the machine link, as an outage would: live sockets close and dials are
+    /// refused, while the stores and their contents stay open for [`Self::resume_link`].
+    pub async fn interrupt_link(&mut self) -> Result<()> {
+        match self.served.take() {
+            Some(served) => served.stop().await,
+            None => Err("the machine link is already interrupted".into()),
+        }
+    }
+
+    /// Serves the machine link again at the same address, over the same stores.
+    pub async fn resume_link(&mut self) -> Result<()> {
+        if self.served.is_some() {
+            return Err("the machine link is already served".into());
+        }
+        let listener = tokio::net::TcpListener::bind(self.address).await?;
+        self.served = Some(ServedLink::serve(self.host.clone(), listener));
+        Ok(())
+    }
+
+    pub async fn close(mut self) -> Result<()> {
+        let serving = match self.served.take() {
+            Some(served) => served.stop().await,
+            None => Ok(()),
+        };
+        let signin = self.signin_link.shutdown().await;
+        self.host.close().await;
+        let keys = self.keys.shutdown().await;
+        serving?;
+        signin?;
+        keys
+    }
+}
+
+/// The machine link while it is served: its sockets, its listener's task and that task's stop.
+struct ServedLink {
+    link: WorkspaceLink,
+    stop: CancellationToken,
+    serving: JoinHandle<std::io::Result<()>>,
+}
+
+impl ServedLink {
+    fn serve(host: Arc<TokioWorkspaceHost>, listener: tokio::net::TcpListener) -> Self {
+        let link = WorkspaceLink::new(host);
+        let router = link.router();
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(stopped.cancelled_owned())
+                .await
+        });
+        Self {
+            link,
+            stop,
+            serving,
+        }
+    }
+
+    async fn stop(self) -> Result<()> {
         self.link.begin_shutdown();
         self.stop.cancel();
         let serving = self.serving.await;
         self.link.shutdown().await;
-        let signin = self.signin_link.shutdown().await;
-        self.host.close().await;
-        let keys = self.keys.shutdown().await;
-        serving??;
-        signin?;
-        keys
+        Ok(serving??)
     }
 }
 

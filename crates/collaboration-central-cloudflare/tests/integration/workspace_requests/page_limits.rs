@@ -117,6 +117,7 @@ async fn maximum_list_and_inbox_pages_retain_the_extra_row_and_skip_nothing() {
         .call(
             0,
             m::WorkspaceOperation::Inbox {
+                thread_id: None,
                 after: Some(before),
                 limit: maximum,
             },
@@ -139,6 +140,7 @@ async fn maximum_list_and_inbox_pages_retain_the_extra_row_and_skip_nothing() {
         .call(
             0,
             m::WorkspaceOperation::Inbox {
+                thread_id: None,
                 after: Some(after),
                 limit: maximum,
             },

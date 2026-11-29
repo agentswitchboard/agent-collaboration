@@ -54,6 +54,9 @@ struct FetchArguments {
     after: Option<ChangePosition>,
     #[arg(long, value_parser = parse_limit)]
     limit: PageLimit,
+    /// One followed thread's unread changes; every followed thread's without it.
+    #[arg(long)]
+    thread_id: Option<ThreadId>,
 }
 
 #[derive(Args)]
@@ -86,6 +89,7 @@ pub(crate) fn run_inbox_command(arguments: Vec<OsString>) -> i32 {
                 workspace_id: fetch.workspace_id,
                 after: fetch.after,
                 limit: fetch.limit,
+                thread_id: fetch.thread_id,
             },
             |client, input| async move { client.inbox_fetch(input).await },
         ),

@@ -37,6 +37,36 @@ restart gets back the work-root layer and requested mode its create
 recorded). Each is bounded by the runner
 (`.config/nextest.toml`), never by a clock in test code.
 
+`joined_board_stack` (debug builds) runs the board tools over the real stack on
+one `ManualClock`. Its pieces are a native Tokio Central (`MachineLinkFixture`), one
+enrolled Mac's real `MessageSystem` and SQLite outbox, and the served
+collaboration API. It calls them through `CollaborationClient`, the CLI's
+library, on `/mcp/workspace`, and once as raw MCP. Its journeys:
+
+- every board, work-trail and inbox tool answering with Central's result;
+- a post that is the author's own pending post until the flush, then held once
+  by Central, which another session cannot see;
+- a post written while Central's link is interrupted, listed as the author's
+  pending post on workspace `post_list`, thread `post_list` and `thread_show`
+  and on none of the neighbour's; after the link is served again and the outbox
+  flushes, held once by Central and listed as pending by no read;
+- the inbox on both scopes: pages that continue where the last ended, a thread
+  acknowledgement and a workspace acknowledgement each hiding only what they
+  cover (also on a page the limit cuts short), and a link removed from a
+  followed post kept in both scopes;
+- a post that ends unsent after 15 minutes;
+- a post Central refuses.
+
+It waits on custody's reported events, never on time. A link outage is
+`MachineLinkFixture::interrupt_link` and `resume_link`, which stop and restart
+serving at the same address over the same stores. Its fixtures come from
+the owning crates' `test-support`: `collaboration-central-tokio`,
+`switchboard-message-system` and `switchboard-machine-enrollment-store`.
+`collaboration_runtime::message_startup_cases` (library) starts the shipping
+Host composition. It checks that an unenrolled message front and a Router with
+no message link refuse custody and a served `message_send` with different
+answers.
+
 The aggregate declares shared helper implementations once. Other directories
 retain case expansions and fixture data. Externally consumed service helpers
 keep their existing source owner; Host cases import the shared nested modules.

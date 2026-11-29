@@ -241,9 +241,13 @@ pub enum WorkspaceOperation {
         cursor: crate::ListCursor,
         limit: crate::PageLimit,
     },
+    /// The caller's unread changes across the threads they follow, or in one followed
+    /// `thread_id` when given; a thread the caller does not follow pages nothing.
     Inbox {
         after: Option<ChangePosition>,
         limit: crate::PageLimit,
+        #[serde(default)]
+        thread_id: Option<crate::ThreadId>,
     },
     MarkRead {
         scope: ReadScope,
@@ -311,6 +315,9 @@ pub enum WorkspaceAnswer {
     Inbox {
         entries: Vec<crate::InboxEntry>,
         next_after_position: Option<ChangePosition>,
+        /// The read mark this page was read after: the caller's workspace inbox mark, or for
+        /// a thread page the later of that mark and the thread's own mark. Each listed change
+        /// is also after its own thread's mark; `after` narrows a page, never this mark.
         read_through: ChangePosition,
     },
     Marked {

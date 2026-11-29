@@ -242,12 +242,17 @@ fn an_area_page_lists_no_pending_posts_and_reads_no_outbox() {
     assert!(port.pending_reads().is_empty(), "the outbox knows no areas");
 }
 
-#[test]
-fn a_thread_view_lists_the_posts_still_on_their_way_but_none_central_confirmed() {
-    // Arrange
+/// Shows the thread to the caller from a Central read that observed the workspace through
+/// `observed_through`; the outbox is read after Central, as the tool reads it.
+fn show_thread_observed_through(
+    observed_through: u64,
+) -> (
+    switchboard_workspace_ports::link_tool_result::LinkToolOutput,
+    Arc<FakeCentralToolPort>,
+) {
     let thread = json!({"kind":"done","answer":{"kind":"item","item":{"kind":"thread",
         "item":{"thread":{"threadId":THREAD,"areaId":AREA,"title":"Release","creator":ACTOR,
-        "state":"open"},"me":null}}}});
+        "state":"open"},"me":null,"observed_through":observed_through}}}});
     let port = Arc::new(
         FakeCentralToolPort::answering([Ok(CentralSubmission::Answered(workspace_reply(thread)))])
             .with_pending_posts([Ok(outbox())]),
@@ -257,9 +262,34 @@ fn a_thread_view_lists_the_posts_still_on_their_way_but_none_central_confirmed()
         workspace_id: WORKSPACE.parse().unwrap(),
         thread_id: THREAD.parse().unwrap(),
     };
+    let output = run(link_tools(port.clone()).show_thread(input));
+    (output, port)
+}
+
+#[test]
+fn a_post_confirmed_after_the_thread_view_was_read_stays_listed_as_confirmed() {
+    // Arrange: Central read the thread at position 6; the outbox, read next, already holds
+    // posts 05 and 06 confirmed at position 7, which landed between the two reads.
+    let observed_before_confirmation = 6;
 
     // Act
-    let output = run(link_tools(port.clone()).show_thread(input));
+    let (output, port) = show_thread_observed_through(observed_before_confirmation);
+
+    // Assert: the view cannot show them, so they stay listed, confirmed.
+    assert_eq!(
+        output.own_pending_posts,
+        listed(&["01", "05", "06", "07", "08", "09"])
+    );
+    assert_eq!(port.pending_reads(), read_after_central());
+}
+
+#[test]
+fn a_thread_view_lists_the_posts_still_on_their_way_but_none_its_read_already_covers() {
+    // Arrange: Central read the thread at the confirmations' own position 7.
+    let observed_at_confirmation = 7;
+
+    // Act
+    let (output, port) = show_thread_observed_through(observed_at_confirmation);
 
     // Assert
     assert_eq!(output.own_pending_posts, listed(&["01", "07", "08", "09"]));

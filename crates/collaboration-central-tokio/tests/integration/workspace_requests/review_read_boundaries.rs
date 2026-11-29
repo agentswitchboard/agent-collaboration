@@ -32,6 +32,7 @@ async fn inbox_cursor_never_precedes_the_stored_mark_and_an_ahead_cursor_pages_n
         .call(
             0,
             m::WorkspaceOperation::Inbox {
+                thread_id: None,
                 after: Some(2_u64.try_into().unwrap()),
                 limit: 2.try_into().unwrap(),
             },
@@ -58,6 +59,7 @@ async fn inbox_cursor_never_precedes_the_stored_mark_and_an_ahead_cursor_pages_n
         .call(
             0,
             m::WorkspaceOperation::Inbox {
+                thread_id: None,
                 after: Some(7_u64.try_into().unwrap()),
                 limit: 2.try_into().unwrap(),
             },
@@ -226,6 +228,7 @@ async fn malformed_stored_json_is_field_named_corruption_on_views_and_rule_snaps
     .await;
     for operation in [
         m::WorkspaceOperation::Inbox {
+            thread_id: None,
             after: None,
             limit: 10.try_into().unwrap(),
         },
@@ -264,6 +267,7 @@ async fn malformed_stored_json_is_field_named_corruption_on_views_and_rule_snaps
         f.call(
             0,
             m::WorkspaceOperation::Inbox {
+                thread_id: None,
                 after: None,
                 limit: 10.try_into().unwrap()
             }

@@ -5,8 +5,8 @@
 use std::collections::HashSet;
 
 use central_tool_port::{
-    ItemView, LinkRefusal, PendingPostState, PendingThreadPost, ReplyPayload, WorkspaceAnswer,
-    WorkspaceReply, WorkspaceResult,
+    ChangePosition, ItemView, LinkRefusal, PendingPostState, PendingThreadPost, ReplyPayload,
+    WorkspaceAnswer, WorkspaceReply, WorkspaceResult,
 };
 use switchboard_workspace_ports::link_tool_result::LinkToolResult;
 use switchboard_workspace_ports::outgoing_write_tools::{OwnPendingPosts, PostId};
@@ -41,9 +41,10 @@ impl OwnPostsInRead {
 
 /// The pending posts the read covers, minus the confirmed ones the reader already sees.
 ///
-/// A confirmed post is dropped when Central's page holds its ID. A thread view holds no posts,
-/// so it drops every confirmed post: those are read with `post_list`. Without a done answer,
-/// nothing is shown twice, so every covered post is listed.
+/// A confirmed post is dropped when Central's page holds its ID, or when a thread view was
+/// read at or after the post's confirmed position: the view then reflects it, and its text is
+/// read with `post_list`. A post confirmed after the view was read stays listed, so the reader
+/// knows it landed after this view. Without a done answer, every covered post is listed.
 pub(super) fn own_pending_posts(
     pending: Result<Vec<PendingThreadPost>, LinkRefusal>,
     shown: &OwnPostsInRead,
@@ -59,7 +60,9 @@ pub(super) fn own_pending_posts(
             .into_iter()
             .filter(|post| shown.covers(post))
             .filter(|post| match &post.state {
-                PendingPostState::Confirmed { post_id, .. } => !seen.shows(post_id),
+                PendingPostState::Confirmed { post_id, position } => {
+                    !seen.shows(post_id, *position)
+                }
                 PendingPostState::InOutbox { .. }
                 | PendingPostState::SentAwaitingConfirmation { .. }
                 | PendingPostState::Refused { .. }
@@ -75,8 +78,9 @@ enum SeenPosts {
     None,
     /// A page: exactly these posts.
     Page(HashSet<PostId>),
-    /// A thread view: no posts, but the thread's confirmed posts are read with `post_list`.
-    ThreadView,
+    /// A thread view read when the workspace was at `observed_through`: it reflects every post
+    /// confirmed at or before that position.
+    ThreadView { observed_through: ChangePosition },
 }
 
 impl SeenPosts {
@@ -102,17 +106,21 @@ impl SeenPosts {
                     .collect(),
             ),
             WorkspaceAnswer::Item {
-                item: ItemView::Thread { .. },
-            } => Self::ThreadView,
+                item: ItemView::Thread {
+                    observed_through, ..
+                },
+            } => Self::ThreadView {
+                observed_through: *observed_through,
+            },
             _ => Self::None,
         }
     }
 
-    fn shows(&self, post_id: &PostId) -> bool {
+    fn shows(&self, post_id: &PostId, confirmed_at: ChangePosition) -> bool {
         match self {
             Self::None => false,
             Self::Page(ids) => ids.contains(post_id),
-            Self::ThreadView => true,
+            Self::ThreadView { observed_through } => *observed_through >= confirmed_at,
         }
     }
 }

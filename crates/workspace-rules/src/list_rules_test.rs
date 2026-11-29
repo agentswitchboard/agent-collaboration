@@ -31,7 +31,11 @@ fn post(value: u32, thread_id: u32, body: &str) -> ItemView {
     })
 }
 fn thread_view(thread: Thread) -> ItemView {
-    ItemView::Thread { thread, me: None }
+    ItemView::Thread {
+        thread,
+        me: None,
+        observed_through: workspace_model::ChangePosition::ZERO,
+    }
 }
 fn page(answer: WorkspaceAnswer) -> (Vec<ItemRef>, Option<ListCursor>) {
     match answer {

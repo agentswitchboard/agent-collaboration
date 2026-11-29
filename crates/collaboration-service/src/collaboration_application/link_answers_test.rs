@@ -249,7 +249,7 @@ fn thread_show_answer(me: Value) -> LinkToolResult {
             "kind":"item","item":{"kind":"thread","item":{
                 "thread":{"threadId":ID,"areaId":OTHER_ID,"title":"Release checklist",
                     "creator":"019a0000-0000-7000-8000-000000000043","state":"resolved"},
-                "me":me}}}}}}),
+                "me":me,"observed_through":0}}}}}}),
         ),
     }
 }
@@ -376,7 +376,7 @@ fn a_page_counts_its_items_states_each_and_says_how_to_continue() {
     // Arrange
     let thread = |title: &str| {
         json!({"kind":"thread","item":{"thread":{"threadId":ID,"areaId":OTHER_ID,
-            "title":title,"creator":OTHER_ID,"state":"open"},"me":null}})
+            "title":title,"creator":OTHER_ID,"state":"open"},"me":null,"observed_through":0}})
     };
     let thread_text = |title: &str| {
         format!(

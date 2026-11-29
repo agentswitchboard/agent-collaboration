@@ -127,6 +127,7 @@ async fn non_agent_addressees_are_counted_as_skipped_and_change_remains_in_works
             Some(f.workspace.clone()),
             0,
             m::WorkspaceOperation::Inbox {
+                thread_id: None,
                 after: None,
                 limit: 100.try_into().unwrap(),
             },

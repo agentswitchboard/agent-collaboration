@@ -57,11 +57,15 @@ fn current_items(rows: &WorkspaceRows, reader: &m::ActorIdentityId) -> Vec<m::It
                 }),
         )
         .chain(rows.issues.iter().cloned().map(m::ItemView::Issue))
-        .chain(
-            rows.threads.iter().map(|thread| {
-                workspace_rules::thread_view(thread, reader, &rows.members, &rows.marks)
-            }),
-        )
+        .chain(rows.threads.iter().map(|thread| {
+            workspace_rules::thread_view(
+                thread,
+                reader,
+                &rows.members,
+                &rows.marks,
+                rows.high_water,
+            )
+        }))
         .chain(rows.members.iter().cloned().map(m::ItemView::ThreadMember))
         .chain(
             rows.project_roles
@@ -149,14 +153,17 @@ pub(crate) fn read_answer(
                 },
             )
         }
-        m::WorkspaceOperation::Inbox { after, limit } => {
-            let mark = rows
-                .marks
-                .iter()
-                .find(|row| {
-                    row.actor_identity_id == context.actor && row.scope == m::ReadScope::Inbox
-                })
-                .map_or(m::ChangePosition::ZERO, |row| row.through_position);
+        m::WorkspaceOperation::Inbox {
+            after,
+            limit,
+            thread_id,
+        } => {
+            let scope = thread_id
+                .as_ref()
+                .map_or(workspace_rules::InboxScope::Workspace, |thread| {
+                    workspace_rules::InboxScope::Thread(thread)
+                });
+            let mark = workspace_rules::inbox_read_through(&rows.marks, &context.actor, scope);
             let changes = rows
                 .changes
                 .iter()
@@ -176,8 +183,10 @@ pub(crate) fn read_answer(
                     memberships: &rows.members,
                     changes: &changes,
                     current_items: &items,
+                    marks: &rows.marks,
                 },
-                after.unwrap_or(m::ChangePosition::ZERO).max(mark),
+                scope,
+                after.unwrap_or(m::ChangePosition::ZERO),
                 limit.lookahead(),
             );
             let next = if entries.len() > usize::from(limit.get()) {

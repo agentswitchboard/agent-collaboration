@@ -101,7 +101,7 @@ fn thread_list_submits_one_list_of_threads_with_the_generated_scope_cursor_and_l
     let cursor = draw_cursor(&case);
     let limit = draw_limit(&case);
     let thread = json!({"kind":"thread","item":{"thread":{"threadId":ITEM,"areaId":AREA,
-        "title":"Release","creator":ACTOR,"state":"resolved"},"me":null}});
+        "title":"Release","creator":ACTOR,"state":"resolved"},"me":null,"observed_through":0}});
     let answers = read_answers(
         page_of(thread),
         &workspace,

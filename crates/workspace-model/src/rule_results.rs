@@ -137,6 +137,9 @@ pub enum ItemView {
     Thread {
         thread: Thread,
         me: Option<ThreadReaderView>,
+        /// The workspace's latest change position when Central read this view: every change
+        /// at or before it, this thread's posts included, is in what the read saw.
+        observed_through: ChangePosition,
     },
     ThreadMember(ThreadMember),
     ProjectRole(ProjectRoleAssignment),

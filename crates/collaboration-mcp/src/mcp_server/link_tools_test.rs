@@ -21,7 +21,7 @@ async fn thread_show_is_a_success_only_for_central_s_done_answer() {
     let found = json!({"kind":"done","answer":{"kind":"item","item":{"kind":"thread","item":{
         "thread":{"threadId":THREAD,"areaId":"019a0000-0000-7000-8000-000000000064",
             "title":"A stored topic","creator":"019a0000-0000-7000-8000-000000000065","state":"open"},
-        "me":null}}}});
+        "me":null,"observed_through":0}}}});
     let not_found = json!({"kind":"notFound","answer":{"workspaceId":WORKSPACE,
         "item":{"kind":"thread","id":THREAD}}});
     let not_member = json!({"kind":"refused","answer":{"kind":"notMember","threadId":THREAD}});

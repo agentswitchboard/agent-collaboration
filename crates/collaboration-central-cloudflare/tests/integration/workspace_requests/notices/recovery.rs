@@ -213,6 +213,7 @@ async fn restart_behind_clock_drains_by_position_and_exposes_change_in_inbox() {
         Some(f.workspace.clone()),
         0,
         m::WorkspaceOperation::Inbox {
+            thread_id: None,
             after: None,
             limit: 100.try_into().unwrap(),
         },

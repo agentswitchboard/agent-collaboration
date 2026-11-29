@@ -111,7 +111,7 @@ fn configured_source_context_cannot_be_reinterpreted_as_a_default_native_launch(
     let registry = crate::sessions::router_connection_registry::RouterConnectionRegistry::parse(
         r#"{
         "version":1,"routers":[{"name":"Configured machine", "connection":{"kind":"remote",
-        "serviceId":"00000000-0000-4000-8000-000000000001","mcpUrl":"http://127.0.0.1:18788/mcp"}}]
+        "serviceId":"00000000-0000-4000-8000-000000000001","mcpUrl":"http://127.0.0.1:18788/mcp/session"}}]
     }"#,
     )
     .unwrap();

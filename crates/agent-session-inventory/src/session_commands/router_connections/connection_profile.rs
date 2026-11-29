@@ -35,6 +35,10 @@ pub enum RouterRegistryError {
     InvalidName,
     #[error("machine registry contains an invalid MCP address")]
     InvalidMcpAddress,
+    #[error(
+        "machine registry mcpUrl ends in /mcp, which the Router no longer serves; set it to the same address ending in /mcp/session"
+    )]
+    RetiredMcpPath,
     #[error("machine registry contains an invalid native address")]
     InvalidNativeAddress,
     #[error("machine registry contains an invalid credential reference")]
@@ -81,6 +85,10 @@ impl TryFrom<String> for McpConnectionAddress {
         let url = parse_address(&value).ok_or(RouterRegistryError::InvalidMcpAddress)?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(RouterRegistryError::InvalidMcpAddress);
+        }
+        // The single /mcp endpoint split into three; an inventory reads the session one.
+        if url.path().trim_end_matches('/') == "/mcp" {
+            return Err(RouterRegistryError::RetiredMcpPath);
         }
         Ok(Self(value))
     }

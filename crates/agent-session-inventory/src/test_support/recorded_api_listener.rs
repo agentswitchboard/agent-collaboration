@@ -26,7 +26,7 @@ impl RecordedApiListener {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let address = listener.local_addr()?;
         let state = Arc::new(RecorderState {
-            routes: vec![("/mcp".to_owned(), api_url)],
+            routes: vec![("/mcp/session".to_owned(), api_url)],
             client: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -36,7 +36,7 @@ impl RecordedApiListener {
             shutdown: shutdown.clone(),
         });
         let router = Router::new()
-            .route("/mcp", post(record_call))
+            .route("/mcp/session", post(record_call))
             .with_state(Arc::clone(&state));
         let task = tokio::spawn(async move {
             axum::serve(listener, router)
@@ -44,7 +44,7 @@ impl RecordedApiListener {
                 .await
         });
         Ok(Self {
-            url: Some(format!("http://{address}/mcp")),
+            url: Some(format!("http://{address}/mcp/session")),
             state,
             task,
         })

@@ -273,6 +273,7 @@ async fn inbox_fetch_is_a_success_only_for_central_s_done_answer() {
             request_id: None,
             workspace_id: Some(WORKSPACE.parse().unwrap()),
             operation: WorkspaceOperation::Inbox {
+                thread_id: None,
                 after: Some(ChangePosition::try_from(4).unwrap()),
                 limit: PageLimit::try_from(20).unwrap(),
             },
@@ -337,6 +338,28 @@ async fn the_inbox_tools_refuse_an_area_or_project_scope_by_name_before_central(
                 "scope":{"kind":"area","areaId":AREA},"through":7}),
             json!({"kind":"invalidArguments"}),
         )],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn inbox_fetch_with_a_thread_id_reads_that_one_thread_s_inbox() {
+    use switchboard_workspace_ports::inbox_tools::PageLimit;
+    assert_success_only_for_done(
+        "inbox_fetch",
+        json!({"callerSessionId":READER,"workspaceId":WORKSPACE,"threadId":THREAD,"limit":5}),
+        &json!({"kind":"done","answer":{"kind":"inbox","entries":[],
+            "nextAfterPosition":null,"readThrough":9}}),
+        "Unread changes on this page: 0\n\nYou have read through change 9\n\nNo more unread changes",
+        CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id: None,
+            workspace_id: Some(WORKSPACE.parse().unwrap()),
+            operation: WorkspaceOperation::Inbox {
+                thread_id: Some(THREAD.parse().unwrap()),
+                after: None,
+                limit: PageLimit::try_from(5).unwrap(),
+            },
+        }),
     )
     .await;
 }

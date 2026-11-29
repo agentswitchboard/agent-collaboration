@@ -83,6 +83,7 @@ pub fn text_at_input_limit(machine: &str) -> Result<(CorrelationId, String)> {
             request_id: None,
             workspace_id: None,
             operation: workspace_model::WorkspaceOperation::Inbox {
+                thread_id: None,
                 after: None,
                 limit: 1u16.try_into()?,
             },

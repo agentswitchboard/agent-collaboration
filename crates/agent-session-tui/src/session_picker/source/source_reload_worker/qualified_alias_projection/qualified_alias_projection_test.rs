@@ -51,7 +51,7 @@ fn matching_endpoints_at_conflicting_epochs_never_produce_an_alias_label() {
 fn source(name: &str, service_id: &str) -> PickerSourceContext {
     let registry = RouterConnectionRegistry::parse(&serde_json::json!({
         "version":1,"routers":[{"name":name,"connection":{"kind":"remote", "serviceId":service_id,
-            "mcpUrl":"https://fixture.invalid/mcp"}}]
+            "mcpUrl":"https://fixture.invalid/mcp/session"}}]
     }).to_string()).unwrap();
     PickerSourceContext::ConfiguredHosted(registry.routers[0].clone())
 }

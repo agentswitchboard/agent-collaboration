@@ -611,6 +611,7 @@ async fn drain_advances_by_position_even_when_clock_and_change_id_move_backwards
         Some(f.workspace.clone()),
         0,
         m::WorkspaceOperation::Inbox {
+            thread_id: None,
             after: None,
             limit: 100.try_into().unwrap(),
         },

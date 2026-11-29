@@ -5,7 +5,7 @@ fn registry_document() -> Value {
     json!({"version":1,"routers":[{
         "name":"Sunbook", "connection":{"kind":"remote",
             "serviceId":"00000000-0000-4000-8000-000000000001",
-            "mcpUrl":"https://machine.example.invalid:443/mcp",
+            "mcpUrl":"https://machine.example.invalid:443/mcp/session",
             "credential":{"kind":"environment","variable":"ROUTER_TEST_AUTH"},
             "nativeCodex":{"address":"wss://machine.example.invalid:443/",
                 "credential":{"kind":"environment","variable":"ROUTER_TEST_NATIVE_AUTH"}}},
@@ -20,7 +20,7 @@ fn registry_accepts_comments_trailing_commas_and_preserves_explicit_native_port(
         "version":1, "routers":[{
             "name":"Sunbook", "connection":{"kind":"remote",
                 "serviceId":"00000000-0000-4000-8000-000000000001",
-                "mcpUrl":"https://machine.example.invalid:443/mcp",
+                "mcpUrl":"https://machine.example.invalid:443/mcp/session",
                 "nativeCodex":{"address":"wss://machine.example.invalid:443/",},
             }, "defaultRemoteCwd":"/remote/only/project",
         },], /* retained note */
@@ -93,9 +93,27 @@ fn registry_rejects_duplicate_names_and_unknown_version() {
 }
 
 #[test]
+fn a_retired_mcp_address_is_refused_with_the_session_endpoint_to_use() {
+    for address in [
+        "https://machine.example.invalid:443/mcp",
+        "https://machine.example.invalid:443/mcp/",
+    ] {
+        let mut value = registry_document();
+        value["routers"][0]["connection"]["mcpUrl"] = json!(address);
+        let error = RouterConnectionRegistry::parse(&value.to_string()).unwrap_err();
+        assert_eq!(error, RouterRegistryError::RetiredMcpPath, "{address}");
+        assert!(error.to_string().contains("/mcp/session"), "{error}");
+    }
+    let mut value = registry_document();
+    value["routers"][0]["connection"]["mcpUrl"] =
+        json!("https://machine.example.invalid:443/mcp/session");
+    assert!(RouterConnectionRegistry::parse(&value.to_string()).is_ok());
+}
+
+#[test]
 fn registry_validates_address_reference_and_destination_shapes() {
     for address in [
-        "https://user:SECRET@example.invalid/mcp",
+        "https://user:SECRET@example.invalid/mcp/session",
         "https://example.invalid/mcp?token=SECRET",
         "https://example.invalid/mcp#SECRET",
         "unix:///tmp/control.sock",
@@ -228,7 +246,7 @@ fn registry_rejects_source_ssh_option_injection_and_nonabsolute_source_paths() {
         );
     }
     let mut document = base;
-    document["routers"][0]["connection"]["mcpUrl"] = json!("http://unrelated.invalid/mcp");
+    document["routers"][0]["connection"]["mcpUrl"] = json!("http://unrelated.invalid/mcp/session");
     assert!(
         RouterConnectionRegistry::parse(&document.to_string()).is_err(),
         "SSH and HTTP locator fields must not mix"
@@ -238,7 +256,7 @@ fn registry_rejects_source_ssh_option_injection_and_nonabsolute_source_paths() {
 fn machine_list(name: &str, service_id: &str) -> String {
     json!({"version":1,"routers":[{
         "name":name, "connection":{"kind":"remote", "serviceId":service_id,
-            "mcpUrl":"https://machine.example.invalid:443/mcp"}
+            "mcpUrl":"https://machine.example.invalid:443/mcp/session"}
     }]})
     .to_string()
 }

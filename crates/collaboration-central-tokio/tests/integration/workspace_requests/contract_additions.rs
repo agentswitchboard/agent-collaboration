@@ -51,6 +51,7 @@ impl Fixture {
             .call(
                 0,
                 m::WorkspaceOperation::Inbox {
+                    thread_id: None,
                     after: None,
                     limit: 100.try_into().unwrap(),
                 },

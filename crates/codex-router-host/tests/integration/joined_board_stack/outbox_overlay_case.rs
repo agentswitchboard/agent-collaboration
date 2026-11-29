@@ -2,45 +2,18 @@
 //! Central's answer, and only the author sees it; after the flush Central's page holds it once
 //! and the pending list drops it.
 use collaboration_client::{
-    central_tool_port::{ItemView, PendingPostState, RequestStatus, WorkspaceAnswer},
-    switchboard_workspace_ports::link_tool_result::{
-        LinkToolOutput, LinkToolResult, OwnPendingPosts,
-    },
+    central_tool_port::{PendingPostState, RequestStatus},
+    switchboard_workspace_ports::link_tool_result::LinkToolResult,
 };
 use runtime_primitives::SyncTime;
 use serde_json::json;
 
-use super::stack_fixture::{AUTHOR, FIRST_POST, JoinedBoardStack, NEIGHBOUR, done, request};
+use super::stack_fixture::{
+    AUTHOR, FIRST_POST, JoinedBoardStack, NEIGHBOUR, page_bodies, pending_states, request, status,
+};
 
 const CASE: u8 = 0x22;
 const POST_TEXT: &str = "Draft ready for review";
-
-fn page_bodies(output: &LinkToolOutput) -> Vec<String> {
-    let WorkspaceAnswer::Page { items, .. } = done(output) else {
-        panic!("Central did not answer with a page: {output:?}");
-    };
-    items
-        .iter()
-        .map(|item| match item {
-            ItemView::Post(post) => post.body.as_str().to_owned(),
-            other => panic!("a post page held {other:?}"),
-        })
-        .collect()
-}
-
-fn pending_states(output: &LinkToolOutput) -> Vec<PendingPostState> {
-    let Some(OwnPendingPosts::Listed { posts }) = &output.own_pending_posts else {
-        panic!("the read listed no own pending posts: {output:?}");
-    };
-    posts.iter().map(|post| post.state.clone()).collect()
-}
-
-fn status(output: &LinkToolOutput) -> &RequestStatus {
-    let LinkToolResult::Status { status, .. } = &output.result else {
-        panic!("request_status answered no status: {output:?}");
-    };
-    status
-}
 
 #[tokio::test]
 async fn a_post_is_only_its_author_s_pending_post_until_central_holds_it_once() {

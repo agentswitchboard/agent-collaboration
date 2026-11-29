@@ -12,7 +12,7 @@ use super::done;
 /// tools have not landed keep the generic line.
 pub(super) fn item_view_text(item: &ItemView) -> String {
     match item {
-        ItemView::Thread { thread, me } => thread_text(thread, me.as_ref()),
+        ItemView::Thread { thread, me, .. } => thread_text(thread, me.as_ref()),
         ItemView::Project(project) => project_text(project),
         ItemView::Post(post) => post_text(post),
         ItemView::WorkLogEntry(entry) => work_log_entry_text(entry),

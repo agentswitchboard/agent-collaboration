@@ -1,14 +1,15 @@
 use std::{os::unix::fs::PermissionsExt as _, path::Path, sync::Arc};
 
-
 use central_tool_port::MessageFrontRefusal;
-use switchboard_coordination_ports::message_tools::{MessageSendOutcome, MessageToolRefusal, MessageToolResult};
 use router_clock::ManualClock;
 use serde_json::{Value, json};
+use switchboard_coordination_ports::message_tools::{
+    MessageSendOutcome, MessageToolRefusal, MessageToolResult,
+};
 use switchboard_machine_core_store::MACHINE_LOCAL_DATABASE;
 use switchboard_message_system::{FrontRefusal, MessageRoots, MessageSystemStatus};
 
-use super::super::{
+use super::{
     CollaborationRuntime, CollaborationRuntimeInputs, HostCollaborationInputs,
     RouterExecutableRelation, SocketAddr,
 };
@@ -78,7 +79,9 @@ async fn unenrolled_host_refuses_message_custody_and_serves_collaboration() {
         "Host read the machine store"
     );
     assert_eq!(
-        runtime.message_status().map(|observation| observation.status),
+        runtime
+            .message_status()
+            .map(|observation| observation.status),
         Some(MessageSystemStatus::NotEnrolled)
     );
     let front = runtime.message_front().expect("Router roots configured");

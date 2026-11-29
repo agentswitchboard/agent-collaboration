@@ -97,7 +97,7 @@ async fn cli_thread_show_prints_the_tool_s_output_and_exits_non_zero_unless_cent
     let found = json!({"kind":"done","answer":{"kind":"item","item":{"kind":"thread","item":{
         "thread":{"threadId":THREAD,"areaId":"019a0000-0000-7000-8000-000000000084",
             "title":"A stored topic","creator":"019a0000-0000-7000-8000-000000000085","state":"open"},
-        "me":null}}}});
+        "me":null,"observed_through":0}}}});
     let not_member = json!({"kind":"refused","answer":{"kind":"notMember","threadId":THREAD}});
     let port = Arc::new(FakeCentralToolPort::answering([
         answered(found.clone()),

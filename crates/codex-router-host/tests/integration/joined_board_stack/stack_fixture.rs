@@ -13,11 +13,12 @@ use collaboration_central_tokio::test_support::{MachineLinkFixture, start_machin
 use collaboration_client::{
     CollaborationClient,
     central_tool_port::{
-        CentralSubmission, CentralToolPayload, CentralToolPort, ItemRef, ReplyPayload,
-        WorkspaceAnswer, WorkspaceOperation, WorkspaceReply, WorkspaceRequest, WorkspaceResult,
+        CentralSubmission, CentralToolPayload, CentralToolPort, ItemRef, ItemView,
+        PendingPostState, ReplyPayload, RequestStatus, WorkspaceAnswer, WorkspaceOperation,
+        WorkspaceReply, WorkspaceRequest, WorkspaceResult,
     },
     switchboard_workspace_ports::{
-        link_tool_result::{LinkToolOutput, LinkToolResult},
+        link_tool_result::{LinkToolOutput, LinkToolResult, OwnPendingPosts},
         thread_write_tools::ThreadCreateArguments,
     },
 };
@@ -51,6 +52,8 @@ pub(super) const AUTHOR: &str = "board-author";
 /// A second session on the same Mac, which must never see the author's own writes.
 pub(super) const NEIGHBOUR: &str = "board-neighbour";
 pub(super) const FIRST_POST: &str = "Opening the release thread";
+/// More marks than a redial after a resumed link needs; past it the journey has stalled.
+const FLUSH_MARKS_BEFORE_GIVING_UP: usize = 5;
 
 /// The two sessions this Mac's admission knows.
 struct BoardSessions;
@@ -111,6 +114,36 @@ pub(super) fn done(output: &LinkToolOutput) -> &WorkspaceAnswer {
         panic!("Central did not apply the request: {output:?}");
     };
     answer
+}
+
+/// The post bodies of Central's page inside a tool's output.
+pub(super) fn page_bodies(output: &LinkToolOutput) -> Vec<String> {
+    let WorkspaceAnswer::Page { items, .. } = done(output) else {
+        panic!("Central did not answer with a page: {output:?}");
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            ItemView::Post(post) => post.body.as_str().to_owned(),
+            other => panic!("a post page held {other:?}"),
+        })
+        .collect()
+}
+
+/// The states of the caller's own pending posts a read listed.
+pub(super) fn pending_states(output: &LinkToolOutput) -> Vec<PendingPostState> {
+    let Some(OwnPendingPosts::Listed { posts }) = &output.own_pending_posts else {
+        panic!("the read listed no own pending posts: {output:?}");
+    };
+    posts.iter().map(|post| post.state.clone()).collect()
+}
+
+/// The status `request_status` answered.
+pub(super) fn status(output: &LinkToolOutput) -> &RequestStatus {
+    let LinkToolResult::Status { status, .. } = &output.result else {
+        panic!("request_status answered no status: {output:?}");
+    };
+    status
 }
 
 impl JoinedBoardStack {
@@ -292,6 +325,56 @@ impl JoinedBoardStack {
         answer
     }
 
+    /// Flushes at `mark`, then at each later minute mark, until custody's flush answers a
+    /// write. A flush made while the link is still redialling answers nothing and keeps the
+    /// write for the next mark.
+    pub(super) async fn flush_until_answered(&mut self, mark: SyncTime) -> FlushReport {
+        let mut mark = mark;
+        for _ in 0..FLUSH_MARKS_BEFORE_GIVING_UP {
+            let report = self.flush_at(mark).await;
+            if !report.answered.is_empty() {
+                return report;
+            }
+            mark = mark.after(std::time::Duration::from_secs(60));
+        }
+        panic!("no flush answered a write within {FLUSH_MARKS_BEFORE_GIVING_UP} marks");
+    }
+
+    /// Applies `operation` in the board's workspace as its author, through the Central port,
+    /// for setup no tool performs.
+    pub(super) async fn apply_in_workspace(
+        &self,
+        request_id: RequestId,
+        operation: WorkspaceOperation,
+    ) -> WorkspaceAnswer {
+        apply_through_port(
+            &self.mac.front,
+            &self.author,
+            request_id,
+            Some(self.workspace.clone()),
+            operation,
+        )
+        .await
+    }
+
+    /// Interrupts Central's machine link, as an outage would: the Mac's socket closes and its
+    /// dials are refused, while Central keeps its stores.
+    pub(super) async fn interrupt_central(&mut self) {
+        let Some(central) = self.central.as_mut() else {
+            panic!("Central was stopped");
+        };
+        central.interrupt_link().await.unwrap();
+    }
+
+    /// Serves Central's machine link again at its address, over the same stores; the Mac
+    /// redials on its own once its clock reaches the retry.
+    pub(super) async fn resume_central(&mut self) {
+        let Some(central) = self.central.as_mut() else {
+            panic!("Central was stopped");
+        };
+        central.resume_link().await.unwrap();
+    }
+
     /// Closes Central, so the Mac's link can no longer reach it.
     pub(super) async fn stop_central(&mut self) {
         if let Some(central) = self.central.take() {
@@ -323,26 +406,8 @@ async fn seed_board(
     author: &AdmittedLocalSession,
     case: u8,
 ) -> (WorkspaceId, AreaId, ProjectId) {
-    let submit = |request_id, workspace: Option<WorkspaceId>, operation| async move {
-        let submission = front
-            .submit(
-                author,
-                CentralToolPayload::Workspace(WorkspaceRequest {
-                    request_id: Some(request_id),
-                    workspace_id: workspace,
-                    operation,
-                }),
-            )
-            .await
-            .unwrap();
-        let CentralSubmission::Answered(ReplyPayload::Workspace(WorkspaceReply {
-            result: WorkspaceResult::Done(answer),
-            ..
-        })) = submission
-        else {
-            panic!("Central did not apply the seed request: {submission:?}");
-        };
-        answer
+    let submit = |request_id, workspace: Option<WorkspaceId>, operation| {
+        apply_through_port(front, author, request_id, workspace, operation)
     };
     let WorkspaceAnswer::WorkspaceCreated { workspace } = submit(
         request(case, 1),
@@ -396,4 +461,34 @@ async fn seed_board(
         panic!("Central did not create a project");
     };
     (workspace, area, project)
+}
+
+/// One workspace request through this Mac's Central port, answered at once; for setup no tool
+/// performs.
+async fn apply_through_port(
+    front: &MessageFront,
+    author: &AdmittedLocalSession,
+    request_id: RequestId,
+    workspace_id: Option<WorkspaceId>,
+    operation: WorkspaceOperation,
+) -> WorkspaceAnswer {
+    let submission = front
+        .submit(
+            author,
+            CentralToolPayload::Workspace(WorkspaceRequest {
+                request_id: Some(request_id),
+                workspace_id,
+                operation,
+            }),
+        )
+        .await
+        .unwrap();
+    let CentralSubmission::Answered(ReplyPayload::Workspace(WorkspaceReply {
+        result: WorkspaceResult::Done(answer),
+        ..
+    })) = submission
+    else {
+        panic!("Central did not apply the setup request: {submission:?}");
+    };
+    answer
 }

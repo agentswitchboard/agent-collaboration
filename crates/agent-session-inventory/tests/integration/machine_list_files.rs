@@ -14,7 +14,7 @@ fn write_machine_list(root: &Path, file_name: &str, machine_name: &str, service_
     let document = serde_json::json!({"version": 1, "routers": [{
         "name": machine_name,
         "connection": {"kind": "remote", "serviceId": service_id,
-            "mcpUrl": "https://machine.example.invalid:443/mcp"}
+            "mcpUrl": "https://machine.example.invalid:443/mcp/session"}
     }]});
     std::fs::write(root.join(file_name), document.to_string()).expect("machine list fixture");
 }

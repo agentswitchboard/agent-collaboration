@@ -33,7 +33,7 @@ fn thread_show_submits_one_show_of_the_generated_thread_and_returns_central_s_an
     let thread_view = json!({"kind":"done","answer":{"kind":"item","item":{"kind":"thread","item":{
         "thread":{"threadId":thread,"areaId":"019a0000-0000-7000-8000-000000000052",
             "title":"A stored topic","creator":"019a0000-0000-7000-8000-000000000053","state":"open"},
-        "me":null}}}});
+        "me":null,"observed_through":0}}}});
     let mut answers = read_answers(
         thread_view,
         &workspace,

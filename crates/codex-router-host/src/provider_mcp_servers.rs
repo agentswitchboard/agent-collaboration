@@ -4,7 +4,8 @@ use acp_client_runtime::McpHttpServer;
 use collaboration_protocol::{McpEndpoint, McpEndpointSelectors};
 
 /// The endpoints a harness is configured with, in order and each once. Every harness gets all
-/// three until a client's configuration narrows it.
+/// three: per-client narrowing waits for session auth (R17 "enforced once session auth
+/// exists"; mac-cutover/D35, DEL-14), so no stored setting selects a subset yet.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct HarnessMcpEndpoints(Vec<McpEndpoint>);
 
@@ -15,11 +16,9 @@ impl Default for HarnessMcpEndpoints {
 }
 
 impl HarnessMcpEndpoints {
-    /// Only `endpoints`, in the order given; a repeat is configured once.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "narrowing is configured per client later")
-    )]
+    /// Only `endpoints`, in the order given; a repeat is configured once. Test-only until a
+    /// client's configuration can choose a subset.
+    #[cfg(test)]
     pub(crate) fn only(endpoints: impl IntoIterator<Item = McpEndpoint>) -> Self {
         let mut chosen = Vec::new();
         for endpoint in endpoints {

@@ -33,14 +33,17 @@ fn profile_for_address(address: &str) -> RouterConnectionProfile {
 async fn http_source_redirect_cannot_upgrade_or_contact_https_destination() {
     let destination = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let location = format!(
-        "https://localhost:{}/mcp",
+        "https://localhost:{}/mcp/session",
         destination.local_addr().unwrap().port()
     );
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let profile = profile_for_address(&format!("http://{}/mcp", listener.local_addr().unwrap()));
+    let profile = profile_for_address(&format!(
+        "http://{}/mcp/session",
+        listener.local_addr().unwrap()
+    ));
     let server = tokio::spawn(async move {
         let router = axum::Router::new().route(
-            "/mcp",
+            "/mcp/session",
             axum::routing::post(move || {
                 let location = location.clone();
                 async move {
@@ -98,7 +101,7 @@ async fn https_source_preserves_certificate_verification_and_trusted_api_reads()
     );
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let address = format!(
-        "https://localhost:{}/mcp",
+        "https://localhost:{}/mcp/session",
         listener.local_addr().unwrap().port()
     );
     let configuration = rustls::ServerConfig::builder()
