@@ -456,7 +456,7 @@ async fn managed_claude_stays_one_recipient_when_its_worker_is_registered() {
 #[tokio::test]
 async fn managed_claude_can_read_its_inbox_until_an_independent_caller_claim() {
     use central_tool_port::MessageCallerRefusal;
-    use collaboration_protocol::message_tools::MessageToolRefusal;
+    use switchboard_coordination_ports::message_tools::MessageToolRefusal;
 
     let root = tempfile::tempdir().unwrap();
     let root = root.path();

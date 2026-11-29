@@ -4,8 +4,8 @@ use central_tool_port::{
     CentralMailRefusal, CentralMailResult, InvalidRequestReason, LinkRefusal, MessageCallerRefusal,
     MessageFrontRefusal, RefusalReason, RemovedField, WorkspaceResult,
 };
-use collaboration_protocol::link_tool_result::{LinkToolOutput, LinkToolResult};
 use serde_json::{Value, json};
+use switchboard_workspace_ports::link_tool_result::{LinkToolOutput, LinkToolResult};
 
 use super::{
     Wording, link_tool_output, mail_result_wording, refusal_wording, workspace_result_wording,

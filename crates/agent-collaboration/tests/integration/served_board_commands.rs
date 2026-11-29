@@ -3,8 +3,12 @@
 use collaboration_client::central_tool_port::{
     CentralToolPayload, ListQuery, RemovedField, WorkspaceOperation, WorkspaceRequest,
 };
-use collaboration_client::protocol::thread_write_tools::{MemberRole, PostText, ResourceName};
-use collaboration_client::protocol::workspace_list_tools::{ListCursor, ListOrder, PageLimit};
+use collaboration_client::switchboard_workspace_ports::thread_write_tools::{
+    MemberRole, PostText, ResourceName,
+};
+use collaboration_client::switchboard_workspace_ports::workspace_list_tools::{
+    ListCursor, ListOrder, PageLimit,
+};
 use serde_json::json;
 
 use super::served_link_commands::{ITEM, WORKSPACE, assert_command_contract};
@@ -126,7 +130,7 @@ async fn cli_area_list_sends_one_list_of_the_workspace_s_areas() {
 
 #[tokio::test]
 async fn cli_work_trail_add_sends_the_category_tags_supersede_and_deliverable() {
-    use collaboration_client::protocol::work_trail_write_tools::{
+    use collaboration_client::switchboard_workspace_ports::work_trail_write_tools::{
         TrailTag, TrailText, WorkLogCategory,
     };
     assert_command_contract(
@@ -170,7 +174,9 @@ async fn cli_work_trail_add_sends_the_category_tags_supersede_and_deliverable() 
 
 #[tokio::test]
 async fn cli_inbox_fetch_and_acknowledge_send_the_workspace_inbox_read_and_mark() {
-    use collaboration_client::protocol::inbox_tools::{ChangePosition, PageLimit, ReadScope};
+    use collaboration_client::switchboard_workspace_ports::inbox_tools::{
+        ChangePosition, PageLimit, ReadScope,
+    };
     assert_command_contract(
         &[
             "inbox",

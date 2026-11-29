@@ -1,9 +1,9 @@
 //! `thread_list`, `post_list` and `post_search` over MCP.
 use central_tool_port::{CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest};
-use collaboration_protocol::workspace_list_tools::{
+use serde_json::{Value, json};
+use switchboard_workspace_ports::workspace_list_tools::{
     ListCursor, ListOrder, PageLimit, PostScope, SearchQuery,
 };
-use serde_json::{Value, json};
 
 use super::test_fixture::{
     READER, WORKSPACE, assert_refused_before_central, assert_success_only_for_done,

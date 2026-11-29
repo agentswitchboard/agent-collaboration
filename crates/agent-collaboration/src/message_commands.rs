@@ -4,7 +4,7 @@ use clap::{Args, Parser, Subcommand};
 use collaboration_client::{
     CollaborationClient,
     central_tool_port::MessageCallerRefusal,
-    protocol::message_tools::{
+    switchboard_coordination_ports::message_tools::{
         MessageInboxArguments, MessageSendArguments, MessageSendOutcome, MessageStatusArguments,
         MessageToolRefusal, MessageToolResult, MessageWriteStatus, SessionId, message_inbox_text,
         message_send_text, message_status_text,

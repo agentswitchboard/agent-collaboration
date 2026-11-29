@@ -5,12 +5,12 @@ use std::sync::Arc;
 use central_tool_port::{
     CentralSubmission, CentralToolPayload, RequestId, WorkspaceOperation, WorkspaceRequest,
 };
-use collaboration_protocol::inbox_tools::{
-    ChangePosition, InboxAcknowledgeArguments, InboxFetchArguments, PageLimit, ReadScope,
-};
-use collaboration_protocol::workspace_tools::{ThreadId, WorkspaceId};
 use hegel::generators as gs;
 use serde_json::{Value, json};
+use switchboard_workspace_ports::inbox_tools::{
+    ChangePosition, InboxAcknowledgeArguments, InboxFetchArguments, PageLimit, ReadScope,
+};
+use switchboard_workspace_ports::workspace_tools::{ThreadId, WorkspaceId};
 
 use super::test_fixture::{
     CALLER, admitted_caller, draw_answer, draw_id, expected_result, link_tools, read_answers, run,

@@ -9,7 +9,7 @@ use clap::Args;
 use collaboration_client::{
     ClientError, CollaborationClient,
     central_tool_port::RemovedField,
-    protocol::{link_tool_result::LinkToolOutput, workspace_tools::SessionId},
+    switchboard_workspace_ports::{link_tool_result::LinkToolOutput, workspace_tools::SessionId},
 };
 
 use crate::{

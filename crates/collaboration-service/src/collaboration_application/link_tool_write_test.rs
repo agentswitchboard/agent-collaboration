@@ -6,15 +6,15 @@ use central_tool_port::{
     CentralSubmission, CentralToolPayload, LinkRefusal, RequestId, WorkspaceOperation,
     WorkspaceRequest,
 };
-use collaboration_protocol::link_tool_result::LinkToolResult;
-use collaboration_protocol::thread_write_tools::{
-    Addressee, AreaId, MemberRole, PostText, ResourceName, ThreadCreateArguments,
-    ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
-};
-use collaboration_protocol::workspace_tools::{ThreadId, WorkspaceId};
 use hegel::generators as gs;
 use router_clock::ManualClock;
 use serde_json::json;
+use switchboard_workspace_ports::link_tool_result::LinkToolResult;
+use switchboard_workspace_ports::thread_write_tools::{
+    Addressee, AreaId, MemberRole, PostText, ResourceName, ThreadCreateArguments,
+    ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
+};
+use switchboard_workspace_ports::workspace_tools::{ThreadId, WorkspaceId};
 
 use super::test_fixture::{
     CALLER, ScriptedAnswer, admitted_caller, draw_id, expected_result, link_tools_at, run,

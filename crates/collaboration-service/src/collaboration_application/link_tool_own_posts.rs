@@ -8,9 +8,9 @@ use central_tool_port::{
     ItemView, LinkRefusal, PendingPostState, PendingThreadPost, ReplyPayload, WorkspaceAnswer,
     WorkspaceReply, WorkspaceResult,
 };
-use collaboration_protocol::link_tool_result::LinkToolResult;
-use collaboration_protocol::outgoing_write_tools::{OwnPendingPosts, PostId};
-use collaboration_protocol::workspace_tools::{ThreadId, WorkspaceId};
+use switchboard_workspace_ports::link_tool_result::LinkToolResult;
+use switchboard_workspace_ports::outgoing_write_tools::{OwnPendingPosts, PostId};
+use switchboard_workspace_ports::workspace_tools::{ThreadId, WorkspaceId};
 
 /// What a read shows of the board, and so which pending posts belong beside it.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -12,17 +12,15 @@ pub use crate::link_tool_result::OwnPendingPosts;
 use crate::workspace_tools::{SessionId, WorkspaceId};
 use central_tool_port::RemovedField;
 
-pub const REQUEST_STATUS_DESCRIPTION: &str = "What became of one of your own writes, by its requestId: still in this Mac's outbox, sent, answered by Central, refused, or ended unsent or unconfirmed after 15 minutes. Pass workspaceId for a workspace write such as thread_post, thread_resolve or thread_leave; omit it for a direct message. Another session's request reads as not found. Report your current callerSessionId.";
+pub const REQUEST_STATUS_DESCRIPTION: &str = "What became of one of your own writes, by its requestId: still in this Mac's outbox, sent, answered by Central, refused, or ended unsent or unconfirmed after 15 minutes. Pass the workspaceId of the workspace write, such as thread_post, thread_resolve or thread_leave; for a direct message use message_status. Another session's request reads as not found. Report your current callerSessionId.";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestStatusArguments {
     pub caller_session_id: SessionId,
     pub request_id: RequestId,
-    /// The workspace a workspace write went to; none for an organization write such as a
-    /// direct message.
-    #[serde(default)]
-    pub workspace_id: Option<WorkspaceId>,
+    /// The workspace the write went to.
+    pub workspace_id: WorkspaceId,
 }
 
 impl LinkToolArguments for RequestStatusArguments {

@@ -1,7 +1,7 @@
 //! `thread_resolve` and `thread_leave` over MCP.
 use central_tool_port::{CentralToolPayload, WorkspaceOperation, WorkspaceRequest};
-use collaboration_protocol::thread_write_tools::PostText;
 use serde_json::{Value, json};
+use switchboard_workspace_ports::thread_write_tools::PostText;
 
 use super::test_fixture::{
     READER, WORKSPACE, assert_refused_before_central, assert_success_only_for_done, with, without,

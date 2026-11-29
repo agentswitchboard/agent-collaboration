@@ -10,7 +10,7 @@ use central_tool_port::{
     CentralToolFuture, CentralToolPayload, CentralToolPort, LinkRefusal, PendingThreadPost,
     RequestId, RequestScope, RequestStatus,
 };
-use collaboration_protocol::message_tools::SessionRef;
+use switchboard_coordination_ports::message_tools::SessionRef;
 
 /// One scripted answer of the port: what the link reports, or how it refused.
 pub type ScriptedCentralOutcome = Result<CentralSubmission, LinkRefusal>;

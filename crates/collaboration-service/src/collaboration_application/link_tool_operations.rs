@@ -9,24 +9,24 @@ use central_tool_port::{
     AdmittedLocalSession, CentralSubmission, CentralToolPayload, CentralToolPort, LinkRefusal,
     MessageCallerRefusal, RequestId, RequestScope, WorkspaceRequest,
 };
-use collaboration_protocol::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
-use collaboration_protocol::link_tool_result::{LinkToolOutput, LinkToolResult};
-use collaboration_protocol::message_tools::{MessageToolRefusal, SessionId};
-use collaboration_protocol::outgoing_write_tools::RequestStatusArguments;
-use collaboration_protocol::thread_write_tools::{
+use router_clock::RuntimeClock;
+use switchboard_coordination_ports::message_tools::{MessageToolRefusal, SessionId};
+use switchboard_workspace_ports::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
+use switchboard_workspace_ports::link_tool_result::{LinkToolOutput, LinkToolResult};
+use switchboard_workspace_ports::outgoing_write_tools::RequestStatusArguments;
+use switchboard_workspace_ports::thread_write_tools::{
     ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
     ThreadResolveArguments,
 };
-use collaboration_protocol::work_trail_write_tools::WorkTrailAddArguments;
-use collaboration_protocol::workspace_list_tools::PostScope;
-use collaboration_protocol::workspace_list_tools::{
+use switchboard_workspace_ports::work_trail_write_tools::WorkTrailAddArguments;
+use switchboard_workspace_ports::workspace_list_tools::PostScope;
+use switchboard_workspace_ports::workspace_list_tools::{
     AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
     WorkTrailShowArguments, WorkspaceListArguments,
 };
-use collaboration_protocol::workspace_tools::{
+use switchboard_workspace_ports::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
 };
-use router_clock::RuntimeClock;
 
 use super::link_answers::{link_tool_output, read_output_with_own_posts};
 use super::message_operations::MessageCallerAdmission;
@@ -223,16 +223,13 @@ impl LinkToolOperations {
         .await
     }
 
-    /// `request_status` (#16): what became of one of the caller's own writes, in its
-    /// workspace or, without one, in the organization.
+    /// `request_status` (#16): what became of one of the caller's own writes in its workspace.
     pub async fn request_status(&self, input: RequestStatusArguments) -> LinkToolOutput {
         let (services, caller) = match self.admitted(input.caller_session_id).await {
             Ok(admitted) => admitted,
             Err(code) => return link_tool_output(refused(code)),
         };
-        let scope = input
-            .workspace_id
-            .map_or(RequestScope::Organization, RequestScope::Workspace);
+        let scope = RequestScope::Workspace(input.workspace_id);
         let request_id = input.request_id;
         let result = match services
             .central

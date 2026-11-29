@@ -1,11 +1,11 @@
 //! `work_trail_show`: one immediate List of a project's work log with the caller's tags.
 use central_tool_port::{CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest};
-use collaboration_protocol::workspace_list_tools::{
-    ListCursor, ListOrder, PageLimit, ProjectId, TrailTag, WorkTrailShowArguments,
-};
-use collaboration_protocol::workspace_tools::WorkspaceId;
 use hegel::generators as gs;
 use serde_json::json;
+use switchboard_workspace_ports::workspace_list_tools::{
+    ListCursor, ListOrder, PageLimit, ProjectId, TrailTag, WorkTrailShowArguments,
+};
+use switchboard_workspace_ports::workspace_tools::WorkspaceId;
 
 use super::test_fixture::{
     CALLER, admitted_caller, draw_answer, draw_id, expected_result, link_tools, read_answers, run,
@@ -98,7 +98,7 @@ fn work_trail_add_submits_one_entry_with_its_category_supersede_and_deliverable_
     case: hegel::TestCase,
 ) {
     use central_tool_port::{CentralSubmission, RequestId};
-    use collaboration_protocol::work_trail_write_tools::{
+    use switchboard_workspace_ports::work_trail_write_tools::{
         DeliverableId, TrailText, WorkLogCategory, WorkLogEntryId, WorkTrailAddArguments,
     };
 

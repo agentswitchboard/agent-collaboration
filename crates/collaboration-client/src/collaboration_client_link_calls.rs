@@ -1,21 +1,21 @@
 //! The Central-backed tools of the collaboration client: each sends its arguments to the tool of
 //! the same name and decodes the one typed output, whether the tool answered or refused.
-use collaboration_protocol::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
-use collaboration_protocol::link_tool_result::LinkToolOutput;
-use collaboration_protocol::outgoing_write_tools::RequestStatusArguments;
-use collaboration_protocol::thread_write_tools::{
+use serde::Serialize;
+use switchboard_workspace_ports::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
+use switchboard_workspace_ports::link_tool_result::LinkToolOutput;
+use switchboard_workspace_ports::outgoing_write_tools::RequestStatusArguments;
+use switchboard_workspace_ports::thread_write_tools::{
     ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
     ThreadResolveArguments,
 };
-use collaboration_protocol::work_trail_write_tools::WorkTrailAddArguments;
-use collaboration_protocol::workspace_list_tools::{
+use switchboard_workspace_ports::work_trail_write_tools::WorkTrailAddArguments;
+use switchboard_workspace_ports::workspace_list_tools::{
     AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
     WorkTrailShowArguments, WorkspaceListArguments,
 };
-use collaboration_protocol::workspace_tools::{
+use switchboard_workspace_ports::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
 };
-use serde::Serialize;
 
 use super::{ClientError, CollaborationClient};
 use crate::api_connection::{DEFAULT_CALL_TIMEOUT, ToolAnswer, rejection_from_tool_failure};

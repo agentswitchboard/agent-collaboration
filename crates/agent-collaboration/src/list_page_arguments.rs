@@ -1,9 +1,9 @@
 //! The paging and scope options the list commands share, turned into Central's own values.
 use clap::{Args, ValueEnum};
-use collaboration_client::protocol::workspace_list_tools::{
+use collaboration_client::switchboard_workspace_ports::workspace_list_tools::{
     AreaId, ChangePosition, ListCursor, ListOrder, PageLimit, PostScope,
 };
-use collaboration_client::protocol::workspace_tools::ThreadId;
+use collaboration_client::switchboard_workspace_ports::workspace_tools::ThreadId;
 
 /// The end a list starts from.
 #[derive(Clone, Copy, ValueEnum)]

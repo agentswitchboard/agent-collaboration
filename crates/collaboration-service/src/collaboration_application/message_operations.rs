@@ -2,13 +2,13 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use central_tool_port::MessageCallerRefusal;
-use collaboration_protocol::message_tools::{
+use router_clock::RuntimeClock;
+use switchboard_coordination_ports::message_tools::{
     AdmittedLocalSession, DirectMessageWrite, MachineId, MessageOperationFuture,
     MessageSendOutcome, MessageToolRefusal, MessageUnitPort, MessageWriteStatus, PostText,
     RequestId, SessionId, SessionRef,
 };
-use collaboration_protocol::message_tools::{MessageInboxPage, MessageInboxRead};
-use router_clock::RuntimeClock;
+use switchboard_coordination_ports::message_tools::{MessageInboxPage, MessageInboxRead};
 
 /// The W1 directory adapter reports what it knows about one exact session ID on this Mac.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

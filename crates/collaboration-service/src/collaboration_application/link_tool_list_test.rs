@@ -1,13 +1,13 @@
 //! `thread_list`, `post_list` and `post_search`: each is one immediate List with the caller's
 //! scope, cursor and limit passed to Central unchanged.
 use central_tool_port::{CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest};
-use collaboration_protocol::workspace_list_tools::{
+use hegel::generators as gs;
+use serde_json::{Value, json};
+use switchboard_workspace_ports::workspace_list_tools::{
     AreaId, AreaListArguments, ChangePosition, ListCursor, ListOrder, PageLimit, PostListArguments,
     PostScope, PostSearchArguments, SearchQuery, ThreadListArguments,
 };
-use collaboration_protocol::workspace_tools::WorkspaceId;
-use hegel::generators as gs;
-use serde_json::{Value, json};
+use switchboard_workspace_ports::workspace_tools::WorkspaceId;
 
 use super::test_fixture::{
     CALLER, admitted_caller, draw_answer, draw_id, expected_result, link_tools, read_answers, run,

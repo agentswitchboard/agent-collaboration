@@ -10,8 +10,8 @@ use collaboration_client::central_tool_port::{
     CentralSubmission, CentralToolPayload, ItemRef, RemovedField, WorkspaceOperation,
     WorkspaceRequest,
 };
-use collaboration_client::protocol::link_tool_result::LinkToolOutput;
-use collaboration_client::protocol::message_tools::{SessionId, SessionRef};
+use collaboration_client::switchboard_coordination_ports::message_tools::{SessionId, SessionRef};
+use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToolOutput;
 use collaboration_mcp::test_support::ServedCollaborationApi;
 use collaboration_service::{
     ApplicationFixture, FakeCentralToolPort, ScriptedCentralOutcome,

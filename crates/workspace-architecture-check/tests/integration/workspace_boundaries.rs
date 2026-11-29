@@ -190,7 +190,7 @@ const APPROVAL_HOLDER: (&str, &[&str]) = (
     ],
 );
 
-const PURE_CRATES: [(&str, &[&str]); 9] = [
+const PURE_CRATES: [(&str, &[&str]); 11] = [
     ("workspace-ids", &[]),
     (
         "workspace-model",
@@ -215,6 +215,14 @@ const PURE_CRATES: [(&str, &[&str]); 9] = [
     (
         "central-tool-port",
         &["central-link-protocol", "workspace-ids", "workspace-model"],
+    ),
+    (
+        "switchboard-coordination-ports",
+        &["central-tool-port", "workspace-ids", "workspace-model"],
+    ),
+    (
+        "switchboard-workspace-ports",
+        &["central-tool-port", "workspace-ids", "workspace-model"],
     ),
     ("central-storage", &[]),
     ("state-machine-core", &[]),
@@ -243,6 +251,7 @@ fn is_collaboration(name: &str) -> bool {
         || name.starts_with("fleet-")
         || name.starts_with("workspace-")
         || name.starts_with("central-")
+        || name.starts_with("switchboard-")
         || matches!(name, "agent-collaboration" | "agent-automation")
 }
 pub(super) fn is_effectful(name: &str) -> bool {

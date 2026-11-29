@@ -1,12 +1,12 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
-use collaboration_protocol::message_tools::{
-    AdmittedLocalSession, MessageOperationFuture, SessionId,
-};
 use collaboration_service::collaboration_application::message_operations::{
     MessageCallerAdmission, MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission,
 };
 use router_clock::RuntimeClock;
+use switchboard_coordination_ports::message_tools::{
+    AdmittedLocalSession, MessageOperationFuture, SessionId,
+};
 use switchboard_message_custody::{
     custody_task::{CustodyEventSink, CustodyTaskEvent},
     recipient_sessions::{
@@ -174,7 +174,7 @@ pub(super) fn v0_message_admission(
 
 #[cfg(test)]
 pub(crate) fn v0_message_admission_for_test(
-    machine_id: collaboration_protocol::message_tools::MachineId,
+    machine_id: switchboard_coordination_ports::message_tools::MachineId,
     directory: Arc<dyn RecipientSessionDirectory>,
     clock: Arc<dyn RuntimeClock>,
 ) -> V0MessageAdmission {

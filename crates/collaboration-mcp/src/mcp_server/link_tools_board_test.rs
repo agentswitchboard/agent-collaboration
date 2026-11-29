@@ -1,9 +1,9 @@
 //! `thread_create`, `thread_join` and `area_list` over MCP: each is a success only for
 //! Central's done answer, and removed or bad input is refused before Central.
 use central_tool_port::{CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest};
-use collaboration_protocol::thread_write_tools::{MemberRole, PostText, ResourceName};
-use collaboration_protocol::workspace_list_tools::{ListCursor, ListOrder, PageLimit};
 use serde_json::{Value, json};
+use switchboard_workspace_ports::thread_write_tools::{MemberRole, PostText, ResourceName};
+use switchboard_workspace_ports::workspace_list_tools::{ListCursor, ListOrder, PageLimit};
 
 use super::test_fixture::{
     READER, WORKSPACE, assert_refused_before_central, assert_success_only_for_done, with, without,
@@ -200,7 +200,9 @@ fn trail_args() -> Value {
 
 #[tokio::test]
 async fn work_trail_add_is_a_success_only_for_central_s_done_answer() {
-    use collaboration_protocol::work_trail_write_tools::{TrailTag, TrailText, WorkLogCategory};
+    use switchboard_workspace_ports::work_trail_write_tools::{
+        TrailTag, TrailText, WorkLogCategory,
+    };
     assert_success_only_for_done(
         "work_trail_add",
         trail_args(),
@@ -260,7 +262,7 @@ async fn work_trail_add_refuses_removed_invalid_and_unadmitted_input_before_cent
 
 #[tokio::test]
 async fn inbox_fetch_is_a_success_only_for_central_s_done_answer() {
-    use collaboration_protocol::inbox_tools::{ChangePosition, PageLimit};
+    use switchboard_workspace_ports::inbox_tools::{ChangePosition, PageLimit};
     assert_success_only_for_done(
         "inbox_fetch",
         json!({"callerSessionId":READER,"workspaceId":WORKSPACE,"after":4,"limit":20}),
@@ -281,7 +283,7 @@ async fn inbox_fetch_is_a_success_only_for_central_s_done_answer() {
 
 #[tokio::test]
 async fn inbox_acknowledge_is_a_success_only_for_central_s_done_answer() {
-    use collaboration_protocol::inbox_tools::{ChangePosition, ReadScope};
+    use switchboard_workspace_ports::inbox_tools::{ChangePosition, ReadScope};
     assert_success_only_for_done(
         "inbox_acknowledge",
         json!({"callerSessionId":READER,"workspaceId":WORKSPACE,

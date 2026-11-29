@@ -1,16 +1,16 @@
 //! `request_status` (#16): one status read of the admitted caller's own write, in the
-//! workspace it names or else the organization, returned unchanged with its wording.
+//! workspace it names, returned unchanged with its wording.
 use std::sync::Arc;
 
 use central_tool_port::{
     LinkRefusal, MessageCallerRefusal, MessageFrontRefusal, MessageWriteRefusal, RequestEndReason,
     RequestId, RequestScope, RequestStatus,
 };
-use collaboration_protocol::link_tool_result::LinkToolResult;
-use collaboration_protocol::outgoing_write_tools::RequestStatusArguments;
-use collaboration_protocol::workspace_tools::WorkspaceId;
 use hegel::generators as gs;
 use serde_json::json;
+use switchboard_workspace_ports::link_tool_result::LinkToolResult;
+use switchboard_workspace_ports::outgoing_write_tools::RequestStatusArguments;
+use switchboard_workspace_ports::workspace_tools::WorkspaceId;
 
 use super::test_fixture::{CALLER, admitted_caller, draw_id, link_tools, run, workspace_reply};
 use crate::{FakeCentralToolPort, RecordedStatusRead, ScriptedStatusOutcome};
@@ -58,14 +58,12 @@ fn statuses() -> Vec<(ScriptedStatusOutcome, bool)> {
 }
 
 #[hegel::test(test_cases = 100)]
-fn request_status_reads_the_caller_s_write_in_the_named_scope_and_returns_it_unchanged(
+fn request_status_reads_the_caller_s_write_in_its_workspace_and_returns_it_unchanged(
     case: hegel::TestCase,
 ) {
     // Arrange
     let request: RequestId = draw_id(&case, "019f0000-0000-7000-8020");
-    let workspace: Option<WorkspaceId> = case
-        .draw(gs::booleans())
-        .then(|| draw_id(&case, "019f0000-0000-7000-8021"));
+    let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8021");
     let all = statuses();
     let pick = case.draw(
         gs::integers::<usize>()
@@ -84,7 +82,7 @@ fn request_status_reads_the_caller_s_write_in_the_named_scope_and_returns_it_unc
     let output = run(link_tools(port.clone()).request_status(input));
 
     // Assert
-    let scope = workspace.map_or(RequestScope::Organization, RequestScope::Workspace);
+    let scope = RequestScope::Workspace(workspace);
     assert_eq!(
         port.status_reads(),
         vec![RecordedStatusRead {
@@ -121,7 +119,7 @@ fn not_found_and_unavailable_are_worded_apart_and_each_names_the_request() {
     let input = || RequestStatusArguments {
         caller_session_id: CALLER.parse().unwrap(),
         request_id: request.clone(),
-        workspace_id: None,
+        workspace_id: "019a0000-0000-7000-8000-000000000094".parse().unwrap(),
     };
 
     // Act
@@ -133,7 +131,7 @@ fn not_found_and_unavailable_are_worded_apart_and_each_names_the_request() {
     assert_eq!(
         not_found.text,
         format!(
-            "Not found: you have no write with request {request} in this scope. Check the requestId; pass workspaceId for a workspace write and omit it for a direct message."
+            "Not found: you have no write with request {request} in this scope. Check the requestId and the workspace it was written to."
         )
     );
     assert_eq!(
@@ -162,7 +160,7 @@ fn readiness_then_the_caller_are_checked_before_any_status_read() {
     let input = |caller: &str| RequestStatusArguments {
         caller_session_id: caller.parse().unwrap(),
         request_id: "019a0000-0000-7000-8000-000000000093".parse().unwrap(),
-        workspace_id: None,
+        workspace_id: "019a0000-0000-7000-8000-000000000094".parse().unwrap(),
     };
 
     // Act

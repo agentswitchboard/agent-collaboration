@@ -1,15 +1,15 @@
 //! Shared HTTP and Unix MCP routes for direct sends, sender status, and the recipient inbox.
-use collaboration_protocol::message_tools::{
+use rmcp::{handler::server::tool::schema_for_type, model::ContentBlock, schemars};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use switchboard_coordination_ports::message_tools::{
     MESSAGE_INBOX_DESCRIPTION, MessageInboxArguments, MessageInboxPage, message_inbox_text,
 };
-use collaboration_protocol::message_tools::{
+use switchboard_coordination_ports::message_tools::{
     MESSAGE_SEND_DESCRIPTION, MESSAGE_STATUS_DESCRIPTION, MessageSendArguments, MessageSendOutcome,
     MessageStatusArguments, MessageToolRefusal, MessageToolResult, MessageWriteStatus, PostText,
     RequestId, SessionId, SessionRef, message_send_text, message_status_text,
 };
-use rmcp::{handler::server::tool::schema_for_type, model::ContentBlock, schemars};
-use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
-use serde_json::Value;
 
 use super::{
     CallToolResult, CollaborationMcpServer, McpToolOutput, Parameters, tool, tool_router,

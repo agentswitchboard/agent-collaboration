@@ -52,6 +52,7 @@ futures-util.workspace = true
 message-board = { path = "../message-board", version = "0.1.20" }
 chrono.workspace = true
 collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }
+switchboard-coordination-ports.workspace = true
 claude-code-peer-messaging = { path = "../claude-code-peer-messaging", version = "0.1.37" }
 collaboration-service = { path = "../collaboration-service", version = "0.1.14" }
 collaboration-mcp = { path = "../collaboration-mcp", version = "0.1.30" }

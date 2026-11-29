@@ -1,16 +1,16 @@
 //! Each Central-backed tool's inputs mapped to its one request: no lookups, no extra calls.
 use central_tool_port::{ItemRef, ListQuery, RequestId, WorkspaceOperation, WorkspaceRequest};
-use collaboration_protocol::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
-use collaboration_protocol::thread_write_tools::{
+use switchboard_workspace_ports::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
+use switchboard_workspace_ports::thread_write_tools::{
     ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
     ThreadResolveArguments,
 };
-use collaboration_protocol::work_trail_write_tools::WorkTrailAddArguments;
-use collaboration_protocol::workspace_list_tools::{
+use switchboard_workspace_ports::work_trail_write_tools::WorkTrailAddArguments;
+use switchboard_workspace_ports::workspace_list_tools::{
     AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
     WorkTrailShowArguments, WorkspaceListArguments,
 };
-use collaboration_protocol::workspace_tools::{
+use switchboard_workspace_ports::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments, WorkspaceId,
 };
 

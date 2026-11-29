@@ -6,13 +6,13 @@ use central_tool_port::{
     CentralSubmission, LinkRefusal, MessageFrontRefusal, MessageWriteRefusal, PendingPostState,
     PendingThreadPost, RefusalReason, RequestEndReason,
 };
-use collaboration_protocol::outgoing_write_tools::{OwnPendingPosts, PostId, PostText};
-use collaboration_protocol::workspace_list_tools::{
-    ChangePosition, ListCursor, ListOrder, PageLimit, PostListArguments, PostScope,
-};
-use collaboration_protocol::workspace_tools::{ThreadId, ThreadShowArguments, WorkspaceId};
 use hegel::generators as gs;
 use serde_json::{Value, json};
+use switchboard_workspace_ports::outgoing_write_tools::{OwnPendingPosts, PostId, PostText};
+use switchboard_workspace_ports::workspace_list_tools::{
+    ChangePosition, ListCursor, ListOrder, PageLimit, PostListArguments, PostScope,
+};
+use switchboard_workspace_ports::workspace_tools::{ThreadId, ThreadShowArguments, WorkspaceId};
 
 use super::test_fixture::{CALLER, admitted_caller, draw_id, link_tools, run, workspace_reply};
 use crate::{FakeCentralToolPort, RecordedPendingRead};

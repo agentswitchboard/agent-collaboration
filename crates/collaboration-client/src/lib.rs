@@ -4,6 +4,10 @@
 pub use central_tool_port;
 /// Shared request, result, identity and schema definitions used by the service.
 pub use collaboration_protocol as protocol;
+/// The message unit's port and the direct-message tools' contracts.
+pub use switchboard_coordination_ports;
+/// The workspace and board tool contracts and the one result every Central-backed tool returns.
+pub use switchboard_workspace_ports;
 /// Message-board request, result and validated domain types.
 pub mod board {
     pub use message_board::*;

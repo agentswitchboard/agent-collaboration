@@ -8,10 +8,10 @@ use central_tool_port::{
     CentralToolPayload, ItemRef, LinkRefusal, MessageCallerRefusal, MessageFrontRefusal,
     WorkspaceOperation, WorkspaceRequest,
 };
-use collaboration_protocol::link_tool_result::LinkToolResult;
-use collaboration_protocol::message_tools::SessionId;
-use collaboration_protocol::workspace_tools::{ThreadId, ThreadShowArguments, WorkspaceId};
 use serde_json::json;
+use switchboard_coordination_ports::message_tools::SessionId;
+use switchboard_workspace_ports::link_tool_result::LinkToolResult;
+use switchboard_workspace_ports::workspace_tools::{ThreadId, ThreadShowArguments, WorkspaceId};
 
 use super::LinkToolOperations;
 use super::test_fixture::{

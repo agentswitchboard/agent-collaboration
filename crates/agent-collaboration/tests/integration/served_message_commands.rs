@@ -7,7 +7,7 @@ use std::{
 };
 
 use collaboration_client::central_tool_port::MessageCallerRefusal;
-use collaboration_client::protocol::message_tools::{
+use collaboration_client::switchboard_coordination_ports::message_tools::{
     AdmittedLocalSession, DirectMessageWrite, MessageInboxAcknowledgment, MessageInboxPage,
     MessageInboxRead, MessageOperationFuture, MessageSendOutcome, MessageToolRefusal,
     MessageToolResult, MessageUnitPort, MessageWriteStatus, RequestId, SessionId,

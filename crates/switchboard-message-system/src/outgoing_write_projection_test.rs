@@ -111,7 +111,7 @@ fn a_direct_message_is_no_thread_post_and_an_unshowable_account_is_refused() {
     // Arrange
     let direct = PendingWrite {
         target: OutboxWriteTarget::Session {
-            to: collaboration_protocol::message_tools::SessionRef {
+            to: switchboard_coordination_ports::message_tools::SessionRef {
                 machine_id: MACHINE.parse().unwrap(),
                 session_id: SESSION.parse().unwrap(),
             },

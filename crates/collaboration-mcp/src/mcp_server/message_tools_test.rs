@@ -5,15 +5,15 @@ use std::{
 };
 
 use central_tool_port::MessageCallerRefusal;
-use collaboration_protocol::message_tools::{
-    AdmittedLocalSession, DirectMessageWrite, MachineId, MessageDeliveryObservation,
-    MessageInboxAcknowledgment, MessageInboxRead, MessageOperationFuture, MessageUnitPort,
-    Timestamp,
-};
 use collaboration_service::collaboration_application::message_operations::{
     MessageOperations, MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission,
 };
 use serde_json::json;
+use switchboard_coordination_ports::message_tools::{
+    AdmittedLocalSession, DirectMessageWrite, MachineId, MessageDeliveryObservation,
+    MessageInboxAcknowledgment, MessageInboxRead, MessageOperationFuture, MessageUnitPort,
+    Timestamp,
+};
 
 use super::*;
 use crate::api_test_harness::{ServedApi, api_config, test_identity};

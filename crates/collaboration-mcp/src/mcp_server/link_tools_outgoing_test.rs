@@ -7,9 +7,9 @@ use central_tool_port::{
     CentralSubmission, CentralToolPayload, LinkRefusal, RequestScope, RequestStatus,
     WorkspaceOperation, WorkspaceRequest,
 };
-use collaboration_protocol::thread_write_tools::PostText;
 use collaboration_service::{FakeCentralToolPort, RecordedStatusRead};
 use serde_json::{Value, json};
+use switchboard_workspace_ports::thread_write_tools::PostText;
 
 use super::test_fixture::{
     READER, WORKSPACE, admitted_reader, assert_refused_before_central, serve, text_of, with,
@@ -126,9 +126,7 @@ async fn request_status_that_found_the_write_is_a_success_and_an_unreadable_one_
 
     // Act
     let not_found = served.call_tool("request_status", status_args()).await;
-    let unavailable = served
-        .call_tool("request_status", without(&status_args(), "workspaceId"))
-        .await;
+    let unavailable = served.call_tool("request_status", status_args()).await;
 
     // Assert
     assert_ne!(not_found.is_error, Some(true), "{not_found:?}");
@@ -153,7 +151,7 @@ async fn request_status_that_found_the_write_is_a_success_and_an_unreadable_one_
             RecordedStatusRead {
                 caller: admitted_reader(),
                 request_id: REQUEST.parse().unwrap(),
-                scope: RequestScope::Organization,
+                scope: RequestScope::Workspace(WORKSPACE.parse().unwrap()),
             },
         ]
     );
@@ -178,6 +176,10 @@ async fn request_status_refuses_removed_invalid_and_unadmitted_input_before_any_
         ),
         (
             without(&args, "requestId"),
+            json!({"kind":"invalidArguments"}),
+        ),
+        (
+            without(&args, "workspaceId"),
             json!({"kind":"invalidArguments"}),
         ),
         (

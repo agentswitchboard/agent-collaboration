@@ -7,7 +7,6 @@ use std::{
 };
 
 use central_tool_port::{CentralSubmission, CentralToolPayload, LinkRefusal, MessageFrontRefusal};
-use collaboration_protocol::message_tools::{SessionId, SessionRef};
 use collaboration_service::FakeCentralToolPort;
 use collaboration_service::collaboration_application::link_tool_operations::LinkToolOperations;
 use collaboration_service::collaboration_application::message_operations::{
@@ -15,6 +14,7 @@ use collaboration_service::collaboration_application::message_operations::{
 };
 use rmcp::model::ContentBlock;
 use serde_json::{Value, json};
+use switchboard_coordination_ports::message_tools::{SessionId, SessionRef};
 
 use crate::api_test_harness::{ServedApi, api_config, test_identity};
 

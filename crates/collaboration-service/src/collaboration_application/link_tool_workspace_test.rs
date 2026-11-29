@@ -1,11 +1,11 @@
 //! `workspace_list`: one immediate List of the workspace directory, naming no workspace.
 use central_tool_port::{CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest};
-use collaboration_protocol::workspace_list_tools::{
-    ListCursor, ListOrder, PageLimit, WorkspaceListArguments,
-};
-use collaboration_protocol::workspace_tools::WorkspaceId;
 use hegel::generators as gs;
 use serde_json::json;
+use switchboard_workspace_ports::workspace_list_tools::{
+    ListCursor, ListOrder, PageLimit, WorkspaceListArguments,
+};
+use switchboard_workspace_ports::workspace_tools::WorkspaceId;
 
 use super::test_fixture::{
     CALLER, admitted_caller, draw_answer, draw_id, expected_result, link_tools, read_answers, run,

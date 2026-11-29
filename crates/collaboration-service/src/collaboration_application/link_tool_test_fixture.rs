@@ -9,12 +9,12 @@ use std::{
 use central_tool_port::{
     CentralSubmission, LinkRefusal, MessageFrontRefusal, ReplyPayload, WorkspaceReply,
 };
-use collaboration_protocol::link_tool_result::LinkToolResult;
-use collaboration_protocol::message_tools::{SessionId, SessionRef};
-use collaboration_protocol::workspace_tools::WorkspaceId;
 use hegel::generators as gs;
 use router_clock::ManualClock;
 use serde_json::{Value, json};
+use switchboard_coordination_ports::message_tools::{SessionId, SessionRef};
+use switchboard_workspace_ports::link_tool_result::LinkToolResult;
+use switchboard_workspace_ports::workspace_tools::WorkspaceId;
 
 use super::LinkToolOperations;
 use crate::FakeCentralToolPort;

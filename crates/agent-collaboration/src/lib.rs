@@ -31,8 +31,12 @@ pub fn command_help() -> String {
         "  events listen --endpoint ID --session ID --attach [--timeout-seconds 60]\n",
         "  events listen --endpoint ID --session ID --attach [--timeout-seconds 60]\n  events observe --endpoint ID --session ID --attach [--timeout-seconds 60] [--max-events 256] [--max-bytes 262144] [--after-sequence N --epoch N]\n",
     );
-    help.push_str(collaboration_client::protocol::message_tools::MESSAGE_CLI_HELP);
-    help.push_str(collaboration_client::protocol::workspace_tools::WORKSPACE_CLI_HELP);
+    help.push_str(
+        collaboration_client::switchboard_coordination_ports::message_tools::MESSAGE_CLI_HELP,
+    );
+    help.push_str(
+        collaboration_client::switchboard_workspace_ports::workspace_tools::WORKSPACE_CLI_HELP,
+    );
     help
 }
 

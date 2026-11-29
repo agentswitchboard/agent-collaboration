@@ -1,9 +1,9 @@
 //! `project_show` and `post_show`: each is one immediate Show of its item.
 use central_tool_port::{CentralToolPayload, ItemRef, WorkspaceOperation, WorkspaceRequest};
-use collaboration_protocol::workspace_tools::{
+use serde_json::json;
+use switchboard_workspace_ports::workspace_tools::{
     PostId, PostShowArguments, ProjectId, ProjectShowArguments, WorkspaceId,
 };
-use serde_json::json;
 
 use super::test_fixture::{
     CALLER, admitted_caller, draw_answer, draw_id, expected_result, link_tools, read_answers, run,

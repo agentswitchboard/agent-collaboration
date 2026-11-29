@@ -2,7 +2,7 @@ use std::{os::unix::fs::PermissionsExt as _, path::Path, sync::Arc};
 
 
 use central_tool_port::MessageFrontRefusal;
-use collaboration_protocol::message_tools::{MessageSendOutcome, MessageToolRefusal, MessageToolResult};
+use switchboard_coordination_ports::message_tools::{MessageSendOutcome, MessageToolRefusal, MessageToolResult};
 use router_clock::ManualClock;
 use serde_json::{Value, json};
 use switchboard_machine_core_store::MACHINE_LOCAL_DATABASE;

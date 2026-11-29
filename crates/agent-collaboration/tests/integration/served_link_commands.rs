@@ -11,10 +11,10 @@ use collaboration_client::central_tool_port::{
     CentralSubmission, CentralToolPayload, ItemRef, ListQuery, RemovedField, WorkspaceOperation,
     WorkspaceRequest,
 };
-use collaboration_client::protocol::link_tool_result::LinkToolOutput;
-use collaboration_client::protocol::message_tools::{SessionId, SessionRef};
-use collaboration_client::protocol::thread_write_tools::PostText;
-use collaboration_client::protocol::workspace_list_tools::{
+use collaboration_client::switchboard_coordination_ports::message_tools::{SessionId, SessionRef};
+use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToolOutput;
+use collaboration_client::switchboard_workspace_ports::thread_write_tools::PostText;
+use collaboration_client::switchboard_workspace_ports::workspace_list_tools::{
     ChangePosition, ListCursor, ListOrder, PageLimit, PostScope, SearchQuery, TrailTag,
 };
 use collaboration_mcp::test_support::ServedCollaborationApi;

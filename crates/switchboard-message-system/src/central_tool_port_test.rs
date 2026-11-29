@@ -4,7 +4,7 @@ use central_tool_port::{
     LinkRefusal, RequestId, SendMessageRequest, WorkspaceOperation, WorkspaceReply,
     WorkspaceRequest, WorkspaceResult,
 };
-use collaboration_protocol::message_tools::SessionRef;
+use switchboard_coordination_ports::message_tools::SessionRef;
 use switchboard_message_custody::custody_submission::{
     Submission, SubmissionPayload, SubmitRefusal,
 };

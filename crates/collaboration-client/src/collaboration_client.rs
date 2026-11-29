@@ -6,10 +6,6 @@
 use crate::api_connection::{
     ApiConnection, DEFAULT_CALL_TIMEOUT, ToolAnswer, rejection_from_tool_failure,
 };
-use collaboration_protocol::message_tools::{
-    MessageInboxArguments, MessageInboxPage, MessageSendArguments, MessageSendOutcome,
-    MessageStatusArguments, MessageToolResult, MessageWriteStatus,
-};
 use collaboration_protocol::{
     EndpointInventory, MachineLabel, SERVICE_MANIFEST_VERSION, SchemaDigest, ServiceManifest,
     UuidIdentity,
@@ -20,6 +16,10 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     sync::Arc,
+};
+use switchboard_coordination_ports::message_tools::{
+    MessageInboxArguments, MessageInboxPage, MessageSendArguments, MessageSendOutcome,
+    MessageStatusArguments, MessageToolResult, MessageWriteStatus,
 };
 use tokio::net::UnixStream;
 

@@ -2,10 +2,12 @@
 use std::ffi::OsString;
 
 use clap::{Args, Parser, Subcommand};
-use collaboration_client::protocol::outgoing_write_tools::{RequestId, RequestStatusArguments};
-use collaboration_client::protocol::workspace_tools::WorkspaceId;
+use collaboration_client::switchboard_workspace_ports::outgoing_write_tools::{
+    RequestId, RequestStatusArguments,
+};
+use collaboration_client::switchboard_workspace_ports::workspace_tools::WorkspaceId;
 
-use collaboration_client::protocol::link_tool_result::LinkToolArguments;
+use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToolArguments;
 
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
@@ -38,9 +40,9 @@ enum RequestCommand {
 #[derive(Args)]
 struct StatusArguments {
     request_id: RequestId,
-    /// The workspace a workspace write went to; omit it for a direct message.
+    /// The workspace the write went to.
     #[arg(long)]
-    workspace_id: Option<WorkspaceId>,
+    workspace_id: WorkspaceId,
 }
 
 /// Runs one request command through the collaboration API socket and returns the exit code.

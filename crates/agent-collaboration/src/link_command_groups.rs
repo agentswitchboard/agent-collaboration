@@ -7,7 +7,7 @@
 use std::ffi::OsString;
 
 use collaboration_client::central_tool_port::RemovedField;
-use collaboration_client::protocol::link_tool_result::LinkToolOutput;
+use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToolOutput;
 
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::print_output;

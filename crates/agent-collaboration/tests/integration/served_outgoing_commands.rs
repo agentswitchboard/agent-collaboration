@@ -6,9 +6,9 @@ use collaboration_client::central_tool_port::{
     CentralToolPayload, RemovedField, RequestScope, RequestStatus, WorkspaceOperation,
     WorkspaceRequest,
 };
-use collaboration_client::protocol::link_tool_result::LinkToolOutput;
-use collaboration_client::protocol::message_tools::SessionRef;
-use collaboration_client::protocol::thread_write_tools::{Addressee, PostText};
+use collaboration_client::switchboard_coordination_ports::message_tools::SessionRef;
+use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToolOutput;
+use collaboration_client::switchboard_workspace_ports::thread_write_tools::{Addressee, PostText};
 use collaboration_mcp::test_support::ServedCollaborationApi;
 use collaboration_service::{
     ApplicationFixture, FakeCentralToolPort, RecordedStatusRead,
@@ -68,7 +68,8 @@ async fn cli_thread_post_sends_the_body_and_addressees_under_the_given_request_i
 }
 
 #[tokio::test]
-async fn cli_request_status_reads_the_scope_it_names_and_exits_three_only_when_unreadable() {
+async fn cli_request_status_reads_its_workspace_requires_one_and_exits_three_only_when_unreadable()
+{
     // Arrange
     let directory = tempfile::tempdir_in("/tmp").unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -110,7 +111,13 @@ async fn cli_request_status_reads_the_scope_it_names_and_exits_three_only_when_u
         ],
     )
     .await;
-    let organization = run_cli(path, READER, &["request", "status", REQUEST]).await;
+    let unavailable = run_cli(
+        path,
+        READER,
+        &["request", "status", REQUEST, "--workspace-id", WORKSPACE],
+    )
+    .await;
+    let without_workspace = run_cli(path, READER, &["request", "status", REQUEST, "--json"]).await;
     let removed = run_cli(
         path,
         READER,
@@ -132,11 +139,20 @@ async fn cli_request_status_reads_the_scope_it_names_and_exits_three_only_when_u
         in_workspace["result"],
         json!({"state":"status","requestId":REQUEST,"status":{"state":"notFound"}})
     );
-    assert_eq!(organization.0, Some(3), "an unreadable status exits 3");
+    assert_eq!(unavailable.0, Some(3), "an unreadable status exits 3");
     assert!(
-        String::from_utf8(organization.1)
+        String::from_utf8(unavailable.1)
             .unwrap()
             .starts_with("Status unavailable:"),
+    );
+    assert_eq!(
+        without_workspace.0,
+        Some(2),
+        "a missing workspace is a usage error"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&without_workspace.1).unwrap()["error"]["kind"],
+        json!("invalidField")
     );
     assert_eq!(removed.0, Some(3));
     assert_eq!(
@@ -158,10 +174,10 @@ async fn cli_request_status_reads_the_scope_it_names_and_exits_three_only_when_u
             RecordedStatusRead {
                 caller,
                 request_id: REQUEST.parse().unwrap(),
-                scope: RequestScope::Organization,
+                scope: RequestScope::Workspace(WORKSPACE.parse().unwrap()),
             },
         ],
-        "the removed flag read nothing"
+        "a missing workspace and the removed flag read nothing"
     );
     api.stop().await.unwrap();
 }

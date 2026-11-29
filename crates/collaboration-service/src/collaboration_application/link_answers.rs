@@ -7,10 +7,10 @@ use central_tool_port::{
     MessageCallerRefusal, MessageFrontRefusal, RemovedField, ReplyPayload, WorkspaceAnswer,
     WorkspaceReply, WorkspaceResult,
 };
-use collaboration_protocol::link_tool_result::{LinkToolOutput, LinkToolResult};
-use collaboration_protocol::outgoing_write_tools::OwnPendingPosts;
 use item_wording::{inbox_text, item_view_text, marked_text, page_text};
 use outgoing_wording::{own_pending_posts_text, request_status_text};
+use switchboard_workspace_ports::link_tool_result::{LinkToolOutput, LinkToolResult};
+use switchboard_workspace_ports::outgoing_write_tools::OwnPendingPosts;
 use workspace_refusal_wording::{mail_refusal, workspace_refusal};
 
 #[path = "link_answers_items.rs"]

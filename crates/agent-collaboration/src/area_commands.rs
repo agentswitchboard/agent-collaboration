@@ -2,10 +2,10 @@
 use std::ffi::OsString;
 
 use clap::{Args, Parser, Subcommand};
-use collaboration_client::protocol::workspace_list_tools::AreaListArguments;
-use collaboration_client::protocol::workspace_tools::WorkspaceId;
+use collaboration_client::switchboard_workspace_ports::workspace_list_tools::AreaListArguments;
+use collaboration_client::switchboard_workspace_ports::workspace_tools::WorkspaceId;
 
-use collaboration_client::protocol::link_tool_result::LinkToolArguments;
+use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToolArguments;
 
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};

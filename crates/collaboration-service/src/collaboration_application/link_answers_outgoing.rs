@@ -4,8 +4,8 @@ use central_tool_port::{
     MessageWriteRefusal, PendingPostState, PendingThreadPost, RequestEndReason, RequestId,
     RequestStatus,
 };
-use collaboration_protocol::link_tool_result::LinkToolResult;
-use collaboration_protocol::outgoing_write_tools::OwnPendingPosts;
+use switchboard_workspace_ports::link_tool_result::LinkToolResult;
+use switchboard_workspace_ports::outgoing_write_tools::OwnPendingPosts;
 
 use super::{Wording, link_tool_text, mail_refusal, refusal_wording, workspace_refusal};
 
@@ -41,7 +41,7 @@ pub(super) fn request_status_text(request_id: &RequestId, status: &RequestStatus
         }
         RequestStatus::NotFound => Wording::new(
             format!("Not found: you have no write with request {request_id} in this scope"),
-            "Check the requestId; pass workspaceId for a workspace write and omit it for a direct message.",
+            "Check the requestId and the workspace it was written to.",
         )
         .sentence(),
         RequestStatus::StatusUnavailable => Wording::new(

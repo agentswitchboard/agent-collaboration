@@ -1394,6 +1394,7 @@ dependencies = [
  "sqlx",
  "state-machine-core",
  "switchboard-central-link",
+ "switchboard-coordination-ports",
  "switchboard-link-lease",
  "switchboard-machine-core-store",
  "switchboard-machine-enrollment",
@@ -1823,6 +1824,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "switchboard-coordination-ports",
+ "switchboard-workspace-ports",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1887,8 +1890,10 @@ dependencies = [
  "serde_json",
  "session-event-model",
  "sqlx",
+ "switchboard-coordination-ports",
  "switchboard-session-events",
  "switchboard-session-store",
+ "switchboard-workspace-ports",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1904,9 +1909,6 @@ name = "collaboration-protocol"
 version = "0.1.169"
 dependencies = [
  "agent-automation",
- "base64 0.22.1",
- "central-link-protocol",
- "central-tool-port",
  "chrono",
  "collaboration-mail-protocol",
  "fleet-identity-protocol",
@@ -1919,10 +1921,10 @@ dependencies = [
  "serde_json_canonicalizer",
  "session-event-model",
  "sha2 0.10.9",
+ "switchboard-coordination-ports",
+ "switchboard-workspace-ports",
  "thiserror 2.0.18",
  "uuid",
- "workspace-ids",
- "workspace-model",
 ]
 
 [[package]]
@@ -1991,8 +1993,10 @@ dependencies = [
  "session-event-model",
  "sqlx",
  "state-machine-core",
+ "switchboard-coordination-ports",
  "switchboard-session-events",
  "switchboard-session-store",
+ "switchboard-workspace-ports",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -6132,6 +6136,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchboard-coordination-ports"
+version = "0.1.169"
+dependencies = [
+ "base64 0.22.1",
+ "central-tool-port",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "workspace-ids",
+ "workspace-model",
+]
+
+[[package]]
 name = "switchboard-harness-contracts"
 version = "0.1.169"
 dependencies = [
@@ -6256,7 +6273,6 @@ version = "0.1.169"
 dependencies = [
  "central-link-protocol",
  "central-tool-port",
- "collaboration-protocol",
  "futures-util",
  "hegeltest",
  "router-clock",
@@ -6264,6 +6280,7 @@ dependencies = [
  "serde",
  "state-machine-core",
  "switchboard-central-link",
+ "switchboard-coordination-ports",
  "switchboard-link-lease",
  "switchboard-machine-core-store",
  "switchboard-machine-enrollment",
@@ -6348,6 +6365,18 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+]
+
+[[package]]
+name = "switchboard-workspace-ports"
+version = "0.1.169"
+dependencies = [
+ "central-tool-port",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "workspace-ids",
+ "workspace-model",
 ]
 
 [[package]]

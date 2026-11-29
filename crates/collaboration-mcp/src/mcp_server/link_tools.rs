@@ -4,36 +4,38 @@
 use std::future::Future;
 
 use central_tool_port::LinkRefusal;
-use collaboration_protocol::inbox_tools::{
+use collaboration_service::collaboration_application::link_answers::link_tool_output;
+use rmcp::{handler::server::tool::schema_for_type, model::ContentBlock, schemars};
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
+use switchboard_workspace_ports::inbox_tools::{
     INBOX_ACKNOWLEDGE_DESCRIPTION, INBOX_FETCH_DESCRIPTION, InboxAcknowledgeArguments,
     InboxFetchArguments,
 };
-use collaboration_protocol::link_tool_result::{LinkToolArguments, LinkToolOutput, LinkToolResult};
-use collaboration_protocol::outgoing_write_tools::{
+use switchboard_workspace_ports::link_tool_result::{
+    LinkToolArguments, LinkToolOutput, LinkToolResult,
+};
+use switchboard_workspace_ports::outgoing_write_tools::{
     REQUEST_STATUS_DESCRIPTION, RequestStatusArguments,
 };
-use collaboration_protocol::thread_write_tools::{
+use switchboard_workspace_ports::thread_write_tools::{
     THREAD_CREATE_DESCRIPTION, THREAD_JOIN_DESCRIPTION, THREAD_LEAVE_DESCRIPTION,
     THREAD_POST_DESCRIPTION, THREAD_RESOLVE_DESCRIPTION, ThreadCreateArguments,
     ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
 };
-use collaboration_protocol::work_trail_write_tools::{
+use switchboard_workspace_ports::work_trail_write_tools::{
     WORK_TRAIL_ADD_DESCRIPTION, WorkTrailAddArguments,
 };
-use collaboration_protocol::workspace_list_tools::{
+use switchboard_workspace_ports::workspace_list_tools::{
     AREA_LIST_DESCRIPTION, AreaListArguments, POST_LIST_DESCRIPTION, POST_SEARCH_DESCRIPTION,
     PostListArguments, PostSearchArguments, THREAD_LIST_DESCRIPTION, ThreadListArguments,
     WORK_TRAIL_SHOW_DESCRIPTION, WORKSPACE_LIST_DESCRIPTION, WorkTrailShowArguments,
     WorkspaceListArguments,
 };
-use collaboration_protocol::workspace_tools::{
+use switchboard_workspace_ports::workspace_tools::{
     POST_SHOW_DESCRIPTION, PROJECT_SHOW_DESCRIPTION, PostShowArguments, ProjectShowArguments,
     THREAD_SHOW_DESCRIPTION, ThreadShowArguments,
 };
-use collaboration_service::collaboration_application::link_answers::link_tool_output;
-use rmcp::{handler::server::tool::schema_for_type, model::ContentBlock, schemars};
-use serde::{Deserialize, Deserializer};
-use serde_json::Value;
 
 use super::{
     CallToolResult, CollaborationMcpServer, McpToolOutput, Parameters, tool, tool_router,
