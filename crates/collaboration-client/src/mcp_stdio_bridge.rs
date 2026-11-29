@@ -129,7 +129,7 @@ pub async fn run_mcp_stdio_bridge(
         tool_schema_patterns,
         protocol_version: Mutex::new(None),
     });
-    let (lines, writer) = spawn_writer(output);
+    let (lines, mut writer) = spawn_writer(output);
     let permits = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     let mut input = tokio::io::BufReader::new(input);
     let mut in_flight = tokio::task::JoinSet::new();
@@ -178,21 +178,43 @@ pub async fn run_mcp_stdio_bridge(
         });
         while in_flight.try_join_next().is_some() {}
     }
+    // Within one bound: the requests still running finish, and the writer
+    // hands their replies on, while a client that stops reading ends it.
+    let mut held_lines = Some(lines);
     let drained = router_clock::timeout(clock.as_ref(), EOF_DRAIN, async {
-        while in_flight.join_next().await.is_some() {}
+        while let Some(lines) = held_lines.as_ref() {
+            let all_finished = tokio::select! {
+                biased;
+                () = lines.closed() => return Err(McpStdioBridgeError::ClientStoppedReading),
+                joined = in_flight.join_next() => joined.is_none(),
+            };
+            if all_finished {
+                held_lines = None;
+            }
+        }
+        (&mut writer)
+            .await
+            .map_err(|error| McpStdioBridgeError::Output(std::io::Error::other(error)))?
     })
     .await;
-    drop(lines);
-    if drained.is_err() {
-        // The bound has passed: a writer stalled on a full output cannot
-        // hold the exit either.
-        in_flight.abort_all();
-        writer.abort();
-        return Err(McpStdioBridgeError::DrainTimedOut);
+    match drained {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => {
+            in_flight.abort_all();
+            writer.abort();
+            Err(error)
+        }
+        Err(_) => {
+            // The bound has passed: neither a request nor a writer stalled on
+            // a full output holds the exit. The output is released before
+            // returning.
+            in_flight.abort_all();
+            drop(held_lines);
+            writer.abort();
+            let _aborted = writer.await;
+            Err(McpStdioBridgeError::DrainTimedOut)
+        }
     }
-    writer
-        .await
-        .map_err(|error| McpStdioBridgeError::Output(std::io::Error::other(error)))?
 }
 
 /// The endpoint one client is carried to, and the protocol version the
