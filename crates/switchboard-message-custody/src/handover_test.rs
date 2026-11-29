@@ -13,6 +13,54 @@ use workspace_model::{Timestamp, central_mail::ReceiptResult};
 const CUTOFF: i64 = 60_000;
 
 #[test]
+fn a_provider_refusing_the_taken_steer_owes_the_sender_the_cannot_steer_receipt() {
+    // The writer took the notice and the provider then refused the steer:
+    // nothing was written, before or after the delivery window closed.
+    for now in [at(5), at(CUTOFF + 1)] {
+        let claim = attempt(1);
+        let writing = Handoff {
+            expires_at: at(CUTOFF),
+            phase: DirectHandoff::Writing { attempt: claim },
+        };
+        let (settled, effects) = DirectHandoffMachine::transition(
+            &writing,
+            HandoffEvent::WriteFinished {
+                attempt: claim,
+                outcome: NoticeWriteOutcome::SteerRefused,
+                now,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            settled.phase,
+            notice_refused(HandoffReceiptState::Owed),
+            "at {now:?}"
+        );
+        assert_eq!(effects, [HandoffEffect::WakeReceiptPump]);
+    }
+}
+
+#[test]
+fn a_steer_the_provider_did_not_inject_stays_eligible_for_a_later_notice() {
+    let claim = attempt(1);
+    let writing = Handoff {
+        expires_at: at(CUTOFF),
+        phase: DirectHandoff::Writing { attempt: claim },
+    };
+    let (settled, effects) = DirectHandoffMachine::transition(
+        &writing,
+        HandoffEvent::WriteFinished {
+            attempt: claim,
+            outcome: NoticeWriteOutcome::SteerNotInjected,
+            now: at(5),
+        },
+    )
+    .unwrap();
+    assert_eq!(settled.phase, DirectHandoff::Waiting);
+    assert!(effects.is_empty());
+}
+
+#[test]
 fn cannot_steer_owes_the_sender_a_refusal_and_never_offers_the_notice_again() {
     let claim = attempt(1);
     let writing = Handoff {
@@ -304,7 +352,8 @@ impl NoticeHistory {
                     return Err(ExpectedFailure::Stale);
                 }
                 match outcome {
-                    NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::CannotSteer) => {
+                    NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::CannotSteer)
+                    | NoticeWriteOutcome::SteerRefused => {
                         self.offered = None;
                         self.refused = true;
                         return Ok(vec![HandoffEffect::WakeReceiptPump]);
@@ -312,9 +361,6 @@ impl NoticeHistory {
                     NoticeWriteOutcome::DefinitelyNotWritten(_)
                     | NoticeWriteOutcome::SteerNotInjected => {
                         self.expired_waiting = now.timestamp_millis() >= CUTOFF;
-                    }
-                    NoticeWriteOutcome::SteerRefused => {
-                        self.expired_waiting = true;
                     }
                     NoticeWriteOutcome::NotKnown(_) => {
                         self.cannot_offer_again = true;

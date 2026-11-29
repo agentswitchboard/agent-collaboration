@@ -255,6 +255,11 @@ async fn first_message_local_two_macs_cannot_steer_tells_the_sender_refused_and_
     first_message_local(FirstMessageCase::CannotSteerRefusal).await;
 }
 
+#[tokio::test]
+async fn first_message_local_two_macs_a_steer_refused_after_the_take_tells_the_sender_refused() {
+    first_message_local(FirstMessageCase::SteerRefusedAfterTake).await;
+}
+
 #[derive(Clone, Copy)]
 enum FirstMessageCase {
     NoticeThenRead,
@@ -264,6 +269,7 @@ enum FirstMessageCase {
     PromptRequiredThenWrite,
     ExpiredUnseen,
     CannotSteerRefusal,
+    SteerRefusedAfterTake,
 }
 
 async fn first_message_local(journey: FirstMessageCase) {
@@ -301,6 +307,7 @@ async fn first_message_local(journey: FirstMessageCase) {
         FirstMessageCase::RestartDuringNotice => NoticeResultScript::HoldAfterWriterTake,
         FirstMessageCase::PromptRequiredThenWrite => NoticeResultScript::PromptRequiredThenWrite,
         FirstMessageCase::CannotSteerRefusal => NoticeResultScript::CannotSteer,
+        FirstMessageCase::SteerRefusedAfterTake => NoticeResultScript::SteerRefusedAfterTake,
         _ => NoticeResultScript::ReturnWriterTake,
     };
     let port = Arc::new(ManagedPromptPort {
@@ -426,16 +433,35 @@ async fn first_message_local(journey: FirstMessageCase) {
         return;
     }
 
-    if matches!(journey, FirstMessageCase::CannotSteerRefusal) {
+    if matches!(
+        journey,
+        FirstMessageCase::CannotSteerRefusal | FirstMessageCase::SteerRefusedAfterTake
+    ) {
         enabled.store(true, Ordering::SeqCst);
         let notice_mark = next_mark_after(clock.now());
         move_clock(&clock, clock.wall_deadline(notice_mark));
         let notice = written.recv().await.unwrap();
         assert_eq!(notice.target(), recipient.address());
+        // The write's own outcome settles the handoff; wait only for that, then
+        // require the refusal, so a refusal kept local fails here instead of hanging.
         observe_handoff(&mut inbox, message_id, |state| {
-            matches!(state, DirectHandoff::NoticeRefused { .. })
+            !matches!(
+                state,
+                DirectHandoff::Waiting | DirectHandoff::Writing { .. }
+            )
         })
         .await;
+        let settled = handoff_row(&mut inbox, message_id).await.unwrap().handoff;
+        assert!(
+            matches!(
+                settled,
+                DirectHandoff::NoticeRefused {
+                    reason: NoticeRefusalReason::CannotSteer,
+                    ..
+                }
+            ),
+            "the refusal must be owed to the sender, got {settled:?}"
+        );
         run_receipt_turn(
             &clock,
             anchor,
@@ -564,8 +590,8 @@ async fn first_message_local(journey: FirstMessageCase) {
             );
             assert!(written.try_recv().is_err());
         }
-        NoticeResultScript::CannotSteer => {
-            panic!("the CannotSteer journey settles before the shared notice path")
+        NoticeResultScript::CannotSteer | NoticeResultScript::SteerRefusedAfterTake => {
+            panic!("the refusal journeys settle before the shared notice path")
         }
     }
 

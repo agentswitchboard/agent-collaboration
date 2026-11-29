@@ -200,16 +200,16 @@ impl StateMachine for DirectHandoffMachine {
                         ));
                     }
                     // Nothing is held for a later notice; the owed refusal
-                    // receipt tells the sender through central.
-                    NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::CannotSteer) => {
-                        (
-                            NoticeRefused {
-                                reason: NoticeRefusalReason::CannotSteer,
-                                receipt: Owed,
-                            },
-                            vec![HandoffEffect::WakeReceiptPump],
-                        )
-                    }
+                    // receipt tells the sender through central. A provider that
+                    // refuses the steer after the take wrote nothing either.
+                    NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::CannotSteer)
+                    | NoticeWriteOutcome::SteerRefused => (
+                        NoticeRefused {
+                            reason: NoticeRefusalReason::CannotSteer,
+                            receipt: Owed,
+                        },
+                        vec![HandoffEffect::WakeReceiptPump],
+                    ),
                     NoticeWriteOutcome::DefinitelyNotWritten(_)
                     | NoticeWriteOutcome::SteerNotInjected
                         if now < state.expires_at =>
@@ -217,8 +217,7 @@ impl StateMachine for DirectHandoffMachine {
                         (Waiting, vec![])
                     }
                     NoticeWriteOutcome::DefinitelyNotWritten(_)
-                    | NoticeWriteOutcome::SteerNotInjected
-                    | NoticeWriteOutcome::SteerRefused => (NotSeen, vec![]),
+                    | NoticeWriteOutcome::SteerNotInjected => (NotSeen, vec![]),
                     NoticeWriteOutcome::NotKnown(_) => (NotKnown, vec![]),
                 }
             }

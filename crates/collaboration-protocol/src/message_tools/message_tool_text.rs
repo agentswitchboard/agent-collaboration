@@ -3,37 +3,40 @@ use super::{
     MessageInboxPage, MessageSendOutcome, MessageStatus, MessageSubmitRefusal, MessageToolRefusal,
     MessageToolResult, MessageWriteRefusal, MessageWriteStatus, RefusalReason,
 };
-use std::fmt::Write as _;
 use workspace_model::central_mail::{MessageBody, TimingRequirement};
 
 pub const ADDRESS_FORMAT: &str = "Use machineId and sessionId.";
 pub const MESSAGE_CLI_HELP: &str = "  message send --to PAIR_JSON --body TEXT [--request-id UUID] [--json]\n  message status --request-id UUID [--json]\n  message inbox [--limit N] [--json]\n";
 pub const MESSAGE_SEND_DESCRIPTION: &str = "Sends one direct message to an exact machineId and sessionId. Report your own harness session ID as callerSessionId. An outbox receipt confirms this Mac kept the write for a scheduled send.";
 pub const MESSAGE_STATUS_DESCRIPTION: &str = "Checks your original write by requestId. Report your own harness session ID as callerSessionId. A write accepted by central also shows the current delivery observation.";
-pub const MESSAGE_INBOX_DESCRIPTION: &str = "Lists your current direct messages, newest first (20 by default). Expired messages are not shown. Reading does not mark a message seen. Report your own harness session ID as callerSessionId.";
+pub const MESSAGE_INBOX_DESCRIPTION: &str = "Lists your current direct messages, newest first (20 by default). A message that expired before its notice was offered to your session is not shown; one whose notice was offered stays. Reading does not mark a message seen. Report your own harness session ID as callerSessionId.";
 
 pub fn message_inbox_text(result: &MessageToolResult<MessageInboxPage>) -> String {
     let page = match result {
         MessageToolResult::Returned(page) => page,
         MessageToolResult::Refused(refusal) => return refusal.to_string(),
     };
-    let mut text = String::new();
     if page.messages.is_empty() {
-        text.push_str("No current direct messages.\n");
+        return "No current direct messages.".to_owned();
     }
-    for message in &page.messages {
-        if let MessageBody::Direct { body, .. } = &message.body {
-            let _ = writeln!(
-                text,
+    // Each body is printed exactly as sent, whitespace included; only the line
+    // breaks between messages belong to the page.
+    page.messages
+        .iter()
+        .filter_map(|message| match &message.body {
+            MessageBody::Direct { body, .. } => Some(format!(
                 "{} · {}\n{}",
                 message.created_at.to_rfc3339(),
                 message.message_id,
                 body.as_str()
-            );
-        }
-    }
-    text.truncate(text.trim_end().len());
-    text
+            )),
+            MessageBody::Notice { .. }
+            | MessageBody::Wake { .. }
+            | MessageBody::Automation { .. }
+            | MessageBody::DeliveryOutcome { .. } => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn message_send_text(result: &MessageToolResult<MessageSendOutcome>) -> String {

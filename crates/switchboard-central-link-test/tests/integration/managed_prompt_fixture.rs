@@ -22,6 +22,8 @@ pub(super) enum NoticeResultScript {
     PromptRequiredThenWrite,
     /// The harness cannot take a notice into the running turn.
     CannotSteer,
+    /// The writer takes the notice and the provider then refuses the steer.
+    SteerRefusedAfterTake,
 }
 
 #[derive(Clone)]
@@ -73,6 +75,7 @@ impl ManagedNoticeRun for ManagedPromptPort {
                 NoticeResultScript::CannotSteer => {
                     NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::CannotSteer)
                 }
+                NoticeResultScript::SteerRefusedAfterTake => NoticeWriteOutcome::SteerRefused,
             }
         })
     }
