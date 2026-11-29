@@ -54,6 +54,18 @@ pub enum PersonLinkReply {
     ProtocolViolation,
 }
 
+/// What central can say about one person's link from its stored floors.
+enum PersonLinkFloors {
+    /// Both floors are stored under a valid stamp.
+    Ready(OrganizationFloor, PersonFloor),
+    /// Central can judge this organization and does not admit this person:
+    /// another organization, or no floor for the person.
+    PersonRefused,
+    /// Central has no standing for the organization yet: its stamp is not
+    /// valid, or its organization floor is missing. Answered as unavailable.
+    OrganizationUnavailable,
+}
+
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub async fn admit_person_link(
         &self,
@@ -71,11 +83,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             Err(_) => return Ok(PersonLinkAdmission::Refused),
         };
         let _turn = self.execution.take_central_turn().await;
-        let Some((organization, person)) = self
+        let (organization, person) = match self
             .person_link_floors(&checked.facts().organization_id, &checked.facts().person_id)
             .await?
-        else {
-            return Ok(PersonLinkAdmission::Refused);
+        {
+            PersonLinkFloors::Ready(organization, person) => (organization, person),
+            PersonLinkFloors::PersonRefused => return Ok(PersonLinkAdmission::Refused),
+            // Central cannot judge anyone in this organization yet; sign-in's
+            // guard recovers on this, not on a refusal.
+            PersonLinkFloors::OrganizationUnavailable => return Err(StoreFailure::Unavailable),
         };
         let now = self.execution.clock().now().unix_millis();
         Ok(
@@ -109,19 +125,23 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         organization: &fleet_identity_protocol::OrganizationId,
         person_id: &workspace_ids::PersonId,
-    ) -> Result<Option<(OrganizationFloor, PersonFloor)>, StoreFailure> {
+    ) -> Result<PersonLinkFloors, StoreFailure> {
         if organization != self.execution.organization() {
-            return Ok(None);
+            return Ok(PersonLinkFloors::PersonRefused);
         }
         self.prepare_signin_authority().await?;
         let store = self.execution.statement_host();
         let organization_floor = read_organization_floor(store, organization.as_str()).await?;
         let person_floor =
             read_person_floor(store, organization.as_str(), person_id.as_str()).await?;
-        if self.signin_authority.standing(self.execution.clock().now()) != StampStanding::Valid {
-            return Ok(None);
-        }
-        Ok(organization_floor.zip(person_floor))
+        let standing = self.signin_authority.standing(self.execution.clock().now());
+        Ok(match (standing, organization_floor, person_floor) {
+            (StampStanding::Valid, Some(organization), Some(person)) => {
+                PersonLinkFloors::Ready(organization, person)
+            }
+            (StampStanding::Valid, Some(_), None) => PersonLinkFloors::PersonRefused,
+            _ => PersonLinkFloors::OrganizationUnavailable,
+        })
     }
 
     async fn current_person_link_floors(
@@ -131,13 +151,23 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         if !attachment.is_current(self.execution.clock().now().unix_millis()) {
             return Ok(None);
         }
-        Ok(self
-            .person_link_floors(attachment.organization(), attachment.person())
-            .await?
-            .filter(|(organization, person)| {
-                attachment.still_matches(organization, person)
-                    && attachment.is_current(self.execution.clock().now().unix_millis())
-            }))
+        // A registered socket is stale unless central can still admit it now.
+        Ok(
+            match self
+                .person_link_floors(attachment.organization(), attachment.person())
+                .await?
+            {
+                PersonLinkFloors::Ready(organization, person)
+                    if attachment.still_matches(&organization, &person)
+                        && attachment.is_current(self.execution.clock().now().unix_millis()) =>
+                {
+                    Some((organization, person))
+                }
+                PersonLinkFloors::Ready(..)
+                | PersonLinkFloors::PersonRefused
+                | PersonLinkFloors::OrganizationUnavailable => None,
+            },
+        )
     }
 
     pub async fn handle_person_link_text(

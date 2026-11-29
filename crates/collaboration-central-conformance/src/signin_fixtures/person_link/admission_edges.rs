@@ -34,7 +34,21 @@ pub enum AdmissionRefusalCase {
     UnstampedOrganization,
 }
 
-/// Each case's bearer is refused with an empty HTTP 401 and changes no owning
+impl AdmissionRefusalCase {
+    /// A person central can judge is refused 401. An organization central has
+    /// no standing for yet answers 503, the status sign-in's guard recovers on.
+    const fn expected_status(self) -> u16 {
+        match self {
+            Self::UnstampedOrganization => 503,
+            Self::WrongSubject
+            | Self::PolicyDigestMismatch
+            | Self::StoppedOrganization
+            | Self::DeletedOrganization => 401,
+        }
+    }
+}
+
+/// Each case's bearer gets its empty refusal status and changes no owning
 /// row; the same bearer with only that one fact corrected is admitted first.
 pub async fn check_person_link_admission_refusal(
     host: &impl PersonLinkEdgeHost,
@@ -82,8 +96,11 @@ pub async fn check_person_link_admission_refusal(
     let before = owning_rows(host).await?;
     let token = sign_bearer(&claims(&refused, NOW_SECONDS, 100, 140)?)?;
     let (status, body) = upgrade(host.public_client(), &url, &token).await?;
-    if status != 401 || !body.is_empty() {
-        return Err(format!("{case:?}: expected an empty HTTP 401, got {status} {body:?}").into());
+    let expected = case.expected_status();
+    if status != expected || !body.is_empty() {
+        return Err(
+            format!("{case:?}: expected an empty HTTP {expected}, got {status} {body:?}").into(),
+        );
     }
     if owning_rows(host).await? != before {
         return Err(format!("{case:?}: the refused upgrade changed owning rows").into());
