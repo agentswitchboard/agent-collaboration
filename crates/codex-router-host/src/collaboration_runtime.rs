@@ -43,6 +43,16 @@ pub use message_startup::HostMessageSystemFixture;
 #[cfg(test)]
 pub(crate) use message_startup::v0_message_admission_for_test;
 
+/// Whether `argument` sets the launch flag `flag` (written `--name`) in any
+/// form a Go `flag` parser accepts: `-name` or `--name`, alone or `=value`.
+fn names_launch_flag(argument: &str, flag: &str) -> bool {
+    let name = flag.trim_start_matches('-');
+    argument
+        .strip_prefix("--")
+        .or_else(|| argument.strip_prefix('-'))
+        .is_some_and(|rest| rest.split_once('=').map_or(rest, |(key, _)| key) == name)
+}
+
 /// Why a launch that switches every permission check off is refused (D1 R19).
 pub const FULL_ACCESS_LAUNCH_REFUSAL: &str = "the launch arguments switch every permission check off; full access is refused until the Router can prove the request comes from you (session authentication, D1 R19): remove that argument";
 
@@ -107,7 +117,7 @@ impl ExternalProviderLaunchBinding {
         if let Some(flag) = profile.full_access_flag
             && arguments
                 .iter()
-                .any(|argument| argument == flag || argument.starts_with(&format!("{flag}=")))
+                .any(|argument| names_launch_flag(argument, flag))
         {
             return Err(FULL_ACCESS_LAUNCH_REFUSAL);
         }

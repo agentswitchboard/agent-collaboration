@@ -217,3 +217,28 @@ fn antigravity_launch_flags_start_it_but_refuse_full_access() {
     assert_eq!(launches[0].launch.arguments, vec!["acp"]);
     assert!(refused.to_string().contains("D1 R19"), "{refused}");
 }
+
+/// Oracle: agy parses flags with Go's `flag`, which takes one dash as two:
+/// the single-dash forms switch every check off too and are refused (D1 R19).
+#[test]
+fn antigravity_single_dash_full_access_flags_are_refused() {
+    for flag in [
+        "-dangerously-skip-permissions",
+        "-dangerously-skip-permissions=true",
+        "-dangerously-skip-permissions=1",
+    ] {
+        let command = HostCommand::parse(vec![
+            OsString::from("--antigravity-acp-executable"),
+            OsString::from("/tmp/agy"),
+            OsString::from("--antigravity-acp-arguments"),
+            OsString::from("acp"),
+            OsString::from("--antigravity-acp-arguments"),
+            OsString::from(flag),
+        ])
+        .expect("parsed");
+
+        let refused = external_provider_launches(&command).expect_err(flag);
+
+        assert!(refused.to_string().contains("D1 R19"), "{flag}: {refused}");
+    }
+}

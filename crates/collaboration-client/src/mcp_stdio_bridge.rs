@@ -135,16 +135,20 @@ pub async fn run_mcp_stdio_bridge(
     let mut in_flight = tokio::task::JoinSet::new();
     let mut message = Vec::new();
     loop {
-        if lines.is_closed() {
-            in_flight.abort_all();
-            return Err(McpStdioBridgeError::ClientStoppedReading);
-        }
         message.clear();
-        let read = (&mut input)
-            .take(MAX_MESSAGE_BYTES as u64 + 1)
-            .read_until(b'\n', &mut message)
-            .await
-            .map_err(McpStdioBridgeError::Input)?;
+        // A client that stops reading ends the bridge at once, even while its
+        // input stays open and silent; a half-read line is moot then.
+        let mut limited = (&mut input).take(MAX_MESSAGE_BYTES as u64 + 1);
+        let read = tokio::select! {
+            biased;
+            () = lines.closed() => {
+                in_flight.abort_all();
+                return Err(McpStdioBridgeError::ClientStoppedReading);
+            }
+            read = limited.read_until(b'\n', &mut message) => {
+                read.map_err(McpStdioBridgeError::Input)?
+            }
+        };
         if read == 0 {
             break;
         }
@@ -178,14 +182,17 @@ pub async fn run_mcp_stdio_bridge(
         while in_flight.join_next().await.is_some() {}
     })
     .await;
-    if drained.is_err() {
-        in_flight.abort_all();
-    }
     drop(lines);
+    if drained.is_err() {
+        // The bound has passed: a writer stalled on a full output cannot
+        // hold the exit either.
+        in_flight.abort_all();
+        writer.abort();
+        return Err(McpStdioBridgeError::DrainTimedOut);
+    }
     writer
         .await
-        .map_err(|error| McpStdioBridgeError::Output(std::io::Error::other(error)))??;
-    drained.map_err(|_| McpStdioBridgeError::DrainTimedOut)
+        .map_err(|error| McpStdioBridgeError::Output(std::io::Error::other(error)))?
 }
 
 /// The endpoint one client is carried to, and the protocol version the

@@ -479,3 +479,36 @@ async fn requests_still_running_after_input_ends_are_abandoned_after_the_drain_b
         "{result:?}"
     );
 }
+
+#[tokio::test]
+async fn a_client_that_stops_reading_ends_the_bridge_while_its_input_is_silent() {
+    // Arrange: one request answered; the client closes its output and goes quiet.
+    let (endpoint, _received) = serve_stub().await;
+    let (mut client_input, bridge_input) = duplex(1 << 16);
+    let (bridge_output, client_output) = duplex(1 << 16);
+    let running = tokio::spawn(run_mcp_stdio_bridge(
+        endpoint,
+        ToolSchemaPatterns::AsServed,
+        manual_clock(),
+        bridge_input,
+        bridge_output,
+    ));
+    drop(client_output);
+
+    // Act: the reply has nowhere to go; the input stays open.
+    client_input
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n")
+        .await
+        .expect("client writes");
+    let result = running.await.expect("bridge task");
+
+    // Assert
+    assert!(
+        matches!(
+            result,
+            Err(McpStdioBridgeError::ClientStoppedReading | McpStdioBridgeError::Output(_))
+        ),
+        "{result:?}"
+    );
+    drop(client_input);
+}

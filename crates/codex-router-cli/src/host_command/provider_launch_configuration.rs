@@ -155,7 +155,7 @@ fn configured_provider(
             return unavailable(
                     provider,
                     reason.to_owned(),
-                    "remove --dangerously-skip-permissions from this provider's \"arguments\" in the settings.jsonc providers section and restart the Host".to_owned(),
+                    "remove the dangerously-skip-permissions argument from this provider's \"arguments\" in the settings.jsonc providers section and restart the Host".to_owned(),
                 );
         }
         Err(error) => return Err(HostCommandError::RouterRoot(error.to_owned())),
@@ -222,6 +222,9 @@ mod tests {
         for flag in [
             "--dangerously-skip-permissions",
             "--dangerously-skip-permissions=true",
+            "-dangerously-skip-permissions",
+            "-dangerously-skip-permissions=true",
+            "-dangerously-skip-permissions=1",
         ] {
             let root = tempfile::tempdir().expect("router root");
             let bytes = format!(
