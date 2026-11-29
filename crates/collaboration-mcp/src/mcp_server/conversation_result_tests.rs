@@ -22,10 +22,7 @@ fn codex_running_prompt_is_a_successful_typed_tool_result() {
         structured["followUp"],
         "Turn continues. Follow with: agent-collaboration events listen --endpoint codex-local --session active-thread --attach; or agent-collaboration session inspect --endpoint codex-local --session active-thread --json"
     );
-
-    let server = super::CollaborationMcpServer::catalog_only();
-    let schema = server
-        .resolved_tools()
+    let schema = super::CollaborationMcpServer::every_endpoint_tools()
         .into_iter()
         .find(|tool| tool.name == "conversation_prompt")
         .and_then(|tool| tool.output_schema)

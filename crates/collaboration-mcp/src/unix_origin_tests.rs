@@ -1,5 +1,6 @@
 //! R5 keeps the actual Unix HTTP boundary closed to browser Origins.
 
+use collaboration_protocol::McpEndpoint;
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
@@ -17,18 +18,23 @@ async fn unix_mcp_refuses_browser_origins_but_accepts_an_origin_free_client() {
     let api = ServedApi::unix(&config, &socket_path);
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
 
-    // Even localhost and the prospective private HTTPS origin are browser Origins.
-    for origin in [
-        "https://invalid.example",
-        "http://localhost",
-        "https://node.example.ts.net:8443",
-    ] {
+    // Even localhost and the prospective private HTTPS origin are browser Origins, on every
+    // endpoint.
+    for (endpoint, origin) in McpEndpoint::ALL.into_iter().flat_map(|endpoint| {
+        [
+            "https://invalid.example",
+            "http://localhost",
+            "https://node.example.ts.net:8443",
+        ]
+        .map(|origin| (endpoint, origin))
+    }) {
+        let path = endpoint.path();
         let response_status = tokio::time::timeout(Duration::from_secs(5), async {
             let mut stream = tokio::net::UnixStream::connect(&socket_path)
                 .await
                 .expect("connect to the actual Unix listener");
             let request = format!(
-                "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: {TEST_PROTOCOL_VERSION}\r\nOrigin: {origin}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: {TEST_PROTOCOL_VERSION}\r\nOrigin: {origin}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             stream
@@ -46,11 +52,14 @@ async fn unix_mcp_refuses_browser_origins_but_accepts_an_origin_free_client() {
         .await
         .expect("Unix Origin rejection completes within its protocol bound");
 
-        assert_eq!(response_status, "HTTP/1.1 403 Forbidden\r\n", "{origin}");
+        assert_eq!(
+            response_status, "HTTP/1.1 403 Forbidden\r\n",
+            "{endpoint:?} {origin}"
+        );
     }
 
     // The positive control uses a real rmcp handshake and inventory on the same listener.
-    let client = tokio::time::timeout(Duration::from_secs(5), api.client())
+    let client = tokio::time::timeout(Duration::from_secs(5), api.client(McpEndpoint::Session))
         .await
         .expect("Origin-free Unix client connects");
     let tools = tokio::time::timeout(Duration::from_secs(5), client.list_all_tools())

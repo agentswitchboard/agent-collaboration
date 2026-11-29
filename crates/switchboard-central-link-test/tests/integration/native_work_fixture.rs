@@ -14,19 +14,19 @@ use switchboard_central_link::{
 use switchboard_link_lease::EnrollmentLeaseSource;
 use switchboard_machine_core_store::load_or_create_machine_id;
 use switchboard_machine_enrollment::EnrollmentKey;
+use switchboard_machine_enrollment_store::test_support::{
+    open_fixture_store, write_fixture_enrollment,
+};
 use switchboard_message_system::{
     MessageRoots, MessageSystem, MessageSystemEvents,
-    test_support::{LinkFixture, StatusPublicationHold, start_with_link_fixture},
+    test_support::{
+        FixtureDiscovery, FixtureRefresh, KnownRecipient, LinkFixture, RecordCustody,
+        StatusPublicationHold, start_with_link_fixture,
+    },
 };
 use tokio::sync::{mpsc, watch};
 
-use super::{
-    message_unit_fixture::{
-        FixtureDiscovery, FixtureRefresh, KnownRecipient, RecordCustody, enroll, grant_at_central,
-        open_store,
-    },
-    native_work_carrier::NativeWorkCarrier,
-};
+use super::{message_unit_fixture::grant_at_central, native_work_carrier::NativeWorkCarrier};
 
 pub(super) struct DriverStatusControl {
     pub(super) actual: watch::Receiver<LinkStatus>,
@@ -124,7 +124,7 @@ pub(super) async fn start_mac(
     let machine = load_or_create_machine_id(&root, clock.utc_now().timestamp_millis())
         .await
         .unwrap();
-    let store = open_store(&root, machine.clone(), clock.clone()).await;
+    let store = open_fixture_store(&root, machine.clone(), clock.clone()).await;
     let (enrollment_id, bearer) = grant_at_central(
         central,
         &machine,
@@ -132,7 +132,7 @@ pub(super) async fn start_mac(
     )
     .await;
     let organization = central.organization_id.as_str().parse().unwrap();
-    enroll(&store, machine.clone(), organization, enrollment_id).await;
+    write_fixture_enrollment(&store, machine.clone(), organization, enrollment_id).await;
     let (events, _observed_events) = mpsc::unbounded_channel();
     let (discovery, _observed_discovery) = mpsc::unbounded_channel();
     let address = central

@@ -132,15 +132,56 @@ pub struct InboxReads<'a> {
     pub memberships: &'a [ThreadMember],
     pub changes: &'a [ThreadChange],
     pub current_items: &'a [ItemView],
+    /// The reader's read marks: the workspace inbox mark and each thread's own mark.
+    pub marks: &'a [ReadMark],
+}
+
+/// Which unread changes an inbox page reads: every followed thread, or one.
+#[derive(Clone, Copy, Debug)]
+pub enum InboxScope<'a> {
+    Workspace,
+    Thread(&'a workspace_model::ThreadId),
+}
+
+fn mark_for(marks: &[ReadMark], reader: &ActorIdentityId, scope: &ReadScope) -> ChangePosition {
+    marks
+        .iter()
+        .find(|mark| mark.actor_identity_id == *reader && mark.scope == *scope)
+        .map_or(ChangePosition::ZERO, |mark| mark.through_position)
+}
+
+/// The read mark an inbox page in `scope` is read after: the workspace inbox mark, or for a
+/// thread the later of that mark and the thread's own.
+#[must_use]
+pub fn inbox_read_through(
+    marks: &[ReadMark],
+    reader: &ActorIdentityId,
+    scope: InboxScope<'_>,
+) -> ChangePosition {
+    let workspace = mark_for(marks, reader, &ReadScope::Inbox);
+    match scope {
+        InboxScope::Workspace => workspace,
+        InboxScope::Thread(thread_id) => workspace.max(mark_for(
+            marks,
+            reader,
+            &ReadScope::Thread {
+                thread_id: thread_id.clone(),
+            },
+        )),
+    }
 }
 pub struct ThreadChange {
     pub thread_id: workspace_model::ThreadId,
     pub change: Change,
 }
+
+/// The caller's unread changes in `scope`, oldest first: each after `after`, the workspace
+/// inbox mark and its own thread's mark, in a thread the caller follows.
 #[must_use]
 pub fn inbox_page(
     context: &WriteContext,
     reads: InboxReads<'_>,
+    scope: InboxScope<'_>,
     after: ChangePosition,
     limit: u32,
 ) -> Vec<InboxEntry> {
@@ -159,7 +200,20 @@ pub fn inbox_page(
     let mut changes: Vec<_> = reads
         .changes
         .iter()
-        .filter(|row| row.change.position > after && followed(&row.thread_id))
+        .filter(|row| {
+            let in_scope = match scope {
+                InboxScope::Workspace => true,
+                InboxScope::Thread(thread_id) => row.thread_id == *thread_id,
+            };
+            in_scope
+                && followed(&row.thread_id)
+                && row.change.position
+                    > after.max(inbox_read_through(
+                        reads.marks,
+                        &context.actor,
+                        InboxScope::Thread(&row.thread_id),
+                    ))
+        })
         .collect();
     changes.sort_by_key(|row| row.change.position);
     changes
@@ -314,13 +368,15 @@ pub fn search_posts(
 }
 
 /// A thread as the reader sees it: their current membership and thread read
-/// mark, when they are a member. Building it moves no mark.
+/// mark, when they are a member, and the change position the read observed.
+/// Building it moves no mark.
 #[must_use]
 pub fn thread_view(
     thread: &Thread,
     reader: &ActorIdentityId,
     memberships: &[ThreadMember],
     marks: &[ReadMark],
+    observed_through: ChangePosition,
 ) -> ItemView {
     let me = memberships
         .iter()
@@ -346,9 +402,14 @@ pub fn thread_view(
     ItemView::Thread {
         thread: thread.clone(),
         me,
+        observed_through,
     }
 }
 
 #[cfg(test)]
 #[path = "read_rules_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "read_rules_inbox_test.rs"]
+mod inbox_tests;

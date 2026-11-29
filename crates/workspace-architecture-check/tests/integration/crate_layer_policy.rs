@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::workspace_boundaries;
 
-const LAYER_POLICY: [(&str, &[&str]); 52] = [
+const LAYER_POLICY: [(&str, &[&str]); 55] = [
     ("workspace-ids", &[]),
     (
         "workspace-model",
@@ -21,6 +21,18 @@ const LAYER_POLICY: [(&str, &[&str]); 52] = [
             "workspace-ids",
             "workspace-model",
         ],
+    ),
+    (
+        "central-tool-port",
+        &["central-link-protocol", "workspace-ids", "workspace-model"],
+    ),
+    (
+        "switchboard-coordination-ports",
+        &["central-tool-port", "workspace-ids", "workspace-model"],
+    ),
+    (
+        "switchboard-workspace-ports",
+        &["central-tool-port", "workspace-ids", "workspace-model"],
     ),
     (
         "central-person-link",
@@ -108,7 +120,8 @@ const LAYER_POLICY: [(&str, &[&str]); 52] = [
         "switchboard-message-system",
         &[
             "central-link-protocol",
-            "collaboration-protocol",
+            "central-tool-port",
+            "switchboard-coordination-ports",
             "workspace-model",
             "router-clock",
             "switchboard-central-link",
@@ -302,7 +315,10 @@ const LAYER_POLICY: [(&str, &[&str]); 52] = [
         "fleet-store-sqlx",
         &["central-storage", "fleet-runtime-ports"],
     ),
-    ("workspace-rules", &["workspace-model", "central-storage"]),
+    (
+        "workspace-rules",
+        &["workspace-model", "central-storage", "state-machine-core"],
+    ),
     ("router-clock", &[]),
     ("node-test-fixture", &[]),
     ("ui-preference-store", &[]),
@@ -358,6 +374,9 @@ const LAYER_POLICY: [(&str, &[&str]); 52] = [
     (
         "collaboration-service",
         &[
+            "central-tool-port",
+            "switchboard-coordination-ports",
+            "switchboard-workspace-ports",
             "collaboration-contracts",
             "collaboration-runtime",
             "router-clock",
@@ -399,6 +418,7 @@ const LAYER_POLICY: [(&str, &[&str]); 52] = [
         "codex-router-host",
         &[
             "switchboard-message-system",
+            "switchboard-coordination-ports",
             "acp-client-runtime",
             "acp-provider-adapters",
             "router-clock",

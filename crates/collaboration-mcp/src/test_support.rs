@@ -1,6 +1,6 @@
 //! The collaboration API served the way a Host serves it, for other crates' tests.
 //!
-//! A test publishes a version 3 manifest and serves the real router on the service socket,
+//! A test publishes a version 4 manifest and serves the real router on the service socket,
 //! then reaches it with the real client, or calls one tool and reads its answer as a
 //! result-or-error envelope.
 use crate::{
@@ -8,8 +8,9 @@ use crate::{
     collaboration_api_router, serve_collaboration_api,
 };
 use collaboration_protocol::{
-    ApiSelector, ApiSocketPath, ApiTransport, McpSelector, McpTransport, NonEmptyText,
-    RouterExecutableRelation, SERVICE_MANIFEST_VERSION, ServiceManifest,
+    ApiSelector, ApiSocketPath, ApiTransport, McpEndpoint, McpEndpointSelectors, McpSelector,
+    McpTransport, NonEmptyText, RouterExecutableRelation, SERVICE_MANIFEST_VERSION,
+    ServiceManifest,
 };
 use collaboration_runtime::ManifestPublication;
 use collaboration_runtime::OwnerOnlySocket;
@@ -80,9 +81,10 @@ impl ServedCollaborationApi {
                 transport: ApiTransport::StreamableHttpUnix,
                 path: ApiSocketPath::ServiceSocket,
             },
-            mcp: McpSelector {
-                transport: McpTransport::StreamableHttp,
-                url: "http://127.0.0.1:0/mcp".to_owned(),
+            mcp: McpEndpointSelectors {
+                session: unbound_selector(McpEndpoint::Session),
+                coordination: unbound_selector(McpEndpoint::Coordination),
+                workspace: unbound_selector(McpEndpoint::Workspace),
             },
             native_schema_digest: None,
             router_proxy_endpoint: options.router_proxy_endpoint,
@@ -130,7 +132,7 @@ impl ServedCollaborationApi {
         collaboration_client::CollaborationClient::connect(&self.directory, client_name, "1").await
     }
 
-    /// Calls one tool and answers `{"result": <structured result>}`, or `{"error": {"code",
+    /// Calls one tool on the endpoint that serves it and answers `{"result": <structured result>}`, or `{"error": {"code",
     /// "message", "data"}}` carrying the rejection the Router published.
     pub async fn call(&self, tool: &str, arguments: Value) -> io::Result<Value> {
         self.call_projecting_failure(tool, arguments, published_error)
@@ -164,14 +166,11 @@ impl ServedCollaborationApi {
             http::HeaderName::from_static("mcp-protocol-version"),
             http::HeaderValue::from_static("2025-11-25"),
         );
-        let response = UnixSocketHttpClient::new(&self.socket, "http://localhost/mcp")
-            .post_message(
-                Arc::from("http://localhost/mcp"),
-                request,
-                None,
-                None,
-                headers,
-            )
+        let endpoint = crate::mcp_server::endpoint_serving(tool)
+            .ok_or_else(|| io::Error::other(format!("no endpoint serves {tool}")))?;
+        let uri = format!("http://localhost{}", endpoint.path());
+        let response = UnixSocketHttpClient::new(&self.socket, &uri)
+            .post_message(Arc::from(uri.as_str()), request, None, None, headers)
             .await
             .map_err(io::Error::other)?;
         let message = match response {
@@ -244,4 +243,12 @@ fn published_error(mut failure: Value) -> Value {
         return json!({"code": code, "message": message, "data": failure.get("data")});
     }
     json!({"code": -32050, "message": message, "data": failure})
+}
+
+/// A manifest selector for an endpoint this test API does not serve over TCP.
+fn unbound_selector(endpoint: McpEndpoint) -> McpSelector {
+    McpSelector {
+        transport: McpTransport::StreamableHttp,
+        url: format!("http://127.0.0.1:0{}", endpoint.path()),
+    }
 }

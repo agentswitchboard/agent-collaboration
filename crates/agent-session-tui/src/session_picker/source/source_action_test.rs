@@ -316,7 +316,7 @@ fn source_action_default_local_http_and_cross_machine_fork_do_not_prepare() {
     );
     let mut model = source_model();
     let mut request = model.request.clone();
-    request.router_registry = RouterRegistryRead::Ready(RouterConnectionRegistry::parse(r#"{"version":1,"routers":[{"name":"HTTP source","connection":{"kind":"remote","serviceId":"00000000-0000-4000-8000-000000000001","mcpUrl":"https://fixture.invalid/mcp"},"defaultRemoteCwd":"/source/only"}]}"#).unwrap());
+    request.router_registry = RouterRegistryRead::Ready(RouterConnectionRegistry::parse(r#"{"version":1,"routers":[{"name":"HTTP source","connection":{"kind":"remote","serviceId":"00000000-0000-4000-8000-000000000001","mcpUrl":"https://fixture.invalid/mcp/session"},"defaultRemoteCwd":"/source/only"}]}"#).unwrap());
     model = SessionsPickerModel::new(request, 120);
     model.open_new_form();
     let agent_session_inventory::sessions::RouterRegistryRead::Ready(registry) =

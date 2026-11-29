@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 import { join } from "node:path";
@@ -9,7 +9,12 @@ import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { test } from "node:test";
 import { createFixtureDirectory } from "../../test-support/fixture-directory.ts";
-import { curlHttpReply, curlPostArguments, requireSystemCurl } from "./tailnet-transport.ts";
+import {
+  curlHttpReply,
+  curlPostArguments,
+  httpPost,
+  requireSystemCurl,
+} from "./tailnet-transport.ts";
 import { processExit } from "../runtime/runtime-plan.ts";
 
 interface CurlCompletion {
@@ -118,7 +123,7 @@ for (const entry of [
       const server = createServer(async (request, response): Promise<void> => {
         requests++;
         assert.equal(request.method, "POST");
-        assert.equal(request.url, "/mcp");
+        assert.equal(request.url, "/mcp/session");
         assert.equal(request.headers.host, "node.tail.ts.net:8443");
         const chunks: Buffer[] = [];
         for await (const chunk of request)
@@ -132,7 +137,7 @@ for (const entry of [
           /* curl deliberately closes oversized responses */
         });
         response.writeHead(request.headers.origin === undefined ? entry.status : 403, {
-          Location: "/mcp",
+          Location: "/mcp/session",
           Connection: "close",
           ...(entry.unknown
             ? { "Transfer-Encoding": "chunked" }
@@ -149,7 +154,7 @@ for (const entry of [
       await once(server, "listening");
       const address = server.address();
       if (address === null || typeof address === "string") throw new Error("listener absent");
-      const target = { url: "https://node.tail.ts.net:8443/mcp" };
+      const target = { url: "https://node.tail.ts.net:8443/mcp/session" };
       const headers: Record<string, string> = {
         Host: "node.tail.ts.net:8443",
         "Content-Type": "application/json",
@@ -159,7 +164,7 @@ for (const entry of [
       if (entry.origin !== null) headers.Origin = entry.origin;
       const arguments_ = curlPostArguments(target, headers);
       arguments_[arguments_.indexOf("=https")] = "=http";
-      arguments_[arguments_.indexOf(target.url)] = `http://127.0.0.1:${address.port}/mcp`;
+      arguments_[arguments_.indexOf(target.url)] = `http://127.0.0.1:${address.port}/mcp/session`;
       const result = await runFixtureCurl(arguments_);
       assert.equal(requests, 1);
       assert.ok(result.stdout.length <= 4194308);
@@ -218,7 +223,7 @@ test(
     await once(server, "listening");
     const address = server.address();
     if (address === null || typeof address === "string") throw new Error("TLS listener absent");
-    const target = { url: `https://node.tail.ts.net:${address.port}/mcp` };
+    const target = { url: `https://node.tail.ts.net:${address.port}/mcp/session` };
     const arguments_ = curlPostArguments(target, { Host: `node.tail.ts.net:${address.port}` });
     arguments_.push("--resolve", `node.tail.ts.net:${address.port}:127.0.0.1`);
     const result = await runFixtureCurl(arguments_);
@@ -226,3 +231,44 @@ test(
     assert.throws(() => curlHttpReply(result), /exit 60/);
   },
 );
+
+test("local Tailnet probes post only to the session route over TCP and the Unix socket", async (context) => {
+  const root = mkdtempSync("/tmp/tailnet-post.");
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const socketPath = join(root, "control.sock");
+  const received: Array<{ method: string | undefined; path: string | undefined }> = [];
+  const receive = (
+    request: import("node:http").IncomingMessage,
+    response: import("node:http").ServerResponse,
+  ): void => {
+    received.push({ method: request.method, path: request.url });
+    request.resume();
+    response.writeHead(200).end("{}");
+  };
+  const loopback = createServer(receive);
+  const unix = createServer(receive);
+  context.after(() => {
+    loopback.close();
+    unix.close();
+  });
+  loopback.listen(0, "127.0.0.1");
+  unix.listen(socketPath);
+  await Promise.all([once(loopback, "listening"), once(unix, "listening")]);
+  const address = loopback.address();
+  assert.ok(address !== null && typeof address !== "string");
+  const origin = "http://127.0.0.1:" + String(address.port);
+  const payload = { jsonrpc: "2.0", id: 1n, method: "tools/list" };
+  assert.equal(
+    (await httpPost({ kind: "loopback", url: origin + "/mcp/session" }, payload)).status,
+    200,
+  );
+  assert.equal((await httpPost({ kind: "unix", path: socketPath }, payload)).status, 200);
+  await assert.rejects(
+    httpPost({ kind: "loopback", url: origin + "/mcp" }, payload),
+    /expected local MCP/,
+  );
+  assert.deepEqual(received, [
+    { method: "POST", path: "/mcp/session" },
+    { method: "POST", path: "/mcp/session" },
+  ]);
+});

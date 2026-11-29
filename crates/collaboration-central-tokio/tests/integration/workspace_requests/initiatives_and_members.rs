@@ -177,6 +177,7 @@ async fn only_creator_adds_or_promotes_members_and_posts_require_active_particip
             Some(f.workspace.clone()),
             0,
             m::WorkspaceOperation::Inbox {
+                thread_id: None,
                 after: None,
                 limit: 100.try_into().unwrap(),
             },

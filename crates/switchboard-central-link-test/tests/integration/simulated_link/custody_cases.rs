@@ -70,7 +70,8 @@ use super::{
     run_link_case,
     simulation_clock::ObservedClock,
 };
-use crate::custody_journey::{KnownDeliverySession, RecordCustody, next_receipt};
+use crate::custody_journey::{KnownDeliverySession, next_receipt};
+use switchboard_message_system::test_support::RecordCustody;
 
 struct NetworkCustody {
     link: SimulatedLink,

@@ -8,6 +8,7 @@ mod message_front;
 mod message_system;
 mod message_tool_port;
 mod message_unit;
+mod outgoing_write_projection;
 mod protocol;
 mod status;
 mod status_reason;

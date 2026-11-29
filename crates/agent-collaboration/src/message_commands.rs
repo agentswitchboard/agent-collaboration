@@ -3,10 +3,11 @@ use std::{ffi::OsString, io::Write, path::PathBuf};
 use clap::{Args, Parser, Subcommand};
 use collaboration_client::{
     CollaborationClient,
-    protocol::message_tools::{
-        MessageCallerRefusal, MessageInboxArguments, MessageSendArguments, MessageSendOutcome,
-        MessageStatusArguments, MessageToolRefusal, MessageToolResult, MessageWriteStatus,
-        SessionId, message_inbox_text, message_send_text, message_status_text,
+    central_tool_port::MessageCallerRefusal,
+    switchboard_coordination_ports::message_tools::{
+        MessageInboxArguments, MessageSendArguments, MessageSendOutcome, MessageStatusArguments,
+        MessageToolRefusal, MessageToolResult, MessageWriteStatus, SessionId, message_inbox_text,
+        message_send_text, message_status_text,
     },
 };
 

@@ -88,7 +88,7 @@ impl ReadPeer {
             held_settled: tokio::sync::Semaphore::new(0),
         });
         let router = Router::new()
-            .route("/mcp", post(reply))
+            .route("/mcp/session", post(reply))
             .with_state(state.clone());
         let shutdown = CancellationToken::new();
         let cancel = shutdown.clone();
@@ -98,7 +98,7 @@ impl ReadPeer {
                 .await
         });
         Self {
-            url: format!("http://{address}/mcp"),
+            url: format!("http://{address}/mcp/session"),
             state,
             shutdown,
             task,

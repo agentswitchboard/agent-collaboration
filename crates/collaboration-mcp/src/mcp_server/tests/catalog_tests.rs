@@ -2,8 +2,7 @@ use super::*;
 
 #[test]
 fn retired_cancel_tools_and_cli_commands_are_absent() {
-    let server = CollaborationMcpServer::catalog_only();
-    let tools = server.resolved_tools();
+    let tools = CollaborationMcpServer::every_endpoint_tools();
     for retired in ["message_cancel", "project_notification_cancel"] {
         assert!(
             tools.iter().all(|tool| tool.name != retired),
@@ -28,7 +27,7 @@ fn retired_cancel_tools_and_cli_commands_are_absent() {
     assert!(tools.iter().any(|tool| tool.name == "conversation_cancel"));
 }
 
-const RETIRED_BOARD_TOOLS: [&str; 95] = [
+const RETIRED_BOARD_TOOLS: [&str; 80] = [
     "request_effects",
     "workstream_create",
     "workstream_rename",
@@ -46,7 +45,6 @@ const RETIRED_BOARD_TOOLS: [&str; 95] = [
     "subtask_uncheck",
     "subtask_move",
     "subtask_remove",
-    "work_trail_add",
     "work_trail_redact",
     "role_grant",
     "role_release",
@@ -80,14 +78,11 @@ const RETIRED_BOARD_TOOLS: [&str; 95] = [
     "view_session_context",
     "view_owner",
     "view_lead_load",
-    "work_trail_show",
     "discovery_search",
-    "post_search",
     "workspace_create",
     "workspace_archive",
     "workspace_update",
     "workspace_show",
-    "workspace_list",
     "repository_attach",
     "repository_detach",
     "repository_list",
@@ -101,34 +96,23 @@ const RETIRED_BOARD_TOOLS: [&str; 95] = [
     "project_create",
     "project_update",
     "project_list",
-    "project_show",
-    "thread_post",
-    "post_show",
-    "post_list",
-    "thread_resolve",
     "thread_unresolve",
     "thread_watch",
     "thread_unwatch",
     "project_watch",
     "project_unwatch",
-    "thread_list",
-    "thread_create",
     "thread_refile",
-    "thread_join",
-    "thread_leave",
     "thread_participant_list",
     "thread_subscribe",
     "thread_unsubscribe",
     "thread_subscriptions",
-    "inbox_fetch",
-    "inbox_acknowledge",
     "inbox_workspaces",
     "thread_wait",
 ];
 
 #[test]
 fn thread_show_advertises_only_the_current_read_inputs() {
-    let tools = CollaborationMcpServer::catalog_only().resolved_tools();
+    let tools = CollaborationMcpServer::every_endpoint_tools();
     let tool = tools
         .iter()
         .find(|tool| tool.name == "thread_show")
@@ -209,7 +193,7 @@ const RETIRED_JOURNAL_TOOLS: [&str; 3] = ["journal_status", "journal_read", "add
 
 #[test]
 fn retired_tools_are_absent_from_the_catalog() {
-    let tools = CollaborationMcpServer::catalog_only().resolved_tools();
+    let tools = CollaborationMcpServer::every_endpoint_tools();
     for retired in RETIRED_WAKE_AND_SCHEDULE_TOOLS
         .into_iter()
         .chain(RETIRED_BOARD_TOOLS)
@@ -230,7 +214,7 @@ fn retired_tools_are_absent_from_the_catalog() {
 }
 
 #[tokio::test]
-async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer() {
+async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer_on_every_endpoint() {
     // Arrange
     let directory = tempfile::tempdir().expect("service directory");
     let api = crate::api_test_harness::ServedApi::tcp(&crate::api_test_harness::api_config(
@@ -246,48 +230,72 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer() {
         .chain(RETIRED_JOURNAL_TOOLS)
         .enumerate()
     {
-        // Act
-        let (_, answer) = api
-            .post(&serde_json::json!({
-                "jsonrpc":"2.0","id":index,"method":"tools/call",
-                "params":{"name":retired,"arguments":{}}
-            }))
-            .await;
+        for endpoint in collaboration_protocol::McpEndpoint::ALL {
+            // Act
+            let (_, answer) = api
+                .post_to(
+                    endpoint,
+                    &serde_json::json!({
+                        "jsonrpc":"2.0","id":index,"method":"tools/call",
+                        "params":{"name":retired,"arguments":{}}
+                    }),
+                )
+                .await;
 
-        // Assert: the same answer as any name this Router never had.
-        assert_eq!(answer["error"]["code"], -32602, "{retired}: {answer}");
-        assert_eq!(
-            answer["error"]["message"], "tool not found",
-            "{retired}: {answer}"
-        );
-        assert!(answer["error"].get("data").is_none(), "{retired}: {answer}");
+            // Assert: the same answer as any name this Router never had.
+            let context = format!("{endpoint:?} {retired}: {answer}");
+            assert_eq!(answer["error"]["code"], -32602, "{context}");
+            assert_eq!(answer["error"]["message"], "tool not found", "{context}");
+            assert!(answer["error"].get("data").is_none(), "{context}");
+        }
     }
-    let (_, never_known) = api
-        .post(&serde_json::json!({
-            "jsonrpc":"2.0","id":99,"method":"tools/call",
-            "params":{"name":"no_such_tool","arguments":{}}
-        }))
-        .await;
-    assert_eq!(never_known["error"]["code"], -32602, "{never_known}");
+    for endpoint in collaboration_protocol::McpEndpoint::ALL {
+        let (_, never_known) = api
+            .post_to(
+                endpoint,
+                &serde_json::json!({
+                    "jsonrpc":"2.0","id":99,"method":"tools/call",
+                    "params":{"name":"no_such_tool","arguments":{}}
+                }),
+            )
+            .await;
+        assert_eq!(never_known["error"]["code"], -32602, "{never_known}");
+    }
     api.stop().await;
 }
 
 #[test]
 fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
-    let server = CollaborationMcpServer::catalog_only();
-    let tools = server.resolved_tools();
-    assert_eq!(tools.len(), 25);
+    let tools = CollaborationMcpServer::every_endpoint_tools();
+    assert_eq!(tools.len(), 42);
     let mut names = tools
         .iter()
         .map(|tool| tool.name.as_ref())
         .collect::<Vec<_>>();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 25);
+    assert_eq!(names.len(), 42);
     assert!(names.contains(&"message_send"));
     assert!(names.contains(&"message_status"));
     assert!(names.contains(&"message_inbox"));
     assert!(names.contains(&"thread_show"));
+    assert!(names.contains(&"project_show"));
+    assert!(names.contains(&"post_show"));
+    assert!(names.contains(&"thread_list"));
+    assert!(names.contains(&"post_list"));
+    assert!(names.contains(&"post_search"));
+    assert!(names.contains(&"work_trail_show"));
+    assert!(names.contains(&"thread_resolve"));
+    assert!(names.contains(&"thread_leave"));
+    assert!(names.contains(&"workspace_list"));
+    assert!(names.contains(&"thread_post"));
+    assert!(names.contains(&"request_status"));
+    assert!(names.contains(&"thread_create"));
+    assert!(names.contains(&"thread_join"));
+    assert!(names.contains(&"area_list"));
+    assert!(names.contains(&"work_trail_add"));
+    assert!(names.contains(&"inbox_fetch"));
+    assert!(names.contains(&"inbox_acknowledge"));
     assert!(names.contains(&"conversation_resume"));
     assert!(names.contains(&"installation_show"));
     assert!(names.contains(&"conversation_close"));
@@ -377,8 +385,7 @@ fn conversation_catalog_defers_operation_id_requirement_until_route_selection() 
 
 #[test]
 fn tool_schemas_match_known_runtime_defaults_and_conditional_requirements() {
-    let server = CollaborationMcpServer::catalog_only();
-    let tools = server.resolved_tools();
+    let tools = CollaborationMcpServer::every_endpoint_tools();
     let schema_for = |name: &str| {
         tools
             .iter()
@@ -509,10 +516,8 @@ fn tool_schemas_match_known_runtime_defaults_and_conditional_requirements() {
 
 #[test]
 fn provider_create_schemas_accept_settings_and_keep_endpoint_specific_refusals() {
-    let server = CollaborationMcpServer::catalog_only();
     for tool_name in ["conversation_create", "conversation_create_and_prompt"] {
-        let tool = server
-            .resolved_tools()
+        let tool = CollaborationMcpServer::every_endpoint_tools()
             .into_iter()
             .find(|tool| tool.name == tool_name)
             .expect("conversation tool");
@@ -689,9 +694,7 @@ fn conversation_create_tool_reports_endpoint_named_unsupported_input() {
 
 #[test]
 fn representative_catalog_descriptions_explain_operation_specific_behavior() {
-    let server = CollaborationMcpServer::catalog_only();
-    let descriptions = server
-        .resolved_tools()
+    let descriptions = CollaborationMcpServer::every_endpoint_tools()
         .into_iter()
         .map(|tool| {
             (

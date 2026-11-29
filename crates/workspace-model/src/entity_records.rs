@@ -28,6 +28,23 @@ closed_states!(BacklogStatus { Open, Closed });
 closed_states!(WorkspaceState { Active, Archived });
 closed_states!(AreaState { Open, Archived });
 closed_states!(ThreadState { Open, Resolved });
+// A decision an agent recorded, a decision the owner made (a signed-in person), or a log line.
+closed_states!(WorkLogCategory {
+    DecisionAgent,
+    DecisionOwner,
+    Log
+});
+impl WorkLogCategory {
+    /// The stored `workspace_work_log_entries.category` text, the same as its wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DecisionAgent => "decisionAgent",
+            Self::DecisionOwner => "decisionOwner",
+            Self::Log => "log",
+        }
+    }
+}
 closed_states!(ProjectRole { Lead, Advisor });
 closed_states!(DeliverableRole {
     Implementer,
@@ -86,7 +103,7 @@ records! {
     Thread { thread_id: ThreadId, area_id: AreaId, title: ResourceName, creator: ActorIdentityId, state: ThreadState },
     ThreadMember { thread_member_id: ThreadMemberId, thread_id: ThreadId, actor_identity_id: ActorIdentityId, role: MemberRole, notifications: NotificationSetting, state: MembershipState },
     Post { post_id: PostId, thread_id: ThreadId, author: ActorIdentityId, body: PostText, addressees: Vec<Addressee> },
-    WorkLogEntry { entry_id: WorkLogEntryId, project_id: ProjectId, author: ActorIdentityId, body: WorkLogBody, tags: Vec<TrailTag> },
+    WorkLogEntry { entry_id: WorkLogEntryId, project_id: ProjectId, author: ActorIdentityId, body: TrailText, tags: Vec<TrailTag>, category: WorkLogCategory, standing: WorkLogStanding, deliverable_id: Option<DeliverableId> },
     BacklogItem { item_id: BacklogItemId, area_id: AreaId, title: ResourceName, description: RequiredDescription, creator: ActorIdentityId, status: BacklogStatus, closing_note: Option<String> },
     Change { change_id: ChangeId, position: ChangePosition, item: ItemRef, actor: ActorIdentityId, event: ChangeEvent },
     ReadMark { read_mark_id: ReadMarkId, actor_identity_id: ActorIdentityId, scope: ReadScope, through_position: ChangePosition }
@@ -122,16 +139,20 @@ impl Identity {
         }
     }
 }
+/// Whether an entry still stands, or a later entry superseded it: only a superseded entry
+/// names the entry that superseded it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(
-    tag = "kind",
-    content = "body",
+    tag = "state",
     rename_all = "camelCase",
+    rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-pub enum WorkLogBody {
-    Visible(TrailText),
-    Redacted,
+pub enum WorkLogStanding {
+    // A struct variant, so an internally tagged `current` with extra fields is refused too;
+    // serde does not apply deny_unknown_fields to unit variants.
+    Current {},
+    Superseded { by: WorkLogEntryId },
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(
@@ -174,7 +195,6 @@ pub enum ChangeEvent {
     Removed,
     Posted,
     Resolved,
-    Redacted,
     StateChanged,
     Joined {
         member: ActorIdentityId,

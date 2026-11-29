@@ -1,10 +1,10 @@
 use central_link_protocol::{CorrelationId, ProtocolError, ReplyPayload, RequestScope};
-use collaboration_protocol::central_tool_port::{
-    CentralMailRequest, CentralSubmission, CentralToolPayload, ItemRef, RequestId,
-    SendMessageRequest, WorkspaceOperation, WorkspaceReply, WorkspaceRequest, WorkspaceResult,
+use central_tool_port::{
+    CentralMailRequest, CentralSubmission, CentralToolPayload, InvalidRequestReason, ItemRef,
+    LinkRefusal, RequestId, SendMessageRequest, WorkspaceOperation, WorkspaceReply,
+    WorkspaceRequest, WorkspaceResult,
 };
-use collaboration_protocol::link_tool_result::{InvalidRequestReason, LinkRefusal};
-use collaboration_protocol::message_tools::SessionRef;
+use switchboard_coordination_ports::message_tools::SessionRef;
 use switchboard_message_custody::custody_submission::{
     Submission, SubmissionPayload, SubmitRefusal,
 };

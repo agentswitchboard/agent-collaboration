@@ -4,6 +4,7 @@ use crate::{
     ProxyAuthority,
     api_test_harness::{ServedApi, TEST_PROTOCOL_VERSION, api_config, test_identity},
 };
+use collaboration_protocol::McpEndpoint;
 use reqwest::{
     StatusCode,
     header::{ACCEPT, CONTENT_TYPE, HOST, ORIGIN},
@@ -30,7 +31,7 @@ async fn tools_status(api: &ServedApi, host: &str, origin: Option<&str>) -> Stat
         .timeout(std::time::Duration::from_secs(5))
         .build()
         .expect("client")
-        .post(api.url())
+        .post(api.url(McpEndpoint::Session))
         .header(HOST, host)
         .header(CONTENT_TYPE, "application/json")
         .header(ACCEPT, "application/json, text/event-stream")
@@ -127,8 +128,8 @@ async fn proxy_host_permission_does_not_grant_a_remote_browser_origin() {
         StatusCode::OK
     );
     let origin = api
-        .url()
-        .strip_suffix("/mcp")
+        .url(McpEndpoint::Session)
+        .strip_suffix(McpEndpoint::Session.path())
         .expect("MCP suffix")
         .to_owned();
     assert_eq!(
@@ -146,7 +147,7 @@ async fn metadata_fixture_inventory_fits_the_private_https_readiness_response_bo
         .timeout(std::time::Duration::from_secs(5))
         .build()
         .expect("client")
-        .post(api.url())
+        .post(api.url(McpEndpoint::Session))
         .header(CONTENT_TYPE, "application/json")
         .header(ACCEPT, "application/json, text/event-stream")
         .header("MCP-Protocol-Version", TEST_PROTOCOL_VERSION)

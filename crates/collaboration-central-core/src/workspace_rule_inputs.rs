@@ -253,15 +253,29 @@ pub(crate) fn run_rule(
                 },
             )
         }
-        m::WorkspaceCommand::WorkLog(command) => rules::change_work_log(
-            context,
-            command,
-            rules::WorkLogReads {
-                project: rows.projects.first(),
-                entry: rows.entries.first(),
-                tag_ids: &resolved.tag_ids,
-            },
-        ),
+        m::WorkspaceCommand::WorkLog(command) => {
+            let m::WorkLogCommand::Add {
+                supersedes,
+                deliverable_id,
+                ..
+            } = command;
+            rules::change_work_log(
+                context,
+                command,
+                rules::WorkLogReads {
+                    project: rows.projects.first(),
+                    superseded: supersedes.as_ref().and_then(|entry_id| {
+                        rows.entries.iter().find(|row| row.entry_id == *entry_id)
+                    }),
+                    deliverable: deliverable_id.as_ref().and_then(|deliverable_id| {
+                        rows.deliverables
+                            .iter()
+                            .find(|row| row.deliverable_id == *deliverable_id)
+                    }),
+                    tag_ids: &resolved.tag_ids,
+                },
+            )
+        }
         m::WorkspaceCommand::MarkRead { scope, through } => rules::mark_read(
             context,
             &resolved.read_mark_id,

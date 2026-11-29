@@ -284,3 +284,7 @@ mod startup_failure_tests;
 #[cfg(test)]
 #[path = "collaboration_runtime/shutdown_ownership_test.rs"]
 mod shutdown_ownership_tests;
+
+#[cfg(test)]
+#[path = "collaboration_runtime/message_startup_cases.rs"]
+mod message_startup_cases;

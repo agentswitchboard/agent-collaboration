@@ -15,7 +15,7 @@ fn sources(count: usize) -> Result<Vec<PickerSourceContext>, RouterRegistryError
     let profiles = (1..=count).map(|index| serde_json::json!({
         "name":format!("Machine{index}"),
         "connection":{"kind":"remote","serviceId":format!("00000000-0000-4000-8000-{index:012}"),
-            "mcpUrl":"http://127.0.0.1:18788/mcp"},
+            "mcpUrl":"http://127.0.0.1:18788/mcp/session"},
         "defaultRemoteCwd":"/owned/project"
     })).collect::<Vec<_>>();
     let text = serde_json::json!({"version":1,"routers":profiles}).to_string();

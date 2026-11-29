@@ -78,7 +78,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     println!(
         "{}",
         serde_json::json!({"kind":"boardDebugRuntimeReady","directory":directory,
-            "mcpUrl":manifest.mcp.url,"nativeBackend":"absent"})
+            "mcp":manifest.mcp,"nativeBackend":"absent"})
     );
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     if hold_before_serve {

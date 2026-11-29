@@ -4,7 +4,7 @@
 use super::Duration;
 use super::{
     AcpRequestPayloads, AcpRequestPolicy, AgentSessionClient, Arc, ExternalProviderLaunch,
-    ExternalProviderRuntimeError, INITIALIZE_TIMEOUT, McpServer, McpServerHttp, SessionEventSink,
+    ExternalProviderRuntimeError, INITIALIZE_TIMEOUT, SessionEventSink,
 };
 
 pub(super) fn provider_protocol_admission(
@@ -96,15 +96,11 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         .await
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The ACP connection's inputs include the Host clock."
-    )]
+    /// A connection whose every session is configured with `mcp_servers`.
     pub async fn initialize_with_mcp_http(
         launch: ExternalProviderLaunch,
         model_picker: crate::ProviderModelPicker,
-        server_name: impl Into<String>,
-        server_url: impl Into<String>,
+        mcp_servers: Vec<crate::McpHttpServer>,
         request_policy: Arc<AcpRequestPolicy<P>>,
         event_sink: Arc<dyn SessionEventSink>,
         behavior: Arc<dyn crate::ProviderBehavior>,
@@ -114,7 +110,10 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             launch,
             model_picker,
             INITIALIZE_TIMEOUT,
-            vec![McpServer::Http(McpServerHttp::new(server_name, server_url))],
+            mcp_servers
+                .into_iter()
+                .map(crate::McpHttpServer::into_acp)
+                .collect(),
             request_policy,
             event_sink,
             behavior,

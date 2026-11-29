@@ -1,0 +1,20 @@
+[package]
+name = "central-tool-port"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[lib]
+name = "central_tool_port"
+
+[lints]
+workspace = true
+
+[dependencies]
+central-link-protocol.workspace = true
+schemars.workspace = true
+serde.workspace = true
+workspace-ids.workspace = true
+workspace-model.workspace = true

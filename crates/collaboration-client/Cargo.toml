@@ -18,7 +18,10 @@ sqlx = { workspace = true, features = ["sqlite"] }
 message-board = { path = "../message-board", version = "0.1.20" }
 tokio-util.workspace = true
 codex-native-integration.workspace = true
+central-tool-port.workspace = true
 collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }
+switchboard-coordination-ports.workspace = true
+switchboard-workspace-ports.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true

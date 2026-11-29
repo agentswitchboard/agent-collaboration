@@ -1,6 +1,8 @@
-//! The collaboration API: one stateless MCP server at `/mcp`, mounted on an axum router and
-//! served on whichever listener the Host hands it. Every call stands alone: there is no session
-//! manager and no connection state, and each listener sheds load past its own request limit.
+//! The collaboration API: three stateless MCP endpoints (R17), `/mcp/session`,
+//! `/mcp/coordination` and `/mcp/workspace`, each serving only its group's tools, mounted on one
+//! axum router and served on whichever listener the Host hands it. Nothing is served at `/mcp`.
+//! Every call stands alone: there is no session manager and no connection state, and each
+//! listener sheds load past its one request limit, shared by its three endpoints.
 use crate::mcp_server::{CollaborationMcpServer, ToolSurface};
 use crate::native_schema_definitions::NativeSchemaDefinitions;
 use crate::tool_call_registry::ToolCallRegistry;
@@ -11,6 +13,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
+use collaboration_protocol::McpEndpoint;
 use collaboration_service::CollaborationApplication;
 use rmcp::{
     model::{
@@ -25,8 +28,6 @@ use std::{io, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
-/// The path every listener serves the collaboration API on.
-pub const COLLABORATION_API_PATH: &str = "/mcp";
 /// How many requests one listener runs at once before shedding the rest.
 pub const DEFAULT_CONCURRENT_REQUESTS: usize = 64;
 /// How long shutdown lets running tool calls finish on their own after it cancels them.
@@ -127,29 +128,19 @@ pub fn collaboration_api_router(
         }
         CollaborationApiListener::UnixSocket => service_config.enforce_origin_validation(),
     };
-    let server_config = config.clone();
     let tool_calls = ToolCallRegistry::new(config.shutdown.clone());
-    let server_tool_calls = tool_calls.clone();
-    let surface = Arc::new(ToolSurface::new(config.native_definitions.as_ref()));
-    let service: StreamableHttpService<CollaborationMcpServer, NeverSessionManager> =
-        StreamableHttpService::new(
-            move || {
-                Ok(CollaborationMcpServer::new(
-                    &server_config,
-                    Arc::clone(&surface),
-                    server_tool_calls.clone(),
-                ))
-            },
-            Arc::new(NeverSessionManager::default()),
-            service_config,
+    let mut router = Router::new();
+    for endpoint in McpEndpoint::ALL {
+        router = router.route_service(
+            endpoint.path(),
+            endpoint_service(config, endpoint, service_config.clone(), &tool_calls),
         );
+    }
     let admission = Arc::new(Semaphore::new(config.concurrent_requests));
-    let mut router = Router::new()
-        .route_service(COLLABORATION_API_PATH, service)
-        .layer(middleware::from_fn_with_state(
-            admission,
-            shed_past_capacity,
-        ));
+    let mut router = router.layer(middleware::from_fn_with_state(
+        admission,
+        shed_past_capacity,
+    ));
     if let Some(authority) = normalization.filter(|authority| authority.https_port().get() == 443) {
         router = router.layer(middleware::from_fn_with_state(
             authority,
@@ -161,6 +152,33 @@ pub fn collaboration_api_router(
         tool_calls,
         call_grace: CALL_GRACE,
     }
+}
+
+/// One endpoint's stateless MCP service: its copies serve only that endpoint's tools, and its
+/// calls run in the listener's one registry, so the listener's shutdown stops all of them.
+fn endpoint_service(
+    config: &CollaborationApiConfig,
+    endpoint: McpEndpoint,
+    service_config: StreamableHttpServerConfig,
+    tool_calls: &ToolCallRegistry,
+) -> StreamableHttpService<CollaborationMcpServer, NeverSessionManager> {
+    let server_config = config.clone();
+    let server_tool_calls = tool_calls.clone();
+    let surface = Arc::new(ToolSurface::new(
+        endpoint,
+        config.native_definitions.as_ref(),
+    ));
+    StreamableHttpService::new(
+        move || {
+            Ok(CollaborationMcpServer::new(
+                &server_config,
+                Arc::clone(&surface),
+                server_tool_calls.clone(),
+            ))
+        },
+        Arc::new(NeverSessionManager::default()),
+        service_config,
+    )
 }
 
 /// Serves one listener's copy until `shutdown` is cancelled, then stops its calls: they see

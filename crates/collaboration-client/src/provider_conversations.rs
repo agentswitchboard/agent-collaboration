@@ -5,6 +5,7 @@
 //! composition runs here over the Router's own operations.
 use crate::api_connection::rejection_from_tool_failure;
 use crate::{ClientError, CollaborationClient, ConversationClientError, LocalCollaboration};
+use collaboration_protocol::McpEndpoint;
 use collaboration_protocol::{
     ConversationCancelRequest, ConversationCreateRequest, ConversationLoadRequest,
     ConversationOperationSnapshot, ConversationOperationSubmission,
@@ -51,6 +52,7 @@ pub(crate) async fn composite_call<TResult: DeserializeOwned>(
     cancel: Option<(&CancellationToken, &OperationId)>,
 ) -> Result<CompositeAnswer<TResult>, ConversationClientError> {
     let call = client.connection.answer_with_timeout(
+        McpEndpoint::Session,
         tool,
         arguments,
         timeout.saturating_add(COMPOSITE_CALL_ALLOWANCE),

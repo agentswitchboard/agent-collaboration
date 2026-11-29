@@ -50,19 +50,19 @@ const cases: readonly FixtureCase[] = [
       {
         sessionUpdate: "tool_call",
         toolCallId: "call-1",
-        title: "router-collaboration: endpoints_list",
+        title: "router-session: endpoints_list",
         kind: "other",
       },
       {
         sessionUpdate: "tool_call_update",
         toolCallId: "call-1",
-        name: "router-collaboration-endpoints_list",
+        name: "router-session-endpoints_list",
         rawOutput,
       },
       {
         sessionUpdate: "tool_call_update",
         toolCallId: "call-1",
-        name: "router-collaboration-endpoints_list",
+        name: "router-session-endpoints_list",
         status: "completed",
       },
     ],

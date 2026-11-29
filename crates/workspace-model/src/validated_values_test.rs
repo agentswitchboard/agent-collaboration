@@ -1,5 +1,5 @@
 use super::{ChangePosition, PostText, ResourceName};
-use crate::{ReferenceSource, WorkLogBody, WorkStatus};
+use crate::{ReferenceSource, WorkLogCategory, WorkLogStanding, WorkStatus};
 
 #[test]
 fn text_validation_ports_utf8_and_layout_policy() {
@@ -84,9 +84,15 @@ fn closed_states_and_sources_reject_unknown_or_invalid_shapes() {
         )
         .is_err()
     );
+    // A superseded entry names what superseded it; a current one names nothing.
+    assert!(serde_json::from_str::<WorkLogStanding>(r#"{"state":"superseded"}"#).is_err());
     assert!(
-        serde_json::from_str::<WorkLogBody>(r#"{"kind":"redacted","body":"hidden leak"}"#).is_err()
+        serde_json::from_str::<WorkLogStanding>(
+            r#"{"state":"current","by":"01890f2e-7b4c-7cc0-98c4-000000000001"}"#
+        )
+        .is_err()
     );
+    assert!(serde_json::from_str::<WorkLogCategory>("\"decision\"").is_err());
 }
 
 #[test]

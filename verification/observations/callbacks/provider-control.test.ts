@@ -93,7 +93,7 @@ for (const filename of readdirSync(directory)
     const positions = new Map<string, number>();
     const server = createServer(async (request, response): Promise<void> => {
       assert.equal(request.method, "POST");
-      assert.equal(request.url, "/mcp");
+      assert.equal(request.url, "/mcp/session");
       assert.equal(request.headers["mcp-protocol-version"], "2025-11-25");
       assert.equal(request.headers.accept, "application/json, text/event-stream");
       const chunks: Buffer[] = [];
@@ -126,7 +126,7 @@ for (const filename of readdirSync(directory)
     await once(server, "listening");
     const address = server.address();
     if (address === null || typeof address === "string") throw new Error("missing owned listener");
-    const url = `http://127.0.0.1:${address.port}/mcp`;
+    const url = `http://127.0.0.1:${address.port}`;
     const input = schema.shape.input.parse(
       mapStrings(baseline.input, (text) =>
         text.replaceAll("<ROOT>", root).replaceAll("<CLI>", cli).replaceAll("<RPC>", url),

@@ -19,11 +19,11 @@ async fn rpc_error_requires_matching_call_id_before_preserving_rejection() {
             std::fs::write(
                 directory.path().join("service.json"),
                 json!({
-                    "version":3,"serviceId":SCRIPTED_SERVICE_ID,
+                    "version":4,"serviceId":SCRIPTED_SERVICE_ID,
                     "serviceEpoch":"00000000-0000-4000-8000-000000000002",
                     "machineLabel":"correlation-fixture","serviceVersion":"1",
                     "api":{"transport":"streamableHttpUnix","path":"control.sock"},
-                    "mcp":{"transport":"streamableHttp","url":"http://127.0.0.1:0/mcp"}
+                    "mcp":{"session":{"transport":"streamableHttp","url":"http://127.0.0.1:0/mcp/session"},"coordination":{"transport":"streamableHttp","url":"http://127.0.0.1:0/mcp/coordination"},"workspace":{"transport":"streamableHttp","url":"http://127.0.0.1:0/mcp/workspace"}}
                 })
                 .to_string(),
             )

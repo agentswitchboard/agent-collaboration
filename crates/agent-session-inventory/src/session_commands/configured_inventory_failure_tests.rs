@@ -71,11 +71,13 @@ async fn configured_http_server_failures_are_distinct_from_invalid_replies() {
 
     for status in [500_u16, 502, 503, 504, 599, 400, 404, 200] {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let profile =
-            profile_for_address(&format!("http://{}/mcp", listener.local_addr().unwrap()));
+        let profile = profile_for_address(&format!(
+            "http://{}/mcp/session",
+            listener.local_addr().unwrap()
+        ));
         let server = tokio::spawn(async move {
             let router = axum::Router::new().route(
-                "/mcp",
+                "/mcp/session",
                 axum::routing::post(move || async move {
                     (
                         axum::http::StatusCode::from_u16(status).unwrap(),
@@ -201,7 +203,7 @@ async fn configured_http_only_published_discovery_unavailability_is_recoverable(
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let router = axum::Router::new().route(
-                "/mcp",
+                "/mcp/session",
                 axum::routing::post(move |axum::Json(request): axum::Json<Value>| {
                     let reply = reply.clone();
                     async move {
@@ -212,7 +214,7 @@ async fn configured_http_only_published_discovery_unavailability_is_recoverable(
             );
             axum::serve(listener, router).await.unwrap();
         });
-        let profile = profile_for_address(&format!("http://{address}/mcp"));
+        let profile = profile_for_address(&format!("http://{address}/mcp/session"));
         let request = ProviderSessionListParams {
             endpoint: serde_json::from_value(
                 json!({"serviceId":profile.service_id,"endpointId":"claude-source"}),
@@ -244,13 +246,13 @@ async fn configured_http_provider_error_keeps_actual_code_without_private_data()
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let router=axum::Router::new().route("/mcp",axum::routing::post(move |axum::Json(request):axum::Json<Value>|async move {
+            let router=axum::Router::new().route("/mcp/session",axum::routing::post(move |axum::Json(request):axum::Json<Value>|async move {
                 assert_eq!(request["params"]["name"],"provider_sessions_list");
                 axum::Json(json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":code,"message":PRIVATE_SENTINEL,"data":{"private":PRIVATE_SENTINEL}}}))
             }));
             axum::serve(listener, router).await.unwrap();
         });
-        let profile = profile_for_address(&format!("http://{address}/mcp"));
+        let profile = profile_for_address(&format!("http://{address}/mcp/session"));
         let error=HttpConfiguredInventoryClient::new(&profile).unwrap()
             .call::<Value>("provider_sessions_list",&json!({"endpoint":{"serviceId":profile.service_id,"endpointId":"claude-source"},"view":"loaded","scope":{"kind":"any"},"source":"all","query":null,"pageSize":100,"cursor":null})).await.unwrap_err();
         let ClientError::Rejected { code: actual, .. } = &error else {

@@ -1,0 +1,78 @@
+//! Arguments of the workspace tools that read from or write to Central.
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+pub use workspace_ids::SessionId;
+pub use workspace_model::{PostId, ProjectId, ThreadId, WorkspaceId};
+
+use crate::link_tool_result::LinkToolArguments;
+use central_tool_port::RemovedField;
+
+pub const THREAD_SHOW_DESCRIPTION: &str = "Read one thread from Central by workspaceId and threadId. Report your current callerSessionId. This reads the thread itself, not its posts.";
+pub const PROJECT_SHOW_DESCRIPTION: &str = "Read one project from Central by workspaceId and projectId. Report your current callerSessionId.";
+pub const POST_SHOW_DESCRIPTION: &str =
+    "Read one post from Central by workspaceId and postId. Report your current callerSessionId.";
+
+/// The command-line forms of the Central-backed tools, one line each.
+pub const WORKSPACE_CLI_HELP: &str = concat!(
+    "  thread show --workspace-id UUID THREAD_ID [--json]\n",
+    "  project show --workspace-id UUID PROJECT_ID [--json]\n",
+    "  post show --workspace-id UUID POST_ID [--json]\n",
+    "  thread list --workspace-id UUID [--area-id UUID] [--followed-only] [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
+    "  post list --workspace-id UUID [--area-id UUID|--thread-id UUID] [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
+    "  post search --workspace-id UUID [--area-id UUID|--thread-id UUID] --text TEXT [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
+    "  work-trail show --workspace-id UUID PROJECT_ID [--tag TAG]... [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
+    "  work-trail add --workspace-id UUID PROJECT_ID --category decision-agent|decision-owner|log --body TEXT [--tag TAG]... [--supersedes ENTRY_ID] [--deliverable-id UUID] [--request-id UUID] [--json]\n",
+    "  thread resolve --workspace-id UUID THREAD_ID --reason TEXT [--request-id UUID] [--json]\n",
+    "  thread leave --workspace-id UUID THREAD_ID [--request-id UUID] [--json]\n",
+    "  thread post --workspace-id UUID THREAD_ID --body TEXT [--addressee JSON]... [--request-id UUID] [--json]\n",
+    "  thread create --workspace-id UUID --area-id UUID --title TEXT --body TEXT [--addressee JSON]... [--request-id UUID] [--json]\n",
+    "  thread join --workspace-id UUID THREAD_ID [--role participant|observer] [--request-id UUID] [--json]\n",
+    "  area list --workspace-id UUID [--include-archived] [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
+    "  request status REQUEST_ID --workspace-id UUID [--json]\n",
+    "  inbox fetch --workspace-id UUID [--thread-id UUID] [--after N] --limit N [--json]\n",
+    "  inbox acknowledge --workspace-id UUID [--thread-id UUID] --through N [--request-id UUID] [--json]\n",
+    "  workspace list [--include-archived] [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
+);
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadShowArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub thread_id: ThreadId,
+}
+
+impl LinkToolArguments for ThreadShowArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = &[
+        ("includeRedacted", RemovedField::IncludeRedacted),
+        ("protocolVersion", RemovedField::ProtocolVersion),
+        ("projectId", RemovedField::ProjectQualifier),
+        ("project", RemovedField::ProjectQualifier),
+    ];
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectShowArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub project_id: ProjectId,
+}
+
+impl LinkToolArguments for ProjectShowArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] =
+        &[("protocolVersion", RemovedField::ProtocolVersion)];
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PostShowArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub post_id: PostId,
+}
+
+impl LinkToolArguments for PostShowArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] =
+        &[("protocolVersion", RemovedField::ProtocolVersion)];
+}

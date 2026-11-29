@@ -1,7 +1,5 @@
 //! The next step for each of Central's own refusals, matched exhaustively.
-use collaboration_protocol::central_tool_port::{
-    CentralMailRefusal, RefusalReason, TimingRequirement,
-};
+use central_tool_port::{CentralMailRefusal, RefusalReason, TimingRequirement};
 
 use super::Wording;
 
@@ -35,6 +33,16 @@ pub(super) fn workspace_refusal(reason: &RefusalReason) -> Wording {
         RefusalReason::UnknownActor { .. } => "Check the actor's ID, then try again.",
         RefusalReason::UnheldAddressee => "Address a role that someone holds.",
         RefusalReason::InvalidInput { .. } => "Correct the named input, then try again.",
+        RefusalReason::OwnerDecisionNeedsPerson => {
+            "Record it as decisionAgent or log; the owner records an owner decision signed in."
+        }
+        RefusalReason::OwnerDecisionSupersededOnlyByOwner { .. } => {
+            "Leave the owner decision standing, or ask the owner to supersede it."
+        }
+        RefusalReason::WorkLogEntryAlreadySuperseded { .. } => {
+            "Supersede the entry that superseded it instead."
+        }
+        RefusalReason::OutsideProject { .. } => "Name an item of the same project.",
     };
     Wording::new(format!("Refused by Central: {reason}"), next_step)
 }

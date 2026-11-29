@@ -2,16 +2,21 @@
 //!
 //! Every non-success answer names the state and a valid next step (R10). Each match is
 //! exhaustive, so a new Central or Router variant fails to compile until it is worded here.
-use collaboration_protocol::central_tool_port::{
-    CentralMailResult, ItemView, MemberRole, NotificationSetting, ReplyPayload, Thread,
-    ThreadReaderView, ThreadState, WorkspaceAnswer, WorkspaceReply, WorkspaceResult,
+use central_tool_port::{
+    CentralMailResult, ChangePosition, InvalidRequestReason, ItemRef, LinkRefusal,
+    MessageCallerRefusal, MessageFrontRefusal, RemovedField, ReplyPayload, WorkspaceAnswer,
+    WorkspaceReply, WorkspaceResult,
 };
-use collaboration_protocol::link_tool_result::{
-    InvalidRequestReason, LinkRefusal, LinkToolOutput, LinkToolResult, MessageCallerRefusal,
-    MessageFrontRefusal, RemovedField,
-};
+use item_wording::{inbox_text, item_view_text, marked_text, page_text};
+use outgoing_wording::{own_pending_posts_text, request_status_text};
+use switchboard_workspace_ports::link_tool_result::{LinkToolOutput, LinkToolResult};
+use switchboard_workspace_ports::outgoing_write_tools::OwnPendingPosts;
 use workspace_refusal_wording::{mail_refusal, workspace_refusal};
 
+#[path = "link_answers_items.rs"]
+mod item_wording;
+#[path = "link_answers_outgoing.rs"]
+mod outgoing_wording;
 #[path = "link_answers_refusals.rs"]
 mod workspace_refusal_wording;
 
@@ -39,7 +44,33 @@ impl Wording {
 #[must_use]
 pub fn link_tool_output(result: LinkToolResult) -> LinkToolOutput {
     let text = link_tool_text(&result);
-    LinkToolOutput { result, text }
+    LinkToolOutput {
+        result,
+        own_pending_posts: None,
+        text,
+    }
+}
+
+/// A thread read's result with the caller's own pending posts beside it: Central's answer
+/// first, then the posts on their way, when there are any or they could not be read.
+#[must_use]
+pub fn read_output_with_own_posts(
+    result: LinkToolResult,
+    own_pending_posts: OwnPendingPosts,
+) -> LinkToolOutput {
+    let mut text = link_tool_text(&result);
+    if let Some(pending) = own_pending_posts_text(&own_pending_posts) {
+        text = format!(
+            "{text}
+
+{pending}"
+        );
+    }
+    LinkToolOutput {
+        result,
+        own_pending_posts: Some(own_pending_posts),
+        text,
+    }
 }
 
 fn link_tool_text(result: &LinkToolResult) -> String {
@@ -58,7 +89,7 @@ fn link_tool_text(result: &LinkToolResult) -> String {
             request_id,
             flush_at,
         } => format!(
-            "In outbox as request {request_id}; it leaves this Mac at {}.",
+            "In outbox as request {request_id}; it leaves this Mac at {}. Check it with request_status.",
             flush_at.to_rfc3339()
         ),
         LinkToolResult::Uncertain { request_id } => Wording::new(
@@ -72,6 +103,7 @@ fn link_tool_text(result: &LinkToolResult) -> String {
         )
         .sentence(),
         LinkToolResult::Refused { code } => refusal_wording(code).sentence(),
+        LinkToolResult::Status { request_id, status } => request_status_text(request_id, status),
     }
 }
 
@@ -84,72 +116,32 @@ fn done() -> String {
 fn workspace_answer_text(answer: &WorkspaceAnswer) -> String {
     match answer {
         WorkspaceAnswer::Item { item } => item_view_text(item),
+        WorkspaceAnswer::Page { items, next_cursor } => page_text(items, next_cursor.as_ref()),
+        WorkspaceAnswer::Created { item, position } => changed_text("Created", item, *position),
+        WorkspaceAnswer::Updated { item, position } => changed_text("Updated", item, *position),
+        WorkspaceAnswer::Removed { item, position } => changed_text("Removed", item, *position),
+        WorkspaceAnswer::Unchanged { item } => {
+            let (kind, id) = item.kind_and_id();
+            format!("Unchanged: {kind} {id} was already in that state")
+        }
+        WorkspaceAnswer::Inbox {
+            entries,
+            next_after_position,
+            read_through,
+        } => inbox_text(entries, *next_after_position, *read_through),
+        WorkspaceAnswer::Marked { scope, through } => marked_text(scope, *through),
         WorkspaceAnswer::MessageStatus { .. }
         | WorkspaceAnswer::WorkspaceCreated { .. }
         | WorkspaceAnswer::WorkspaceUpdated { .. }
-        | WorkspaceAnswer::Created { .. }
-        | WorkspaceAnswer::Updated { .. }
-        | WorkspaceAnswer::Removed { .. }
-        | WorkspaceAnswer::Unchanged { .. }
-        | WorkspaceAnswer::Page { .. }
         | WorkspaceAnswer::References { .. }
-        | WorkspaceAnswer::Links { .. }
-        | WorkspaceAnswer::Inbox { .. }
-        | WorkspaceAnswer::Marked { .. } => done(),
+        | WorkspaceAnswer::Links { .. } => done(),
     }
 }
 
-fn item_view_text(item: &ItemView) -> String {
-    match item {
-        ItemView::Thread { thread, me } => thread_text(thread, me.as_ref()),
-        ItemView::Workspace(_)
-        | ItemView::Area(_)
-        | ItemView::Project(_)
-        | ItemView::Initiative(_)
-        | ItemView::Deliverable { .. }
-        | ItemView::Issue(_)
-        | ItemView::ThreadMember(_)
-        | ItemView::ProjectRole(_)
-        | ItemView::DeliverableRole(_)
-        | ItemView::Post(_)
-        | ItemView::WorkLogEntry(_)
-        | ItemView::BacklogItem(_)
-        | ItemView::Reference(_)
-        | ItemView::Link(_)
-        | ItemView::Removed { .. } => done(),
-    }
-}
-
-/// One line per fact: the thread, then the caller's own standing when Central reports one.
-fn thread_text(thread: &Thread, me: Option<&ThreadReaderView>) -> String {
-    let state = match thread.state {
-        ThreadState::Open => "open",
-        ThreadState::Resolved => "resolved",
-    };
-    let mut lines = vec![
-        format!("Thread: {}", thread.title.as_str()),
-        format!("State: {state}"),
-        format!("Thread ID: {}", thread.thread_id),
-        format!("Area ID: {}", thread.area_id),
-        format!("Created by: {}", thread.creator),
-    ];
-    if let Some(me) = me {
-        let role = match me.role {
-            MemberRole::Participant => "participant",
-            MemberRole::Observer => "observer",
-        };
-        let notifications = match me.notifications {
-            NotificationSetting::On => "on",
-            NotificationSetting::Off => "off",
-        };
-        lines.push(format!("Your role: {role}"));
-        lines.push(format!("Your notifications: {notifications}"));
-        lines.push(me.read_through.map_or_else(
-            || "You have not read this thread yet".to_owned(),
-            |position| format!("You have read through change {}", position.get()),
-        ));
-    }
-    lines.join("\n")
+/// A write Central applied: what changed, then the change position it holds.
+fn changed_text(change: &str, item: &ItemRef, position: ChangePosition) -> String {
+    let (kind, id) = item.kind_and_id();
+    format!("{change}: {kind} {id}\nChange: {}", position.get())
 }
 
 /// The wording of a Central workspace answer; a done answer needs none.
@@ -222,6 +214,10 @@ pub fn refusal_wording(code: &LinkRefusal) -> Wording {
         ),
         LinkRefusal::Caller { reason } => caller(*reason),
         LinkRefusal::RouterNotReady { state } => router_not_ready(*state),
+        LinkRefusal::RequestIdUnavailable => Wording::new(
+            "Request ID unavailable: the Router's clock could not stamp a new request ID; nothing was sent",
+            "Pass your own requestId, or try again shortly.",
+        ),
     }
 }
 
@@ -250,20 +246,8 @@ fn invalid_request(reason: &InvalidRequestReason) -> Wording {
 }
 
 fn removed_input(field: RemovedField) -> Wording {
-    match field {
-        RemovedField::IncludeRedacted => Wording::new(
-            "includeRedacted is no longer accepted: redaction deletes the text, so there is nothing to include",
-            "Omit includeRedacted and call again.",
-        ),
-        RemovedField::ProjectQualifier => Wording::new(
-            "The project qualifier (projectId or project) is no longer accepted: a thread ID alone names the thread",
-            "Omit it and identify the thread with workspaceId and threadId.",
-        ),
-        RemovedField::ProtocolVersion => Wording::new(
-            "protocolVersion is no longer accepted: the link versions itself",
-            "Omit protocolVersion and call again.",
-        ),
-    }
+    let (state, next_step) = field.refusal_wording();
+    Wording::new(state, next_step)
 }
 
 fn caller(reason: MessageCallerRefusal) -> Wording {

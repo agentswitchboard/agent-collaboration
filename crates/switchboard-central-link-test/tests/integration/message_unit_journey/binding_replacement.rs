@@ -21,10 +21,13 @@ use switchboard_message_system::{
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use workspace_ids::{MachineId, RouterRunId};
 
-use super::{
-    EPOCH, FixtureDiscovery, FixtureRefresh, KnownRecipient, RecordCustody, enroll, open_store,
-};
 use crate::message_unit_fixture::{approve_at_central, grant_for_enrollment};
+use switchboard_machine_enrollment_store::test_support::{
+    open_fixture_store, write_fixture_enrollment,
+};
+use switchboard_message_system::test_support::{
+    EPOCH, FixtureDiscovery, FixtureRefresh, KnownRecipient, RecordCustody,
+};
 
 #[tokio::test]
 async fn durable_binding_replacement_registers_a_new_run_with_the_same_live_message_system() {
@@ -38,7 +41,7 @@ async fn durable_binding_replacement_registers_a_new_run_with_the_same_live_mess
     let machine = load_or_create_machine_id(&root, clock.utc_now().timestamp_millis())
         .await
         .unwrap();
-    let store = open_store(&root, machine.clone(), clock.clone()).await;
+    let store = open_fixture_store(&root, machine.clone(), clock.clone()).await;
     let first = approve_at_central(
         &central,
         &machine,
@@ -46,7 +49,7 @@ async fn durable_binding_replacement_registers_a_new_run_with_the_same_live_mess
     )
     .await;
     let first_bearer = grant_for_enrollment(&central, &machine, first).await;
-    let context = enroll(
+    let context = write_fixture_enrollment(
         &store,
         machine.clone(),
         central.organization_id.as_str().parse().unwrap(),

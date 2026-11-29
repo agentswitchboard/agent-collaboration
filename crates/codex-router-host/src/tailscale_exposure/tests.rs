@@ -86,7 +86,7 @@ async fn shutdown_reaps_the_owned_child_and_verifies_only_its_foreground_lease_r
             command,
             process,
             session_id: ServeSessionId::try_from("fixture-owned".to_owned()).expect("session ID"),
-            url: "https://node.example.ts.net:8443/mcp".to_owned(),
+            url: "https://node.example.ts.net:8443/mcp/session".to_owned(),
         };
         let result = exposure.shutdown().await;
         assert_eq!(

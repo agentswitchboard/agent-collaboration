@@ -19,7 +19,8 @@ import {
 } from "../runtime/runtime-plan.ts";
 import { observeChild, processOperations, stopOwned } from "../runtime/runtime-processes.ts";
 import { qualifyGlobalClaude, sha256 } from "../runtime/runtime-qualification.ts";
-import type { ProcessIdentity } from "../shared/evidence-models.ts";
+import { hostMcpPublicationSchema, type ProcessIdentity } from "../shared/evidence-models.ts";
+import { decode } from "../../exact-json.ts";
 import { controlPlanSchema, type ControlPlan } from "./admission/control-plan.ts";
 import { newOperationId } from "./transport/journey-requests.ts";
 import { sessionRefSchema } from "./observations/observation-models.ts";
@@ -118,10 +119,9 @@ function isReopen(plan: RoutePlan): boolean {
     plan.journey.kind === "allowanceAutoReopen"
   );
 }
-const publicationSchema = z.looseObject({
+const publicationSchema = hostMcpPublicationSchema.extend({
   serviceId: z.uuid(),
   serviceEpoch: z.uuid(),
-  mcp: z.looseObject({ url: z.url() }),
 });
 const preparedHostSchema = z.looseObject({
   kind: z.literal("debugHostPrepared"),
@@ -322,8 +322,8 @@ async function ready(
     if (processExit(child) !== null) throw new Error("Host exited before private publication");
     observeChild(child, known, processOperations);
     if (existsSync(path)) {
-      const publication = publicationSchema.parse(JSON.parse(readFileSync(path, "utf8")));
-      const endpoint = new URL(publication.mcp.url);
+      const publication = publicationSchema.parse(decode(readFileSync(path, "utf8")));
+      const endpoint = new URL(publication.mcp.session.url);
       if (
         endpoint.protocol !== "http:" ||
         endpoint.hostname !== "127.0.0.1" ||
@@ -631,7 +631,7 @@ async function drive(
       binding.serviceDirectory !== join(plan.runDirectory, "agent-communication")
     )
       throw new Error("the automation Host did not publish its private collaboration store");
-    const client = new StreamingMcpClient(publication.mcp.url);
+    const client = new StreamingMcpClient(publication.mcp.session.url);
     if ((await client.initialize(5000)).kind !== "answered")
       throw new Error("private MCP initialize failed");
     const endpoints = await client.callTool("endpoints_list", {}, { timeoutMs: 5000 });

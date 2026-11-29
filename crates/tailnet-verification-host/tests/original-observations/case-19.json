@@ -22,10 +22,10 @@
       }
     },
     {
-      "url": "http://127.0.0.1:43129/mcp"
+      "url": "http://127.0.0.1:43129/mcp/session"
     },
     {
-      "url": "https://node.tail.ts.net:8443/mcp"
+      "url": "https://node.tail.ts.net:8443/mcp/session"
     }
   ],
   "expected": {

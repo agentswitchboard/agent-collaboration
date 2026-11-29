@@ -2,10 +2,10 @@
 //! do over localhost TCP and the CLIs will over the Unix socket.
 use crate::tool_call_registry::ToolCallRegistry;
 use crate::{
-    COLLABORATION_API_PATH, CollaborationApiConfig, CollaborationApiListener,
-    DEFAULT_CONCURRENT_REQUESTS, collaboration_api_router, serve_collaboration_api,
+    CollaborationApiConfig, CollaborationApiListener, DEFAULT_CONCURRENT_REQUESTS,
+    collaboration_api_router, serve_collaboration_api,
 };
-use collaboration_protocol::RouterExecutableRelation;
+use collaboration_protocol::{McpEndpoint, RouterExecutableRelation};
 use collaboration_runtime::ManifestPublication;
 use collaboration_service::ApplicationFixture;
 use collaboration_service::CollaborationApplication;
@@ -152,45 +152,57 @@ impl ServedApi {
         }
     }
 
-    /// The URL a client names; a Unix-socket client names localhost.
-    pub(crate) fn url(&self) -> String {
+    /// The URL a client names for `endpoint`; a Unix-socket client names localhost.
+    pub(crate) fn url(&self, endpoint: McpEndpoint) -> String {
+        let path = endpoint.path();
         match &self.endpoint {
-            ServedEndpoint::LoopbackTcp(address) => {
-                format!("http://{address}{COLLABORATION_API_PATH}")
-            }
-            ServedEndpoint::UnixSocket(_) => format!("http://localhost{COLLABORATION_API_PATH}"),
+            ServedEndpoint::LoopbackTcp(address) => format!("http://{address}{path}"),
+            ServedEndpoint::UnixSocket(_) => format!("http://localhost{path}"),
         }
     }
 
-    /// An rmcp client over this listener's transport.
-    pub(crate) async fn client(&self) -> RunningService<RoleClient, ()> {
-        self.client_with(()).await
+    /// An rmcp client of `endpoint` over this listener's transport.
+    pub(crate) async fn client(&self, endpoint: McpEndpoint) -> RunningService<RoleClient, ()> {
+        self.client_with(endpoint, ()).await
     }
 
-    /// An rmcp client over this listener's transport whose `handler` receives what the server
-    /// sends it, such as notifications.
+    /// An rmcp client of `endpoint` over this listener's transport whose `handler` receives
+    /// what the server sends it, such as notifications.
     pub(crate) async fn client_with<THandler: ClientHandler>(
         &self,
+        endpoint: McpEndpoint,
         handler: THandler,
     ) -> RunningService<RoleClient, THandler> {
+        let url = self.url(endpoint);
         match &self.endpoint {
             ServedEndpoint::LoopbackTcp(_) => handler
-                .serve(StreamableHttpClientTransport::from_uri(self.url()))
+                .serve(StreamableHttpClientTransport::from_uri(url))
                 .await
                 .expect("rmcp client over TCP"),
             ServedEndpoint::UnixSocket(socket) => handler
                 .serve(StreamableHttpClientTransport::with_client(
-                    UnixSocketHttpClient::new(&socket.to_string_lossy(), &self.url()),
-                    StreamableHttpClientTransportConfig::with_uri(self.url()),
+                    UnixSocketHttpClient::new(&socket.to_string_lossy(), &url),
+                    StreamableHttpClientTransportConfig::with_uri(url),
                 ))
                 .await
                 .expect("rmcp client over the Unix socket"),
         }
     }
 
-    /// Calls one tool through a fresh rmcp client.
+    /// Calls one tool through a fresh rmcp client of the endpoint that serves it.
     pub(crate) async fn call_tool(&self, name: &str, arguments: Value) -> CallToolResult {
-        let client = self.client().await;
+        self.call_tool_on(tool_endpoint(name), name, arguments)
+            .await
+    }
+
+    /// Calls one tool on `endpoint`, whether or not that endpoint serves it.
+    pub(crate) async fn call_tool_on(
+        &self,
+        endpoint: McpEndpoint,
+        name: &str,
+        arguments: Value,
+    ) -> CallToolResult {
+        let client = self.client(endpoint).await;
         let arguments = arguments
             .as_object()
             .expect("tool arguments are an object")
@@ -203,12 +215,26 @@ impl ServedApi {
         result
     }
 
-    /// Posts one JSON-RPC message over TCP without a client handshake; stateless calls need
-    /// none. Answers the JSON-RPC response, whether sent as JSON or as one SSE event.
+    /// Posts one `tools/call` message to the endpoint that serves its tool.
     pub(crate) async fn post(&self, message: &Value) -> (reqwest::StatusCode, Value) {
+        let tool = message
+            .pointer("/params/name")
+            .and_then(Value::as_str)
+            .filter(|_| message["method"] == "tools/call")
+            .expect("post routes tool calls only; name another message's endpoint with post_to");
+        self.post_to(tool_endpoint(tool), message).await
+    }
+
+    /// Posts one JSON-RPC message to `endpoint` over TCP without a client handshake; stateless
+    /// calls need none. Answers the JSON-RPC response, whether sent as JSON or as one SSE event.
+    pub(crate) async fn post_to(
+        &self,
+        endpoint: McpEndpoint,
+        message: &Value,
+    ) -> (reqwest::StatusCode, Value) {
         let response = self
             .http_client
-            .post(self.url())
+            .post(self.url(endpoint))
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
             .header("mcp-protocol-version", TEST_PROTOCOL_VERSION)
@@ -232,13 +258,14 @@ impl ServedApi {
     /// Sends a tool call and then drops the connection before its answer, as a client that
     /// goes away does.
     pub(crate) async fn abandon_tool_call(&self, name: &str, arguments: Value) {
+        let path = tool_endpoint(name).path();
         let body = serde_json::to_vec(&serde_json::json!({
             "jsonrpc":"2.0","id":1,"method":"tools/call",
             "params":{"name":name,"arguments":arguments}
         }))
         .expect("tool call JSON");
         let head = format!(
-            "POST {COLLABORATION_API_PATH} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: {TEST_PROTOCOL_VERSION}\r\nContent-Length: {}\r\n\r\n",
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: {TEST_PROTOCOL_VERSION}\r\nContent-Length: {}\r\n\r\n",
             body.len()
         );
         match &self.endpoint {
@@ -320,4 +347,10 @@ async fn send_and_abandon<TStream>(
         answered.is_err(),
         "the call answered before it was abandoned"
     );
+}
+
+/// The endpoint that serves `tool`, from the routers the endpoints are built from.
+pub(crate) fn tool_endpoint(tool: &str) -> McpEndpoint {
+    crate::mcp_server::endpoint_serving(tool)
+        .unwrap_or_else(|| panic!("no endpoint serves {tool}; name one with call_tool_on"))
 }

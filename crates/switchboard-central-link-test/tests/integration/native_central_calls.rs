@@ -21,9 +21,9 @@ use switchboard_message_system::{
     CentralWorkRefusalStatus, CloseReport, MessageSystemReason, MessageSystemStatus,
 };
 
-use super::message_unit_fixture::EPOCH;
 use super::native_work_carrier::{NativeWorkCarrier, application};
 use super::native_work_fixture::start_mac;
+use switchboard_message_system::test_support::EPOCH;
 
 fn create_request(operation: u8) -> Value {
     json!({

@@ -25,9 +25,9 @@ export function reportHtml(evidence: string): Buffer {
   const claims = harnessClaimsSchema.parse(
     decode(readFileSync(join(evidence, "claims.json"), "utf8")),
   );
-  const manifest = hostManifestSchema.parse(
-    decode(readFileSync(join(evidence, "host-A-ready.json"), "utf8")),
-  );
+  const manifest = hostManifestSchema
+    .pick({ machineLabel: true, serviceVersion: true, serviceId: true, serviceEpoch: true })
+    .parse(decode(readFileSync(join(evidence, "host-A-ready.json"), "utf8")));
   const started = routerStartedSchema.parse(
     decode(readFileSync(join(evidence, "router-started.json"), "utf8")),
   );

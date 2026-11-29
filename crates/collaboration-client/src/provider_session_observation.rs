@@ -4,6 +4,7 @@
 //! sequence within the hub's epoch, so following one is a loop of those calls. A Codex
 //! Session is observed on its native carrier.
 
+use collaboration_protocol::McpEndpoint;
 use std::{collections::VecDeque, time::Duration};
 
 use collaboration_protocol::{
@@ -366,7 +367,13 @@ impl CollaborationClient {
         };
         let response = self
             .connection
-            .call_observing("events_observe", params, timeout, &streamed)
+            .call_observing(
+                McpEndpoint::Session,
+                "events_observe",
+                params,
+                timeout,
+                &streamed,
+            )
             .await?;
         serde_json::from_value(response)
             .map_err(|_| ClientError::Protocol("invalid provider observation response"))

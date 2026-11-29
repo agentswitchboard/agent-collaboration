@@ -162,8 +162,10 @@ impl Fixture {
                 persistence_target: ProviderPersistenceTarget::Unspecified,
             },
             acp_client_runtime::ProviderModelPicker::Standard,
-            "fixture",
-            "http://127.0.0.1:1/mcp",
+            vec![acp_client_runtime::McpHttpServer::new(
+                "fixture",
+                "http://127.0.0.1:1/mcp",
+            )],
             Arc::new(CancellingApprovals(managed_refusal)),
             Arc::new(IgnoredEvents),
             Arc::new(crate::test_behavior::ClaudeLikeAutoBehavior),

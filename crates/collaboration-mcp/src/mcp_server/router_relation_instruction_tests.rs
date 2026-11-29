@@ -23,16 +23,19 @@ impl RouterExecutableCheck for ReplaceableExecutable {
 
 async fn initialize(api: &ServedApi) -> Value {
     let (status, response) = api
-        .post(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": TEST_PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {"name": "stale-banner-proof", "version": "1"}
-            }
-        }))
+        .post_to(
+            collaboration_protocol::McpEndpoint::Session,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": TEST_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "stale-banner-proof", "version": "1"}
+                }
+            }),
+        )
         .await;
     assert!(
         status.is_success(),

@@ -117,7 +117,19 @@ function fixture(root: string): ControlPlan {
   const serviceEpoch = "22222222-2222-4222-8222-222222222222";
   writeFileSync(
     join(service, "service.json"),
-    JSON.stringify({ serviceId, serviceEpoch, mcp: { url: "http://127.0.0.1:51234/mcp" } }),
+    JSON.stringify({
+      serviceId,
+      serviceEpoch,
+      version: 4,
+      mcp: {
+        session: { transport: "streamableHttp", url: "http://127.0.0.1:51234/mcp/session" },
+        coordination: {
+          transport: "streamableHttp",
+          url: "http://127.0.0.1:51234/mcp/coordination",
+        },
+        workspace: { transport: "streamableHttp", url: "http://127.0.0.1:51234/mcp/workspace" },
+      },
+    }),
   );
   const schema = join(root, "schema");
   writeSchemaSource(schema);
@@ -169,7 +181,7 @@ function withFixture(body: (plan: ControlPlan, root: string) => void): void {
 test("a correct plan passes --check and names the manifest's MCP endpoint", () => {
   withFixture((plan) => {
     assert.deepEqual(checkControlPlan(plan, NOW), {
-      mcpEndpoint: "http://127.0.0.1:51234/mcp",
+      mcpEndpoint: "http://127.0.0.1:51234/mcp/session",
       providerStore: join(plan.serviceDirectory, "provider-operations.sqlite"),
     });
   });
@@ -248,10 +260,33 @@ test("an MCP endpoint on a protected production port is refused", () => {
       JSON.stringify({
         serviceId: plan.expectedServiceId,
         serviceEpoch: plan.expectedServiceEpoch,
-        mcp: { url: "http://127.0.0.1:19741/mcp" },
+        version: 4,
+        mcp: {
+          session: { transport: "streamableHttp", url: "http://127.0.0.1:19741/mcp/session" },
+          coordination: {
+            transport: "streamableHttp",
+            url: "http://127.0.0.1:19741/mcp/coordination",
+          },
+          workspace: { transport: "streamableHttp", url: "http://127.0.0.1:19741/mcp/workspace" },
+        },
       }),
     );
     assert.throws(() => checkControlPlan(plan, NOW), /protected production port/);
+  });
+});
+
+test("the old single-endpoint service manifest is refused", () => {
+  withFixture((plan) => {
+    writeFileSync(
+      join(plan.serviceDirectory, "service.json"),
+      JSON.stringify({
+        serviceId: plan.expectedServiceId,
+        serviceEpoch: plan.expectedServiceEpoch,
+        version: 3,
+        mcp: { transport: "streamableHttp", url: "http://127.0.0.1:51234/mcp" },
+      }),
+    );
+    assert.throws(() => checkControlPlan(plan, NOW), /expected 4n/);
   });
 });
 
@@ -476,7 +511,21 @@ test("the prepared context must be the automation Host's own layout, bound to th
       servicePath,
       JSON.stringify({
         ...published,
-        mcp: { url: `http://127.0.0.1:${STAND_IN_PROXY_PORT}/mcp` },
+        version: 4,
+        mcp: {
+          session: {
+            transport: "streamableHttp",
+            url: `http://127.0.0.1:${STAND_IN_PROXY_PORT}/mcp/session`,
+          },
+          coordination: {
+            transport: "streamableHttp",
+            url: `http://127.0.0.1:${STAND_IN_PROXY_PORT}/mcp/coordination`,
+          },
+          workspace: {
+            transport: "streamableHttp",
+            url: `http://127.0.0.1:${STAND_IN_PROXY_PORT}/mcp/workspace`,
+          },
+        },
         routerProxyEndpoint: undefined,
       }),
     );

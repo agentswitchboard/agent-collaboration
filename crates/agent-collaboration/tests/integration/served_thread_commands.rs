@@ -6,11 +6,12 @@ use std::{
     sync::Arc,
 };
 
-use collaboration_client::protocol::central_tool_port::{
-    CentralSubmission, CentralToolPayload, ItemRef, WorkspaceOperation, WorkspaceRequest,
+use collaboration_client::central_tool_port::{
+    CentralSubmission, CentralToolPayload, ItemRef, RemovedField, WorkspaceOperation,
+    WorkspaceRequest,
 };
-use collaboration_client::protocol::link_tool_result::LinkToolOutput;
-use collaboration_client::protocol::message_tools::{SessionId, SessionRef};
+use collaboration_client::switchboard_coordination_ports::message_tools::{SessionId, SessionRef};
+use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToolOutput;
 use collaboration_mcp::test_support::ServedCollaborationApi;
 use collaboration_service::{
     ApplicationFixture, FakeCentralToolPort, ScriptedCentralOutcome,
@@ -24,6 +25,17 @@ use serde_json::{Value, json};
 const MACHINE: &str = "019a0000-0000-7000-8000-000000000081";
 const WORKSPACE: &str = "019a0000-0000-7000-8000-000000000082";
 const THREAD: &str = "019a0000-0000-7000-8000-000000000083";
+/// The flags `thread show` once took, each with the field its tool refuses it as.
+const REMOVED_FLAGS: [(&str, RemovedField); 5] = [
+    ("--include-redacted", RemovedField::IncludeRedacted),
+    ("--project", RemovedField::ProjectQualifier),
+    (
+        "--project-id=019a0000-0000-7000-8000-000000000086",
+        RemovedField::ProjectQualifier,
+    ),
+    ("--protocol-version", RemovedField::ProtocolVersion),
+    ("--include-redacted=true", RemovedField::IncludeRedacted),
+];
 
 struct OneKnownSession;
 
@@ -85,7 +97,7 @@ async fn cli_thread_show_prints_the_tool_s_output_and_exits_non_zero_unless_cent
     let found = json!({"kind":"done","answer":{"kind":"item","item":{"kind":"thread","item":{
         "thread":{"threadId":THREAD,"areaId":"019a0000-0000-7000-8000-000000000084",
             "title":"A stored topic","creator":"019a0000-0000-7000-8000-000000000085","state":"open"},
-        "me":null}}}});
+        "me":null,"observed_through":0}}}});
     let not_member = json!({"kind":"refused","answer":{"kind":"notMember","threadId":THREAD}});
     let port = Arc::new(FakeCentralToolPort::answering([
         answered(found.clone()),
@@ -98,6 +110,9 @@ async fn cli_thread_show_prints_the_tool_s_output_and_exits_non_zero_unless_cent
             Arc::new(OneKnownSession),
         )),
         port.clone(),
+        Arc::new(router_clock::ManualClock::new(
+            "2026-11-28T12:00:00Z".parse().unwrap(),
+        )),
     );
     let application = ApplicationFixture::new(
         "00000000-0000-4000-8000-000000000311",
@@ -117,6 +132,17 @@ async fn cli_thread_show_prints_the_tool_s_output_and_exits_non_zero_unless_cent
     let refused = thread_show(path, Some("thread-reader"), &json_target).await;
     let unknown = thread_show(path, Some("someone-else"), &json_target).await;
     let no_caller = thread_show(path, None, &json_target).await;
+    let mut removed = Vec::new();
+    for flag in REMOVED_FLAGS.map(|(flag, _)| flag) {
+        removed.push(
+            thread_show(
+                path,
+                Some("thread-reader"),
+                &[&json_target[..], &[flag]].concat(),
+            )
+            .await,
+        );
+    }
     let bad_id = thread_show(
         path,
         Some("thread-reader"),
@@ -174,6 +200,15 @@ async fn cli_thread_show_prints_the_tool_s_output_and_exits_non_zero_unless_cent
     assert_eq!(no_caller["error"]["kind"], "identityUnavailable");
     assert_eq!(bad_id.0, Some(2));
 
+    for ((flag, field), (code, stdout)) in REMOVED_FLAGS.iter().zip(removed) {
+        assert_eq!(code, Some(3), "{flag}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&stdout).unwrap(),
+            serde_json::to_value(LinkToolOutput::removed_input(*field)).unwrap(),
+            "{flag} answers as thread_show does"
+        );
+    }
+    // Only the three admitted calls reached the port: no removed flag sent anything.
     let caller = SessionRef {
         machine_id: MACHINE.parse().unwrap(),
         session_id: "thread-reader".parse().unwrap(),

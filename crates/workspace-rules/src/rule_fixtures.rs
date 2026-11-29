@@ -23,6 +23,7 @@ pub fn context() -> WriteContext {
     WriteContext {
         workspace_id: id(1),
         actor: id(2),
+        caller: crate::CallerKind::Session,
         change_id: id(3),
         now: "2026-11-13T12:00:00Z".parse().unwrap(),
     }

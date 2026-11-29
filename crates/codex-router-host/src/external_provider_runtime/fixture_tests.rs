@@ -8,8 +8,8 @@ pub(crate) use acp_client_runtime::sanitized_initialization_error_for_test as sa
 
 pub(super) fn has_completed_router_endpoints_call(tool_calls: &[ExternalProviderToolCall]) -> bool {
     tool_calls.iter().any(|tool_call| {
-        (tool_call.name.as_deref() == Some("router-collaboration-endpoints_list")
-            || tool_call.title == "router-collaboration: endpoints_list")
+        (tool_call.name.as_deref() == Some("router-session-endpoints_list")
+            || tool_call.title == "router-session: endpoints_list")
             && tool_call.kind == ToolKind::Other
             && tool_call.status == agent_client_protocol::schema::v1::ToolCallStatus::Completed
             && tool_call.outcome == ExternalProviderToolOutcome::Success

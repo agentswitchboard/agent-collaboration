@@ -2,9 +2,10 @@
 //!
 //! The collaboration API is a stateless MCP server: a call needs no handshake and no session,
 //! so each call is a single `tools/call` request on its own Unix-socket connection, made with
-//! rmcp's Unix-socket HTTP client. Dropping a call closes its connection, which cancels it on
-//! the server.
+//! rmcp's Unix-socket HTTP client, to the MCP endpoint that serves the tool. Dropping a call
+//! closes its connection, which cancels it on the server.
 use crate::ClientError;
+use collaboration_protocol::McpEndpoint;
 use futures_util::StreamExt;
 use rmcp::{
     model::{
@@ -19,8 +20,8 @@ use rmcp::{
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-/// The URI every call names; the socket, not the host, selects the server.
-const API_URI: &str = "http://localhost/mcp";
+/// The authority every call names; the socket, not the host, selects the server.
+const API_AUTHORITY: &str = "http://localhost";
 /// The MCP revision whose tool results carry `structuredContent`.
 const API_PROTOCOL_VERSION: &str = "2025-11-25";
 /// The default bound on one call; waits pass their own.
@@ -42,25 +43,34 @@ pub(crate) struct ApiConnection {
 impl ApiConnection {
     pub(crate) fn new(socket: &str, clock: Arc<dyn router_clock::RuntimeClock>) -> Self {
         Self {
-            client: UnixSocketHttpClient::new(socket, API_URI),
+            client: UnixSocketHttpClient::new(socket, API_AUTHORITY),
             clock,
         }
     }
 
     /// Calls `tool`, answering its structured result; a tool error becomes the rejection the
     /// tool published.
-    pub(crate) async fn call(&self, tool: &str, arguments: Value) -> Result<Value, ClientError> {
-        self.call_with_timeout(tool, arguments, DEFAULT_CALL_TIMEOUT)
+    pub(crate) async fn call(
+        &self,
+        endpoint: McpEndpoint,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, ClientError> {
+        self.call_with_timeout(endpoint, tool, arguments, DEFAULT_CALL_TIMEOUT)
             .await
     }
 
     pub(crate) async fn call_with_timeout(
         &self,
+        endpoint: McpEndpoint,
         tool: &str,
         arguments: Value,
         timeout: Duration,
     ) -> Result<Value, ClientError> {
-        match self.answer_with_timeout(tool, arguments, timeout).await? {
+        match self
+            .answer_with_timeout(endpoint, tool, arguments, timeout)
+            .await?
+        {
             ToolAnswer::Success(value) => Ok(value),
             ToolAnswer::Failure(failure) => Err(rejection_from_tool_failure(failure)),
         }
@@ -68,6 +78,7 @@ impl ApiConnection {
 
     pub(crate) async fn answer_with_timeout(
         &self,
+        endpoint: McpEndpoint,
         tool: &str,
         arguments: Value,
         timeout: Duration,
@@ -75,7 +86,7 @@ impl ApiConnection {
         router_clock::timeout(
             self.clock.as_ref(),
             timeout,
-            self.exchange(tool, arguments, None),
+            self.exchange(endpoint, tool, arguments, None),
         )
         .await
         .map_err(|_| ClientError::Timeout)?
@@ -85,6 +96,7 @@ impl ApiConnection {
     /// `notified` as it arrives, then the answer is read as `call_with_timeout` reads it.
     pub(crate) async fn call_observing(
         &self,
+        endpoint: McpEndpoint,
         tool: &str,
         arguments: Value,
         timeout: Duration,
@@ -93,7 +105,7 @@ impl ApiConnection {
         let answer = router_clock::timeout(
             self.clock.as_ref(),
             timeout,
-            self.exchange(tool, arguments, Some(notified)),
+            self.exchange(endpoint, tool, arguments, Some(notified)),
         )
         .await
         .map_err(|_| ClientError::Timeout)??;
@@ -105,6 +117,7 @@ impl ApiConnection {
 
     async fn exchange(
         &self,
+        endpoint: McpEndpoint,
         tool: &str,
         arguments: Value,
         notified: Option<&(dyn Fn(ServerNotification) + Send + Sync)>,
@@ -128,7 +141,13 @@ impl ApiConnection {
         );
         let response = self
             .client
-            .post_message(Arc::from(API_URI), request, None, None, headers)
+            .post_message(
+                Arc::from(format!("{API_AUTHORITY}{}", endpoint.path())),
+                request,
+                None,
+                None,
+                headers,
+            )
             .await
             .map_err(|error| transport_failure(&error))?;
         let message = match response {

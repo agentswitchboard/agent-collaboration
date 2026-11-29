@@ -107,6 +107,7 @@ pub fn change_backlog(
                 let reference_context = WriteContext {
                     workspace_id: context.workspace_id.clone(),
                     actor: context.actor.clone(),
+                    caller: context.caller,
                     change_id: link.change_id.clone(),
                     now: context.now,
                 };

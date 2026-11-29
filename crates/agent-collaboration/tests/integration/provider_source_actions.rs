@@ -143,7 +143,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
         )?;
         let observation_shutdown = tokio_util::sync::CancellationToken::new();
         let wire = recorded_api_listener::RecordedApiListener::start_on_unix(
-            manifest.mcp.url,
+            &manifest.mcp,
             &observed_directory.join("control.sock"),
             observation_shutdown.clone(),
         )

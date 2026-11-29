@@ -48,7 +48,9 @@ async fn exchange(
         &[],
     );
     case.mark_last_setup();
-    let (_, answer) = listener.post(request).await;
+    let (_, answer) = listener
+        .post_to(collaboration_protocol::McpEndpoint::Session, request)
+        .await;
     match answer_row {
         AnswerRow::Reply => case.produced_reply_raw(
             RecordLayer::WireFrame,
@@ -97,7 +99,9 @@ pub(super) async fn record_mcp_handshake(listener: &ServedApi, case: &mut TapCas
         &[],
     );
     case.mark_last_setup();
-    let (status, _) = listener.post(&initialized).await;
+    let (status, _) = listener
+        .post_to(collaboration_protocol::McpEndpoint::Session, &initialized)
+        .await;
     assert!(status.is_success(), "initialized notification: {status}");
     exchange(
         listener,

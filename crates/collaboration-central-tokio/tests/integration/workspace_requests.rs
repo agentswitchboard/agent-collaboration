@@ -504,6 +504,7 @@ mod lead_taking;
 
 mod descriptions;
 
+mod inbox_scopes;
 mod review_read_boundaries;
 
 mod page_limits;

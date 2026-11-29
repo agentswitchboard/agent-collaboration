@@ -45,7 +45,7 @@ async fn decoded_mcp_success_split_before_completed_status_is_accepted() {
     assert_eq!(tool_calls.len(), 1);
     assert_eq!(
         tool_calls[0].name.as_deref(),
-        Some("router-collaboration-endpoints_list")
+        Some("router-session-endpoints_list")
     );
     assert_eq!(
         tool_calls[0].status,

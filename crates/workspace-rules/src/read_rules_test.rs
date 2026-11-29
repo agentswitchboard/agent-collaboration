@@ -1,5 +1,6 @@
 use super::{
-    InboxReads, PositionedItem, ThreadChange, inbox_page, mark_read, ordered_page, thread_view,
+    InboxReads, InboxScope, PositionedItem, ThreadChange, inbox_page, mark_read, ordered_page,
+    thread_view,
 };
 use crate::fixtures::{context, id, member, thread};
 use workspace_model::{
@@ -161,7 +162,9 @@ fn removed_link_on_a_followed_post_stays_in_the_inbox_without_a_snapshot() {
             memberships: &[membership],
             changes: &changes,
             current_items: &[],
+            marks: &[],
         },
+        InboxScope::Workspace,
         ChangePosition::ZERO,
         10,
     );
@@ -229,6 +232,7 @@ fn r30_a_c_follow_filter_and_resolution_uses_current_item() {
     let items = [ItemView::Thread {
         thread: thread.clone(),
         me: None,
+        observed_through: ChangePosition::ZERO,
     }];
     let output = inbox_page(
         &context,
@@ -237,7 +241,9 @@ fn r30_a_c_follow_filter_and_resolution_uses_current_item() {
             memberships: &[member],
             changes: &changes,
             current_items: &items,
+            marks: &[],
         },
+        InboxScope::Workspace,
         ChangePosition::ZERO,
         10,
     );
@@ -442,14 +448,24 @@ fn a_thread_shows_the_readers_membership_and_thread_mark_only_to_members() {
         },
     ];
 
-    let member_view = thread_view(&thread, &id(99), &[reader_member.clone()], &marks);
-    let stranger_view = thread_view(&thread, &id(98), &[reader_member], &marks);
+    let observed = ChangePosition::try_from(12).unwrap();
+    let member_view = thread_view(&thread, &id(99), &[reader_member.clone()], &marks, observed);
+    let stranger_view = thread_view(&thread, &id(98), &[reader_member], &marks, observed);
 
-    let ItemView::Thread { me: Some(me), .. } = member_view else {
+    let ItemView::Thread {
+        me: Some(me),
+        observed_through,
+        ..
+    } = member_view
+    else {
         panic!("a member sees their own standing");
     };
     assert_eq!(me.role, MemberRole::Observer);
     assert_eq!(me.notifications, NotificationSetting::Off);
     assert_eq!(me.read_through, Some(ChangePosition::try_from(7).unwrap()));
+    assert_eq!(
+        observed_through, observed,
+        "the view carries the position its read saw"
+    );
     assert!(matches!(stranger_view, ItemView::Thread { me: None, .. }));
 }

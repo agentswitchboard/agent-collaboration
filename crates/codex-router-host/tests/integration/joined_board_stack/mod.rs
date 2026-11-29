@@ -1,0 +1,22 @@
+//! The joined real stack behind the board tools (B2/B3): real Tokio Central, one enrolled
+//! Mac's real message system and SQLite outbox, the link tools over its front inside a real
+//! collaboration application, and the served API reached through `CollaborationClient`, the
+//! CLI's own library, on `/mcp/workspace`. One manual clock drives every case; nothing sleeps.
+//!
+//! A sent write whose answer is lost (`NotConfirmedWithin15Minutes`) is not driven here: the
+//! real loopback link has no seam that holds an answer. The simulated link's
+//! `cutoff_cases::held_second_reply_crosses_cutoff_without_changing_how_either_answer_is_read`
+//! covers it.
+#![expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "a journey reports the exact unexpected tool or wire outcome"
+)]
+
+mod board_tools_case;
+mod inbox_scopes_case;
+mod offline_post_case;
+mod outbox_overlay_case;
+mod refused_write_case;
+mod stack_fixture;
+mod unsent_write_case;
