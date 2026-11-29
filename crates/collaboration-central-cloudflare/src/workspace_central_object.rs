@@ -480,6 +480,23 @@ impl DurableObject for CentralObject {
             return Response::error("wrong object kind", 400);
         };
         self.check_physical_organization(&organization)?;
+        let path = request.path();
+        let is_signin = crate::organization_signin_link::is_signin_path(&path);
+        use crate::workspace_link_entry::{PUBLIC_WS_ENTRY, link_route};
+        let upgrade_route = link_route(&path);
+        if is_signin
+            && !has_entry(
+                &request,
+                crate::organization_signin_link::PRIVATE_SIGNIN_ENTRY,
+            )?
+        {
+            return Response::empty().map(|response| response.with_status(404));
+        }
+        if let Some((_, target)) = &upgrade_route
+            && (!has_entry(&request, PUBLIC_WS_ENTRY)? || target.as_ref() != Ok(&organization))
+        {
+            return Response::empty().map(|response| response.with_status(403));
+        }
         #[cfg(feature = "test-support")]
         {
             signin_launcher_controls::sample_clock(self, &organization).await?;
@@ -490,7 +507,7 @@ impl DurableObject for CentralObject {
                 return workspace_cases::raw_control(self, request).await;
             }
         }
-        if workspace_typed_link::is_mac_call_path(&request.path()) {
+        if workspace_typed_link::is_mac_call_path(&path) {
             return self.handle_mac_call(request, organization).await;
         }
         self.migrate()
@@ -502,7 +519,7 @@ impl DurableObject for CentralObject {
                 .map_err(|error| worker::Error::RustError(error.to_string()))?;
         if matches!(identity, collaboration_central_core::CentralOrganizationIdentity::Stamped { organization_id } if organization_id != organization)
         {
-            if crate::organization_signin_link::is_signin_path(&request.path()) {
+            if is_signin {
                 return Response::empty().map(|response| response.with_status(503));
             }
             return Response::error("central organization mismatch", 403);
@@ -511,14 +528,7 @@ impl DurableObject for CentralObject {
         if request.path().starts_with("/test/") {
             return workspace_cases::control(self, organization, request).await;
         }
-        if crate::organization_signin_link::is_signin_path(&request.path()) {
-            // Only the private sign-in entry builds these requests.
-            if !has_entry(
-                &request,
-                crate::organization_signin_link::PRIVATE_SIGNIN_ENTRY,
-            )? {
-                return Response::empty().map(|response| response.with_status(404));
-            }
+        if is_signin {
             let runtime = match self
                 .runtime_checked(organization, ColdAlarmStart::RecoverOverdueWakes)
                 .await
@@ -541,12 +551,7 @@ impl DurableObject for CentralObject {
             self.flush_ready_mail(&runtime).await;
             return response.try_into();
         }
-        use crate::workspace_link_entry::{PUBLIC_WS_ENTRY, link_route};
-        if let Some((route, target)) = link_route(&request.path()) {
-            // Only the front door builds these, after its own checks.
-            if !has_entry(&request, PUBLIC_WS_ENTRY)? || target != Ok(organization.clone()) {
-                return Response::empty().map(|response| response.with_status(403));
-            }
+        if let Some((route, _)) = upgrade_route {
             return match route.client_type() {
                 Some(client) => {
                     self.upgrade_person_socket(organization, client, &request)

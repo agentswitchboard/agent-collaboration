@@ -3,10 +3,41 @@
 //! `x-central-entry`; the private entry judges path and method before it
 //! reads any body.
 use super::support::{Fixture, ORG, PROVISION};
+use central_storage::{ReadOutcome, SqlValue, Statement, StoreFailure};
 use collaboration_central_conformance::signin_fixtures::{
-    self as fixture, NOW_SECONDS, Person, machine_token,
+    self as fixture, IssuerReply, NOW_SECONDS, Person, machine_token,
     person_link::{LinkRoute, client_link_bearer, upgrade_request},
 };
+use std::time::Duration;
+
+const COLD_ORGANIZATION: &str = "019f0000-0000-7000-8000-00000000c6b1";
+
+async fn signin_table(fixture: &Fixture) -> Vec<Vec<SqlValue>> {
+    let organization = COLD_ORGANIZATION.to_owned().try_into().unwrap();
+    let schema: Result<ReadOutcome, StoreFailure> = fixture.host.cold_runtime(&organization)
+        .control("raw-read", &Statement {
+            sql: "SELECT name FROM sqlite_schema WHERE type='table' AND name='signin_organization_identity'",
+            args: vec![],
+        })
+        .await
+        .unwrap();
+    schema.unwrap().rows
+}
+
+async fn object_calls(client: &reqwest::Client, origin: &str, organization: &str) -> u64 {
+    client
+        .get(format!(
+            "{origin}/test-support/front-door/object-calls/{organization}"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
 
 /// A body over the entries' 2 MiB bound.
 fn oversized() -> Vec<u8> {
@@ -20,7 +51,7 @@ fn oversized() -> Vec<u8> {
 async fn an_object_refuses_requests_no_entry_built() {
     let f = Fixture::new().await;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let owner = Person::owner(ORG, NOW_SECONDS).unwrap();
+    let owner = Person::owner(COLD_ORGANIZATION, NOW_SECONDS).unwrap();
     let origin = f.host.public_origin().to_owned();
     for (route, token) in [
         (
@@ -34,7 +65,7 @@ async fn an_object_refuses_requests_no_entry_built() {
         (
             "link",
             machine_token(
-                ORG,
+                COLD_ORGANIZATION,
                 "019f0000-0000-7000-8000-00000000d2a1",
                 "019f0000-0000-7000-8000-00000000d2a2",
                 NOW_SECONDS,
@@ -45,7 +76,7 @@ async fn an_object_refuses_requests_no_entry_built() {
     ] {
         // `upgrade_request` takes its carriage from the route at the URL's end.
         let url = format!(
-            "{origin}/test-support/front-door/unmarked/{ORG}/v1/organizations/{ORG}/{route}"
+            "{origin}/test-support/front-door/unmarked/{COLD_ORGANIZATION}/v1/organizations/{COLD_ORGANIZATION}/{route}"
         );
         let response = upgrade_request(&client, &url, &token)
             .unwrap()
@@ -55,30 +86,139 @@ async fn an_object_refuses_requests_no_entry_built() {
         let status = response.status().as_u16();
         assert_eq!(status, 403, "{route}");
         assert!(response.bytes().await.unwrap().is_empty(), "{route}");
+        assert!(
+            signin_table(&f).await.is_empty(),
+            "{route} created the org schema"
+        );
     }
+    let body = serde_json::json!({"organizationId":COLD_ORGANIZATION,
+        "organizationStatement":fixture::stamp(COLD_ORGANIZATION, NOW_SECONDS).unwrap()});
     let provision = client
         .post(format!(
-            "{origin}/test-support/front-door/unmarked/{ORG}{PROVISION}"
+            "{origin}/test-support/front-door/unmarked/{COLD_ORGANIZATION}{PROVISION}"
         ))
         .header("content-type", "application/json")
-        .body(
-            serde_json::to_vec(&serde_json::json!({"organizationId":ORG,
-                "organizationStatement":fixture::stamp(ORG, NOW_SECONDS).unwrap()}))
-            .unwrap(),
-        )
+        .json(&body)
         .send()
         .await
         .unwrap();
     assert_eq!(provision.status().as_u16(), 404);
+    assert!(
+        signin_table(&f).await.is_empty(),
+        "unmarked provision created the org schema"
+    );
     // The same statement through the private entry is accepted.
-    let (status, _) = f
-        .post(
-            PROVISION,
-            &serde_json::json!({"organizationId":ORG,
-                "organizationStatement":fixture::stamp(ORG, NOW_SECONDS).unwrap()}),
-        )
-        .await;
+    let organization = COLD_ORGANIZATION.to_owned().try_into().unwrap();
+    f.host.central(&organization).await;
+    let (status, _) = f.post(PROVISION, &body).await;
     assert_eq!(status, 200);
+    assert_eq!(
+        signin_table(&f).await,
+        [vec![SqlValue::Text("signin_organization_identity".into())]]
+    );
+    f.close().await;
+}
+
+#[tokio::test]
+async fn public_worker_ignores_caller_supplied_entry_markers() {
+    let f = Fixture::new().await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .pool_max_idle_per_host(0)
+        .build()
+        .unwrap();
+    let origin = f.host.public_origin();
+    let body = serde_json::json!({"organizationId":COLD_ORGANIZATION,
+        "organizationStatement":fixture::stamp(COLD_ORGANIZATION, NOW_SECONDS).unwrap()});
+    let response = client
+        .post(format!("{origin}{PROVISION}"))
+        .header("x-central-entry", "private-signin")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 404);
+    drop(response);
+    assert_eq!(object_calls(&client, origin, COLD_ORGANIZATION).await, 0);
+
+    let url = format!("{origin}/v1/organizations/{ORG}/ws/cli");
+    let before = object_calls(&client, origin, ORG).await;
+    let response = upgrade_request(&client, &url, "invalid.fixture.token")
+        .unwrap()
+        .header("x-central-entry", "private-signin")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 401);
+    assert_eq!(object_calls(&client, origin, ORG).await, before);
+
+    assert_eq!(f.provision().await.0, 200);
+    f.floors().await;
+    let owner = Person::owner(ORG, NOW_SECONDS).unwrap();
+    let token = client_link_bearer(&owner, LinkRoute::Cli, NOW_SECONDS, 100, 140).unwrap();
+    let response = upgrade_request(&client, &url, &token)
+        .unwrap()
+        .header("x-central-entry", "private-signin")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 101);
+    assert_eq!(
+        response.headers()["sec-websocket-protocol"],
+        "switchboard.v1"
+    );
+    drop(response);
+    f.close().await;
+}
+
+#[tokio::test]
+async fn bearer_expired_while_the_front_door_waited_for_keys_is_not_forwarded() {
+    let f = Fixture::new().await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let origin = f.host.public_origin();
+    let url = format!("{origin}/v1/organizations/{ORG}/ws/cli");
+    let owner = Person::owner(ORG, NOW_SECONDS).unwrap();
+    let token = client_link_bearer(&owner, LinkRoute::Cli, NOW_SECONDS, 100, 140).unwrap();
+    let mut held = f.keys.hold_next_fetch();
+    let mut request = std::pin::pin!(upgrade_request(&client, &url, &token).unwrap().send());
+    tokio::select! {
+        requested = held.until_requested() => requested.unwrap(),
+        early = &mut request => panic!("upgrade settled before the held key fetch: {early:?}"),
+    }
+    f.clock.advance(Duration::from_secs(60)).unwrap();
+    f.runtime().await;
+    let before = object_calls(&client, origin, ORG).await;
+    held.send_issuer_reply(IssuerReply::Document(fixture::published_keys().unwrap()))
+        .unwrap();
+    let response = request.await.unwrap();
+    assert_eq!(response.status().as_u16(), 401);
+    assert!(response.bytes().await.unwrap().is_empty());
+    assert_eq!(object_calls(&client, origin, ORG).await, before);
+    f.close().await;
+}
+
+#[tokio::test]
+async fn workerd_refuses_a_key_document_over_64_kib_before_forwarding() {
+    let f = Fixture::new().await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let origin = f.host.public_origin();
+    let url = format!("{origin}/v1/organizations/{ORG}/ws/cli");
+    let owner = Person::owner(ORG, NOW_SECONDS).unwrap();
+    let token = client_link_bearer(&owner, LinkRoute::Cli, NOW_SECONDS, 100, 140).unwrap();
+    let mut held = f.keys.hold_next_fetch();
+    let before = object_calls(&client, origin, ORG).await;
+    let mut request = std::pin::pin!(upgrade_request(&client, &url, &token).unwrap().send());
+    tokio::select! {
+        requested = held.until_requested() => requested.unwrap(),
+        early = &mut request => panic!("upgrade settled before the held key fetch: {early:?}"),
+    }
+    let mut keys = fixture::published_keys().unwrap();
+    keys["padding"] = serde_json::json!("a".repeat(64 * 1024));
+    held.send_issuer_reply(IssuerReply::Document(keys)).unwrap();
+    let response = request.await.unwrap();
+    assert_eq!(response.status().as_u16(), 503);
+    assert!(response.bytes().await.unwrap().is_empty());
+    assert_eq!(object_calls(&client, origin, ORG).await, before);
     f.close().await;
 }
 

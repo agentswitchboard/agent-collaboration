@@ -18,7 +18,6 @@ use collaboration_central_core::{
     PersonSocketRegistration,
     central_link_gate::{CentralLinkRoute, LINK_SUBPROTOCOL},
 };
-use fleet_identity_protocol::OrganizationId;
 use std::{
     sync::{Arc, OnceLock},
     time::Duration,
@@ -76,14 +75,15 @@ async fn upgrade_person(
         PersonClientType::Web => CentralLinkRoute::Web,
         PersonClientType::Cli => CentralLinkRoute::Cli,
     };
-    let token = match link_gate::gate_upgrade(
+    let (organization, token) = match link_gate::gate_upgrade(
         route,
         &request.method,
         &request.uri,
         &request.headers,
         state.host.allowed_web_origin(),
+        organization,
     ) {
-        Ok(token) => token,
+        Ok(admission) => admission,
         Err(status) => return status.into_response(),
     };
     // A request the shared checks accept but axum cannot upgrade (no key or
@@ -95,13 +95,21 @@ async fn upgrade_person(
     if state.stop.is_cancelled() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let Ok(organization) = OrganizationId::try_from(organization) else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let verification = match state
+        .host
+        .verify_public_link_bearer(route, &token, &organization)
+        .await
+    {
+        Ok(verification) => verification,
+        Err(status) => return status.into_response(),
     };
     let Ok(runtime) = state.host.central(&organization).await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let attachment = match runtime.admit_person_link(client, &token).await {
+    let attachment = match runtime
+        .admit_person_link_with_verifier(client, &token, verification.as_ref())
+        .await
+    {
         Ok(PersonLinkAdmission::Admitted(attachment)) => attachment,
         Ok(PersonLinkAdmission::Refused) => return StatusCode::UNAUTHORIZED.into_response(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),

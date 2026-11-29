@@ -28,7 +28,7 @@ pub(crate) struct DpopKey {
 
 pub(crate) enum ProofRequest<'request> {
     TokenEndpoint,
-    PersonUpgrade { access_token: &'request str },
+    CliWsToken { access_token: &'request str },
 }
 
 impl DpopKey {
@@ -99,8 +99,8 @@ impl DpopKey {
         let now_ms = clock.now().unix_millis();
         let (method, token_hash) = match request {
             ProofRequest::TokenEndpoint => ("POST", None),
-            ProofRequest::PersonUpgrade { access_token } => {
-                ("GET", Some(sha256_base64url(access_token.as_bytes())))
+            ProofRequest::CliWsToken { access_token } => {
+                ("POST", Some(sha256_base64url(access_token.as_bytes())))
             }
         };
         let header = encode_segment(&DpopHeader {

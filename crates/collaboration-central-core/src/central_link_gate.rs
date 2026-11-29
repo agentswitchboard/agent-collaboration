@@ -4,8 +4,8 @@
 //!
 //! The person routes carry their bearer in `Sec-WebSocket-Protocol` as
 //! `switchboard.v1, bearer.<jwt>`; the machine route keeps
-//! `Authorization: Bearer`. Nothing here verifies a signature: it only decides
-//! whether the request is shaped so that one is worth checking.
+//! `Authorization: Bearer`. The public entries verify the shaped bearer
+//! before opening an organization.
 
 use fleet_signin::person_proof::PersonClientType;
 

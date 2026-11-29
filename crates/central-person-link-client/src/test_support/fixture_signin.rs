@@ -7,21 +7,14 @@ use std::{
 
 use axum::{
     Form, Json, Router,
-    extract::{
-        Path, State, WebSocketUpgrade,
-        ws::{CloseFrame, Message, WebSocket},
-    },
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
     routing::{get, post},
     serve::Listener,
 };
 use central_link_protocol::{
-    CentralCall, CorrelationId, DataFrame, FrameDirection, LinkFrame, TypedCallResult, decode_text,
-    encode_text, person_link_rpc::ListOrganizationWorkspaces,
+    CentralCall, CorrelationId, person_link_rpc::ListOrganizationWorkspaces,
 };
-use futures_util::SinkExt;
-use reqwest_websocket::{Message as CentralMessage, RequestBuilderExt, WebSocket as CentralSocket};
 use router_clock::RuntimeClock;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -50,8 +43,14 @@ pub const WEB_LINK_AUDIENCE: &str = "https://central.example.invalid/ws-web";
 /// The web app origin the approval journeys' central admits on `/ws/web`: the
 /// shared conformance fixture's issuer origin.
 pub const ALLOWED_WEB_ORIGIN: &str = "https://sign-in.example.invalid";
+
+#[path = "fixture_central_socket.rs"]
+mod fixture_central_socket;
+use fixture_central_socket::upgrade_cli_socket;
+
 const TOKEN_PATH: &str = "/api/auth/oauth2/token";
-const PERSON_PATH: &str = "/api/fleet/person-link";
+const CLI_TOKEN_ROUTE: &str = "/api/fleet/organizations/{organization}/ws/cli-token";
+const CLI_SOCKET_ROUTE: &str = "/v1/organizations/{organization}/ws/cli";
 
 pub struct TestTlsListener {
     pub tcp: TcpListener,
@@ -77,6 +76,13 @@ impl TestTlsListener {
             },
             trusted,
         )
+    }
+
+    pub async fn loopback_peer(&self) -> Self {
+        Self {
+            tcp: TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            acceptor: self.acceptor.clone(),
+        }
     }
 }
 
@@ -114,6 +120,8 @@ pub struct ObservedApprovalCall {
 pub struct SignInEvidence {
     pub refresh_attempts: usize,
     pub refreshes: usize,
+    pub mints: usize,
+    pub recovery_mints: usize,
     pub upgrades: usize,
     pub refused_upgrades: Vec<u16>,
     pub closes: Vec<u16>,
@@ -123,6 +131,7 @@ pub struct SignInEvidence {
     refresh_expected: String,
     access_issued: Option<String>,
     used_proofs: HashSet<uuid::Uuid>,
+    minted_bearers: HashSet<String>,
 }
 
 type ApprovalBearer = Box<dyn Fn(i64, usize) -> String + Send + Sync>;
@@ -130,7 +139,7 @@ type ApprovalBearer = Box<dyn Fn(i64, usize) -> String + Send + Sync>;
 pub struct TestSignIn {
     clock: Arc<dyn RuntimeClock>,
     origin: String,
-    central: String,
+    central: Option<FixtureCentral>,
     signing: Arc<IssuerKey>,
     credential: Arc<FixtureCredential>,
     pub evidence: Mutex<SignInEvidence>,
@@ -139,6 +148,12 @@ pub struct TestSignIn {
     approval_bearer: Option<ApprovalBearer>,
     approval_fault: Mutex<Option<ApprovalRelayFault>>,
     refresh_gate: Mutex<Option<Arc<RefreshGate>>>,
+    next_upgrade_refusal: Mutex<Option<StatusCode>>,
+}
+
+pub struct FixtureCentral {
+    pub public_origin: String,
+    pub upstream_origin: String,
 }
 
 pub struct ApprovalSignIn {
@@ -158,10 +173,15 @@ impl ApprovalSignIn {
         let (listener, certificate) =
             TestTlsListener::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
         let origin = format!("https://{}", listener.tcp.local_addr().unwrap());
+        let central_listener = listener.loopback_peer().await;
+        let central = FixtureCentral {
+            public_origin: format!("https://{}", central_listener.tcp.local_addr().unwrap()),
+            upstream_origin: central_origin,
+        };
         let relay = TestSignIn::for_approvals(
             clock,
             origin,
-            central_origin,
+            central,
             Arc::new(IssuerKey::generate()),
             FixtureCredential::new(),
             person,
@@ -170,10 +190,22 @@ impl ApprovalSignIn {
         let stop = CancellationToken::new();
         let shutdown = stop.clone();
         let routes = relay.router();
+        let central_routes = relay.central_router();
+        let central_stop = shutdown.clone();
         let serving = tokio::spawn(async move {
-            axum::serve(listener, routes)
-                .with_graceful_shutdown(shutdown.cancelled_owned())
-                .await
+            tokio::try_join!(
+                async {
+                    axum::serve(listener, routes)
+                        .with_graceful_shutdown(shutdown.cancelled_owned())
+                        .await
+                },
+                async {
+                    axum::serve(central_listener, central_routes)
+                        .with_graceful_shutdown(central_stop.cancelled_owned())
+                        .await
+                },
+            )
+            .map(|_| ())
         });
         Self {
             relay,
@@ -205,7 +237,7 @@ impl TestSignIn {
     pub fn new(
         clock: Arc<dyn RuntimeClock>,
         origin: String,
-        central: String,
+        central: Option<FixtureCentral>,
         signing: Arc<IssuerKey>,
         credential: Arc<FixtureCredential>,
         person: FixturePerson,
@@ -216,7 +248,7 @@ impl TestSignIn {
     pub fn for_approvals(
         clock: Arc<dyn RuntimeClock>,
         origin: String,
-        central: String,
+        central: FixtureCentral,
         signing: Arc<IssuerKey>,
         credential: Arc<FixtureCredential>,
         person: FixturePerson,
@@ -225,7 +257,7 @@ impl TestSignIn {
         Self::with_bearer(
             clock,
             origin,
-            central,
+            Some(central),
             signing,
             credential,
             person,
@@ -236,7 +268,7 @@ impl TestSignIn {
     fn with_bearer(
         clock: Arc<dyn RuntimeClock>,
         origin: String,
-        central: String,
+        central: Option<FixtureCentral>,
         signing: Arc<IssuerKey>,
         credential: Arc<FixtureCredential>,
         person: FixturePerson,
@@ -252,6 +284,8 @@ impl TestSignIn {
             evidence: Mutex::new(SignInEvidence {
                 refresh_attempts: 0,
                 refreshes: 0,
+                mints: 0,
+                recovery_mints: 0,
                 upgrades: 0,
                 refused_upgrades: Vec::new(),
                 closes: Vec::new(),
@@ -261,20 +295,39 @@ impl TestSignIn {
                 refresh_expected,
                 access_issued: None,
                 used_proofs: HashSet::new(),
+                minted_bearers: HashSet::new(),
             }),
             sockets: TaskTracker::new(),
             person,
             approval_bearer,
             approval_fault: Mutex::new(None),
             refresh_gate: Mutex::new(None),
+            next_upgrade_refusal: Mutex::new(None),
         })
     }
 
     pub fn router(self: &Arc<Self>) -> Router {
         Router::new()
             .route(TOKEN_PATH, post(refresh))
-            .route(&format!("{PERSON_PATH}/{{organization}}"), get(person_link))
+            .route(CLI_TOKEN_ROUTE, post(mint_cli_token))
             .with_state(self.clone())
+    }
+
+    /// The fixture's Central endpoint observes frames and injects transport faults.
+    pub fn central_router(self: &Arc<Self>) -> Router {
+        Router::new()
+            .route(CLI_SOCKET_ROUTE, get(upgrade_cli_socket))
+            .with_state(self.clone())
+    }
+
+    pub fn refuse_next_upgrade(&self, status: StatusCode) {
+        assert!(
+            self.next_upgrade_refusal
+                .lock()
+                .unwrap()
+                .replace(status)
+                .is_none()
+        );
     }
 
     pub fn rotation_saved(&self) -> bool {
@@ -370,14 +423,25 @@ async fn refresh(
     Ok(response)
 }
 
-async fn person_link(
+async fn mint_cli_token(
     State(signin): State<Arc<TestSignIn>>,
     Path(organization): Path<String>,
     headers: HeaderMap,
-    downstream: WebSocketUpgrade,
-) -> Result<Response, StatusCode> {
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
     let now = signin.clock.utc_now().timestamp();
     let invalid = StatusCode::UNAUTHORIZED;
+    let recovery = match body {
+        body if body == json!({}) => false,
+        body if body == json!({"previousAttempt":"not-opened"}) => true,
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
+    if ["origin", "sec-fetch-site", "sec-fetch-mode"]
+        .iter()
+        .any(|name| headers.contains_key(*name))
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let token = header(&headers, "authorization")
         .and_then(|value| value.strip_prefix("DPoP "))
         .ok_or(invalid)?;
@@ -385,8 +449,11 @@ async fn person_link(
     let proof = verify_dpop(
         header(&headers, "dpop").ok_or(invalid)?,
         &signin.credential,
-        "GET",
-        &format!("{}{PERSON_PATH}/{organization}", signin.origin),
+        "POST",
+        &format!(
+            "{}/api/fleet/organizations/{organization}/ws/cli-token",
+            signin.origin
+        ),
         now,
         Some(token),
     )
@@ -411,9 +478,10 @@ async fn person_link(
         }
     }
 
-    // Central's `/ws/cli` takes the bearer as `switchboard.v1, bearer.<jwt>`
-    // and no Origin. Approval journeys supply their own CLI bearer, since
-    // approvals are answered on the CLI route too (approvals/D1, D5).
+    let central = signin
+        .central
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let bearer = match &signin.approval_bearer {
         Some(bearer) => bearer(now, signin.evidence.lock().unwrap().upgrades + 1),
         None => {
@@ -426,108 +494,14 @@ async fn person_link(
             signin.signing.sign("at+jwt", &claims)
         }
     };
-    let upstream = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .get(format!(
-            "{}/v1/organizations/{organization}/ws/cli",
-            signin.central
-        ))
-        .upgrade()
-        .protocols(["switchboard.v1".to_owned(), format!("bearer.{bearer}")])
-        .send()
-        .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let status = upstream.status();
-    if status != StatusCode::SWITCHING_PROTOCOLS {
-        signin
-            .evidence
-            .lock()
-            .unwrap()
-            .refused_upgrades
-            .push(status.as_u16());
-        return Err(status);
-    }
-    let upstream = upstream
-        .into_websocket()
-        .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let socket = {
-        let mut evidence = signin.evidence.lock().unwrap();
-        evidence.upgrades += 1;
-        evidence.upgrades
-    };
-    let running = signin.sockets.token();
-    Ok(downstream
-        .on_upgrade(move |remote| async move {
-            let _running = running;
-            relay(remote, upstream, &signin, socket).await;
-        })
-        .into_response())
-}
-
-async fn relay(
-    mut downstream: WebSocket,
-    mut central: CentralSocket,
-    signin: &TestSignIn,
-    socket: usize,
-) {
-    use futures_util::StreamExt;
-
-    loop {
-        tokio::select! {
-            incoming = downstream.recv() => {
-                let Some(Ok(Message::Text(text))) = incoming else { return };
-                let Ok(LinkFrame::Data(DataFrame::CallCentral { correlation_id, request })) =
-                    decode_text(&text, FrameDirection::ToCentral)
-                else { return };
-                if let CentralCall::ListOrganizationWorkspaces(request) = *request {
-                    assert_eq!(request.target.as_str(), signin.person.organization);
-                    signin.evidence.lock().unwrap().reads.push(ObservedRead {
-                        socket, correlation: correlation_id, request: request.body,
-                    });
-                } else if signin.approval_bearer.is_some()
-                    && matches!(*request, CentralCall::ListPersonApprovals(_) | CentralCall::ReadPersonApproval(_) | CentralCall::DecidePersonApproval(_))
-                {
-                    let scripted = scripted_approval_reply(&signin.approval_fault, &request);
-                    signin.evidence.lock().unwrap().approval_calls.push(ObservedApprovalCall {
-                        socket, correlation: correlation_id.clone(), request: *request,
-                    });
-                    if let Some(reply) = scripted {
-                        let frame = LinkFrame::Data(DataFrame::CentralCallReply {
-                            correlation_id,
-                            result: Box::new(TypedCallResult::Answered { reply }),
-                        });
-                        let text = encode_text(&frame, FrameDirection::ToRouter).unwrap();
-                        if downstream.send(Message::Text(text.into())).await.is_err() { return }
-                        continue;
-                    }
-                } else {
-                    return;
-                }
-                if central.send(CentralMessage::Text(text.to_string())).await.is_err() { return }
-            }
-            incoming = central.next() => {
-                match incoming {
-                    Some(Ok(CentralMessage::Text(text))) => {
-                        let Some(text) = approval_reply_with_fault(&signin.approval_fault, socket, text) else {
-                            signin.evidence.lock().unwrap().dropped_decisions += 1;
-                            return;
-                        };
-                        if downstream.send(Message::Text(text.into())).await.is_err() { return }
-                    }
-                    Some(Ok(CentralMessage::Close { code, reason })) => {
-                        let code = u16::from(code);
-                        signin.evidence.lock().unwrap().closes.push(code);
-                        let _ = downstream.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
-                        return;
-                    }
-                    _ => return,
-                }
-            }
-        }
-    }
+    let mut evidence = signin.evidence.lock().unwrap();
+    evidence.mints += 1;
+    evidence.recovery_mints += usize::from(recovery);
+    assert!(evidence.minted_bearers.insert(bearer.clone()));
+    let public = central.public_origin.strip_prefix("https://").unwrap();
+    Ok(Json(
+        json!({"token":bearer, "url":format!("wss://{public}/v1/organizations/{organization}/ws/cli")}),
+    ))
 }
 
 fn header<'headers>(headers: &'headers HeaderMap, name: &str) -> Option<&'headers str> {

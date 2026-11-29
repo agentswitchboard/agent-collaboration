@@ -1,6 +1,7 @@
 //! An organization's injected checks against the sign-in service's keys: its
 //! organization stamp, a person's link bearer for the web or CLI route and
 //! machine access tokens.
+use crate::central_link_gate::CentralLinkRoute;
 use crate::person_request::{PersonRequestRefusal, PersonRequestVerifier};
 use fleet_contracts::FleetOrganizationStatementRefusal;
 use fleet_identity_protocol::OrganizationId;
@@ -14,6 +15,7 @@ use fleet_signin::organization_authority::{
 };
 use fleet_signin::person_proof::{PersonClientType, PersonLinkExpectation};
 use futures_util::future::BoxFuture;
+use http::StatusCode;
 use std::sync::Arc;
 
 /// The configured audiences of the web and CLI person bearers.
@@ -51,8 +53,9 @@ pub trait SignInVerification: fleet_signin::StampVerification + 'static {
     fn verify_machine_token<'a>(
         &'a self,
         token: &'a str,
+        expected_organization: Option<&'a OrganizationId>,
     ) -> BoxFuture<'a, Result<VerifiedMachineToken, MachineTokenRefusal>> {
-        let _ = token;
+        let _ = (token, expected_organization);
         Box::pin(async { Err(MachineTokenRefusal::Unavailable) })
     }
 
@@ -172,8 +175,9 @@ where
     fn verify_machine_token<'a>(
         &'a self,
         token: &'a str,
+        expected_organization: Option<&'a OrganizationId>,
     ) -> BoxFuture<'a, Result<VerifiedMachineToken, MachineTokenRefusal>> {
-        Box::pin(self.machines.verify(token))
+        Box::pin(self.machines.verify(token, expected_organization))
     }
 
     #[cfg(feature = "test-support")]
@@ -184,5 +188,32 @@ where
 
     fn sign_in_service(&self) -> Option<message_board::ServiceId> {
         self.sign_in_service.clone()
+    }
+}
+
+impl dyn SignInVerification {
+    /// Verify the bearer before opening an organization, returning its millisecond deadline.
+    pub async fn verify_public_link(
+        &self,
+        route: CentralLinkRoute,
+        token: &str,
+        organization: &OrganizationId,
+    ) -> Result<i64, StatusCode> {
+        match route.client_type() {
+            Some(client) => match self.verify_person_link(token, client, organization).await {
+                Ok(verified) => Ok(verified.upgrade_expires_at_ms()),
+                Err(
+                    PersonRequestRefusal::VerificationUnavailable | PersonRequestRefusal::Policy,
+                ) => Err(StatusCode::SERVICE_UNAVAILABLE),
+                Err(_) => Err(StatusCode::UNAUTHORIZED),
+            },
+            None => match self.verify_machine_token(token, Some(organization)).await {
+                Ok(verified) => Ok(verified.effective_expires_at().0 * 1000),
+                Err(MachineTokenRefusal::Rejected | MachineTokenRefusal::WrongOrganization) => {
+                    Err(StatusCode::UNAUTHORIZED)
+                }
+                Err(MachineTokenRefusal::Unavailable) => Err(StatusCode::SERVICE_UNAVAILABLE),
+            },
+        }
     }
 }

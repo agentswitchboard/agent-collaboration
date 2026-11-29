@@ -167,6 +167,7 @@ impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
             Err(
                 fleet_contracts::IssuerSignatureRefusal::Keys(
                     fleet_contracts::IssuerKeysUnavailable::Fetch { .. }
+                    | fleet_contracts::IssuerKeysUnavailable::RefreshThrottled
                     | fleet_contracts::IssuerKeysUnavailable::InvalidClock,
                 )
                 | fleet_contracts::IssuerSignatureRefusal::Crypto { .. },
@@ -338,6 +339,7 @@ fn validate_person(
             session_expires_ms: person.session_expires_at_ms.0,
         },
         now_ms,
+        0,
     )
 }
 
@@ -351,6 +353,7 @@ pub(super) struct PersonLifetime {
 pub(super) fn validate_person_lifetime(
     lifetime: PersonLifetime,
     now_ms: i64,
+    snapshot_skew_ms: i64,
 ) -> Result<i64, PersonRequestRefusal> {
     let jwt_expiry_ms = lifetime
         .expires_seconds
@@ -360,7 +363,7 @@ pub(super) fn validate_person_lifetime(
     let snapshot = lifetime.snapshot_ms;
     let snapshot_deadline = lifetime.snapshot_expires_ms;
     let session_deadline = lifetime.session_expires_ms;
-    if snapshot > now_ms
+    if snapshot > now_ms.saturating_add(snapshot_skew_ms)
         || snapshot_deadline <= snapshot
         || snapshot_deadline - snapshot > 300_000
         || session_deadline <= snapshot

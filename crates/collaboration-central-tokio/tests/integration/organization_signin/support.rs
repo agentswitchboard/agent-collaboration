@@ -300,7 +300,7 @@ pub(super) async fn post(
         body: response.bytes().await?.to_vec(),
     })
 }
-fn settings(url: &str) -> Result<SignInTrustSettings> {
+pub(super) fn settings(url: &str) -> Result<SignInTrustSettings> {
     Ok(SignInTrustSettings {
         issuer: signed::ISSUER.into(),
         audience: signed::AUDIENCE.into(),

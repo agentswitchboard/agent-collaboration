@@ -1,9 +1,13 @@
 use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use reqwest::{Client, header::HeaderValue};
+use reqwest::{
+    Client, Response, StatusCode,
+    header::{AUTHORIZATION, HeaderValue},
+};
 use router_clock::{ClockInstant, RuntimeClock, timeout_at};
 use serde::{Deserialize, Serialize};
+use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -35,10 +39,16 @@ enum StoredFleetCredential {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct TokenResponse {
-    pub(crate) access_token: Zeroizing<String>,
-    pub(crate) refresh_token: Zeroizing<String>,
+struct TokenResponse {
+    access_token: Zeroizing<String>,
+    refresh_token: Zeroizing<String>,
     token_type: TokenType,
+}
+
+pub(crate) struct FleetTokenExchange {
+    access_token: Zeroizing<String>,
+    pub(crate) refresh_token: Zeroizing<String>,
+    access_expires_at_seconds: i64,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +62,7 @@ struct TokenBinding {
     client_id: String,
     token_profile: FleetTokenProfile,
     cnf: KeyConfirmation,
+    exp: fleet_identity_protocol::UnixSeconds,
 }
 
 #[derive(Deserialize)]
@@ -65,10 +76,121 @@ struct KeyConfirmation {
     jkt: String,
 }
 
-pub(crate) struct UpgradeCredential {
-    pub authorization: HeaderValue,
-    pub proof: HeaderValue,
+pub(crate) struct FleetAccessGrant {
+    access_token: Zeroizing<String>,
+    key: DpopKey,
+    expires_at_seconds: i64,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CliWsTokenResponse {
+    token: Zeroizing<String>,
+    url: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CliMintAttempt {
+    Initial,
+    CentralUnavailable,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CliWsTokenRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_attempt: Option<&'static str>,
+}
+
+pub(crate) struct CliWsUpgrade {
+    pub(crate) token: Zeroizing<String>,
+    pub(crate) url: Url,
+}
+
+impl FleetAccessGrant {
+    pub(crate) fn has_expired(&self, clock: &dyn RuntimeClock) -> bool {
+        clock.now().unix_millis().div_euclid(1000) >= self.expires_at_seconds
+    }
+
+    pub(crate) async fn mint_cli_upgrade(
+        &self,
+        http: &Client,
+        target: &FleetTarget,
+        clock: &dyn RuntimeClock,
+        attempt: CliMintAttempt,
+    ) -> Result<CliWsUpgrade, PersonLinkError> {
+        let url = target.cli_ws_token_url();
+        let proof = self.key.proof(
+            ProofRequest::CliWsToken {
+                access_token: &self.access_token,
+            },
+            &url,
+            clock,
+        )?;
+        let authorization = Zeroizing::new(format!("DPoP {}", self.access_token.as_str()));
+        let mut authorization = HeaderValue::from_str(&authorization)
+            .map_err(|_| FleetCredentialError::Exchange(TokenExchangeError::InvalidResponse))?;
+        authorization.set_sensitive(true);
+        let body = CliWsTokenRequest {
+            previous_attempt: match attempt {
+                CliMintAttempt::Initial => None,
+                CliMintAttempt::CentralUnavailable => Some("not-opened"),
+            },
+        };
+        let mut response = http
+            .post(url)
+            .header(AUTHORIZATION, authorization)
+            .header("dpop", proof)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| PersonLinkError::MintTransport)?;
+        if response.status() != StatusCode::OK {
+            return Err(PersonLinkError::MintRefused(response.status()));
+        }
+        let invalid = PersonLinkError::InvalidMintResponse;
+        let body = read_token_body(&mut response).await.ok_or(invalid)?;
+        CliWsUpgrade::decode(&body, target.organization())
+    }
+}
+
+impl CliWsUpgrade {
+    fn decode(
+        body: &[u8],
+        organization: &fleet_identity_protocol::OrganizationId,
+    ) -> Result<Self, PersonLinkError> {
+        let invalid = PersonLinkError::InvalidMintResponse;
+        let CliWsTokenResponse { token, url } =
+            serde_json::from_slice(body).map_err(|_| invalid)?;
+        let (authority, path) = url
+            .strip_prefix("wss://")
+            .and_then(|url| url.split_once('/'))
+            .ok_or(invalid)?;
+        if authority.is_empty()
+            || authority.contains(['@', '\\'])
+            || authority
+                .bytes()
+                .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+            || path != format!("v1/organizations/{}/ws/cli", organization.as_str())
+            || token.is_empty()
+            || token.len() > 16 * 1024
+            || !token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        {
+            return Err(invalid);
+        }
+        let url = Url::parse(&url).map_err(|_| invalid)?;
+        if url.host().is_none() || url.query().is_some() || url.fragment().is_some() {
+            return Err(invalid);
+        }
+        Ok(CliWsUpgrade { token, url })
+    }
+}
+
+#[cfg(test)]
+#[path = "fleet_credential_test.rs"]
+mod tests;
 
 pub(crate) enum TokenGrant<'grant> {
     Refresh(&'grant str),
@@ -115,13 +237,13 @@ pub(crate) async fn save_login(
     save_item(store, expected, encode_item(&credential)?).await
 }
 
-pub(crate) async fn refresh_for_upgrade(
+pub(crate) async fn refresh_fleet_access(
     http: &Client,
     target: &FleetTarget,
     store: Arc<dyn FleetCredentialStore>,
     clock: &dyn RuntimeClock,
     deadline: ClockInstant,
-) -> Result<UpgradeCredential, PersonLinkError> {
+) -> Result<FleetAccessGrant, PersonLinkError> {
     let loaded = load_item(store.clone())
         .await?
         .ok_or(FleetCredentialError::Missing)?;
@@ -172,21 +294,10 @@ pub(crate) async fn refresh_for_upgrade(
             _ => FleetCredentialError::SignInAgain(RefreshUncertainty::Save),
         })?;
 
-    let proof = key.proof(
-        ProofRequest::PersonUpgrade {
-            access_token: &tokens.access_token,
-        },
-        &target.person_link_url(),
-        clock,
-    )?;
-    let authorization = Zeroizing::new(format!("DPoP {}", tokens.access_token.as_str()));
-    let mut authorization = HeaderValue::from_str(&authorization)
-        .map_err(|_| TokenExchangeError::InvalidResponse)
-        .map_err(FleetCredentialError::from)?;
-    authorization.set_sensitive(true);
-    Ok(UpgradeCredential {
-        authorization,
-        proof,
+    Ok(FleetAccessGrant {
+        access_token: tokens.access_token,
+        key,
+        expires_at_seconds: tokens.access_expires_at_seconds,
     })
 }
 
@@ -204,7 +315,7 @@ pub(crate) async fn exchange_token(
     grant: TokenGrant<'_>,
     proof: HeaderValue,
     thumbprint: &str,
-) -> Result<TokenResponse, TokenExchangeError> {
+) -> Result<FleetTokenExchange, TokenExchangeError> {
     let mut form = vec![
         ("client_id", target.client_id()),
         ("resource", target.admin_audience()),
@@ -236,27 +347,36 @@ pub(crate) async fn exchange_token(
         return Err(TokenExchangeError::Refused(response.status()));
     }
     let invalid = TokenExchangeError::InvalidResponse;
-    let mut body = Zeroizing::new(Vec::new());
-    while let Some(chunk) = response.chunk().await.map_err(|_| invalid)? {
-        if body.len().saturating_add(chunk.len()) > 64 * 1024 {
-            return Err(invalid);
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = read_token_body(&mut response).await.ok_or(invalid)?;
     let tokens: TokenResponse = serde_json::from_slice(&body).map_err(|_| invalid)?;
     let TokenType::DPoP = tokens.token_type;
     if tokens.access_token.is_empty() || tokens.refresh_token.is_empty() {
         return Err(invalid);
     }
-    verify_binding(&tokens.access_token, target, thumbprint)?;
-    Ok(tokens)
+    let access_expires_at_seconds = verify_binding(&tokens.access_token, target, thumbprint)?;
+    Ok(FleetTokenExchange {
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        access_expires_at_seconds,
+    })
+}
+
+async fn read_token_body(response: &mut Response) -> Option<Zeroizing<Vec<u8>>> {
+    let mut body = Zeroizing::new(Vec::new());
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len().saturating_add(chunk.len()) > 64 * 1024 {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
 }
 
 fn verify_binding(
     access_token: &str,
     target: &FleetTarget,
     thumbprint: &str,
-) -> Result<(), TokenExchangeError> {
+) -> Result<i64, TokenExchangeError> {
     let mismatch = TokenExchangeError::Binding;
     let mut parts = access_token.split('.');
     let (Some(header), Some(payload), Some(signature), None) =
@@ -277,5 +397,5 @@ fn verify_binding(
         return Err(mismatch);
     }
     // The issuer's HTTPS response supplies this access token. Sign-in verifies its signature.
-    Ok(())
+    Ok(binding.exp.0)
 }

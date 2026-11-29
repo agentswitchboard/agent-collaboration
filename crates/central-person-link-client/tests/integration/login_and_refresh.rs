@@ -94,7 +94,7 @@ impl TestIssuer {
         let signin = TestSignIn::new(
             self.clock.clone(),
             self.origin.clone(),
-            "http://127.0.0.1:1".to_owned(),
+            None,
             Arc::new(IssuerKey::generate()),
             credential,
             PERSON,

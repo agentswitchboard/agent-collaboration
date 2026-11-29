@@ -21,6 +21,11 @@ use std::sync::Arc;
 /// The largest issuer key document central reads; a longer body is refused.
 const MAX_JWKS_BODY_BYTES: usize = 64 * 1024;
 
+enum VerificationLifetime {
+    Organization,
+    LinkUpgrade,
+}
+
 /// The host retains one trust configuration and key cache across its org runtimes.
 pub struct NativeSignInTrust {
     settings: SignInTrustSettings,
@@ -53,6 +58,23 @@ impl NativeSignInTrust {
         organization: OrganizationId,
         clock: Arc<dyn Clock>,
     ) -> Result<Arc<dyn SignInVerification>, InvalidStampTrust> {
+        self.verifiers(organization, clock, VerificationLifetime::Organization)
+    }
+
+    pub(crate) fn for_link_upgrade(
+        &self,
+        organization: OrganizationId,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Arc<dyn SignInVerification>, InvalidStampTrust> {
+        self.verifiers(organization, clock, VerificationLifetime::LinkUpgrade)
+    }
+
+    fn verifiers(
+        &self,
+        organization: OrganizationId,
+        clock: Arc<dyn Clock>,
+        lifetime: VerificationLifetime,
+    ) -> Result<Arc<dyn SignInVerification>, InvalidStampTrust> {
         if !self.settings.link_trust_is_valid() {
             return Err(InvalidStampTrust);
         }
@@ -65,6 +87,18 @@ impl NativeSignInTrust {
             client: self.client.clone(),
             source: self.settings.jwks_url.clone(),
         };
+        let signatures = || {
+            let verifier = IssuerSignatureVerifier::new(
+                NativeEd25519,
+                keys(),
+                self.cache.clone(),
+                clock.clone(),
+            );
+            match lifetime {
+                VerificationLifetime::Organization => verifier,
+                VerificationLifetime::LinkUpgrade => verifier.for_link_upgrade(),
+            }
+        };
         let statement_verifier = FleetOrganizationStatementVerifier::new(
             NativeEd25519,
             keys(),
@@ -73,7 +107,7 @@ impl NativeSignInTrust {
             trust,
         );
         let person_request_verifier = PersonRequestVerifier::new(
-            IssuerSignatureVerifier::new(NativeEd25519, keys(), self.cache.clone(), clock.clone()),
+            signatures(),
             NativeEs256,
             clock.clone(),
             PersonRequestPolicy {
@@ -83,7 +117,7 @@ impl NativeSignInTrust {
             },
         );
         let machine_token_verifier = MachineTokenVerifier::new(
-            IssuerSignatureVerifier::new(NativeEd25519, keys(), self.cache.clone(), clock.clone()),
+            signatures(),
             clock,
             MachineTokenPolicy {
                 issuer: self.settings.issuer.clone(),

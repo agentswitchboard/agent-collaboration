@@ -1,21 +1,22 @@
 //! The shared person-link edge oracles on the native host: floor, stamp and
 //! deadline refusals at upgrade, workspace-list refusals, and a held create
 //! that keeps its organization turn.
-use super::support::{A, Fixture, PublicLink, Result, signed, text};
+use super::support::{A, Fixture, PublicLink, Result, settings, signed, text};
 use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
     StatementBatch,
 };
 use collaboration_central_conformance::signin_fixtures::person_link::{
-    AdmissionRefusalCase, HeldCentralTurn, PersonLinkDeadline, PersonLinkEdgeHost,
+    AdmissionRefusalCase, HeldCentralTurn, LinkRoute, PersonLinkDeadline, PersonLinkEdgeHost,
     WorkspaceListRefusalCase, check_client_route_allowlist,
     check_held_create_serializes_floor_revision, check_link_request_gate,
     check_person_link_admission_refusal, check_person_link_deadline_edge, check_person_link_replay,
-    check_workspace_list_refusal,
+    check_workspace_list_refusal, client_link_bearer, dial, install_floors, upgrade_request,
 };
+use collaboration_central_tokio::TokioWorkspaceHost;
 use fleet_runtime::{HeldPause, PausePoint};
 use serde_json::Value;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 struct NativeEdgeHost {
     inner: Fixture,
@@ -230,9 +231,8 @@ async fn native_person_held_create_keeps_the_organization_turn() -> Result {
     with_host(async |host| check_held_create_serializes_floor_revision(host).await).await
 }
 
-/// Every refused request on `/ws/web`, `/ws/cli` and `/link` leaves the
-/// owning store unchanged; Tokio has no front door, so its owning rows are the
-/// side effect a refusal must not have.
+/// Every refused request on `/ws/web`, `/ws/cli` and `/link` leaves an already
+/// open organization's rows unchanged.
 #[tokio::test]
 async fn native_link_routes_refuse_malformed_and_foreign_requests_before_admission() -> Result {
     with_host(async |host| {
@@ -240,6 +240,94 @@ async fn native_link_routes_refuse_malformed_and_foreign_requests_before_admissi
             Ok(Value::Array(host.rows(OWNING_ROW_COUNTS_FOR_GATE).await?))
         })
         .await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn native_front_door_keeps_refused_organizations_unopened() -> Result {
+    let keys = signed::SignInKeys::start().await?;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    for (trust, expected) in [(Some(settings(&keys.url)?), 401), (None, 503)] {
+        let root = tempfile::tempdir()?;
+        let clock = Arc::new(router_clock::ManualClock::starting_at(
+            runtime_primitives::SyncTime::from_unix_millis(signed::NOW_SECONDS * 1000),
+        )?);
+        let host = Arc::new(match trust {
+            Some(settings) => {
+                TokioWorkspaceHost::open_with_signin(root.path(), clock, settings).await?
+            }
+            None => TokioWorkspaceHost::open(root.path(), clock).await?,
+        });
+        let public = PublicLink::start(&host).await?;
+        let web = public.person_url(A);
+        let store = root.path().join("central").join(format!("{A}.sqlite"));
+        let owner = signed::Person::owner(A, signed::NOW_SECONDS)?;
+        for url in [LinkRoute::Cli.sibling(&web)?, public.machine_url(A), web] {
+            let route = LinkRoute::of(&url)?;
+            let valid = match route {
+                LinkRoute::Machine => signed::machine_token(
+                    A,
+                    super::support::INSTALLATION,
+                    super::support::ENROLLMENT,
+                    signed::NOW_SECONDS,
+                    signed::NOW_SECONDS + 300,
+                )?,
+                _ => client_link_bearer(&owner, route, signed::NOW_SECONDS, 100, 140)?,
+            };
+            for token in [
+                "fixture.bearer.token".to_owned(),
+                signed::tamper_signature(&valid)?,
+                format!("{}.b.c", "a".repeat(16 * 1024 - 3)),
+            ] {
+                let response = upgrade_request(&client, &url, &token)?.send().await?;
+                let status = response.status().as_u16();
+                if status != expected || !response.bytes().await?.is_empty() {
+                    return Err(
+                        format!("{url}: expected empty HTTP {expected}, got {status}").into(),
+                    );
+                }
+                if store.try_exists()? || !host.signin_live_organizations().await.is_empty() {
+                    return Err(format!("{url}: a rejected request opened an organization").into());
+                }
+            }
+        }
+        public.close().await?;
+        host.close().await;
+    }
+    keys.shutdown().await
+}
+
+#[tokio::test]
+async fn native_upgrade_reverifies_with_the_key_from_its_zero_ttl_fetch() -> Result {
+    with_host(async |host| {
+        host.stamp_organization().await?;
+        install_floors(A, &async |path, body, _headers| host.post(path, body).await).await?;
+        host.advance(Duration::from_secs(301)).await?;
+        let now = host.inner.clock_time();
+        let owner = signed::Person::owner(A, now)?;
+        let url = LinkRoute::Cli.sibling(&host.public.person_url(A))?;
+        let before = host.inner.keys.fetches();
+        host.inner.keys.hold_next_fetch().send_issuer_reply(
+            signed::IssuerReply::CacheableDocument {
+                document: signed::published_keys()?,
+                max_age_seconds: 0,
+            },
+        )?;
+        let bearer = client_link_bearer(&owner, LinkRoute::Cli, now, 100, 140)?;
+        let socket = dial(&host.public_client, &url, &bearer).await?;
+        socket
+            .close(reqwest_websocket::CloseCode::Normal, None)
+            .await?;
+        let next = client_link_bearer(&owner, LinkRoute::Cli, now, 100, 140)?;
+        let rejected = upgrade_request(&host.public_client, &url, &next)?
+            .send()
+            .await?;
+        let fetches = host.inner.keys.fetches() - before;
+        if rejected.status().as_u16() != 503 || fetches != 1 {
+            return Err(format!("expected HTTP 503 and one issuer fetch across the pair, got {} and {fetches} fetches", rejected.status().as_u16()).into());
+        }
+        Ok(())
     })
     .await
 }

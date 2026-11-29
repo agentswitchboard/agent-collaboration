@@ -31,7 +31,8 @@ struct GateCase {
 /// admitted, each echoing only the constant subprotocol.
 ///
 /// `side_effects` is the host's observation that a refused request must not
-/// change: its owning rows, or the Durable Object calls the front door made.
+/// change, such as the host's organization stores or the Worker front door's
+/// Durable Object calls.
 pub async fn check_link_request_gate(
     host: &impl PersonLinkEdgeHost,
     side_effects: impl AsyncFn() -> Result<Value>,
@@ -165,6 +166,12 @@ pub async fn check_link_request_gate(
                 status: 401,
             }),
         }
+        let oversized = format!("{}.b.c", "a".repeat(16 * 1024 - 3));
+        cases.push(GateCase {
+            label: label("bearer over 16 KiB"),
+            request: upgrade_request(client, url, &oversized)?,
+            status: 401,
+        });
         for (what, token) in refused_bearers(&owner, route, organization)? {
             cases.push(GateCase {
                 label: label(&what),

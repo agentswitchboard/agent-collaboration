@@ -87,9 +87,9 @@ impl FleetTarget {
         self.issuer_route("/api/auth/oauth2/token")
     }
 
-    pub(crate) fn person_link_url(&self) -> Url {
+    pub(crate) fn cli_ws_token_url(&self) -> Url {
         self.issuer_route(&format!(
-            "/api/fleet/person-link/{}",
+            "/api/fleet/organizations/{}/ws/cli-token",
             self.organization.as_str()
         ))
     }

@@ -1,7 +1,8 @@
 //! Observable issuer retention over the actual private provision and digest routes.
 use super::{
     IssuerOrder, IssuerReply, NOW_SECONDS, TrustTraceHost, claims, digest, first_statement,
-    issuer_order::await_fetch, published_keys, published_keys_except, set_claim, sign, stamp,
+    issuer_order::{FAILED_ISSUER_FETCH_BACKOFF_MS, await_fetch},
+    published_keys, published_keys_except, set_claim, sign, stamp,
     trust_trace::expect_reply,
 };
 use crate::ConformanceResult;
@@ -80,6 +81,7 @@ enum PublishedKeys {
 struct IssuerOracle {
     retained: Option<(PublishedKeys, i64)>,
     last_attempt: Option<i64>,
+    last_failure: Option<i64>,
 }
 
 impl IssuerOracle {
@@ -87,9 +89,25 @@ impl IssuerOracle {
         let keys = match reply {
             ScriptedKeyReply::FirstKey => PublishedKeys::FirstOnly,
             ScriptedKeyReply::BothKeys => PublishedKeys::Both,
-            ScriptedKeyReply::Malformed | ScriptedKeyReply::Transient => return,
+            ScriptedKeyReply::Malformed | ScriptedKeyReply::Transient => {
+                self.last_failure = Some(receipt);
+                return;
+            }
         };
+        self.last_failure = None;
         self.retained = Some((keys, receipt));
+    }
+
+    fn retry_suppressed(&self, now: i64) -> bool {
+        !self.has_fresh_keys(now)
+            && self
+                .last_failure
+                .is_some_and(|failure| now < failure + FAILED_ISSUER_FETCH_BACKOFF_MS)
+    }
+
+    fn has_fresh_keys(&self, now: i64) -> bool {
+        self.retained
+            .is_some_and(|(_, receipt)| now < receipt + FRESH_FOR_MS)
     }
 
     fn can_answer(&self, key: IssuerProbeKey, now: i64) -> bool {
@@ -106,9 +124,7 @@ impl IssuerOracle {
     /// host refuses the key as unknown without a fetch.
     fn cooling_down(&self, key: IssuerProbeKey, now: i64) -> bool {
         !self.can_answer(key, now)
-            && self
-                .retained
-                .is_some_and(|(_, receipt)| now < receipt + FRESH_FOR_MS)
+            && self.has_fresh_keys(now)
             && self
                 .last_attempt
                 .is_some_and(|attempt| now < attempt + FORCED_REFRESH_COOLDOWN_MS)
@@ -172,11 +188,20 @@ pub async fn prove_issuer_trace(
     )
     .await?;
     now += 1;
-    for response in [
-        ScriptedKeyReply::Transient,
-        ScriptedKeyReply::Malformed,
-        ScriptedKeyReply::FirstKey,
+    let expiry = now;
+    for (offset, response) in [
+        (0, ScriptedKeyReply::Transient),
+        (
+            FAILED_ISSUER_FETCH_BACKOFF_MS - 1,
+            ScriptedKeyReply::FirstKey,
+        ),
+        (FAILED_ISSUER_FETCH_BACKOFF_MS, ScriptedKeyReply::Malformed),
+        (
+            2 * FAILED_ISSUER_FETCH_BACKOFF_MS,
+            ScriptedKeyReply::FirstKey,
+        ),
     ] {
+        now = expiry + offset;
         probe_issuer_key(
             host,
             &mut oracle,
@@ -184,7 +209,7 @@ pub async fn prove_issuer_trace(
             now,
             IssuerProbeKey::Stored,
             response,
-            "at receipt expiry, retry until a valid response",
+            "expired keys follow the failed-fetch backoff before recovery",
         )
         .await?;
     }
@@ -206,8 +231,7 @@ pub async fn prove_issuer_trace(
 }
 
 /// Two offers on a cold cache. Fetches are single-flight (C1): the second
-/// offer reuses the first fetch's set, or fetches once itself when that
-/// fetch received none.
+/// offer reuses the first fetch's set or its failure inside the backoff.
 async fn complete_cold_pair(
     host: &impl TrustTraceHost,
     first: &str,
@@ -252,7 +276,7 @@ async fn complete_cold_pair(
             )?;
             Ok((last_receipt, first_receipt))
         }
-        IssuerOrder::MalformedFirstFetchLeavesTheSecondToFetch => {
+        IssuerOrder::MalformedFirstFetchThrottlesUntilRetry => {
             first_reply
                 .send_issuer_reply(Malformed.wire_with_max_age(plan.advertised_max_age_seconds)?)?;
             expect_reply(
@@ -264,10 +288,23 @@ async fn complete_cold_pair(
                 503,
             )?;
             oracle.record_issuer_receipt(Malformed, first_receipt);
-            oracle.record_fetch_attempt(first_receipt);
+            let retry_at = first_receipt + FAILED_ISSUER_FETCH_BACKOFF_MS;
+            host.set_receipt_time(retry_at - 1).await?;
+            let refused = host.offer_signed_stamp(first).await?;
+            expect_reply(
+                issuer,
+                "cold backoff one millisecond before retry",
+                before,
+                1,
+                refused,
+                503,
+            )?;
+            host.set_receipt_time(retry_at).await?;
+            oracle.record_fetch_attempt(retry_at);
             let mut second_reply = issuer.hold_next_fetch();
             let mut second_offer = std::pin::pin!(host.offer_signed_stamp(first));
             await_fetch(&mut second_reply, second_offer.as_mut()).await?;
+            let last_receipt = retry_at + plan.between_receipts_ms;
             host.set_receipt_time(last_receipt).await?;
             second_reply
                 .send_issuer_reply(FirstKey.wire_with_max_age(plan.advertised_max_age_seconds)?)?;
@@ -298,8 +335,12 @@ async fn probe_issuer_key(
     let issuer = host.issuer_fixture();
     let before = issuer.fetches();
     let cooling_down = oracle.cooling_down(key, now);
-    let expected_fetches = usize::from(!oracle.can_answer(key, now) && !cooling_down);
-    let expected_status = if cooling_down {
+    let retry_suppressed = oracle.retry_suppressed(now);
+    let expected_fetches =
+        usize::from(!oracle.can_answer(key, now) && !cooling_down && !retry_suppressed);
+    let expected_status = if retry_suppressed {
+        503
+    } else if cooling_down {
         // Only the successor's B key can be missing from a fresh set.
         422
     } else if expected_fetches == 0 {

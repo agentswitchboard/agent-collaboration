@@ -305,6 +305,10 @@ async fn issued_at_skew_is_five_seconds_and_a_forged_signature_still_fails() {
     let fields = skewed.as_object_mut().unwrap();
     fields.insert("iat".into(), json!(NOW + 5));
     fields.insert("exp".into(), json!(NOW + 30));
+    fields.insert(
+        "authorization_snapshot_at_ms".into(),
+        json!((NOW + 5) * 1000),
+    );
     fixture
         .verifier
         .verify_person_link(
@@ -313,6 +317,31 @@ async fn issued_at_skew_is_five_seconds_and_a_forged_signature_still_fails() {
         )
         .await
         .unwrap();
+    skewed["authorization_snapshot_at_ms"] = json!((NOW + 5) * 1000 + 1);
+    assert_eq!(
+        fixture
+            .verifier
+            .verify_person_link(
+                &sign(&fixture.key, &skewed),
+                expectation(&fixture, PersonClientType::Cli),
+            )
+            .await
+            .unwrap_err(),
+        PersonRequestRefusal::ExpiryBounds,
+    );
+    skewed["iat"] = json!(NOW + 6);
+    skewed["authorization_snapshot_at_ms"] = json!((NOW + 6) * 1000);
+    assert_eq!(
+        fixture
+            .verifier
+            .verify_person_link(
+                &sign(&fixture.key, &skewed),
+                expectation(&fixture, PersonClientType::Cli),
+            )
+            .await
+            .unwrap_err(),
+        PersonRequestRefusal::PersonClaims,
+    );
     let other = Ed25519KeyPair::from_seed_unchecked(&[3; 32]).unwrap();
     assert_eq!(
         fixture

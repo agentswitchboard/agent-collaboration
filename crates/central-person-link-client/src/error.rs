@@ -91,9 +91,15 @@ pub enum PersonLinkError {
     Credential(#[from] FleetCredentialError),
     #[error("could not configure the Sign-in HTTP client")]
     HttpClient,
-    #[error("could not open the Sign-in person WebSocket")]
+    #[error("could not reach the Sign-in CLI WebSocket token endpoint")]
+    MintTransport,
+    #[error("Sign-in refused the CLI WebSocket token with HTTP {0}")]
+    MintRefused(StatusCode),
+    #[error("Sign-in returned an invalid CLI WebSocket token response")]
+    InvalidMintResponse,
+    #[error("could not open the Central person WebSocket")]
     Upgrade,
-    #[error("Sign-in or Central refused the person WebSocket with HTTP {0}")]
+    #[error("Central refused the person WebSocket with HTTP {0}")]
     UpgradeRefused(StatusCode),
     #[error("the person WebSocket closed or failed during the Central call")]
     Socket,

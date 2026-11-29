@@ -50,11 +50,16 @@ pub(crate) fn route(path: &str) -> Option<Result<Response>> {
     Some(Response::from_json(&count.unwrap_or(0)))
 }
 
-struct HeldTime(i64);
+struct HeldTime {
+    organization: OrganizationId,
+    initial_milliseconds: i64,
+}
 
 impl Clock for HeldTime {
     fn now(&self) -> SyncTime {
-        SyncTime::from_unix_millis(self.0)
+        let milliseconds =
+            HELD_TIMES.with(|held| held.borrow().get(self.organization.as_str()).copied());
+        SyncTime::from_unix_millis(milliseconds.unwrap_or(self.initial_milliseconds))
     }
 }
 
@@ -65,7 +70,10 @@ struct ClockSample {
 
 pub(crate) async fn clock(env: &Env, organization: &OrganizationId) -> Result<Arc<dyn Clock>> {
     if let Some(held) = HELD_TIMES.with(|held| held.borrow().get(organization.as_str()).copied()) {
-        return Ok(Arc::new(HeldTime(held)));
+        return Ok(Arc::new(HeldTime {
+            organization: organization.clone(),
+            initial_milliseconds: held,
+        }));
     }
     if let Ok(source) = env.service("TEST_SIGNIN_CLOCK") {
         let mut response: Response = source
@@ -74,7 +82,10 @@ pub(crate) async fn clock(env: &Env, organization: &OrganizationId) -> Result<Ar
             .try_into()?;
         if response.status_code() == 200 {
             let sample: ClockSample = response.json().await?;
-            return Ok(Arc::new(HeldTime(sample.milliseconds)));
+            return Ok(Arc::new(HeldTime {
+                organization: organization.clone(),
+                initial_milliseconds: sample.milliseconds,
+            }));
         }
     }
     Ok(Arc::new(crate::worker_clock::CloudflareClock))

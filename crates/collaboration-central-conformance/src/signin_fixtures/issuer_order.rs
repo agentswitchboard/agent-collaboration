@@ -14,7 +14,7 @@ pub trait IssuerOrderHost {
 
 /// How a second stamp offer meets the first offer's issuer fetch. Fetches are
 /// single-flight (C1): a later offer reuses the set an earlier fetch received,
-/// and fetches once itself only when that fetch received no set. The exact
+/// or receives its failure during the short retry backoff. The exact
 /// interleaving of two waiting callers is proven by fleet-signin's
 /// `issuer_key_resolution` unit tests; this oracle proves the hosts keep the
 /// right set and its receipt-based lifetime.
@@ -22,10 +22,11 @@ pub trait IssuerOrderHost {
 pub enum IssuerOrder {
     /// The first offer's fetch answers; the second offer reuses its set.
     SecondOfferReusesTheFirstFetch,
-    /// The first offer's fetch answers a malformed set and fails; the second
-    /// offer then fetches once itself and keeps that set.
-    MalformedFirstFetchLeavesTheSecondToFetch,
+    /// A malformed response briefly suppresses retries, then a fresh fetch succeeds.
+    MalformedFirstFetchThrottlesUntilRetry,
 }
+
+pub(super) const FAILED_ISSUER_FETCH_BACKOFF_MS: i64 = 5_000;
 
 pub(super) async fn await_fetch(
     fetch: &mut HeldIssuerFetch,
@@ -49,10 +50,9 @@ pub async fn prove_issuer_completion_order(
     let mut first_reply = issuer.hold_next_fetch();
     let mut first = std::pin::pin!(host.offer_signed_stamp(&first_stamp));
     await_fetch(&mut first_reply, first.as_mut()).await?;
-    let mut second = std::pin::pin!(host.offer_signed_stamp(&first_stamp));
+    let second = std::pin::pin!(host.offer_signed_stamp(&first_stamp));
 
     let first_receipt = NOW_SECONDS * 1_000 + 250;
-    let last_receipt = NOW_SECONDS * 1_000 + 1_250;
     host.set_receipt_time(first_receipt).await?;
     let receipt = match order {
         IssuerOrder::SecondOfferReusesTheFirstFetch => {
@@ -64,14 +64,23 @@ pub async fn prove_issuer_completion_order(
             }
             first_receipt
         }
-        IssuerOrder::MalformedFirstFetchLeavesTheSecondToFetch => {
+        IssuerOrder::MalformedFirstFetchThrottlesUntilRetry => {
             first_reply.send_issuer_reply(IssuerReply::Document(serde_json::json!({})))?;
             require_status(first.await?, 503)?;
+            let retry_at = first_receipt + FAILED_ISSUER_FETCH_BACKOFF_MS;
+            host.set_receipt_time(retry_at - 1).await?;
+            require_status(second.await?, 503)?;
+            if issuer.fetches() != before + 1 {
+                return Err("the second offer fetched inside the failure backoff".into());
+            }
+            host.set_receipt_time(retry_at).await?;
+            let mut retry = std::pin::pin!(host.offer_signed_stamp(&first_stamp));
             let mut second_reply = issuer.hold_next_fetch();
-            await_fetch(&mut second_reply, second.as_mut()).await?;
+            await_fetch(&mut second_reply, retry.as_mut()).await?;
+            let last_receipt = retry_at + 1_000;
             host.set_receipt_time(last_receipt).await?;
             second_reply.send_issuer_reply(IssuerReply::Document(published_keys()?))?;
-            require_status(second.await?, 200)?;
+            require_status(retry.await?, 200)?;
             if issuer.fetches() != before + 2 {
                 return Err("the second offer did not fetch exactly once".into());
             }

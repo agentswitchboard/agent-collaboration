@@ -243,6 +243,7 @@ impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
                 session_expires_ms: claims.session_expires_at_ms.0,
             },
             now_ms,
+            ISSUED_AT_SKEW_SECONDS * 1000,
         )?;
         let token_expires_at_ms = claims
             .exp

@@ -11,9 +11,8 @@ use crate::sign_in_trust::{
 use collaboration_central_core::central_link_gate::{
     CentralLinkRoute, LinkGateRefusal, LinkUpgradeRequest, check_link_upgrade,
 };
-use collaboration_central_core::person_request::PersonRequestRefusal;
 use fleet_identity_protocol::OrganizationId;
-use fleet_signin::{IssuerKeyCache, machine_token::MachineTokenRefusal};
+use fleet_signin::IssuerKeyCache;
 use std::sync::Arc;
 use worker::{Env, Headers, Method, Request, RequestInit, Response, Result};
 
@@ -125,39 +124,33 @@ pub(crate) async fn forward(
     #[cfg(feature = "test-support")]
     let clock = front_door_probe::clock(env, &organization).await?;
     let cache = FRONT_DOOR_KEYS.with(Arc::clone);
-    let verification =
-        match CloudflareSignInTrust::from_env_with_cache(env, organization.clone(), clock, cache) {
-            CloudflareSignInTrustLoad::Ready(verification) => verification,
-            // C2, fail closed: without usable trust no object is woken on any route.
-            CloudflareSignInTrustLoad::NotConfigured
-            | CloudflareSignInTrustLoad::ConfiguredButUnavailable(_) => return empty(503),
-        };
+    let verification = match CloudflareSignInTrust::from_env_with_cache(
+        env,
+        organization.clone(),
+        clock.clone(),
+        cache,
+    ) {
+        CloudflareSignInTrustLoad::Ready(verification) => verification,
+        // C2, fail closed: without usable trust no object is woken on any route.
+        CloudflareSignInTrustLoad::NotConfigured
+        | CloudflareSignInTrustLoad::ConfiguredButUnavailable(_) => return empty(503),
+    };
     let token = match checked {
         Ok(token) => token,
         Err(status) => return empty(status),
     };
-    let admitted = match route.client_type() {
-        Some(client) => match verification
-            .verify_person_link(&token, client, &organization)
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(PersonRequestRefusal::VerificationUnavailable | PersonRequestRefusal::Policy) => {
-                Err(503)
-            }
-            Err(_) => Err(401),
-        },
-        None => match verification.verify_machine_token(&token).await {
-            Ok(verified) if verified.organization_id() == &organization => Ok(()),
-            Ok(_) | Err(MachineTokenRefusal::Rejected) => Err(401),
-            Err(MachineTokenRefusal::Unavailable) => Err(503),
-        },
+    let verified_expires_at_ms = match verification
+        .verify_public_link(route, &token, &organization)
+        .await
+    {
+        Ok(deadline) => deadline,
+        Err(status) => return empty(status.as_u16()),
     };
-    if let Err(status) = admitted {
-        return empty(status);
-    }
     let address = ObjectAddress::Central(organization);
     let forwarded = rebuild(&request, route, &address)?;
+    if clock.now().unix_millis() >= verified_expires_at_ms {
+        return empty(401);
+    }
     crate::cloudflare_transport::stub(env, &address)?
         .fetch_with_request(forwarded)
         .await

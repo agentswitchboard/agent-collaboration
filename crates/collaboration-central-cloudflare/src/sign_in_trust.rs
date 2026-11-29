@@ -304,11 +304,10 @@ impl IssuerKeySource for WorkerSignInKeys {
                 .map(|value| std::str::from_utf8(value.as_bytes()).map(str::to_owned))
                 .transpose()
                 .map_err(|_| KeyFetchFailure::Unreachable)?;
-            let body =
-                axum::body::to_bytes(axum::body::Body::new(response.into_body()), usize::MAX)
-                    .await
-                    .map_err(|_| KeyFetchFailure::Unreachable)?
-                    .to_vec();
+            let body = axum::body::to_bytes(axum::body::Body::new(response.into_body()), 64 * 1024)
+                .await
+                .map_err(|_| KeyFetchFailure::Unreachable)?
+                .to_vec();
             Ok(RawJwks {
                 body,
                 cache_control,

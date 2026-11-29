@@ -351,16 +351,43 @@ impl TokioWorkspaceHost {
         self.clock.as_ref()
     }
 
+    /// Verify a public upgrade without opening the organization runtime or its store.
+    pub(crate) async fn verify_public_link_bearer(
+        &self,
+        route: collaboration_central_core::central_link_gate::CentralLinkRoute,
+        token: &str,
+        organization: &OrganizationId,
+    ) -> Result<
+        Arc<dyn collaboration_central_core::organization_authority::SignInVerification>,
+        axum::http::StatusCode,
+    > {
+        use axum::http::StatusCode;
+        let trust = self
+            .sign_in
+            .as_ref()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let clock: Arc<dyn Clock> = Arc::new(ClockHandle(self.clock.clone()));
+        let verification = trust
+            .for_link_upgrade(organization.clone(), clock.clone())
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let verified_expires_at_ms = verification
+            .verify_public_link(route, token, organization)
+            .await?;
+        if clock.now().unix_millis() >= verified_expires_at_ms {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        Ok(verification)
+    }
+
     pub fn current_time(&self) -> runtime_primitives::SyncTime {
         self.clock.now()
     }
 
-    /// The one browser origin `/ws/web` admits; empty when sign-in is not
-    /// configured, which no request's `Origin` can equal.
-    pub(crate) fn allowed_web_origin(&self) -> &str {
+    /// The one browser origin `/ws/web` admits, present only with sign-in trust.
+    pub(crate) fn allowed_web_origin(&self) -> Option<&str> {
         self.sign_in
             .as_ref()
-            .map_or("", |trust| trust.settings().allowed_web_origin.as_str())
+            .map(|trust| trust.settings().allowed_web_origin.as_str())
     }
 
     /// Route a registered RPC to the current socket for this organization machine.

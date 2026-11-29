@@ -5,7 +5,7 @@ mod machine_revocation;
 
 use crate::{
     AdminRefusal, OrganizationAdminResult, PersonApprovalAnswer, WorkspaceRuntime,
-    organization_authority_cache::StampStanding,
+    organization_authority::SignInVerification, organization_authority_cache::StampStanding,
     organization_workspace_plans::apply_workspace_create,
     person_approval_application::PersonApprovalApplication, person_request::CreateWorkspaceRequest,
 };
@@ -80,6 +80,17 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .signin_authority
             .check()
             .ok_or(StoreFailure::Unavailable)?;
+        self.admit_person_link_with_verifier(client, token, check.as_ref())
+            .await
+    }
+
+    /// Reverify the upgrade inside admission with the host's request-scoped verifier.
+    pub async fn admit_person_link_with_verifier(
+        &self,
+        client: PersonClientType,
+        token: &str,
+        check: &dyn SignInVerification,
+    ) -> Result<PersonLinkAdmission, StoreFailure> {
         let checked = match check
             .verify_person_link(token, client, self.execution.organization())
             .await

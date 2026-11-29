@@ -22,7 +22,8 @@ use central_person_link_client::test_support::{
         PUBLIC_ORIGIN,
     },
     fixture_signin::{
-        ALLOWED_WEB_ORIGIN, CLI_LINK_AUDIENCE, TestSignIn, TestTlsListener, WEB_LINK_AUDIENCE,
+        ALLOWED_WEB_ORIGIN, CLI_LINK_AUDIENCE, FixtureCentral, TestSignIn, TestTlsListener,
+        WEB_LINK_AUDIENCE,
     },
 };
 
@@ -36,6 +37,7 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
     let (signin_listener, certificate) =
         TestTlsListener::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
     let issuer = format!("https://{}", signin_listener.tcp.local_addr().unwrap());
+    let cli_edge_listener = signin_listener.loopback_peer().await;
     let central_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let central_origin = format!("http://{}", central_listener.local_addr().unwrap());
     let root = tempfile::tempdir().unwrap();
@@ -83,16 +85,27 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
     let signin = TestSignIn::new(
         clock.clone(),
         issuer.clone(),
-        central_origin,
+        Some(FixtureCentral {
+            public_origin: format!("https://{}", cli_edge_listener.tcp.local_addr().unwrap()),
+            upstream_origin: central_origin,
+        }),
         signing,
         credential.clone(),
         PERSON,
     );
     let routes = signin.router();
+    let cli_edge_routes = signin.central_router();
     let signin_shutdown = stop.clone();
+    let cli_edge_shutdown = stop.clone();
     let front = tokio::spawn(async move {
         axum::serve(signin_listener, routes)
             .with_graceful_shutdown(signin_shutdown.cancelled_owned())
+            .await
+            .unwrap();
+    });
+    let cli_edge = tokio::spawn(async move {
+        axum::serve(cli_edge_listener, cli_edge_routes)
+            .with_graceful_shutdown(cli_edge_shutdown.cancelled_owned())
             .await
             .unwrap();
     });
@@ -109,11 +122,18 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
         PersonLinkClient::with_trusted_root(target, credential, clock.clone(), certificate)
             .unwrap();
 
+    signin.refuse_next_upgrade(reqwest::StatusCode::SERVICE_UNAVAILABLE);
     let first = client.list_workspaces().await.unwrap();
     assert_rows(&first, &expected);
     {
         let evidence = signin.evidence.lock().unwrap();
         assert_eq!((evidence.refreshes, evidence.upgrades), (1, 1));
+        assert_eq!(evidence.mints, 2, "retry must mint a new single-use token");
+        assert_eq!(
+            evidence.recovery_mints, 1,
+            "retry must signal the refused upgrade"
+        );
+        assert_eq!(evidence.refused_upgrades, [503]);
         assert!(evidence.closes.is_empty());
     }
 
@@ -124,6 +144,8 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
     {
         let evidence = signin.evidence.lock().unwrap();
         assert_eq!((evidence.refreshes, evidence.upgrades), (2, 2));
+        assert_eq!(evidence.mints, 3);
+        assert_eq!(evidence.recovery_mints, 1);
         assert_eq!(evidence.closes, [PersonLinkCloseCode::Reconnect.code()]);
         let [first_page, first_next, expired, replay, second_next] = evidence.reads.as_slice()
         else {
@@ -162,6 +184,7 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
     stop.cancel();
     workspace_link.begin_shutdown();
     front.await.unwrap();
+    cli_edge.await.unwrap();
     signin.sockets.close();
     signin.sockets.wait().await;
     central.await.unwrap();

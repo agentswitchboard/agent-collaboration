@@ -4,8 +4,9 @@ use axum::http::{
     header::{AUTHORIZATION, ORIGIN, SEC_WEBSOCKET_PROTOCOL, UPGRADE},
 };
 use collaboration_central_core::central_link_gate::{
-    CentralLinkRoute, LinkUpgradeRequest, check_link_upgrade,
+    CentralLinkRoute, LinkGateRefusal, LinkUpgradeRequest, check_link_upgrade,
 };
+use fleet_identity_protocol::OrganizationId;
 
 const DPOP: HeaderName = HeaderName::from_static("dpop");
 
@@ -19,20 +20,21 @@ fn values<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Vec<&'a str> {
         .collect()
 }
 
-/// The bearer to verify, or the empty refusal status for this route.
+/// The organization and bearer to verify, or the empty refusal status for this route.
 pub(super) fn gate_upgrade(
     route: CentralLinkRoute,
     method: &Method,
     uri: &Uri,
     headers: &HeaderMap,
-    allowed_web_origin: &str,
-) -> Result<String, StatusCode> {
+    allowed_web_origin: Option<&str>,
+    organization: String,
+) -> Result<(OrganizationId, String), StatusCode> {
     let upgrade = values(headers, &UPGRADE);
     let origin = values(headers, &ORIGIN);
     let authorization = values(headers, &AUTHORIZATION);
     let dpop = values(headers, &DPOP);
     let subprotocol = values(headers, &SEC_WEBSOCKET_PROTOCOL);
-    check_link_upgrade(
+    let checked = check_link_upgrade(
         route,
         &LinkUpgradeRequest {
             method_is_get: method == Method::GET,
@@ -43,10 +45,18 @@ pub(super) fn gate_upgrade(
             dpop: &dpop,
             subprotocol: &subprotocol,
         },
-        allowed_web_origin,
-    )
-    .map(str::to_owned)
-    .map_err(|refusal| {
+        allowed_web_origin.unwrap_or_default(),
+    );
+    let status = |refusal: LinkGateRefusal| {
         StatusCode::from_u16(refusal.status(route)).unwrap_or(StatusCode::UNAUTHORIZED)
-    })
+    };
+    if let Err(refusal @ (LinkGateRefusal::QueryString | LinkGateRefusal::NotUpgrade)) = checked {
+        return Err(status(refusal));
+    }
+    let organization =
+        OrganizationId::try_from(organization).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if allowed_web_origin.is_none() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok((organization, checked.map_err(status)?.to_owned()))
 }

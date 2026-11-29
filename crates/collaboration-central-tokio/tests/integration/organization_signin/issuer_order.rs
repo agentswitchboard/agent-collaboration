@@ -26,7 +26,7 @@ impl IssuerOrderHost for Fixture {
 async fn concurrent_offers_share_one_issuer_fetch_and_keep_the_last_success() -> Result {
     for order in [
         IssuerOrder::SecondOfferReusesTheFirstFetch,
-        IssuerOrder::MalformedFirstFetchLeavesTheSecondToFetch,
+        IssuerOrder::MalformedFirstFetchThrottlesUntilRetry,
     ] {
         let fixture = Fixture::new().await?;
         let result = prove_issuer_completion_order(&fixture, A, order).await;

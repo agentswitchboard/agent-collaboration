@@ -293,10 +293,8 @@ async fn an_invalid_initial_receipt_clock_refuses_before_the_issuer_can_be_calle
     assert_eq!(source.calls.load(Ordering::SeqCst), 0);
 }
 
-/// A caller that waited on a fetch which received no set fetches once itself,
-/// rather than reporting the key as unknown.
 #[tokio::test]
-async fn a_waiter_behind_a_failed_fetch_fetches_once_itself() {
+async fn a_cold_failure_is_shared_and_throttled_until_backoff_elapses() {
     let (entered_sender, entered_receiver) = oneshot::channel();
     let (response_sender, response_receiver) = oneshot::channel();
     let source = Arc::new(ConfiguredSource::new(vec![
@@ -328,10 +326,92 @@ async fn a_waiter_behind_a_failed_fetch_fetches_once_itself() {
         leader.await.unwrap(),
         Err(IssuerKeysUnavailable::MalformedKeySet)
     ));
+    assert!(matches!(
+        waiter.await.unwrap(),
+        Err(IssuerKeysUnavailable::MalformedKeySet)
+    ));
+    source.clock.0.store(NOW_MILLIS + 4_999, Ordering::SeqCst);
+    assert!(matches!(
+        resolve().await.unwrap(),
+        Err(IssuerKeysUnavailable::MalformedKeySet)
+    ));
+    assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+    source.clock.0.store(NOW_MILLIS + 5_000, Ordering::SeqCst);
     assert_eq!(
-        waiter.await.unwrap().unwrap().unwrap().public_key(),
+        resolve().await.unwrap().unwrap().unwrap().public_key(),
         &[6; 32]
     );
+    assert_eq!(source.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn rotation_waiter_uses_the_key_from_the_in_flight_fetch() {
+    let (entered_sender, entered_receiver) = oneshot::channel();
+    let (response_sender, response_receiver) = oneshot::channel();
+    let source = ConfiguredSource::new(vec![
+        FetchStep::Answer(Ok(keys("old", [1; 32]))),
+        FetchStep::Held {
+            entered: entered_sender,
+            response: response_receiver,
+            received_at_millis: NOW_MILLIS + 30_005,
+        },
+    ]);
+    let cache = IssuerKeyCache::default();
+    let resolve = |kid| resolve_issuer_key(&source, &cache, source.clock.as_ref(), kid);
+    let old = key_id("old");
+    resolve(&old).await.unwrap().unwrap();
+    source.clock.0.store(NOW_MILLIS + 30_000, Ordering::SeqCst);
+    let rotated = key_id("new");
+    let mut leader = std::pin::pin!(resolve(&rotated));
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(leader.as_mut().poll(&mut context).is_pending());
+    entered_receiver.await.unwrap();
+    source.clock.0.store(NOW_MILLIS + 30_005, Ordering::SeqCst);
+    let mut waiter = std::pin::pin!(resolve(&rotated));
+    assert!(waiter.as_mut().poll(&mut context).is_pending());
+    assert!(response_sender.send(keys("new", [8; 32])).is_ok());
+    for result in [leader.await, waiter.await] {
+        assert_eq!(result.unwrap().unwrap().public_key(), &[8; 32]);
+    }
+    assert_eq!(source.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_zero_ttl_result_serves_its_flight_and_throttles_sequential_fetches() {
+    let (entered_sender, entered_receiver) = oneshot::channel();
+    let (response_sender, response_receiver) = oneshot::channel();
+    let source = ConfiguredSource::new(vec![
+        FetchStep::Held {
+            entered: entered_sender,
+            response: response_receiver,
+            received_at_millis: NOW_MILLIS,
+        },
+        FetchStep::Answer(Ok(keys("known", [2; 32]))),
+    ]);
+    let cache = IssuerKeyCache::default();
+    let known = key_id("known");
+    let resolve = || resolve_issuer_key(&source, &cache, source.clock.as_ref(), &known);
+    let mut leader = std::pin::pin!(resolve());
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(leader.as_mut().poll(&mut context).is_pending());
+    entered_receiver.await.unwrap();
+    let mut waiter = std::pin::pin!(resolve());
+    assert!(waiter.as_mut().poll(&mut context).is_pending());
+    let mut response = keys("known", [1; 32]);
+    response.cache_control = Some("max-age=0".to_owned());
+    assert!(response_sender.send(response).is_ok());
+    for result in [leader.await, waiter.await] {
+        assert_eq!(result.unwrap().unwrap().public_key(), &[1; 32]);
+    }
+
+    source.clock.0.store(NOW_MILLIS + 29_999, Ordering::SeqCst);
+    assert!(matches!(
+        resolve().await,
+        Err(IssuerKeysUnavailable::RefreshThrottled)
+    ));
+    assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+    source.clock.0.store(NOW_MILLIS + 30_000, Ordering::SeqCst);
+    assert_eq!(resolve().await.unwrap().unwrap().public_key(), &[2; 32]);
     assert_eq!(source.calls.load(Ordering::SeqCst), 2);
 }
 

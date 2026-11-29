@@ -248,7 +248,7 @@ async fn real_upgrade_refusal_reports_decision_was_not_sent() {
     assert!(matches!(error, CentralCommandError::ApprovalNotSent(_)));
     assert_eq!(
         error.to_string(),
-        "Decision was not sent: Sign-in or Central refused the person WebSocket with HTTP 401 Unauthorized"
+        "Decision was not sent: Central refused the person WebSocket with HTTP 401 Unauthorized"
     );
     assert!(stdout.is_empty());
     assert_eq!(stderr, format!("Operation ID {operation}\n").into_bytes());
