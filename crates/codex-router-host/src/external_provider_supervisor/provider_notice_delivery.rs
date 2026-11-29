@@ -158,21 +158,7 @@ impl ManagedNoticeRun for OwnedManagedNotice {
                 .submit_owned_notice(request, self.run, take.clone())
                 .await;
             if let Some(taken_at) = take.taken_at() {
-                if matches!(self.run.placement, NoticePlacement::Direct) {
-                    return NoticeWriteOutcome::Written { taken_at };
-                }
-                return match accepted {
-                    Ok(InputAcceptance::Steered { .. } | InputAcceptance::ProviderStarted) => {
-                        NoticeWriteOutcome::Written { taken_at }
-                    }
-                    Ok(InputAcceptance::Unsent {
-                        reason: Some(RevokeReason::ProviderSteerNeedsPrompt),
-                    }) => NoticeWriteOutcome::SteerNotInjected,
-                    Ok(InputAcceptance::Unsent {
-                        reason: Some(RevokeReason::ProviderSteerRefused),
-                    }) => NoticeWriteOutcome::SteerRefused,
-                    _ => NoticeWriteOutcome::NotKnown(NoticeUncertainty::WriterOutcomeLost),
-                };
+                return taken_notice_outcome(self.run.placement, &accepted, taken_at);
             }
             match accepted {
                 Ok(InputAcceptance::Unsent { .. }) => {
@@ -199,3 +185,32 @@ impl ManagedNoticeRun for OwnedManagedNotice {
         })
     }
 }
+
+/// What a notice the writer already took became. A direct prompt is written by
+/// the take; a steer is written only when the provider accepted it, and a steer
+/// the provider refused wrote nothing.
+fn taken_notice_outcome<Failure>(
+    placement: NoticePlacement,
+    accepted: &Result<InputAcceptance, Failure>,
+    taken_at: chrono::DateTime<chrono::Utc>,
+) -> NoticeWriteOutcome {
+    if matches!(placement, NoticePlacement::Direct) {
+        return NoticeWriteOutcome::Written { taken_at };
+    }
+    match accepted {
+        Ok(InputAcceptance::Steered { .. } | InputAcceptance::ProviderStarted) => {
+            NoticeWriteOutcome::Written { taken_at }
+        }
+        Ok(InputAcceptance::Unsent {
+            reason: Some(RevokeReason::ProviderSteerNeedsPrompt),
+        }) => NoticeWriteOutcome::SteerNotInjected,
+        Ok(InputAcceptance::Unsent {
+            reason: Some(RevokeReason::ProviderSteerRefused),
+        }) => NoticeWriteOutcome::SteerRefused,
+        _ => NoticeWriteOutcome::NotKnown(NoticeUncertainty::WriterOutcomeLost),
+    }
+}
+
+#[cfg(test)]
+#[path = "provider_notice_delivery_test.rs"]
+mod tests;

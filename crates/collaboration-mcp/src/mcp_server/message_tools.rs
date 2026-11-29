@@ -27,9 +27,7 @@ impl CollaborationMcpServer {
             let input = input.0?;
             let operations = self.application.messages();
             let caller = operations.admit_caller(input.caller_session_id).await?;
-            operations
-                .inbox(&caller, input.limit, input.acknowledge.as_deref())
-                .await
+            operations.inbox(&caller, input.limit).await
         }
         .await
         .into();
@@ -113,12 +111,6 @@ impl MessageArguments for MessageInboxArguments {
             .is_some_and(|limit| !valid::<Option<u16>>(limit))
         {
             return MessageToolRefusal::InvalidInboxLimit;
-        }
-        if value
-            .get("acknowledge")
-            .is_some_and(|token| !valid::<Option<String>>(token))
-        {
-            return MessageToolRefusal::InvalidInboxReadToken;
         }
         invalid_caller_or_arguments(value)
     }

@@ -13,8 +13,8 @@ use workspace_model::{
 };
 
 pub use inbox_handoff::{
-    DirectHandoff, DirectHandoffChange, DirectHandoffRow, HandoffCommit, InvalidNoticeAttemptId,
-    NoticeAttemptId, NoticeRefusalReason, SeenReceiptRejection, SeenReceiptState,
+    DirectHandoff, DirectHandoffChange, DirectHandoffRow, HandoffCommit, HandoffReceiptRejection,
+    HandoffReceiptState, InvalidNoticeAttemptId, NoticeAttemptId, NoticeRefusalReason,
 };
 
 const INBOX_RETENTION_MILLIS: i64 = 60 * 24 * 60 * 60 * 1_000;

@@ -5,7 +5,7 @@ use std::sync::{
 
 use router_clock::RuntimeClock;
 use switchboard_message_custody::{
-    handover::NoticeWriteOutcome,
+    handover::{NoticePreTakeRefusal, NoticeWriteOutcome},
     handover_notice::{
         ClaimedNotice, ManagedNoticePort, ManagedNoticeRun, NoticeDeferred, NoticeFuture,
     },
@@ -20,6 +20,10 @@ pub(super) enum NoticeResultScript {
     HoldAfterWriterTake,
     #[cfg(debug_assertions)]
     PromptRequiredThenWrite,
+    /// The harness cannot take a notice into the running turn.
+    CannotSteer,
+    /// The writer takes the notice and the provider then refuses the steer.
+    SteerRefusedAfterTake,
 }
 
 #[derive(Clone)]
@@ -68,6 +72,10 @@ impl ManagedNoticeRun for ManagedPromptPort {
                 NoticeResultScript::PromptRequiredThenWrite => {
                     NoticeWriteOutcome::Written { taken_at }
                 }
+                NoticeResultScript::CannotSteer => {
+                    NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::CannotSteer)
+                }
+                NoticeResultScript::SteerRefusedAfterTake => NoticeWriteOutcome::SteerRefused,
             }
         })
     }

@@ -6,8 +6,8 @@ use std::{
 
 use collaboration_protocol::message_tools::{
     AdmittedLocalSession, DirectMessageWrite, MachineId, MessageCallerRefusal,
-    MessageDeliveryObservation, MessageInboxAcknowledgment, MessageInboxRead,
-    MessageOperationFuture, MessageUnitPort, Timestamp,
+    MessageDeliveryObservation, MessageInboxRead, MessageOperationFuture, MessageUnitPort,
+    Timestamp,
 };
 use collaboration_service::collaboration_application::message_operations::{
     MessageOperations, MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission,
@@ -49,11 +49,6 @@ impl MessageUnitPort for FixtureMessageUnit {
         assert_eq!(read.limit, 20);
         Box::pin(ready(Ok(MessageInboxPage {
             messages: Vec::new(),
-            read_token: "W10".to_owned(),
-            acknowledgment: read.acknowledge.map(|ids| MessageInboxAcknowledgment {
-                changed: 0,
-                unchanged: ids.len(),
-            }),
         })))
     }
 
@@ -216,37 +211,19 @@ async fn message_routes_preserve_typed_results_on_loopback_and_unix() {
             panic!("expected the admitted inbox page, got {decoded:?}");
         };
         assert!(page.messages.is_empty());
-        assert_eq!(page.acknowledgment, None);
-        let acknowledged = served
+        // The removed acknowledge argument is refused, not ignored (messages/D11).
+        let old_form = served
             .call_tool(
                 "message_inbox",
-                json!({"callerSessionId":"sender", "acknowledge":page.read_token}),
-            )
-            .await;
-        let decoded: MessageToolResult<MessageInboxPage> =
-            serde_json::from_value(acknowledged.structured_content.unwrap()).unwrap();
-        assert!(matches!(
-            decoded,
-            MessageToolResult::Returned(MessageInboxPage {
-                acknowledgment: Some(MessageInboxAcknowledgment {
-                    changed: 0,
-                    unchanged: 0
-                }),
-                ..
-            })
-        ));
-        let malformed = served
-            .call_tool(
-                "message_inbox",
-                json!({"callerSessionId":"sender", "acknowledge":"!"}),
+                json!({"callerSessionId":"sender", "acknowledge":"W10"}),
             )
             .await;
         assert_eq!(
             serde_json::from_value::<MessageToolResult<MessageInboxPage>>(
-                malformed.structured_content.unwrap()
+                old_form.structured_content.unwrap()
             )
             .unwrap(),
-            MessageToolResult::Refused(MessageToolRefusal::InvalidInboxReadToken)
+            MessageToolResult::Refused(MessageToolRefusal::InvalidArguments)
         );
         served.stop().await;
     }

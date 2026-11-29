@@ -12,8 +12,8 @@ use provider_session_machines::{
 use runtime_primitives::Clock as _;
 use state_machine_core::StateMachine as _;
 use switchboard_machine_core_store::{
-    DirectHandoff, DirectHandoffChange, HandoffCommit, InboxDecision, InboxOfferExpiry, InboxStore,
-    MachineLocalStore, SeenReceiptState,
+    DirectHandoff, DirectHandoffChange, HandoffCommit, HandoffReceiptState, InboxDecision,
+    InboxOfferExpiry, InboxStore, MachineLocalStore,
 };
 use switchboard_message_custody::{
     flush_marks::next_mark_after,
@@ -573,7 +573,7 @@ async fn assert_waiting_then_steered(
     assert_eq!(effects, [HandoffEffect::WakeReceiptPump]);
     let seen = DirectHandoff::Seen {
         completed_at: now,
-        receipt: SeenReceiptState::Owed,
+        receipt: HandoffReceiptState::Owed,
     };
     assert_eq!(settled.phase, seen);
     commit_notice_state(&mut inbox, &recipient, retry.phase, settled.phase, now).await;

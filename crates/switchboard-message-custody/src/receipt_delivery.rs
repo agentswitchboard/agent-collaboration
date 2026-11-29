@@ -1,6 +1,9 @@
 //! Wire receipts for decisions the recipient inbox has committed.
 
-use crate::custody_operator::{CustodyOperatorEvent, inbox_scan};
+use crate::{
+    custody_operator::{CustodyOperatorEvent, inbox_scan},
+    handover::{HandoffEvent, changes_for},
+};
 use central_link_client::{
     ConnectionAttempt, CorrelatedReceiptResults, LinkLaneDisposition, SubmitReceiptsCommand,
 };
@@ -11,8 +14,8 @@ use central_link_protocol::{
 use router_clock::ClockInstant;
 use std::collections::BTreeSet;
 use switchboard_machine_core_store::{
-    DirectHandoff, DirectHandoffChange, HandoffCommit, InboxDecision, InboxReceipt,
-    InboxRefusalReason, InboxStore, InboxStoreError, SeenReceiptRejection, SeenReceiptState,
+    DirectHandoff, HandoffCommit, HandoffReceiptState, InboxDecision, InboxReceipt,
+    InboxRefusalReason, InboxStore, InboxStoreError, NoticeRefusalReason,
 };
 use workspace_ids::MessageId;
 use workspace_model::{Timestamp, central_mail::MessageRefusal};
@@ -56,6 +59,8 @@ pub enum ReceiptDeliveryError {
     InvalidArrivalTime(MessageId),
     #[error("invalid local receipt settlement time")]
     InvalidSettlementTime,
+    #[error("the handover machine refused a receipt answer")]
+    Handover(#[from] crate::handover::HandoverError),
 }
 
 #[derive(Default)]
@@ -114,7 +119,7 @@ impl ReceiptDelivery {
             .take(MAX_RECEIPTS)
             .map(receipt_for_decision)
             .collect::<Result<Vec<_>, _>>()?;
-        if receipts.len() < MAX_RECEIPTS && store.has_seen_receipt_owed().await? {
+        if receipts.len() < MAX_RECEIPTS && store.has_handoff_receipt_owed().await? {
             let rows = inbox_scan(store.scan_direct_handoffs().await?, operator_events);
             let free = MAX_RECEIPTS - receipts.len();
             let initial_in_frame: BTreeSet<_> = receipts
@@ -124,18 +129,12 @@ impl ReceiptDelivery {
             receipts.extend(
                 rows.into_iter()
                     .filter_map(|row| {
-                        let DirectHandoff::Seen {
-                            completed_at,
-                            receipt: SeenReceiptState::Owed,
-                        } = row.handoff
-                        else {
-                            return None;
-                        };
+                        let kind = owed_handoff_receipt(row.handoff)?;
                         (row.delivery_receipt_confirmed
                             || initial_in_frame.contains(&row.message_id))
                         .then_some(Receipt {
                             message_id: row.message_id,
-                            kind: ReceiptKind::Seen { completed_at },
+                            kind,
                         })
                     })
                     .take(free),
@@ -202,7 +201,7 @@ impl ReceiptDelivery {
             .into_iter()
             .map(|receipt| receipt.message_id)
             .collect();
-        let mut seen_changes = vec![];
+        let mut handoff_answers = vec![];
         for (receipt, result) in submitted
             .receipts
             .receipts()
@@ -212,47 +211,43 @@ impl ReceiptDelivery {
             // A retry after a partially committed local confirmation can
             // receive the same checked answer. Confirm only the pending rows.
             match receipt.kind {
-                ReceiptKind::Delivered { .. } | ReceiptKind::Refused { .. } => {
+                ReceiptKind::Delivered { .. }
+                | ReceiptKind::Refused {
+                    reason: MessageRefusal::UnknownSession | MessageRefusal::AmbiguousSession,
+                } => {
                     if pending.contains(&receipt.message_id) {
                         store
                             .mark_receipt_confirmed(&receipt.message_id, now_ms)
                             .await?;
                     }
                 }
-                ReceiptKind::Seen { completed_at } => {
-                    seen_changes.push((receipt.message_id.clone(), completed_at, result));
+                // The final receipt a handover owes settles through its machine.
+                ReceiptKind::Seen { .. }
+                | ReceiptKind::Refused {
+                    reason: MessageRefusal::CannotSteer,
+                } => {
+                    handoff_answers.push((receipt.clone(), result));
                 }
             }
         }
-        if !seen_changes.is_empty() {
+        if !handoff_answers.is_empty() {
             let now = Timestamp::from_timestamp_millis(now_ms)
                 .ok_or(ReceiptDeliveryError::InvalidSettlementTime)?;
             let rows = inbox_scan(store.scan_direct_handoffs().await?, operator_events);
-            for (message_id, completed_at, result) in seen_changes {
-                let Some(row) = rows.iter().find(|row| row.message_id == message_id) else {
+            for (receipt, result) in handoff_answers {
+                // Skip a row whose owed receipt is no longer the one sent.
+                let Some(row) = rows.iter().find(|row| {
+                    row.message_id == receipt.message_id
+                        && owed_handoff_receipt(row.handoff).as_ref() == Some(&receipt.kind)
+                }) else {
                     continue;
                 };
-                let expected = DirectHandoff::Seen {
-                    completed_at,
-                    receipt: SeenReceiptState::Owed,
-                };
-                if row.handoff != expected {
-                    continue;
-                }
-                let next = DirectHandoff::Seen {
-                    completed_at,
-                    receipt: seen_confirmation(result),
-                };
+                let (changes, _) = changes_for(
+                    std::slice::from_ref(row),
+                    HandoffEvent::ReceiptAnswered { result },
+                )?;
                 if store
-                    .compare_and_set_direct_handoffs(
-                        &row.target,
-                        &[DirectHandoffChange {
-                            message_id,
-                            expected,
-                            next,
-                        }],
-                        now,
-                    )
+                    .compare_and_set_direct_handoffs(&row.target, &changes, now)
                     .await?
                     != HandoffCommit::Committed
                 {
@@ -265,18 +260,27 @@ impl ReceiptDelivery {
     }
 }
 
-fn seen_confirmation(result: ReceiptResult) -> SeenReceiptState {
-    match result {
-        ReceiptResult::Recorded => SeenReceiptState::Recorded,
-        ReceiptResult::AlreadySettled => SeenReceiptState::Rejected {
-            reason: SeenReceiptRejection::AlreadySettled,
-        },
-        ReceiptResult::NoSuchMessage => SeenReceiptState::Rejected {
-            reason: SeenReceiptRejection::NoSuchMessage,
-        },
-        ReceiptResult::NotApplicable => SeenReceiptState::Rejected {
-            reason: SeenReceiptRejection::NotApplicable,
-        },
+/// The final receipt a handover row still owes central, if any.
+fn owed_handoff_receipt(handoff: DirectHandoff) -> Option<ReceiptKind> {
+    match handoff {
+        DirectHandoff::Seen {
+            completed_at,
+            receipt: HandoffReceiptState::Owed,
+        } => Some(ReceiptKind::Seen { completed_at }),
+        DirectHandoff::NoticeRefused {
+            reason,
+            receipt: HandoffReceiptState::Owed,
+        } => Some(ReceiptKind::Refused {
+            reason: match reason {
+                NoticeRefusalReason::CannotSteer => MessageRefusal::CannotSteer,
+            },
+        }),
+        DirectHandoff::Waiting
+        | DirectHandoff::Writing { .. }
+        | DirectHandoff::NotKnown
+        | DirectHandoff::NotSeen
+        | DirectHandoff::Seen { .. }
+        | DirectHandoff::NoticeRefused { .. } => None,
     }
 }
 
