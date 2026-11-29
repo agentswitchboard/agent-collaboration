@@ -6,8 +6,6 @@
 //   MachineTokenClaims
 //   PersonTokenHeader
 //   PersonClaims
-//   ProofHeader
-//   ProofClaims
 //   OrganizationStampHeader
 //   OrganizationStampClaims
 //   MachineAccessTokenHeader
@@ -262,29 +260,6 @@ export type PersonTokenHeader_Serialize = {
 
 export type PresentedMachine = {
 	machineId: MachineId,
-};
-
-export type ProofClaims = {
-	jti: string,
-	htm: string,
-	htu: string,
-	iat: UnixSeconds,
-	ath: string,
-	intent: string,
-};
-
-export type ProofHeader = {
-	typ: string,
-	alg: string,
-	jwk: ProofJwk,
-};
-
-/**  Public P-256 proof key only; a private `d` or any other member is refused. */
-export type ProofJwk = {
-	kty: string,
-	crv: string,
-	x: string,
-	y: string,
 };
 
 export type ProvisionOrganization = {

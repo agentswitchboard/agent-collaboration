@@ -52,8 +52,7 @@ mod private_entry {
         if !is_signin_path(parts.uri.path()) {
             return Response::empty().map(|response| response.with_status(404));
         }
-        // Completion above has already enforced the upload bound. Preserve these
-        // exact bytes when forwarding DPoP's signed request intent.
+        // Completion above has already enforced the upload bound.
         let bytes = axum::body::to_bytes(body, usize::MAX)
             .await
             .map_err(|_| worker::Error::RustError("sign-in body unavailable".into()))?;

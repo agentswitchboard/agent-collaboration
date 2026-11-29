@@ -17,9 +17,7 @@ pub use request_verifier::{PersonRequestPolicy, PersonRequestVerifier};
 pub use workspace_create_request::{AdminOperationId, CreateWorkspaceRequest, WorkspaceName};
 
 #[cfg(all(test, feature = "wire-export", not(target_arch = "wasm32")))]
-pub(crate) use signed_claims::{
-    PersonClaims, PersonTokenHeader, ProofClaims, ProofHeader, signed_claims_specimens,
-};
+pub(crate) use signed_claims::{PersonClaims, PersonTokenHeader, signed_claims_specimens};
 
 #[cfg(test)]
 #[path = "approval_digest_parity_test.rs"]

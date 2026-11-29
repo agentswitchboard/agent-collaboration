@@ -88,14 +88,16 @@ impl OrganizationSignInLink {
     }
 
     pub async fn shutdown(mut self) -> Result<(), OrganizationSignInLinkError> {
+        // The same order as TokioWorkspaceServer::shutdown: tell open person
+        // sockets to close, stop accepting, finish serving, then wait for the
+        // person sockets' tasks before the socket goes away.
+        self.person_link.begin_shutdown();
         self.stop.cancel();
-        // Upgraded person sockets outlive the listener's graceful shutdown;
-        // close them and wait for their tasks before the socket goes away.
-        self.person_link.shutdown().await;
         let served = match self.task.take() {
             Some(task) => task.await,
             None => Ok(Ok(())),
         };
+        self.person_link.shutdown().await;
         // Do not remove a replacement created by someone else at the same path.
         let cleanup = remove_owned_socket(&self.socket, self.socket_device, self.socket_inode);
         served??;

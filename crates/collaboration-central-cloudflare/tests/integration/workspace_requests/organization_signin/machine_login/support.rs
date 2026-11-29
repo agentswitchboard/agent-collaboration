@@ -116,6 +116,7 @@ pub(super) async fn snapshot(f: &MachineFixture) -> Result<Vec<Vec<Vec<SqlValue>
     for sql in [
         "SELECT * FROM login_machines ORDER BY machine_id",
         "SELECT * FROM login_machine_approvals ORDER BY approval_id",
+        "SELECT * FROM login_machine_allowances ORDER BY allowance_id",
         "SELECT * FROM signin_change_records ORDER BY id",
         "SELECT name FROM sqlite_schema WHERE type='table' AND name='machine_credentials'",
     ] {

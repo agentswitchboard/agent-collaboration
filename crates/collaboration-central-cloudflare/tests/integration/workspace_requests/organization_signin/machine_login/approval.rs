@@ -434,6 +434,8 @@ async fn approval_rejects_peer_mismatch_unknown_workspace_and_wrong_closed_wire_
 #[tokio::test]
 async fn approval_refuses_a_workspace_that_is_not_active_and_changes_nothing() -> Result<()> {
     let f = MachineFixture::new().await?;
+    // The machine already holds an allowance; a refusal must leave it intact.
+    approve_into_the_active_workspace(&f).await?;
     // Central owns workspace state: a workspace being archived or archived can
     // no longer be allowed, whatever the approver's page offered.
     for (state, request_id) in [("archiving", 0xc311), ("archived", 0xc312)] {
@@ -474,7 +476,11 @@ async fn approval_refuses_a_workspace_that_is_not_active_and_changes_nothing() -
         &[WORKSPACE, WORKSPACE_TWO],
         f.now(),
     );
-    assert_ne!(f.post(DEVICE, &corrupt).await?.1["result"], "approved");
+    // Corrupt stored state fails closed: unavailable, empty body, no mutation.
+    assert_eq!(
+        f.post(DEVICE, &corrupt).await?,
+        (503, serde_json::Value::Null)
+    );
     assert!(
         snapshot(&f).await? == before,
         "a corrupt workspace changed owning rows"
@@ -494,6 +500,7 @@ async fn approval_refuses_a_workspace_that_is_not_active_and_changes_nothing() -
 async fn approval_refuses_an_active_workspace_of_another_organization() -> Result<()> {
     const FOREIGN_WORKSPACE: &str = "019f0000-0000-7000-8000-00000000bc05";
     let f = MachineFixture::new().await?;
+    approve_into_the_active_workspace(&f).await?;
     // Organizations are silos: a workspace active in another organization's
     // own store cannot be allowed here.
     f.other_org().await?;
@@ -522,4 +529,22 @@ async fn approval_refuses_an_active_workspace_of_another_organization() -> Resul
         "a foreign workspace changed owning rows"
     );
     f.close().await
+}
+
+/// Enrolls the fixture machine into the active workspace alone, so later
+/// refusals have an existing machine and allowance to leave untouched.
+async fn approve_into_the_active_workspace(f: &MachineFixture) -> Result<()> {
+    let existing = approval(0xc310, INSTALLATION, "Existing", &[WORKSPACE], f.now());
+    let (status, reply) = f.post(DEVICE, &existing).await?;
+    if status != 200 || reply.get("allowedWorkspaces") != Some(&json!([WORKSPACE])) {
+        return Err(format!("the existing enrollment was not approved: {status} {reply}").into());
+    }
+    if f.rows("SELECT state FROM login_machine_allowances WHERE state='active'")
+        .await?
+        .len()
+        != 1
+    {
+        return Err("the existing enrollment holds no active allowance".into());
+    }
+    Ok(())
 }

@@ -1,5 +1,5 @@
 use crate::identity_contract::{AuthorizationRevision, AuthorizationRevisionAcknowledgement};
-use crate::person_request::{PersonClaims, PersonTokenHeader, ProofClaims, ProofHeader};
+use crate::person_request::{PersonClaims, PersonTokenHeader};
 use fleet_contracts::{
     AllowedWorkspaces, DecideDeviceLogin, DecideMachineToken, DeviceLoginDecision,
     DeviceLoginRefusal, DeviceLoginRequestId, EndedMachineClient, EnrollPermission,
@@ -110,8 +110,6 @@ const SIGNIN_ROOTS: &[WireRoot] = &[
     wire_root!(UnixMillis, identity_specimens),
     wire_root!(read_only PersonTokenHeader, checked_signed_specimens),
     wire_root!(read_only PersonClaims, checked_signed_specimens),
-    wire_root!(read_only ProofHeader, checked_signed_specimens),
-    wire_root!(read_only ProofClaims, checked_signed_specimens),
     wire_root!(read_only OrganizationStampHeader, checked_signed_specimens),
     wire_root!(read_only OrganizationStampClaims, checked_signed_specimens),
     wire_root!(read_only MachineAccessTokenHeader, checked_signed_specimens),
