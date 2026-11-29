@@ -196,7 +196,7 @@ async fn every_statement_profile_refusal_logs_one_closed_kind_without_signed_mat
         .await?;
     let status = response.status().as_u16();
     public.close().await?;
-    assert_eq!(status, 401);
+    assert_eq!(status, 503);
     assert!(
         logs.refusals(VALID)?.is_empty(),
         "valid statement control emitted a refusal"

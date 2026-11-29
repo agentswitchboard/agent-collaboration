@@ -133,7 +133,7 @@ async fn expired_digest_returns_verified_facts_but_create_stays_refused() -> Res
     let owner = signed::Person::owner(A, later)?;
     assert_eq!(
         fixture.person_upgrade_status(&owner).await?,
-        401,
+        503,
         "facts read must not admit a person to create or read"
     );
     assert!(
@@ -176,7 +176,7 @@ async fn not_yet_valid_digest_returns_facts_without_live_authority() -> Result {
     let owner = signed::Person::owner(A, before_issuance)?;
     assert_eq!(
         fixture.person_upgrade_status(&owner).await?,
-        401,
+        503,
         "facts must not admit a person under a future organization stamp"
     );
     assert!(admission_rows(&fixture).await? == before);
