@@ -267,7 +267,7 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
     let valid_instances = std::collections::BTreeMap::from([
         (
             "message_inbox",
-            serde_json::json!({"kind":"returned","value":{"messages":[],"readToken":"W10"}}),
+            serde_json::json!({"kind":"returned","value":{"messages":[]}}),
         ),
         (
             "message_send",

@@ -6,10 +6,10 @@ use state_machine_core::{
     EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition, TransitionError,
 };
 use switchboard_machine_core_store::{
-    DirectHandoff, DirectHandoffChange, DirectHandoffRow, NoticeAttemptId, NoticeRefusalReason,
-    SeenReceiptState,
+    DirectHandoff, DirectHandoffChange, DirectHandoffRow, HandoffReceiptRejection,
+    HandoffReceiptState, NoticeAttemptId, NoticeRefusalReason,
 };
-use workspace_model::Timestamp;
+use workspace_model::{Timestamp, central_mail::ReceiptResult};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Handoff {
@@ -38,13 +38,17 @@ impl StateTag for Handoff {
         }
     }
 
+    /// Seen and a refused notice settle once central answers the receipt
+    /// they owe. NotKnown stays readable and is never offered again; central
+    /// settles it at its deadline as delivered, not seen.
     fn is_terminal(&self) -> bool {
-        matches!(
-            self.phase,
-            DirectHandoff::NotSeen
-                | DirectHandoff::NoticeRefused { .. }
-                | DirectHandoff::Seen { .. }
-        )
+        match self.phase {
+            DirectHandoff::NotSeen | DirectHandoff::NotKnown => true,
+            DirectHandoff::NoticeRefused { receipt, .. } | DirectHandoff::Seen { receipt, .. } => {
+                !matches!(receipt, HandoffReceiptState::Owed)
+            }
+            DirectHandoff::Waiting | DirectHandoff::Writing { .. } => false,
+        }
     }
 }
 
@@ -91,8 +95,9 @@ pub enum HandoffEvent {
         now: Timestamp,
     },
     RecoverWriting,
-    ReadAcknowledged {
-        completed_at: Timestamp,
+    /// Central answered the Seen or notice-refusal receipt the row owes.
+    ReceiptAnswered {
+        result: ReceiptResult,
     },
 }
 
@@ -103,7 +108,7 @@ impl EventTag for HandoffEvent {
             Self::Cutoff { .. } => "Cutoff",
             Self::WriteFinished { .. } => "WriteFinished",
             Self::RecoverWriting => "RecoverWriting",
-            Self::ReadAcknowledged { .. } => "ReadAcknowledged",
+            Self::ReceiptAnswered { .. } => "ReceiptAnswered",
         }
     }
 }
@@ -156,8 +161,9 @@ impl StateMachine for DirectHandoffMachine {
     fn transition(state: &Handoff, event: HandoffEvent) -> StateMachineResult<Self> {
         use DirectHandoff::{NotKnown, NotSeen, NoticeRefused, Seen, Waiting, Writing};
         use HandoffEvent::{
-            Cutoff, EligibleAtMark, ReadAcknowledged, RecoverWriting, WriteFinished,
+            Cutoff, EligibleAtMark, ReceiptAnswered, RecoverWriting, WriteFinished,
         };
+        use HandoffReceiptState::{Owed, Recorded, Rejected};
 
         let (phase, effects) = match (state.phase, event) {
             (Waiting, EligibleAtMark { attempt, now }) if now < state.expires_at => {
@@ -182,6 +188,8 @@ impl StateMachine for DirectHandoffMachine {
                 if active != attempt {
                     return Err(TransitionError::Stale);
                 }
+                // messages/D11: a notice written into the session before expiry
+                // is the only way a message becomes Seen.
                 match outcome {
                     NoticeWriteOutcome::Written { taken_at } if taken_at < state.expires_at => {
                         seen(taken_at)
@@ -191,14 +199,17 @@ impl StateMachine for DirectHandoffMachine {
                             HandoffRefusal::TakeOutsideDeliveryWindow,
                         ));
                     }
-                    NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::CannotSteer) => {
-                        (
-                            NoticeRefused {
-                                reason: NoticeRefusalReason::CannotSteer,
-                            },
-                            vec![],
-                        )
-                    }
+                    // Nothing is held for a later notice; the owed refusal
+                    // receipt tells the sender through central. A provider that
+                    // refuses the steer after the take wrote nothing either.
+                    NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::CannotSteer)
+                    | NoticeWriteOutcome::SteerRefused => (
+                        NoticeRefused {
+                            reason: NoticeRefusalReason::CannotSteer,
+                            receipt: Owed,
+                        },
+                        vec![HandoffEffect::WakeReceiptPump],
+                    ),
                     NoticeWriteOutcome::DefinitelyNotWritten(_)
                     | NoticeWriteOutcome::SteerNotInjected
                         if now < state.expires_at =>
@@ -206,13 +217,37 @@ impl StateMachine for DirectHandoffMachine {
                         (Waiting, vec![])
                     }
                     NoticeWriteOutcome::DefinitelyNotWritten(_)
-                    | NoticeWriteOutcome::SteerNotInjected
-                    | NoticeWriteOutcome::SteerRefused => (NotSeen, vec![]),
+                    | NoticeWriteOutcome::SteerNotInjected => (NotSeen, vec![]),
                     NoticeWriteOutcome::NotKnown(_) => (NotKnown, vec![]),
                 }
             }
             (Writing { .. }, RecoverWriting) => (NotKnown, vec![]),
-            (Waiting | NotKnown, ReadAcknowledged { completed_at }) => seen(completed_at),
+            (
+                Seen {
+                    completed_at,
+                    receipt: Owed,
+                },
+                ReceiptAnswered { result },
+            ) => (
+                Seen {
+                    completed_at,
+                    receipt: receipt_answer(result),
+                },
+                vec![],
+            ),
+            (
+                NoticeRefused {
+                    reason,
+                    receipt: Owed,
+                },
+                ReceiptAnswered { result },
+            ) => (
+                NoticeRefused {
+                    reason,
+                    receipt: receipt_answer(result),
+                },
+                vec![],
+            ),
             (
                 Waiting | NotKnown | NotSeen | NoticeRefused { .. } | Seen { .. },
                 WriteFinished { .. },
@@ -220,11 +255,23 @@ impl StateMachine for DirectHandoffMachine {
                 return Err(TransitionError::Stale);
             }
             (Waiting, RecoverWriting)
-            | (Writing { .. }, EligibleAtMark { .. } | ReadAcknowledged { .. })
+            | (Writing { .. }, EligibleAtMark { .. })
             | (NotKnown, EligibleAtMark { .. } | Cutoff { .. } | RecoverWriting)
+            | (Waiting | Writing { .. } | NotKnown | NotSeen, ReceiptAnswered { .. })
+            | (
+                Seen {
+                    receipt: Recorded | Rejected { .. },
+                    ..
+                }
+                | NoticeRefused {
+                    receipt: Recorded | Rejected { .. },
+                    ..
+                },
+                ReceiptAnswered { .. },
+            )
             | (
                 NotSeen | NoticeRefused { .. } | Seen { .. },
-                EligibleAtMark { .. } | Cutoff { .. } | RecoverWriting | ReadAcknowledged { .. },
+                EligibleAtMark { .. } | Cutoff { .. } | RecoverWriting,
             ) => {
                 return Err(TransitionError::NotAllowed {
                     state: state.state_tag(),
@@ -243,14 +290,29 @@ impl StateMachine for DirectHandoffMachine {
             edge("Writing", "Cutoff", "Writing", false),
             edge("Writing", "WriteFinished", "Waiting", false),
             edge("Writing", "WriteFinished", "NotSeen", true),
-            edge("Writing", "WriteFinished", "NoticeRefused", true),
-            edge("Writing", "WriteFinished", "Seen", true),
-            edge("Writing", "WriteFinished", "NotKnown", false),
-            edge("Writing", "RecoverWriting", "NotKnown", false),
-            edge("Waiting", "ReadAcknowledged", "Seen", true),
-            edge("NotKnown", "ReadAcknowledged", "Seen", true),
+            edge("Writing", "WriteFinished", "NoticeRefused", false),
+            edge("Writing", "WriteFinished", "Seen", false),
+            edge("Writing", "WriteFinished", "NotKnown", true),
+            edge("Writing", "RecoverWriting", "NotKnown", true),
+            edge("Seen", "ReceiptAnswered", "Seen", true),
+            edge("NoticeRefused", "ReceiptAnswered", "NoticeRefused", true),
         ];
         TRANSITIONS
+    }
+}
+
+fn receipt_answer(result: ReceiptResult) -> HandoffReceiptState {
+    match result {
+        ReceiptResult::Recorded => HandoffReceiptState::Recorded,
+        ReceiptResult::AlreadySettled => HandoffReceiptState::Rejected {
+            reason: HandoffReceiptRejection::AlreadySettled,
+        },
+        ReceiptResult::NoSuchMessage => HandoffReceiptState::Rejected {
+            reason: HandoffReceiptRejection::NoSuchMessage,
+        },
+        ReceiptResult::NotApplicable => HandoffReceiptState::Rejected {
+            reason: HandoffReceiptRejection::NotApplicable,
+        },
     }
 }
 
@@ -258,7 +320,7 @@ fn seen(completed_at: Timestamp) -> (DirectHandoff, Vec<HandoffEffect>) {
     (
         DirectHandoff::Seen {
             completed_at,
-            receipt: SeenReceiptState::Owed,
+            receipt: HandoffReceiptState::Owed,
         },
         vec![HandoffEffect::WakeReceiptPump],
     )

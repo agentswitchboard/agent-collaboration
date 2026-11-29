@@ -13,9 +13,9 @@ use router_clock::{ClockInstant, RuntimeClock};
 use std::{collections::BTreeSet, time::Duration};
 use switchboard_central_link::link_policy::LinkStatus;
 use switchboard_machine_core_store::{
-    DirectHandoff, DirectHandoffChange, HandoffCommit, InboxDecision, InboxRefusalReason,
-    MachineLocalOutbox, MachineLocalStore, NewOutboxItem, OutboxQueuedWrite, OutboxStorage,
-    SeenReceiptState,
+    DirectHandoff, DirectHandoffChange, HandoffCommit, HandoffReceiptState, InboxDecision,
+    InboxRefusalReason, MachineLocalOutbox, MachineLocalStore, NewOutboxItem, OutboxQueuedWrite,
+    OutboxStorage,
 };
 use switchboard_message_custody::{
     custody_status::CustodyRequestStatus,
@@ -137,7 +137,7 @@ async fn joined_hold(first: SimulatedLink, trace: SocketFrameTrace, mark: Releas
                     expected: DirectHandoff::Waiting,
                     next: DirectHandoff::Seen {
                         completed_at: clock.utc_now(),
-                        receipt: SeenReceiptState::Owed
+                        receipt: HandoffReceiptState::Owed
                     },
                 }],
                 clock.utc_now()
@@ -146,7 +146,7 @@ async fn joined_hold(first: SimulatedLink, trace: SocketFrameTrace, mark: Releas
             .unwrap(),
         HandoffCommit::Committed
     );
-    assert!(case.inbox.has_seen_receipt_owed().await.unwrap());
+    assert!(case.inbox.has_handoff_receipt_owed().await.unwrap());
 
     // Keep only the complete acknowledgement above the ordered transport. Offers
     // have crossed already and heartbeat and renewal replies can still arrive.
@@ -338,7 +338,7 @@ async fn joined_hold(first: SimulatedLink, trace: SocketFrameTrace, mark: Releas
         case.next_receipt_outcome().await,
         ReceiptFrameOutcome::Confirmed { .. }
     ));
-    assert!(!case.inbox.has_seen_receipt_owed().await.unwrap());
+    assert!(!case.inbox.has_handoff_receipt_owed().await.unwrap());
     assert_eq!(
         case.status(missing_status.clone()).await,
         CustodyRequestStatus::NotFound

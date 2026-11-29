@@ -328,60 +328,11 @@ impl RecipientInbox {
         let target = session.address();
         let scan = self
             .store
-            .direct_inbox_messages(target, limit)
+            .direct_inbox_messages(target, limit, self.clock.utc_now())
             .await
             .map_err(InboxCustodyError::from)?;
         let messages = inbox_scan(scan, &mut self.operator_events);
-        Ok(crate::inbox_read::RecipientInboxPage::new(
-            target.clone(),
-            messages,
-        ))
-    }
-
-    pub(crate) async fn record_inbox_read(
-        &mut self,
-        session: &crate::inbox_read::AdmittedLocalSession,
-        read: crate::inbox_read::RecipientInboxRead,
-    ) -> Result<crate::inbox_read::InboxReadSettlement, crate::inbox_read::InboxReadError> {
-        use crate::inbox_read::{InboxReadError, InboxReadSettlement};
-        use switchboard_machine_core_store::{DirectHandoff, HandoffCommit};
-
-        let target = session.address();
-        if &read.target != target {
-            return Err(InboxReadError::RecipientChanged);
-        }
-        let unique: std::collections::BTreeSet<_> = read.returned.iter().collect();
-        if unique.len() != read.returned.len() {
-            return Err(InboxReadError::MessageNotKept);
-        }
-        let mut rows = Vec::new();
-        for message_id in &read.returned {
-            let row = self
-                .store
-                .direct_handoff_for_recipient(target, message_id)
-                .await
-                .map_err(InboxCustodyError::from)?
-                .ok_or(InboxReadError::MessageNotKept)?;
-            if matches!(
-                row.handoff,
-                DirectHandoff::Waiting | DirectHandoff::NotKnown
-            ) {
-                rows.push(row);
-            }
-        }
-        let (changes, _) = crate::handover::changes_for(
-            &rows,
-            crate::handover::HandoffEvent::ReadAcknowledged {
-                completed_at: self.clock.utc_now(),
-            },
-        )?;
-        if self.commit_direct_handoffs(target, &changes).await? != HandoffCommit::Committed {
-            return Err(InboxReadError::ChangedSinceRead);
-        }
-        Ok(InboxReadSettlement {
-            changed: changes.len(),
-            unchanged: read.returned.len() - changes.len(),
-        })
+        Ok(crate::inbox_read::RecipientInboxPage::new(messages))
     }
 
     pub(crate) async fn pending_sender_notices(

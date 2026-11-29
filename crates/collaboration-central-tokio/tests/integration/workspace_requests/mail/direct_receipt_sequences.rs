@@ -10,7 +10,7 @@ const REJECT_OUTCOME: &str = "CREATE TRIGGER reject_direct_outcome BEFORE INSERT
 
 #[hegel::test(test_cases = 50, suppress_health_check = [hegel::HealthCheck::TooSlow])]
 fn the_stored_message_and_its_outcome_follow_the_receipt_sequence(case: hegel::TestCase) {
-    let order = case.draw(hegel::generators::integers::<u8>().max_value(11));
+    let order = case.draw(hegel::generators::integers::<u8>().max_value(15));
     let reject_mark = case.draw(hegel::generators::booleans());
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -80,6 +80,18 @@ async fn exercise_direct_receipt_sequence(order: u8, reject_mark: bool) {
                 ReceiptKind::Seen {
                     completed_at: now + chrono::Duration::milliseconds(1),
                 },
+            ),
+            // The recipient harness could not take the notice mid-turn.
+            3 => (
+                ReceiptKind::Refused {
+                    reason: MessageRefusal::CannotSteer,
+                },
+                "refused",
+                Some("refused"),
+                MessageStatus::Refused {
+                    reason: MessageRefusal::CannotSteer,
+                },
+                ReceiptKind::Seen { completed_at: now },
             ),
             _ => panic!("invalid generated receipt class"),
         };

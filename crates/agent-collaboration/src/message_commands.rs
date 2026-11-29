@@ -52,8 +52,6 @@ struct StatusArguments {
 struct InboxArguments {
     #[arg(long)]
     limit: Option<u16>,
-    #[arg(long)]
-    acknowledge: Option<String>,
 }
 
 enum PreparedMessageCommand {
@@ -107,7 +105,6 @@ impl MessageCommand {
             Self::Inbox(args) => Ok(PreparedMessageCommand::Inbox(MessageInboxArguments {
                 caller_session_id: Some(caller()?),
                 limit: args.limit,
-                acknowledge: args.acknowledge,
             })),
         }
     }

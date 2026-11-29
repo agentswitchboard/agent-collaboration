@@ -1,7 +1,6 @@
 //! Public message tool inputs and results shared by the CLI, MCP, and application.
-use std::{collections::BTreeSet, future::Future, pin::Pin};
+use std::{future::Future, pin::Pin};
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -227,9 +226,6 @@ pub enum MessageToolRefusal {
     InvalidCaller,
     InvalidArguments,
     InvalidInboxLimit,
-    InvalidInboxReadToken,
-    InboxAcknowledgmentNotKept,
-    InboxChanged,
     InboxUnavailable,
     Caller(MessageCallerRefusal),
     NoMessageLink,
@@ -244,82 +240,38 @@ pub enum MessageToolRefusal {
 
 pub const DEFAULT_INBOX_LIMIT: u16 = 20;
 pub const MAX_INBOX_LIMIT: u16 = 100;
-const MAX_TOKEN_LENGTH: usize = ((MAX_INBOX_LIMIT as usize * 39 + 2) * 4).div_ceil(3);
 
-/// A CLI or MCP caller asks for their inbox and can acknowledge a previously returned page.
+/// A CLI or MCP caller asks for their inbox. Reading never marks a message
+/// Seen; only a notice written into the session does (messages/D11).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MessageInboxArguments {
     pub caller_session_id: Option<SessionId>,
     #[schemars(range(min = 1, max = 100))]
     pub limit: Option<u16>,
-    pub acknowledge: Option<String>,
 }
 
-/// The message unit returns the current page and any acknowledgment recorded for this call.
+/// The message unit returns the messages still shown to the caller: expired
+/// messages that never reached the session and refused notices are left out.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MessageInboxPage {
     pub messages: Vec<MessageRecord>,
-    pub read_token: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub acknowledgment: Option<MessageInboxAcknowledgment>,
 }
 
-/// The message unit counts the acknowledged messages that changed or retained their state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MessageInboxAcknowledgment {
-    pub changed: usize,
-    pub unchanged: usize,
-}
-
-/// The application decodes the ordered IDs to be validated against the admitted recipient's inbox.
+/// The application checks the page size before reading the admitted recipient's inbox.
 pub struct MessageInboxRead {
     pub limit: u16,
-    pub acknowledge: Option<Vec<MessageId>>,
 }
 
 impl MessageInboxRead {
-    pub fn from_arguments(
-        limit: Option<u16>,
-        acknowledge: Option<&str>,
-    ) -> Result<Self, MessageToolRefusal> {
+    pub fn from_arguments(limit: Option<u16>) -> Result<Self, MessageToolRefusal> {
         let limit = limit.unwrap_or(DEFAULT_INBOX_LIMIT);
         if !(1..=MAX_INBOX_LIMIT).contains(&limit) {
             return Err(MessageToolRefusal::InvalidInboxLimit);
         }
-        Ok(Self {
-            limit,
-            acknowledge: acknowledge.map(decode_read_token).transpose()?,
-        })
+        Ok(Self { limit })
     }
-}
-
-pub fn inbox_read_token(messages: &[MessageRecord]) -> Result<String, MessageToolRefusal> {
-    let ids: Vec<_> = messages.iter().map(|message| &message.message_id).collect();
-    encode_read_ids(&ids)
-}
-
-fn encode_read_ids(ids: &[&MessageId]) -> Result<String, MessageToolRefusal> {
-    let encoded = serde_json::to_vec(ids).map_err(|_| MessageToolRefusal::UnexpectedReply)?;
-    Ok(URL_SAFE_NO_PAD.encode(encoded))
-}
-
-fn decode_read_token(token: &str) -> Result<Vec<MessageId>, MessageToolRefusal> {
-    let refusal = MessageToolRefusal::InvalidInboxReadToken;
-    if token.len() > MAX_TOKEN_LENGTH {
-        return Err(refusal);
-    }
-    let encoded = URL_SAFE_NO_PAD.decode(token).map_err(|_| refusal.clone())?;
-    let ids: Vec<MessageId> = serde_json::from_slice(&encoded).map_err(|_| refusal.clone())?;
-    if ids.len() > usize::from(MAX_INBOX_LIMIT)
-        || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
-        || encode_read_ids(&ids.iter().collect::<Vec<_>>())? != token
-    {
-        return Err(refusal);
-    }
-    Ok(ids)
 }
 
 #[cfg(test)]

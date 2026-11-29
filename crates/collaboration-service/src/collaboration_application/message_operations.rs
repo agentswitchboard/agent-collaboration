@@ -157,9 +157,8 @@ impl MessageOperations {
         &self,
         caller: &AdmittedLocalSession,
         limit: Option<u16>,
-        acknowledge: Option<&str>,
     ) -> Result<MessageInboxPage, MessageToolRefusal> {
-        let read = MessageInboxRead::from_arguments(limit, acknowledge)?;
+        let read = MessageInboxRead::from_arguments(limit)?;
         self.bindings()?.unit.read_inbox(caller, read).await
     }
 }

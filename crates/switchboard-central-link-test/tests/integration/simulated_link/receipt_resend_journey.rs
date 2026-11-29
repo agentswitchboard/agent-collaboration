@@ -12,7 +12,7 @@ use central_link_protocol::{
     encode_text,
 };
 use router_clock::RuntimeClock;
-use switchboard_machine_core_store::{DirectHandoff, InboxDecision, SeenReceiptState};
+use switchboard_machine_core_store::{DirectHandoff, HandoffReceiptState, InboxDecision};
 use switchboard_message_custody::receipt_delivery::ReceiptFrameOutcome;
 use tungstenite::protocol::frame::{
     Frame,
@@ -64,7 +64,7 @@ fn lost_receipt_answer_resends_on_the_new_connection_and_only_matching_full_answ
         assert_eq!(notice.target(), &case.session);
         assert_eq!(case.link.clock.monotonic_now(), mark);
         let taken_at = case.link.clock.utc_now();
-        wait_for_seen(&mut case.inbox, taken_at, SeenReceiptState::Owed).await;
+        wait_for_seen(&mut case.inbox, taken_at, HandoffReceiptState::Owed).await;
 
         let (first, answer_lost) = hold_receipt_answer(&case).await;
         let (original_correlation, original_facts) = receipt_facts(&first);
@@ -134,7 +134,7 @@ fn lost_receipt_answer_resends_on_the_new_connection_and_only_matching_full_answ
             row.handoff,
             DirectHandoff::Seen {
                 completed_at: taken_at,
-                receipt: SeenReceiptState::Recorded,
+                receipt: HandoffReceiptState::Recorded,
             }
         );
         assert_eq!(
@@ -276,7 +276,7 @@ async fn assert_receipt_is_owed(case: &mut NetworkCustody, message: &MessageId, 
     assert!(
         matches!(rows.healthy.as_slice(), [row] if &row.message_id == message
             && !row.delivery_receipt_confirmed
-            && matches!(row.handoff, DirectHandoff::Seen { receipt: SeenReceiptState::Owed, .. })),
+            && matches!(row.handoff, DirectHandoff::Seen { receipt: HandoffReceiptState::Owed, .. })),
         "{situation}: neither receipt may be confirmed",
     );
 }
