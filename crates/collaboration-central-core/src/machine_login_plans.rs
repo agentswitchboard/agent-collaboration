@@ -103,15 +103,17 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
     ) -> Result<(Answer, Option<EnrollmentInvalidation>), StoreFailure> {
         let (answer, statements, invalidation) = plan.into_applying();
         self.apply_machine_login_write(statements, invalidation.as_ref())
-            .await?;
+            .await?
+            .into_result()?;
         Ok((answer, invalidation))
     }
 
+    /// An `Ok` answer means the write committed; see `CommittedMachineLoginWrite`.
     pub(crate) async fn apply_machine_login_write(
         &self,
         statements: Vec<central_storage::GuardedStatement>,
         invalidation: Option<&EnrollmentInvalidation>,
-    ) -> Result<(), StoreFailure> {
+    ) -> Result<CommittedMachineLoginWrite, StoreFailure> {
         #[cfg(feature = "test-support")]
         self.execution
             .pause_points()
@@ -120,19 +122,21 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         if let Some(invalidation) = invalidation
             && let Some(dispatcher) = &self.link_call_dispatcher
         {
-            let settled = dispatcher
+            let ended = dispatcher
                 .end_approval_enrollment(
                     self.execution.organization().clone(),
                     invalidation.clone(),
                     statements,
                 )
                 .await?;
-            if let Some(completion) = settled
+            if let Some(completion) = ended.completion
                 && let Some(schedule) = &self.approval_delivery_completion
             {
                 schedule(completion);
             }
-            return Ok(());
+            return Ok(CommittedMachineLoginWrite {
+                publication_failure: ended.publication_failure,
+            });
         }
         if !statements.is_empty() {
             match self
@@ -148,6 +152,25 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 _ => return Err(StoreFailure::Unavailable),
             }
         }
-        Ok(())
+        Ok(CommittedMachineLoginWrite {
+            publication_failure: None,
+        })
+    }
+}
+
+/// A machine-login write that committed. Its engine alarm may still have
+/// failed to publish afterwards; the write stays durable either way.
+#[must_use]
+pub(crate) struct CommittedMachineLoginWrite {
+    pub(crate) publication_failure: Option<central_storage::AlarmPublicationFailure>,
+}
+
+impl CommittedMachineLoginWrite {
+    /// Reports a post-commit publication failure as `AlarmUnpublishable`.
+    pub(crate) fn into_result(self) -> Result<(), StoreFailure> {
+        match self.publication_failure {
+            None => Ok(()),
+            Some(reason) => Err(StoreFailure::AlarmUnpublishable { reason }),
+        }
     }
 }

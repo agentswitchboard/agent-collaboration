@@ -7,14 +7,14 @@ use crate::{
         ApprovalApplyingClock, ApprovalApplyingIds, ApprovalDispatchFailure, ApprovalStore,
         report_approval_failure,
     },
-    approval_transaction::commit_approval,
+    approval_transaction::{commit_approval, commit_approval_with_publication},
 };
 use central_engine_model::{Context, EngineTime};
 use central_link_protocol::{
     CentralCallReply, CentralLinkRpc, LinkCallRefusal, MachineLinkCloseCode, TypedCallResult,
     session_lifecycle_rpc::EndFleetSessionRpc,
 };
-use central_storage::StoreFailure;
+use central_storage::{AlarmPublicationFailure, StoreFailure};
 use collaboration_central_core::{
     CentralCallWork, TargetCheckedCentralCall, ValidatedMachineConnection,
     recheck_lent_link_authority,
@@ -198,7 +198,7 @@ where
         organization: OrganizationId,
         invalidation: fleet_contracts::EnrollmentInvalidation,
         statements: Vec<central_storage::GuardedStatement>,
-    ) -> Result<Vec<fleet_approvals::SettledApprovalMacCall>, StoreFailure> {
+    ) -> Result<EndedApprovalEnrollment, StoreFailure> {
         let enrollment = ApprovalEnrollmentScope {
             organization_id: organization.clone(),
             enrollment: ApprovalEnrollment {
@@ -208,7 +208,7 @@ where
         };
         let clock = self.clock.clone();
         let ids = self.ids.clone();
-        let (proof, (reply, effects)) = commit_approval(
+        let (proof, committed) = commit_approval_with_publication(
             self.transactions.clone(),
             organization,
             ApprovalAlarmPublication::WithCommit,
@@ -239,6 +239,7 @@ where
         )
         .await
         .map_err(settlement_store_failure)?;
+        let (reply, effects) = committed.output;
         reply
             .take_for_recipient(&proof, &ApprovalReplyAddress::Maintenance)
             .map_err(|_| StoreFailure::AnswerLost)?;
@@ -248,8 +249,18 @@ where
         if !offers.endings.is_empty() || !offers.notices.is_empty() {
             return Err(corrupt("approval_requests.ended_enrollment_offer"));
         }
-        Ok(offers.settled_mac_calls)
+        Ok(EndedApprovalEnrollment {
+            settled_mac_calls: offers.settled_mac_calls,
+            publication_failure: committed.publication_failure,
+        })
     }
+}
+
+/// The enrollment ending committed. `publication_failure` names an engine alarm
+/// that could not be published after the commit; the ending stays durable.
+pub(crate) struct EndedApprovalEnrollment {
+    pub(crate) settled_mac_calls: Vec<fleet_approvals::SettledApprovalMacCall>,
+    pub(crate) publication_failure: Option<AlarmPublicationFailure>,
 }
 
 pub(crate) fn settlement_store_failure(failure: ApprovalTransactionFailure) -> StoreFailure {

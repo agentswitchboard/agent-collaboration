@@ -1,6 +1,7 @@
 //! Read organization data over an admitted person link.
 
 mod change_records;
+mod machine_revocation;
 #[cfg(test)]
 #[path = "person_link_rpc_test.rs"]
 mod tests;
@@ -8,6 +9,10 @@ pub use change_records::{
     AuditChangeKind, AuditChangeOrigin, AuditRecord, ChangeRecordPageLimit, MachineAllowanceState,
     ReadOrganizationChangeRecords, ReadOrganizationChangeRecordsResult,
     ReadOrganizationChangeRecordsRpc, TargetedAuditRecord,
+};
+pub use machine_revocation::{
+    RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentRefusal,
+    RevokeOrganizationMachineEnrollmentResult, RevokeOrganizationMachineEnrollmentRpc,
 };
 
 use approval_request_protocol::ApprovalRequestId;

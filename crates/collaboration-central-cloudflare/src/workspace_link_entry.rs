@@ -54,7 +54,11 @@ pub(crate) async fn forward(request: Request, env: &Env, route: LinkRoute) -> Re
         return Response::error("invalid organization", 400);
     };
     if !is_upgrade(&request)? {
-        return Response::error("websocket upgrade required", 426);
+        return match route {
+            LinkRoute::Machine(_) => Response::error("websocket upgrade required", 426),
+            // V4: the person route refuses a non-upgrade with 405 and an empty body.
+            LinkRoute::Person(_) => Response::empty().map(|response| response.with_status(405)),
+        };
     }
     if bearer(&request)?.is_none() {
         return match route {

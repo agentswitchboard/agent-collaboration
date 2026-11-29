@@ -2,7 +2,9 @@
 use crate::WorkspaceRuntime;
 use crate::person_request::AdminOperationId;
 use central_storage::StoreFailure;
-use fleet_contracts::{AdmittedRevoke, EndedMachineClient, PersonId, RevokePermission};
+use fleet_contracts::{
+    AdmittedRevoke, EndedMachineClient, PersonId, RevocationAuditKey, RevokePermission,
+};
 use fleet_identity_protocol::EnrollmentId;
 use fleet_machine_login::PreparedEnrollmentRevocation;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
@@ -42,9 +44,11 @@ pub async fn machine_login_control<H: CentralStore, S: WorkspaceStores>(
         } => {
             let authority = AdmittedRevoke {
                 actor: person_id,
-                proof_request_id: String::from(operation_id)
-                    .try_into()
-                    .map_err(|_| StoreFailure::Unavailable)?,
+                audit_key: RevocationAuditKey::SignedRequest(
+                    String::from(operation_id)
+                        .try_into()
+                        .map_err(|_| StoreFailure::Unavailable)?,
+                ),
                 permission: RevokePermission::MachineRevoke,
             };
             let prepared = runtime
@@ -58,7 +62,8 @@ pub async fn machine_login_control<H: CentralStore, S: WorkspaceStores>(
                     let (ended, invalidation, statements) = revocation.into_applying();
                     runtime
                         .apply_machine_login_write(statements, Some(&invalidation))
-                        .await?;
+                        .await?
+                        .into_result()?;
                     Ok(Some(ended))
                 }
                 PreparedEnrollmentRevocation::Revoked(_)
