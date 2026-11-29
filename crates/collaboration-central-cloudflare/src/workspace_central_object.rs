@@ -450,6 +450,9 @@ impl CentralObject {
 }
 impl DurableObject for CentralObject {
     fn new(state: State, env: Env) -> Self {
+        if let Ok(heartbeat) = worker::WebSocketRequestResponsePair::new("ping", "pong") {
+            state.set_websocket_auto_response(&heartbeat);
+        }
         let clock = WorkspaceClock::default();
         Self {
             connection: DoConnection::new(state.storage()),

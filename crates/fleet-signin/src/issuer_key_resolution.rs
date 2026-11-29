@@ -1,16 +1,15 @@
 //! Issuer-key refresh policy uses only the configured source, never JWT claims.
 //!
 //! Misses join the current refresh before applying another fetch's cooldown.
-//! Without fresh keys, a failed refresh is shared for five seconds. A warm
-//! miss or immediately expired response is throttled for thirty seconds.
+//! A warm miss, a failed refresh without fresh keys, and an interrupted
+//! refresh without fresh keys are throttled for thirty seconds.
 use crate::IssuerKeyCache;
-use crate::issuer_key_cache::{FetchedIssuerKeys, IssuerKeyFetch, IssuerVerificationKey};
+use crate::issuer_key_cache::{
+    FORCED_REFRESH_COOLDOWN_MS, IssuerKeyFetch, IssuerKeySet, IssuerVerificationKey,
+};
 use chrono::{DateTime, Utc};
 use fleet_contracts::{IssuerKeyId, IssuerKeysUnavailable};
 use fleet_runtime_ports::{Clock, IssuerKeySource};
-
-const FORCED_REFRESH_COOLDOWN_MS: i64 = 30_000;
-const FAILED_REFRESH_BACKOFF_MS: i64 = 5_000;
 
 pub(crate) async fn resolve_issuer_key<Source: IssuerKeySource>(
     source: &Source,
@@ -32,26 +31,21 @@ pub(crate) async fn resolve_issuer_key<Source: IssuerKeySource>(
         let joined = cache.finished_fetches() != seen;
         let cooling_down = elapsed_ms(now, last.started_at) < FORCED_REFRESH_COOLDOWN_MS;
         if let Some(keys) = fresh.as_ref()
-            && (joined || cooling_down || keys.key(key_id).is_some())
+            && (joined
+                || cooling_down
+                || !keys.allows_refresh_on_miss()
+                || keys.key(key_id).is_some())
         {
             return Ok(keys.key(key_id).cloned());
         }
         if fresh.is_none() {
-            match &last.outcome {
-                Some((_, Ok(FetchedIssuerKeys::ImmediateExpiry(keys)))) if joined => {
-                    return Ok(keys.key(key_id).cloned());
-                }
-                Some((settled, Ok(FetchedIssuerKeys::ImmediateExpiry(_))))
-                    if elapsed_ms(now, *settled) < FORCED_REFRESH_COOLDOWN_MS =>
+            match last.outcome {
+                Some(Err((settled, refusal)))
+                    if joined || elapsed_ms(now, settled) < FORCED_REFRESH_COOLDOWN_MS =>
                 {
-                    return Err(IssuerKeysUnavailable::RefreshThrottled);
+                    return Err(refusal);
                 }
-                Some((settled, Err(refusal)))
-                    if joined || elapsed_ms(now, *settled) < FAILED_REFRESH_BACKOFF_MS =>
-                {
-                    return Err(*refusal);
-                }
-                None if elapsed_ms(now, last.started_at) < FAILED_REFRESH_BACKOFF_MS => {
+                None if cooling_down => {
                     return Err(IssuerKeysUnavailable::RefreshThrottled);
                 }
                 _ => {}
@@ -69,15 +63,12 @@ pub(crate) async fn resolve_issuer_key<Source: IssuerKeySource>(
         outcome: None,
     });
     let fetched = fetch_keys(source, cache, clock).await;
-    let selected = match &fetched {
-        Ok(FetchedIssuerKeys::Retained(keys) | FetchedIssuerKeys::ImmediateExpiry(keys)) => {
-            Ok(keys.key(key_id).cloned())
-        }
-        Err(refusal) => Err(*refusal),
-    };
-    attempt.outcome = Some((receipt_time(clock)?, fetched));
+    attempt.outcome = Some(match &fetched {
+        Ok(_) => Ok(()),
+        Err(refusal) => Err((receipt_time(clock)?, *refusal)),
+    });
     cache.finish_fetch();
-    selected
+    Ok(fetched?.key(key_id).cloned())
 }
 
 fn elapsed_ms(now: DateTime<Utc>, then: DateTime<Utc>) -> i64 {
@@ -88,7 +79,7 @@ async fn fetch_keys<Source: IssuerKeySource>(
     source: &Source,
     cache: &IssuerKeyCache,
     clock: &dyn Clock,
-) -> Result<FetchedIssuerKeys, IssuerKeysUnavailable> {
+) -> Result<IssuerKeySet, IssuerKeysUnavailable> {
     let response = source
         .fetch_issuer_keys()
         .await

@@ -11,7 +11,9 @@ pub enum FleetTargetError {
         "the Fleet target issuer must be an HTTPS URL without credentials, a query, or a fragment"
     )]
     InvalidIssuer,
-    #[error("the Fleet target needs a Central admin audience and Owner Fleet CLI client ID")]
+    #[error(
+        "the Fleet target needs centralAdminAudience, a canonical HTTPS centralPublicOrigin, and ownerFleetCliClientId"
+    )]
     MissingFleetSettings,
     #[error("the Fleet target needs an HTTP loopback ownerCliRedirectUri for central login")]
     InvalidRedirect,

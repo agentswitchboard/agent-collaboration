@@ -10,6 +10,7 @@ use state_machine_core::{
 use std::{collections::BTreeSet, sync::Mutex};
 
 const MAXIMUM_KEY_AGE_SECONDS: u64 = 300;
+pub(crate) const FORCED_REFRESH_COOLDOWN_MS: i64 = 30_000;
 
 #[derive(Clone)]
 pub(crate) struct IssuerVerificationKey {
@@ -29,18 +30,10 @@ pub(crate) struct IssuerKeySet {
     keys: Vec<IssuerVerificationKey>,
 }
 
-pub(crate) enum FetchedIssuerKeys {
-    Retained(IssuerKeySet),
-    ImmediateExpiry(IssuerKeySet),
-}
-
 pub(crate) struct IssuerKeyFetch {
     pub(crate) source: String,
     pub(crate) started_at: DateTime<Utc>,
-    pub(crate) outcome: Option<(
-        DateTime<Utc>,
-        Result<FetchedIssuerKeys, IssuerKeysUnavailable>,
-    )>,
+    pub(crate) outcome: Option<Result<(), (DateTime<Utc>, IssuerKeysUnavailable)>>,
 }
 
 // This is a projection of the provider-owned public JWK envelope. Registered
@@ -137,10 +130,22 @@ pub enum IssuerCacheOperation {
 }
 
 #[derive(Clone)]
-struct CachedIssuerKeys {
+pub(crate) struct CachedIssuerKeys {
     source: String,
     keys: IssuerKeySet,
     expires_at: DateTime<Utc>,
+    zero_age: bool,
+}
+
+impl CachedIssuerKeys {
+    pub(crate) fn key(&self, key_id: &IssuerKeyId) -> Option<&IssuerVerificationKey> {
+        self.keys.key(key_id)
+    }
+
+    /// These keys spend their entire fallback lifetime inside the refresh cooldown.
+    pub(crate) fn allows_refresh_on_miss(&self) -> bool {
+        !self.zero_age
+    }
 }
 
 #[derive(Clone, Default)]
@@ -240,7 +245,7 @@ impl IssuerKeyCache {
         &self,
         configured_source: &str,
         now: DateTime<Utc>,
-    ) -> Result<Option<IssuerKeySet>, IssuerKeysUnavailable> {
+    ) -> Result<Option<CachedIssuerKeys>, IssuerKeysUnavailable> {
         #[cfg(feature = "test-support")]
         self.take_unavailable(IssuerCacheOperation::Read)?;
         let cached = self
@@ -251,7 +256,7 @@ impl IssuerKeyCache {
             IssuerCacheState::Retained(entry)
                 if entry.source == configured_source && now < entry.expires_at =>
             {
-                Ok(Some(entry.keys.clone()))
+                Ok(Some(entry.clone()))
             }
             IssuerCacheState::Empty | IssuerCacheState::Retained(_) => Ok(None),
         }
@@ -281,7 +286,7 @@ impl IssuerKeyCache {
         configured_source: String,
         response: RawJwks,
         received_at: DateTime<Utc>,
-    ) -> Result<FetchedIssuerKeys, IssuerKeysUnavailable> {
+    ) -> Result<IssuerKeySet, IssuerKeysUnavailable> {
         let keys = IssuerKeySet::decode(&response.body)?;
         let max_age = response
             .cache_control
@@ -293,10 +298,15 @@ impl IssuerKeyCache {
             })
             .unwrap_or(MAXIMUM_KEY_AGE_SECONDS)
             .min(MAXIMUM_KEY_AGE_SECONDS);
-        let expires_at = received_at
-            .checked_add_signed(chrono::TimeDelta::seconds(
+        let retention = if max_age == 0 {
+            chrono::TimeDelta::milliseconds(FORCED_REFRESH_COOLDOWN_MS)
+        } else {
+            chrono::TimeDelta::seconds(
                 i64::try_from(max_age).map_err(|_| IssuerKeysUnavailable::CacheUnavailable)?,
-            ))
+            )
+        };
+        let expires_at = received_at
+            .checked_add_signed(retention)
             .ok_or(IssuerKeysUnavailable::CacheUnavailable)?;
         #[cfg(feature = "test-support")]
         self.take_unavailable(IssuerCacheOperation::Remember)?;
@@ -310,15 +320,12 @@ impl IssuerKeyCache {
                 source: configured_source,
                 keys: keys.clone(),
                 expires_at,
+                zero_age: max_age == 0,
             }),
         )
         .map_err(|_| IssuerKeysUnavailable::CacheUnavailable)?;
         *cached = replacement;
-        if max_age == 0 {
-            Ok(FetchedIssuerKeys::ImmediateExpiry(keys))
-        } else {
-            Ok(FetchedIssuerKeys::Retained(keys))
-        }
+        Ok(keys)
     }
 }
 

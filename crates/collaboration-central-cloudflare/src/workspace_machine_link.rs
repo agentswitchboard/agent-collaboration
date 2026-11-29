@@ -15,10 +15,7 @@ use collaboration_central_core::{
 use fleet_contracts::mail_link::MailReceiptSettlement;
 use fleet_contracts::{EnrollmentInvalidation, MachineConnectionAttachment};
 use fleet_runtime_ports::{Clock, IdSource};
-use worker::{
-    Request, Response, Result, WebSocket, WebSocketIncomingMessage, WebSocketPair,
-    WebSocketRequestResponsePair,
-};
+use worker::{Request, Response, Result, WebSocket, WebSocketIncomingMessage, WebSocketPair};
 
 enum IncomingRequests {
     #[cfg(feature = "test-support")]
@@ -100,11 +97,6 @@ impl CentralObject {
         };
         let pair = WebSocketPair::new()?;
         SocketAttachment::new(connection.attachment()).save(&pair.server)?;
-        if self.state.get_websocket_auto_response().is_none() {
-            let heartbeat =
-                WebSocketRequestResponsePair::new("ping", "pong").map_err(worker::Error::from)?;
-            self.state.set_websocket_auto_response(&heartbeat);
-        }
         // Queue before the safety call; only send after its attempt has completed.
         let welcome = DataFrame::Welcome {
             machine_id: connection.machine_id().clone(),

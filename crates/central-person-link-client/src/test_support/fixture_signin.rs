@@ -346,11 +346,12 @@ impl TestSignIn {
     }
 
     pub fn client(&self, root: reqwest::Certificate) -> crate::PersonLinkClient {
+        let central = self.central.as_ref().unwrap();
         let target = crate::FleetTarget::from_json(
             &serde_json::to_vec(&json!({
                 "issuer":self.origin, "organizationId":self.person.organization,
                 "centralAdminAudience":ADMIN_AUDIENCE, "ownerFleetCliClientId":CLIENT_ID,
-                "centralPublicOrigin":super::fixture_authority::PUBLIC_ORIGIN,
+                "centralPublicOrigin":central.public_origin,
             }))
             .unwrap(),
         )

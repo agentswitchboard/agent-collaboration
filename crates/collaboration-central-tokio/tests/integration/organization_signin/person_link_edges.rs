@@ -299,7 +299,7 @@ async fn native_front_door_keeps_refused_organizations_unopened() -> Result {
 }
 
 #[tokio::test]
-async fn native_upgrade_reverifies_with_the_key_from_its_zero_ttl_fetch() -> Result {
+async fn native_upgrades_share_retained_keys_from_a_zero_ttl_issuer() -> Result {
     with_host(async |host| {
         host.stamp_organization().await?;
         install_floors(A, &async |path, body, _headers| host.post(path, body).await).await?;
@@ -320,12 +320,16 @@ async fn native_upgrade_reverifies_with_the_key_from_its_zero_ttl_fetch() -> Res
             .close(reqwest_websocket::CloseCode::Normal, None)
             .await?;
         let next = client_link_bearer(&owner, LinkRoute::Cli, now, 100, 140)?;
-        let rejected = upgrade_request(&host.public_client, &url, &next)?
-            .send()
+        dial(&host.public_client, &url, &next)
+            .await?
+            .close(reqwest_websocket::CloseCode::Normal, None)
             .await?;
         let fetches = host.inner.keys.fetches() - before;
-        if rejected.status().as_u16() != 503 || fetches != 1 {
-            return Err(format!("expected HTTP 503 and one issuer fetch across the pair, got {} and {fetches} fetches", rejected.status().as_u16()).into());
+        if fetches != 1 {
+            return Err(format!(
+                "expected one issuer fetch across two successful upgrades, got {fetches}"
+            )
+            .into());
         }
         Ok(())
     })

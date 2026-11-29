@@ -74,6 +74,7 @@ impl TestIssuer {
                 "issuer": self.origin,
                 "organizationId": ORGANIZATION,
                 "centralAdminAudience": ADMIN_AUDIENCE,
+                "centralPublicOrigin": "https://central.example.invalid",
                 "ownerFleetCliClientId": CLIENT_ID,
                 "ownerCliRedirectUri": "http://127.0.0.1/callback",
             }))

@@ -234,20 +234,34 @@ async fn concurrent_cold_misses_share_one_fetch() {
 
 #[tokio::test]
 async fn a_failed_expiry_refresh_never_falls_back_to_old_keys() {
-    let source = ConfiguredSource::new(vec![FetchStep::Answer(Err(KeyFetchFailure::Unreachable))]);
+    let source = ConfiguredSource::new(vec![
+        FetchStep::Answer(Err(KeyFetchFailure::Unreachable)),
+        FetchStep::Answer(Ok(keys("old", [2; 32]))),
+    ]);
     let cache = IssuerKeyCache::default();
     cache
         .remember(SOURCE.to_owned(), keys("old", [1; 32]), at(0))
         .unwrap();
     source.clock.0.store(NOW_MILLIS + 300_000, Ordering::SeqCst);
-    let refused = resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id("old")).await;
+    let old = key_id("old");
+    let resolve = || resolve_issuer_key(&source, &cache, source.clock.as_ref(), &old);
     assert!(matches!(
-        refused,
+        resolve().await,
+        Err(IssuerKeysUnavailable::Fetch {
+            reason: KeyFetchFailure::Unreachable
+        })
+    ));
+    source.clock.0.store(NOW_MILLIS + 329_999, Ordering::SeqCst);
+    assert!(matches!(
+        resolve().await,
         Err(IssuerKeysUnavailable::Fetch {
             reason: KeyFetchFailure::Unreachable
         })
     ));
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+    source.clock.0.store(NOW_MILLIS + 330_000, Ordering::SeqCst);
+    assert_eq!(resolve().await.unwrap().unwrap().public_key(), &[2; 32]);
+    assert_eq!(source.calls.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -301,7 +315,7 @@ async fn a_cold_failure_is_shared_and_throttled_until_backoff_elapses() {
         FetchStep::Held {
             entered: entered_sender,
             response: response_receiver,
-            received_at_millis: NOW_MILLIS,
+            received_at_millis: NOW_MILLIS + 10_000,
         },
         FetchStep::Answer(Ok(keys("known", [6; 32]))),
     ]));
@@ -330,13 +344,13 @@ async fn a_cold_failure_is_shared_and_throttled_until_backoff_elapses() {
         waiter.await.unwrap(),
         Err(IssuerKeysUnavailable::MalformedKeySet)
     ));
-    source.clock.0.store(NOW_MILLIS + 4_999, Ordering::SeqCst);
+    source.clock.0.store(NOW_MILLIS + 39_999, Ordering::SeqCst);
     assert!(matches!(
         resolve().await.unwrap(),
         Err(IssuerKeysUnavailable::MalformedKeySet)
     ));
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
-    source.clock.0.store(NOW_MILLIS + 5_000, Ordering::SeqCst);
+    source.clock.0.store(NOW_MILLIS + 40_000, Ordering::SeqCst);
     assert_eq!(
         resolve().await.unwrap().unwrap().unwrap().public_key(),
         &[6; 32]
@@ -377,14 +391,14 @@ async fn rotation_waiter_uses_the_key_from_the_in_flight_fetch() {
 }
 
 #[tokio::test]
-async fn a_zero_ttl_result_serves_its_flight_and_throttles_sequential_fetches() {
+async fn a_zero_ttl_result_serves_known_keys_and_throttles_unknown_keys_for_thirty_seconds() {
     let (entered_sender, entered_receiver) = oneshot::channel();
     let (response_sender, response_receiver) = oneshot::channel();
     let source = ConfiguredSource::new(vec![
         FetchStep::Held {
             entered: entered_sender,
             response: response_receiver,
-            received_at_millis: NOW_MILLIS,
+            received_at_millis: NOW_MILLIS + 31_000,
         },
         FetchStep::Answer(Ok(keys("known", [2; 32]))),
     ]);
@@ -404,6 +418,42 @@ async fn a_zero_ttl_result_serves_its_flight_and_throttles_sequential_fetches() 
         assert_eq!(result.unwrap().unwrap().public_key(), &[1; 32]);
     }
 
+    source.clock.0.store(NOW_MILLIS + 60_999, Ordering::SeqCst);
+    assert_eq!(resolve().await.unwrap().unwrap().public_key(), &[1; 32]);
+    assert!(
+        resolve_issuer_key(&source, &cache, source.clock.as_ref(), &key_id("unknown"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+    source.clock.0.store(NOW_MILLIS + 61_000, Ordering::SeqCst);
+    assert_eq!(resolve().await.unwrap().unwrap().public_key(), &[2; 32]);
+    assert_eq!(source.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn interrupted_cold_fetch_throttles_retries_for_thirty_seconds() {
+    let (entered_sender, entered_receiver) = oneshot::channel();
+    let (response_sender, response_receiver) = oneshot::channel();
+    let source = ConfiguredSource::new(vec![
+        FetchStep::Held {
+            entered: entered_sender,
+            response: response_receiver,
+            received_at_millis: NOW_MILLIS,
+        },
+        FetchStep::Answer(Ok(keys("known", [7; 32]))),
+    ]);
+    let cache = IssuerKeyCache::default();
+    let known = key_id("known");
+    let resolve = || resolve_issuer_key(&source, &cache, source.clock.as_ref(), &known);
+    {
+        let mut interrupted = std::pin::pin!(resolve());
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(interrupted.as_mut().poll(&mut context).is_pending());
+        entered_receiver.await.unwrap();
+    }
+    assert!(response_sender.send(keys("known", [1; 32])).is_err());
     source.clock.0.store(NOW_MILLIS + 29_999, Ordering::SeqCst);
     assert!(matches!(
         resolve().await,
@@ -411,7 +461,7 @@ async fn a_zero_ttl_result_serves_its_flight_and_throttles_sequential_fetches() 
     ));
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
     source.clock.0.store(NOW_MILLIS + 30_000, Ordering::SeqCst);
-    assert_eq!(resolve().await.unwrap().unwrap().public_key(), &[2; 32]);
+    assert_eq!(resolve().await.unwrap().unwrap().public_key(), &[7; 32]);
     assert_eq!(source.calls.load(Ordering::SeqCst), 2);
 }
 

@@ -3,11 +3,14 @@
 //! `x-central-entry`; the private entry judges path and method before it
 //! reads any body.
 use super::support::{Fixture, ORG, PROVISION};
+use central_link_protocol::PersonLinkCloseCode;
 use central_storage::{ReadOutcome, SqlValue, Statement, StoreFailure};
 use collaboration_central_conformance::signin_fixtures::{
     self as fixture, IssuerReply, NOW_SECONDS, Person, machine_token,
-    person_link::{LinkRoute, client_link_bearer, upgrade_request},
+    person_link::{LinkRoute, client_link_bearer, dial, read, upgrade_request},
 };
+use futures_util::SinkExt;
+use reqwest_websocket::Message;
 use std::time::Duration;
 
 const COLD_ORGANIZATION: &str = "019f0000-0000-7000-8000-00000000c6b1";
@@ -168,6 +171,40 @@ async fn public_worker_ignores_caller_supplied_entry_markers() {
         "switchboard.v1"
     );
     drop(response);
+    f.close().await;
+}
+
+#[tokio::test]
+async fn person_only_object_auto_pongs_without_dispatching_the_heartbeat() {
+    let f = Fixture::new().await;
+    assert_eq!(f.provision().await.0, 200);
+    f.floors().await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let owner = Person::owner(ORG, NOW_SECONDS).unwrap();
+    let url = format!("{}/v1/organizations/{ORG}/ws/cli", f.host.public_origin());
+    let token = client_link_bearer(&owner, LinkRoute::Cli, NOW_SECONDS, 30, 60).unwrap();
+    let mut socket = dial(&client, &url, &token).await.unwrap();
+
+    // An application-dispatched frame now closes the connection. A literal
+    // heartbeat still gets the platform reply, even with zero machine sockets.
+    f.clock.advance(Duration::from_secs(30)).unwrap();
+    f.runtime().await;
+    socket.send(Message::Text("ping".into())).await.unwrap();
+    assert!(
+        matches!(read(&mut socket, "platform heartbeat").await.unwrap(), Message::Text(text) if text == "pong")
+    );
+    let lookup = serde_json::json!({
+        "kind":"callCentral", "correlationId":"019f0000-0000-7000-8000-00000000c6b2",
+        "request":{"call":"lookupOrganizationWorkspace", "envelope":{"target":ORG,
+            "body":{"workspaceId":"019f0000-0000-7000-8000-00000000c6b3"}}},
+    });
+    socket
+        .send(Message::Text(lookup.to_string()))
+        .await
+        .unwrap();
+    assert!(
+        matches!(read(&mut socket, "expired typed call").await.unwrap(), Message::Close { code, .. } if u16::from(code) == PersonLinkCloseCode::Reconnect.code())
+    );
     f.close().await;
 }
 

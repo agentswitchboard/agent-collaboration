@@ -82,11 +82,12 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
     });
 
     let expected = seed_directory(&host, &central_origin, &issuer, &signing).await;
+    let cli_edge_origin = format!("https://{}", cli_edge_listener.tcp.local_addr().unwrap());
     let signin = TestSignIn::new(
         clock.clone(),
         issuer.clone(),
         Some(FixtureCentral {
-            public_origin: format!("https://{}", cli_edge_listener.tcp.local_addr().unwrap()),
+            public_origin: cli_edge_origin.clone(),
             upstream_origin: central_origin,
         }),
         signing,
@@ -113,7 +114,7 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
         &serde_json::to_vec(&json!({
             "issuer":issuer, "organizationId":ORGANIZATION,
             "centralAdminAudience":ADMIN_AUDIENCE, "ownerFleetCliClientId":CLIENT_ID,
-            "centralPublicOrigin":PUBLIC_ORIGIN,
+            "centralPublicOrigin":cli_edge_origin,
         }))
         .unwrap(),
     )

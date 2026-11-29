@@ -26,7 +26,7 @@ pub enum IssuerOrder {
     MalformedFirstFetchThrottlesUntilRetry,
 }
 
-pub(super) const FAILED_ISSUER_FETCH_BACKOFF_MS: i64 = 5_000;
+pub(super) const FAILED_ISSUER_FETCH_BACKOFF_MS: i64 = 30_000;
 
 pub(super) async fn await_fetch(
     fetch: &mut HeldIssuerFetch,
