@@ -7,7 +7,7 @@ use super::{
 use axum::{
     extract::{
         Path, State, WebSocketUpgrade,
-        ws::{CloseFrame, Message, WebSocket, close_code},
+        ws::{CloseFrame, Message, WebSocket, close_code, rejection::WebSocketUpgradeRejection},
     },
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
@@ -27,8 +27,12 @@ pub(super) async fn upgrade(
     State(state): State<Arc<LinkState>>,
     Path(organization): Path<String>,
     headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
+    // V4: a request that does not ask for a WebSocket is refused with 405.
+    let Ok(upgrade) = upgrade else {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    };
     let task = state.tasks.token();
     if state.stop.is_cancelled() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();

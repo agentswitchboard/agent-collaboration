@@ -66,6 +66,7 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::CreateOrganizationWorkspace(_)
             | CentralCall::LookupOrganizationWorkspace(_)
             | CentralCall::ReadOrganizationChangeRecords(_)
+            | CentralCall::RevokeOrganizationMachineEnrollment(_)
             | CentralCall::ListPersonApprovals(_)
             | CentralCall::ReadPersonApproval(_)
             | CentralCall::DecidePersonApproval(_)
@@ -99,12 +100,14 @@ pub trait CentralLinkDispatcher: Send + Sync {
         run: workspace_ids::RouterRunId,
     ) -> Option<LinkCallCompletion>;
 
+    /// An `Ok` answer means the ending committed, even when its engine alarm
+    /// could not be published afterwards.
     fn end_approval_enrollment(
         &self,
         organization: fleet_identity_protocol::OrganizationId,
         invalidation: fleet_contracts::EnrollmentInvalidation,
         statements: Vec<central_storage::GuardedStatement>,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<LinkCallCompletion>, StoreFailure>> + Send + '_>>;
+    ) -> Pin<Box<dyn Future<Output = Result<CommittedEnrollmentEnd, StoreFailure>> + Send + '_>>;
 
     fn recover_approval_notices(&self, machine: ValidatedMachineConnection) -> LinkCallCompletion;
 
@@ -143,4 +146,12 @@ pub trait CentralLinkDispatcher: Send + Sync {
         request: CentralCall,
         carrier: TypedCallCarrier,
     ) -> Pin<Box<dyn Future<Output = Result<CentralCallWork, StoreFailure>> + Send + 'call>>;
+}
+
+/// An enrollment ending that committed through the approval transaction.
+pub struct CommittedEnrollmentEnd {
+    /// Approval delivery work the ending released.
+    pub completion: Option<LinkCallCompletion>,
+    /// An engine alarm that could not be published after the commit.
+    pub publication_failure: Option<central_storage::AlarmPublicationFailure>,
 }

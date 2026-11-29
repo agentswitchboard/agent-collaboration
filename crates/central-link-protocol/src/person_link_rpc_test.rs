@@ -38,3 +38,43 @@ fn assert_named_body(call: &str, named: Value, positional: Value) {
         "{call}: positional body must be rejected as invalid JSON, got {decoded:?}",
     );
 }
+
+#[test]
+fn machine_revocation_codec_rejects_positional_body_decoder() {
+    assert_named_body(
+        "revokeOrganizationMachineEnrollment",
+        json!({"operationId":CORRELATION,"enrollmentId":WORKSPACE}),
+        json!([CORRELATION, WORKSPACE]),
+    );
+}
+
+#[test]
+fn machine_revocation_wire_names_each_answer_and_refuses_unknown_fields() {
+    use super::{
+        RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentRefusal as Refusal,
+        RevokeOrganizationMachineEnrollmentResult as Answer,
+    };
+    let within_seconds = std::num::NonZeroU32::new(900).unwrap();
+    for (answer, wire) in [
+        (Answer::Revoked {}, json!({"result":"revoked"})),
+        (Answer::NotFound {}, json!({"result":"notFound"})),
+        (Answer::AlreadyEnded {}, json!({"result":"alreadyEnded"})),
+        (
+            Answer::Refused {
+                reason: Refusal::NotPermitted {},
+            },
+            json!({"result":"refused","reason":{"kind":"notPermitted"}}),
+        ),
+        (
+            Answer::Refused {
+                reason: Refusal::SecondFactorRequired { within_seconds },
+            },
+            json!({"result":"refused","reason":{"kind":"secondFactorRequired","withinSeconds":900}}),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(answer).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<Answer>(wire).unwrap(), answer);
+    }
+    let extra = json!({"operationId":CORRELATION,"enrollmentId":WORKSPACE,"actor":ORGANIZATION});
+    assert!(serde_json::from_value::<RevokeOrganizationMachineEnrollment>(extra).is_err());
+}
