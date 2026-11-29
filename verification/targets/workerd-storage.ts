@@ -99,8 +99,21 @@ function privateKeysFixture(fixtureUrl: string, requests: JwksRequests): V4Fetch
   };
 }
 
-function signInClockService(readClock: (organization: string) => number): V4FetchHandler {
+/**
+ * The injected fixture clock. Reading it for an organization registers that
+ * organization as live; `now`, when present, reads it without registering, for
+ * the central front door that verifies bearers before any object is touched.
+ */
+export type WorkerdFixtureClock = ((organization: string) => number) & {
+  readonly now?: () => number;
+};
+
+function signInClockService(readClock: WorkerdFixtureClock): V4FetchHandler {
   return async (request: Parameters<V4FetchHandler>[0]): Promise<Response> => {
+    if (request.method === "GET" && request.url === "https://signin-clock.test/now") {
+      if (readClock.now === undefined) return new Response(null, { status: 404 });
+      return Response.json({ milliseconds: workerdLauncherTimeSchema.parse(readClock.now()) });
+    }
     const prefix = "https://signin-clock.test/clock/";
     const organization = request.url.startsWith(prefix) ? request.url.slice(prefix.length) : "";
     const parsed = z.uuidv7().safeParse(organization);
@@ -170,19 +183,7 @@ const gatewaySource = `export default { async fetch(request, env) {
     : url.pathname.startsWith("/private/") ? env.PRIVATE_LINK : undefined;
   if (binding === undefined) return new Response("unknown verification transport", {status: 404});
   url.pathname = url.pathname.slice(url.pathname.indexOf("/", 1));
-  if (request.method === "GET" && request.headers.get("upgrade")?.toLowerCase() === "websocket"
-    && url.pathname.endsWith("/person-link")) {
-    // Replay the request Sign-in builds at CENTRAL_LINK, without transport or client headers.
-    const headers = new Headers({ connection: "Upgrade", upgrade: "websocket" });
-    for (const name of ["authorization", "sec-websocket-key", "sec-websocket-version",
-      "sec-websocket-protocol", "sec-websocket-extensions"]) {
-      const value = request.headers.get(name);
-      if (value !== null) headers.set(name, value);
-    }
-    return binding.fetch(new Request(new URL(url.pathname, "http://central.invalid"), {
-      headers, redirect: "manual",
-    }));
-  }
+  // Clients dial central directly: every header, Origin and subprotocol included, passes.
   return binding.fetch(new Request(url, request));
 } };`;
 
@@ -259,7 +260,7 @@ function workerOptions(bundle: WorkerdBundle): V4WorkerOptions {
 
 function clockedWorkerOptions(
   bundle: WorkerdBundle,
-  clock: ((organization: string) => number) | undefined,
+  clock: WorkerdFixtureClock | undefined,
 ): V4WorkerOptions {
   const options = workerOptions(bundle);
   return {
@@ -389,7 +390,7 @@ export class WorkerdStorage {
   static async start(
     bundle: WorkerdBundle,
     signIn?: WorkerdSignInOptions,
-    clock?: (organization: string) => number,
+    clock?: WorkerdFixtureClock,
     options: {
       readonly createRuntime?: (construct: () => Miniflare) => Miniflare | Promise<Miniflare>;
       /** Existing directory that the caller owns and cleans up after this host closes. */

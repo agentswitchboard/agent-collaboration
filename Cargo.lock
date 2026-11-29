@@ -966,6 +966,7 @@ dependencies = [
  "fleet-rpc",
  "fleet-signin",
  "serde",
+ "serde_json",
  "workspace-ids",
  "workspace-model",
 ]
@@ -1316,6 +1317,7 @@ name = "codex-router-debug-hosts"
 version = "0.1.173"
 dependencies = [
  "acp-client-runtime",
+ "axum",
  "chrono",
  "codex-native-integration",
  "codex-router-host",
