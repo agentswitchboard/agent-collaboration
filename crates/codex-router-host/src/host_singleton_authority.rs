@@ -36,8 +36,9 @@ impl HostInstance {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         }
-        for name in ["claude-local.sock", "cursor-local.sock"] {
-            clear_refused_socket(&provider_directory.join(name)).await?;
+        for provider in collaboration_protocol::ProviderKind::ALL {
+            let endpoint_id = provider.canonical_endpoint_id();
+            clear_refused_socket(&provider_directory.join(format!("{endpoint_id}.sock"))).await?;
         }
         Ok(())
     }

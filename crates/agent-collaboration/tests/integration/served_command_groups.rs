@@ -101,6 +101,7 @@ async fn run_json(directory: &Path, arguments: &[&str]) -> (Option<i32>, Value) 
         .env_remove("CODEX_SESSION_ID")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
         .output()
         .await
         .expect("CLI runs");

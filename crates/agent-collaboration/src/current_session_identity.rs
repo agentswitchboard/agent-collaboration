@@ -13,7 +13,7 @@ pub(crate) struct SessionHarness {
     pub endpoint_id: &'static str,
 }
 
-pub(crate) const SESSION_HARNESSES: [SessionHarness; 3] = [
+pub(crate) const SESSION_HARNESSES: [SessionHarness; 4] = [
     SessionHarness {
         environment_variable: "CODEX_THREAD_ID",
         endpoint_id: "codex-local",
@@ -25,6 +25,10 @@ pub(crate) const SESSION_HARNESSES: [SessionHarness; 3] = [
     SessionHarness {
         environment_variable: "CURSOR_CONVERSATION_ID",
         endpoint_id: "cursor-local",
+    },
+    SessionHarness {
+        environment_variable: "ANTIGRAVITY_CONVERSATION_ID",
+        endpoint_id: "antigravity-local",
     },
 ];
 
@@ -151,6 +155,7 @@ mod tests {
             ("CODEX_THREAD_ID", "codex-local"),
             ("CLAUDE_CODE_SESSION_ID", "claude-local"),
             ("CURSOR_CONVERSATION_ID", "cursor-local"),
+            ("ANTIGRAVITY_CONVERSATION_ID", "antigravity-local"),
         ] {
             // Arrange
             let read = environment(&[(variable, "session-1")]);
@@ -186,6 +191,15 @@ mod tests {
             ])),
             Err(CurrentSessionIdentityError::Ambiguous {
                 variables: vec!["CODEX_THREAD_ID", "CURSOR_CONVERSATION_ID"],
+            })
+        );
+        assert_eq!(
+            resolve_harness_session_identity(environment(&[
+                ("CLAUDE_CODE_SESSION_ID", "s-1"),
+                ("ANTIGRAVITY_CONVERSATION_ID", "a-1"),
+            ])),
+            Err(CurrentSessionIdentityError::Ambiguous {
+                variables: vec!["CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"],
             })
         );
     }

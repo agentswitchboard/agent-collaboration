@@ -66,7 +66,8 @@ async fn thread_show(
         .arg(directory)
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CODEX_THREAD_ID")
-        .env_remove("CURSOR_CONVERSATION_ID");
+        .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID");
     if let Some(caller) = caller {
         command.env("CLAUDE_CODE_SESSION_ID", caller);
     }

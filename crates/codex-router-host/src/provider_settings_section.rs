@@ -85,6 +85,10 @@ fn default_work_roots() -> Vec<String> {
 struct ProviderEntries {
     claude: ProviderConfigurationEntry,
     cursor: ProviderConfigurationEntry,
+    /// Opt-in: absent means the Host starts no Antigravity endpoint. With no
+    /// executable it runs `agy`, normally with the arguments `["acp"]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    antigravity: Option<ProviderConfigurationEntry>,
 }
 
 impl ProviderConfigurationEntries {
@@ -96,6 +100,12 @@ impl ProviderConfigurationEntries {
     #[must_use]
     pub fn cursor(&self) -> &ProviderConfigurationEntry {
         &self.providers.cursor
+    }
+
+    /// The Antigravity entry, when the owner opted in to one.
+    #[must_use]
+    pub fn antigravity(&self) -> Option<&ProviderConfigurationEntry> {
+        self.providers.antigravity.as_ref()
     }
 
     /// The work roots as absolute paths, with `~/` under `home` and
@@ -116,6 +126,17 @@ impl ProviderConfigurationEntries {
         if self.providers.cursor.cache_warm.is_some() {
             return Err(
                 "\"cacheWarm\" is not allowed on the cursor entry: only Claude keeps a prompt cache warm"
+                    .to_owned(),
+            );
+        }
+        if self
+            .providers
+            .antigravity
+            .as_ref()
+            .is_some_and(|entry| entry.cache_warm.is_some())
+        {
+            return Err(
+                "\"cacheWarm\" is not allowed on the antigravity entry: only Claude keeps a prompt cache warm"
                     .to_owned(),
             );
         }
@@ -157,6 +178,7 @@ impl Default for ProviderConfigurationEntries {
                     arguments: vec!["acp".to_owned()],
                     cache_warm: None,
                 },
+                antigravity: None,
             },
             work_roots: default_work_roots(),
         }

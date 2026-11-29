@@ -60,6 +60,7 @@ pub(super) async fn run_cli(
         .arg(directory)
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
         .env("CLAUDE_CODE_SESSION_ID", caller)
         .output()
         .await

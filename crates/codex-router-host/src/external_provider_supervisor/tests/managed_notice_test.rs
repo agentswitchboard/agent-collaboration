@@ -62,10 +62,7 @@ async fn managed_notice_fixture(
     let receipt = root.path().join("wire.json");
     let mut identity = binding();
     identity.runtime.provider = provider;
-    let endpoint_name = match provider {
-        collaboration_protocol::ProviderKind::ClaudeCode => "claude-local",
-        collaboration_protocol::ProviderKind::Cursor => "cursor-local",
-    };
+    let endpoint_name = provider.canonical_endpoint_id();
     identity.endpoint.endpoint_id =
         collaboration_protocol::EndpointId::try_from(endpoint_name.to_owned()).unwrap();
     let target = SessionRef {

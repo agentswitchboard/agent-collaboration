@@ -61,6 +61,7 @@ async fn run_cli(root: &Path, arguments: &[&str]) -> (Option<i32>, String) {
         .env("CODEX_THREAD_ID", CALLER_SESSION_ID)
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
         .kill_on_drop(true)
         .output()
         .await

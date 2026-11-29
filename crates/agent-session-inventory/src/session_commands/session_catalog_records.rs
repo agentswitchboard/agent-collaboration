@@ -257,7 +257,7 @@ impl SessionPickerRecord {
                 (summary, kind),
                 (
                     ProviderSessionSummary::ClaudeCodeInteractive { .. },
-                    Some(ProviderKind::Cursor)
+                    Some(ProviderKind::Cursor | ProviderKind::Antigravity)
                 )
             );
         self.provider_family = match (consistent, kind) {

@@ -72,36 +72,28 @@ impl ExternalProviderLaunchBinding {
     }
 
     pub fn claude(executable: PathBuf, arguments: Vec<String>) -> Result<Self, &'static str> {
-        Self::fixed(
-            "claude-local",
-            "Claude Code",
-            ProviderKind::ClaudeCode,
-            executable,
-            arguments,
-        )
+        Self::built_in(ProviderKind::ClaudeCode, executable, arguments)
     }
 
     pub fn cursor(executable: PathBuf, arguments: Vec<String>) -> Result<Self, &'static str> {
-        Self::fixed(
-            "cursor-local",
-            "Cursor",
-            ProviderKind::Cursor,
-            executable,
-            arguments,
-        )
+        Self::built_in(ProviderKind::Cursor, executable, arguments)
     }
 
-    fn fixed(
-        endpoint_id: &str,
-        label: &str,
+    pub fn antigravity(executable: PathBuf, arguments: Vec<String>) -> Result<Self, &'static str> {
+        Self::built_in(ProviderKind::Antigravity, executable, arguments)
+    }
+
+    /// A launch of one built-in agent under its canonical endpoint and label.
+    pub fn built_in(
         provider: ProviderKind,
         executable: PathBuf,
         arguments: Vec<String>,
     ) -> Result<Self, &'static str> {
+        let profile = crate::built_in_provider_profile::built_in_provider_profile(provider);
         Ok(Self {
-            endpoint_id: EndpointId::try_from(endpoint_id.to_owned())
+            endpoint_id: EndpointId::try_from(provider.canonical_endpoint_id().to_owned())
                 .map_err(|_| "invalid external provider endpoint ID")?,
-            label: NonEmptyText::try_from(label.to_owned())?,
+            label: NonEmptyText::try_from(profile.label.to_owned())?,
             provider,
             launch: crate::ExternalProviderLaunch {
                 persistence_target: acp_client_runtime::ProviderPersistenceTarget::Unspecified,
@@ -119,12 +111,15 @@ impl ExternalProviderLaunchBinding {
         self.provider
     }
 
+    /// The executable a built-in agent's settings entry without one starts.
+    #[must_use]
+    pub const fn default_executable(provider: ProviderKind) -> &'static str {
+        crate::built_in_provider_profile::built_in_provider_profile(provider).default_executable
+    }
+
     #[must_use]
     pub const fn command_flags(&self) -> (&'static str, &'static str) {
-        match self.provider {
-            ProviderKind::ClaudeCode => ("--claude-acp-executable", "--claude-acp-arguments"),
-            ProviderKind::Cursor => ("--cursor-acp-executable", "--cursor-acp-arguments"),
-        }
+        crate::built_in_provider_profile::built_in_provider_profile(self.provider).command_flags
     }
 }
 pub struct BackendSchemaEvidence<'a> {

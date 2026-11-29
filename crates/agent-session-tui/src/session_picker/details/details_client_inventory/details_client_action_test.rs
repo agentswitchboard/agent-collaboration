@@ -32,10 +32,7 @@ fn managed_binding() -> ProviderBindingIdentity {
 fn managed_binding_for(
     provider: collaboration_client::protocol::ProviderKind,
 ) -> ProviderBindingIdentity {
-    let endpoint = match provider {
-        collaboration_client::protocol::ProviderKind::Cursor => "cursor-local",
-        collaboration_client::protocol::ProviderKind::ClaudeCode => "claude-local",
-    };
+    let endpoint = provider.canonical_endpoint_id();
     serde_json::from_value(serde_json::json!({"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":endpoint},
         "bindingId":"actual-cursor-binding","runtime":{"provider":provider,"runtimeName":"fixture"},"transport":"stdioAcp",
         "generation":{"serviceEpoch":"00000000-0000-4000-8000-000000000002","generation":7},

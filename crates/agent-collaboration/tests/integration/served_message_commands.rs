@@ -104,6 +104,7 @@ async fn command(directory: &Path, caller: &str, arguments: &[&str]) -> std::pro
         .env("CLAUDE_CODE_SESSION_ID", caller)
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
         .output()
         .await
         .unwrap()

@@ -3,6 +3,7 @@
 use crate::ExternalProviderSupervisor;
 pub use crate::recipient_codex_inventory::CodexSessionInventory;
 pub use crate::recipient_terminal_inventory::ClaudeTerminalSessionInventory;
+use collaboration_protocol::ProviderKind;
 use collaboration_protocol::{EndpointId, EndpointRef, SessionRef, UuidIdentity};
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -19,8 +20,10 @@ const fn complete(at_least: usize) -> SessionInventoryAnswer {
     SessionInventoryAnswer::Complete(at_least)
 }
 
+/// The managed sessions of every built-in agent endpoint on this Host.
 pub struct ManagedProviderSessionInventory {
-    endpoints: [EndpointRef; 2],
+    /// Each built-in endpoint, with the source its evidence is reported as.
+    endpoints: Vec<(EndpointRef, SessionInventorySource)>,
     store: Option<Arc<Mutex<ProviderOperationStore>>>,
     supervisor: Option<Arc<ExternalProviderSupervisor>>,
 }
@@ -31,16 +34,22 @@ impl ManagedProviderSessionInventory {
         store: Option<Arc<Mutex<ProviderOperationStore>>>,
         supervisor: Option<Arc<ExternalProviderSupervisor>>,
     ) -> Result<Self, collaboration_protocol::IdentityError> {
-        let endpoints = [
-            EndpointRef {
-                service_id: service_id.clone(),
-                endpoint_id: EndpointId::try_from("claude-local".to_owned())?,
-            },
-            EndpointRef {
-                service_id,
-                endpoint_id: EndpointId::try_from("cursor-local".to_owned())?,
-            },
-        ];
+        let endpoints = ProviderKind::ALL
+            .into_iter()
+            .map(|provider| {
+                let endpoint = EndpointRef {
+                    service_id: service_id.clone(),
+                    endpoint_id: EndpointId::try_from(provider.canonical_endpoint_id().to_owned())?,
+                };
+                let source = match provider {
+                    ProviderKind::ClaudeCode => SessionInventorySource::ManagedClaude,
+                    ProviderKind::Cursor | ProviderKind::Antigravity => {
+                        SessionInventorySource::Independent
+                    }
+                };
+                Ok((endpoint, source))
+            })
+            .collect::<Result<Vec<_>, collaboration_protocol::IdentityError>>()?;
         Ok(Self {
             endpoints,
             store,
@@ -79,18 +88,21 @@ impl ManagedProviderSessionInventory {
         }
     }
 
-    fn endpoint_parts(&self, session_id: &SessionId) -> Option<[SessionInventoryPart<'_>; 2]> {
+    fn endpoint_parts(&self, session_id: &SessionId) -> Option<Vec<SessionInventoryPart<'_>>> {
         let session_id =
             collaboration_protocol::SessionId::try_from(session_id.as_str().to_owned()).ok()?;
-        let [claude, cursor] = &self.endpoints;
-        let target = |endpoint: &EndpointRef| SessionRef {
-            endpoint: endpoint.clone(),
-            session_id: session_id.clone(),
-        };
-        Some([
-            self.lookup_endpoint(target(claude), SessionInventorySource::ManagedClaude),
-            self.lookup_endpoint(target(cursor), SessionInventorySource::Independent),
-        ])
+        Some(
+            self.endpoints
+                .iter()
+                .map(|(endpoint, source)| {
+                    let target = SessionRef {
+                        endpoint: endpoint.clone(),
+                        session_id: session_id.clone(),
+                    };
+                    self.lookup_endpoint(target, *source)
+                })
+                .collect(),
+        )
     }
 }
 
@@ -100,11 +112,14 @@ impl SessionInventory for ManagedProviderSessionInventory {
         session_id: &'lookup SessionId,
     ) -> Pin<Box<dyn Future<Output = SessionInventoryAnswer> + Send + 'lookup>> {
         Box::pin(async move {
-            let Some([claude, cursor]) = self.endpoint_parts(session_id) else {
+            let Some(parts) = self.endpoint_parts(session_id) else {
                 return UNAVAILABLE;
             };
-            let (claude, cursor) = tokio::join!(claude.read, cursor.read);
-            claude.merge(cursor)
+            futures_util::future::join_all(parts.into_iter().map(|part| part.read))
+                .await
+                .into_iter()
+                .reduce(SessionInventoryAnswer::merge)
+                .unwrap_or(UNAVAILABLE)
         })
     }
 
@@ -114,7 +129,7 @@ impl SessionInventory for ManagedProviderSessionInventory {
         _deadline: Option<router_clock::ClockInstant>,
     ) -> Vec<SessionInventoryPart<'lookup>> {
         match self.endpoint_parts(session_id) {
-            Some(parts) => Vec::from(parts),
+            Some(parts) => parts,
             None => vec![SessionInventoryPart {
                 source: SessionInventorySource::ManagedClaude,
                 observed: UNAVAILABLE,
