@@ -1809,6 +1809,7 @@ dependencies = [
 name = "collaboration-client"
 version = "0.1.172"
 dependencies = [
+ "axum",
  "central-tool-port",
  "codex-acp-adapter",
  "codex-native-integration",
@@ -1817,8 +1818,10 @@ dependencies = [
  "collaboration-runtime",
  "collaboration-service",
  "futures-util",
+ "hegeltest",
  "http",
  "message-board",
+ "regex",
  "reqwest 0.12.28",
  "rmcp",
  "router-clock",
