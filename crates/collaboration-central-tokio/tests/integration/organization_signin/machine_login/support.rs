@@ -248,6 +248,10 @@ impl MachineFixture {
     pub async fn reopen(&mut self) -> Result<()> {
         self.inner.reopen().await
     }
+    /// One statement in the other organization's own store.
+    pub async fn execute_in_other_org(&self, sql: &'static str, args: Vec<SqlValue>) -> Result<()> {
+        self.inner.apply(OTHER_ORG, sql, args).await
+    }
     pub async fn other_org(&self) -> Result<()> {
         assert_eq!(
             self.inner

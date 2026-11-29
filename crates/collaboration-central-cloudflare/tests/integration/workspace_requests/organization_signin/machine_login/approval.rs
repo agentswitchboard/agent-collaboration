@@ -485,3 +485,41 @@ async fn approval_refuses_a_workspace_that_is_not_active_and_changes_nothing() -
     assert_eq!(reply["allowedWorkspaces"], json!([WORKSPACE]));
     f.close().await
 }
+
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "The refusal must name the workspace and leave every owning row unchanged."
+)]
+#[tokio::test]
+async fn approval_refuses_an_active_workspace_of_another_organization() -> Result<()> {
+    const FOREIGN_WORKSPACE: &str = "019f0000-0000-7000-8000-00000000bc05";
+    let f = MachineFixture::new().await?;
+    // Organizations are silos: a workspace active in another organization's
+    // own store cannot be allowed here.
+    f.other_org().await?;
+    f.execute_in_other_org(
+        "INSERT INTO directory_workspaces(workspace_id,name,state,created_at,updated_at) VALUES (?,'Foreign workspace','active','2030-03-17T17:46:40Z','2030-03-17T17:46:40Z')",
+        vec![text(FOREIGN_WORKSPACE)],
+    )
+    .await?;
+    let before = snapshot(&f).await?;
+    let request = approval(
+        0xc315,
+        INSTALLATION,
+        "Foreign workspace",
+        &[WORKSPACE, FOREIGN_WORKSPACE],
+        f.now(),
+    );
+    assert_eq!(
+        f.post(DEVICE, &request).await?,
+        (
+            200,
+            json!({"result":"refused","reason":{"kind":"unknownWorkspace"}})
+        )
+    );
+    assert!(
+        snapshot(&f).await? == before,
+        "a foreign workspace changed owning rows"
+    );
+    f.close().await
+}

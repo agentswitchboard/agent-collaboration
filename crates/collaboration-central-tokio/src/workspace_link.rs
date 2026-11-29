@@ -72,9 +72,10 @@ impl WorkspaceLink {
             .with_state(self.state.clone())
     }
 
-    /// Only the person link, for central's private sign-in socket: sign-in
-    /// forwards a person's admitted upgrade there, so people never reach a
-    /// public listener.
+    /// Only the person link, for central's private sign-in socket, where
+    /// sign-in forwards a person's admitted upgrade as Cloudflare's private
+    /// CENTRAL_LINK binding does. `router` still serves it on the public
+    /// listener too.
     pub fn person_link_router(&self) -> Router {
         Router::new()
             .route(

@@ -296,6 +296,25 @@ impl MachineFixture {
         self.inner.runtime().await;
         Ok(())
     }
+    /// One statement in the other organization's own store.
+    pub async fn execute_in_other_org(&self, sql: &'static str, args: Vec<SqlValue>) -> Result<()> {
+        let org = OTHER_ORG.to_owned().try_into()?;
+        let answer = self
+            .inner
+            .host
+            .central(&org)
+            .await
+            .run_batch(StatementBatch {
+                statements: vec![GuardedStatement {
+                    statement: Statement { sql, args },
+                    expect: RowExpectation::Any,
+                }],
+                alarm: AlarmUpdate::Unchanged,
+            })
+            .await?;
+        assert!(matches!(answer, BatchOutcome::Applied { .. }));
+        Ok(())
+    }
     pub async fn other_org(&self) -> Result<()> {
         let org = OTHER_ORG.to_owned().try_into()?;
         self.inner.host.central(&org).await;
