@@ -52,7 +52,8 @@ enum IncomingRequests {
     },
 }
 enum MachineRequestResult {
-    Reply(ReplyPayload),
+    // Boxed: a reply is far larger than the other outcomes.
+    Reply(Box<ReplyPayload>),
     AuthorityRefused(central_link_protocol::MachineLinkCloseCode),
     Unavailable,
 }
@@ -491,7 +492,7 @@ impl CentralObject {
                     .await?
                 {
                     MachineRequestResult::Reply(reply) => {
-                        self.send_reply_and_close_if_lapsed(&socket, &request, reply, None)
+                        self.send_reply_and_close_if_lapsed(&socket, &request, *reply, None)
                     }
                     // The request is answered before the close, as on the native host.
                     MachineRequestResult::AuthorityRefused(cause) => {
@@ -515,7 +516,7 @@ impl CentralObject {
                         .dispatch_machine_request(runtime.as_ref(), &attachment, request)
                         .await?
                     {
-                        MachineRequestResult::Reply(reply) => reply,
+                        MachineRequestResult::Reply(reply) => *reply,
                         MachineRequestResult::AuthorityRefused(cause) => {
                             lapsed = lapsed.or(Some(cause));
                             ReplyPayload::authority_refused(request.payload(), cause)
@@ -578,9 +579,9 @@ impl CentralObject {
         {
             Ok(caller) => caller,
             Err(reason) => {
-                return Ok(MachineRequestResult::Reply(
+                return Ok(MachineRequestResult::Reply(Box::new(
                     ReplyPayload::workspace_refused(request.payload(), reason),
-                ));
+                )));
             }
         };
         let result = match request.payload() {
@@ -594,7 +595,7 @@ impl CentralObject {
                 .map(ReplyPayload::Mail),
         };
         match result {
-            Ok(reply) => Ok(MachineRequestResult::Reply(reply)),
+            Ok(reply) => Ok(MachineRequestResult::Reply(Box::new(reply))),
             Err(ApplyingRequestFailure::Authority(cause)) => {
                 Ok(MachineRequestResult::AuthorityRefused(cause))
             }
