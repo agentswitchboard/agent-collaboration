@@ -442,13 +442,11 @@ async fn first_message_local(journey: FirstMessageCase) {
         move_clock(&clock, clock.wall_deadline(notice_mark));
         let notice = written.recv().await.unwrap();
         assert_eq!(notice.target(), recipient.address());
-        // The write's own outcome settles the handoff; wait only for that, then
-        // require the refusal, so a refusal kept local fails here instead of hanging.
+        // The offer follows the durable Writing claim, so the write's own outcome
+        // ends Writing; wait only for that, then require the refusal. Any other
+        // settled state, Waiting included, fails here instead of hanging.
         observe_handoff(&mut inbox, message_id, |state| {
-            !matches!(
-                state,
-                DirectHandoff::Waiting | DirectHandoff::Writing { .. }
-            )
+            !matches!(state, DirectHandoff::Writing { .. })
         })
         .await;
         let settled = handoff_row(&mut inbox, message_id).await.unwrap().handoff;

@@ -9,7 +9,7 @@ pub const ADDRESS_FORMAT: &str = "Use machineId and sessionId.";
 pub const MESSAGE_CLI_HELP: &str = "  message send --to PAIR_JSON --body TEXT [--request-id UUID] [--json]\n  message status --request-id UUID [--json]\n  message inbox [--limit N] [--json]\n";
 pub const MESSAGE_SEND_DESCRIPTION: &str = "Sends one direct message to an exact machineId and sessionId. Report your own harness session ID as callerSessionId. An outbox receipt confirms this Mac kept the write for a scheduled send.";
 pub const MESSAGE_STATUS_DESCRIPTION: &str = "Checks your original write by requestId. Report your own harness session ID as callerSessionId. A write accepted by central also shows the current delivery observation.";
-pub const MESSAGE_INBOX_DESCRIPTION: &str = "Lists your current direct messages, newest first (20 by default). A message that expired before its notice was offered to your session is not shown; one whose notice was offered stays. Reading does not mark a message seen. Report your own harness session ID as callerSessionId.";
+pub const MESSAGE_INBOX_DESCRIPTION: &str = "Lists your current direct messages, newest first (20 by default). Expired messages are hidden when they did not reach your session; messages already seen, or whose notice may have reached your session, stay readable. Reading does not mark a message seen. Report your own harness session ID as callerSessionId.";
 
 pub fn message_inbox_text(result: &MessageToolResult<MessageInboxPage>) -> String {
     let page = match result {
