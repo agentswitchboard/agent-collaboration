@@ -4,6 +4,7 @@
 use crate::api_test_harness::{
     ServedApi, TEST_PROTOCOL_VERSION, TEST_SERVICE_ID, api_config, test_identity,
 };
+use collaboration_protocol::McpEndpoint;
 use collaboration_protocol::{
     EndpointDescription, OBSERVATION_EVENT_NOTIFICATION, ProviderRequestedPolicy,
     ProviderWorkingDirectory, RouterAccess, SessionRef,
@@ -196,7 +197,9 @@ async fn a_bounded_observation_streams_each_event_while_the_call_is_open_on_both
     for (api, target) in [(&tcp, &over_tcp), (&unix, &over_unix)] {
         publish(&hub, target, "retained").await;
         let (events, mut streamed) = mpsc::unbounded_channel();
-        let client = api.client_with(ObservationEvents(events)).await;
+        let client = api
+            .client_with(McpEndpoint::Session, ObservationEvents(events))
+            .await;
         let peer = client.peer().clone();
 
         // Act: a call bounded at two events and thirty seconds.
@@ -324,7 +327,10 @@ async fn a_reader_that_stops_reading_neither_keeps_the_call_past_its_bound_nor_h
     });
 
     // Act: the reader sends the call and then reads nothing.
-    let client = UnixSocketHttpClient::new(socket.to_str().expect("socket path"), &api.url());
+    let client = UnixSocketHttpClient::new(
+        socket.to_str().expect("socket path"),
+        &api.url(McpEndpoint::Session),
+    );
     let request = ClientJsonRpcMessage::request(
         ClientRequest::CallToolRequest(CallToolRequest::new(
             CallToolRequestParams::new("events_observe")
@@ -336,7 +342,7 @@ async fn a_reader_that_stops_reading_neither_keeps_the_call_past_its_bound_nor_h
         &clock,
         "initial SSE headers",
         client.post_message(
-            Arc::from(api.url()),
+            Arc::from(api.url(McpEndpoint::Session)),
             request,
             None,
             None,
@@ -478,7 +484,9 @@ async fn native_codex_watch_preserves_its_result_and_notification_shape() {
     let config = api_config(identity.build(), directory.path());
     let api = ServedApi::unix(&config, &directory.path().join("api.sock"));
     let (events, mut streamed) = mpsc::unbounded_channel();
-    let client = api.client_with(ObservationEvents(events)).await;
+    let client = api
+        .client_with(McpEndpoint::Session, ObservationEvents(events))
+        .await;
     let args = json!({"target":{"endpoint":{"serviceId":TEST_SERVICE_ID,"endpointId":"codex-local"},
         "sessionId":"native-thread"},"timeoutSeconds":30,"maxEvents":1,"maxBytes":4096});
 
@@ -498,7 +506,7 @@ async fn native_codex_watch_preserves_its_result_and_notification_shape() {
     assert!(result.get("epoch").is_none());
     assert_eq!(notification, json!({"event":event,"cursor":null}));
     let shared: Value = serde_json::from_str(include_str!(
-        "mcp_server/snapshots/main_success_schemas.json"
+        "mcp_server/snapshots/session_success_schemas.json"
     ))
     .expect("shared tool result shapes");
     jsonschema::validator_for(&shared["events_observe"])
@@ -530,7 +538,9 @@ async fn an_earlier_stream_is_refused_on_the_current_host() {
     let config = api_config(identity.build(), directory.path());
     let api = ServedApi::unix(&config, &directory.path().join("api.sock"));
     let (events, mut streamed) = mpsc::unbounded_channel();
-    let client = api.client_with(ObservationEvents(events)).await;
+    let client = api
+        .client_with(McpEndpoint::Session, ObservationEvents(events))
+        .await;
     let args = json!({"target":target,"timeoutSeconds":1,"maxEvents":1,"maxBytes":4096});
     let first = observation_progress(
         &clock,

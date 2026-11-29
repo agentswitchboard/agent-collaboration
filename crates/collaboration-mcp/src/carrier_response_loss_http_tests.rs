@@ -1,6 +1,7 @@
 //! Carrier response loss through the stateless collaboration API: a lost or refused carrier
 //! answer keeps the known target and effect, and nothing is replayed.
 use crate::api_test_harness::{ServedApi, api_config};
+use collaboration_protocol::McpEndpoint;
 use futures_util::StreamExt;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde_json::{Value, json};
@@ -146,7 +147,7 @@ async fn run_stateless_mcp_resumed_prompt_after_load(load_error: Option<Value>) 
     let listener = ServedApi::tcp(&api_config((identity).build(), temporary.path())).await;
     let client = reqwest::Client::new();
     let response = client
-        .post(listener.url())
+        .post(listener.url(McpEndpoint::Session))
         .header(CONTENT_TYPE, "application/json")
         .header(ACCEPT, "application/json, text/event-stream")
         .header("mcp-protocol-version", "2025-11-25")
@@ -245,7 +246,7 @@ async fn stateless_http_observation_attach_failure_retains_target_and_pre_dispat
         .expect("endpoint directory");
     let listener = ServedApi::tcp(&api_config((identity).build(), temporary.path())).await;
     let client = reqwest::Client::new();
-    let response = client.post(listener.url()).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json, text/event-stream").header("mcp-protocol-version", "2025-11-25").json(&json!({
+    let response = client.post(listener.url(McpEndpoint::Session)).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json, text/event-stream").header("mcp-protocol-version", "2025-11-25").json(&json!({
         "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"events_observe","arguments":{"target":target,"timeoutSeconds":1,"maxEvents":1,"maxBytes":1}}
     })).send().await.expect("observation response");
     let body = protocol_response_json(response).await;
@@ -329,7 +330,7 @@ async fn stateless_http_observation_resume_response_loss_retains_target_and_unkn
     });
     let listener = ServedApi::tcp(&api_config((identity).build(), temporary.path())).await;
     let client = reqwest::Client::new();
-    let response = client.post(listener.url()).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json, text/event-stream").header("mcp-protocol-version", "2025-11-25").json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"events_observe","arguments":{"target":target,"timeoutSeconds":1,"maxEvents":1,"maxBytes":1}}})).send().await.expect("observation response");
+    let response = client.post(listener.url(McpEndpoint::Session)).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json, text/event-stream").header("mcp-protocol-version", "2025-11-25").json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"events_observe","arguments":{"target":target,"timeoutSeconds":1,"maxEvents":1,"maxBytes":1}}})).send().await.expect("observation response");
     let body = protocol_response_json(response).await;
     assert_eq!(body.pointer("/result/isError"), Some(&json!(true)));
     assert_eq!(
@@ -440,7 +441,7 @@ async fn run_stateless_mcp_create_response_loss(
     });
     let listener = ServedApi::tcp(&api_config((identity).build(), temporary.path())).await;
     let client = reqwest::Client::new();
-    let response = client.post(listener.url()).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json, text/event-stream").header("mcp-protocol-version", "2025-11-25").json(&json!({
+    let response = client.post(listener.url(McpEndpoint::Session)).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json, text/event-stream").header("mcp-protocol-version", "2025-11-25").json(&json!({
         "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"conversation_create","arguments":{
             "operationId":collaboration_protocol::OperationId::generate(),
             "endpoint":endpoint,"workingDirectory":temporary.path(),"fork":if fork { json!("fork-source") } else { Value::Null },

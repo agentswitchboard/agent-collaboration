@@ -301,7 +301,12 @@ function preparePlan(model: FixtureModels, url: string): JourneyPlan {
       serviceVersion: "test",
       machineLabel: "synthetic",
       routerProxyEndpoint: "http://127.0.0.1:1",
-      mcp: { url },
+      version: 4,
+      mcp: {
+        session: { transport: "streamableHttp", url: url + "/mcp/session" },
+        coordination: { transport: "streamableHttp", url: url + "/mcp/coordination" },
+        workspace: { transport: "streamableHttp", url: url + "/mcp/workspace" },
+      },
     }),
   );
   writeFileSync(join(evidence, "target-binding.json"), evidenceJson(target));
@@ -338,7 +343,7 @@ export async function runCallbackFixture(
     await once(server, "listening");
     const address = server.address();
     if (address === null || typeof address === "string") throw new Error("missing owned listener");
-    const plan = preparePlan(model, `http://127.0.0.1:${address.port}/mcp`);
+    const plan = preparePlan(model, `http://127.0.0.1:${address.port}`);
     const planPath = join(root, "plan.json");
     writeFileSync(planPath, evidenceJson(plan));
     const result = await driver(plan, planPath);

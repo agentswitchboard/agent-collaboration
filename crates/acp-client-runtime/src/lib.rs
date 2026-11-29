@@ -105,6 +105,7 @@ mod public_type_exports_test;
 mod test_behavior;
 
 pub use acp_protocol_version::AcpProtocolVersion;
+mod mcp_http_server;
 pub use agent_session_client::*;
 pub(crate) use approval_presentation::reviewed_approval_fields;
 pub use approval_turn_cancellation::{
@@ -119,6 +120,7 @@ pub use interaction_port::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use interaction_port::{FixtureCancellation, InteractionPort};
+pub use mcp_http_server::McpHttpServer;
 pub use permission_mode_plan::{
     AUTO_PERMISSION_MODE, AutoPermissionMode, AutoRealization, PermissionModePlan,
     PermissionModeReason, PermissionModeRefusal, PermissionModeReport, RequestedPermissionMode,

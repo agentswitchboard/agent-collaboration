@@ -67,7 +67,13 @@ impl PreparedTailscaleExposure {
             let after = read_serve_status(&self.command).await?;
             let session_id =
                 after.owned_session(node_name, https_port, &format!("http://{backend}"))?;
-            let url = format!("https://{node_name}:{https_port}/mcp");
+            // Serve proxies the whole listener (`--set-path=/`), so all three endpoints are
+            // reachable on the tailnet. The one URL it publishes is the session endpoint's:
+            // its consumer is remote session inventory and control, which use session tools.
+            let url = format!(
+                "https://{node_name}:{https_port}{}",
+                collaboration_protocol::SESSION_MCP_PATH
+            );
             tokio::select! {
                 ready = mcp_readiness::verify(backend, &self.authority, service_id, service_epoch) => ready?,
                 failure = process.failure() => return Err(failure),

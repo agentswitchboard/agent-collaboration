@@ -1,14 +1,41 @@
 //! MCP transport for the Central-backed tools: decode the input, call the link family, and
 //! convert its one result. Only a success is an MCP success; every other answer is a tool
 //! error carrying the same typed output and text.
-use collaboration_protocol::link_tool_result::{
-    LinkRefusal, LinkToolArguments, LinkToolOutput, LinkToolResult, RemovedField,
-};
-use collaboration_protocol::workspace_tools::{THREAD_SHOW_DESCRIPTION, ThreadShowArguments};
+use std::future::Future;
+
+use central_tool_port::LinkRefusal;
 use collaboration_service::collaboration_application::link_answers::link_tool_output;
 use rmcp::{handler::server::tool::schema_for_type, model::ContentBlock, schemars};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use switchboard_workspace_ports::inbox_tools::{
+    INBOX_ACKNOWLEDGE_DESCRIPTION, INBOX_FETCH_DESCRIPTION, InboxAcknowledgeArguments,
+    InboxFetchArguments,
+};
+use switchboard_workspace_ports::link_tool_result::{
+    LinkToolArguments, LinkToolOutput, LinkToolResult,
+};
+use switchboard_workspace_ports::outgoing_write_tools::{
+    REQUEST_STATUS_DESCRIPTION, RequestStatusArguments,
+};
+use switchboard_workspace_ports::thread_write_tools::{
+    THREAD_CREATE_DESCRIPTION, THREAD_JOIN_DESCRIPTION, THREAD_LEAVE_DESCRIPTION,
+    THREAD_POST_DESCRIPTION, THREAD_RESOLVE_DESCRIPTION, ThreadCreateArguments,
+    ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
+};
+use switchboard_workspace_ports::work_trail_write_tools::{
+    WORK_TRAIL_ADD_DESCRIPTION, WorkTrailAddArguments,
+};
+use switchboard_workspace_ports::workspace_list_tools::{
+    AREA_LIST_DESCRIPTION, AreaListArguments, POST_LIST_DESCRIPTION, POST_SEARCH_DESCRIPTION,
+    PostListArguments, PostSearchArguments, THREAD_LIST_DESCRIPTION, ThreadListArguments,
+    WORK_TRAIL_SHOW_DESCRIPTION, WORKSPACE_LIST_DESCRIPTION, WorkTrailShowArguments,
+    WorkspaceListArguments,
+};
+use switchboard_workspace_ports::workspace_tools::{
+    POST_SHOW_DESCRIPTION, PROJECT_SHOW_DESCRIPTION, PostShowArguments, ProjectShowArguments,
+    THREAD_SHOW_DESCRIPTION, ThreadShowArguments,
+};
 
 use super::{
     CallToolResult, CollaborationMcpServer, McpToolOutput, Parameters, tool, tool_router,
@@ -22,14 +49,179 @@ impl CollaborationMcpServer {
         &self,
         Parameters(input): Parameters<DecodedLinkInput<ThreadShowArguments>>,
     ) -> CallToolResult {
-        let output = match input.0 {
-            Ok(input) => self.application.link_tools().show_thread(input).await,
-            Err(code) => link_tool_output(LinkToolResult::Refused { code }),
-        };
-        link_tool_call_result(&output)
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.show_thread(input)).await
+    }
+
+    #[tool(name = "project_show", description = PROJECT_SHOW_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn project_show(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ProjectShowArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.show_project(input)).await
+    }
+
+    #[tool(name = "post_show", description = POST_SHOW_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn post_show(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<PostShowArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.show_post(input)).await
+    }
+
+    #[tool(name = "thread_list", description = THREAD_LIST_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn thread_list(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ThreadListArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.list_threads(input)).await
+    }
+
+    #[tool(name = "post_list", description = POST_LIST_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn post_list(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<PostListArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.list_posts(input)).await
+    }
+
+    #[tool(name = "post_search", description = POST_SEARCH_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn post_search(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<PostSearchArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.search_posts(input)).await
+    }
+
+    #[tool(name = "work_trail_show", description = WORK_TRAIL_SHOW_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn work_trail_show(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<WorkTrailShowArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.show_work_trail(input)).await
+    }
+
+    #[tool(name = "thread_resolve", description = THREAD_RESOLVE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn thread_resolve(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ThreadResolveArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.resolve_thread(input)).await
+    }
+
+    #[tool(name = "thread_leave", description = THREAD_LEAVE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn thread_leave(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ThreadLeaveArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.leave_thread(input)).await
+    }
+
+    #[tool(name = "workspace_list", description = WORKSPACE_LIST_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn workspace_list(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<WorkspaceListArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.list_workspaces(input)).await
+    }
+
+    #[tool(name = "thread_post", description = THREAD_POST_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn thread_post(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ThreadPostArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.post_to_thread(input)).await
+    }
+
+    #[tool(name = "thread_create", description = THREAD_CREATE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn thread_create(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ThreadCreateArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.create_thread(input)).await
+    }
+
+    #[tool(name = "thread_join", description = THREAD_JOIN_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn thread_join(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ThreadJoinArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.join_thread(input)).await
+    }
+
+    #[tool(name = "work_trail_add", description = WORK_TRAIL_ADD_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn work_trail_add(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<WorkTrailAddArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.add_work_trail_entry(input)).await
+    }
+
+    #[tool(name = "inbox_fetch", description = INBOX_FETCH_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn inbox_fetch(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<InboxFetchArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.fetch_inbox(input)).await
+    }
+
+    #[tool(name = "inbox_acknowledge", description = INBOX_ACKNOWLEDGE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn inbox_acknowledge(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<InboxAcknowledgeArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.acknowledge_inbox(input)).await
+    }
+
+    #[tool(name = "area_list", description = AREA_LIST_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn area_list(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<AreaListArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.list_areas(input)).await
+    }
+
+    #[tool(name = "request_status", description = REQUEST_STATUS_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn request_status(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<RequestStatusArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.request_status(input)).await
     }
 }
 
+/// Runs the tool on decoded input, or words the decoding refusal, then converts the answer.
+async fn answer<Arguments, Call, Answer>(
+    input: DecodedLinkInput<Arguments>,
+    call: Call,
+) -> CallToolResult
+where
+    Call: FnOnce(Arguments) -> Answer,
+    Answer: Future<Output = LinkToolOutput>,
+{
+    let output = match input.0 {
+        Ok(input) => call(input).await,
+        Err(code) => link_tool_output(LinkToolResult::Refused { code }),
+    };
+    link_tool_call_result(&output)
+}
 /// The one converter every Central-backed tool's answer goes through.
 fn link_tool_call_result(output: &LinkToolOutput) -> CallToolResult {
     let Ok(structured) = serde_json::to_value(output) else {
@@ -62,19 +254,37 @@ impl<'de, Arguments: LinkToolArguments> Deserialize<'de> for DecodedLinkInput<Ar
     fn deserialize<Decoder: Deserializer<'de>>(decoder: Decoder) -> Result<Self, Decoder::Error> {
         let value = Value::deserialize(decoder)?;
         Ok(Self(Arguments::deserialize(&value).map_err(|_| {
-            removed_input::<Arguments>(&value).map_or(LinkRefusal::InvalidArguments, |field| {
+            Arguments::removed_input(&value).map_or(LinkRefusal::InvalidArguments, |field| {
                 LinkRefusal::RemovedInput { field }
             })
         })))
     }
 }
 
-fn removed_input<Arguments: LinkToolArguments>(value: &Value) -> Option<RemovedField> {
-    Arguments::REMOVED_INPUTS
-        .iter()
-        .find_map(|(name, field)| value.get(name).map(|_| *field))
-}
-
+#[cfg(test)]
+#[path = "link_tools_board_test.rs"]
+mod board_tests;
+#[cfg(test)]
+#[path = "link_tools_list_test.rs"]
+mod list_tests;
+#[cfg(test)]
+#[path = "link_tools_outgoing_test.rs"]
+mod outgoing_tests;
+#[cfg(test)]
+#[path = "link_tools_show_test.rs"]
+mod show_tests;
+#[cfg(test)]
+#[path = "link_tools_test_fixture.rs"]
+mod test_fixture;
 #[cfg(test)]
 #[path = "link_tools_test.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "link_tools_work_trail_test.rs"]
+mod work_trail_tests;
+#[cfg(test)]
+#[path = "link_tools_workspace_test.rs"]
+mod workspace_tests;
+#[cfg(test)]
+#[path = "link_tools_write_test.rs"]
+mod write_tests;

@@ -37,9 +37,12 @@ use workspace_model::{
     central_mail::{CentralMailAnswer, CentralMailResult},
 };
 
-use super::message_unit_fixture::{
-    EPOCH, FixtureDiscovery, FixtureRefresh, KnownRecipient, RecordCustody, enroll,
-    grant_at_central, open_store,
+use super::message_unit_fixture::grant_at_central;
+use switchboard_machine_enrollment_store::test_support::{
+    open_fixture_store, write_fixture_enrollment,
+};
+use switchboard_message_system::test_support::{
+    EPOCH, FixtureDiscovery, FixtureRefresh, KnownRecipient, RecordCustody,
 };
 
 #[tokio::test]
@@ -54,8 +57,8 @@ async fn live_enrollment_sends_through_central_restarts_and_drains_in_order() {
     let machine_id = load_or_create_machine_id(&root, clock.utc_now().timestamp_millis())
         .await
         .unwrap();
-    let store = open_store(&root, machine_id.clone(), clock.clone()).await;
-    let writer = open_store(&root, machine_id.clone(), clock.clone()).await;
+    let store = open_fixture_store(&root, machine_id.clone(), clock.clone()).await;
+    let writer = open_fixture_store(&root, machine_id.clone(), clock.clone()).await;
     let (enrollment_id, bearer) = grant_at_central(
         &central,
         &machine_id,
@@ -104,7 +107,7 @@ async fn live_enrollment_sends_through_central_restarts_and_drains_in_order() {
     clock
         .not_due_check_now(clock.monotonic_now().after(poll))
         .await;
-    enroll(
+    write_fixture_enrollment(
         &writer,
         machine_id.clone(),
         central.organization_id.as_str().parse().unwrap(),

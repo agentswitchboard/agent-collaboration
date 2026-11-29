@@ -2,7 +2,7 @@
 //!
 //! The client's own handling of malformed results, lost responses and published rejections is
 //! proved against this endpoint: each `tools/call` the client makes surfaces as one
-//! [`ScriptedCall`] the test answers, fails, or abandons. A version 3 manifest names the socket,
+//! [`ScriptedCall`] the test answers, fails, or abandons. A version 4 manifest names the socket,
 //! so the client connects exactly as it does to a Host.
 // Each test crate that includes this module uses only part of it.
 
@@ -57,13 +57,13 @@ impl ScriptedApi {
         let directory = tempfile::tempdir()?;
         let listener = UnixListener::bind(directory.path().join("control.sock"))?;
         let manifest = json!({
-            "version": 3,
+            "version": 4,
             "serviceId": SCRIPTED_SERVICE_ID,
             "serviceEpoch": SCRIPTED_SERVICE_EPOCH,
             "machineLabel": "fixture-host",
             "serviceVersion": env!("CARGO_PKG_VERSION"),
             "api": {"transport": "streamableHttpUnix", "path": "control.sock"},
-            "mcp": {"transport": "streamableHttp", "url": "http://127.0.0.1:0/mcp"}
+            "mcp": {"session":{"transport":"streamableHttp","url":"http://127.0.0.1:0/mcp/session"},"coordination":{"transport":"streamableHttp","url":"http://127.0.0.1:0/mcp/coordination"},"workspace":{"transport":"streamableHttp","url":"http://127.0.0.1:0/mcp/workspace"}}
         });
         std::fs::write(
             directory.path().join("service.json"),

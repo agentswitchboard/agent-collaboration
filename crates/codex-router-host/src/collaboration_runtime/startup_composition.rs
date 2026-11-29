@@ -197,13 +197,16 @@ impl CollaborationRuntime {
         let collaboration_api =
             BoundCollaborationApi::bind(inputs.mcp_bind, proxy_authority).await?;
         let exposure_backend = collaboration_api.local_address();
-        let mcp_url = collaboration_api.url();
+        let mcp_selectors = collaboration_api.mcp_selectors();
+        // Every harness gets all three endpoints until a client's configuration narrows it.
+        let harness_mcp_servers =
+            crate::provider_mcp_servers::HarnessMcpEndpoints::default().servers(&mcp_selectors);
         let startup = crate::provider_startup_composition::compose_provider_startup(
             provider_launches,
             provider_store.clone(),
             &service_id,
             &service_epoch,
-            &mcp_url,
+            &harness_mcp_servers,
             inputs
                 .directory
                 .parent()
@@ -454,10 +457,7 @@ impl CollaborationRuntime {
                     transport: collaboration_protocol::ApiTransport::StreamableHttpUnix,
                     path: collaboration_protocol::ApiSocketPath::ServiceSocket,
                 },
-                mcp: collaboration_protocol::McpSelector {
-                    transport: collaboration_protocol::McpTransport::StreamableHttp,
-                    url: mcp_url,
-                },
+                mcp: mcp_selectors,
                 native_schema_digest: native_digest.clone(),
                 router_proxy_endpoint,
             },
@@ -517,7 +517,7 @@ impl CollaborationRuntime {
                         Arc::new(front.clone()),
                         worker_clock.clone(),
                     ),
-                    LinkToolOperations::new(admission, Arc::new(front)),
+                    LinkToolOperations::new(admission, Arc::new(front), worker_clock.clone()),
                 )
             }
             None => (

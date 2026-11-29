@@ -1,0 +1,10 @@
+//! The workspace and board tool contracts: each Central-backed tool's arguments, the inputs it
+//! refuses as removed, and the one result every such tool returns, shared by the MCP server,
+//! the CLI and the collaboration application.
+pub mod inbox_tools;
+pub mod link_tool_result;
+pub mod outgoing_write_tools;
+pub mod thread_write_tools;
+pub mod work_trail_write_tools;
+pub mod workspace_list_tools;
+pub mod workspace_tools;

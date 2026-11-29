@@ -1,13 +1,11 @@
 use std::collections::{BTreeSet, HashSet};
 
-use collaboration_protocol::central_tool_port::{
-    CentralMailRefusal, CentralMailResult, RefusalReason, WorkspaceResult,
-};
-use collaboration_protocol::link_tool_result::{
-    InvalidRequestReason, LinkRefusal, LinkToolResult, MessageCallerRefusal, MessageFrontRefusal,
-    RemovedField,
+use central_tool_port::{
+    CentralMailRefusal, CentralMailResult, InvalidRequestReason, LinkRefusal, MessageCallerRefusal,
+    MessageFrontRefusal, RefusalReason, RemovedField, WorkspaceResult,
 };
 use serde_json::{Value, json};
+use switchboard_workspace_ports::link_tool_result::{LinkToolOutput, LinkToolResult};
 
 use super::{
     Wording, link_tool_output, mail_result_wording, refusal_wording, workspace_result_wording,
@@ -101,6 +99,10 @@ fn every_link_refusal() -> Vec<LinkRefusal> {
         RemovedField::IncludeRedacted,
         RemovedField::ProjectQualifier,
         RemovedField::ProtocolVersion,
+        RemovedField::ProjectPostScope,
+        RemovedField::RangeTop,
+        RemovedField::ActingFor,
+        RemovedField::AfterLeave,
     ]
     .map(|field| LinkRefusal::RemovedInput { field });
     let callers = [
@@ -127,6 +129,7 @@ fn every_link_refusal() -> Vec<LinkRefusal> {
         LinkRefusal::OutboxUnavailable,
         LinkRefusal::RequestIdConflict,
         LinkRefusal::InvalidArguments,
+        LinkRefusal::RequestIdUnavailable,
     ]
     .into_iter()
     .chain(invalid)
@@ -198,7 +201,7 @@ fn every_router_refusal_and_lost_answer_names_its_state_and_a_next_step() {
     let refusals = every_link_refusal();
     assert_eq!(
         distinct_values(&refusals),
-        31,
+        36,
         "one sample per Router refusal"
     );
     let unanswered = [
@@ -246,7 +249,7 @@ fn thread_show_answer(me: Value) -> LinkToolResult {
             "kind":"item","item":{"kind":"thread","item":{
                 "thread":{"threadId":ID,"areaId":OTHER_ID,"title":"Release checklist",
                     "creator":"019a0000-0000-7000-8000-000000000043","state":"resolved"},
-                "me":me}}}}}}),
+                "me":me,"observed_through":0}}}}}}),
         ),
     }
 }
@@ -288,4 +291,243 @@ fn a_shown_thread_is_stated_one_fact_per_line_with_the_caller_s_standing_when_re
         "{unread:?}"
     );
     assert!(with_me.result.succeeded() && without_me.result.succeeded());
+}
+
+fn shown(item: Value) -> LinkToolResult {
+    LinkToolResult::Answered {
+        reply: decode(
+            json!({"kind":"workspace","reply":{"actors":[],"result":{"kind":"done",
+            "answer":{"kind":"item","item":item}}}}),
+        ),
+    }
+}
+
+#[test]
+fn a_shown_project_states_title_status_ids_lead_then_its_description() {
+    // Arrange
+    let statuses = [
+        ("backlog", "backlog"),
+        ("open", "open"),
+        ("onHold", "on hold"),
+        ("closed", "closed"),
+    ];
+
+    for (stored, worded) in statuses {
+        // Act
+        let output = link_tool_output(shown(json!({"kind":"project","item":{
+            "projectId":ID,"areaId":OTHER_ID,"title":"Router release",
+            "description":"Two lines\nof scope","status":stored,
+            "lead":"019a0000-0000-7000-8000-000000000043"}})));
+
+        // Assert
+        assert_eq!(
+            output.text,
+            format!(
+                "Project: Router release\nStatus: {worded}\nProject ID: {ID}\nArea ID: {OTHER_ID}\nLead: 019a0000-0000-7000-8000-000000000043\nDescription: Two lines\nof scope"
+            )
+        );
+        assert!(output.result.succeeded());
+    }
+}
+
+#[test]
+fn a_shown_post_states_its_ids_author_addressees_then_its_text() {
+    // Arrange
+    let post = |addressees: Value| {
+        shown(
+            json!({"kind":"post","item":{"postId":ID,"threadId":OTHER_ID,
+            "author":"019a0000-0000-7000-8000-000000000043","body":"Looks good","addressees":addressees}}),
+        )
+    };
+    let every_addressee = json!([
+        {"kind":"actor","actorIdentityId":"019a0000-0000-7000-8000-000000000044"},
+        {"kind":"projectRole","projectId":ID,"role":"advisor"},
+        {"kind":"deliverableRole","deliverableId":OTHER_ID,"role":"verifier"},
+    ]);
+
+    // Act
+    let unaddressed = link_tool_output(post(json!([])));
+    let addressed = link_tool_output(post(every_addressee));
+
+    // Assert
+    let head = format!(
+        "Post ID: {ID}\nThread ID: {OTHER_ID}\nAuthor: 019a0000-0000-7000-8000-000000000043"
+    );
+    assert_eq!(unaddressed.text, format!("{head}\nText: Looks good"));
+    assert_eq!(
+        addressed.text,
+        format!(
+            "{head}\nAddressed to: actor 019a0000-0000-7000-8000-000000000044; advisor of project {ID}; verifier of deliverable {OTHER_ID}\nText: Looks good"
+        )
+    );
+}
+
+fn page(items: Value, next_cursor: Value) -> LinkToolResult {
+    LinkToolResult::Answered {
+        reply: decode(
+            json!({"kind":"workspace","reply":{"actors":[],"result":{"kind":"done",
+            "answer":{"kind":"page","items":items,"nextCursor":next_cursor}}}}),
+        ),
+    }
+}
+
+#[test]
+fn a_page_counts_its_items_states_each_and_says_how_to_continue() {
+    // Arrange
+    let thread = |title: &str| {
+        json!({"kind":"thread","item":{"thread":{"threadId":ID,"areaId":OTHER_ID,
+            "title":title,"creator":OTHER_ID,"state":"open"},"me":null,"observed_through":0}})
+    };
+    let thread_text = |title: &str| {
+        format!(
+            "Thread: {title}\nState: open\nThread ID: {ID}\nArea ID: {OTHER_ID}\nCreated by: {OTHER_ID}"
+        )
+    };
+
+    // Act
+    let two = link_tool_output(page(
+        json!([thread("First"), thread("Second")]),
+        json!({"order":"oldestFirst","position":12}),
+    ));
+    let last = link_tool_output(page(json!([thread("Only")]), Value::Null));
+    let empty = link_tool_output(page(json!([]), Value::Null));
+
+    // Assert
+    assert_eq!(
+        two.text,
+        format!(
+            "Items on this page: 2\n\n{}\n\n{}\n\nNext page: pass cursor {{\"order\":\"oldestFirst\",\"position\":12}}",
+            thread_text("First"),
+            thread_text("Second")
+        )
+    );
+    assert_eq!(
+        last.text,
+        format!(
+            "Items on this page: 1\n\n{}\n\nNo more items",
+            thread_text("Only")
+        )
+    );
+    assert_eq!(empty.text, "Items on this page: 0\n\nNo more items");
+    assert!(two.result.succeeded() && empty.result.succeeded());
+}
+
+#[test]
+fn a_work_log_entry_states_its_ids_category_standing_deliverable_tags_then_its_text() {
+    // Arrange
+    let entry = |category: &str, standing: Value, deliverable: Value, tags: Value| {
+        shown(
+            json!({"kind":"workLogEntry","item":{"entryId":ID,"projectId":OTHER_ID,
+            "author":"019a0000-0000-7000-8000-000000000043","body":"Picked option B","tags":tags,
+            "category":category,"standing":standing,"deliverableId":deliverable}}),
+        )
+    };
+    let head = format!(
+        "Work log entry ID: {ID}\nProject ID: {OTHER_ID}\nAuthor: 019a0000-0000-7000-8000-000000000043"
+    );
+
+    // Act
+    let current = link_tool_output(entry(
+        "decisionOwner",
+        json!({"state":"current"}),
+        json!(OTHER_ID),
+        json!(["decision", "release"]),
+    ));
+    let superseded = link_tool_output(entry(
+        "log",
+        json!({"state":"superseded","by":OTHER_ID}),
+        Value::Null,
+        json!([]),
+    ));
+
+    // Assert
+    assert_eq!(
+        current.text,
+        format!(
+            "{head}\nCategory: decision by the owner\nStanding: current\nDeliverable ID: {OTHER_ID}\nTags: decision, release\nText: Picked option B"
+        )
+    );
+    assert_eq!(
+        superseded.text,
+        format!(
+            "{head}\nCategory: log\nStanding: superseded by entry {OTHER_ID}\nTags: none\nText: Picked option B"
+        )
+    );
+}
+
+fn done(answer: Value) -> LinkToolResult {
+    LinkToolResult::Answered {
+        reply: decode(
+            json!({"kind":"workspace","reply":{"actors":[],"result":{"kind":"done",
+            "answer":answer}}}),
+        ),
+    }
+}
+
+#[test]
+fn an_applied_write_states_what_changed_and_its_change_position() {
+    // Arrange
+    let thread = json!({"kind":"thread","id":ID});
+
+    // Act
+    let updated = link_tool_output(done(json!({"kind":"updated","item":thread,"position":12})));
+    let created = link_tool_output(done(json!({"kind":"created","item":thread,"position":3})));
+    let removed = link_tool_output(done(json!({"kind":"removed","item":thread,"position":4})));
+    let unchanged = link_tool_output(done(json!({"kind":"unchanged","item":thread})));
+
+    // Assert
+    assert_eq!(updated.text, format!("Updated: thread {ID}\nChange: 12"));
+    assert_eq!(created.text, format!("Created: thread {ID}\nChange: 3"));
+    assert_eq!(removed.text, format!("Removed: thread {ID}\nChange: 4"));
+    assert_eq!(
+        unchanged.text,
+        format!("Unchanged: thread {ID} was already in that state")
+    );
+    assert!(updated.result.succeeded() && unchanged.result.succeeded());
+}
+
+#[test]
+fn a_workspace_states_its_name_state_id_then_its_description_when_it_has_one() {
+    // Arrange
+    let workspace = |description: &str| {
+        shown(
+            json!({"kind":"workspace","item":{"workspaceId":ID,"name":"Operations",
+            "description":description,"state":"active"}}),
+        )
+    };
+
+    // Act
+    let described = link_tool_output(workspace("Shared runbooks"));
+    let bare = link_tool_output(workspace(""));
+
+    // Assert
+    let head = format!("Workspace: Operations\nState: active\nWorkspace ID: {ID}");
+    assert_eq!(
+        described.text,
+        format!("{head}\nDescription: Shared runbooks")
+    );
+    assert_eq!(bare.text, head);
+}
+
+#[test]
+fn every_removed_input_refusal_is_the_same_output_the_command_line_prints() {
+    // Arrange
+    let removed = every_link_refusal()
+        .into_iter()
+        .filter_map(|code| match code {
+            LinkRefusal::RemovedInput { field } => Some(field),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(removed.len(), 7, "one sample per removed field");
+
+    for field in removed {
+        // Act
+        let tool = link_tool_output(LinkToolResult::Refused {
+            code: LinkRefusal::RemovedInput { field },
+        });
+
+        // Assert
+        assert_eq!(tool, LinkToolOutput::removed_input(field), "{field:?}");
+    }
 }

@@ -13,7 +13,7 @@ fn review_fork_destination_aliases_use_captured_service_not_display_label() {
     use crate::session_picker::fork::picker_fork_confirmation::ForkConfirmation;
     let mut request = picker_request();
     let registry=agent_session_inventory::sessions::router_connection_registry::RouterConnectionRegistry::parse(&json!({"version":1,"routers":[
-        {"name":"Chosen alias","connection":{"kind":"remote","serviceId":"00000000-0000-4000-8000-000000000001","mcpUrl":"https://fixture.invalid/mcp"}},
+        {"name":"Chosen alias","connection":{"kind":"remote","serviceId":"00000000-0000-4000-8000-000000000001","mcpUrl":"https://fixture.invalid/mcp/session"}},
         {"name":"Also same source","connection":{"kind":"remote","serviceId":"00000000-0000-4000-8000-000000000001","mcpUrl":"https://fixture.invalid/alias"}},
         {"name":"Decorated source","connection":{"kind":"remote","serviceId":"00000000-0000-4000-8000-000000000002","mcpUrl":"https://fixture.invalid/other"}}
     ]}).to_string()).unwrap();
@@ -83,7 +83,7 @@ fn named_request() -> SessionsPickerRequest {
     request.router_registry = RouterRegistryRead::Ready(
         agent_session_inventory::sessions::router_connection_registry::RouterConnectionRegistry::parse(
             r#"{"version":1,"routers":[{"name":"Sunbook","connection":{"kind":"remote",
-            "serviceId":"00000000-0000-4000-8000-000000000001","mcpUrl":"https://machine.example.invalid/mcp"}}]}"#,
+            "serviceId":"00000000-0000-4000-8000-000000000001","mcpUrl":"https://machine.example.invalid/mcp/session"}}]}"#,
         ).unwrap(),
     );
     request

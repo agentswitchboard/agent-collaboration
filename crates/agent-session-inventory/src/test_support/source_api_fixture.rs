@@ -220,8 +220,14 @@ impl SourceApiFixture {
             api,
             shutdown.clone(),
         ));
+        // A configured source's one stored URL is the session endpoint's, which serves the
+        // inventory and control tools it reads.
+        let session_url = format!(
+            "http://{address}{}",
+            collaboration_client::protocol::SESSION_MCP_PATH
+        );
         let recorder = recorded_api_listener::RecordedApiListener::start(
-            format!("http://{address}/mcp"),
+            session_url.clone(),
             shutdown.clone(),
         )
         .await
@@ -229,7 +235,7 @@ impl SourceApiFixture {
         Self {
             _root: root,
             url: recorder.url.clone().expect("TCP fixture publishes a URL"),
-            direct_api_url: format!("http://{address}/mcp"),
+            direct_api_url: session_url,
             endpoint,
             shutdown,
             task,

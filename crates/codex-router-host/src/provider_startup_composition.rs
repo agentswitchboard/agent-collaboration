@@ -66,7 +66,7 @@ pub(crate) async fn compose_provider_startup(
     store: Option<Arc<Mutex<ProviderOperationStore>>>,
     service_id: &UuidIdentity,
     service_epoch: &UuidIdentity,
-    mcp_url: &str,
+    mcp_servers: &[acp_client_runtime::McpHttpServer],
     scratch_root: Option<std::path::PathBuf>,
     hook_directory: Option<std::path::PathBuf>,
     clock: Arc<dyn router_clock::RuntimeClock>,
@@ -189,8 +189,7 @@ pub(crate) async fn compose_provider_startup(
                 let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
                     launch,
                     provider_model_picker(binding.provider),
-                    "router-collaboration",
-                    mcp_url.to_owned(),
+                    mcp_servers.to_vec(),
                     Arc::clone(hub.as_ref().ok_or_else(|| {
                         io::Error::other("provider Session hub unavailable for configured launch")
                     })?),

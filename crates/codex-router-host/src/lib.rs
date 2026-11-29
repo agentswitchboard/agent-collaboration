@@ -110,6 +110,7 @@ pub use router_settings::{
     ROUTER_SETTINGS_FILE_NAME, RouterSettingsError, RouterSettingsSection,
     load_or_create_provider_settings, read_router_settings_section_json, router_settings_path,
 };
+mod provider_mcp_servers;
 mod provider_startup_composition;
 pub use provider_startup_composition::ExternalProviderStartup;
 mod provider_operation_settlement;

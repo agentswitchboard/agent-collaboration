@@ -118,7 +118,7 @@ pub(crate) fn apply_storyboard_variant(
                 let mut registry = agent_session_inventory::sessions::router_connection_registry::RouterConnectionRegistry::parse(
                     &serde_json::json!({"version":1,"routers":[{
                         "name":name,"connection":{"kind":"remote","serviceId":service,
-                        "mcpUrl":"https://fixture.example.invalid/mcp",
+                        "mcpUrl":"https://fixture.example.invalid/mcp/session",
                         "nativeCodex":{"address":"wss://fixture.example.invalid:443/"}},
                         "defaultRemoteCwd":"/repo/project-a"
                     }]}).to_string(),

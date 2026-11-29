@@ -65,7 +65,7 @@ async fn live_current_source_catalog_is_accepted_by_cursor_and_claude() {
         cursor_project.join(".cursor/mcp.json"),
         serde_json::to_vec(&json!({
             "mcpServers": {
-                "agent-collaboration-current-source": {"url": manifest.mcp.url}
+                "agent-collaboration-current-source": {"url": manifest.mcp.session.url}
             }
         }))
         .expect("Cursor config JSON"),
@@ -114,7 +114,7 @@ async fn live_current_source_catalog_is_accepted_by_cursor_and_claude() {
             "--transport",
             "http",
             "agent-collaboration-current-source",
-            &manifest.mcp.url,
+            &manifest.mcp.session.url,
         ])
         .env("HOME", &claude_home);
     let claude_add = bounded_client_output(claude_add_command, "Claude MCP add").await;
@@ -197,7 +197,14 @@ async fn live_provider_create_and_prompt_through_stateless_http() {
     )
     .expect("typed service manifest");
     let client = reqwest::Client::new();
-    let inventory = call_tool(&client, &manifest.mcp.url, 2, "endpoints_list", json!({})).await;
+    let inventory = call_tool(
+        &client,
+        &manifest.mcp.session.url,
+        2,
+        "endpoints_list",
+        json!({}),
+    )
+    .await;
     let endpoints = inventory["result"]["structuredContent"]["endpoints"]
         .as_array()
         .expect("endpoint inventory");
@@ -221,10 +228,11 @@ async fn live_provider_create_and_prompt_through_stateless_http() {
     let generation = json!({"serviceEpoch":inventory["result"]["structuredContent"]["serviceEpoch"],"generation":generation_number});
     let actor = json!({"endpoint":{"serviceId":endpoint["serviceId"],"endpointId":"codex-local"},"sessionId":"mcp-live-provider-caller"});
 
-    let create = call_tool(&client, &manifest.mcp.url, 3, "conversation_create", json!({"operationId":CREATE_OPERATION,"endpoint":endpoint,"generation":generation,"workingDirectory":provider_cwd,"createdBy":actor,"approver":actor,"access":"write-restricted","timeoutSeconds":20})).await;
+    let create = call_tool(&client, &manifest.mcp.session.url, 3, "conversation_create", json!({"operationId":CREATE_OPERATION,"endpoint":endpoint,"generation":generation,"workingDirectory":provider_cwd,"createdBy":actor,"approver":actor,"access":"write-restricted","timeoutSeconds":20})).await;
     assert_tool_success(&create, "conversation create");
     assert_eq!(create["result"]["structuredContent"]["kind"], "created");
-    let create_wait = wait_for_operation(&client, &manifest.mcp.url, 4, CREATE_OPERATION).await;
+    let create_wait =
+        wait_for_operation(&client, &manifest.mcp.session.url, 4, CREATE_OPERATION).await;
     let target =
         create_wait["result"]["structuredContent"]["output"]["settlement"]["target"].clone();
     assert_eq!(
@@ -232,7 +240,7 @@ async fn live_provider_create_and_prompt_through_stateless_http() {
         "created"
     );
 
-    let prompt = call_tool(&client, &manifest.mcp.url, 5, "conversation_prompt", json!({"operationId":PROMPT_OPERATION,"target":target,"generation":generation,"requestedBy":actor,"approver":actor,"message":{"kind":"humanUser","text":"Reply with exactly PR2_MCP_LIVE_PROVIDER_OK and no other text."},"timeoutSeconds":20})).await;
+    let prompt = call_tool(&client, &manifest.mcp.session.url, 5, "conversation_prompt", json!({"operationId":PROMPT_OPERATION,"target":target,"generation":generation,"requestedBy":actor,"approver":actor,"message":{"kind":"humanUser","text":"Reply with exactly PR2_MCP_LIVE_PROVIDER_OK and no other text."},"timeoutSeconds":20})).await;
     assert_tool_success(&prompt, "conversation prompt");
     assert_eq!(prompt["result"]["structuredContent"]["kind"], "completed");
     assert_eq!(
@@ -247,7 +255,8 @@ async fn live_provider_create_and_prompt_through_stateless_http() {
         prompt["result"]["structuredContent"]["settlement"]["detail"]["output"]["text"],
         "PR2_MCP_LIVE_PROVIDER_OK"
     );
-    let prompt_wait = wait_for_operation(&client, &manifest.mcp.url, 6, PROMPT_OPERATION).await;
+    let prompt_wait =
+        wait_for_operation(&client, &manifest.mcp.session.url, 6, PROMPT_OPERATION).await;
     assert_eq!(
         prompt_wait["result"]["structuredContent"]["output"]["settlement"]["target"],
         target

@@ -30,7 +30,24 @@ agent.respond(await agent.read(), {
 if (scenario === "mcp") {
   const request = await agent.read(requireArgument(3));
   assert.deepEqual(field(request, "params", "mcpServers"), [
-    { type: "http", name: "router-collaboration", url: "http://127.0.0.1:19090/mcp", headers: [] },
+    {
+      type: "http",
+      name: "router-session",
+      url: "http://127.0.0.1:19090/mcp/session",
+      headers: [],
+    },
+    {
+      type: "http",
+      name: "router-coordination",
+      url: "http://127.0.0.1:19090/mcp/coordination",
+      headers: [],
+    },
+    {
+      type: "http",
+      name: "router-workspace",
+      url: "http://127.0.0.1:19090/mcp/workspace",
+      headers: [],
+    },
   ]);
   agent.respond(request, request.method === "session/new" ? { sessionId: "fixture-session" } : {});
 } else if (scenario === "replay") {

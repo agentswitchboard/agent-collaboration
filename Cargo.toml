@@ -4,6 +4,9 @@ members = [
     "crates/approval-request-protocol",
     "crates/switchboard-approval-ports",
     "crates/central-link-protocol",
+    "crates/central-tool-port",
+    "crates/switchboard-coordination-ports",
+    "crates/switchboard-workspace-ports",
     "crates/central-link-call-composition",
     "crates/central-person-link",
     "crates/central-person-link-client",
@@ -120,6 +123,9 @@ switchboard-message-system = { path = "crates/switchboard-message-system", versi
 switchboard-harness-shared-mechanics = { path = "crates/switchboard-harness-shared-mechanics", version = "0.1.158" }
 switchboard-harness-contracts = { path = "crates/switchboard-harness-contracts", version = "0.1.158" }
 central-link-protocol = { path = "crates/central-link-protocol", version = "0.1.153" }
+central-tool-port = { path = "crates/central-tool-port", version = "0.1.169" }
+switchboard-coordination-ports = { path = "crates/switchboard-coordination-ports", version = "0.1.169" }
+switchboard-workspace-ports = { path = "crates/switchboard-workspace-ports", version = "0.1.169" }
 central-link-call-composition = { path = "crates/central-link-call-composition", version = "0.1.158" }
 central-person-link = { path = "crates/central-person-link", version = "0.1.158" }
 central-person-link-client = { path = "crates/central-person-link-client", version = "0.1.158" }

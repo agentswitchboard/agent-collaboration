@@ -39,10 +39,28 @@ impl WorkspaceMisses {
             | Op::CreateDeliverable { project_id, .. }
             | Op::GrantProjectRole { project_id, .. }
             | Op::ReleaseProjectRole { project_id, .. }
-            | Op::SetProjectStatus { project_id, .. }
-            | Op::WorkLogAdd { project_id, .. } => {
+            | Op::SetProjectStatus { project_id, .. } => {
                 vec![Exact(ItemRef::Project(project_id.clone()))]
             }
+            // A new entry names its project, and may name the entry it supersedes and its
+            // deliverable; Central may miss any of them.
+            Op::WorkLogAdd {
+                project_id,
+                supersedes,
+                deliverable_id,
+                ..
+            } => std::iter::once(Exact(ItemRef::Project(project_id.clone())))
+                .chain(
+                    supersedes
+                        .iter()
+                        .map(|entry_id| Exact(ItemRef::WorkLogEntry(entry_id.clone()))),
+                )
+                .chain(
+                    deliverable_id
+                        .iter()
+                        .map(|deliverable_id| Exact(ItemRef::Deliverable(deliverable_id.clone()))),
+                )
+                .collect(),
             Op::UpdateInitiative { initiative_id, .. }
             | Op::SetInitiativeStatus { initiative_id, .. } => {
                 vec![Exact(ItemRef::Initiative(initiative_id.clone()))]
@@ -94,7 +112,6 @@ impl WorkspaceMisses {
                 removed_relation(ItemRef::Reference(reference_id.clone()))
             }
             Op::RemoveLink { link_id } => removed_relation(ItemRef::Link(link_id.clone())),
-            Op::WorkLogRedact { entry_id } => vec![Exact(ItemRef::WorkLogEntry(entry_id.clone()))],
             Op::CreateWorkspace { .. }
             | Op::CreateArea { .. }
             | Op::CreateInitiative { .. }

@@ -1,0 +1,31 @@
+//! The caller's own outgoing writes: what became of one (`request_status`, #16), and the
+//! posts still on their way that the caller's own thread reads list beside Central's answer.
+//!
+//! Only the session that made a write can see it here; another session asking about the same
+//! request ID is told it is not found.
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+pub use workspace_model::{ChangePosition, PostId, PostText, RequestId, Timestamp};
+
+use crate::link_tool_result::LinkToolArguments;
+pub use crate::link_tool_result::OwnPendingPosts;
+use crate::workspace_tools::{SessionId, WorkspaceId};
+use central_tool_port::RemovedField;
+
+pub const REQUEST_STATUS_DESCRIPTION: &str = "What became of one of your own writes, by its requestId: still in this Mac's outbox, sent, answered by Central, refused, or ended unsent or unconfirmed after 15 minutes. Pass the workspaceId of the workspace write, such as thread_post, thread_resolve or thread_leave; for a direct message use message_status. Another session's request reads as not found. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequestStatusArguments {
+    pub caller_session_id: SessionId,
+    pub request_id: RequestId,
+    /// The workspace the write went to.
+    pub workspace_id: WorkspaceId,
+}
+
+impl LinkToolArguments for RequestStatusArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = &[
+        ("protocolVersion", RemovedField::ProtocolVersion),
+        ("actingFor", RemovedField::ActingFor),
+    ];
+}

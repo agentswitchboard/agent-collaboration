@@ -1,13 +1,20 @@
 //! The published service manifest: how a client on this machine finds the collaboration API.
 //!
-//! Version 3 is the only version read. There is no connection handshake: a client takes the
-//! Router's identity and version from here, then calls tools on the API socket it names.
-use crate::{MachineLabel, NonEmptyText, SchemaDigest, UuidIdentity};
+//! Version 4 is the only version read. There is no connection handshake: a client takes the
+//! Router's identity and version from here, then calls tools on the API socket it names, or on
+//! the localhost URL of the MCP endpoint its configuration names.
+use crate::{MachineLabel, McpEndpoint, NonEmptyText, SchemaDigest, UuidIdentity};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 
 /// The only manifest version a client reads.
-pub const SERVICE_MANIFEST_VERSION: u8 = 3;
+pub const SERVICE_MANIFEST_VERSION: u8 = 4;
+
+/// The version before three endpoints, refused with the step that replaces it.
+const SINGLE_ENDPOINT_MANIFEST_VERSION: u8 = 3;
+
+/// What a client is told when it finds a version 3 manifest.
+pub const SINGLE_ENDPOINT_MANIFEST_REFUSAL: &str = "this is a version 3 service manifest, which names one MCP endpoint; restart the Router so it publishes the version 4 manifest";
 
 /// MCP over HTTP on the owner-only Unix socket in the service directory.
 #[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -46,7 +53,7 @@ pub enum McpTransport {
     StreamableHttp,
 }
 
-/// Where models reach the same API over localhost TCP.
+/// Where models reach one MCP endpoint over localhost TCP.
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct McpSelector {
@@ -54,11 +61,32 @@ pub struct McpSelector {
     pub url: String,
 }
 
+/// Where models reach each of the API's three MCP endpoints over localhost TCP.
+#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpEndpointSelectors {
+    pub session: McpSelector,
+    pub coordination: McpSelector,
+    pub workspace: McpSelector,
+}
+
+impl McpEndpointSelectors {
+    /// The selector for `endpoint`.
+    #[must_use]
+    pub const fn selector(&self, endpoint: McpEndpoint) -> &McpSelector {
+        match endpoint {
+            McpEndpoint::Session => &self.session,
+            McpEndpoint::Coordination => &self.coordination,
+            McpEndpoint::Workspace => &self.workspace,
+        }
+    }
+}
+
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceManifest {
     #[serde(deserialize_with = "read_version")]
-    #[schemars(range(min = 3, max = 3))]
+    #[schemars(range(min = 4, max = 4))]
     pub version: u8,
     pub service_id: UuidIdentity,
     pub service_epoch: UuidIdentity,
@@ -66,7 +94,7 @@ pub struct ServiceManifest {
     /// The running Host's release version; clients warn when theirs differs.
     pub service_version: NonEmptyText,
     pub api: ApiSelector,
-    pub mcp: McpSelector,
+    pub mcp: McpEndpointSelectors,
     /// The Codex native schema bundle the Host published, when it started with one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_schema_digest: Option<SchemaDigest>,
@@ -77,6 +105,9 @@ pub struct ServiceManifest {
 
 fn read_version<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
     let version = u8::deserialize(deserializer)?;
+    if version == SINGLE_ENDPOINT_MANIFEST_VERSION {
+        return Err(serde::de::Error::custom(SINGLE_ENDPOINT_MANIFEST_REFUSAL));
+    }
     if version != SERVICE_MANIFEST_VERSION {
         return Err(serde::de::Error::custom("unsupported manifest version"));
     }
@@ -85,8 +116,17 @@ fn read_version<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8,
 
 #[cfg(test)]
 mod tests {
-    use super::ServiceManifest;
+    use super::{SINGLE_ENDPOINT_MANIFEST_REFUSAL, ServiceManifest};
+    use crate::McpEndpoint;
     use serde_json::json;
+
+    fn endpoints() -> serde_json::Value {
+        json!({
+            "session":{"transport":"streamableHttp","url":"http://127.0.0.1:8788/mcp/session"},
+            "coordination":{"transport":"streamableHttp","url":"http://127.0.0.1:8788/mcp/coordination"},
+            "workspace":{"transport":"streamableHttp","url":"http://127.0.0.1:8788/mcp/workspace"}
+        })
+    }
 
     fn manifest(version: u8, router_proxy_endpoint: Option<&str>) -> serde_json::Value {
         let mut value = json!({
@@ -96,7 +136,7 @@ mod tests {
             "machineLabel":"test-machine",
             "serviceVersion":"0.1.40",
             "api":{"transport":"streamableHttpUnix","path":"control.sock"},
-            "mcp":{"transport":"streamableHttp","url":"http://127.0.0.1:8788/mcp"},
+            "mcp":endpoints(),
             "nativeSchemaDigest":format!("sha256:{}", "b".repeat(64))
         });
         if let Some(endpoint) = router_proxy_endpoint {
@@ -106,42 +146,79 @@ mod tests {
     }
 
     #[test]
-    fn only_version_three_is_read() {
-        assert!(serde_json::from_value::<ServiceManifest>(manifest(3, None)).is_ok());
-        for version in [1, 2, 4] {
-            let error = serde_json::from_value::<ServiceManifest>(manifest(version, None))
-                .expect_err("only version three is read")
-                .to_string();
+    fn only_version_four_is_read_and_each_endpoint_has_its_own_url() {
+        // Arrange
+        let current = manifest(4, None);
+        let others = [1, 2, 5].map(|version| manifest(version, None));
+
+        // Act
+        let read = serde_json::from_value::<ServiceManifest>(current).expect("version four");
+        let refusals = others.map(|value| {
+            serde_json::from_value::<ServiceManifest>(value)
+                .expect_err("only version four is read")
+                .to_string()
+        });
+
+        // Assert
+        for endpoint in McpEndpoint::ALL {
+            assert!(
+                read.mcp.selector(endpoint).url.ends_with(endpoint.path()),
+                "{endpoint:?}"
+            );
+        }
+        for error in refusals {
             assert!(error.contains("unsupported manifest version"), "{error}");
         }
     }
 
     #[test]
-    fn a_version_two_manifest_is_refused_by_its_shape_too() {
-        let version_two = json!({
-            "version":2,
-            "serviceId":"00000000-0000-4000-8000-000000000001",
-            "machineLabel":"test-machine",
-            "serviceEpoch":"00000000-0000-4000-8000-000000000002",
-            "control":{"transport":"unixJsonLines","path":"control.sock"},
-            "controlSchemaDigest":format!("sha256:{}", "a".repeat(64)),
-            "mcp":{"transport":"streamableHttp","url":"http://127.0.0.1:8788/mcp"}
-        });
-        assert!(serde_json::from_value::<ServiceManifest>(version_two).is_err());
+    fn a_version_three_manifest_is_refused_with_the_restart_that_replaces_it() {
+        // Arrange
+        let mut version_three = manifest(3, None);
+        version_three["mcp"] =
+            json!({"transport":"streamableHttp","url":"http://127.0.0.1:8788/mcp"});
+
+        // Act
+        let error = serde_json::from_value::<ServiceManifest>(version_three)
+            .expect_err("version three is refused")
+            .to_string();
+
+        // Assert
+        assert!(error.contains(SINGLE_ENDPOINT_MANIFEST_REFUSAL), "{error}");
+        assert!(error.contains("restart the Router"), "{error}");
+    }
+
+    #[test]
+    fn a_single_mcp_selector_is_refused_by_its_shape_too() {
+        // Arrange
+        let mut single = manifest(4, None);
+        single["mcp"] = json!({"transport":"streamableHttp","url":"http://127.0.0.1:8788/mcp"});
+
+        // Act
+        let parsed = serde_json::from_value::<ServiceManifest>(single);
+
+        // Assert
+        assert!(parsed.is_err());
     }
 
     #[test]
     fn optional_fields_round_trip() {
-        for value in [manifest(3, Some("127.0.0.1:18787")), manifest(3, None), {
-            let mut value = manifest(3, None);
+        // Arrange
+        let values = [manifest(4, Some("127.0.0.1:18787")), manifest(4, None), {
+            let mut value = manifest(4, None);
             value
                 .as_object_mut()
                 .expect("manifest object")
                 .remove("nativeSchemaDigest");
             value
-        }] {
+        }];
+
+        for value in values {
+            // Act
             let parsed: ServiceManifest =
-                serde_json::from_value(value.clone()).expect("version three manifest");
+                serde_json::from_value(value.clone()).expect("version four manifest");
+
+            // Assert
             assert_eq!(
                 serde_json::to_value(parsed).expect("serialize manifest"),
                 value

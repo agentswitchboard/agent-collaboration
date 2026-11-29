@@ -58,7 +58,10 @@ fn advertised_native_bundle_is_loaded_into_discovered_tool_schema() {
         definitions.digest(),
         codex_native_integration::NativeSchemaDigest::from(&bundle)
     );
-    let surface = super::super::ToolSurface::new(Some(&definitions));
+    let surface = super::super::ToolSurface::new(
+        collaboration_protocol::McpEndpoint::Session,
+        Some(&definitions),
+    );
     let inspect = surface
         .tools()
         .iter()
@@ -99,9 +102,7 @@ fn advertised_native_bundle_is_loaded_into_discovered_tool_schema() {
 
 #[test]
 fn advertised_tool_output_schemas_have_object_roots() {
-    let server = CollaborationMcpServer::catalog_only();
-    let invalid = server
-        .resolved_tools()
+    let invalid = CollaborationMcpServer::every_endpoint_tools()
         .into_iter()
         .filter_map(|tool| {
             let schema = tool.output_schema.as_ref()?;
@@ -232,13 +233,11 @@ fn boolean_schema_normalization_preserves_instance_and_annotation_booleans() {
 
 #[test]
 fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
-    let server = CollaborationMcpServer::catalog_only();
-    let advertised = server
-        .resolved_tools()
+    let advertised = CollaborationMcpServer::every_endpoint_tools()
         .into_iter()
         .filter_map(|tool| tool.output_schema.map(|schema| (tool.name, schema)))
         .collect::<std::collections::BTreeMap<_, _>>();
-    assert_eq!(advertised.len(), 25);
+    assert_eq!(advertised.len(), 42);
 
     let provider_endpoint = serde_json::json!({
         "serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"claude-local"
@@ -406,7 +405,8 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
 
 #[test]
 fn advertised_load_input_accepts_established_human_or_session_identity_shapes() {
-    let surface = super::super::ToolSurface::new(None);
+    let surface =
+        super::super::ToolSurface::new(collaboration_protocol::McpEndpoint::Session, None);
     let tool = surface
         .tools()
         .iter()
@@ -447,7 +447,8 @@ fn advertised_load_input_accepts_established_human_or_session_identity_shapes() 
 /// and the create descriptions say Claude and Cursor require a mode.
 #[test]
 fn advertised_create_and_settings_inputs_carry_fast_and_the_mode_rule() {
-    let surface = super::super::ToolSurface::new(None);
+    let surface =
+        super::super::ToolSurface::new(collaboration_protocol::McpEndpoint::Session, None);
     let tool = |name: &str| {
         surface
             .tools()
@@ -510,8 +511,7 @@ fn advertised_create_and_settings_inputs_carry_fast_and_the_mode_rule() {
 /// anyOf or oneOf; such schemas hide tools from Claude.
 #[test]
 fn no_advertised_tool_input_schema_has_a_top_level_combinator() {
-    let surface = super::super::ToolSurface::new(None);
-    for tool in surface.tools() {
+    for tool in &CollaborationMcpServer::every_endpoint_tools() {
         let schema = serde_json::to_value(&tool.input_schema).expect("input schema");
         for combinator in ["allOf", "anyOf", "oneOf"] {
             assert!(
@@ -530,24 +530,33 @@ async fn real_tools_list_reports_input_and_output_bytes_separately() {
     let directory = tempfile::tempdir().unwrap();
     let config = api_config((test_identity()).build(), directory.path());
     let api = ServedApi::tcp(&config).await;
-    let (status, response) = api
-        .post(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))
-        .await;
-    assert!(status.is_success());
-    let tools = response
-        .pointer("/result/tools")
-        .unwrap()
-        .as_array()
-        .unwrap();
+    let mut tools = Vec::new();
+    for endpoint in collaboration_protocol::McpEndpoint::ALL {
+        let (status, response) = api
+            .post_to(
+                endpoint,
+                &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+            )
+            .await;
+        assert!(status.is_success());
+        tools.extend(
+            response
+                .pointer("/result/tools")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .clone(),
+        );
+    }
     let mut input_bytes = 0;
     let mut output_bytes = 0;
-    for tool in tools {
+    for tool in &tools {
         let input_size = serde_json::to_vec(&tool["inputSchema"]).unwrap().len();
         input_bytes += input_size;
         output_bytes += serde_json::to_vec(&tool["outputSchema"]).unwrap().len();
         jsonschema::validator_for(&tool["inputSchema"]).expect("all local references resolve");
     }
-    assert_eq!(tools.len(), 25);
+    assert_eq!(tools.len(), 42);
     println!(
         "tools={} input_bytes={input_bytes} output_bytes={output_bytes}",
         tools.len()

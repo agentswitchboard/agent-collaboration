@@ -4,17 +4,22 @@
 //! collaboration application writes for it. Central's own reply is carried unchanged.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 
-use crate::central_tool_port::{
-    CentralMailResult, ReplyPayload, RequestId, Timestamp, WorkspaceReply, WorkspaceResult,
+use central_tool_port::{
+    CentralMailResult, LinkRefusal, PendingThreadPost, RemovedField, ReplyPayload, RequestId,
+    RequestStatus, Timestamp, WorkspaceReply, WorkspaceResult,
 };
-pub use crate::message_tools::{MessageCallerRefusal, MessageFrontRefusal};
 
 /// The wire shape of a Central-backed tool's answer.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LinkToolOutput {
     pub result: LinkToolResult,
+    /// The caller's own posts still on their way, on the thread reads that list them
+    /// (`thread_show` and `post_list`) once the caller is admitted; absent on every other tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_pending_posts: Option<OwnPendingPosts>,
     pub text: String,
 }
 
@@ -40,11 +45,16 @@ pub enum LinkToolResult {
     ReadAnswerLost,
     /// Nothing reached Central, or the link refused the request before it was sent.
     Refused { code: LinkRefusal },
+    /// What became of one of the caller's own writes (`request_status`).
+    Status {
+        request_id: RequestId,
+        status: RequestStatus,
+    },
 }
 
 impl LinkToolResult {
-    /// Only Central's done answer and an outbox receipt are successes; every other answer is
-    /// a tool error that still carries this typed result.
+    /// Only Central's done answer, an outbox receipt and a status that was read are successes;
+    /// every other answer is a tool error that still carries this typed result.
     #[must_use]
     pub fn succeeded(&self) -> bool {
         match self {
@@ -66,73 +76,62 @@ impl LinkToolResult {
                 },
             },
             Self::InOutbox { .. } => true,
+            Self::Status { status, .. } => status.was_read(),
             Self::Uncertain { .. } | Self::ReadAnswerLost | Self::Refused { .. } => false,
         }
     }
 }
 
-/// Why the Router refused before Central decided anything.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum LinkRefusal {
-    /// Central could not be reached and nothing was sent.
-    CentralUnavailable,
-    /// The outbox could not store the write, so nothing was kept.
-    OutboxUnavailable,
-    /// The request ID names a different stored write.
-    RequestIdConflict,
-    /// The link would not frame the request.
-    InvalidRequest { reason: InvalidRequestReason },
-    /// The input names a field this tool no longer accepts.
-    RemovedInput { field: RemovedField },
-    /// The input does not match the tool's schema.
-    InvalidArguments,
-    /// The calling session could not be admitted on this Mac.
-    Caller { reason: MessageCallerRefusal },
-    /// The Router's link to Central is not running for this call.
-    RouterNotReady { state: MessageFrontRefusal },
+impl LinkToolOutput {
+    /// The refusal of a removed input, before anything is sent: the result and text the MCP
+    /// server returns for it.
+    #[must_use]
+    pub fn removed_input(field: RemovedField) -> Self {
+        let (state, next_step) = field.refusal_wording();
+        Self {
+            result: LinkToolResult::Refused {
+                code: LinkRefusal::RemovedInput { field },
+            },
+            own_pending_posts: None,
+            text: format!("{state}. {next_step}"),
+        }
+    }
 }
 
-/// The link's reason for not framing a request, as a closed public code.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum InvalidRequestReason {
-    MalformedFrame,
-    RequestIdPolicy { field: String },
-    InvalidBatch,
-    InvalidReceiptBatch,
-    InvalidOffer,
-    WrongDirection,
-    TooLargeToSend,
-    UnknownTypedCall,
-    UnmeasurableWrite,
-    UnstampedMessageRequired,
-    InvalidSendTime,
-}
-
-/// Every input a Central-backed tool used to accept and now refuses by name.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum RemovedField {
-    /// `includeRedacted`: redaction deletes the text, so there is nothing to include.
-    IncludeRedacted,
-    /// `projectId` or `project` on a thread: a thread ID alone names the thread.
-    ProjectQualifier,
-    /// `protocolVersion`: the link versions itself.
-    ProtocolVersion,
-}
-
-/// A tool's arguments, with the old input names it refuses as removed rather than unknown.
+/// A tool's arguments, with the old inputs it refuses as removed rather than unknown.
 pub trait LinkToolArguments: DeserializeOwned + JsonSchema {
     const REMOVED_INPUTS: &'static [(&'static str, RemovedField)];
+
+    /// The removed input `value` carries, when it does not decode; by default, the first
+    /// removed name it holds.
+    fn removed_input(value: &Value) -> Option<RemovedField> {
+        removed_input_by_name(Self::REMOVED_INPUTS, value)
+    }
+}
+
+/// The first of `removed` that `value` names.
+#[must_use]
+pub fn removed_input_by_name(
+    removed: &[(&str, RemovedField)],
+    value: &Value,
+) -> Option<RemovedField> {
+    removed
+        .iter()
+        .find_map(|(name, field)| value.get(name).map(|_| *field))
+}
+
+/// The caller's own posts on their way to the thread or workspace a read shows, listed beside
+/// Central's answer and never mixed into it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum OwnPendingPosts {
+    /// Every matching post this Mac still accounts for that Central's answer does not show.
+    Listed { posts: Vec<PendingThreadPost> },
+    /// This Mac's outbox could not be read, so pending posts are unknown, not absent.
+    Unavailable { code: LinkRefusal },
 }

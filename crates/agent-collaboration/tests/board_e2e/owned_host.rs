@@ -35,7 +35,7 @@ pub(super) fn protected_listener_port(actual_port: u16, reported_port: u16) -> O
 struct Ready {
     kind: String,
     directory: PathBuf,
-    mcp_url: String,
+    mcp: collaboration_client::protocol::McpEndpointSelectors,
     native_backend: String,
 }
 
@@ -48,6 +48,7 @@ struct BeforeServeHeld {
 
 pub struct BoardHost {
     pub directory: PathBuf,
+    /// The session endpoint's URL, whose port is the Host's TCP listener.
     pub mcp_url: String,
     child: Child,
     output: BufReader<ChildStdout>,
@@ -178,15 +179,16 @@ impl BoardHost {
         }
         let manifest: collaboration_client::protocol::ServiceManifest =
             serde_json::from_slice(&std::fs::read(self.directory.join("service.json"))?)?;
-        let url = reqwest::Url::parse(&ready.mcp_url)?;
-        if ready.mcp_url != manifest.mcp.url
+        let session_url = ready.mcp.session.url.clone();
+        let url = reqwest::Url::parse(&session_url)?;
+        if ready.mcp != manifest.mcp
             || url.host_str() != Some("127.0.0.1")
             || url.scheme() != "http"
             || url.port().is_none()
         {
             return Err(format!(
                 "Host ready/manifest/listener identity mismatch: same_url={}, http={}, loopback={}, port={:?}",
-                ready.mcp_url == manifest.mcp.url,
+                ready.mcp == manifest.mcp,
                 url.scheme() == "http",
                 url.host_str() == Some("127.0.0.1"),
                 url.port()
@@ -200,7 +202,7 @@ impl BoardHost {
         if let Some(port) = protected_listener_port(actual_port, report_port(actual_port)) {
             return Ok(ReadyListener::ProtectedPort(port));
         }
-        self.mcp_url = ready.mcp_url;
+        self.mcp_url = session_url;
         Ok(ReadyListener::Accepted)
     }
 

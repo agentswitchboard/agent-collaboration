@@ -69,15 +69,10 @@ impl<Port: InteractionPort> FixtureClient<Port> {
         Ok(Self::with_observer(client, port))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Matches the existing ACP fixture constructor."
-    )]
     pub async fn initialize_with_mcp_http(
         launch: ExternalProviderLaunch,
         picker: ProviderModelPicker,
-        name: impl Into<String>,
-        url: impl Into<String>,
+        mcp_servers: Vec<crate::McpHttpServer>,
         port: Arc<Port>,
         sink: Arc<dyn SessionEventSink>,
         behavior: Arc<dyn ProviderBehavior>,
@@ -86,8 +81,7 @@ impl<Port: InteractionPort> FixtureClient<Port> {
         let client = PolicyFixtureClient::initialize_with_mcp_http(
             launch,
             picker,
-            name,
-            url,
+            mcp_servers,
             Arc::new(FixturePolicy(Arc::clone(&port))),
             sink,
             behavior,

@@ -207,6 +207,7 @@ async fn restart_with_clock_behind_keeps_change_positions_and_current_only_rows(
         .call(
             0,
             m::WorkspaceOperation::Inbox {
+                thread_id: None,
                 after: Some(before),
                 limit: 10.try_into().unwrap(),
             },

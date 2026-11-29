@@ -161,7 +161,7 @@ async fn runtime_recovery_restart_is_bounded_and_idle_is_event_driven()
     let manifest: collaboration_protocol::ServiceManifest = serde_json::from_slice(
         &std::fs::read(collaboration_directory.join("service.json"))?,
     )?;
-    let actual_mcp_port = reqwest::Url::parse(&manifest.mcp.url)?
+    let actual_mcp_port = reqwest::Url::parse(&manifest.mcp.session.url)?
         .port_or_known_default()
         .ok_or("published MCP URL must name its bound port")?;
     let probe = tokio::net::TcpStream::connect(std::net::SocketAddr::from((

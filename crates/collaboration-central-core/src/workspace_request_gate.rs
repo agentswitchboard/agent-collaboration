@@ -164,6 +164,10 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     let context = workspace_rules::WriteContext {
         workspace_id: workspace.clone(),
         actor: actor.clone(),
+        caller: match caller.caller() {
+            m::Caller::Session(_) => workspace_rules::CallerKind::Session,
+            m::Caller::Person { .. } => workspace_rules::CallerKind::Person,
+        },
         change_id: runtime.execution.mint()?,
         now,
     };

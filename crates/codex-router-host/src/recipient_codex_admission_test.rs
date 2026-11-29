@@ -1,12 +1,12 @@
 use central_link_client::ValidatedDeliveryOffer;
 use central_link_protocol::{DeliveryMessage, DirectOfferBody, DirectOfferMessage, TimeLeft};
-use collaboration_protocol::message_tools::MessageToolRefusal;
 use collaboration_service::collaboration_application::message_operations::MessageCallerAdmission;
 use router_clock::{ManualClock, RuntimeClock};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use switchboard_coordination_ports::message_tools::MessageToolRefusal;
 use switchboard_machine_core_store::{
     InboxDecision, InboxRefusalReason, InboxStore, MachineLocalStore,
 };

@@ -252,9 +252,9 @@ pub enum WorkLogCommand {
         project_id: ProjectId,
         body: TrailText,
         tags: Vec<TrailTag>,
-    },
-    Redact {
-        entry_id: WorkLogEntryId,
+        category: crate::WorkLogCategory,
+        supersedes: Option<WorkLogEntryId>,
+        deliverable_id: Option<crate::DeliverableId>,
     },
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

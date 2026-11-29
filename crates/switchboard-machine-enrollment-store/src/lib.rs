@@ -26,9 +26,7 @@ mod enrollment_worker_machine;
 mod worker_lifecycle;
 pub use enrollment_status_read::{MachineEnrollmentStatus, read_machine_enrollment_status};
 #[cfg(all(feature = "test-support", debug_assertions))]
-pub mod test_support {
-    pub use codex_router_secret_store::keychain_data_key::{KeychainAccess, KeychainAccessError};
-}
+pub mod test_support;
 
 use enrollment_worker::{EnrollmentWorker, ReadFailure};
 use enrollment_worker_machine::{

@@ -156,7 +156,7 @@ function localTarget(plan: CapturePlan): {
   if (router === undefined || started.head !== head || started.binarySHA256 !== router.sha256)
     throw new Error("running Router declaration does not match the source and qualified artifact");
   // Constructing the existing transport checks loopback/protected-port restrictions too.
-  const client = new StreamingMcpClient(manifest.mcp.url);
+  const client = new StreamingMcpClient(manifest.mcp.session.url);
   return { runtime, endpoint: client.endpoint.href };
 }
 

@@ -137,8 +137,10 @@ async fn steering_session_on_clock(
             arguments(&receipt),
         ),
         acp_client_runtime::ProviderModelPicker::Standard,
-        "fixture",
-        "http://127.0.0.1:1/mcp",
+        vec![acp_client_runtime::McpHttpServer::new(
+            "fixture",
+            "http://127.0.0.1:1/mcp",
+        )],
         Arc::clone(&hub),
         hub_target.endpoint.clone(),
         Arc::new(acp_provider_adapters::StandardAcpBehavior),

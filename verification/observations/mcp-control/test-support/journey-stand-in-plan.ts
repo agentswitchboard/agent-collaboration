@@ -42,7 +42,15 @@ export function preparedLayout(root: string, epoch: string = STAND_IN_EPOCH): Pr
     JSON.stringify({
       serviceId: STAND_IN_SERVICE,
       serviceEpoch: epoch,
-      mcp: { url: "http://127.0.0.1:51999/mcp" },
+      version: 4,
+      mcp: {
+        session: { transport: "streamableHttp", url: "http://127.0.0.1:51999/mcp/session" },
+        coordination: {
+          transport: "streamableHttp",
+          url: "http://127.0.0.1:51999/mcp/coordination",
+        },
+        workspace: { transport: "streamableHttp", url: "http://127.0.0.1:51999/mcp/workspace" },
+      },
       routerProxyEndpoint: `127.0.0.1:${STAND_IN_PROXY_PORT}`,
     }),
   );

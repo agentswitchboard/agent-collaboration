@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::bounded_command::require_continuing;
 use crate::driver_error::{DriverError, DriverResult};
-use crate::host_plan::{HttpsEndpoint, literal_mcp_path};
+use crate::host_plan::{HttpsEndpoint, SESSION_MCP_PATH, literal_mcp_path};
 use crate::json_equality::same_json;
 
 #[derive(Clone, Debug)]
@@ -18,8 +18,9 @@ pub struct LoopbackEndpoint {
 
 impl LoopbackEndpoint {
     pub fn parse(url: String) -> DriverResult<Self> {
-        let parsed = reqwest::Url::parse(&url)
-            .map_err(|_| DriverError::Invalid("expected explicit loopback HTTP MCP endpoint"))?;
+        let parsed = reqwest::Url::parse(&url).map_err(|_| {
+            DriverError::Invalid("expected explicit loopback HTTP /mcp/session endpoint")
+        })?;
         let authority = url
             .split_once("://")
             .and_then(|(_, tail)| tail.split('/').next())
@@ -34,7 +35,7 @@ impl LoopbackEndpoint {
         if parsed.scheme() != "http"
             || !loopback
             || port.is_none_or(|value| value == 0)
-            || parsed.path() != "/mcp"
+            || parsed.path() != SESSION_MCP_PATH
             || !literal_mcp_path(&url)
             || parsed.query().is_some()
             || parsed.fragment().is_some()
@@ -42,7 +43,7 @@ impl LoopbackEndpoint {
             || parsed.password().is_some()
         {
             return Err(DriverError::Invalid(
-                "expected explicit loopback HTTP MCP endpoint",
+                "expected explicit loopback HTTP /mcp/session endpoint",
             ));
         }
         Ok(Self { url })
@@ -63,13 +64,35 @@ struct McpSelector {
     transport: String,
     url: String,
 }
+
+/// The version 4 manifest's three endpoint selectors; the driver observes the session one.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpEndpointSelectors {
+    session: McpSelector,
+    coordination: McpSelector,
+    workspace: McpSelector,
+}
+
+/// The session endpoint a version 4 manifest publishes; every selector must be well formed.
 pub fn parse_manifest_mcp(manifest: &Value) -> DriverResult<LoopbackEndpoint> {
-    let selector: McpSelector =
-        serde_json::from_value(manifest.get("mcp").cloned().unwrap_or(Value::Null))?;
-    if selector.transport != "streamableHttp" {
-        return Err(DriverError::Invalid("unexpected MCP transport"));
+    if manifest.get("version").and_then(Value::as_u64) != Some(4) {
+        return Err(DriverError::Invalid(
+            "expected a version 4 manifest; restart the Router so it publishes one",
+        ));
     }
-    LoopbackEndpoint::parse(selector.url)
+    let selectors: McpEndpointSelectors =
+        serde_json::from_value(manifest.get("mcp").cloned().unwrap_or(Value::Null))?;
+    for selector in [
+        &selectors.session,
+        &selectors.coordination,
+        &selectors.workspace,
+    ] {
+        if selector.transport != "streamableHttp" {
+            return Err(DriverError::Invalid("unexpected MCP transport"));
+        }
+    }
+    LoopbackEndpoint::parse(selectors.session.url)
 }
 
 pub struct HttpReply {
@@ -100,7 +123,7 @@ pub fn http_post(
         .pool_max_idle_per_host(0);
     let (builder, url) = match target {
         LocalTarget::Loopback(endpoint) => (builder, endpoint.url.as_str()),
-        LocalTarget::Unix(path) => (builder.unix_socket(path), "http://localhost/mcp"),
+        LocalTarget::Unix(path) => (builder.unix_socket(path), "http://localhost/mcp/session"),
     };
     let client = builder.build()?;
     let mut request = client

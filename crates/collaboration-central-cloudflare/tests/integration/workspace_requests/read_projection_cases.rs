@@ -84,53 +84,77 @@ async fn list_deliverables_computes_empty_on_hold_and_closed_and_pages_by_positi
     f.host.close().await;
 }
 #[tokio::test]
-async fn work_log_redaction_is_null_in_reopened_store_and_retains_original_order() {
+async fn work_log_supersede_is_stored_atomically_and_reads_back_after_reopen() {
     let mut f = Fixture::new().await;
     let area = f.area(870).await;
     let project = f.project(871, area).await;
+    let add_as =
+        |request: u32, category: m::WorkLogCategory, supersedes: Option<m::WorkLogEntryId>| {
+            m::WorkspaceOperation::WorkLogAdd {
+                project_id: project.clone(),
+                body: format!("Entry {request}").try_into().unwrap(),
+                tags: vec![],
+                category,
+                supersedes,
+                deliverable_id: None,
+            }
+        };
+    let add = |request: u32, supersedes: Option<m::WorkLogEntryId>| {
+        add_as(request, m::WorkLogCategory::DecisionAgent, supersedes)
+    };
     let mut entries = vec![];
-    for request in [872, 873, 874] {
-        entries.push(created(
-            f.call(
-                request,
-                m::WorkspaceOperation::WorkLogAdd {
-                    project_id: project.clone(),
-                    body: format!("Entry {request}").try_into().unwrap(),
-                    tags: vec![],
-                },
-            )
-            .await,
-        ));
+    for request in [872, 873] {
+        entries.push(created(f.call(request, add(request, None)).await));
     }
-    let m::ItemRef::WorkLogEntry(second) = &entries[1] else {
+    let m::ItemRef::WorkLogEntry(first) = entries[0].clone() else {
         panic!("entry");
     };
-    f.call(
-        875,
-        m::WorkspaceOperation::WorkLogRedact {
-            entry_id: second.clone(),
-        },
-    )
-    .await;
+    entries.push(created(f.call(874, add(874, Some(first.clone()))).await));
+    let m::ItemRef::WorkLogEntry(third) = entries[2].clone() else {
+        panic!("entry");
+    };
+    let again = f.call(875, add(875, Some(first.clone()))).await;
+    assert_eq!(
+        again.result,
+        m::WorkspaceResult::Refused(m::RefusalReason::WorkLogEntryAlreadySuperseded {
+            entry_id: first.clone()
+        }),
+        "an entry is superseded once"
+    );
+    let owner = f
+        .call(876, add_as(876, m::WorkLogCategory::DecisionOwner, None))
+        .await;
+    assert_eq!(
+        owner.result,
+        m::WorkspaceResult::Refused(m::RefusalReason::OwnerDecisionNeedsPerson),
+        "an agent session cannot record an owner decision"
+    );
     f.reopen().await;
     let runtime = f.host.central(&f.caller.organization_id).await;
     let stored = runtime
         .inspect_workspace(
             &f.workspace,
             Statement {
-                sql: "SELECT body,redacted FROM workspace_work_log_entries WHERE entry_id=?",
-                args: vec![text(second)],
+                sql: "SELECT status,superseded_by_entry_id,category FROM workspace_work_log_entries WHERE entry_id=?",
+                args: vec![text(&first)],
             },
         )
         .await
         .unwrap();
-    assert_eq!(stored.rows[0][0], SqlValue::Null);
+    assert_eq!(
+        stored.rows[0],
+        vec![
+            SqlValue::Text("superseded".to_owned()),
+            SqlValue::Text(third.to_string()),
+            SqlValue::Text("decisionAgent".to_owned()),
+        ]
+    );
     let listed = f
         .call(
             0,
             m::WorkspaceOperation::List {
                 query: m::ListQuery::WorkLog {
-                    project_id: project,
+                    project_id: project.clone(),
                     tags: vec![],
                 },
                 cursor: m::ListCursor::start(m::ListOrder::OldestFirst),
@@ -143,10 +167,18 @@ async fn work_log_redaction_is_null_in_reopened_store_and_retains_original_order
     };
     assert_eq!(
         items.iter().map(m::ItemView::item_ref).collect::<Vec<_>>(),
-        entries
+        entries,
+        "the refused writes added nothing"
     );
-    assert!(
-        matches!(&items[1],m::ItemView::WorkLogEntry(entry) if entry.body==m::WorkLogBody::Redacted)
+    let standing = |item: &m::ItemView| match item {
+        m::ItemView::WorkLogEntry(entry) => entry.standing.clone(),
+        other => panic!("not an entry: {other:?}"),
+    };
+    assert_eq!(
+        standing(&items[0]),
+        m::WorkLogStanding::Superseded { by: third }
     );
+    assert_eq!(standing(&items[1]), m::WorkLogStanding::Current {});
+    assert_eq!(standing(&items[2]), m::WorkLogStanding::Current {});
     f.host.close().await;
 }

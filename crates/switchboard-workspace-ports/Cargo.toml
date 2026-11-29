@@ -1,0 +1,21 @@
+[package]
+name = "switchboard-workspace-ports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[lib]
+name = "switchboard_workspace_ports"
+
+[lints]
+workspace = true
+
+[dependencies]
+central-tool-port.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+workspace-ids.workspace = true
+workspace-model.workspace = true

@@ -4,6 +4,7 @@ use crate::api_test_harness::{
     ServedApi, TEST_PROTOCOL_VERSION, TEST_SERVICE_ID, api_config, test_identity,
 };
 use crate::request_slot_holder::RequestSlotHolder;
+use collaboration_protocol::McpEndpoint;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, ORIGIN};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -78,7 +79,7 @@ async fn a_listener_past_its_request_limit_answers_overloaded() {
     config.concurrent_requests = 1;
     let api = ServedApi::tcp(&config).await;
     // Raw stateless calls: an rmcp client's handshake would itself take the only slot.
-    let url = api.url();
+    let url = api.url(McpEndpoint::Session);
     let hold = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
         "name": RequestSlotHolder::TOOL, "arguments": holder.arguments()
     }});
@@ -111,6 +112,17 @@ async fn a_listener_past_its_request_limit_answers_overloaded() {
     assert_eq!(shed["result"]["isError"], true);
     assert_eq!(shed["result"]["structuredContent"]["kind"], "overloaded");
     assert_eq!(shed["result"]["structuredContent"]["effect"], "none");
+    let (_, other_endpoint) = api
+        .post(
+            &json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{
+                "name":"message_inbox","arguments":{}
+            }}),
+        )
+        .await;
+    assert_eq!(
+        other_endpoint["result"]["structuredContent"]["kind"], "overloaded",
+        "the three endpoints share the listener's one request limit"
+    );
     holder.release().await.expect("release the slot");
     assert!(holding.await.expect("holding call join").is_success());
     let (_, admitted) = api
@@ -130,6 +142,9 @@ async fn a_listener_past_its_request_limit_answers_overloaded() {
 #[path = "collaboration_api_router_tests/call_lifecycle.rs"]
 mod call_lifecycle;
 
+#[path = "collaboration_api_router_tests/endpoint_routing.rs"]
+mod endpoint_routing;
+
 #[tokio::test]
 async fn a_foreign_browser_origin_is_refused_before_dispatch() {
     // Arrange: the default listener, with no proxy authority configured.
@@ -139,7 +154,7 @@ async fn a_foreign_browser_origin_is_refused_before_dispatch() {
 
     // Act
     let response = reqwest::Client::new()
-        .post(api.url())
+        .post(api.url(McpEndpoint::Session))
         .header(CONTENT_TYPE, "application/json")
         .header(ACCEPT, "application/json, text/event-stream")
         .header(ORIGIN, "https://invalid.example")
@@ -162,7 +177,10 @@ async fn the_api_serves_on_ipv6_loopback() {
 
     // Act
     let (status, listed) = api
-        .post(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))
+        .post_to(
+            McpEndpoint::Session,
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+        )
         .await;
 
     // Assert
@@ -194,13 +212,13 @@ async fn the_same_call_returns_the_same_structured_result_on_tcp_and_unix() {
     let over_tcp = tcp.call_tool("installation_show", json!({})).await;
     let over_unix = unix.call_tool("installation_show", json!({})).await;
     let tcp_tools = tcp
-        .client()
+        .client(McpEndpoint::Session)
         .await
         .list_all_tools()
         .await
         .expect("TCP tools");
     let unix_tools = unix
-        .client()
+        .client(McpEndpoint::Session)
         .await
         .list_all_tools()
         .await
@@ -221,13 +239,21 @@ async fn schema_required_fields_reach_each_tool_without_missing_field_errors() {
     let directory = private_directory();
     let config = api_config(test_identity().build(), directory.path());
     let api = ServedApi::tcp(&config).await;
-    let (_, listed) = api
-        .post(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))
-        .await;
-    let tools = listed["result"]["tools"]
-        .as_array()
-        .expect("advertised tools")
-        .clone();
+    let mut tools = Vec::new();
+    for endpoint in McpEndpoint::ALL {
+        let (_, listed) = api
+            .post_to(
+                endpoint,
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+            )
+            .await;
+        tools.extend(
+            listed["result"]["tools"]
+                .as_array()
+                .expect("advertised tools")
+                .clone(),
+        );
+    }
 
     for (index, tool) in tools.iter().enumerate() {
         let name = tool["name"].as_str().expect("tool name");

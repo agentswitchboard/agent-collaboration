@@ -181,7 +181,10 @@ fn work_log_and_deliverable_sources_keep_project_metadata() {
         entry_id: id(20),
         project_id: id(5),
         author: id(2),
-        body: workspace_model::WorkLogBody::Redacted,
+        body: workspace_model::TrailText::try_from("An entry".to_owned()).unwrap(),
+        category: workspace_model::WorkLogCategory::Log,
+        standing: workspace_model::WorkLogStanding::Current {},
+        deliverable_id: None,
         tags: vec![],
     };
     for (source, post, log, delivery) in [

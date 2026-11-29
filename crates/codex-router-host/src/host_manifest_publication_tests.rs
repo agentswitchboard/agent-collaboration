@@ -50,7 +50,7 @@ async fn installation_rpc_returns_the_same_persisted_peer_after_a_host_restart()
             collaboration_runtime::load_installation_peer(root.path()).expect("persisted peer"),
             peer
         );
-        assert_eq!(service_manifest(root.path()).version, 3);
+        assert_eq!(service_manifest(root.path()).version, 4);
         if let Some(expected) = &original {
             assert_eq!(&peer, expected);
         } else {
@@ -271,18 +271,22 @@ async fn host_publishes_a_version_three_manifest_naming_the_api_socket() {
             .await;
     runtime.shutdown().await.expect("runtime shutdown");
 
-    assert_eq!(published["version"], 3);
+    assert_eq!(published["version"], 4);
     assert_eq!(
         published["api"],
         serde_json::json!({"transport":"streamableHttpUnix","path":"control.sock"})
     );
     assert_eq!(published["serviceVersion"], env!("CARGO_PKG_VERSION"));
-    assert!(
-        published["mcp"]["url"]
-            .as_str()
-            .is_some_and(|url| url.starts_with("http://127.0.0.1:") && url.ends_with("/mcp")),
-        "{published}"
-    );
+    for endpoint in collaboration_protocol::McpEndpoint::ALL {
+        let name = serde_json::to_value(endpoint).expect("endpoint name");
+        let name = name.as_str().expect("endpoint name string");
+        assert!(
+            published["mcp"][name]["url"].as_str().is_some_and(|url| {
+                url.starts_with("http://127.0.0.1:") && url.ends_with(endpoint.path())
+            }),
+            "{published}"
+        );
+    }
     assert_eq!(published["nativeSchemaDigest"], native_digest.as_str());
     assert!(published.get("control").is_none(), "{published}");
     assert!(
@@ -290,7 +294,7 @@ async fn host_publishes_a_version_three_manifest_naming_the_api_socket() {
         "{published}"
     );
     assert_eq!(socket_mode, 0o600, "the API socket is owner-only");
-    let client = client.expect("the CLIs' client reads the version 3 manifest");
+    let client = client.expect("the CLIs' client reads the version 4 manifest");
     assert_eq!(client.identity().service_id, manifest.service_id);
     assert_eq!(client.identity().service_epoch, manifest.service_epoch);
 }

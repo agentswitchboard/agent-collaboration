@@ -1,0 +1,38 @@
+//! The one port every Central-backed tool submits through, and the vocabulary it answers in:
+//! the payload a tool hands to Central, what the link reports back, where the caller's own
+//! writes stand, and why the Router refused before Central decided anything.
+//!
+//! A leaf of the contracts: it names Central's wire and workspace types and nothing of the
+//! collaboration application, so a crate that implements or drives the port need not depend
+//! on the tool contracts.
+mod admission_refusal;
+mod link_refusal;
+mod outgoing_write_status;
+mod removed_field;
+mod tool_port;
+
+pub use admission_refusal::{MessageCallerRefusal, MessageFrontRefusal};
+pub use link_refusal::{InvalidRequestReason, LinkRefusal};
+pub use outgoing_write_status::{
+    MessageWriteRefusal, PendingPostState, PendingThreadPost, RequestEndReason, RequestStatus,
+};
+pub use removed_field::RemovedField;
+pub use tool_port::{
+    CentralPendingPostsFuture, CentralStatusFuture, CentralSubmission, CentralToolFuture,
+    CentralToolPayload, CentralToolPort,
+};
+
+// The Central vocabulary a tool names when it builds a payload or reads an answer.
+pub use central_link_protocol::{ReplyPayload, RequestScope};
+pub use workspace_ids::{AdmittedLocalSession, RequestId};
+pub use workspace_model::{
+    Addressee, Area, AreaState, ChangeEvent, ChangePosition, DeliverableRole, InboxEntry, ItemRef,
+    ItemView, ListCursor, ListQuery, MemberRole, NotificationSetting, Post, Project, ProjectRole,
+    ReadScope, RefusalReason, Thread, ThreadReaderView, ThreadState, Timestamp, WorkLogCategory,
+    WorkLogEntry, WorkLogStanding, WorkStatus, Workspace, WorkspaceAnswer, WorkspaceOperation,
+    WorkspaceReply, WorkspaceRequest, WorkspaceResult, WorkspaceState,
+    central_mail::{
+        CentralMailRefusal, CentralMailRequest, CentralMailResult, SendMessageRequest,
+        TimingRequirement,
+    },
+};

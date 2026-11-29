@@ -6,10 +6,11 @@ use std::{
     sync::Arc,
 };
 
-use collaboration_client::protocol::message_tools::{
-    AdmittedLocalSession, DirectMessageWrite, MessageCallerRefusal, MessageInboxPage,
-    MessageInboxRead, MessageOperationFuture, MessageSendOutcome, MessageToolRefusal,
-    MessageToolResult, MessageUnitPort, MessageWriteStatus, RequestId, SessionId,
+use collaboration_client::central_tool_port::MessageCallerRefusal;
+use collaboration_client::switchboard_coordination_ports::message_tools::{
+    AdmittedLocalSession, DirectMessageWrite, MessageInboxPage, MessageInboxRead,
+    MessageOperationFuture, MessageSendOutcome, MessageToolRefusal, MessageToolResult,
+    MessageUnitPort, MessageWriteStatus, RequestId, SessionId,
 };
 use collaboration_mcp::test_support::ServedCollaborationApi;
 use collaboration_service::{

@@ -1,9 +1,5 @@
 //! Public communication contracts without process, storage or transport ownership.
-pub mod central_tool_port;
 mod cli_output_contract;
-pub mod link_tool_result;
-pub mod message_tools;
-pub mod workspace_tools;
 pub use cli_output_contract::{
     ConversationRecord, ConversationTerminalReason, EffortChange, FiniteCommandRecord,
     NativeObservationRecord, ObservationCloseReason,
@@ -149,10 +145,12 @@ pub use endpoint_description::{
 
 pub use endpoint_description::NonEmptyText;
 
+mod mcp_endpoint;
+pub use mcp_endpoint::{COORDINATION_MCP_PATH, McpEndpoint, SESSION_MCP_PATH, WORKSPACE_MCP_PATH};
 mod service_manifest;
 pub use service_manifest::{
-    ApiSelector, ApiSocketPath, ApiTransport, McpSelector, McpTransport, SERVICE_MANIFEST_VERSION,
-    ServiceManifest,
+    ApiSelector, ApiSocketPath, ApiTransport, McpEndpointSelectors, McpSelector, McpTransport,
+    SERVICE_MANIFEST_VERSION, SINGLE_ENDPOINT_MANIFEST_REFUSAL, ServiceManifest,
 };
 mod acp_schema_catalog;
 pub use acp_schema_catalog::{

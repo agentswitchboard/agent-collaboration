@@ -210,6 +210,7 @@ async fn failed_guard_has_no_ledger_entry_and_mark_read_is_monotonic() {
         .call(
             0,
             m::WorkspaceOperation::Inbox {
+                thread_id: None,
                 after: None,
                 limit: 100.try_into().unwrap(),
             },
@@ -241,6 +242,7 @@ async fn failed_guard_has_no_ledger_entry_and_mark_read_is_monotonic() {
         .call(
             0,
             m::WorkspaceOperation::Inbox {
+                thread_id: None,
                 after: None,
                 limit: 100.try_into().unwrap(),
             },

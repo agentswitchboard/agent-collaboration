@@ -159,12 +159,16 @@ function localHttpPost(
   headers: Readonly<Record<string, string>>,
 ): Promise<HttpReply> {
   return new Promise((resolve, reject): void => {
-    const url = target.kind === "unix" ? new URL("http://localhost/mcp") : new URL(target.url);
+    const url =
+      target.kind === "unix" ? new URL("http://localhost/mcp/session") : new URL(target.url);
+    if (url.pathname !== "/mcp/session" || url.search !== "") {
+      reject(new Error("expected local MCP /mcp/session endpoint"));
+      return;
+    }
     const connection = request(
       url,
       {
         method: "POST",
-        path: "/mcp",
         socketPath: target.kind === "unix" ? target.path : undefined,
         agent: false,
         headers: { ...headers, "Content-Length": body.length },

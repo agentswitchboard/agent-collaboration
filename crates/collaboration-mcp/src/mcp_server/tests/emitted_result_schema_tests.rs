@@ -7,8 +7,7 @@ use collaboration_service::collaboration_application::{
 };
 
 pub(super) fn advertised_output_validator(tool_name: &str) -> jsonschema::Validator {
-    let schema = CollaborationMcpServer::catalog_only()
-        .resolved_tools()
+    let schema = CollaborationMcpServer::every_endpoint_tools()
         .into_iter()
         .find(|tool| tool.name == tool_name)
         .and_then(|tool| tool.output_schema)

@@ -1,0 +1,171 @@
+//! R17 through the real listener: three endpoints, each listing and calling only its group's
+//! tools, no MCP session ID, and nothing served at the old single path.
+use super::private_directory;
+use crate::api_test_harness::{ServedApi, TEST_PROTOCOL_VERSION, api_config, test_identity};
+use collaboration_protocol::McpEndpoint;
+use reqwest::header::{ACCEPT, CONTENT_TYPE};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+async fn served() -> (tempfile::TempDir, ServedApi) {
+    let directory = private_directory();
+    let config = api_config(test_identity().build(), directory.path());
+    let api = ServedApi::tcp(&config).await;
+    (directory, api)
+}
+
+async fn listed_names(api: &ServedApi, endpoint: McpEndpoint) -> BTreeSet<String> {
+    let (status, listed) = api
+        .post_to(
+            endpoint,
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+        )
+        .await;
+    assert!(status.is_success(), "{endpoint:?} tools/list: {status}");
+    listed["result"]["tools"]
+        .as_array()
+        .expect("advertised tools")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("tool name").to_owned())
+        .collect()
+}
+
+fn post_body(method: &str, params: &Value) -> Value {
+    json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
+}
+
+fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": TEST_PROTOCOL_VERSION,
+        "capabilities": {},
+        "clientInfo": {"name": "endpoint-routing", "version": "1"}
+    })
+}
+
+#[tokio::test]
+async fn each_endpoint_lists_only_its_group_s_tools() {
+    // Arrange
+    let (_directory, api) = served().await;
+
+    // Act
+    let session = listed_names(&api, McpEndpoint::Session).await;
+    let coordination = listed_names(&api, McpEndpoint::Coordination).await;
+    let workspace = listed_names(&api, McpEndpoint::Workspace).await;
+
+    // Assert
+    assert_eq!(session.len(), 21, "{session:?}");
+    assert_eq!(coordination.len(), 3, "{coordination:?}");
+    assert_eq!(workspace.len(), 18, "{workspace:?}");
+    assert_eq!(
+        coordination,
+        ["message_inbox", "message_send", "message_status"]
+            .map(str::to_owned)
+            .into(),
+    );
+    assert!(session.is_disjoint(&coordination));
+    assert!(session.is_disjoint(&workspace));
+    assert!(coordination.is_disjoint(&workspace));
+    for name in [
+        "request_status",
+        "thread_post",
+        "work_trail_add",
+        "inbox_fetch",
+    ] {
+        assert!(workspace.contains(name), "workspace lists {name}");
+    }
+    for name in ["conversation_create", "endpoints_list", "session_inspect"] {
+        assert!(session.contains(name), "session lists {name}");
+    }
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn a_tool_called_on_another_group_s_endpoint_is_an_unknown_tool() {
+    // Arrange
+    let (_directory, api) = served().await;
+    let cases = [
+        (McpEndpoint::Session, "thread_post"),
+        (McpEndpoint::Session, "message_send"),
+        (McpEndpoint::Workspace, "endpoints_list"),
+        (McpEndpoint::Coordination, "request_status"),
+    ];
+
+    for (endpoint, tool) in cases {
+        // Act
+        let (_, answer) = api
+            .post_to(
+                endpoint,
+                &post_body("tools/call", &json!({"name":tool,"arguments":{}})),
+            )
+            .await;
+
+        // Assert: the same answer as a name this Router never had.
+        assert_eq!(
+            answer["error"]["code"], -32602,
+            "{endpoint:?} {tool}: {answer}"
+        );
+        assert_eq!(
+            answer["error"]["message"], "tool not found",
+            "{endpoint:?} {tool}: {answer}"
+        );
+    }
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn each_endpoint_names_its_own_server_and_issues_no_session_id() {
+    // Arrange
+    let (_directory, api) = served().await;
+    let client = reqwest::Client::new();
+
+    for (endpoint, name) in [
+        (McpEndpoint::Session, "codex-router-session"),
+        (McpEndpoint::Coordination, "codex-router-coordination"),
+        (McpEndpoint::Workspace, "codex-router-workspace"),
+    ] {
+        // Act
+        let response = client
+            .post(api.url(endpoint))
+            .header(CONTENT_TYPE, "application/json")
+            .header(ACCEPT, "application/json, text/event-stream")
+            .header("mcp-protocol-version", TEST_PROTOCOL_VERSION)
+            .json(&post_body("initialize", &initialize_params()))
+            .send()
+            .await
+            .expect("initialize");
+
+        // Assert
+        assert!(response.status().is_success(), "{endpoint:?}");
+        assert!(
+            response.headers().get("mcp-session-id").is_none(),
+            "{endpoint:?} issued an MCP session id"
+        );
+        let body: Value = response.json().await.expect("initialize answer");
+        assert_eq!(body["result"]["serverInfo"]["name"], name, "{endpoint:?}");
+    }
+    api.stop().await;
+}
+
+#[tokio::test]
+async fn nothing_is_served_at_the_single_mcp_path() {
+    // Arrange
+    let (_directory, api) = served().await;
+    let single_path = api
+        .url(McpEndpoint::Session)
+        .replace(McpEndpoint::Session.path(), "/mcp");
+
+    // Act
+    let response = reqwest::Client::new()
+        .post(single_path)
+        .header(CONTENT_TYPE, "application/json")
+        .header(ACCEPT, "application/json, text/event-stream")
+        .header("mcp-protocol-version", TEST_PROTOCOL_VERSION)
+        .json(&post_body("tools/list", &json!({})))
+        .send()
+        .await
+        .expect("POST /mcp");
+
+    // Assert
+    assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+    api.stop().await;
+}

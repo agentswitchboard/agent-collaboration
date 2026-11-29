@@ -1,14 +1,15 @@
 use std::{os::unix::fs::PermissionsExt as _, path::Path, sync::Arc};
 
-use collaboration_protocol::message_tools::{
-    MessageFrontRefusal, MessageSendOutcome, MessageToolRefusal, MessageToolResult,
-};
+use central_tool_port::MessageFrontRefusal;
 use router_clock::ManualClock;
 use serde_json::{Value, json};
+use switchboard_coordination_ports::message_tools::{
+    MessageSendOutcome, MessageToolRefusal, MessageToolResult,
+};
 use switchboard_machine_core_store::MACHINE_LOCAL_DATABASE;
 use switchboard_message_system::{FrontRefusal, MessageRoots, MessageSystemStatus};
 
-use super::super::{
+use super::{
     CollaborationRuntime, CollaborationRuntimeInputs, HostCollaborationInputs,
     RouterExecutableRelation, SocketAddr,
 };
@@ -78,7 +79,9 @@ async fn unenrolled_host_refuses_message_custody_and_serves_collaboration() {
         "Host read the machine store"
     );
     assert_eq!(
-        runtime.message_status().map(|observation| observation.status),
+        runtime
+            .message_status()
+            .map(|observation| observation.status),
         Some(MessageSystemStatus::NotEnrolled)
     );
     let front = runtime.message_front().expect("Router roots configured");
@@ -152,7 +155,11 @@ async fn served_message_send_distinguishes_unenrolled_front_from_missing_link() 
             }
         });
         let response = client
-            .post(format!("http://{}/mcp", runtime.mcp_listen_address()))
+            .post(format!(
+                "http://{}{}",
+                runtime.mcp_listen_address(),
+                collaboration_protocol::COORDINATION_MCP_PATH
+            ))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", "2025-11-25")
