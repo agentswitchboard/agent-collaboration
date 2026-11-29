@@ -64,15 +64,12 @@ pub trait ProviderBehavior: Send + Sync {
         None
     }
 
-    /// Which of `servers` a permission request's tool belongs to, read from
-    /// the request's title the way this agent names MCP tools; `None` when the
-    /// title names no tool of theirs. The default reads no titles, so every
-    /// request asks. Only servers the Router injected are ever passed.
-    fn mcp_tool_server_in_title<'servers>(
-        &self,
-        _title: &str,
-        _servers: &'servers [String],
-    ) -> Option<&'servers str> {
+    /// The exact `name` and `title` this agent gives a tool call of tool
+    /// `tool` on the MCP server it was configured with as `server`; `None`
+    /// when the agent does not name MCP calls in a way that can be matched,
+    /// so every request asks. Only the Router's own servers and tools are
+    /// ever passed.
+    fn mcp_tool_call_identity(&self, _server: &str, _tool: &str) -> Option<McpToolCallIdentity> {
         None
     }
 
@@ -97,6 +94,15 @@ pub trait ProviderBehavior: Send + Sync {
     ) -> bool {
         false
     }
+}
+
+/// How an agent names one MCP tool call in a permission request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct McpToolCallIdentity {
+    /// The tool call's `name`.
+    pub name: String,
+    /// The tool call's `title`.
+    pub title: String,
 }
 
 /// The dialect an agent compiles MCP tool schema `pattern`s with.

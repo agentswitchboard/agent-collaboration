@@ -5,6 +5,7 @@ mod collaboration_api_router;
 mod local_collaboration;
 mod loopback_bind_address;
 mod mcp_server;
+pub use mcp_server::endpoint_tool_names;
 mod native_schema_definitions;
 mod router_executable_check;
 mod tool_call_registry;

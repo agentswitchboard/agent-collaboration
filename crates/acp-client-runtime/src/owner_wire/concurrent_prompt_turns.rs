@@ -9,6 +9,13 @@
 //! A steer is sent only while the turn's prompt or an earlier steer is still
 //! outstanding here. Otherwise the turn has already ended on the wire and the
 //! steer is refused before anything is sent, so nothing runs in its place.
+//!
+//! "Injected" here means handed over: ACP v1 gives no reply that says a later
+//! prompt was merged into a running turn, and Antigravity sends none. The
+//! only signal is the earlier RPC settling with an ordinary stop reason while
+//! the later one is outstanding. A settle that is an error or `cancelled`
+//! hands nothing over, so it confirms no steer; each such steer then takes
+//! its outcome from its own reply.
 
 use super::prompt_terminal::{PromptTerminal, PromptTerminalSender};
 use crate::acp_transport::TransportRun;
@@ -17,6 +24,7 @@ use provider_session_machines::{
     session_owner::{DispatchAuthorization, DispatchResult, WireOutcome},
     session_turn_machine::TurnId,
 };
+use session_event_model::StopReason;
 use std::{
     collections::BTreeMap,
     sync::{Mutex, PoisonError},
@@ -101,11 +109,13 @@ impl SteerSettlement {
 }
 
 impl TurnRpcs {
-    /// Confirms every steer still awaiting its outcome: an earlier RPC of the
-    /// turn settled while they were outstanding, so the agent took them in.
-    fn confirm_awaiting(&mut self) -> Vec<SteerSettlement> {
+    /// Confirms every steer still awaiting its outcome that was sent after
+    /// `after` (every one, for the prompt): an earlier RPC of the turn handed
+    /// the turn over while they were outstanding, so the agent took them in.
+    fn confirm_awaiting_after(&mut self, after: Option<u64>) -> Vec<SteerSettlement> {
         self.steers
-            .values_mut()
+            .range_mut(after.map_or(0, |sequence| sequence + 1)..)
+            .map(|(_, steer)| steer)
             .filter_map(
                 |steer| match std::mem::replace(steer, SteerConfirmation::Confirmed) {
                     SteerConfirmation::Awaiting {
@@ -198,9 +208,16 @@ impl ConcurrentPromptTurns {
             let mut turns = self.turns();
             match turns.get_mut(&key) {
                 Some(turn) if !turn.steers.is_empty() => {
+                    let handed_over = terminal
+                        .stop_reason()
+                        .is_some_and(|stop_reason| stop_reason != StopReason::Cancelled);
                     turn.primary =
                         PrimaryRpc::Settled(Box::new(SettledPrimary { terminal, reader }));
-                    turn.confirm_awaiting()
+                    if handed_over {
+                        turn.confirm_awaiting_after(None)
+                    } else {
+                        Vec::new()
+                    }
                 }
                 _ => {
                     turns.remove(&key);
@@ -263,7 +280,9 @@ impl ConcurrentPromptTurns {
                 );
                 (settlements, released)
             } else if !turn.steers.is_empty() {
-                settlements.extend(turn.confirm_awaiting());
+                if hands_over(&end) {
+                    settlements.extend(turn.confirm_awaiting_after(Some(ticket.sequence)));
+                }
                 (settlements, None)
             } else if matches!(turn.primary, PrimaryRpc::Settled(_)) {
                 let released = turns
@@ -276,8 +295,12 @@ impl ConcurrentPromptTurns {
                             };
                             let terminal = match reply {
                                 Ok(reply) => terminal.with_wire_result(Ok(reply)),
-                                // The steer's own error leaves the prompt's reply standing.
-                                Err(_) => terminal,
+                                // A refused steer took nothing in: the prompt's reply stands.
+                                Err(error) if super::owner_output::definite_refusal(&error) => {
+                                    terminal
+                                }
+                                // The RPC carrying the turn failed: the turn ends with it.
+                                Err(error) => terminal.with_wire_result(Err(error)),
                             };
                             Some(ReleasedTerminal::Route { terminal, reader })
                         }
@@ -293,11 +316,25 @@ impl ConcurrentPromptTurns {
     }
 }
 
-/// A steer settled by its own reply: an answered prompt took the steer in,
-/// a definite refusal took nothing, anything else is unknown.
+/// Whether an RPC's end hands the turn over: a reply with an ordinary stop
+/// reason, not an error, a lost connection or `cancelled`.
+fn hands_over(end: &SteerRpcEnd) -> bool {
+    match end {
+        SteerRpcEnd::Replied(Ok(reply)) => {
+            crate::provider_prompt_result_codec::decode_prompt_result(reply)
+                .is_ok_and(|stop_reason| stop_reason != StopReason::Cancelled)
+        }
+        SteerRpcEnd::Replied(Err(_)) | SteerRpcEnd::ConnectionLost => false,
+    }
+}
+
+/// A steer settled by its own reply: a prompt answered with an ordinary stop
+/// reason took the steer in, a definite refusal took nothing, anything else
+/// (a cancelled turn, another error, a lost connection) is unknown.
 fn own_reply_outcome(end: &SteerRpcEnd) -> WireOutcome<()> {
     match end {
-        SteerRpcEnd::Replied(Ok(_)) => WireOutcome::Confirmed(()),
+        SteerRpcEnd::Replied(Ok(_)) if hands_over(end) => WireOutcome::Confirmed(()),
+        SteerRpcEnd::Replied(Ok(_)) => WireOutcome::Unknown,
         SteerRpcEnd::Replied(Err(error)) if super::owner_output::definite_refusal(error) => {
             WireOutcome::Refused
         }

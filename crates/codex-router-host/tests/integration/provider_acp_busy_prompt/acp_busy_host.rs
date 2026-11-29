@@ -505,12 +505,22 @@ impl AcpBusyHost {
     }
 }
 
-/// Every frame the agent read, in order, as the fixture recorded it.
+/// Every frame the agent read, in order, as the fixture recorded it. The
+/// fixture rewrites the whole receipt on each frame it reads, so a read can
+/// meet a file half written; it is read again until it parses whole.
 pub(super) fn agent_frame_list(receipt: &Path) -> Vec<Value> {
-    std::fs::read(receipt)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
-        .unwrap_or_default()
+    loop {
+        match std::fs::read(receipt) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => panic!("receipt {}: {error}", receipt.display()),
+            Ok(bytes) => {
+                if let Ok(frames) = serde_json::from_slice::<Vec<Value>>(&bytes) {
+                    return frames;
+                }
+            }
+        }
+        std::thread::yield_now();
+    }
 }
 
 impl AcpBusyHost {

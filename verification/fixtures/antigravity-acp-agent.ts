@@ -197,7 +197,7 @@ class AntigravityAgent {
    * one MCP tool call, titled as Antigravity titles them, and ends the turn
    * once the client answers, saying which option it got.
    */
-  private askToolPermission(request: Record<string, unknown>, server: string): void {
+  private askToolPermission(request: Record<string, unknown>, server: string, tool: string): void {
     this.tools += 1;
     const id = `permission-${this.tools}`;
     const toolCallId = `call_fixture_${this.tools}`;
@@ -210,9 +210,11 @@ class AntigravityAgent {
         sessionId: sessionOf(request),
         toolCall: {
           toolCallId,
-          title: `Run mcp_${server}_inbox_fetch`,
+          name: `mcp_${server}_${tool}`,
+          title: `Run mcp_${server}_${tool}`,
           kind: "other",
           status: "pending",
+          rawInput: { toolSummary: "list the Router endpoints" },
         },
         options: [
           { optionId: "allow", name: "Allow", kind: "allow_once" },
@@ -240,8 +242,10 @@ class AntigravityAgent {
   private prompt(request: Record<string, unknown>): void {
     const sessionId = sessionOf(request);
     const text = promptText(request);
-    if (text === "call router tool") return this.askToolPermission(request, "router-session");
-    if (text === "call other tool") return this.askToolPermission(request, "github");
+    if (text === "call router tool")
+      return this.askToolPermission(request, "router-session", "endpoints_list");
+    if (text === "call other tool")
+      return this.askToolPermission(request, "github", "endpoints_list");
     const turn = this.running.get(sessionId);
     if (turn !== undefined) {
       // A steer: the earlier RPC is answered at once while the tool runs on.

@@ -16,7 +16,14 @@ pub(crate) async fn run_mcp_stdio_bridge_process(url: &str, re2_schema_patterns:
     };
     let result = match RouterMcpEndpointUrl::parse(url) {
         Ok(endpoint) => {
-            run_mcp_stdio_bridge(endpoint, patterns, tokio::io::stdin(), tokio::io::stdout()).await
+            run_mcp_stdio_bridge(
+                endpoint,
+                patterns,
+                std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
+                tokio::io::stdin(),
+                tokio::io::stdout(),
+            )
+            .await
         }
         Err(error) => Err(error),
     };

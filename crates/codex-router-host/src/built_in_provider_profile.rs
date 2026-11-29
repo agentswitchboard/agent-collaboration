@@ -25,6 +25,9 @@ pub(crate) struct BuiltInProviderProfile {
     pub persistence_target: acp_client_runtime::ProviderPersistenceTarget,
     /// What to do when the agent cannot be launched or initialized.
     pub install_fix: &'static str,
+    /// The launch argument that switches every permission check off, which
+    /// the Host refuses (D1 R19); `None` when the agent has none.
+    pub full_access_flag: Option<&'static str>,
 }
 
 /// The profile of one built-in agent.
@@ -39,6 +42,8 @@ pub(crate) const fn built_in_provider_profile(provider: ProviderKind) -> BuiltIn
             model_picker: acp_client_runtime::ProviderModelPicker::Standard,
             persistence_target: acp_client_runtime::ProviderPersistenceTarget::ClaudeSettingsRule,
             install_fix: "install claude-agent-acp or set the Claude executable in the settings.jsonc providers section or --claude-acp-executable",
+            // Claude's run-everything is its bypassPermissions mode, refused at create.
+            full_access_flag: None,
         },
         ProviderKind::Cursor => BuiltInProviderProfile {
             label: "Cursor",
@@ -49,6 +54,7 @@ pub(crate) const fn built_in_provider_profile(provider: ProviderKind) -> BuiltIn
             model_picker: acp_client_runtime::ProviderModelPicker::CursorParameterized,
             persistence_target: acp_client_runtime::ProviderPersistenceTarget::CursorAllowlist,
             install_fix: "install Cursor agent or set the Cursor executable in the settings.jsonc providers section or --cursor-acp-executable",
+            full_access_flag: None,
         },
         ProviderKind::Antigravity => BuiltInProviderProfile {
             label: "Antigravity",
@@ -63,6 +69,7 @@ pub(crate) const fn built_in_provider_profile(provider: ProviderKind) -> BuiltIn
             // Antigravity offers only one-time choices and reports no store.
             persistence_target: acp_client_runtime::ProviderPersistenceTarget::Unspecified,
             install_fix: "install the Antigravity CLI (agy) or set the Antigravity executable in the settings.jsonc providers section or --antigravity-acp-executable",
+            full_access_flag: Some("--dangerously-skip-permissions"),
         },
     }
 }

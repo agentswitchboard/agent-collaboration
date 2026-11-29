@@ -188,3 +188,28 @@ fn each_endpoint_s_success_schema_keeps_export_bytes() {
         );
     }
 }
+
+/// Oracle: the closed catalog a harness trusts as the Router's own tools is
+/// exactly the tools each endpoint lists, each on one endpoint only.
+#[test]
+fn each_endpoint_s_tool_catalog_is_exactly_what_it_lists() {
+    let mut seen = std::collections::BTreeSet::new();
+    for endpoint in collaboration_protocol::McpEndpoint::ALL {
+        let catalog = crate::endpoint_tool_names(endpoint);
+        let listed: Vec<String> = {
+            let mut names: Vec<String> = super::super::ToolSurface::new(endpoint, None)
+                .tools()
+                .iter()
+                .map(|tool| tool.name.to_string())
+                .collect();
+            names.sort();
+            names
+        };
+
+        assert_eq!(catalog, listed, "{endpoint:?}");
+        assert!(!catalog.is_empty(), "{endpoint:?}");
+        for name in catalog {
+            assert!(seen.insert(name.clone()), "{name} on two endpoints");
+        }
+    }
+}

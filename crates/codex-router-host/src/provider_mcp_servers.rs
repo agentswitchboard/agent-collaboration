@@ -38,6 +38,7 @@ impl HarnessMcpEndpoints {
                     harness_server_name(*endpoint),
                     urls.selector(*endpoint).url.clone(),
                 )
+                .with_tool_names(collaboration_mcp::endpoint_tool_names(*endpoint))
             })
             .collect()
     }

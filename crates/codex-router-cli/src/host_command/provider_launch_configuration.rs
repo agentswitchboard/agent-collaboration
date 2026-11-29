@@ -143,9 +143,23 @@ fn configured_provider(
     let executable = entry.executable.clone().unwrap_or_else(|| {
         PathBuf::from(ExternalProviderLaunchBinding::default_executable(provider))
     });
-    let binding =
-        ExternalProviderLaunchBinding::built_in(provider, executable, entry.arguments.clone())
-            .map_err(|error| HostCommandError::RouterRoot(error.to_owned()))?;
+    let binding = match ExternalProviderLaunchBinding::built_in(
+        provider,
+        executable,
+        entry.arguments.clone(),
+    ) {
+        Ok(binding) => binding,
+        // A settings entry that switches every check off leaves this agent
+        // unavailable, saying why; the other agents still start.
+        Err(reason) if reason == codex_router_host::FULL_ACCESS_LAUNCH_REFUSAL => {
+            return unavailable(
+                    provider,
+                    reason.to_owned(),
+                    "remove --dangerously-skip-permissions from this provider's \"arguments\" in the settings.jsonc providers section and restart the Host".to_owned(),
+                );
+        }
+        Err(error) => return Err(HostCommandError::RouterRoot(error.to_owned())),
+    };
     Ok(ExternalProviderStartup::Launch(with_entry_cache_warm(
         binding, entry,
     )))
@@ -197,6 +211,48 @@ mod tests {
                     arguments: vec!["mcp-stdio-bridge".to_owned()],
                 })
             );
+        }
+    }
+
+    /// Oracle: D1 R19 — a launch that switches every permission check off is
+    /// refused: from settings, Antigravity is published unavailable saying why;
+    /// from the flag, the start is refused.
+    #[test]
+    fn antigravity_full_access_flag_is_refused_from_settings_and_flags() {
+        for flag in [
+            "--dangerously-skip-permissions",
+            "--dangerously-skip-permissions=true",
+        ] {
+            let root = tempfile::tempdir().expect("router root");
+            let bytes = format!(
+                r#"{{"providers": {{"version":1,"providers":{{"claude":{{"enabled":true,"executable":null,"arguments":[]}},"cursor":{{"enabled":true,"executable":null,"arguments":["acp"]}},"antigravity":{{"enabled":true,"executable":null,"arguments":["acp","{flag}"]}}}}}}}}"#
+            );
+            std::fs::write(root.path().join("settings.jsonc"), bytes).expect("settings");
+
+            let startups =
+                configured_provider_startups(root.path(), &[]).expect("other agents start");
+            let flagged = ExternalProviderLaunchBinding::antigravity(
+                PathBuf::from("/opt/agy"),
+                vec!["acp".to_owned(), flag.to_owned()],
+            );
+
+            let [
+                _,
+                _,
+                ExternalProviderStartup::Unavailable {
+                    provider: ProviderKind::Antigravity,
+                    reason,
+                    ..
+                },
+            ] = startups.as_slice()
+            else {
+                panic!("Antigravity must be unavailable: {startups:?}")
+            };
+            assert!(
+                String::from(reason.clone()).contains("D1 R19"),
+                "{reason:?}"
+            );
+            assert_eq!(flagged, Err(codex_router_host::FULL_ACCESS_LAUNCH_REFUSAL));
         }
     }
 

@@ -43,6 +43,9 @@ pub use message_startup::HostMessageSystemFixture;
 #[cfg(test)]
 pub(crate) use message_startup::v0_message_admission_for_test;
 
+/// Why a launch that switches every permission check off is refused (D1 R19).
+pub const FULL_ACCESS_LAUNCH_REFUSAL: &str = "the launch arguments switch every permission check off; full access is refused until the Router can prove the request comes from you (session authentication, D1 R19): remove that argument";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExternalProviderLaunchBinding {
     pub endpoint_id: EndpointId,
@@ -101,6 +104,13 @@ impl ExternalProviderLaunchBinding {
         arguments: Vec<String>,
     ) -> Result<Self, &'static str> {
         let profile = crate::built_in_provider_profile::built_in_provider_profile(provider);
+        if let Some(flag) = profile.full_access_flag
+            && arguments
+                .iter()
+                .any(|argument| argument == flag || argument.starts_with(&format!("{flag}=")))
+        {
+            return Err(FULL_ACCESS_LAUNCH_REFUSAL);
+        }
         Ok(Self {
             endpoint_id: EndpointId::try_from(provider.canonical_endpoint_id().to_owned())
                 .map_err(|_| "invalid external provider endpoint ID")?,

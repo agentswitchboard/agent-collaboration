@@ -3,27 +3,43 @@
 //! HTTP MCP transport, such as Antigravity.
 //!
 //! The Router's endpoints are stateless streamable HTTP with JSON replies, so
-//! each newline-delimited JSON-RPC message read from the client is one POST:
-//! a request's reply is written back as one line, a notification or a
-//! response the client sends is accepted with no reply. Requests run side by
-//! side, so a long tool call holds up nothing else. When the endpoint cannot
-//! answer a request, the client gets a JSON-RPC error for that request id.
-//! The bridge ends when the client closes its input and every request it sent
-//! has been answered.
+//! each newline-delimited JSON-RPC message read from the client is one POST.
+//! A request gets exactly one line back: the endpoint's reply with the
+//! request's own id, or a JSON-RPC error for that id when the endpoint gives
+//! none. A notification, or a response the client sends, gets nothing back.
+//!
+//! Everything it holds is bounded: one message either way is at most
+//! `MAX_MESSAGE_BYTES`, at most `MAX_IN_FLIGHT` requests run at once (the
+//! bridge stops reading until one finishes), and after the client closes its
+//! input the bridge waits at most `EOF_DRAIN` for what is still running. It
+//! follows no redirect, and stops when the client stops reading its output.
 
 use serde_json::Value;
 use std::sync::{Arc, Mutex, PoisonError};
-use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
-use tokio::sync::mpsc;
+use std::time::Duration;
+use tokio::io::{
+    AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _,
+};
+use tokio::sync::{Semaphore, mpsc};
+
+#[path = "mcp_stdio_bridge_reply.rs"]
+mod reply;
 
 /// The largest message the bridge carries in either direction.
-const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
-/// JSON-RPC's internal error code, for an answer the endpoint did not give.
-const INTERNAL_ERROR: i64 = -32603;
+/// The most requests the bridge has outstanding at the endpoint at once.
+const MAX_IN_FLIGHT: usize = 64;
+
+/// How long the bridge waits, once its input has ended, for requests still
+/// running before it abandons them.
+pub const EOF_DRAIN: Duration = Duration::from_secs(30);
+
+/// How long the bridge waits to connect to the endpoint.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A Router MCP endpoint the bridge may carry a client to: plain HTTP on the
-/// loopback interface, the only place the Router serves MCP to its harnesses.
+/// loopback interface at an explicit port, and exactly one endpoint's path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RouterMcpEndpointUrl(reqwest::Url);
 
@@ -41,8 +57,10 @@ pub enum ToolSchemaPatterns {
 /// Why the bridge cannot start or keep carrying its client.
 #[derive(Debug, thiserror::Error)]
 pub enum McpStdioBridgeError {
-    #[error("the MCP endpoint URL {0:?} is not an http://127.0.0.1 or http://localhost URL")]
-    NotLoopbackHttp(String),
+    /// The URL given is not a Router MCP endpoint. The URL itself is not
+    /// repeated, in case it carries a credential.
+    #[error("the MCP endpoint URL is refused: {0}")]
+    InvalidEndpointUrl(&'static str),
     #[error("the HTTP client could not be built: {0}")]
     Client(#[source] reqwest::Error),
     #[error("reading the client's input failed: {0}")]
@@ -51,33 +69,60 @@ pub enum McpStdioBridgeError {
     Output(#[source] std::io::Error),
     #[error("a client message is larger than {MAX_MESSAGE_BYTES} bytes")]
     MessageTooLarge,
+    #[error("the client stopped reading the bridge's output")]
+    ClientStoppedReading,
+    #[error("requests were still running {EOF_DRAIN:?} after the client's input ended")]
+    DrainTimedOut,
 }
 
 impl RouterMcpEndpointUrl {
-    /// Accepts only `http://127.0.0.1…` or `http://localhost…`.
+    /// Accepts only `http://` at `127.0.0.1`, `localhost` or `[::1]`, an
+    /// explicit nonzero port, no credentials, query or fragment, and one of
+    /// the Router's MCP endpoint paths.
     pub fn parse(url: &str) -> Result<Self, McpStdioBridgeError> {
-        let parsed = reqwest::Url::parse(url)
-            .map_err(|_| McpStdioBridgeError::NotLoopbackHttp(url.into()))?;
-        let loopback = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"));
-        if parsed.scheme() != "http" || !loopback || !parsed.username().is_empty() {
-            return Err(McpStdioBridgeError::NotLoopbackHttp(url.into()));
+        use McpStdioBridgeError::InvalidEndpointUrl;
+        let parsed = reqwest::Url::parse(url).map_err(|_| InvalidEndpointUrl("not a URL"))?;
+        if parsed.scheme() != "http" {
+            return Err(InvalidEndpointUrl("only http is carried"));
+        }
+        if !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
+            return Err(InvalidEndpointUrl("only a loopback host is carried"));
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(InvalidEndpointUrl("a URL with credentials is refused"));
+        }
+        if parsed.port().is_none_or(|port| port == 0) {
+            return Err(InvalidEndpointUrl("an explicit nonzero port is required"));
+        }
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            return Err(InvalidEndpointUrl("a query or fragment is refused"));
+        }
+        if !collaboration_protocol::McpEndpoint::ALL
+            .into_iter()
+            .any(|endpoint| endpoint.path() == parsed.path())
+        {
+            return Err(InvalidEndpointUrl("the path is no Router MCP endpoint"));
         }
         Ok(Self(parsed))
     }
 }
 
 /// Carries newline-delimited JSON-RPC from `input` to `endpoint` and its
-/// replies to `output`, until `input` ends and every request is answered.
+/// replies to `output`, until `input` ends and every request is answered or
+/// `EOF_DRAIN` has passed on `clock`.
 pub async fn run_mcp_stdio_bridge(
     endpoint: RouterMcpEndpointUrl,
     tool_schema_patterns: ToolSchemaPatterns,
+    clock: Arc<dyn router_clock::RuntimeClock>,
     input: impl AsyncRead + Unpin,
     output: impl AsyncWrite + Unpin + Send + 'static,
 ) -> Result<(), McpStdioBridgeError> {
     let client = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(CONNECT_TIMEOUT)
         .build()
-        .map_err(McpStdioBridgeError::Client)?;
+        .map_err(|error| McpStdioBridgeError::Client(error.without_url()))?;
     let session = Arc::new(BridgeSession {
         client,
         endpoint,
@@ -85,40 +130,62 @@ pub async fn run_mcp_stdio_bridge(
         protocol_version: Mutex::new(None),
     });
     let (lines, writer) = spawn_writer(output);
-    let mut input = BufReader::new(input);
+    let permits = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
+    let mut input = tokio::io::BufReader::new(input);
     let mut in_flight = tokio::task::JoinSet::new();
-    let mut line = String::new();
+    let mut message = Vec::new();
     loop {
-        line.clear();
-        match input
-            .read_line(&mut line)
-            .await
-            .map_err(McpStdioBridgeError::Input)?
-        {
-            0 => break,
-            read if read > MAX_MESSAGE_BYTES => return Err(McpStdioBridgeError::MessageTooLarge),
-            _ => {}
+        if lines.is_closed() {
+            in_flight.abort_all();
+            return Err(McpStdioBridgeError::ClientStoppedReading);
         }
-        let message = line.trim();
-        if message.is_empty() {
+        message.clear();
+        let read = (&mut input)
+            .take(MAX_MESSAGE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut message)
+            .await
+            .map_err(McpStdioBridgeError::Input)?;
+        if read == 0 {
+            break;
+        }
+        let line_length = message.len() - usize::from(message.last() == Some(&b'\n'));
+        if line_length > MAX_MESSAGE_BYTES {
+            in_flight.abort_all();
+            return Err(McpStdioBridgeError::MessageTooLarge);
+        }
+        let Ok(text) = std::str::from_utf8(&message) else {
+            continue;
+        };
+        let text = text.trim();
+        if text.is_empty() {
             continue;
         }
+        let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
+            break;
+        };
         let session = Arc::clone(&session);
         let lines = lines.clone();
-        let message = message.to_owned();
+        let text = text.to_owned();
         in_flight.spawn(async move {
-            if let Some(reply) = session.forward(&message).await {
-                let _writer_gone = lines.send(reply);
+            let _permit = permit;
+            if let Some(reply) = session.forward(&text).await {
+                let _client_gone = lines.send(reply).await;
             }
         });
-        // Reap what has finished, so a long session holds no finished tasks.
         while in_flight.try_join_next().is_some() {}
     }
-    while in_flight.join_next().await.is_some() {}
+    let drained = router_clock::timeout(clock.as_ref(), EOF_DRAIN, async {
+        while in_flight.join_next().await.is_some() {}
+    })
+    .await;
+    if drained.is_err() {
+        in_flight.abort_all();
+    }
     drop(lines);
     writer
         .await
-        .map_err(|error| McpStdioBridgeError::Output(std::io::Error::other(error)))?
+        .map_err(|error| McpStdioBridgeError::Output(std::io::Error::other(error)))??;
+    drained.map_err(|_| McpStdioBridgeError::DrainTimedOut)
 }
 
 /// The endpoint one client is carried to, and the protocol version the
@@ -127,14 +194,14 @@ struct BridgeSession {
     client: reqwest::Client,
     endpoint: RouterMcpEndpointUrl,
     tool_schema_patterns: ToolSchemaPatterns,
-    protocol_version: Mutex<Option<String>>,
+    protocol_version: Mutex<Option<reqwest::header::HeaderValue>>,
 }
 
 impl BridgeSession {
     /// Posts one client message; returns the line to write back, if any.
     async fn forward(&self, message: &str) -> Option<String> {
         let parsed = serde_json::from_str::<Value>(message).ok();
-        let request_id = parsed.as_ref().and_then(request_id);
+        let request_id = parsed.as_ref().and_then(reply::request_id);
         let method = parsed
             .as_ref()
             .and_then(|value| value.get("method"))
@@ -159,36 +226,35 @@ impl BridgeSession {
         if let Some(version) = version {
             request = request.header("MCP-Protocol-Version", version);
         }
-        let reply = match request.send().await {
-            Ok(response) => read_reply(response).await,
-            Err(error) => Err(format!("the Router MCP endpoint is unreachable: {error}")),
-        };
-        match (reply, request_id) {
-            (Ok(Some(body)), _) => {
-                if is_initialize {
-                    self.remember_protocol_version(&body);
-                }
-                if rewrites_tool_list {
-                    return Some(rewritten_tool_list(body));
-                }
-                Some(body)
-            }
-            (Ok(None), Some(id)) => Some(error_reply(
-                id,
-                "the Router MCP endpoint answered a request with no reply",
+        let response = request.send().await;
+        // A notification or a response the client sent is never answered.
+        let id = request_id?;
+        let mut reply = match response {
+            Ok(response) => reply::read_reply(response, &id).await,
+            Err(error) => Err(format!(
+                "the Router MCP endpoint is unreachable: {}",
+                error.without_url()
             )),
-            (Err(reason), Some(id)) => Some(error_reply(id, &reason)),
-            (Ok(None) | Err(_), None) => None,
+        };
+        if let Ok(body) = reply.as_mut() {
+            if is_initialize {
+                self.remember_protocol_version(body);
+            }
+            if rewrites_tool_list {
+                crate::re2_schema_patterns::rewrite_tool_list_patterns(body);
+            }
         }
+        Some(match reply {
+            Ok(body) => body.to_string(),
+            Err(reason) => reply::error_reply(id, &reason),
+        })
     }
 
-    fn remember_protocol_version(&self, reply: &str) {
-        let version = serde_json::from_str::<Value>(reply).ok().and_then(|value| {
-            value
-                .pointer("/result/protocolVersion")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
+    fn remember_protocol_version(&self, reply: &Value) {
+        let version = reply
+            .pointer("/result/protocolVersion")
+            .and_then(Value::as_str)
+            .and_then(|version| reqwest::header::HeaderValue::from_str(version).ok());
         if let Some(version) = version {
             *self
                 .protocol_version
@@ -198,100 +264,28 @@ impl BridgeSession {
     }
 }
 
-/// A `tools/list` reply with its schema patterns in their RE2 forms.
-fn rewritten_tool_list(body: String) -> String {
-    match serde_json::from_str::<Value>(&body) {
-        Ok(mut reply) => {
-            crate::re2_schema_patterns::rewrite_tool_list_patterns(&mut reply);
-            reply.to_string()
-        }
-        Err(_) => body,
-    }
-}
-
-/// The endpoint's answer as one compact JSON line, `None` for an accepted
-/// message with no reply, or why it gave no usable answer.
-async fn read_reply(response: reqwest::Response) -> Result<Option<String>, String> {
-    let status = response.status();
-    let is_event_stream = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/event-stream"));
-    let body = response
-        .bytes()
-        .await
-        .map_err(|error| format!("the Router MCP endpoint's reply was cut off: {error}"))?;
-    if body.iter().all(u8::is_ascii_whitespace) {
-        return if status.is_success() {
-            Ok(None)
-        } else {
-            Err(format!("the Router MCP endpoint answered HTTP {status}"))
-        };
-    }
-    let text = std::str::from_utf8(&body)
-        .map_err(|_| "the Router MCP endpoint's reply is not UTF-8".to_owned())?;
-    let json = if is_event_stream {
-        last_event_data(text)
-            .ok_or_else(|| "the Router MCP endpoint's event stream carried no message".to_owned())?
-    } else {
-        text.trim()
-    };
-    match serde_json::from_str::<Value>(json) {
-        Ok(value) if value.get("jsonrpc").is_some() || value.is_array() => {
-            Ok(Some(value.to_string()))
-        }
-        _ => Err(format!(
-            "the Router MCP endpoint answered HTTP {status} without a JSON-RPC message"
-        )),
-    }
-}
-
-/// The data of the last event in an event-stream body: the reply, after any
-/// progress the endpoint sent first.
-fn last_event_data(stream: &str) -> Option<&str> {
-    stream
-        .lines()
-        .filter_map(|line| line.strip_prefix("data:"))
-        .map(str::trim)
-        .rfind(|data| !data.is_empty())
-}
-
-/// The id of a JSON-RPC request; notifications and responses have none here.
-fn request_id(message: &Value) -> Option<Value> {
-    message.get("method")?;
-    message.get("id").filter(|id| !id.is_null()).cloned()
-}
-
-fn error_reply(id: Value, reason: &str) -> String {
-    serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": { "code": INTERNAL_ERROR, "message": reason },
-    })
-    .to_string()
-}
-
-/// One writer owns the client's output, so replies never interleave.
+/// One writer owns the client's output, so replies never interleave; it
+/// stops at the first failed write, which the reading loop then sees.
 fn spawn_writer(
     output: impl AsyncWrite + Unpin + Send + 'static,
 ) -> (
-    mpsc::UnboundedSender<String>,
+    mpsc::Sender<String>,
     tokio::task::JoinHandle<Result<(), McpStdioBridgeError>>,
 ) {
-    let (lines, mut queued) = mpsc::unbounded_channel::<String>();
+    let (lines, mut queued) = mpsc::channel::<String>(MAX_IN_FLIGHT);
     let writer = tokio::spawn(async move {
         let mut output = output;
         while let Some(line) = queued.recv().await {
-            output
-                .write_all(line.as_bytes())
-                .await
-                .map_err(McpStdioBridgeError::Output)?;
-            output
-                .write_all(b"\n")
-                .await
-                .map_err(McpStdioBridgeError::Output)?;
-            output.flush().await.map_err(McpStdioBridgeError::Output)?;
+            let written = async {
+                output.write_all(line.as_bytes()).await?;
+                output.write_all(b"\n").await?;
+                output.flush().await
+            }
+            .await;
+            if let Err(error) = written {
+                queued.close();
+                return Err(McpStdioBridgeError::Output(error));
+            }
         }
         Ok(())
     });

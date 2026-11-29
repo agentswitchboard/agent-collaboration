@@ -127,6 +127,20 @@ fn endpoint_tool_router(endpoint: McpEndpoint) -> ToolRouter<CollaborationMcpSer
     }
 }
 
+/// The names of every tool `endpoint` serves, read from the same routers the
+/// endpoints are built from: the closed catalog a harness may trust as the
+/// Router's own tools on that endpoint.
+#[must_use]
+pub fn endpoint_tool_names(endpoint: McpEndpoint) -> Vec<String> {
+    let mut names: Vec<String> = endpoint_tool_router(endpoint)
+        .list_all()
+        .into_iter()
+        .map(|tool| tool.name.to_string())
+        .collect();
+    names.sort();
+    names
+}
+
 /// The endpoint that serves `tool`, read from the same routers the endpoints are built from.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn endpoint_serving(tool: &str) -> Option<McpEndpoint> {

@@ -1,6 +1,7 @@
 //! ACP provider process admission and connection lifetime.
 
 mod external_approval_dispatch;
+mod permission_answer_without_person;
 mod provider_auth_status_update;
 mod provider_client_initialization;
 mod provider_client_operations;

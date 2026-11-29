@@ -227,7 +227,7 @@ pub use collaboration_runtime::scratch_sweep::{
 };
 pub use collaboration_runtime::{
     BackendSchemaEvidence, CollaborationFailure, CollaborationRuntime, CollaborationRuntimeInputs,
-    ExternalProviderLaunchBinding,
+    ExternalProviderLaunchBinding, FULL_ACCESS_LAUNCH_REFUSAL,
 };
 
 mod native_schema_cache;

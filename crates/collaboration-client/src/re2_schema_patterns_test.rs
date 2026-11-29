@@ -121,3 +121,51 @@ fn each_rewritten_pattern_matches_exactly_what_the_original_matches(case: hegel:
         "{pattern} on {text:?}"
     );
 }
+
+#[test]
+fn data_keyword_values_are_never_rewritten() {
+    let mut reply = json!({"result":{"tools":[{"name":"t","inputSchema":{
+        "type":"object",
+        "const":{"pattern":"^[^\\u0000]+$"},
+        "default":{"pattern":"^[^\\u0000]+$"},
+        "enum":[{"pattern":"^[^\\u0000]+$"}],
+        "examples":[{"pattern":"^[^\\u0000]+$"}],
+        "properties":{"p":{"type":"string","pattern":"^[^\\u0000]+$"}}}}]}});
+
+    rewrite_tool_list_patterns(&mut reply);
+
+    let schema = &reply["result"]["tools"][0]["inputSchema"];
+    for literal in [
+        &schema["const"],
+        &schema["default"],
+        &schema["enum"][0],
+        &schema["examples"][0],
+    ] {
+        assert_eq!(literal["pattern"], "^[^\\u0000]+$", "{literal}");
+    }
+    assert_eq!(schema["properties"]["p"]["pattern"], "^[^\\x00]+$");
+}
+
+#[test]
+fn a_surrogate_escape_drops_the_pattern() {
+    assert_eq!(ecma_pattern_as_re2(r"^[\uD800-\uDFFF]$"), None);
+    assert_eq!(ecma_pattern_as_re2(r"^\uDC00$"), None);
+}
+
+#[test]
+fn an_escaped_dollar_before_a_lookahead_is_not_the_end_guard() {
+    // A literal `$` followed by a real lookahead: RE2 cannot keep it.
+    assert_eq!(ecma_pattern_as_re2(r"^a\$(?![\s\S])"), None);
+    // An escaped backslash and then the guard is the guard.
+    assert_eq!(
+        ecma_pattern_as_re2(r"^a\\$(?![\s\S])").as_deref(),
+        Some(r"^a\\$")
+    );
+}
+
+#[test]
+fn a_rewrite_that_does_not_parse_is_dropped() {
+    for pattern in [r"^[a-", r"(unclosed", r"^\p{NoSuchClass}$", r"a{2,1}"] {
+        assert_eq!(ecma_pattern_as_re2(pattern), None, "{pattern}");
+    }
+}

@@ -93,6 +93,7 @@ async fn antigravity_sessions_carry_the_router_mcp_servers_over_the_stdio_bridge
     let bridge = tokio::spawn(run_mcp_stdio_bridge(
         endpoint,
         ToolSchemaPatterns::Re2,
+        std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
         bridge_input,
         bridge_output,
     ));

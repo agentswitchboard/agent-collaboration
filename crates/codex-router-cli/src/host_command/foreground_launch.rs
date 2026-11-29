@@ -165,7 +165,14 @@ pub(super) async fn run_foreground_host(
             &router_root,
             &external_provider_launches,
         )?,
-        std::env::current_exe().ok(),
+        std::env::current_exe()
+            .inspect_err(|error| {
+                tracing::warn!(
+                    %error,
+                    "the Host cannot name its own executable, so agents without HTTP MCP get no Router MCP servers"
+                );
+            })
+            .ok(),
     );
     let mut config = HostConfig::new(HostConfigInputs {
         coordination_paths,

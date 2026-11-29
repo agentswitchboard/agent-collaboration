@@ -13,7 +13,8 @@ fn bridge() -> McpStdioBridge {
 fn servers() -> RouterMcpServers {
     RouterMcpServers::new(vec![
         McpHttpServer::new("router-session", "http://127.0.0.1:9/mcp/session")
-            .with_stdio_bridge(bridge()),
+            .with_stdio_bridge(bridge())
+            .with_tool_names(vec!["endpoints_list".to_owned()]),
         McpHttpServer::new("router-workspace", "http://127.0.0.1:9/mcp/workspace"),
     ])
 }
@@ -22,7 +23,13 @@ fn servers() -> RouterMcpServers {
 fn an_agent_with_http_mcp_gets_every_server_over_http() {
     let injected = servers().for_agent(true, crate::McpToolSchemaPatterns::Re2);
 
-    assert_eq!(injected.names, ["router-session", "router-workspace"]);
+    assert_eq!(
+        injected.router_tools,
+        [RouterMcpTool {
+            server: "router-session".to_owned(),
+            tool: "endpoints_list".to_owned()
+        }]
+    );
     assert_eq!(
         injected.servers,
         [
@@ -42,7 +49,7 @@ fn an_agent_with_http_mcp_gets_every_server_over_http() {
 fn an_agent_without_http_mcp_gets_the_bridged_servers_over_stdio_only() {
     let injected = servers().for_agent(false, crate::McpToolSchemaPatterns::Ecma262);
 
-    assert_eq!(injected.names, ["router-session"]);
+    assert_eq!(injected.router_tools.len(), 1);
     assert_eq!(
         injected.servers,
         [McpServer::Stdio(

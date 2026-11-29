@@ -101,22 +101,19 @@ impl ProviderBehavior for AntigravityAcpBehavior {
         acp_client_runtime::McpToolSchemaPatterns::Re2
     }
 
-    /// Antigravity titles a call to tool `<tool>` of MCP server `<server>`
-    /// as `Run mcp_<server>_<tool>` (real-session step 8).
-    fn mcp_tool_server_in_title<'servers>(
+    /// Antigravity names a call to tool `<tool>` of MCP server `<server>`
+    /// `mcp_<server>_<tool>` and titles it `Run mcp_<server>_<tool>`
+    /// (real-session step 8).
+    fn mcp_tool_call_identity(
         &self,
-        title: &str,
-        servers: &'servers [String],
-    ) -> Option<&'servers str> {
-        let tool = title.strip_prefix("Run mcp_")?;
-        servers
-            .iter()
-            .find(|server| {
-                tool.strip_prefix(server.as_str())
-                    .and_then(|rest| rest.strip_prefix('_'))
-                    .is_some_and(|name| !name.is_empty())
-            })
-            .map(String::as_str)
+        server: &str,
+        tool: &str,
+    ) -> Option<acp_client_runtime::McpToolCallIdentity> {
+        let name = format!("mcp_{server}_{tool}");
+        Some(acp_client_runtime::McpToolCallIdentity {
+            title: format!("Run {name}"),
+            name,
+        })
     }
 }
 

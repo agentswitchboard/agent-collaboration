@@ -183,3 +183,37 @@ async fn claude_upstream_override_requires_debug_isolation_before_launch() {
             if message == "debug Claude upstream override requires --require-debug-isolation in a debug build"
     ));
 }
+
+/// Oracle: D1 R19 — `--antigravity-acp-arguments` that switch every
+/// permission check off refuse the start, naming the rule; ordinary
+/// Antigravity arguments start it under its own endpoint.
+#[test]
+fn antigravity_launch_flags_start_it_but_refuse_full_access() {
+    let ordinary = HostCommand::parse(vec![
+        OsString::from("--antigravity-acp-executable"),
+        OsString::from("/tmp/agy"),
+        OsString::from("--antigravity-acp-arguments"),
+        OsString::from("acp"),
+    ])
+    .expect("antigravity launch arguments");
+    let full_access = HostCommand::parse(vec![
+        OsString::from("--antigravity-acp-executable"),
+        OsString::from("/tmp/agy"),
+        OsString::from("--antigravity-acp-arguments"),
+        OsString::from("acp"),
+        OsString::from("--antigravity-acp-arguments"),
+        OsString::from("--dangerously-skip-permissions"),
+    ])
+    .expect("parsed");
+
+    let launches = external_provider_launches(&ordinary).expect("ordinary launch");
+    let refused = external_provider_launches(&full_access).expect_err("full access refused");
+
+    assert_eq!(launches.len(), 1);
+    assert_eq!(
+        String::from(launches[0].endpoint_id.clone()),
+        "antigravity-local"
+    );
+    assert_eq!(launches[0].launch.arguments, vec!["acp"]);
+    assert!(refused.to_string().contains("D1 R19"), "{refused}");
+}

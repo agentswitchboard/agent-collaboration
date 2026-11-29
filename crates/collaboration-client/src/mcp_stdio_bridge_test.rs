@@ -15,7 +15,7 @@ use axum::{
 };
 use serde_json::json;
 use std::sync::Arc;
-use tokio::io::duplex;
+use tokio::io::{BufReader, duplex};
 use tokio::sync::Notify;
 
 /// What the stub endpoint received: each message's body and headers.
@@ -57,6 +57,22 @@ async fn stub_endpoint(
                 .into_response()
         }
         "broken" => (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response(),
+        "redirect" => (
+            StatusCode::FOUND,
+            [(
+                axum::http::header::LOCATION,
+                "http://127.0.0.1:1/mcp/session",
+            )],
+        )
+            .into_response(),
+        "huge" => "x".repeat(MAX_MESSAGE_BYTES + 1).into_response(),
+        "wrong-id" => {
+            axum::Json(json!({"jsonrpc":"2.0","id":"someone-else","result":{}})).into_response()
+        }
+        "notifications/noisy" => {
+            axum::Json(json!({"jsonrpc":"2.0","id":0,"result":{}})).into_response()
+        }
+        "hang" => std::future::pending::<Response>().await,
         "tools/list" => axum::Json(
             json!({"jsonrpc":"2.0","id":message["id"],"result":{"tools":[
             {"name":"message_inbox","inputSchema":{"type":"object","properties":{
@@ -74,6 +90,12 @@ async fn stub_endpoint(
         _ => axum::Json(json!({"jsonrpc":"2.0","id":message["id"],"result":{"echo":method}}))
             .into_response(),
     }
+}
+
+fn manual_clock() -> Arc<dyn router_clock::RuntimeClock> {
+    Arc::new(router_clock::ManualClock::new(
+        "2026-11-29T00:00:00Z".parse().expect("fixed instant"),
+    ))
 }
 
 async fn serve_stub() -> (RouterMcpEndpointUrl, Arc<Received>) {
@@ -107,6 +129,7 @@ async fn bridge_with(
     let running = tokio::spawn(run_mcp_stdio_bridge(
         endpoint,
         patterns,
+        manual_clock(),
         bridge_input,
         bridge_output,
     ));
@@ -140,6 +163,7 @@ async fn requests_are_answered_notifications_are_not_and_the_agreed_version_is_s
     let running = tokio::spawn(run_mcp_stdio_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
+        manual_clock(),
         bridge_input,
         bridge_output,
     ));
@@ -218,7 +242,7 @@ async fn an_endpoint_failure_still_answers_the_request_by_its_id() {
 
     assert_eq!(written.len(), 1);
     assert_eq!(written[0]["id"], 7);
-    assert_eq!(written[0]["error"]["code"], INTERNAL_ERROR);
+    assert_eq!(written[0]["error"]["code"], -32603);
     assert!(
         written[0]["error"]["message"]
             .as_str()
@@ -271,21 +295,34 @@ async fn an_event_stream_reply_is_carried_as_its_message() {
 }
 
 #[test]
-fn only_plain_loopback_http_endpoints_are_carried_to() {
+fn only_a_router_mcp_endpoint_on_loopback_is_carried_to() {
     for accepted in [
         "http://127.0.0.1:1/mcp/session",
         "http://localhost:9/mcp/workspace",
+        "http://[::1]:9/mcp/coordination",
     ] {
         assert!(RouterMcpEndpointUrl::parse(accepted).is_ok(), "{accepted}");
     }
     for refused in [
         "https://127.0.0.1:1/mcp/session",
         "http://10.0.0.2:1/mcp/session",
-        "http://example.com/mcp/session",
+        "http://example.com:1/mcp/session",
         "http://user@127.0.0.1:1/mcp/session",
+        "http://user:secret-token@127.0.0.1:1/mcp/session",
+        "http://127.0.0.1/mcp/session",
+        "http://127.0.0.1:0/mcp/session",
+        "http://127.0.0.1:1/mcp/session?token=secret-token",
+        "http://127.0.0.1:1/mcp/session#secret-token",
+        "http://127.0.0.1:1/admin",
+        "http://127.0.0.1:1/mcp/session/extra",
         "not a url",
     ] {
-        assert!(RouterMcpEndpointUrl::parse(refused).is_err(), "{refused}");
+        let error = RouterMcpEndpointUrl::parse(refused).expect_err(refused);
+        assert!(!error.to_string().contains("secret-token"), "{error}");
+        assert!(
+            !error.to_string().contains("127.0.0.1"),
+            "the URL is not echoed: {error}"
+        );
     }
 }
 
@@ -310,4 +347,135 @@ async fn listed_tool_patterns_are_rewritten_only_for_an_re2_client() {
     };
     assert_eq!(pattern(&served), json!("^[^\\u0000]+$(?![\\s\\S])"));
     assert_eq!(pattern(&rewritten), json!("^[^\\x00]+$"));
+}
+
+#[tokio::test]
+async fn a_redirect_is_not_followed_and_answers_the_request_with_an_error() {
+    let (endpoint, received) = serve_stub().await;
+
+    let written = bridge(
+        endpoint,
+        &[json!({"jsonrpc":"2.0","id":"r","method":"redirect"})],
+    )
+    .await;
+
+    assert_eq!(written[0]["id"], "r");
+    assert!(
+        written[0]["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("302")),
+        "{written:?}"
+    );
+    assert_eq!(
+        received.messages.lock().expect("received").len(),
+        1,
+        "never followed"
+    );
+}
+
+#[tokio::test]
+async fn a_notification_never_gets_a_line_even_when_the_endpoint_answers_it() {
+    let (endpoint, _received) = serve_stub().await;
+
+    let written = bridge(
+        endpoint,
+        &[json!({"jsonrpc":"2.0","method":"notifications/noisy"})],
+    )
+    .await;
+
+    assert!(written.is_empty(), "{written:?}");
+}
+
+#[tokio::test]
+async fn a_reply_for_another_id_answers_the_request_with_an_error() {
+    let (endpoint, _received) = serve_stub().await;
+
+    let written = bridge(
+        endpoint,
+        &[json!({"jsonrpc":"2.0","id":4,"method":"wrong-id"})],
+    )
+    .await;
+
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0]["id"], 4);
+    assert!(written[0]["error"].is_object(), "{written:?}");
+}
+
+#[tokio::test]
+async fn an_oversized_reply_answers_the_request_with_an_error() {
+    let (endpoint, _received) = serve_stub().await;
+
+    let written = bridge(endpoint, &[json!({"jsonrpc":"2.0","id":5,"method":"huge"})]).await;
+
+    assert_eq!(written[0]["id"], 5);
+    assert!(
+        written[0]["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("larger than")),
+        "{written:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_input_line_stops_the_bridge() {
+    let (endpoint, _received) = serve_stub().await;
+    let (mut client_input, bridge_input) = duplex(1 << 16);
+    let (bridge_output, _client_output) = duplex(1 << 16);
+    let running = tokio::spawn(run_mcp_stdio_bridge(
+        endpoint,
+        ToolSchemaPatterns::AsServed,
+        manual_clock(),
+        bridge_input,
+        bridge_output,
+    ));
+
+    let writer = tokio::spawn(async move {
+        let chunk = vec![b'x'; 1 << 16];
+        for _ in 0..=(MAX_MESSAGE_BYTES >> 16) {
+            if client_input.write_all(&chunk).await.is_err() {
+                break;
+            }
+        }
+    });
+    let result = running.await.expect("bridge task");
+    writer.await.expect("writer task");
+
+    assert!(
+        matches!(result, Err(McpStdioBridgeError::MessageTooLarge)),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn requests_still_running_after_input_ends_are_abandoned_after_the_drain_bound() {
+    let (endpoint, _received) = serve_stub().await;
+    let clock = Arc::new(router_clock::ManualClock::new(
+        "2026-11-29T00:00:00Z".parse().expect("fixed instant"),
+    ));
+    let (mut client_input, bridge_input) = duplex(1 << 16);
+    let (bridge_output, _client_output) = duplex(1 << 16);
+    let running = tokio::spawn(run_mcp_stdio_bridge(
+        endpoint,
+        ToolSchemaPatterns::AsServed,
+        clock.clone(),
+        bridge_input,
+        bridge_output,
+    ));
+    client_input
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"hang\"}\n")
+        .await
+        .expect("client writes");
+    drop(client_input);
+
+    // Only the injected clock moves the drain bound.
+    while !running.is_finished() {
+        clock.advance(EOF_DRAIN).expect("advance");
+        tokio::task::yield_now().await;
+    }
+    let result = running.await.expect("bridge task");
+
+    assert!(
+        matches!(result, Err(McpStdioBridgeError::DrainTimedOut)),
+        "{result:?}"
+    );
 }

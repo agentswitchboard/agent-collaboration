@@ -9,13 +9,19 @@
 //!   already means end of input in both dialects without the `m` flag.
 //!
 //! Both rewrites keep the pattern's meaning. A pattern that would still need
-//! a form RE2 lacks (lookaround, a `\u` escape) is removed instead, so the
-//! agent still builds its tools; the Router validates every call itself.
+//! a form RE2 lacks (lookaround, a `\u` escape, a surrogate code unit), or
+//! that does not then parse as a lookaround-free expression, is removed
+//! instead, so the agent still builds its tools; the Router validates every
+//! call itself. Values of the data keywords (`const`, `default`, `enum`,
+//! `examples`) are data, not schemas, and are never touched.
 
 use serde_json::Value;
 
 /// The trailing guard the Router's patterns end with.
 const END_OF_INPUT_GUARD: &str = "$(?![\\s\\S])";
+
+/// JSON Schema keywords whose values are instance data, not schemas.
+const DATA_KEYWORDS: [&str; 4] = ["const", "default", "enum", "examples"];
 
 /// Rewrites, in place, every `pattern` in a `tools/list` reply's tool schemas.
 pub(crate) fn rewrite_tool_list_patterns(reply: &mut Value) {
@@ -52,6 +58,9 @@ fn rewrite_schema_patterns(schema: &mut Value) {
                 None => {}
             }
             for (key, value) in object.iter_mut() {
+                if DATA_KEYWORDS.contains(&key.as_str()) {
+                    continue;
+                }
                 // `properties` and `$defs` hold schemas whose keys are names, so a
                 // property called "pattern" is a schema here, not a keyword.
                 if key != "pattern" || value.is_object() {
@@ -67,9 +76,22 @@ fn rewrite_schema_patterns(schema: &mut Value) {
 /// The same pattern in the forms RE2 accepts, or `None` when it needs a form
 /// RE2 lacks.
 pub(crate) fn ecma_pattern_as_re2(pattern: &str) -> Option<String> {
-    let pattern = pattern
-        .strip_suffix(END_OF_INPUT_GUARD)
-        .map_or_else(|| pattern.to_owned(), |head| format!("{head}$"));
+    let rewritten = rewrite_escapes_and_guard(pattern)?;
+    // The rewrite must parse as an expression without lookaround, RE2's
+    // own subset; anything else is dropped rather than handed on.
+    regex_syntax::Parser::new().parse(&rewritten).ok()?;
+    Some(rewritten)
+}
+
+/// `pattern` with its `\uHHHH` escapes and end guard in RE2 forms.
+fn rewrite_escapes_and_guard(pattern: &str) -> Option<String> {
+    let pattern = match pattern.strip_suffix(END_OF_INPUT_GUARD) {
+        // `\$(?!…)` is a literal dollar and a real lookahead, not the guard.
+        Some(head) if head.chars().rev().take_while(|c| *c == '\\').count() % 2 == 0 => {
+            format!("{head}$")
+        }
+        _ => pattern.to_owned(),
+    };
     let mut rewritten = String::with_capacity(pattern.len());
     let mut characters = pattern.chars().peekable();
     while let Some(character) = characters.next() {
@@ -103,7 +125,8 @@ pub(crate) fn ecma_pattern_as_re2(pattern: &str) -> Option<String> {
         let digits: String = characters.by_ref().take(4).collect();
         let code = (digits.len() == 4)
             .then(|| u32::from_str_radix(&digits, 16).ok())
-            .flatten()?;
+            .flatten()
+            .filter(|code| !(0xD800..=0xDFFF).contains(code))?;
         if code <= 0xFF {
             rewritten.push_str(&format!("\\x{code:02X}"));
         } else {

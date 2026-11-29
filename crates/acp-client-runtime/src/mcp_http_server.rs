@@ -12,6 +12,16 @@ pub struct McpHttpServer {
     pub url: String,
     /// The stdio form offered when the agent advertises no HTTP MCP.
     pub stdio_bridge: Option<McpStdioBridge>,
+    /// Every tool this server serves: the closed catalog of Router tools a
+    /// permission request may name to be answered without a person.
+    pub tool_names: Vec<String>,
+}
+
+/// One of the Router's own MCP tools, as a session carries it.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct RouterMcpTool {
+    pub(crate) server: String,
+    pub(crate) tool: String,
 }
 
 /// The command that carries a stdio MCP client to one Router HTTP MCP
@@ -29,7 +39,15 @@ impl McpHttpServer {
             name: name.into(),
             url: url.into(),
             stdio_bridge: None,
+            tool_names: Vec::new(),
         }
+    }
+
+    /// The same server, serving exactly `tool_names`.
+    #[must_use]
+    pub fn with_tool_names(mut self, tool_names: Vec<String>) -> Self {
+        self.tool_names = tool_names;
+        self
     }
 
     /// The same server, also reachable over stdio through `bridge`.
@@ -65,8 +83,8 @@ pub(crate) struct RouterMcpServers(Vec<McpHttpServer>);
 pub(crate) struct InjectedMcpServers {
     /// Each server's request form.
     pub(crate) servers: Vec<McpServer>,
-    /// The names the agent shows them under; only these are the Router's own.
-    pub(crate) names: Vec<String>,
+    /// The Router's own tools on the servers carried, and nothing else.
+    pub(crate) router_tools: Vec<RouterMcpTool>,
 }
 
 impl RouterMcpServers {
@@ -82,19 +100,24 @@ impl RouterMcpServers {
         supports_mcp_http: bool,
         patterns: crate::McpToolSchemaPatterns,
     ) -> InjectedMcpServers {
-        let (servers, names) = self
-            .0
-            .iter()
-            .filter_map(|server| {
-                let form = if supports_mcp_http {
-                    Some(server.http())
-                } else {
-                    server.stdio(patterns)
-                };
-                form.map(|form| (form, server.name.clone()))
-            })
-            .unzip();
-        InjectedMcpServers { servers, names }
+        let mut injected = InjectedMcpServers::default();
+        for server in &self.0 {
+            let form = if supports_mcp_http {
+                Some(server.http())
+            } else {
+                server.stdio(patterns)
+            };
+            if let Some(form) = form {
+                injected.servers.push(form);
+                injected
+                    .router_tools
+                    .extend(server.tool_names.iter().map(|tool| RouterMcpTool {
+                        server: server.name.clone(),
+                        tool: tool.clone(),
+                    }));
+            }
+        }
+        injected
     }
 }
 

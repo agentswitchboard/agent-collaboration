@@ -1825,6 +1825,7 @@ dependencies = [
  "http",
  "message-board",
  "regex",
+ "regex-syntax",
  "reqwest 0.12.28",
  "rmcp",
  "router-clock",

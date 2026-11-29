@@ -57,13 +57,25 @@ fn primary(
     DispatchAuthorization,
     oneshot::Receiver<WorkReply>,
 ) {
+    primary_replying(turn, Ok(reply))
+}
+
+/// The turn's prompt terminal holding `reply`, and its outcome receiver.
+fn primary_replying(
+    turn: &Turn,
+    reply: Result<serde_json::Value, Error>,
+) -> (
+    PromptTerminal,
+    DispatchAuthorization,
+    oneshot::Receiver<WorkReply>,
+) {
     let authorization = authorization(turn, AuthorizationTarget::NewTurn);
     let (sender, receiver) = oneshot::channel();
     let terminal = PromptTerminal::new(
         turn.key.1,
         false,
         authorization.clone(),
-        Some(Ok(reply)),
+        Some(reply),
         Box::new(ReplyRecorder(sender)),
     );
     (terminal, authorization, receiver)
@@ -246,6 +258,127 @@ fn a_lost_primary_settles_each_awaiting_steer_unknown() {
     );
 }
 
+#[test]
+fn a_primary_that_fails_or_is_cancelled_confirms_no_steer() {
+    for reply in [Err(Error::internal_error()), Ok(stop("cancelled"))] {
+        // Arrange
+        let turns = ConcurrentPromptTurns::default();
+        let turn = turn();
+        turns.primary_sent(turn.key);
+        let (ticket, steer_authorization, mut steer_reply) = steer(&turns, &turn).expect("running");
+        let (terminal, _, _turn_reply) = primary_replying(&turn, reply);
+
+        // Act
+        let routed = turns.primary_settled(turn.key, terminal, None);
+        let confirmed_by_primary = steer_reply.try_recv().is_ok();
+        route(turns.steer_ended(ticket, SteerRpcEnd::Replied(Ok(stop("cancelled")))));
+
+        // Assert: nothing was handed over; the cancelled steer is unknown.
+        assert!(
+            routed.is_none(),
+            "the outstanding steer still carries the turn"
+        );
+        assert!(
+            !confirmed_by_primary,
+            "a failed or cancelled prompt confirms no steer"
+        );
+        assert_eq!(
+            steer_reply.try_recv(),
+            Ok(steer_outcome(steer_authorization, WireOutcome::Unknown))
+        );
+    }
+}
+
+#[test]
+fn an_earlier_steer_that_fails_confirms_no_later_steer() {
+    // Arrange
+    let turns = ConcurrentPromptTurns::default();
+    let turn = turn();
+    turns.primary_sent(turn.key);
+    let (first, _, mut first_reply) = steer(&turns, &turn).expect("running");
+    let (second, second_authorization, mut second_reply) = steer(&turns, &turn).expect("running");
+
+    // Act
+    route(turns.steer_ended(first, SteerRpcEnd::Replied(Err(Error::internal_error()))));
+    let second_confirmed_early = second_reply.try_recv().is_ok();
+    route(turns.steer_ended(second, SteerRpcEnd::Replied(Ok(stop("end_turn")))));
+
+    // Assert
+    assert!(matches!(
+        first_reply.try_recv(),
+        Ok(WorkReply::Dispatch(DispatchResult::SteerFinished {
+            outcome: WireOutcome::Unknown,
+            ..
+        }))
+    ));
+    assert!(!second_confirmed_early, "a failed steer hands nothing over");
+    assert_eq!(
+        second_reply.try_recv(),
+        Ok(steer_outcome(
+            second_authorization,
+            WireOutcome::Confirmed(())
+        ))
+    );
+}
+
+#[test]
+fn a_later_steer_is_confirmed_by_an_earlier_one_handing_over_but_not_the_reverse() {
+    let turns = ConcurrentPromptTurns::default();
+    let turn = turn();
+    turns.primary_sent(turn.key);
+    let (first, first_authorization, mut first_reply) = steer(&turns, &turn).expect("running");
+    let (second, _, mut second_reply) = steer(&turns, &turn).expect("running");
+
+    // The later steer settles first: it confirms itself, not the earlier one.
+    route(turns.steer_ended(second, SteerRpcEnd::Replied(Ok(stop("end_turn")))));
+    let first_confirmed_by_later = first_reply.try_recv().is_ok();
+    route(turns.steer_ended(first, SteerRpcEnd::Replied(Ok(stop("cancelled")))));
+
+    assert!(second_reply.try_recv().is_ok());
+    assert!(
+        !first_confirmed_by_later,
+        "only later steers are handed the turn"
+    );
+    assert_eq!(
+        first_reply.try_recv(),
+        Ok(steer_outcome(first_authorization, WireOutcome::Unknown))
+    );
+}
+
+#[test]
+fn a_carrying_steer_that_fails_ends_the_turn_with_its_error() {
+    // Arrange
+    let turns = ConcurrentPromptTurns::default();
+    let turn = turn();
+    turns.primary_sent(turn.key);
+    let (ticket, _, _steer_reply) = steer(&turns, &turn).expect("running");
+    let (terminal, primary_authorization, mut turn_reply) = primary(&turn, stop("end_turn"));
+    assert!(turns.primary_settled(turn.key, terminal, None).is_none());
+
+    // Act
+    route(turns.steer_ended(ticket, SteerRpcEnd::Replied(Err(Error::internal_error()))));
+
+    // Assert: the turn does not end as an ordinary end_turn.
+    let ended = turn_reply.try_recv().expect("the turn ended");
+    assert_ne!(
+        ended,
+        turn_finished(primary_authorization, StopReason::EndTurn)
+    );
+    assert!(
+        matches!(
+            ended,
+            WorkReply::Dispatch(
+                DispatchResult::PromptFailed { .. }
+                    | DispatchResult::PromptFinished {
+                        outcome: WireOutcome::Unknown,
+                        ..
+                    }
+            )
+        ),
+        "{ended:?}"
+    );
+}
+
 /// One step a turn's RPCs can take, in any order the wire may produce.
 #[derive(Clone, Copy, Debug)]
 enum Step {
@@ -255,12 +388,22 @@ enum Step {
     SettleSteer(usize),
 }
 
-/// Property: in any order of steers and settlements, every admitted steer
-/// receives exactly one outcome, the turn ends exactly once, and it ends with
-/// the reply of the last RPC to settle; no steer is admitted once all of the
-/// turn's RPCs have settled.
+/// The outcome the rules give one admitted steer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Expected {
+    Pending,
+    Confirmed,
+    Unknown,
+}
+
+/// Property: in any order of steers and settlements, with any mix of ordinary
+/// and `cancelled` replies, each admitted steer receives exactly one outcome,
+/// the one the rules give it: confirmed when an earlier RPC handed the turn
+/// over while it was outstanding or its own reply is ordinary, unknown
+/// otherwise; the turn ends exactly once, with the reply of the last RPC to
+/// settle; and no steer is admitted once all of the turn's RPCs settled.
 #[hegel::test]
-fn every_steer_gets_one_outcome_and_the_turn_ends_once_with_the_last_reply(case: hegel::TestCase) {
+fn every_steer_gets_the_outcome_the_rules_give_and_the_turn_ends_once(case: hegel::TestCase) {
     let steps: Vec<Step> = (0..case.draw(gs::integers::<u8>().min_value(1).max_value(12)))
         .map(|_| match case.draw(gs::integers::<u8>().max_value(2)) {
             0 => Step::Steer,
@@ -268,25 +411,69 @@ fn every_steer_gets_one_outcome_and_the_turn_ends_once_with_the_last_reply(case:
             _ => Step::SettleSteer(case.draw(gs::integers::<usize>().max_value(4))),
         })
         .collect();
+    let primary_reason = if case.draw(gs::booleans()) {
+        "end_turn"
+    } else {
+        "cancelled"
+    };
     let turns = ConcurrentPromptTurns::default();
     let turn = turn();
     turns.primary_sent(turn.key);
-    let (terminal, primary_authorization, mut turn_reply) = primary(&turn, stop("end_turn"));
+    let (terminal, primary_authorization, mut turn_reply) = primary(&turn, stop(primary_reason));
     let mut terminal = Some(terminal);
-    let mut outstanding = Vec::new();
-    let mut steer_replies = Vec::new();
+    // (ticket, sequence) of each outstanding steer; expected outcome per steer.
+    let mut outstanding: Vec<(SteerTicket, usize)> = Vec::new();
+    let mut expected: Vec<Expected> = Vec::new();
+    let mut receivers = Vec::new();
     let mut last_reply = None;
     let mut primary_outstanding = true;
-    let mut ended = false;
     let reasons = ["end_turn", "max_tokens", "cancelled"];
+    let hand_over = |expected: &mut Vec<Expected>,
+                     outstanding: &[(SteerTicket, usize)],
+                     after: Option<usize>| {
+        for (_, sequence) in outstanding {
+            if after.is_none_or(|after| *sequence > after)
+                && expected[*sequence] == Expected::Pending
+            {
+                expected[*sequence] = Expected::Confirmed;
+            }
+        }
+    };
+    let settle_steer = |turns: &ConcurrentPromptTurns,
+                        outstanding: &mut Vec<(SteerTicket, usize)>,
+                        expected: &mut Vec<Expected>,
+                        position: usize,
+                        reason: &'static str,
+                        primary_outstanding: bool,
+                        last_reply: &mut Option<&'static str>| {
+        let (ticket, sequence) = outstanding.remove(position % outstanding.len());
+        let ordinary = reason != "cancelled";
+        if expected[sequence] == Expected::Pending {
+            expected[sequence] = if ordinary {
+                Expected::Confirmed
+            } else {
+                Expected::Unknown
+            };
+        }
+        if ordinary {
+            hand_over(expected, outstanding, Some(sequence));
+        }
+        let released = turns.steer_ended(ticket, SteerRpcEnd::Replied(Ok(stop(reason))));
+        if released.is_some() {
+            assert!(!primary_outstanding && outstanding.is_empty());
+            *last_reply = Some(reason);
+        }
+        route(released);
+    };
     for (index, step) in steps.into_iter().enumerate() {
         let running = primary_outstanding || !outstanding.is_empty();
         match step {
             Step::Steer => match steer(&turns, &turn) {
                 Ok((ticket, _, reply)) => {
                     assert!(running, "admitted a steer after the turn ended");
-                    outstanding.push(ticket);
-                    steer_replies.push(reply);
+                    outstanding.push((ticket, expected.len()));
+                    expected.push(Expected::Pending);
+                    receivers.push(reply);
                 }
                 Err(()) => assert!(!running, "refused a steer into a running turn"),
             },
@@ -295,74 +482,79 @@ fn every_steer_gets_one_outcome_and_the_turn_ends_once_with_the_last_reply(case:
                     continue;
                 };
                 primary_outstanding = false;
-                if let Some((terminal, reader)) =
-                    turns.primary_settled(turn.key, terminal, reader_none())
-                {
+                if primary_reason != "cancelled" {
+                    hand_over(&mut expected, &outstanding, None);
+                }
+                if let Some((terminal, reader)) = turns.primary_settled(turn.key, terminal, None) {
                     assert!(outstanding.is_empty());
                     terminal.route(reader);
-                    ended = true;
-                    last_reply = Some("end_turn");
-                } else {
-                    assert!(!outstanding.is_empty());
+                    last_reply = Some(primary_reason);
                 }
             }
             Step::SettleSteer(position) => {
                 if outstanding.is_empty() {
                     continue;
                 }
-                let ticket = outstanding.remove(position % outstanding.len());
                 let reason = reasons[index % reasons.len()];
-                let released = turns.steer_ended(ticket, SteerRpcEnd::Replied(Ok(stop(reason))));
-                if released.is_some() {
-                    assert!(!primary_outstanding && outstanding.is_empty());
-                    ended = true;
-                    last_reply = Some(reason);
-                }
-                route(released);
+                settle_steer(
+                    &turns,
+                    &mut outstanding,
+                    &mut expected,
+                    position,
+                    reason,
+                    primary_outstanding,
+                    &mut last_reply,
+                );
             }
         }
     }
-    // Settle whatever is still outstanding, primary first, as the wire would.
-    if let Some(terminal) = terminal.take()
-        && let Some((terminal, reader)) = turns.primary_settled(turn.key, terminal, reader_none())
-    {
-        terminal.route(reader);
-        ended = true;
-        last_reply = Some("end_turn");
-    }
-    while let Some(ticket) = outstanding.pop() {
-        let released = turns.steer_ended(ticket, SteerRpcEnd::Replied(Ok(stop("max_tokens"))));
-        if released.is_some() {
-            ended = true;
-            last_reply = Some("max_tokens");
+    if let Some(terminal) = terminal.take() {
+        primary_outstanding = false;
+        if primary_reason != "cancelled" {
+            hand_over(&mut expected, &outstanding, None);
         }
-        route(released);
+        if let Some((terminal, reader)) = turns.primary_settled(turn.key, terminal, None) {
+            terminal.route(reader);
+            last_reply = Some(primary_reason);
+        }
+    }
+    while !outstanding.is_empty() {
+        let last = outstanding.len() - 1;
+        settle_steer(
+            &turns,
+            &mut outstanding,
+            &mut expected,
+            last,
+            "max_tokens",
+            primary_outstanding,
+            &mut last_reply,
+        );
     }
 
-    assert!(ended, "the turn must end once every RPC settled");
-    let expected = match last_reply {
+    let expected_stop = match last_reply {
         Some("max_tokens") => StopReason::MaxTokens,
         Some("cancelled") => StopReason::Cancelled,
-        _ => StopReason::EndTurn,
+        Some(_) => StopReason::EndTurn,
+        None => panic!("the turn must end once every RPC settled"),
     };
     assert_eq!(
         turn_reply.try_recv(),
-        Ok(turn_finished(primary_authorization, expected))
+        Ok(turn_finished(primary_authorization, expected_stop))
     );
-    for mut reply in steer_replies {
+    for (sequence, mut reply) in receivers.into_iter().enumerate() {
+        let outcome = match reply.try_recv() {
+            Ok(WorkReply::Dispatch(DispatchResult::SteerFinished { outcome, .. })) => outcome,
+            other => panic!("steer {sequence} got {other:?}"),
+        };
+        let wanted = match expected[sequence] {
+            Expected::Confirmed => WireOutcome::Confirmed(()),
+            Expected::Unknown => WireOutcome::Unknown,
+            Expected::Pending => panic!("steer {sequence} left pending in the model"),
+        };
+        assert_eq!(outcome, wanted, "steer {sequence}");
         assert!(
-            matches!(
-                reply.try_recv(),
-                Ok(WorkReply::Dispatch(DispatchResult::SteerFinished {
-                    outcome: WireOutcome::Confirmed(()),
-                    ..
-                }))
-            ),
-            "every admitted steer is reported injected exactly once"
+            reply.try_recv().is_err(),
+            "steer {sequence} got a second outcome"
         );
     }
-}
-
-fn reader_none() -> Option<PromptTerminalSender> {
-    None
 }
