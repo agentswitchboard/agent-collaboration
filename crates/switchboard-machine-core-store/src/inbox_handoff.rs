@@ -87,33 +87,38 @@ pub enum DirectHandoff {
     },
     NotKnown,
     NotSeen,
+    /// The harness refused the notice. Central is told with a refusal
+    /// receipt, so the sender learns it before the deadline.
     NoticeRefused {
         reason: NoticeRefusalReason,
+        receipt: HandoffReceiptState,
     },
     Seen {
         completed_at: Timestamp,
-        receipt: SeenReceiptState,
+        receipt: HandoffReceiptState,
     },
 }
 
-/// A definitive local refusal settles the notice without a final Central receipt.
+/// Why the recipient's harness refused a notice before taking it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NoticeRefusalReason {
     CannotSteer,
 }
 
+/// Central's answer to the final receipt a handover owes: Seen, or a
+/// notice refusal.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub enum SeenReceiptState {
+pub enum HandoffReceiptState {
     Owed,
     Recorded,
-    Rejected { reason: SeenReceiptRejection },
+    Rejected { reason: HandoffReceiptRejection },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum SeenReceiptRejection {
+pub enum HandoffReceiptRejection {
     AlreadySettled,
     NoSuchMessage,
     NotApplicable,
@@ -157,6 +162,26 @@ impl StoredDelivery {
         }
     }
 
+    /// R24: a message that expired before it reached the session is not shown.
+    /// A row caught mid-write or with an unknown write outcome may have reached
+    /// the session, so it stays readable after expiry (messages/D5).
+    fn shown_in_inbox_at(&self, now: Timestamp) -> bool {
+        match self.direct_handoff() {
+            // A refused notice was not delivered into the session; its sender
+            // is told Refused, so the session does not read it later either.
+            Some(DirectHandoff::NotSeen | DirectHandoff::NoticeRefused { .. }) => false,
+            Some(DirectHandoff::Waiting) => {
+                self.expires_at.is_none_or(|expires_at| now < expires_at)
+            }
+            Some(
+                DirectHandoff::Writing { .. }
+                | DirectHandoff::NotKnown
+                | DirectHandoff::Seen { .. },
+            )
+            | None => true,
+        }
+    }
+
     fn into_direct_handoff(self) -> Option<DirectHandoffRow> {
         let handoff = self.direct_handoff()?;
         let message = self.message?;
@@ -175,15 +200,19 @@ impl StoredDelivery {
 }
 
 impl InboxStore {
-    /// Lists the newest direct messages retained for the recipient.
+    /// Lists the newest direct messages retained for the recipient that are
+    /// still shown at `now`. Expired messages that never reached the session
+    /// are hidden before the limit applies (R24, MG-2).
     pub async fn direct_inbox_messages(
         &mut self,
         target: &SessionRef,
         limit: usize,
+        now: Timestamp,
     ) -> Result<StoreScan<Vec<workspace_model::central_mail::MessageRecord>>, InboxStoreError> {
         Ok(self.scan_direct_rows().await?.map_healthy(|rows| {
             rows.into_iter()
                 .rev()
+                .filter(|row| row.shown_in_inbox_at(now))
                 .filter_map(|row| row.message)
                 .filter(|message| &message.target == target)
                 .take(limit)
@@ -191,19 +220,7 @@ impl InboxStore {
         }))
     }
 
-    /// Resolves an exact kept direct message for the recipient of an inbox acknowledgment.
-    pub async fn direct_handoff_for_recipient(
-        &mut self,
-        target: &SessionRef,
-        message_id: &MessageId,
-    ) -> Result<Option<DirectHandoffRow>, InboxStoreError> {
-        Ok(read_delivery(&mut self.store.connection, message_id)
-            .await?
-            .and_then(StoredDelivery::into_direct_handoff)
-            .filter(|row| &row.target == target))
-    }
-
-    pub async fn has_seen_receipt_owed(&mut self) -> Result<bool, InboxStoreError> {
+    pub async fn has_handoff_receipt_owed(&mut self) -> Result<bool, InboxStoreError> {
         let owed = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM inbox_messages
                 WHERE CASE WHEN json_valid(delivery_state_json)

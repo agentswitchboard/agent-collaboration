@@ -212,7 +212,7 @@ where
         Box<
             dyn Future<
                     Output = Result<
-                        Option<collaboration_central_core::LinkCallCompletion>,
+                        collaboration_central_core::CommittedEnrollmentEnd,
                         StoreFailure,
                     >,
                 > + Send
@@ -221,17 +221,20 @@ where
     > {
         let delivery = self.approval_delivery();
         Box::pin(async move {
-            let settled_mac_calls = self
+            let ended = self
                 .approvals
                 .end_enrollment(organization, invalidation, statements)
                 .await?;
-            Ok(delivery.after_reply(
-                fleet_approvals::CommittedApprovalEffects {
-                    settled_mac_calls,
-                    ..Default::default()
-                },
-                None,
-            ))
+            Ok(collaboration_central_core::CommittedEnrollmentEnd {
+                completion: delivery.after_reply(
+                    fleet_approvals::CommittedApprovalEffects {
+                        settled_mac_calls: ended.settled_mac_calls,
+                        ..Default::default()
+                    },
+                    None,
+                ),
+                publication_failure: ended.publication_failure,
+            })
         })
     }
 
@@ -292,6 +295,7 @@ where
                 | CentralCall::CreateOrganizationWorkspace(_)
                 | CentralCall::LookupOrganizationWorkspace(_)
                 | CentralCall::ReadOrganizationChangeRecords(_)
+                | CentralCall::RevokeOrganizationMachineEnrollment(_)
                 | CentralCall::ListPersonApprovals(_)
                 | CentralCall::ReadPersonApproval(_)
                 | CentralCall::DecidePersonApproval(_) => Ok(TypedCallResult::Refused {

@@ -29,7 +29,7 @@ mod typed_link_application;
 mod typed_link_dispatch;
 pub use typed_link_application::{
     AppliedApprovalDeadline, CentralCallDispatch, CentralCallWork, CentralLinkDispatcher,
-    LinkCallCompletion, TypedCallCarrier, is_approval_holder_call,
+    CommittedEnrollmentEnd, LinkCallCompletion, TypedCallCarrier, is_approval_holder_call,
 };
 #[cfg(feature = "test-support")]
 pub use typed_link_application::{FixtureApprovalAnswer, FixtureApprovalDecision};

@@ -8,8 +8,8 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use switchboard_machine_core_store::{
-    DirectHandoff, DirectHandoffChange, HandoffCommit, InboxStore, NoticeAttemptId,
-    SeenReceiptState,
+    DirectHandoff, DirectHandoffChange, HandoffCommit, HandoffReceiptState, InboxStore,
+    NoticeAttemptId,
 };
 use switchboard_message_custody::flush_marks::next_mark_after;
 use workspace_ids::SessionRef;
@@ -53,7 +53,7 @@ fn a_kept_message_yields_one_managed_notice_and_an_owned_seen_status_at_central(
         );
         let taken_at = case.link.clock.utc_now();
         assert_eq!(case.link.clock.monotonic_now(), winner);
-        wait_for_seen(&mut case.inbox, taken_at, SeenReceiptState::Owed).await;
+        wait_for_seen(&mut case.inbox, taken_at, HandoffReceiptState::Owed).await;
 
         // Await the first current or later admitted receipt opportunity.
         let matching = |frame: &super::InFlightFrame| {
@@ -91,7 +91,7 @@ fn a_kept_message_yields_one_managed_notice_and_an_owned_seen_status_at_central(
             )
             .await;
         case.link.network.release_and_wait().await;
-        wait_for_seen(&mut case.inbox, taken_at, SeenReceiptState::Recorded).await;
+        wait_for_seen(&mut case.inbox, taken_at, HandoffReceiptState::Recorded).await;
         assert_eq!(
             case.central_status(&message).await,
             MessageStatus::Seen {
@@ -113,12 +113,10 @@ fn a_kept_message_yields_one_managed_notice_and_an_owned_seen_status_at_central(
 }
 
 #[test]
-fn recovered_writing_is_suppressed_and_only_an_admitted_read_owes_seen() {
+fn recovered_writing_is_suppressed_and_reading_it_never_owes_seen() {
     use super::MACHINE_LINK_FIXTURE_MACHINE;
     use switchboard_machine_core_store::{InboxDecision, InboxOfferExpiry, MachineLocalStore};
-    use switchboard_message_custody::inbox_read::{
-        AdmittedLocalSession, InboxReadError, RecipientInboxRead,
-    };
+    use switchboard_message_custody::inbox_read::AdmittedLocalSession;
     use workspace_model::{
         PostText,
         central_mail::{MessageBody, MessageDelivery, MessageRecord},
@@ -209,70 +207,23 @@ fn recovered_writing_is_suppressed_and_only_an_admitted_read_owes_seen() {
         let another = AdmittedLocalSession::admitted_by_local_session_directory(other);
         assert!(
             case.calls
-                .read_inbox(another.clone(), 20)
+                .read_inbox(another, 20)
                 .await
                 .unwrap()
                 .messages()
                 .is_empty()
         );
-        let read = case.calls.read_inbox(admitted.clone(), 20).await.unwrap();
-        assert_eq!(read.messages(), std::slice::from_ref(&message));
-        assert!(matches!(
-            case.calls
-                .record_inbox_read(another.clone(), read.into_acknowledgment())
-                .await,
-            Err(InboxReadError::RecipientChanged)
-        ));
-        let copied = RecipientInboxRead::for_session(&another, vec![message.message_id.clone()]);
-        assert!(matches!(
-            case.calls.record_inbox_read(another, copied).await,
-            Err(InboxReadError::MessageNotKept)
-        ));
-        let mixed = RecipientInboxRead::for_session(
-            &admitted,
-            vec![
-                message.message_id.clone(),
-                "019f0000-0000-7000-8000-000000000089".parse().unwrap(),
-            ],
-        );
-        assert!(matches!(
-            case.calls.record_inbox_read(admitted.clone(), mixed).await,
-            Err(InboxReadError::MessageNotKept)
-        ));
+        // messages/D5: a row whose write outcome was lost stays readable.
+        // messages/D11: reading it is not a send, so it never owes Seen.
+        for _ in 0..2 {
+            let read = case.calls.read_inbox(admitted.clone(), 20).await.unwrap();
+            assert_eq!(read.messages(), std::slice::from_ref(&message));
+        }
         assert_eq!(
             case.inbox.scan_direct_handoffs().await.unwrap().healthy[0].handoff,
             DirectHandoff::NotKnown
         );
-        let taken_at = case.link.clock.utc_now();
-        let receipt = RecipientInboxRead::for_session(&admitted, vec![message.message_id.clone()]);
-        let recorded = case
-            .calls
-            .record_inbox_read(admitted.clone(), receipt)
-            .await
-            .unwrap();
-        assert_eq!((recorded.changed, recorded.unchanged), (1, 0));
-        assert_eq!(
-            case.inbox.scan_direct_handoffs().await.unwrap().healthy[0].handoff,
-            DirectHandoff::Seen {
-                completed_at: taken_at,
-                receipt: SeenReceiptState::Owed
-            }
-        );
-        let repeated = RecipientInboxRead::for_session(&admitted, vec![message.message_id.clone()]);
-        let recorded = case
-            .calls
-            .record_inbox_read(admitted.clone(), repeated)
-            .await
-            .unwrap();
-        assert_eq!((recorded.changed, recorded.unchanged), (0, 1));
-        assert_eq!(
-            case.calls
-                .read_inbox(admitted, 20)
-                .await
-                .unwrap()
-                .messages(),
-            [message]
-        );
+        assert!(!case.inbox.has_handoff_receipt_owed().await.unwrap());
         case.close().await;
     });
 }
@@ -288,7 +239,7 @@ pub(super) async fn advance_local_mark(case: &NetworkCustody) -> ClockInstant {
 pub(super) async fn wait_for_seen(
     inbox: &mut InboxStore,
     completed_at: Timestamp,
-    receipt: SeenReceiptState,
+    receipt: HandoffReceiptState,
 ) {
     let expected = DirectHandoff::Seen {
         completed_at,
@@ -314,7 +265,7 @@ pub(super) async fn wait_for_seen(
             );
             assert_eq!(
                 observed_receipt,
-                SeenReceiptState::Owed,
+                HandoffReceiptState::Owed,
                 "only an owed receipt may still be awaiting confirmation"
             );
         }

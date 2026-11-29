@@ -7,13 +7,13 @@ use central_storage::StoreFailure;
 use fleet_contracts::{EndedMachineClient, PersonId};
 use fleet_runtime_ports::IdSource;
 use fleet_signin::organization_change::{OrganizationChangeKind, OrganizationChangeOrigin};
-use message_board::RecordId;
 
 /// None means the machine_id has no currently enrolled login.
 pub fn revoke_machine_enrollment(
     facts: &EnrollmentFacts,
     person: &PersonId,
-    operation: &RecordId,
+    // The originating part of each audit record's request id.
+    operation: &str,
     permission_checked: &'static str,
     time: DecisionTime,
     ids: &dyn IdSource,
@@ -32,7 +32,7 @@ pub fn revoke_machine_enrollment(
         EnrollmentEnding::Owner(time),
     )?);
     changes.push(EnrollmentChange::Record(ids.record(
-        operation.as_str(),
+        operation,
         OrganizationChangeKind::MachineRevoked,
         &origin,
         active.id.as_str().to_owned(),
@@ -42,7 +42,7 @@ pub fn revoke_machine_enrollment(
         &mut changes,
         &facts.allowances,
         &current.machine().machine_id,
-        operation.as_str(),
+        operation,
         &origin,
         time,
         &ids,

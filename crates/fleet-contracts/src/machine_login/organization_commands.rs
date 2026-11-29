@@ -19,11 +19,33 @@ impl RevokePermission {
     }
 }
 
-/// The actor and proof already admitted for the owning revoke operation.
+/// The actor and request already admitted for the owning revoke operation.
 pub struct AdmittedRevoke {
     pub actor: PersonId,
-    pub proof_request_id: RecordId,
+    pub audit_key: RevocationAuditKey,
     pub permission: RevokePermission,
+}
+
+/// The request a revocation's audit records are keyed by. Every other
+/// enrollment transition keys its records by an id central or sign-in minted;
+/// a person's own operation id is kept apart from them by its prefix.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RevocationAuditKey {
+    /// Sign-in's fresh proof id for a signed admin request.
+    SignedRequest(RecordId),
+    /// The operation id the person chose on their person link.
+    PersonLinkOperation(RecordId),
+}
+
+impl RevocationAuditKey {
+    /// The originating part of each audit record's request id.
+    #[must_use]
+    pub fn originating(&self) -> String {
+        match self {
+            Self::SignedRequest(proof) => proof.as_str().to_owned(),
+            Self::PersonLinkOperation(operation) => format!("personLink:{}", operation.as_str()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]

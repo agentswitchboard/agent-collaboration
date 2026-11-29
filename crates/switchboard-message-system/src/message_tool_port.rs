@@ -3,9 +3,9 @@ use central_link_protocol::{ReplyPayload, RequestScope, RequestStatusQuery};
 use central_tool_port::{MessageFrontRefusal, MessageWriteRefusal};
 use switchboard_coordination_ports::message_tools::{
     AdmittedLocalSession, DirectMessageWrite, MachineId, MessageDeliveryObservation, MessageId,
-    MessageInboxAcknowledgment, MessageInboxPage, MessageInboxRead, MessageOperationFuture,
-    MessageSendOutcome, MessageStatus, MessageSubmitRefusal, MessageToolRefusal, MessageUnitPort,
-    MessageWriteStatus, RequestId, Timestamp, inbox_read_token,
+    MessageInboxPage, MessageInboxRead, MessageOperationFuture, MessageSendOutcome, MessageStatus,
+    MessageSubmitRefusal, MessageToolRefusal, MessageUnitPort, MessageWriteStatus, RequestId,
+    Timestamp,
 };
 use switchboard_machine_core_store::{
     LocalOutboxRefusal, OutboxCancellation, OutboxCentralRefusal, OutboxRefusal,
@@ -14,7 +14,7 @@ use switchboard_message_custody::{
     custody_status::CustodyRequestStatus,
     custody_submission::{Submission, SubmissionPayload, SubmitRefusal},
     custody_task::CustodyTaskHandle,
-    inbox_read::{InboxReadError, RecipientInboxRead},
+    inbox_read::InboxReadError,
 };
 use workspace_model::{
     Caller,
@@ -35,29 +35,12 @@ impl MessageUnitPort for MessageFront {
     ) -> MessageOperationFuture<'call, MessageInboxPage> {
         Box::pin(async move {
             let handle = self.outbox_and_inbox()?;
-            let acknowledgment = if let Some(ids) = read.acknowledge {
-                let settled = handle
-                    .record_inbox_read(caller.clone(), RecipientInboxRead::for_session(caller, ids))
-                    .await
-                    .map_err(|error| self.inbox_error(error))?;
-                Some(MessageInboxAcknowledgment {
-                    changed: settled.changed,
-                    unchanged: settled.unchanged,
-                })
-            } else {
-                None
-            };
             let messages = handle
                 .read_inbox(caller.clone(), usize::from(read.limit))
                 .await
                 .map_err(|error| self.inbox_error(error))?
                 .into_messages();
-            let read_token = inbox_read_token(&messages)?;
-            Ok(MessageInboxPage {
-                messages,
-                read_token,
-                acknowledgment,
-            })
+            Ok(MessageInboxPage { messages })
         })
     }
 
@@ -167,13 +150,7 @@ impl MessageFront {
     fn inbox_error(&self, error: InboxReadError) -> MessageToolRefusal {
         match error {
             InboxReadError::Closed => self.stopped_tool(),
-            InboxReadError::RecipientChanged | InboxReadError::MessageNotKept => {
-                MessageToolRefusal::InboxAcknowledgmentNotKept
-            }
-            InboxReadError::ChangedSinceRead => MessageToolRefusal::InboxChanged,
-            InboxReadError::Handover(_) | InboxReadError::Inbox(_) => {
-                MessageToolRefusal::InboxUnavailable
-            }
+            InboxReadError::Inbox(_) => MessageToolRefusal::InboxUnavailable,
         }
     }
 

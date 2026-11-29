@@ -161,7 +161,7 @@ impl<'turn, Host: CentralStore> MachineLoginService<'turn, Host> {
                 let decided = policy::revoke_machine_enrollment(
                     &facts,
                     &authority.actor,
-                    &authority.proof_request_id,
+                    &authority.audit_key.originating(),
                     authority.permission.as_str(),
                     time,
                     self.ids,

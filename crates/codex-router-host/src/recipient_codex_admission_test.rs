@@ -66,7 +66,7 @@ impl Admission {
         let caller = admission.admit(Some(session.clone())).await?;
         let mut store = InboxStore::new(MachineLocalStore::open(&self.store).await.unwrap());
         let page = store
-            .direct_inbox_messages(caller.address(), 10)
+            .direct_inbox_messages(caller.address(), 10, self.clock.utc_now())
             .await
             .unwrap();
         assert!(page.corrupt_rows.is_empty());

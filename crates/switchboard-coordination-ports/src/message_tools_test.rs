@@ -159,3 +159,48 @@ fn assert_delivery_refusal_text(reason: MessageRefusal, words: &str) {
         format!("Accepted by central. Message id {message_id}.\n{words}")
     );
 }
+
+fn direct_message(message_id: &str, body: &str) -> MessageRecord {
+    let now = "2030-01-01T00:00:00Z".parse().unwrap();
+    MessageRecord {
+        message_id: message_id.parse().unwrap(),
+        sender: workspace_model::central_mail::MessageSender::Central,
+        target: workspace_ids::SessionRef {
+            machine_id: "019f0000-0000-7000-8000-000000000032".parse().unwrap(),
+            session_id: "reader".to_owned().try_into().unwrap(),
+        },
+        body: workspace_model::central_mail::MessageBody::Direct {
+            body: body.to_owned().try_into().unwrap(),
+            delivery: workspace_model::central_mail::MessageDelivery::Auto,
+            reply_to: None,
+        },
+        state: workspace_model::central_mail::MessageState::Delivered,
+        source: None,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+#[test]
+fn plain_inbox_text_prints_every_body_as_sent_including_the_last_ones_trailing_whitespace() {
+    let page = MessageInboxPage {
+        messages: vec![
+            direct_message("019f0000-0000-7000-8000-000000000041", "first  "),
+            direct_message("019f0000-0000-7000-8000-000000000042", "last line\t\n"),
+        ],
+    };
+
+    let text = message_inbox_text(&MessageToolResult::Returned(page));
+
+    assert_eq!(
+        text,
+        "2030-01-01T00:00:00+00:00 · 019f0000-0000-7000-8000-000000000041\nfirst  \n\
+         2030-01-01T00:00:00+00:00 · 019f0000-0000-7000-8000-000000000042\nlast line\t\n"
+    );
+    assert_eq!(
+        message_inbox_text(&MessageToolResult::Returned(MessageInboxPage {
+            messages: vec![]
+        })),
+        "No current direct messages."
+    );
+}

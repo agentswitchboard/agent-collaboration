@@ -105,6 +105,13 @@ jobs:
           pnpm --dir providers/claude-acp format:check
           pnpm --dir providers/claude-acp test
           pnpm --dir providers/claude-acp build:check
+      - name: Check review checks package
+        run: |
+          pnpm --dir review install --frozen-lockfile
+          pnpm --dir review run check
+          pnpm --dir review run lint
+          pnpm --dir review run format:check
+          pnpm --dir review test
       # Complete verification on its declared Node before switching to TUI's.
       - uses: actions/setup-node@v5
         with:

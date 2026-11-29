@@ -8,9 +8,9 @@ use std::{
 
 use collaboration_client::central_tool_port::MessageCallerRefusal;
 use collaboration_client::switchboard_coordination_ports::message_tools::{
-    AdmittedLocalSession, DirectMessageWrite, MessageInboxAcknowledgment, MessageInboxPage,
-    MessageInboxRead, MessageOperationFuture, MessageSendOutcome, MessageToolRefusal,
-    MessageToolResult, MessageUnitPort, MessageWriteStatus, RequestId, SessionId,
+    AdmittedLocalSession, DirectMessageWrite, MessageInboxPage, MessageInboxRead,
+    MessageOperationFuture, MessageSendOutcome, MessageToolRefusal, MessageToolResult,
+    MessageUnitPort, MessageWriteStatus, RequestId, SessionId,
 };
 use collaboration_mcp::test_support::ServedCollaborationApi;
 use collaboration_service::{
@@ -53,11 +53,6 @@ impl MessageUnitPort for CliFixture {
         assert_eq!(read.limit, 5);
         Box::pin(ready(Ok(MessageInboxPage {
             messages: Vec::new(),
-            read_token: "W10".to_owned(),
-            acknowledgment: read.acknowledge.map(|ids| MessageInboxAcknowledgment {
-                changed: 0,
-                unchanged: ids.len(),
-            }),
         })))
     }
 
@@ -204,30 +199,14 @@ async fn cli_send_and_status_use_the_harness_report_on_the_served_unix_socket() 
     let MessageToolResult::Returned(page) = page else {
         panic!("expected an inbox page, got {page:?}");
     };
-    assert_eq!(page.acknowledgment, None);
-    let ack = command(
+    assert!(page.messages.is_empty());
+    // The removed --acknowledge flag is refused (messages/D11).
+    let old_form = command(
         directory.path(),
         "message-fixture-caller",
-        &[
-            "message",
-            "inbox",
-            "--limit",
-            "5",
-            "--acknowledge",
-            &page.read_token,
-        ],
+        &["message", "inbox", "--acknowledge", "W10"],
     )
     .await;
-    assert!(ack.status.success(), "{ack:?}");
-    assert!(matches!(
-        serde_json::from_slice::<MessageToolResult<MessageInboxPage>>(&ack.stdout).unwrap(),
-        MessageToolResult::Returned(MessageInboxPage {
-            acknowledgment: Some(MessageInboxAcknowledgment {
-                changed: 0,
-                unchanged: 0
-            }),
-            ..
-        })
-    ));
+    assert!(!old_form.status.success(), "{old_form:?}");
     api.stop().await.unwrap();
 }

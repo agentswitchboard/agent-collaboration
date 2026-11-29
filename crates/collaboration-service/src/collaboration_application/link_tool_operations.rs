@@ -376,9 +376,6 @@ fn admission_refusal(refusal: MessageToolRefusal) -> LinkRefusal {
         | MessageToolRefusal::InvalidRequestId
         | MessageToolRefusal::InvalidArguments
         | MessageToolRefusal::InvalidInboxLimit
-        | MessageToolRefusal::InvalidInboxReadToken
-        | MessageToolRefusal::InboxAcknowledgmentNotKept
-        | MessageToolRefusal::InboxChanged
         | MessageToolRefusal::InboxUnavailable
         | MessageToolRefusal::Submission(_)
         | MessageToolRefusal::Recorded(_)

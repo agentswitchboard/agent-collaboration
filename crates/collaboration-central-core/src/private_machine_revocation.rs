@@ -2,7 +2,8 @@
 use crate::{OrganizationAdminAnswer, WorkspaceRuntime, person_request::VerifiedPersonRequest};
 use central_storage::{GuardedStatement, StoreFailure};
 use fleet_contracts::{
-    AdmittedRevoke, MachineEnrollmentRevocationResult as ResultKind, RevokePermission,
+    AdmittedRevoke, MachineEnrollmentRevocationResult as ResultKind, RevocationAuditKey,
+    RevokePermission,
 };
 use fleet_identity_protocol::EnrollmentId;
 use fleet_machine_login::{PreparedEnrollmentRevocation, policy::DecisionTime};
@@ -15,7 +16,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         request: &VerifiedPersonRequest,
         enrollment_id: &EnrollmentId,
-        mut statements: Vec<GuardedStatement>,
+        statements: Vec<GuardedStatement>,
         now_ms: i64,
     ) -> Result<OrganizationAdminAnswer, StoreFailure> {
         let authority = AdmittedRevoke {
@@ -24,13 +25,35 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .clone()
                 .try_into()
                 .map_err(|_| corrupt("person_request.person_id"))?,
-            proof_request_id: request
-                .request_id
-                .to_string()
-                .try_into()
-                .map_err(|_| corrupt("person_request.request_id"))?,
+            audit_key: RevocationAuditKey::SignedRequest(
+                request
+                    .request_id
+                    .to_string()
+                    .try_into()
+                    .map_err(|_| corrupt("person_request.request_id"))?,
+            ),
             permission: RevokePermission::MachineRevoke,
         };
+        Ok(OrganizationAdminAnswer::MachineEnrollmentRevocation(
+            self.revoke_machine_enrollment(authority, enrollment_id, statements, now_ms)
+                .await?,
+        ))
+    }
+
+    /// Ends one enrollment for an admitted person, commits it with the caller's
+    /// floor guards, then closes the machine's links. The caller holds the
+    /// central turn.
+    ///
+    /// `AlarmUnpublishable` here means the revocation committed and the
+    /// machine's links were closed; the caller must not report it as a
+    /// rollback.
+    pub(crate) async fn revoke_machine_enrollment(
+        &self,
+        authority: AdmittedRevoke,
+        enrollment_id: &EnrollmentId,
+        mut statements: Vec<GuardedStatement>,
+        now_ms: i64,
+    ) -> Result<ResultKind, StoreFailure> {
         let prepared = self
             .machine_login_service()
             .prepare_revoke_enrollment(authority, enrollment_id, DecisionTime { now_ms })
@@ -44,11 +67,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 (ResultKind::Revoked {}, Some(invalidation))
             }
         };
-        self.apply_machine_login_write(statements, invalidation.as_ref())
+        let committed = self
+            .apply_machine_login_write(statements, invalidation.as_ref())
             .await?;
+        // The revocation is durable once committed, even when its engine alarm
+        // failed to publish afterwards, so the machine's links close either way.
         if let Some(invalidation) = invalidation {
             (self.enrollment_invalidated)(invalidation);
         }
-        Ok(OrganizationAdminAnswer::MachineEnrollmentRevocation(result))
+        committed.into_result()?;
+        Ok(result)
     }
 }
