@@ -45,7 +45,7 @@ async function fakeMcp(): Promise<{
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
   return {
-    url: `http://127.0.0.1:${port}/mcp`,
+    url: `http://127.0.0.1:${port}/mcp/session`,
     requests,
     close: async () => {
       server.close();
@@ -104,12 +104,16 @@ test("the caller keeps its whole exchange and reports a step whose tool is not a
 
 test("a model other than Haiku or Luna stops the run before anything is sent", () => {
   assert.throws(() =>
-    parsePlan(plan("http://127.0.0.1:50000/mcp", { sessionModel: "claude-opus-5-5" })),
+    parsePlan(plan("http://127.0.0.1:50000/mcp/session", { sessionModel: "claude-opus-5-5" })),
   );
 });
 
 test("the production Router's ports are refused", () => {
-  assert.throws(() => parsePlan(plan("http://127.0.0.1:19741/mcp")), /isolated loopback/u);
+  assert.throws(() => parsePlan(plan("http://127.0.0.1:19741/mcp/session")), /isolated loopback/u);
+});
+
+test("the retired single endpoint is refused before recording", () => {
+  assert.throws(() => parsePlan(plan("http://127.0.0.1:50000/mcp")), /isolated loopback/u);
 });
 
 test("an SSE reply yields each data event as a frame", () => {
@@ -135,7 +139,7 @@ test("a request the server never answers stops when the injected clock reaches i
       return { signal: controller.signal, release: () => released.push(milliseconds) };
     },
   };
-  const run = recordLiveMcp(parsePlan(plan(`http://127.0.0.1:${port}/mcp`)), clock);
+  const run = recordLiveMcp(parsePlan(plan(`http://127.0.0.1:${port}/mcp/session`)), clock);
   while (pending.length === 0) await new Promise((resolve) => setImmediate(resolve));
   pending[0]?.abort(new Error("clock advanced past the deadline"));
   await assert.rejects(run, /clock advanced past the deadline/u);

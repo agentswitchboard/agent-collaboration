@@ -8,7 +8,7 @@
  * message}`, the format `check_recording` reads (`cargo run -p acp-provider-adapters --features test-support --example check_recording -- mcp <file>`).
  *
  * Plan (JSON):
- *   { "endpoint": "http://127.0.0.1:<port>/mcp", "recordingPath": "<absolute .jsonl>",
+ *   { "endpoint": "http://127.0.0.1:<port>/mcp/session", "recordingPath": "<absolute .jsonl>",
  *     "sessionModel": "claude-haiku-5-5" | "gpt-6-luna",
  *     "steps": [{ "name": "sessionCommand" | "acpCarrier" | "nativeControl",
  *                 "tool": "<advertised tool>", "arguments": { ... } }] }
@@ -68,6 +68,7 @@ export function parsePlan(value: unknown): LiveMcpPlan {
     endpoint.hostname !== "127.0.0.1" ||
     endpoint.username !== "" ||
     endpoint.password !== "" ||
+    endpoint.pathname !== "/mcp/session" ||
     PRODUCTION_PORTS.includes(Number(endpoint.port))
   )
     throw new Error("an isolated loopback debug MCP endpoint is required");

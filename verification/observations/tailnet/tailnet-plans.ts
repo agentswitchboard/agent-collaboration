@@ -27,8 +27,8 @@ function privateHttpsUrl(value: string): boolean {
       url.password === "" &&
       url.search === "" &&
       url.hash === "" &&
-      url.pathname === "/mcp" &&
-      literalPath === "/mcp" &&
+      url.pathname === "/mcp/session" &&
+      literalPath === "/mcp/session" &&
       url.port !== "0"
     );
   } catch {
@@ -36,7 +36,7 @@ function privateHttpsUrl(value: string): boolean {
   }
 }
 export const httpsEndpointSchema = z.strictObject({
-  url: z.string().refine(privateHttpsUrl, "expected private ts.net HTTPS /mcp URL"),
+  url: z.string().refine(privateHttpsUrl, "expected private ts.net HTTPS /mcp/session URL"),
 });
 export type HttpsEndpoint = z.infer<typeof httpsEndpointSchema>;
 export function httpsAuthority(endpoint: HttpsEndpoint): string {

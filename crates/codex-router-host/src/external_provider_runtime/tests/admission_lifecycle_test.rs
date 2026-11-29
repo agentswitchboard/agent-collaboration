@@ -232,13 +232,20 @@ async fn text_prompt_reaches_agent_without_optional_prompt_capabilities() {
 #[cfg(unix)]
 #[tokio::test]
 async fn configured_router_mcp_is_injected_into_create_and_load_requests() {
+    let mcp_servers = [
+        ("router-session", "http://127.0.0.1:19090/mcp/session"),
+        (
+            "router-coordination",
+            "http://127.0.0.1:19090/mcp/coordination",
+        ),
+        ("router-workspace", "http://127.0.0.1:19090/mcp/workspace"),
+    ]
+    .map(|(name, url)| acp_client_runtime::McpHttpServer::new(name, url))
+    .to_vec();
     let create_runtime = ExternalProviderRuntime::initialize_with_mcp_http(
         mcp_session_setup_fixture("session/new"),
         acp_client_runtime::ProviderModelPicker::Standard,
-        vec![acp_client_runtime::McpHttpServer::new(
-            "router-collaboration",
-            "http://127.0.0.1:19090/mcp",
-        )],
+        mcp_servers.clone(),
         std::sync::Arc::new(acp_provider_adapters::StandardAcpBehavior),
         crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
     )
@@ -257,10 +264,7 @@ async fn configured_router_mcp_is_injected_into_create_and_load_requests() {
     let load_runtime = ExternalProviderRuntime::initialize_with_mcp_http(
         mcp_session_setup_fixture("session/load"),
         acp_client_runtime::ProviderModelPicker::Standard,
-        vec![acp_client_runtime::McpHttpServer::new(
-            "router-collaboration",
-            "http://127.0.0.1:19090/mcp",
-        )],
+        mcp_servers,
         std::sync::Arc::new(acp_provider_adapters::StandardAcpBehavior),
         crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
     )

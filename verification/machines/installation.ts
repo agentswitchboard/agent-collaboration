@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import type { Machine } from "../declaration.ts";
 import type { Receipt } from "../receipt.ts";
 import { decode, encode } from "../exact-json.ts";
+import { hostMcpPublicationSchema } from "../observations/shared/evidence-models.ts";
 import { RouterMcp } from "../clients/router-mcp.ts";
 import { RouterCli } from "../clients/router-cli.ts";
 import {
@@ -474,16 +475,14 @@ export class Installation {
           await this.read(`${this.machine.root}/agent-communication/service.json`),
         );
         stage = "hostManifestShape";
-        const manifest = z
-          .object({
-            version: z.literal(3n),
+        const manifest = hostMcpPublicationSchema
+          .extend({
             serviceVersion: z.literal(this.input.productVersion),
             routerProxyEndpoint: z.literal(`127.0.0.1:${this.machine.port}`),
-            mcp: z.object({ url: z.string() }),
           })
           .parse(manifestValue);
         stage = "hostMcpTarget";
-        const candidate = new RouterMcp(manifest.mcp.url, this.remote);
+        const candidate = new RouterMcp(manifest.mcp.session.url, this.remote);
         stage = "hostEndpointRead";
         const endpointReply = await candidate.call("endpoints_list", {}, 5);
         stage = "hostEndpointShape";

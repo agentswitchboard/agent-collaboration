@@ -28,8 +28,11 @@
       "serviceVersion": "test",
       "machineLabel": "synthetic",
       "routerProxyEndpoint": "http://127.0.0.1:1",
+      "version": 4,
       "mcp": {
-        "url": "<RPC>"
+        "session": { "transport": "streamableHttp", "url": "<RPC>/mcp/session" },
+        "coordination": { "transport": "streamableHttp", "url": "<RPC>/mcp/coordination" },
+        "workspace": { "transport": "streamableHttp", "url": "<RPC>/mcp/workspace" }
       }
     },
     "files": {},

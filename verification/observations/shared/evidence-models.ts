@@ -38,10 +38,21 @@ export const operationViewSchema = z.looseObject({
   effect: z.string().nullable().default(null),
   reconciliation: z.string().nullable().default(null),
 });
-export const hostManifestSchema = z.looseObject({
+const hostMcpSelectorSchema = z.strictObject({
+  transport: z.literal("streamableHttp"),
+  url: z.url(),
+});
+export const hostMcpPublicationSchema = z.looseObject({
+  version: z.literal(4n),
+  mcp: z.strictObject({
+    session: hostMcpSelectorSchema,
+    coordination: hostMcpSelectorSchema,
+    workspace: hostMcpSelectorSchema,
+  }),
+});
+export const hostManifestSchema = hostMcpPublicationSchema.extend({
   serviceId: z.string(),
   serviceEpoch: z.string(),
-  mcp: z.looseObject({ url: z.string() }),
   serviceVersion: z.string(),
   machineLabel: z.string(),
   routerProxyEndpoint: z.string(),

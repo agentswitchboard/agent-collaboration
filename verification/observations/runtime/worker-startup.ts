@@ -208,7 +208,7 @@ async function readNativePublication(
   context: WorkerRunContext,
   publication: WorkerStartupObservation["publication"],
 ): Promise<ReturnType<typeof requireNativeUnavailable>> {
-  const mcp = new RouterMcp(`http://127.0.0.1:${context.plan.mcp_port}/mcp`);
+  const mcp = new RouterMcp(`http://127.0.0.1:${context.plan.mcp_port}/mcp/session`);
   return requireNativeUnavailable(await mcp.call("endpoints_list", {}, 5), publication);
 }
 

@@ -10,6 +10,7 @@ import { dirname, isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
 import { declaredProviderSelectionSchema } from "../observations/declared-model.ts";
 import { decode } from "../../../exact-json.ts";
+import { hostMcpPublicationSchema } from "../../shared/evidence-models.ts";
 import {
   preparedContextBinding,
   readKeptRecord,
@@ -213,11 +214,10 @@ export function checkControlPlan(plan: ControlPlan, now: Date): CheckedTarget {
       throw new Error(`${artifact.path} hash differs from the plan`);
   checkNormalArtifacts(plan);
   checkHostProcess(plan);
-  const service = z
-    .looseObject({
+  const service = hostMcpPublicationSchema
+    .extend({
       serviceId: z.string(),
       serviceEpoch: z.string(),
-      mcp: z.looseObject({ url: z.string() }),
     })
     .parse(decode(readFileSync(join(plan.serviceDirectory, "service.json"), "utf8")));
   if (
@@ -227,7 +227,7 @@ export function checkControlPlan(plan: ControlPlan, now: Date): CheckedTarget {
     throw new Error("the service identity or epoch differs from the plan");
   if (isProductionRouterPath(plan.serviceDirectory, homedir()))
     throw new Error("the production Router root is outside this journey");
-  if (PROTECTED_PORTS.has(Number(new URL(service.mcp.url).port)))
+  if (PROTECTED_PORTS.has(Number(new URL(service.mcp.session.url).port)))
     throw new Error("the MCP endpoint is on a protected production port");
   const providerStore = join(plan.serviceDirectory, "provider-operations.sqlite");
   if (!existsSync(providerStore)) throw new Error("the owning provider store is absent");
@@ -259,7 +259,7 @@ export function checkControlPlan(plan: ControlPlan, now: Date): CheckedTarget {
     }
   }
   checkContinuationRecord(plan);
-  return { mcpEndpoint: service.mcp.url, providerStore };
+  return { mcpEndpoint: service.mcp.session.url, providerStore };
 }
 
 const manifestSchema = z.looseObject({

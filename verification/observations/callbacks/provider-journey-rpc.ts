@@ -66,7 +66,7 @@ export async function rpcCall(
       params: { name, arguments: arguments_ },
     }),
   );
-  const body = await requestBody(new URL(manifestFor(plan).mcp.url), payload);
+  const body = await requestBody(new URL(manifestFor(plan).mcp.session.url), payload);
   const result = rpcEnvelopeSchema.parse(
     decodeRpcBody(new TextDecoder("utf-8", { fatal: true }).decode(body)),
   );

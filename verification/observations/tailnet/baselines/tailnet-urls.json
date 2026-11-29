@@ -1,33 +1,37 @@
 [
   {
     "url": "https://node.tail.ts.net:8443/mcp",
+    "expected": { "refused": true }
+  },
+  {
+    "url": "https://node.tail.ts.net:8443/mcp/session",
     "expected": {
       "authority": "node.tail.ts.net:8443",
       "origin": "https://node.tail.ts.net:8443"
     }
   },
   {
-    "url": "https://node.ts.net/mcp",
+    "url": "https://node.ts.net/mcp/session",
     "expected": {
       "authority": "node.ts.net:443",
       "origin": "https://node.ts.net:443"
     }
   },
   {
-    "url": "https://node.ts.net:443/mcp",
+    "url": "https://node.ts.net:443/mcp/session",
     "expected": {
       "authority": "node.ts.net:443",
       "origin": "https://node.ts.net:443"
     }
   },
   {
-    "url": "http://node.ts.net/mcp",
+    "url": "http://node.ts.net/mcp/session",
     "expected": {
       "refused": true
     }
   },
   {
-    "url": "https://public.example/mcp",
+    "url": "https://public.example/mcp/session",
     "expected": {
       "refused": true
     }
@@ -39,25 +43,25 @@
     }
   },
   {
-    "url": "https://user@node.ts.net/mcp",
+    "url": "https://user@node.ts.net/mcp/session",
     "expected": {
       "refused": true
     }
   },
   {
-    "url": "https://node.ts.net/mcp?token=x",
+    "url": "https://node.ts.net/mcp/session?token=x",
     "expected": {
       "refused": true
     }
   },
   {
-    "url": "https://node.ts.net:0/mcp",
+    "url": "https://node.ts.net:0/mcp/session",
     "expected": {
       "refused": true
     }
   },
   {
-    "url": "https://node.ts.net/other/../mcp",
+    "url": "https://node.ts.net/other/../mcp/session",
     "expected": {
       "refused": true
     }
