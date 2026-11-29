@@ -32,6 +32,8 @@ pub enum AdmissionRefusalCase {
     DeletedOrganization,
     /// The organization has no stamp, so it can hold no floor.
     UnstampedOrganization,
+    /// The organization is stamped but central holds no organization floor.
+    StampedWithoutOrganizationFloor,
 }
 
 impl AdmissionRefusalCase {
@@ -39,7 +41,7 @@ impl AdmissionRefusalCase {
     /// no standing for yet answers 503, the status sign-in's guard recovers on.
     const fn expected_status(self) -> u16 {
         match self {
-            Self::UnstampedOrganization => 503,
+            Self::UnstampedOrganization | Self::StampedWithoutOrganizationFloor => 503,
             Self::WrongSubject
             | Self::PolicyDigestMismatch
             | Self::StoppedOrganization
@@ -66,6 +68,10 @@ pub async fn check_person_link_admission_refusal(
             if status != 503 {
                 return Err(format!("an unstamped organization accepted a floor: {status}").into());
             }
+        }
+        AdmissionRefusalCase::StampedWithoutOrganizationFloor => {
+            // A valid stamp alone does not give central standing to judge a person.
+            host.stamp_organization().await?;
         }
         AdmissionRefusalCase::WrongSubject => {
             admitted_control(host, &owner).await?;

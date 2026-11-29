@@ -187,6 +187,10 @@ refusal_case!(
     native_person_upgrade_refuses_unstamped_organization,
     UnstampedOrganization
 );
+refusal_case!(
+    native_person_upgrade_is_unavailable_for_a_stamped_organization_without_its_floor,
+    StampedWithoutOrganizationFloor
+);
 
 macro_rules! deadline_case {
     ($name:ident, $deadline:ident) => {
