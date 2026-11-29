@@ -10,6 +10,9 @@ const CONFIG: &str = r#"{
         "issuer": "https://signin.example.invalid",
         "audience": "central-stamp",
         "adminAudience": "central-admin",
+        "webLinkAudience": "central-ws-web",
+        "cliLinkAudience": "central-ws-cli",
+        "allowedWebOrigin": "https://signin.example.invalid",
         "machineAudience": "http://127.0.0.1:49100",
         "publicOrigin": "https://central.example.invalid",
         "jwksUrl": "https://signin.example.invalid/jwks",
@@ -27,6 +30,12 @@ fn central_serve_reads_only_the_named_jsonc_fields() {
     assert_eq!(config.listen, "127.0.0.1:0".parse().unwrap());
     assert_eq!(config.root, std::path::Path::new("/tmp/central-fixture"));
     assert_eq!(config.sign_in.machine_audience, "http://127.0.0.1:49100");
+    assert_eq!(config.sign_in.web_link_audience, "central-ws-web");
+    assert_eq!(config.sign_in.cli_link_audience, "central-ws-cli");
+    assert_eq!(
+        config.sign_in.allowed_web_origin,
+        "https://signin.example.invalid"
+    );
 
     for invalid in [
         CONFIG.replace("\"root\":", "\"root\": \"/tmp/other\", \"root\":"),
@@ -37,6 +46,16 @@ fn central_serve_reads_only_the_named_jsonc_fields() {
         CONFIG.replace(
             "\"jwksUrl\":",
             "\"unknownIssuerSetting\": true, \"jwksUrl\":",
+        ),
+        // The retired single person-link audience is refused by name.
+        CONFIG.replace(
+            "\"jwksUrl\":",
+            "\"personLinkAudience\": \"central-person-link\", \"jwksUrl\":",
+        ),
+        // The web origin is required; it never falls back to publicOrigin.
+        CONFIG.replace(
+            "\"allowedWebOrigin\": \"https://signin.example.invalid\",",
+            "",
         ),
     ] {
         std::fs::write(&path, invalid).unwrap();

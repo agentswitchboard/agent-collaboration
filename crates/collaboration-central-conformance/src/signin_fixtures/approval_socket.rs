@@ -31,7 +31,7 @@ impl PersonApprovalEndpoint<'_> {
         let socket = person_link::dial(
             self.client,
             &format!(
-                "{}/v1/organizations/{}/person-link",
+                "{}/v1/organizations/{}/ws/web",
                 self.origin, person.organization
             ),
             &person_link::person_link_bearer(

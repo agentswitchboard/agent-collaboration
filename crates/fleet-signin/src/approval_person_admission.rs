@@ -73,6 +73,10 @@ pub async fn admit_person_link_approval<'loan, Transaction: ApprovalPersonTransa
     Result<AdmittedApprovalPersonOperation<'loan, Transaction>, AdmissionRefusal>,
     StoreFailure,
 > {
+    // The client-type policy for approvals, checked again inside the transaction.
+    if !attachment.client_type().allows_approval() {
+        return Ok(Err(AdmissionRefusal::NotPermitted));
+    }
     let organization = attachment.organization();
     let person = attachment.person();
     if transaction.organization_id() != organization || operation.organization() != organization {

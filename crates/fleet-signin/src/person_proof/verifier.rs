@@ -121,6 +121,17 @@ impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
         header_policy: PersonHeaderPolicy,
     ) -> Result<CompactJwt, PersonRequestRefusal> {
         let parsed_token = CompactJwt::parse(token)?;
+        let key_id = self.signed_token_key(&parsed_token, header_policy)?;
+        self.check_token_signature(&key_id, &parsed_token).await?;
+        Ok(parsed_token)
+    }
+
+    /// The protected header's key id, once its algorithm and type are acceptable.
+    pub(super) fn signed_token_key(
+        &self,
+        parsed_token: &CompactJwt,
+        header_policy: PersonHeaderPolicy,
+    ) -> Result<String, PersonRequestRefusal> {
         let header: PersonTokenHeader = from_json(
             &parsed_token.header,
             PersonRequestRefusal::UnsupportedHeader,
@@ -131,9 +142,18 @@ impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
         {
             return Err(PersonRequestRefusal::UnsupportedHeader);
         }
+        Ok(header.kid)
+    }
+
+    /// Checks the signature against the issuer's published key; this may fetch keys.
+    pub(super) async fn check_token_signature(
+        &self,
+        key_id: &str,
+        parsed_token: &CompactJwt,
+    ) -> Result<(), PersonRequestRefusal> {
         match self
             .signatures
-            .verify(&header.kid, &parsed_token.signed, &parsed_token.signature)
+            .verify(key_id, &parsed_token.signed, &parsed_token.signature)
             .await
         {
             Ok(SignatureValidity::Valid) => {}
@@ -152,7 +172,7 @@ impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
                 | fleet_contracts::IssuerSignatureRefusal::Crypto { .. },
             ) => return Err(PersonRequestRefusal::VerificationUnavailable),
         }
-        Ok(parsed_token)
+        Ok(())
     }
 
     pub(super) fn clock_millis(&self) -> i64 {

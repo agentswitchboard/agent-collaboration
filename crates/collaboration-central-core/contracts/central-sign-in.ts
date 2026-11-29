@@ -6,6 +6,7 @@
 //   MachineTokenClaims
 //   PersonTokenHeader
 //   PersonClaims
+//   PersonLinkClaims
 //   OrganizationStampHeader
 //   OrganizationStampClaims
 //   MachineAccessTokenHeader
@@ -236,6 +237,59 @@ export type PersonClaims_Serialize = {
 export type PersonFenceState = "active" | "inactive";
 
 export type PersonId = RecordId;
+
+/**  The claims of a person link bearer. `aud` is one string; an array is refused. */
+export type PersonLinkClaims = PersonLinkClaims_Serialize | PersonLinkClaims_Deserialize;
+
+/**  The claims of a person link bearer. `aud` is one string; an array is refused. */
+export type PersonLinkClaims_Deserialize = {
+	iss: string,
+	aud: string,
+	sub: string,
+	/**  The person's Sign-in session, a UUIDv7. */
+	sid: string,
+	iat: UnixSeconds,
+	exp: UnixSeconds,
+	/**  This bearer's single-use identity, a UUIDv7. */
+	jti: string,
+	token_profile: string,
+	organization_id: OrganizationId,
+	authorization_subject_id: string,
+	person_revision: number,
+	organization_revision: number,
+	permission_policy_digest: string,
+	permissions: FleetPermission[],
+	session_expires_at_ms: UnixMillis,
+	authorization_snapshot_at_ms: UnixMillis,
+	authorization_snapshot_valid_until_ms: UnixMillis,
+	second_factor_at?: UnixSeconds | null,
+	second_factor_method?: string | null,
+};
+
+/**  The claims of a person link bearer. `aud` is one string; an array is refused. */
+export type PersonLinkClaims_Serialize = {
+	iss: string,
+	aud: string,
+	sub: string,
+	/**  The person's Sign-in session, a UUIDv7. */
+	sid: string,
+	iat: UnixSeconds,
+	exp: UnixSeconds,
+	/**  This bearer's single-use identity, a UUIDv7. */
+	jti: string,
+	token_profile: string,
+	organization_id: OrganizationId,
+	authorization_subject_id: string,
+	person_revision: number,
+	organization_revision: number,
+	permission_policy_digest: string,
+	permissions: FleetPermission[],
+	session_expires_at_ms: UnixMillis,
+	authorization_snapshot_at_ms: UnixMillis,
+	authorization_snapshot_valid_until_ms: UnixMillis,
+	second_factor_at: UnixSeconds | null,
+	second_factor_method: string | null,
+};
 
 /**  RFC 7519 allows one audience string or an array of them. */
 export type PersonTokenAudience = string | string[];

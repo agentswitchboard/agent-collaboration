@@ -183,17 +183,13 @@ async fn every_statement_profile_refusal_logs_one_closed_kind_without_signed_mat
     let bearer = signed::person_link::person_link_bearer(&person, signed::NOW_SECONDS, 100, 140)?;
     material.push(bearer.clone());
     let public = PublicLink::start(&f.host).await?;
-    let response = reqwest::Client::builder()
-        .no_proxy()
-        .build()?
-        .get(public.person_url(VALID))
-        .bearer_auth(&bearer)
-        .header("connection", "Upgrade")
-        .header("upgrade", "websocket")
-        .header("sec-websocket-version", "13")
-        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
-        .send()
-        .await?;
+    let response = signed::person_link::upgrade_request(
+        &reqwest::Client::builder().no_proxy().build()?,
+        &public.person_url(VALID),
+        &bearer,
+    )?
+    .send()
+    .await?;
     let status = response.status().as_u16();
     public.close().await?;
     assert_eq!(status, 503);
@@ -277,6 +273,8 @@ async fn unreachable_key_publication_logs_one_unavailable_refusal_without_statem
     // after the actual configured key server has stopped.
     let configured_keys = std::mem::replace(&mut f.keys, signed::SignInKeys::start().await?);
     configured_keys.shutdown().await?;
+    // C1: an unknown kid forces a refresh only 30 s after the last received set.
+    f.clock.advance(std::time::Duration::from_secs(30)).await?;
     let statement = signed::statement_with_header(
         UNREACHABLE,
         signed::NOW_SECONDS,

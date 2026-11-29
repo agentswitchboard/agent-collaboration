@@ -23,8 +23,8 @@ impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
     pub async fn verify_person_link(
         &self,
         token: &str,
-        audience: &str,
+        expected: fleet_signin::person_proof::PersonLinkExpectation<'_>,
     ) -> Result<fleet_signin::person_proof::CheckedPersonLink, PersonRequestRefusal> {
-        self.0.verify_person_link(token, audience).await
+        self.0.verify_person_link(token, expected).await
     }
 }

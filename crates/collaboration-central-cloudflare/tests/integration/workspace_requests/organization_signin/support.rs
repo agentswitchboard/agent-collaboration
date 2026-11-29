@@ -48,7 +48,7 @@ impl Fixture {
             "CENTRAL_MACHINE_AUDIENCE":fixture::MACHINE_AUDIENCE,
             "CENTRAL_SIGN_IN_ISSUER":issuer,"CENTRAL_SIGN_IN_AUDIENCE":fixture::AUDIENCE,
             "CENTRAL_ADMIN_AUDIENCE":fixture::ADMIN_AUDIENCE,
-            "CENTRAL_PERSON_LINK_AUDIENCE":format!("{}/audiences/central-person-link", fixture::ISSUER),
+            "CENTRAL_WEB_LINK_AUDIENCE":fixture::WEB_LINK_AUDIENCE,"CENTRAL_CLI_LINK_AUDIENCE":fixture::CLI_LINK_AUDIENCE,"CENTRAL_ALLOWED_WEB_ORIGIN":fixture::ALLOWED_WEB_ORIGIN,
             "CENTRAL_PUBLIC_ORIGIN":fixture::PUBLIC_ORIGIN,
             "CENTRAL_SIGN_IN_SERVICE_ID":"019f0000-0000-7000-8000-00000000d290"
         },"jwksFixtureUrl":keys.url})).unwrap()).unwrap();
@@ -248,27 +248,24 @@ impl Fixture {
 
     fn person_url(&self, organization: &str) -> String {
         format!(
-            "{}/v1/organizations/{organization}/person-link",
+            "{}/v1/organizations/{organization}/ws/web",
             self.host.public_origin()
         )
     }
 
-    /// The status of a person-link upgrade by `person`; 101 when admitted.
+    /// The status of a `/ws/web` upgrade by `person`; 101 when admitted.
     pub async fn person_upgrade_status(
         &self,
         person: &Person,
     ) -> collaboration_central_conformance::ConformanceResult<u16> {
         let bearer = fixture::person_link::person_link_bearer(person, self.clock_time(), 100, 140)?;
-        let response = self
-            .client
-            .get(self.person_url(&person.organization))
-            .bearer_auth(&bearer)
-            .header("connection", "Upgrade")
-            .header("upgrade", "websocket")
-            .header("sec-websocket-version", "13")
-            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
-            .send()
-            .await?;
+        let response = fixture::person_link::upgrade_request(
+            &self.client,
+            &self.person_url(&person.organization),
+            &bearer,
+        )?
+        .send()
+        .await?;
         Ok(response.status().as_u16())
     }
 

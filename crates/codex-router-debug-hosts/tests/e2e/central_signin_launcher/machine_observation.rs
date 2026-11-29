@@ -115,10 +115,12 @@ fn machine_arrays(observation: &SignInObservation) -> TestResult<(Value, Value)>
 }
 
 /// Device approvals require existing workspaces; the owner creates them over
-/// the person link on the launcher's private socket, as sign-in forwards it.
+/// the CLI's direct socket on the launcher's public TCP listener.
 async fn create_workspaces(child: &LauncherChild) -> TestResult {
     push_floors(child).await?;
-    let mut socket = child.open_owner_person_link(signed::NOW_SECONDS).await?;
+    let mut socket = child
+        .open_owner_person_link(signed::person_link::LinkRoute::Cli, signed::NOW_SECONDS)
+        .await?;
     for (serial, workspace, name) in [
         (1, FIRST_WORKSPACE, "First observed workspace"),
         (2, SECOND_WORKSPACE, "Second observed workspace"),

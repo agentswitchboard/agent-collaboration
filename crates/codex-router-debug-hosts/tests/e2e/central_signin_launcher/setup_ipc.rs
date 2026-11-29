@@ -1,6 +1,6 @@
 //! Rows29/31 use actual private setup HTTP and the agreed private fixture observation.
-//! Workspace create, lookup, replay and audit travel on the person link, which the
-//! launcher does not serve; host person-link suites prove them.
+//! Workspace create, lookup, replay and audit travel on the person's direct
+//! `/ws/web` and `/ws/cli` sockets; host person-link suites prove them.
 use super::{
     TestResult, UNKNOWN,
     child_process::LauncherChild,

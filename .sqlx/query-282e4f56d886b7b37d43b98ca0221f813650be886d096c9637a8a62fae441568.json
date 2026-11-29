@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO login_used_client_link_jtis (jti, expires_at, created_at, updated_at)\nSELECT ?1, ?2, ?3, ?3\nWHERE NOT EXISTS (SELECT 1 FROM login_used_client_link_jtis WHERE jti = ?1)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "282e4f56d886b7b37d43b98ca0221f813650be886d096c9637a8a62fae441568"
+}

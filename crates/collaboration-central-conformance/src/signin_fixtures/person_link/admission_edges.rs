@@ -224,14 +224,5 @@ async fn send_lookup(socket: &mut WebSocket, organization: &str, serial: u16) ->
 
 /// One upgrade request that is expected to be refused; returns its status and body.
 async fn upgrade(client: &reqwest::Client, url: &str, token: &str) -> Result<(u16, Vec<u8>)> {
-    let response = client
-        .get(url)
-        .bearer_auth(token)
-        .header("connection", "Upgrade")
-        .header("upgrade", "websocket")
-        .header("sec-websocket-version", "13")
-        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
-        .send()
-        .await?;
-    Ok((response.status().as_u16(), response.bytes().await?.to_vec()))
+    super::refused_upgrade(client, url, token).await
 }

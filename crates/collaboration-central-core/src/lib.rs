@@ -121,8 +121,10 @@ pub use organization_signin_port::OrganizationSignInPort;
 #[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]
 mod signin_wire_export_test;
 
+pub mod central_link_gate;
 mod person_link_admission;
 pub use central_person_link::{
-    PersonConnectionRegistry, PersonConnectionState, PersonRevision, PersonSocketAttachment,
+    PersonClientType, PersonConnectionRegistry, PersonConnectionState, PersonRevision,
+    PersonSocketAttachment,
 };
 pub use person_link_admission::{PersonLinkAdmission, PersonLinkReply, PersonSocketRegistration};

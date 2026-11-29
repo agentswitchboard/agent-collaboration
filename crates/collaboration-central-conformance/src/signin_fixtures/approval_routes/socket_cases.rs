@@ -191,26 +191,17 @@ pub(super) async fn admission(
         }
     }
     let endpoint = host.person_socket();
-    let refused = endpoint
-        .client
-        .get(format!(
-            "{}/v1/organizations/{}/person-link",
+    let (status, body) = person_link::refused_upgrade(
+        endpoint.client,
+        &format!(
+            "{}/v1/organizations/{}/ws/web",
             endpoint.origin, owner.organization
-        ))
-        .bearer_auth(person_link::person_link_bearer(
-            &owner,
-            endpoint.now_seconds,
-            300,
-            300,
-        )?)
-        .header("connection", "Upgrade")
-        .header("upgrade", "websocket")
-        .header("sec-websocket-version", "13")
-        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
-        .send()
-        .await?;
-    assert_eq!(refused.status().as_u16(), 401);
-    assert!(refused.bytes().await?.is_empty());
+        ),
+        &person_link::person_link_bearer(&owner, endpoint.now_seconds, 300, 300)?,
+    )
+    .await?;
+    assert_eq!(status, 401);
+    assert!(body.is_empty());
     assert_eq!(
         host.read("SELECT * FROM approval_requests").await?,
         before,

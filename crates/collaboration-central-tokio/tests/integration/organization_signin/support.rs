@@ -305,7 +305,9 @@ fn settings(url: &str) -> Result<SignInTrustSettings> {
         issuer: signed::ISSUER.into(),
         audience: signed::AUDIENCE.into(),
         admin_audience: signed::ADMIN_AUDIENCE.into(),
-        person_link_audience: Some(format!("{}/audiences/central-person-link", signed::ISSUER)),
+        web_link_audience: signed::WEB_LINK_AUDIENCE.into(),
+        cli_link_audience: signed::CLI_LINK_AUDIENCE.into(),
+        allowed_web_origin: signed::ALLOWED_WEB_ORIGIN.into(),
         machine_audience: signed::MACHINE_AUDIENCE.into(),
         public_origin: signed::PUBLIC_ORIGIN.into(),
         jwks_url: url.into(),
@@ -349,10 +351,7 @@ impl PublicLink {
         format!("{}/v1/organizations/{organization}/link", self.origin)
     }
     pub fn person_url(&self, organization: &str) -> String {
-        format!(
-            "{}/v1/organizations/{organization}/person-link",
-            self.origin
-        )
+        format!("{}/v1/organizations/{organization}/ws/web", self.origin)
     }
     pub async fn close(self) -> Result {
         self.link.begin_shutdown();
@@ -369,17 +368,13 @@ impl Fixture {
     pub async fn person_upgrade_status(&self, person: &signed::Person) -> Result<u16> {
         let bearer = signed::person_link::person_link_bearer(person, self.clock_time(), 100, 140)?;
         let public = PublicLink::start(&self.host).await?;
-        let response = reqwest::Client::builder()
-            .no_proxy()
-            .build()?
-            .get(public.person_url(&person.organization))
-            .bearer_auth(&bearer)
-            .header("connection", "Upgrade")
-            .header("upgrade", "websocket")
-            .header("sec-websocket-version", "13")
-            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
-            .send()
-            .await;
+        let response = signed::person_link::upgrade_request(
+            &reqwest::Client::builder().no_proxy().build()?,
+            &public.person_url(&person.organization),
+            &bearer,
+        )?
+        .send()
+        .await;
         public.close().await?;
         Ok(response?.status().as_u16())
     }
@@ -438,19 +433,15 @@ async fn person_call_on(
     body: Value,
 ) -> Result<Value> {
     use futures_util::{SinkExt, StreamExt};
-    use reqwest_websocket::{Message, RequestBuilderExt};
+    use reqwest_websocket::Message;
     let public = PublicLink::start(&host).await?;
     let result = async {
-        let mut socket = reqwest::Client::builder()
-            .no_proxy()
-            .build()?
-            .get(public.person_url(&organization))
-            .bearer_auth(&bearer)
-            .upgrade()
-            .send()
-            .await?
-            .into_websocket()
-            .await?;
+        let mut socket = signed::person_link::dial(
+            &reqwest::Client::builder().no_proxy().build()?,
+            &public.person_url(&organization),
+            &bearer,
+        )
+        .await?;
         let correlation = "019f0000-0000-7000-8000-00000000cfa1";
         let frame = json!({"kind":"callCentral","correlationId":correlation,"request":{
             "call":call,"envelope":{"target":organization,"body":body}

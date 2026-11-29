@@ -14,6 +14,7 @@ use fleet_signin::{
     FleetPermission,
     machine_token::{MachineAccessTokenClaims, MachineAccessTokenHeader},
     organization_authority::{OrganizationStampClaims, OrganizationStampHeader},
+    person_proof::PersonLinkClaims,
 };
 use message_board::MachineLabel;
 use serde_json::{Value, json};
@@ -110,6 +111,7 @@ const SIGNIN_ROOTS: &[WireRoot] = &[
     wire_root!(UnixMillis, identity_specimens),
     wire_root!(read_only PersonTokenHeader, checked_signed_specimens),
     wire_root!(read_only PersonClaims, checked_signed_specimens),
+    wire_root!(read_only PersonLinkClaims, checked_signed_specimens),
     wire_root!(read_only OrganizationStampHeader, checked_signed_specimens),
     wire_root!(read_only OrganizationStampClaims, checked_signed_specimens),
     wire_root!(read_only MachineAccessTokenHeader, checked_signed_specimens),

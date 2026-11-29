@@ -11,6 +11,8 @@ mod approval_harness;
 mod removed_private_routes;
 pub use removed_private_routes::check_removed_private_routes;
 #[cfg(feature = "session-link-test-support")]
+pub use removed_private_routes::check_websocket_route_absent;
+#[cfg(feature = "session-link-test-support")]
 pub mod approval_routes;
 #[cfg(feature = "session-link-test-support")]
 mod approval_rows;
@@ -39,6 +41,12 @@ pub const ISSUER: &str = "https://sign-in.example.invalid";
 pub const AUDIENCE: &str = "https://central.example.invalid/identity";
 pub const ADMIN_AUDIENCE: &str = "https://central.example.invalid/admin";
 pub const PUBLIC_ORIGIN: &str = "https://central.example.invalid";
+/// Audience of the person bearer for central's `/ws/web` route.
+pub const WEB_LINK_AUDIENCE: &str = "https://sign-in.example.invalid/audiences/central-ws-web";
+/// Audience of the person bearer for central's `/ws/cli` route.
+pub const CLI_LINK_AUDIENCE: &str = "https://sign-in.example.invalid/audiences/central-ws-cli";
+/// The Sign-in web app's origin: the one `Origin` central's `/ws/web` admits.
+pub const ALLOWED_WEB_ORIGIN: &str = ISSUER;
 /// The historical B2 assertion time; scenarios may supply another sample.
 pub const NOW_SECONDS: i64 = 1_900_000_000;
 /// 120 days, the owner's statement lifetime.

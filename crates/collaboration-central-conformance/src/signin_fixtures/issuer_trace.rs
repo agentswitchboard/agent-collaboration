@@ -64,6 +64,9 @@ pub struct IssuerTracePlan {
 }
 
 const FRESH_FOR_MS: i64 = 300_000;
+/// C1: a fresh set without the token's key is refreshed at most once per this
+/// long, counted from the last fetch attempt, failed ones included.
+const FORCED_REFRESH_COOLDOWN_MS: i64 = 30_000;
 
 #[derive(Clone, Copy)]
 enum PublishedKeys {
@@ -76,6 +79,7 @@ enum PublishedKeys {
 #[derive(Default)]
 struct IssuerOracle {
     retained: Option<(PublishedKeys, i64)>,
+    last_attempt: Option<i64>,
 }
 
 impl IssuerOracle {
@@ -96,6 +100,22 @@ impl IssuerOracle {
                     (IssuerProbeKey::Stored, PublishedKeys::FirstOnly) | (_, PublishedKeys::Both)
                 )
         })
+    }
+
+    /// A fresh set lacks the key, and its receipt is inside the cooldown: the
+    /// host refuses the key as unknown without a fetch.
+    fn cooling_down(&self, key: IssuerProbeKey, now: i64) -> bool {
+        !self.can_answer(key, now)
+            && self
+                .retained
+                .is_some_and(|(_, receipt)| now < receipt + FRESH_FOR_MS)
+            && self
+                .last_attempt
+                .is_some_and(|attempt| now < attempt + FORCED_REFRESH_COOLDOWN_MS)
+    }
+
+    fn record_fetch_attempt(&mut self, at: i64) {
+        self.last_attempt = Some(at);
     }
 }
 
@@ -185,74 +205,84 @@ pub async fn prove_issuer_trace(
     Ok(())
 }
 
+/// Two offers on a cold cache. Fetches are single-flight (C1): the second
+/// offer reuses the first fetch's set, or fetches once itself when that
+/// fetch received none.
 async fn complete_cold_pair(
     host: &impl TrustTraceHost,
     first: &str,
     plan: &IssuerTracePlan,
     oracle: &mut IssuerOracle,
 ) -> ConformanceResult<(i64, i64)> {
-    use IssuerOrder::{
-        EarlierDispatchCompletesLast, LaterDispatchCompletesLast, MalformedCompletionArrivesLast,
-    };
     use ScriptedKeyReply::{BothKeys, FirstKey, Malformed};
 
     let issuer = host.issuer_fixture();
     let before = issuer.fetches();
-    let mut earlier_reply = issuer.hold_next_fetch();
-    let mut earlier = std::pin::pin!(host.offer_signed_stamp(first));
-    await_fetch(&mut earlier_reply, earlier.as_mut()).await?;
-    let mut later_reply = issuer.hold_next_fetch();
-    let mut later = std::pin::pin!(host.offer_signed_stamp(first));
-    await_fetch(&mut later_reply, later.as_mut()).await?;
-    if issuer.fetches() != before + 2 {
-        return Err("two cold dispatches must each reach one issuer fetch".into());
-    }
-
+    let start = NOW_SECONDS * 1_000;
+    host.set_receipt_time(start).await?;
+    oracle.record_fetch_attempt(start);
+    let mut first_reply = issuer.hold_next_fetch();
+    let mut first_offer = std::pin::pin!(host.offer_signed_stamp(first));
+    await_fetch(&mut first_reply, first_offer.as_mut()).await?;
     let first_receipt = NOW_SECONDS * 1_000 + plan.first_receipt_delay_ms;
     let last_receipt = first_receipt + plan.between_receipts_ms;
-    let (first_response, last_response) = match plan.order {
-        EarlierDispatchCompletesLast => (FirstKey, BothKeys),
-        LaterDispatchCompletesLast => (BothKeys, FirstKey),
-        MalformedCompletionArrivesLast => (BothKeys, Malformed),
-    };
     host.set_receipt_time(first_receipt).await?;
-    let ((first_response_gate, first_request), (last_response_gate, last_request)) =
-        if matches!(plan.order, LaterDispatchCompletesLast) {
-            ((earlier_reply, earlier), (later_reply, later))
-        } else {
-            ((later_reply, later), (earlier_reply, earlier))
-        };
-    first_response_gate
-        .send_issuer_reply(first_response.wire_with_max_age(plan.advertised_max_age_seconds)?)?;
-    expect_reply(
-        issuer,
-        "first cold response",
-        before,
-        2,
-        first_request.await?,
-        200,
-    )?;
-    oracle.record_issuer_receipt(first_response, first_receipt);
-
-    host.set_receipt_time(last_receipt).await?;
-    last_response_gate
-        .send_issuer_reply(last_response.wire_with_max_age(plan.advertised_max_age_seconds)?)?;
-    let last_status = last_request.await?;
-    let (expected, retained_receipt) = if matches!(plan.order, MalformedCompletionArrivesLast) {
-        (503, first_receipt)
-    } else {
-        (200, last_receipt)
-    };
-    expect_reply(
-        issuer,
-        "last cold response",
-        before,
-        2,
-        last_status,
-        expected,
-    )?;
-    oracle.record_issuer_receipt(last_response, last_receipt);
-    Ok((last_receipt, retained_receipt))
+    match plan.order {
+        IssuerOrder::SecondOfferReusesTheFirstFetch => {
+            first_reply
+                .send_issuer_reply(BothKeys.wire_with_max_age(plan.advertised_max_age_seconds)?)?;
+            expect_reply(
+                issuer,
+                "first cold response",
+                before,
+                1,
+                first_offer.await?,
+                200,
+            )?;
+            oracle.record_issuer_receipt(BothKeys, first_receipt);
+            host.set_receipt_time(last_receipt).await?;
+            let second = host.offer_signed_stamp(first).await?;
+            expect_reply(
+                issuer,
+                "second offer reuses the set",
+                before,
+                1,
+                second,
+                200,
+            )?;
+            Ok((last_receipt, first_receipt))
+        }
+        IssuerOrder::MalformedFirstFetchLeavesTheSecondToFetch => {
+            first_reply
+                .send_issuer_reply(Malformed.wire_with_max_age(plan.advertised_max_age_seconds)?)?;
+            expect_reply(
+                issuer,
+                "malformed cold response",
+                before,
+                1,
+                first_offer.await?,
+                503,
+            )?;
+            oracle.record_issuer_receipt(Malformed, first_receipt);
+            oracle.record_fetch_attempt(first_receipt);
+            let mut second_reply = issuer.hold_next_fetch();
+            let mut second_offer = std::pin::pin!(host.offer_signed_stamp(first));
+            await_fetch(&mut second_reply, second_offer.as_mut()).await?;
+            host.set_receipt_time(last_receipt).await?;
+            second_reply
+                .send_issuer_reply(FirstKey.wire_with_max_age(plan.advertised_max_age_seconds)?)?;
+            expect_reply(
+                issuer,
+                "second offer's own fetch",
+                before,
+                2,
+                second_offer.await?,
+                200,
+            )?;
+            oracle.record_issuer_receipt(FirstKey, last_receipt);
+            Ok((last_receipt, last_receipt))
+        }
+    }
 }
 
 async fn probe_issuer_key(
@@ -267,8 +297,12 @@ async fn probe_issuer_key(
     host.set_receipt_time(now).await?;
     let issuer = host.issuer_fixture();
     let before = issuer.fetches();
-    let expected_fetches = usize::from(!oracle.can_answer(key, now));
-    let expected_status = if expected_fetches == 0 {
+    let cooling_down = oracle.cooling_down(key, now);
+    let expected_fetches = usize::from(!oracle.can_answer(key, now) && !cooling_down);
+    let expected_status = if cooling_down {
+        // Only the successor's B key can be missing from a fresh set.
+        422
+    } else if expected_fetches == 0 {
         match key {
             IssuerProbeKey::Stored => 200,
             IssuerProbeKey::Successor => 409,
@@ -277,6 +311,7 @@ async fn probe_issuer_key(
         issuer
             .hold_next_fetch()
             .send_issuer_reply(response.into_issuer_reply()?)?;
+        oracle.record_fetch_attempt(now);
         oracle.record_issuer_receipt(response, now);
         match (key, response) {
             (_, ScriptedKeyReply::Malformed | ScriptedKeyReply::Transient) => 503,

@@ -11,6 +11,33 @@ use crate::ConformanceResult;
 /// The remaining private read that proves the entry still serves its organization.
 const STATEMENT_DIGEST: &str = "/internal/organization-statement-digest";
 
+#[cfg(feature = "session-link-test-support")]
+/// A retired or never-served WebSocket route answers 404, however the
+/// bearer is carried: `/person-link` anywhere, and every person route on the
+/// private sign-in entry, which serves no WebSocket.
+pub async fn check_websocket_route_absent(client: &Client, url: &str) -> ConformanceResult<()> {
+    let person = Person::owner(ORGANIZATION, NOW_SECONDS)?;
+    let bearer = super::person_link::person_link_bearer(&person, NOW_SECONDS, 100, 140)?;
+    let response = client
+        .get(url)
+        .bearer_auth(&bearer)
+        .header("origin", super::ALLOWED_WEB_ORIGIN)
+        .header(
+            "sec-websocket-protocol",
+            format!("switchboard.v1, bearer.{bearer}"),
+        )
+        .header("connection", "Upgrade")
+        .header("upgrade", "websocket")
+        .header("sec-websocket-version", "13")
+        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .send()
+        .await?;
+    if response.status() != StatusCode::NOT_FOUND {
+        return Err(format!("{url}: expected 404, got {}", response.status()).into());
+    }
+    Ok(())
+}
+
 pub async fn check_removed_private_routes(
     client: &Client,
     origin: &str,

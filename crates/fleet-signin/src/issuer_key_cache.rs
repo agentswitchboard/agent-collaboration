@@ -106,6 +106,12 @@ impl IssuerKeySet {
 #[derive(Default)]
 pub struct IssuerKeyCache {
     cached: Mutex<IssuerCacheState>,
+    /// Held for the length of one fetch, so concurrent misses share it.
+    refresh: futures_util::lock::Mutex<()>,
+    /// Fetches finished, successful or not; a waiter that sees it move reuses the result.
+    finished_fetches: std::sync::atomic::AtomicU64,
+    /// When a fetch of the configured source last started, whatever its outcome.
+    last_fetch_attempt: Mutex<Option<(String, DateTime<Utc>)>>,
     #[cfg(feature = "test-support")]
     unavailable: Mutex<Option<IssuerCacheOperation>>,
 }
@@ -237,6 +243,53 @@ impl IssuerKeyCache {
             }
             IssuerCacheState::Empty | IssuerCacheState::Retained(_) => Ok(None),
         }
+    }
+
+    /// When a fetch of `configured_source` last started, failed ones included.
+    pub(crate) fn last_fetch_attempt(
+        &self,
+        configured_source: &str,
+    ) -> Result<Option<DateTime<Utc>>, IssuerKeysUnavailable> {
+        let attempted = self
+            .last_fetch_attempt
+            .lock()
+            .map_err(|_| IssuerKeysUnavailable::CacheUnavailable)?;
+        Ok(attempted
+            .as_ref()
+            .filter(|(source, _)| source == configured_source)
+            .map(|(_, at)| *at))
+    }
+
+    /// Recorded before every fetch, so a failing source is not asked again
+    /// for an unknown key until the cooldown has passed.
+    pub(crate) fn record_fetch_attempt(
+        &self,
+        configured_source: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), IssuerKeysUnavailable> {
+        *self
+            .last_fetch_attempt
+            .lock()
+            .map_err(|_| IssuerKeysUnavailable::CacheUnavailable)? =
+            Some((configured_source.to_owned(), at));
+        Ok(())
+    }
+
+    /// The number of fetches finished so far; read it before waiting for the flight.
+    pub(crate) fn finished_fetches(&self) -> u64 {
+        self.finished_fetches
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Waits until no other caller is fetching, then holds the flight.
+    pub(crate) async fn enter_refresh(&self) -> futures_util::lock::MutexGuard<'_, ()> {
+        self.refresh.lock().await
+    }
+
+    /// Called by the flight holder once its fetch has an outcome.
+    pub(crate) fn finish_fetch(&self) {
+        self.finished_fetches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub(crate) fn remember(

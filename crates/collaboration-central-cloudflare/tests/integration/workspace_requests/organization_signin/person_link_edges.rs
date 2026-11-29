@@ -13,10 +13,11 @@ use collaboration_central_conformance::{
         NOW_SECONDS, Person,
         person_link::{
             AdmissionRefusalCase, HeldCentralTurn, PersonLinkDeadline, PersonLinkEdgeHost,
-            WorkspaceListRefusalCase, check_held_create_serializes_floor_revision,
+            WorkspaceListRefusalCase, check_client_route_allowlist,
+            check_held_create_serializes_floor_revision, check_link_request_gate,
             check_person_link_admission_refusal, check_person_link_deadline_edge,
-            check_workspace_list_refusal, dial, install_floors, list_workspace_page,
-            person_link_bearer,
+            check_person_link_replay, check_workspace_list_refusal, dial, install_floors,
+            list_workspace_page, person_link_bearer,
         },
     },
 };
@@ -159,7 +160,7 @@ impl PersonLinkEdgeHost for WorkerdEdgeHost {
 
 fn person_url(fixture: &Fixture, organization: &str) -> String {
     format!(
-        "{}/v1/organizations/{organization}/person-link",
+        "{}/v1/organizations/{organization}/ws/web",
         fixture.host.public_origin()
     )
 }
@@ -320,4 +321,124 @@ async fn workerd_person_list_pages_bound_durable_object_rows_read() -> Result<()
         Ok(())
     })
     .await
+}
+
+/// A fresh organization the fixture never addresses until the gate's
+/// refusals are over, so a front-door object call would be its first touch.
+const UNTOUCHED_ORG: &str = "019f0000-0000-7000-8000-00000000c9a7";
+
+/// The edge host for [`UNTOUCHED_ORG`]: only what the gate oracle uses.
+struct UntouchedGateHost<'fixture> {
+    fixture: &'fixture WorkerdEdgeHost,
+}
+
+impl PersonLinkEdgeHost for UntouchedGateHost<'_> {
+    type Hold = WorkerdHold;
+
+    fn organization(&self) -> &str {
+        UNTOUCHED_ORG
+    }
+
+    fn person_url(&self, organization: &str) -> String {
+        person_url(&self.fixture.inner, organization)
+    }
+
+    fn public_client(&self) -> &reqwest::Client {
+        &self.fixture.public_client
+    }
+
+    async fn stamp_organization(&self) -> Result<()> {
+        // The first touch: it also carries the scenario clock to the object.
+        let organization = UNTOUCHED_ORG.to_owned().try_into()?;
+        self.fixture.inner.host.central(&organization).await;
+        let stamp =
+            collaboration_central_conformance::signin_fixtures::stamp(UNTOUCHED_ORG, NOW_SECONDS)?;
+        let (status, _) = self
+            .fixture
+            .inner
+            .post_bytes(
+                fleet_contracts::PROVISION_ORGANIZATION_ROUTE,
+                &serde_json::json!({"organizationId":UNTOUCHED_ORG,"organizationStatement":stamp}),
+                &[],
+            )
+            .await;
+        if status != 200 {
+            return Err(format!("fixture stamp refused: HTTP {status}").into());
+        }
+        Ok(())
+    }
+
+    async fn post(&self, path: &str, body: &Value) -> Result<(u16, Vec<u8>)> {
+        Ok(self.fixture.inner.post_bytes(path, body, &[]).await)
+    }
+
+    async fn rows(&self, _sql: &'static str) -> Result<Vec<Value>> {
+        Err("the gate oracle reads no rows".into())
+    }
+
+    async fn execute(&self, _sql: &'static str, _args: &[&str]) -> Result<()> {
+        Err("the gate oracle runs no statements".into())
+    }
+
+    async fn advance(&self, _elapsed: Duration) -> Result<()> {
+        Err("the gate oracle does not move time".into())
+    }
+
+    async fn hold_after_sign_in_sample(&self) -> Result<WorkerdHold> {
+        Err("the gate oracle holds no turn".into())
+    }
+
+    async fn until_central_waiting(&self, _count: usize) -> Result<()> {
+        Err("the gate oracle holds no turn".into())
+    }
+}
+
+/// The front door's own count of object calls for `organization`.
+async fn object_calls(host: &WorkerdEdgeHost, organization: &str) -> Result<u64> {
+    Ok(host
+        .public_client
+        .get(format!(
+            "{}/test-support/front-door/object-calls/{organization}",
+            host.inner.host.public_origin()
+        ))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
+}
+
+/// Every refused upgrade on `/ws/web`, `/ws/cli` and `/link` is answered by the
+/// front door with no call to any Durable Object: the untouched
+/// organization's object is never addressed, so it is never woken or
+/// instantiated, and its store cannot change.
+#[tokio::test]
+async fn workerd_front_door_refuses_before_any_durable_object_call() -> Result<()> {
+    with_host(async |host| {
+        let untouched = UntouchedGateHost { fixture: host };
+        check_link_request_gate(&untouched, async || {
+            let calls = object_calls(host, UNTOUCHED_ORG).await?;
+            if calls != 0 {
+                return Err(format!("the front door made {calls} object calls").into());
+            }
+            Ok(Value::from(calls))
+        })
+        .await?;
+        // The positive controls after the refusals did reach the object.
+        if object_calls(host, UNTOUCHED_ORG).await? == 0 {
+            return Err("the admitted upgrades never reached the object".into());
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn workerd_person_bearer_opens_one_socket_and_its_record_is_pruned() -> Result<()> {
+    with_host(async |host| check_person_link_replay(host).await).await
+}
+
+#[tokio::test]
+async fn workerd_web_and_cli_routes_answer_organization_and_approval_calls() -> Result<()> {
+    with_host(async |host| check_client_route_allowlist(host).await).await
 }

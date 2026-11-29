@@ -170,11 +170,16 @@ impl TokioWorkspaceHost {
     }
 
     /// Sign-in trust is supplied before reopening any on-disk organization.
+    /// A deployment whose audiences collide or whose web origin is not
+    /// canonical is refused here, before it can serve any link.
     pub async fn open_with_signin(
         root: &Path,
         clock: Arc<dyn RuntimeClock>,
         settings: SignInTrustSettings,
     ) -> Result<Self, StoreFailure> {
+        if !settings.link_trust_is_valid() {
+            return Err(StoreFailure::Unavailable);
+        }
         let trust = NativeSignInTrust::new(settings).map_err(|_| StoreFailure::Unavailable)?;
         Self::open_configured(root, clock, Some(Arc::new(trust))).await
     }
@@ -348,6 +353,14 @@ impl TokioWorkspaceHost {
 
     pub fn current_time(&self) -> runtime_primitives::SyncTime {
         self.clock.now()
+    }
+
+    /// The one browser origin `/ws/web` admits; empty when sign-in is not
+    /// configured, which no request's `Origin` can equal.
+    pub(crate) fn allowed_web_origin(&self) -> &str {
+        self.sign_in
+            .as_ref()
+            .map_or("", |trust| trust.settings().allowed_web_origin.as_str())
     }
 
     /// Route a registered RPC to the current socket for this organization machine.

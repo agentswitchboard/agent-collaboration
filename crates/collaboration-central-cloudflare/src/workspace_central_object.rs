@@ -512,6 +512,13 @@ impl DurableObject for CentralObject {
             return workspace_cases::control(self, organization, request).await;
         }
         if crate::organization_signin_link::is_signin_path(&request.path()) {
+            // Only the private sign-in entry builds these requests.
+            if !has_entry(
+                &request,
+                crate::organization_signin_link::PRIVATE_SIGNIN_ENTRY,
+            )? {
+                return Response::empty().map(|response| response.with_status(404));
+            }
             let runtime = match self
                 .runtime_checked(organization, ColdAlarmStart::RecoverOverdueWakes)
                 .await
@@ -534,18 +541,18 @@ impl DurableObject for CentralObject {
             self.flush_ready_mail(&runtime).await;
             return response.try_into();
         }
-        use crate::workspace_link_entry::{LinkRoute, link_route};
-        if let Some(route) = link_route(&request.path()) {
-            return match route {
-                LinkRoute::Machine(Ok(target)) if target == organization => {
-                    self.upgrade_machine_link(organization, &request).await
+        use crate::workspace_link_entry::{PUBLIC_WS_ENTRY, link_route};
+        if let Some((route, target)) = link_route(&request.path()) {
+            // Only the front door builds these, after its own checks.
+            if !has_entry(&request, PUBLIC_WS_ENTRY)? || target != Ok(organization.clone()) {
+                return Response::empty().map(|response| response.with_status(403));
+            }
+            return match route.client_type() {
+                Some(client) => {
+                    self.upgrade_person_socket(organization, client, &request)
+                        .await
                 }
-                LinkRoute::Person(Ok(target)) if target == organization => {
-                    self.upgrade_person_socket(organization, &request).await
-                }
-                LinkRoute::Machine(_) | LinkRoute::Person(_) => {
-                    Response::error("wrong organization", 403)
-                }
+                None => self.upgrade_machine_link(organization, &request).await,
             };
         }
         Response::error("unknown central route", 404)
@@ -582,6 +589,14 @@ impl DurableObject for CentralObject {
     async fn alarm(&self) -> Result<Response> {
         self.drive_workspace_alarm().await
     }
+}
+
+/// Whether the request was built by the entry that owns its route.
+fn has_entry(request: &Request, entry: &str) -> Result<bool> {
+    Ok(request
+        .headers()
+        .get(crate::workspace_link_entry::ENTRY_HEADER)?
+        .is_some_and(|value| value == entry))
 }
 
 #[cfg(feature = "test-support")]

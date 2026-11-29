@@ -194,17 +194,13 @@ pub async fn check_held_create_serializes_floor_revision(
     expect_reconnect(&mut socket, "a call after the held snapshot ended").await?;
     let mut member = Person::member(organization, NOW_SECONDS + 31)?;
     member.revision = 2;
-    let response = host
-        .public_client()
-        .get(&url)
-        .bearer_auth(person_link_bearer(&member, NOW_SECONDS + 31, 100, 140)?)
-        .header("connection", "Upgrade")
-        .header("upgrade", "websocket")
-        .header("sec-websocket-version", "13")
-        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
-        .send()
-        .await?;
-    expect_status((response.status().as_u16(), Vec::new()), 401)
+    let refused = super::refused_upgrade(
+        host.public_client(),
+        &url,
+        &person_link_bearer(&member, NOW_SECONDS + 31, 100, 140)?,
+    )
+    .await?;
+    expect_status(refused, 401)
 }
 
 async fn send_list(socket: &mut WebSocket, organization: &str, serial: u16) -> Result<()> {

@@ -368,8 +368,8 @@ async fn a_warm_key_cache_refuses_a_retired_key_once_its_refresh_bound_passes() 
     );
     assert_eq!(
         (warmed, inside_fetches, boundary_fetches),
-        (1, 1, 3),
-        "stored standing refresh plus incoming key's one forced refresh"
+        (1, 1, 2),
+        "stored standing refresh; the incoming key's forced refresh waits out the 30 s cooldown (C1)"
     );
     assert_eq!(
         f.provision(A, &signed::stamp(A, signed::NOW_SECONDS)?)

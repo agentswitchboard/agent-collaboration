@@ -5,6 +5,7 @@ mod approval_person_admission;
 pub mod approval_person_commands;
 pub mod authorization_floor_store;
 mod fleet_permission;
+pub mod person_link_token_store;
 pub mod person_proof_store;
 
 pub use approval_person_admission::{

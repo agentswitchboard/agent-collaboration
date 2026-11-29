@@ -6,14 +6,16 @@ use crate::ConformanceResult as Result;
 use serde_json::Value;
 use std::time::Duration;
 
-/// Counts of the business, proof, decision and floor rows a refusal must leave alone.
+/// Counts of the business, proof, decision, floor and used-bearer rows a
+/// refusal must leave alone.
 pub(super) const OWNING_ROW_COUNTS: &str = "SELECT json_array(\
     (SELECT COUNT(*) FROM directory_workspaces),\
     (SELECT COUNT(*) FROM signin_change_records),\
     (SELECT COUNT(*) FROM admin_used_requests),\
     (SELECT COUNT(*) FROM runtime_request_log),\
     (SELECT COUNT(*) FROM signin_authorization_floors),\
-    (SELECT COUNT(*) FROM signin_person_authorization_floors))";
+    (SELECT COUNT(*) FROM signin_person_authorization_floors),\
+    (SELECT COUNT(*) FROM login_used_client_link_jtis))";
 
 #[expect(
     async_fn_in_trait,
@@ -24,7 +26,8 @@ pub trait PersonLinkEdgeHost {
 
     /// The organization the host's owning store serves.
     fn organization(&self) -> &str;
-    /// The public person-link URL of `organization`.
+    /// The public `/ws/web` URL of `organization`; its `/ws/cli` and `/link`
+    /// share the prefix.
     fn person_url(&self, organization: &str) -> String;
     /// A client for the public person link.
     fn public_client(&self) -> &reqwest::Client;

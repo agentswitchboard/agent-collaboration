@@ -1,6 +1,6 @@
 use super::{
-    HeldIssuerFetch, IssuerReply, NOW_SECONDS, SignInKeys, published_keys, published_keys_except,
-    stamp, stamp_under_second_key,
+    HeldIssuerFetch, IssuerReply, NOW_SECONDS, SignInKeys, published_keys, stamp,
+    stamp_under_second_key,
 };
 use crate::ConformanceResult;
 use std::future::Future;
@@ -12,11 +12,19 @@ pub trait IssuerOrderHost {
     fn digest_status(&self) -> impl Future<Output = ConformanceResult<u16>>;
 }
 
+/// How a second stamp offer meets the first offer's issuer fetch. Fetches are
+/// single-flight (C1): a later offer reuses the set an earlier fetch received,
+/// and fetches once itself only when that fetch received no set. The exact
+/// interleaving of two waiting callers is proven by fleet-signin's
+/// `issuer_key_resolution` unit tests; this oracle proves the hosts keep the
+/// right set and its receipt-based lifetime.
 #[derive(Clone, Copy, Debug)]
 pub enum IssuerOrder {
-    EarlierDispatchCompletesLast,
-    LaterDispatchCompletesLast,
-    MalformedCompletionArrivesLast,
+    /// The first offer's fetch answers; the second offer reuses its set.
+    SecondOfferReusesTheFirstFetch,
+    /// The first offer's fetch answers a malformed set and fails; the second
+    /// offer then fetches once itself and keeps that set.
+    MalformedFirstFetchLeavesTheSecondToFetch,
 }
 
 pub(super) async fn await_fetch(
@@ -38,73 +46,59 @@ pub async fn prove_issuer_completion_order(
     let issuer = host.issuer_fixture();
     let before = issuer.fetches();
 
-    let mut earlier_reply = issuer.hold_next_fetch();
-    let mut earlier = std::pin::pin!(host.offer_signed_stamp(&first_stamp));
-    await_fetch(&mut earlier_reply, earlier.as_mut()).await?;
-    let mut later_reply = issuer.hold_next_fetch();
-    let mut later = std::pin::pin!(host.offer_signed_stamp(&first_stamp));
-    await_fetch(&mut later_reply, later.as_mut()).await?;
-    if issuer.fetches() != before + 2 {
-        return Err("both dispatches must reach exactly one issuer fetch each".into());
-    }
+    let mut first_reply = issuer.hold_next_fetch();
+    let mut first = std::pin::pin!(host.offer_signed_stamp(&first_stamp));
+    await_fetch(&mut first_reply, first.as_mut()).await?;
+    let mut second = std::pin::pin!(host.offer_signed_stamp(&first_stamp));
 
     let first_receipt = NOW_SECONDS * 1_000 + 250;
     let last_receipt = NOW_SECONDS * 1_000 + 1_250;
-    let two_keys = IssuerReply::Document(published_keys()?);
-    let one_key = IssuerReply::Document(published_keys_except(&["stamp-b".to_owned()])?);
     host.set_receipt_time(first_receipt).await?;
-    let (contains_second, receipt) = match order {
-        IssuerOrder::EarlierDispatchCompletesLast => {
-            later_reply.send_issuer_reply(one_key)?;
-            require_status(later.await?, 200)?;
-            host.set_receipt_time(last_receipt).await?;
-            earlier_reply.send_issuer_reply(two_keys)?;
-            require_status(earlier.await?, 200)?;
-            (true, last_receipt)
+    let receipt = match order {
+        IssuerOrder::SecondOfferReusesTheFirstFetch => {
+            first_reply.send_issuer_reply(IssuerReply::Document(published_keys()?))?;
+            require_status(first.await?, 200)?;
+            require_status(second.await?, 200)?;
+            if issuer.fetches() != before + 1 {
+                return Err("the second offer started its own fetch".into());
+            }
+            first_receipt
         }
-        IssuerOrder::LaterDispatchCompletesLast => {
-            earlier_reply.send_issuer_reply(two_keys)?;
-            require_status(earlier.await?, 200)?;
+        IssuerOrder::MalformedFirstFetchLeavesTheSecondToFetch => {
+            first_reply.send_issuer_reply(IssuerReply::Document(serde_json::json!({})))?;
+            require_status(first.await?, 503)?;
+            let mut second_reply = issuer.hold_next_fetch();
+            await_fetch(&mut second_reply, second.as_mut()).await?;
             host.set_receipt_time(last_receipt).await?;
-            later_reply.send_issuer_reply(one_key)?;
-            require_status(later.await?, 200)?;
-            (false, last_receipt)
-        }
-        IssuerOrder::MalformedCompletionArrivesLast => {
-            later_reply.send_issuer_reply(two_keys)?;
-            require_status(later.await?, 200)?;
-            host.set_receipt_time(last_receipt).await?;
-            earlier_reply.send_issuer_reply(IssuerReply::Document(serde_json::json!({})))?;
-            require_status(earlier.await?, 503)?;
-            (true, first_receipt)
+            second_reply.send_issuer_reply(IssuerReply::Document(published_keys()?))?;
+            require_status(second.await?, 200)?;
+            if issuer.fetches() != before + 2 {
+                return Err("the second offer did not fetch exactly once".into());
+            }
+            last_receipt
         }
     };
-    if issuer.fetches() != before + 2 {
-        return Err(format!("{order:?} unexpectedly triggered a third fetch").into());
-    }
+    let fetched = issuer.fetches();
 
+    // The retained set holds stamp-b, so a stamp-b probe needs no fetch.
     issuer.fail_fetches();
     let probe = stamp_under_second_key(organization, NOW_SECONDS)?;
-    require_status(
-        host.offer_signed_stamp(&probe).await?,
-        if contains_second { 200 } else { 503 },
-    )?;
-    let after_probe = before + if contains_second { 2 } else { 3 };
-    if issuer.fetches() != after_probe {
+    require_status(host.offer_signed_stamp(&probe).await?, 200)?;
+    if issuer.fetches() != fetched {
         return Err(format!("{order:?} retained the wrong set").into());
     }
 
     // Only the actual receipt of the last successful response starts the TTL.
     host.set_receipt_time(receipt + 299_999).await?;
     require_status(host.digest_status().await?, 200)?;
-    if issuer.fetches() != after_probe {
+    if issuer.fetches() != fetched {
         return Err(
             format!("{order:?} replaced retention before its receipt-based deadline").into(),
         );
     }
     host.set_receipt_time(receipt + 300_000).await?;
     require_status(host.digest_status().await?, 503)?;
-    if issuer.fetches() != after_probe + 1 {
+    if issuer.fetches() != fetched + 1 {
         return Err(format!("{order:?} missed the exact receipt-based expiration").into());
     }
     Ok(())

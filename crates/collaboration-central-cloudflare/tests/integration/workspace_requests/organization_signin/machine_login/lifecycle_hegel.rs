@@ -109,7 +109,7 @@ impl MachineLifecycleHost for MachineFixture {
         operation: &str,
     ) -> Result<Value> {
         let person_url = format!(
-            "{}/v1/organizations/{ORG}/person-link",
+            "{}/v1/organizations/{ORG}/ws/web",
             self.inner.host.public_origin()
         );
         let client = reqwest::Client::builder().no_proxy().build()?;

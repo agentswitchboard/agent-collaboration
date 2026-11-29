@@ -11,7 +11,7 @@ async fn change_page(fixture: &MachineFixture) -> Result<Value> {
     auditor.second_factor_at = None;
     let client = reqwest::Client::builder().no_proxy().build()?;
     let url = format!(
-        "{}/v1/organizations/{ORG}/person-link",
+        "{}/v1/organizations/{ORG}/ws/web",
         fixture.inner.host.public_origin()
     );
     let mut socket = signed::person_link::dial(

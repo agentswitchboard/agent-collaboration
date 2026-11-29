@@ -27,3 +27,4 @@ mod engine_admin_support;
 mod engine_failing_retry;
 mod engine_owner_guards;
 mod engine_unit_revival;
+mod entry_boundaries;

@@ -238,13 +238,19 @@ async fn public_route_requires_upgrade_and_header_token_and_matching_organizatio
             .status()
             .is_success()
     );
-    for request in [
-        client.get(fixture.url(signed::ORGANIZATION)),
-        client.get(format!(
+    // C2: a query string is refused before routing, even one carrying the token.
+    let queried = client
+        .get(format!(
             "{}?token={}",
             fixture.url(signed::ORGANIZATION),
             fixture.token
-        )),
+        ))
+        .upgrade()
+        .send()
+        .await?;
+    assert_eq!(queried.status().as_u16(), 400);
+    for request in [
+        client.get(fixture.url(signed::ORGANIZATION)),
         client
             .get(fixture.url(signed::ORGANIZATION))
             .bearer_auth(signed::tamper_signature(&fixture.token)?),

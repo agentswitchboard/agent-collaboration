@@ -87,7 +87,14 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   stopped, deleted or unstamped organization, and at each bearer deadline
   (admitted one millisecond before); a list refused without `organization:view`
   or over a corrupt directory row; and a held create that keeps the organization
-  turn while a floor revision waits.
+  turn while a floor revision waits. It also runs the shared route oracles: every
+  malformed, cross-origin, wrongly carried, forged, foreign-audience,
+  foreign-organization or expired request on `/ws/web`, `/ws/cli` and `/link`
+  gets its empty 400, 405/426, 403 or 401 with no owning row changed; one bearer
+  opens one socket (a replay is an empty 401, a 503 records nothing, and the
+  record is pruned at the bearer's expiry on the injected clock); and both
+  person routes answer the five organization calls and the three approval calls
+  (approvals/D1, D5) through the client-type policy.
 
 - `organization_signin::machine_login`: the real private device/token decision
   routes, exact immutable three-field approval replies across reopen, both BA1
@@ -175,7 +182,10 @@ batch, immediate request and reply correlation, delivery replay, and an owner's
 person-link revocation of an idle link. The fixture owns the host, private Unix
 listener, public socket and signing keys for each case. The person read cases
 check workspace lookup and audit pages, the distinct permissions and the
-organization and machine boundaries.
+organization and machine boundaries. People dial the public `/ws/web` and
+`/ws/cli` routes; `workspace_link::private_person_link` proves the private
+sign-in socket answers 404 for every WebSocket route (`/person-link` included),
+that a public person link creates a workspace, and that shutdown closes it.
 
 `codex-router central serve --config FILE` starts the same link and a private
 `signin.sock`. In the JSONC file, `listen` is the TCP address and port the

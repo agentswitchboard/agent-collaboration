@@ -1,8 +1,8 @@
 use super::{
     AuthorizationRevision, AuthorizationRevisionAcknowledgement, DecideDeviceLogin, Deserialize,
     MachineAccessTokenClaims, MachineAccessTokenHeader, MachineTokenClaims, MachineTokenDecision,
-    OrganizationStampClaims, OrganizationStampHeader, Serialize, UnixMillis, UnixSeconds,
-    WirePhase, WireSpecimen, core_reply, core_request,
+    OrganizationStampClaims, OrganizationStampHeader, PersonLinkClaims, Serialize, UnixMillis,
+    UnixSeconds, WirePhase, WireSpecimen, core_reply, core_request,
 };
 use crate::person_request::signed_claims_specimens;
 use serde::de::DeserializeOwned;
@@ -52,7 +52,7 @@ fn checked_binding<Contract: DeserializeOwned + serde::Serialize>(
     )
 }
 
-fn fleet_signed_bindings() -> [(&'static str, Vec<WireSpecimen>, WireSpecimen); 4] {
+fn fleet_signed_bindings() -> [(&'static str, Vec<WireSpecimen>, WireSpecimen); 5] {
     let stamp_header = json!({"typ":"fleet-organization-stamp+jwt","alg":"EdDSA","kid":"stamp-a"});
     let mut invalid_stamp_header = stamp_header.clone();
     invalid_stamp_header["kid"] = json!(10);
@@ -107,6 +107,23 @@ fn fleet_signed_bindings() -> [(&'static str, Vec<WireSpecimen>, WireSpecimen); 
     let mut invalid_machine = machine_reader.clone();
     invalid_machine["workspace_id"] = Value::Null;
 
+    // The bearer Sign-in mints for one /ws/web or /ws/cli upgrade: one audience
+    // string (never an array), its session id and a per-route token profile.
+    let person_link = json!({
+        "iss":"https://issuer.example", "aud":"central-ws-cli",
+        "sub":"019a3dce-2000-7000-8000-000000000004", "sid":"019a3dce-2000-7000-8000-000000000005",
+        "iat":1793448000, "exp":1793448059, "jti":"019a3dce-2000-7000-8000-000000000006",
+        "token_profile":"person-ws-cli", "organization_id":"019a3dce-2000-7000-8000-000000000001",
+        "authorization_subject_id":"019a3dce-2000-7000-8000-000000000007",
+        "person_revision":4, "organization_revision":3, "permission_policy_digest":"a".repeat(64),
+        "permissions":["organization:view", "workspace:create"],
+        "session_expires_at_ms":1793451600000_i64, "authorization_snapshot_at_ms":1793448000000_i64,
+        "authorization_snapshot_valid_until_ms":1793448300000_i64,
+        "second_factor_at":1793447940, "second_factor_method":"totp"
+    });
+    let mut invalid_person_link = person_link.clone();
+    invalid_person_link["aud"] = json!(["central-ws-cli"]);
+
     [
         checked_binding::<OrganizationStampHeader>(
             "OrganizationStampHeader",
@@ -128,6 +145,13 @@ fn fleet_signed_bindings() -> [(&'static str, Vec<WireSpecimen>, WireSpecimen); 
             machine_reader,
             machine_producer,
             invalid_machine,
+            Deserialize,
+        ),
+        checked_binding::<PersonLinkClaims>(
+            "PersonLinkClaims",
+            person_link.clone(),
+            person_link,
+            invalid_person_link,
             Deserialize,
         ),
     ]

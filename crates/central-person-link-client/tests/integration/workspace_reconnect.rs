@@ -21,7 +21,9 @@ use central_person_link_client::test_support::{
         ADMIN_AUDIENCE, AUDIENCE, CLIENT_ID, FixtureCredential, INITIAL_SECONDS as NOW, IssuerKey,
         PUBLIC_ORIGIN,
     },
-    fixture_signin::{PERSON_AUDIENCE, TestSignIn, TestTlsListener},
+    fixture_signin::{
+        ALLOWED_WEB_ORIGIN, CLI_LINK_AUDIENCE, TestSignIn, TestTlsListener, WEB_LINK_AUDIENCE,
+    },
 };
 
 #[tokio::test]
@@ -45,7 +47,9 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
                 issuer: issuer.clone(),
                 audience: AUDIENCE.to_owned(),
                 admin_audience: ADMIN_AUDIENCE.to_owned(),
-                person_link_audience: Some(PERSON_AUDIENCE.to_owned()),
+                web_link_audience: WEB_LINK_AUDIENCE.to_owned(),
+                cli_link_audience: CLI_LINK_AUDIENCE.to_owned(),
+                allowed_web_origin: ALLOWED_WEB_ORIGIN.to_owned(),
                 machine_audience: "https://central.example.invalid/machine".to_owned(),
                 public_origin: PUBLIC_ORIGIN.to_owned(),
                 jwks_url: format!("{central_origin}/jwks"),
@@ -210,8 +214,9 @@ async fn seed_directory(
     let bearer = signing.sign(
         "at+jwt",
         &json!({
-            "iss":issuer, "aud":PERSON_AUDIENCE, "sub":PERSON.person, "iat":NOW - 1, "exp":NOW + 59,
-            "jti":fresh_request_id(NOW).unwrap(), "token_profile":"person-link",
+            "iss":issuer, "aud":CLI_LINK_AUDIENCE, "sub":PERSON.person, "sid":PERSON.session,
+            "iat":NOW - 1, "exp":NOW + 59,
+            "jti":fresh_request_id(NOW).unwrap(), "token_profile":"person-ws-cli",
             "organization_id":ORGANIZATION, "authorization_subject_id":OWNER_SUBJECT,
             "person_revision":4, "organization_revision":3, "permission_policy_digest":POLICY,
             "permissions":["organization:view", "workspace:create"],
@@ -224,7 +229,7 @@ async fn seed_directory(
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     let mut socket = dial(
         &http,
-        &format!("{central_origin}/v1/organizations/{ORGANIZATION}/person-link"),
+        &format!("{central_origin}/v1/organizations/{ORGANIZATION}/ws/cli"),
         &bearer,
     )
     .await

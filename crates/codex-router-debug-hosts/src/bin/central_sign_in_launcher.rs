@@ -1,4 +1,9 @@
-//! Dev-only native sign-in fixture IPC over the real private Unix link.
+//! Dev-only native sign-in fixture IPC over the real private Unix link, and
+//! central's public WebSocket routes on a loopback TCP listener.
+//!
+//! The private socket serves only Sign-in's internal HTTP routes. People and
+//! machines dial `/ws/web`, `/ws/cli` and `/link` on the TCP listener, whose
+//! origin readiness publishes as `linkOrigin`.
 #![forbid(unsafe_code)]
 
 #[path = "central_sign_in_launcher/command_protocol.rs"]
@@ -7,6 +12,8 @@ mod command_protocol;
 mod launch_arguments;
 #[path = "central_sign_in_launcher/launcher_failure.rs"]
 mod launcher_failure;
+#[path = "central_sign_in_launcher/public_link.rs"]
+mod public_link;
 #[path = "central_sign_in_launcher/shutdown_signals.rs"]
 mod shutdown_signals;
 #[path = "central_sign_in_launcher/stdin_commands.rs"]
@@ -15,6 +22,7 @@ mod stdin_commands;
 use collaboration_central_tokio::{OrganizationSignInLink, TokioWorkspaceHost};
 use launch_arguments::LaunchConfiguration;
 use launcher_failure::{LauncherFailure, LauncherResult};
+use public_link::PublicLink;
 use router_clock::ManualClock;
 use serde::Serialize;
 use shutdown_signals::ShutdownSignals;
@@ -24,17 +32,21 @@ use stdin_commands::StdinCommands;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Readiness<'socket> {
+    /// The authority for requests over the private Unix `socket`.
     base_url: &'static str,
     socket: &'socket Path,
+    /// `http://127.0.0.1:<port>`: the TCP origin of `/ws/web`, `/ws/cli` and `/link`.
+    link_origin: &'socket str,
 }
 
-fn publish_readiness(socket: &Path) -> LauncherResult {
+fn publish_readiness(socket: &Path, link_origin: &str) -> LauncherResult {
     let mut output = std::io::stdout().lock();
     serde_json::to_writer(
         &mut output,
         &Readiness {
             base_url: "http://localhost",
             socket,
+            link_origin,
         },
     )
     .map_err(|_| LauncherFailure::WriteReadiness)?;
@@ -66,16 +78,25 @@ async fn launch() -> LauncherResult {
             return Err(LauncherFailure::OpenLink);
         }
     };
-    let mut input = match StdinCommands::start() {
-        Ok(input) => input,
+    let public = match PublicLink::start(host.clone()).await {
+        Ok(public) => public,
         Err(failure) => {
             let _ = link.shutdown().await;
             host.close().await;
             return Err(failure);
         }
     };
+    let mut input = match StdinCommands::start() {
+        Ok(input) => input,
+        Err(failure) => {
+            let _ = public.shutdown().await;
+            let _ = link.shutdown().await;
+            host.close().await;
+            return Err(failure);
+        }
+    };
     let outcome: LauncherResult = async {
-        publish_readiness(&configuration.socket)?;
+        publish_readiness(&configuration.socket, public.origin())?;
         let mut stdin_open = true;
         loop {
             let line = tokio::select! {
@@ -103,6 +124,7 @@ async fn launch() -> LauncherResult {
     .await;
     // Stop and join the reader even if stdin is still open or mid-line.
     let input_closed = input.shutdown().await;
+    let public_closed = public.shutdown().await;
     let link_closed = link
         .shutdown()
         .await
@@ -110,6 +132,7 @@ async fn launch() -> LauncherResult {
     host.close().await;
     outcome?;
     input_closed?;
+    public_closed?;
     link_closed?;
     Ok(())
 }

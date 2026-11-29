@@ -39,7 +39,8 @@ pub use workspace_central_object::CentralObject;
 pub use workspace_central_object::workspace_typed_link::call_machine;
 pub use workspace_store_object::WorkspaceStoreObject;
 
-/// Carrier-facing ingress for machine and person links.
+/// Carrier-facing ingress for the machine `/link` and the person `/ws/web` and
+/// `/ws/cli` routes. Every other path, the retired `/person-link` included, is 404.
 #[cfg(not(feature = "link"))]
 #[worker::event(fetch)]
 pub async fn main(
@@ -48,12 +49,20 @@ pub async fn main(
     _context: worker::Context,
 ) -> worker::Result<worker::Response> {
     #[cfg(feature = "test-support")]
+    if let Some(response) = workspace_link_entry::front_door_probe::route(&request.path()) {
+        return response;
+    }
+    #[cfg(feature = "test-support")]
+    if let Some(response) = workspace_link_entry::front_door_probe::unmarked(&request, &env).await {
+        return response;
+    }
+    #[cfg(feature = "test-support")]
     let request = match storage_cases::route(request, &env).await? {
         Ok(response) => return Ok(response),
         Err(request) => request,
     };
-    if let Some(route) = workspace_link_entry::link_route(&request.path()) {
-        return workspace_link_entry::forward(request, &env, route).await;
+    if let Some((route, organization)) = workspace_link_entry::link_route(&request.path()) {
+        return workspace_link_entry::forward(request, &env, route, organization).await;
     }
     worker::Response::error("no such route", 404)
 }

@@ -265,7 +265,7 @@ async fn revoke_while_reply_is_blocked(
     let person_url = fixture
         .url(signed::ORGANIZATION)
         .strip_suffix("/link")
-        .map(|origin| format!("{origin}/person-link"))
+        .map(|origin| format!("{origin}/ws/web"))
         .ok_or("machine route fixture")?;
     let revocation = signed::RevocationJourney {
         private_client: &private,

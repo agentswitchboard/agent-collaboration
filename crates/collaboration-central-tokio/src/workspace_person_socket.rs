@@ -1,7 +1,7 @@
-//! Native socket wiring for the shared person-link service.
+//! Native socket wiring for a person's `/ws/web` and `/ws/cli` routes.
 
 use super::{
-    LinkState, Runtime, bearer_token,
+    LinkState, Runtime, link_gate,
     link_io::{IncomingText, LinkWrites, configure_upgrade, receive_text},
 };
 use axum::{
@@ -9,12 +9,14 @@ use axum::{
         Path, State, WebSocketUpgrade,
         ws::{CloseFrame, Message, WebSocket, close_code, rejection::WebSocketUpgradeRejection},
     },
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
 use central_link_protocol::PersonLinkCloseCode;
 use collaboration_central_core::{
-    PersonLinkAdmission, PersonLinkReply, PersonSocketAttachment, PersonSocketRegistration,
+    PersonClientType, PersonLinkAdmission, PersonLinkReply, PersonSocketAttachment,
+    PersonSocketRegistration,
+    central_link_gate::{CentralLinkRoute, LINK_SUBPROTOCOL},
 };
 use fleet_identity_protocol::OrganizationId;
 use std::{
@@ -23,35 +25,90 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub(super) async fn upgrade(
-    State(state): State<Arc<LinkState>>,
-    Path(organization): Path<String>,
+pub(super) async fn upgrade_web(
+    state: State<Arc<LinkState>>,
+    organization: Path<String>,
+    method: Method,
+    uri: Uri,
     headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    // V4: a request that does not ask for a WebSocket is refused with 405.
-    let Ok(upgrade) = upgrade else {
+    let request = UpgradeRequest {
+        method,
+        uri,
+        headers,
+        upgrade,
+    };
+    upgrade_person(state, organization, PersonClientType::Web, request).await
+}
+
+pub(super) async fn upgrade_cli(
+    state: State<Arc<LinkState>>,
+    organization: Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Response {
+    let request = UpgradeRequest {
+        method,
+        uri,
+        headers,
+        upgrade,
+    };
+    upgrade_person(state, organization, PersonClientType::Cli, request).await
+}
+
+struct UpgradeRequest {
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+}
+
+async fn upgrade_person(
+    State(state): State<Arc<LinkState>>,
+    Path(organization): Path<String>,
+    client: PersonClientType,
+    request: UpgradeRequest,
+) -> Response {
+    let route = match client {
+        PersonClientType::Web => CentralLinkRoute::Web,
+        PersonClientType::Cli => CentralLinkRoute::Cli,
+    };
+    let token = match link_gate::gate_upgrade(
+        route,
+        &request.method,
+        &request.uri,
+        &request.headers,
+        state.host.allowed_web_origin(),
+    ) {
+        Ok(token) => token,
+        Err(status) => return status.into_response(),
+    };
+    // A request the shared checks accept but axum cannot upgrade (no key or
+    // version) is still not a WebSocket request.
+    let Ok(upgrade) = request.upgrade else {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     };
     let task = state.tasks.token();
     if state.stop.is_cancelled() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let Some(token) = bearer_token(&headers) else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
     let Ok(organization) = OrganizationId::try_from(organization) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let Ok(runtime) = state.host.central(&organization).await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let attachment = match runtime.admit_person_link(token).await {
+    let attachment = match runtime.admit_person_link(client, &token).await {
         Ok(PersonLinkAdmission::Admitted(attachment)) => attachment,
         Ok(PersonLinkAdmission::Refused) => return StatusCode::UNAUTHORIZED.into_response(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    // The 101 names only the constant subprotocol, never the bearer entry.
     configure_upgrade(upgrade)
+        .protocols([LINK_SUBPROTOCOL])
         .on_upgrade(move |socket| async move {
             let _task = task;
             serve(socket, state, runtime, attachment).await;

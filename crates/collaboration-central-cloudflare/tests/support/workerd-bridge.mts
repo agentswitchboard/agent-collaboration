@@ -92,10 +92,14 @@ const host = await WorkerdStorage.start(
       },
   milliseconds === undefined
     ? undefined
-    : (organization: string): number => {
-        organizations.add(organization);
-        return workerdLauncherTimeSchema.parse(milliseconds);
-      },
+    : Object.assign(
+        (organization: string): number => {
+          organizations.add(organization);
+          return workerdLauncherTimeSchema.parse(milliseconds);
+        },
+        // The front door reads the same cell without making an organization live.
+        { now: (): number => workerdLauncherTimeSchema.parse(milliseconds) },
+      ),
   {
     createRuntime: constructMiniflareWithOwnedSignalShutdown,
     ...(persistenceDirectory === undefined ? {} : { persistenceDirectory }),

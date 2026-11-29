@@ -376,7 +376,7 @@ async fn real_revocation_and_supersession_end_the_exact_lease_binding() {
                     .unwrap();
                 let public = journey.central.client().unwrap();
                 let person_url = format!(
-                    "{}/v1/organizations/{}/person-link",
+                    "{}/v1/organizations/{}/ws/web",
                     journey.central.origin(),
                     organization.as_str()
                 );

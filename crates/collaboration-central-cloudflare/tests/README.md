@@ -26,8 +26,8 @@ serves the private sign-in routes.
 
 The `machine_link` integration module opens real workerd sockets with signed
 machine tokens. It exercises admission, batch replies, renewal, alarm rearm,
-delivery and acknowledgement replay, and an owner's person-link revocation of an
-idle link. The person read cases use the public person carrier for workspace
+delivery and acknowledgement replay, and an owner's revocation of an idle link
+over `/ws/web`. The person read cases use the public `/ws/web` route for workspace
 lookup and audit pages. They check the distinct permissions and the
 organization and machine boundaries. The witness cases
 distinguish object eviction and restored attachments
@@ -140,10 +140,36 @@ approval and organization admin paths at the private Sign-in entry. `machine_lin
 checks that a socket decision reaches the registered machine holder and settles
 once.
 
+`workspace_requests::organization_signin::entry_boundaries` (M3) sends requests to an
+organization's object through the test-only `/test-support/front-door/unmarked/` probe,
+which drops `x-central-entry`: the object refuses each link route with an empty 403 and
+a sign-in route with 404. The private entry answers an oversized upload to an unknown
+path 404 and to a non-POST sign-in path 405, before it reads the body; a sign-in POST
+still gets 413.
+
 `workspace_requests::organization_signin::person_link_edges` runs the same shared
 person-link edge oracles as the native host (floor, stamp and deadline refusals at
 upgrade, list refusals, a held create keeping the organization turn) and bounds the
-Durable Object rows a person-link workspace page reads.
+Durable Object rows a `/ws/web` workspace page reads. It also runs the shared route
+oracles: `workerd_front_door_refuses_before_any_durable_object_call` sends every
+refused shape of `/ws/web`, `/ws/cli` and `/link` (query, non-upgrade, wrong `Origin`,
+wrong carriage, forged, wrong audience, wrong organization, expired) for an
+organization the fixture never addresses, and reads the front door's own count of
+object calls (`/test-support/front-door/object-calls/{organization}`, answered without
+any object call) as zero after each; then fresh web and CLI bearers are admitted.
+`workerd_person_bearer_opens_one_socket_and_its_record_is_pruned` proves a replay is an
+empty 401 with no effect, a 503 without standing records nothing, and an expired
+record is pruned on the injected clock.
+`workerd_web_and_cli_routes_answer_organization_and_approval_calls` proves both routes
+answer the five organization calls and the three approval calls, frame after frame.
+
+The front door verifies bearers on the time the fixture holds each object at: the
+last `clock` control it forwarded for the organization, else the launcher clock read
+without registering the organization (`https://signin-clock.test/now`), else the
+platform clock. Production uses the platform clock; this is a named test-only
+difference. `machine_link::person_admission` also proves the front door's 503 with
+no object call when sign-in trust is absent or unusable (C2), and that `/person-link`
+and every private-entry WebSocket path answer 404.
 
 `workspace_requests::organization_signin::machine_login` drives the actual private
 Worker decision binding with exact approval snapshots, BA1 grant ordering and

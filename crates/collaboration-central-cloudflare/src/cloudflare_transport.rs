@@ -7,6 +7,8 @@ use worker::{Env, Headers, Method, Request, RequestInit, Result, Stub, js_sys};
 
 pub(crate) use crate::object_location::location;
 pub(crate) fn stub(env: &Env, address: &ObjectAddress) -> Result<Stub> {
+    #[cfg(feature = "test-support")]
+    crate::workspace_link_entry::front_door_probe::record_stub(address);
     let (binding, name) = location(address);
     env.durable_object(binding)?.id_from_name(&name)?.get_stub()
 }

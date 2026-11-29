@@ -1,20 +1,23 @@
-//! Modern machine links share the native HTTP listener and retain core admission.
+//! Central's three WebSocket routes on the native HTTP listener: the machine
+//! `/link` and the person `/ws/web` and `/ws/cli`. Each runs central's shared
+//! request checks before it touches an organization, then core admission.
 use crate::{TokioWorkspaceHost, TokioWorkspaceStores, object_storage::ObjectStorage};
 use axum::{
     Router,
     extract::{
         Path, State, WebSocketUpgrade,
-        ws::{WebSocket, close_code},
+        ws::{WebSocket, close_code, rejection::WebSocketUpgradeRejection},
     },
-    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::any,
 };
 use central_link_protocol::{
     DataFrame, FrameDirection, LinkFrame, LinkRequest, MachineLinkCloseCode, ProtocolError,
     ReceiptResult, ReplyPayload, RequestPayload, RequestStatusAnswer, TokenRenewalRefusal,
     TokenRenewalResult, decode_text,
 };
+use collaboration_central_core::central_link_gate::CentralLinkRoute;
 use collaboration_central_core::{
     ApplyingRequestFailure, MachineLinkAdmission, MachineLinkRequestAuthority, RenewalTermination,
     WorkspaceRuntime, project_renewal_refusal,
@@ -26,6 +29,8 @@ use fleet_identity_protocol::OrganizationId;
 use std::sync::Arc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+#[path = "workspace_link_gate.rs"]
+mod link_gate;
 #[path = "workspace_link_io.rs"]
 mod link_io;
 #[path = "workspace_person_socket.rs"]
@@ -62,25 +67,18 @@ impl WorkspaceLink {
         }
     }
 
+    /// Every method reaches the handlers, so the shared checks decide the
+    /// refusal status (405 or 426) in the same order as the Worker front door.
     pub fn router(&self) -> Router {
         Router::new()
-            .route("/v1/organizations/{organization}/link", get(upgrade_link))
+            .route("/v1/organizations/{organization}/link", any(upgrade_link))
             .route(
-                "/v1/organizations/{organization}/person-link",
-                get(person_socket::upgrade),
+                "/v1/organizations/{organization}/ws/web",
+                any(person_socket::upgrade_web),
             )
-            .with_state(self.state.clone())
-    }
-
-    /// Only the person link, for central's private sign-in socket, where
-    /// sign-in forwards a person's admitted upgrade as Cloudflare's private
-    /// CENTRAL_LINK binding does. `router` still serves it on the public
-    /// listener too.
-    pub fn person_link_router(&self) -> Router {
-        Router::new()
             .route(
-                "/v1/organizations/{organization}/person-link",
-                get(person_socket::upgrade),
+                "/v1/organizations/{organization}/ws/cli",
+                any(person_socket::upgrade_cli),
             )
             .with_state(self.state.clone())
     }
@@ -106,18 +104,31 @@ impl Drop for WorkspaceLink {
 async fn upgrade_link(
     State(state): State<Arc<LinkState>>,
     Path(organization): Path<String>,
+    method: Method,
+    uri: Uri,
     headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
+    let token = match link_gate::gate_upgrade(
+        CentralLinkRoute::Machine,
+        &method,
+        &uri,
+        &headers,
+        state.host.allowed_web_origin(),
+    ) {
+        Ok(token) => token,
+        Err(status) => return status.into_response(),
+    };
+    let token = token.as_str();
+    let Ok(upgrade) = upgrade else {
+        return StatusCode::UPGRADE_REQUIRED.into_response();
+    };
     let upgrade = configure_upgrade(upgrade);
     // Track admission as well as the upgraded connection, including failures.
     let task = state.tasks.token();
     if state.stop.is_cancelled() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let Some(token) = bearer_token(&headers) else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
     let Ok(organization) = OrganizationId::try_from(organization) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -173,22 +184,6 @@ async fn upgrade_link(
             serve_link(socket, state, runtime, connection, welcome).await;
         })
         .into_response()
-}
-
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let mut values = headers.get_all(AUTHORIZATION).iter();
-    let value = values.next()?.to_str().ok()?;
-    if values.next().is_some() {
-        return None;
-    }
-    let (scheme, token) = value.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("bearer")
-        || token.is_empty()
-        || token.bytes().any(|byte| byte.is_ascii_whitespace())
-    {
-        return None;
-    }
-    Some(token)
 }
 
 async fn serve_link(

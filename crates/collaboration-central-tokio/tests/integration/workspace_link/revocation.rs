@@ -27,7 +27,7 @@ async fn revocation_journey(fixture: &Fixture) -> Result<()> {
     let person_url = fixture
         .url(signed::ORGANIZATION)
         .strip_suffix("/link")
-        .map(|origin| format!("{origin}/person-link"))
+        .map(|origin| format!("{origin}/ws/web"))
         .ok_or("machine route fixture")?;
     let revocation = signed::RevocationJourney {
         private_client: &private,

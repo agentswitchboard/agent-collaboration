@@ -200,6 +200,10 @@ impl WorkerdHost {
     pub fn now_seconds(&self) -> i64 {
         self.clock.now().unix_millis().div_euclid(1000)
     }
+    /// The public Worker with no sign-in configuration at all.
+    pub async fn open_without_sign_in(clock: Arc<dyn Clock>) -> Result<Self, StoreFailure> {
+        Self::open_configured(clock, None, false, false, None).await
+    }
     pub async fn open_signin(clock: Arc<dyn Clock>, plan: &Path) -> Result<Self, StoreFailure> {
         Self::open_configured(clock, Some(plan.to_owned()), false, true, None).await
     }

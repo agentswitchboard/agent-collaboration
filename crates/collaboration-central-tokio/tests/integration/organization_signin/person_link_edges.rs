@@ -8,8 +8,9 @@ use central_storage::{
 };
 use collaboration_central_conformance::signin_fixtures::person_link::{
     AdmissionRefusalCase, HeldCentralTurn, PersonLinkDeadline, PersonLinkEdgeHost,
-    WorkspaceListRefusalCase, check_held_create_serializes_floor_revision,
-    check_person_link_admission_refusal, check_person_link_deadline_edge,
+    WorkspaceListRefusalCase, check_client_route_allowlist,
+    check_held_create_serializes_floor_revision, check_link_request_gate,
+    check_person_link_admission_refusal, check_person_link_deadline_edge, check_person_link_replay,
     check_workspace_list_refusal,
 };
 use fleet_runtime::{HeldPause, PausePoint};
@@ -228,3 +229,37 @@ async fn native_person_list_refuses_corrupt_directory_row() -> Result {
 async fn native_person_held_create_keeps_the_organization_turn() -> Result {
     with_host(async |host| check_held_create_serializes_floor_revision(host).await).await
 }
+
+/// Every refused request on `/ws/web`, `/ws/cli` and `/link` leaves the
+/// owning store unchanged; Tokio has no front door, so its owning rows are the
+/// side effect a refusal must not have.
+#[tokio::test]
+async fn native_link_routes_refuse_malformed_and_foreign_requests_before_admission() -> Result {
+    with_host(async |host| {
+        check_link_request_gate(host, async || {
+            Ok(Value::Array(host.rows(OWNING_ROW_COUNTS_FOR_GATE).await?))
+        })
+        .await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn native_person_bearer_opens_one_socket_and_its_record_is_pruned() -> Result {
+    with_host(async |host| check_person_link_replay(host).await).await
+}
+
+#[tokio::test]
+async fn native_web_and_cli_routes_answer_approval_and_organization_calls() -> Result {
+    with_host(async |host| check_client_route_allowlist(host).await).await
+}
+
+/// The rows a refused request must not add: workspaces, change records,
+/// proofs, floors and recorded bearers.
+const OWNING_ROW_COUNTS_FOR_GATE: &str = "SELECT json_array(\
+    (SELECT COUNT(*) FROM directory_workspaces),\
+    (SELECT COUNT(*) FROM signin_change_records),\
+    (SELECT COUNT(*) FROM admin_used_requests),\
+    (SELECT COUNT(*) FROM signin_authorization_floors),\
+    (SELECT COUNT(*) FROM signin_person_authorization_floors),\
+    (SELECT COUNT(*) FROM login_used_client_link_jtis))";

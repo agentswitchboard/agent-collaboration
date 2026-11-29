@@ -48,10 +48,9 @@ fn real_host_standing_trace_matches_revision_oracle(case: TestCase) {
 
 #[hegel::test(test_cases = 64)]
 fn real_host_issuer_trace_matches_receipts_and_key_membership(case: TestCase) {
-    let order = match case.draw_named("completion_order", gs::integers::<u8>().max_value(2)) {
-        0 => IssuerOrder::EarlierDispatchCompletesLast,
-        1 => IssuerOrder::LaterDispatchCompletesLast,
-        _ => IssuerOrder::MalformedCompletionArrivesLast,
+    let order = match case.draw_named("completion_order", gs::integers::<u8>().max_value(1)) {
+        0 => IssuerOrder::SecondOfferReusesTheFirstFetch,
+        _ => IssuerOrder::MalformedFirstFetchLeavesTheSecondToFetch,
     };
     case.event(format!("completion order {order:?}"));
     let first_receipt_delay_ms = case.draw_named(

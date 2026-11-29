@@ -23,7 +23,7 @@ use central_link_protocol::{
     },
 };
 use central_person_link::{PersonFrame, PersonSocketAttachment, dispatch};
-use central_storage::StoreFailure;
+use central_storage::{AlarmUpdate, BatchOutcome, StatementBatch, StoreFailure};
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::Envelope;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
@@ -32,8 +32,9 @@ use fleet_signin::{
     authorization_floor_store::{
         organization_guard, person_guard, read_organization_floor, read_person_floor,
     },
+    person_link_token_store::claim_person_link_token,
     person_proof::{
-        AdmissionRefusal, OrganizationFloor, PersonFloor, PersonRequestRefusal,
+        AdmissionRefusal, OrganizationFloor, PersonClientType, PersonFloor, PersonRequestRefusal,
         SECOND_FACTOR_WINDOW_SECONDS,
     },
 };
@@ -67,15 +68,22 @@ enum PersonLinkFloors {
 }
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
+    /// Admits a bearer presented on `client`'s route: its signature and claims,
+    /// then the live floors, then its one use. A bearer is recorded as used only
+    /// once central can judge the organization, so a 503 never spends it.
     pub async fn admit_person_link(
         &self,
+        client: PersonClientType,
         token: &str,
     ) -> Result<PersonLinkAdmission, StoreFailure> {
         let check = self
             .signin_authority
             .check()
             .ok_or(StoreFailure::Unavailable)?;
-        let checked = match check.verify_person_link(token).await {
+        let checked = match check
+            .verify_person_link(token, client, self.execution.organization())
+            .await
+        {
             Ok(checked) => checked,
             Err(PersonRequestRefusal::VerificationUnavailable | PersonRequestRefusal::Policy) => {
                 return Err(StoreFailure::Unavailable);
@@ -94,18 +102,35 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             PersonLinkFloors::OrganizationUnavailable => return Err(StoreFailure::Unavailable),
         };
         let now = self.execution.clock().now().unix_millis();
-        Ok(
-            match PersonSocketAttachment::admit(
-                &checked,
-                self.execution.organization(),
-                now,
-                &organization,
-                &person,
-            ) {
-                Some(connection) => PersonLinkAdmission::Admitted(connection),
-                None => PersonLinkAdmission::Refused,
-            },
-        )
+        let Some(connection) = PersonSocketAttachment::admit(
+            &checked,
+            self.execution.organization(),
+            now,
+            &organization,
+            &person,
+            self.execution.ids().new_id(),
+        ) else {
+            return Ok(PersonLinkAdmission::Refused);
+        };
+        // Prune and claim in one batch, still inside this organization turn.
+        let statements =
+            claim_person_link_token(checked.token_id(), checked.token_expires_at_ms(), now)?;
+        match self
+            .execution
+            .statement_host()
+            .run_batch(StatementBatch {
+                statements: statements.into(),
+                alarm: AlarmUpdate::Unchanged,
+            })
+            .await?
+        {
+            BatchOutcome::Applied { .. } => Ok(PersonLinkAdmission::Admitted(connection)),
+            // The bearer was already used: a replay, refused like any other bearer.
+            BatchOutcome::GuardFailed { .. } | BatchOutcome::ConstraintViolated { .. } => {
+                Ok(PersonLinkAdmission::Refused)
+            }
+            BatchOutcome::StatementRejected { .. } => Err(StoreFailure::Unavailable),
+        }
     }
 
     /// Register the physical socket under the same turn that advances a revision.

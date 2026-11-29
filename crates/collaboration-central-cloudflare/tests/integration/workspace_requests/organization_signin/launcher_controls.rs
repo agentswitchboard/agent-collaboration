@@ -37,7 +37,7 @@ async fn person_create(
     use futures_util::SinkExt;
     use reqwest_websocket::Message;
     let url = format!(
-        "{}/public/v1/organizations/{}/person-link",
+        "{}/public/v1/organizations/{}/ws/web",
         bridge.origin, person.organization
     );
     let bearer = signed::person_link::person_link_bearer(person, signed::NOW_SECONDS, 100, 140)?;
@@ -354,6 +354,9 @@ async fn bridge_controls_share_time_with_live_and_future_orgs_and_fresh_process_
                 "CENTRAL_SIGN_IN_AUDIENCE":signed::AUDIENCE,
                 "CENTRAL_ADMIN_AUDIENCE":signed::ADMIN_AUDIENCE,
                 "CENTRAL_PUBLIC_ORIGIN":signed::PUBLIC_ORIGIN,
+                "CENTRAL_WEB_LINK_AUDIENCE":signed::WEB_LINK_AUDIENCE,
+                "CENTRAL_CLI_LINK_AUDIENCE":signed::CLI_LINK_AUDIENCE,
+                "CENTRAL_ALLOWED_WEB_ORIGIN":signed::ALLOWED_WEB_ORIGIN,
                 "CENTRAL_SIGN_IN_SERVICE_ID":"019f0000-0000-7000-8000-00000000d290"
             },"jwksFixtureUrl":keys.url
         }))?,
@@ -413,7 +416,7 @@ async fn setup_private_observe_matches_rows_and_external_fresh_restart() -> Conf
         "CENTRAL_MACHINE_AUDIENCE":signed::MACHINE_AUDIENCE,
                 "CENTRAL_SIGN_IN_ISSUER":signed::ISSUER,"CENTRAL_SIGN_IN_AUDIENCE":signed::AUDIENCE,
         "CENTRAL_ADMIN_AUDIENCE":signed::ADMIN_AUDIENCE,"CENTRAL_PUBLIC_ORIGIN":signed::PUBLIC_ORIGIN,
-        "CENTRAL_PERSON_LINK_AUDIENCE":format!("{}/audiences/central-person-link", signed::ISSUER),
+        "CENTRAL_WEB_LINK_AUDIENCE":signed::WEB_LINK_AUDIENCE,"CENTRAL_CLI_LINK_AUDIENCE":signed::CLI_LINK_AUDIENCE,"CENTRAL_ALLOWED_WEB_ORIGIN":signed::ALLOWED_WEB_ORIGIN,
         "CENTRAL_SIGN_IN_SERVICE_ID":"019f0000-0000-7000-8000-00000000d290"
     },"jwksFixtureUrl":keys.url}))?,
     )?;

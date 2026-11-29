@@ -5,14 +5,16 @@ use fleet_identity_protocol::OrganizationId;
 use runtime_primitives::SyncTime;
 use std::{collections::BTreeMap, path::PathBuf};
 
-const FLAGS: [&str; 12] = [
+const FLAGS: [&str; 14] = [
     "root",
     "socket",
     "issuer",
     "audience",
     "admin-audience",
     "machine-audience",
-    "person-link-audience",
+    "web-link-audience",
+    "cli-link-audience",
+    "allowed-web-origin",
     "public-origin",
     "jwks-url",
     "service-id",
@@ -90,8 +92,10 @@ impl LaunchConfiguration {
                 issuer: arguments.get("issuer")?,
                 audience: arguments.get("audience")?,
                 admin_audience: arguments.get("admin-audience")?,
-                // Every launcher serves the person link on its private socket.
-                person_link_audience: Some(arguments.get("person-link-audience")?),
+                // Every launcher serves /ws/web and /ws/cli on its loopback TCP listener.
+                web_link_audience: arguments.get("web-link-audience")?,
+                cli_link_audience: arguments.get("cli-link-audience")?,
+                allowed_web_origin: arguments.get("allowed-web-origin")?,
                 machine_audience: arguments.get("machine-audience")?,
                 public_origin: arguments.get("public-origin")?,
                 jwks_url: arguments.get("jwks-url")?,

@@ -64,11 +64,14 @@ impl CentralObject {
         organization: OrganizationId,
         request: &Request,
     ) -> Result<Response> {
-        if !crate::workspace_link_entry::is_upgrade(request)? {
-            return Response::error("websocket upgrade required", 426);
-        }
-        let Some(token) = crate::workspace_link_entry::bearer(request)? else {
-            return Response::error("machine token required", 401);
+        // The front door's checks again: upgrade, no Origin, one bearer.
+        let token = match crate::workspace_link_entry::gate(
+            collaboration_central_core::central_link_gate::CentralLinkRoute::Machine,
+            request,
+            "",
+        )? {
+            Ok(token) => token,
+            Err(status) => return crate::workspace_link_entry::empty(status),
         };
         let runtime = self.runtime(organization.clone()).await?;
         let connection = match runtime.admit_machine_link(&token).await {

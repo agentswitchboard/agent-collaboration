@@ -3,6 +3,7 @@ mod child_process;
 mod clock_boundaries;
 mod machine_observation;
 mod observation_assertions;
+mod public_routes;
 mod setup_ipc;
 
 use child_process::LauncherChild;

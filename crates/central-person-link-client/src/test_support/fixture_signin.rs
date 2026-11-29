@@ -43,7 +43,13 @@ use super::fixture_authority::{
     fleet_claims, fresh_request_id, verify_dpop,
 };
 
-pub const PERSON_AUDIENCE: &str = "https://central.example.invalid/person-link";
+/// Audience of the bearer this fixture mints for central's `/ws/cli` route.
+pub const CLI_LINK_AUDIENCE: &str = "https://central.example.invalid/ws-cli";
+/// Audience central configures for `/ws/web`; this fixture never mints one itself.
+pub const WEB_LINK_AUDIENCE: &str = "https://central.example.invalid/ws-web";
+/// The web app origin the approval journeys' central admits on `/ws/web`: the
+/// shared conformance fixture's issuer origin.
+pub const ALLOWED_WEB_ORIGIN: &str = "https://sign-in.example.invalid";
 const TOKEN_PATH: &str = "/api/auth/oauth2/token";
 const PERSON_PATH: &str = "/api/fleet/person-link";
 
@@ -405,14 +411,18 @@ async fn person_link(
         }
     }
 
+    // Central's `/ws/cli` takes the bearer as `switchboard.v1, bearer.<jwt>`
+    // and no Origin. Approval journeys supply their own CLI bearer, since
+    // approvals are answered on the CLI route too (approvals/D1, D5).
     let bearer = match &signin.approval_bearer {
         Some(bearer) => bearer(now, signin.evidence.lock().unwrap().upgrades + 1),
         None => {
-            let mut claims = authority_claims(signin.person, &signin.origin, PERSON_AUDIENCE, now);
-            claims
-                .as_object_mut()
-                .unwrap()
-                .insert("token_profile".to_owned(), json!("person-link"));
+            let mut claims =
+                authority_claims(signin.person, &signin.origin, CLI_LINK_AUDIENCE, now);
+            claims.as_object_mut().unwrap().extend([
+                ("token_profile".to_owned(), json!("person-ws-cli")),
+                ("sid".to_owned(), json!(signin.person.session)),
+            ]);
             signin.signing.sign("at+jwt", &claims)
         }
     };
@@ -421,11 +431,11 @@ async fn person_link(
         .build()
         .unwrap()
         .get(format!(
-            "{}/v1/organizations/{organization}/person-link",
+            "{}/v1/organizations/{organization}/ws/cli",
             signin.central
         ))
-        .bearer_auth(bearer)
         .upgrade()
+        .protocols(["switchboard.v1".to_owned(), format!("bearer.{bearer}")])
         .send()
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;

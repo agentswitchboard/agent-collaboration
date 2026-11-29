@@ -37,7 +37,7 @@ async fn private_keys_admission_and_cache_rejects_public_url_build() -> Result<(
     let now = signed::NOW_SECONDS + 1;
     let person = signed::Person::owner(ORGANIZATION, now)?;
     let person_url = format!(
-        "{}/v1/organizations/{ORGANIZATION}/person-link",
+        "{}/v1/organizations/{ORGANIZATION}/ws/web",
         fixture.host.public_origin()
     );
     let socket = open_person(
@@ -55,23 +55,37 @@ async fn private_keys_admission_and_cache_rejects_public_url_build() -> Result<(
     )
     .await?;
     socket.close(CloseCode::Normal, None).await?;
-    fixture.host.assert_jwks_requests(1).await?;
+    // The object's document from provisioning, and the front door's own
+    // isolate-wide document (C1), fetched once by the first upgrade it verified.
+    fixture.host.assert_jwks_requests(2).await?;
 
-    // An unknown kid forces one refresh even while the first document is fresh.
-    let unknown = signed::sign(
-        &json!({"typ":"fleet-organization-stamp+jwt","alg":"EdDSA","kid":"unpublished"}),
-        &signed::claims(ORGANIZATION, now),
-        9,
-    )?;
-    let status = provision(&fixture.client, &fixture.host, &unknown).await?;
+    let unknown = |issued| {
+        let mut claims = signed::claims(ORGANIZATION, now);
+        claims["iat"] = json!(issued);
+        signed::sign(
+            &json!({"typ":"fleet-organization-stamp+jwt","alg":"EdDSA","kid":"unpublished"}),
+            &claims,
+            9,
+        )
+    };
+    // C1: inside the 30 second cooldown after the last fetch an unknown kid
+    // forces no refresh.
+    let status = provision(&fixture.client, &fixture.host, &unknown(now - 60)?).await?;
     if status != 422 {
         return Err(format!("unpublished key got HTTP {status}, expected 422").into());
     }
     fixture.host.assert_jwks_requests(2).await?;
+    // Thirty seconds after that fetch, an unknown kid forces exactly one refresh.
+    renewal::advance(&fixture, 30).await?;
+    let status = provision(&fixture.client, &fixture.host, &unknown(now - 59)?).await?;
+    if status != 422 {
+        return Err(format!("unpublished key got HTTP {status}, expected 422").into());
+    }
+    fixture.host.assert_jwks_requests(3).await?;
 
-    // That refresh at t+1 resets the expiry. Use the clock one second before
+    // That refresh at t+31 resets the expiry. Use the clock one second before
     // expiry, then exactly at expiry, with a fresh signed stamp each time.
-    for (advance, offset, requests) in [(299, 1, 2), (1, 2, 3)] {
+    for (advance, offset, requests) in [(299, 1, 3), (1, 2, 4)] {
         renewal::advance(&fixture, advance).await?;
         let stamp = signed::first_statement(ORGANIZATION, now, offset)?;
         let status = provision(&fixture.client, &fixture.host, &stamp).await?;

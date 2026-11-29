@@ -1,6 +1,10 @@
 //! A dedicated owner-only Unix listener for the modern private sign-in routes.
+//!
+//! It serves only Sign-in's internal HTTP calls: organization provisioning,
+//! floor revisions, device login and digests. It serves no WebSocket; people
+//! dial central's public `/ws/web` and `/ws/cli` routes directly.
 
-use crate::{TokioWorkspaceHost, WorkspaceLink};
+use crate::TokioWorkspaceHost;
 use futures_util::FutureExt;
 use std::{
     io,
@@ -24,8 +28,6 @@ pub struct OrganizationSignInLink {
     socket_device: u64,
     socket_inode: u64,
     stop: CancellationToken,
-    /// Person sockets sign-in forwarded here; shutdown closes and drains them.
-    person_link: WorkspaceLink,
     task: Option<tokio::task::JoinHandle<Result<(), std::io::Error>>>,
 }
 
@@ -67,9 +69,7 @@ impl OrganizationSignInLink {
             remove_owned_socket(socket, metadata.dev(), metadata.ino())?;
             return Err(error.into());
         }
-        let person_link = WorkspaceLink::new(host.clone());
-        let router = collaboration_central_core::organization_signin_router(host)
-            .merge(person_link.person_link_router());
+        let router = collaboration_central_core::organization_signin_router(host);
         let stop = CancellationToken::new();
         let stopped = stop.clone();
         let task = tokio::spawn(async move {
@@ -82,22 +82,16 @@ impl OrganizationSignInLink {
             socket_device: metadata.dev(),
             socket_inode: metadata.ino(),
             stop,
-            person_link,
             task: Some(task),
         })
     }
 
     pub async fn shutdown(mut self) -> Result<(), OrganizationSignInLinkError> {
-        // The same order as TokioWorkspaceServer::shutdown: tell open person
-        // sockets to close, stop accepting, finish serving, then wait for the
-        // person sockets' tasks before the socket goes away.
-        self.person_link.begin_shutdown();
         self.stop.cancel();
         let served = match self.task.take() {
             Some(task) => task.await,
             None => Ok(Ok(())),
         };
-        self.person_link.shutdown().await;
         // Do not remove a replacement created by someone else at the same path.
         let cleanup = remove_owned_socket(&self.socket, self.socket_device, self.socket_inode);
         served??;

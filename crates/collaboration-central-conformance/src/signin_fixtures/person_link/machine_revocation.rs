@@ -261,7 +261,7 @@ async fn expect_revoked_close(machine: &mut WebSocket, label: &str) -> Result<()
     Ok(())
 }
 
-async fn revoke(
+pub(super) async fn revoke(
     socket: &mut WebSocket,
     organization: &str,
     operation: &str,

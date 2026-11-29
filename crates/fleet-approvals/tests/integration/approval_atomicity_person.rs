@@ -27,6 +27,14 @@ async fn person_attachment(
     fixture: &NativeApprovalStoreFixture,
     holder: &ApprovalHolderScope,
 ) -> PersonSocketAttachment {
+    client_attachment(fixture, holder, "web").await
+}
+
+async fn client_attachment(
+    fixture: &NativeApprovalStoreFixture,
+    holder: &ApprovalHolderScope,
+    client_type: &str,
+) -> PersonSocketAttachment {
     let organization = &holder.organization_id;
     let person = person_id(11);
     fixture.provision_organization().await;
@@ -36,7 +44,10 @@ async fn person_attachment(
            ('019ac19f-aa00-7000-8000-00000000a182', '019ac19f-aa00-7000-8000-00000000a100', '019ac19f-aa00-7000-8000-00000000000b', 1, 'active', 1, 1);").await;
     let now = fixture.clock.now().unix_millis();
     serde_json::from_value(serde_json::json!({
+        "connectionId": "019ac19f-aa00-7000-8000-00000000a190",
+        "clientType": client_type,
         "personId": person,
+        "sessionId": "019ac19f-aa00-7000-8000-00000000a191",
         "organizationId": organization,
         "permissions": ["approval:decide"],
         "authorizationSnapshotAtMs": now,
@@ -237,4 +248,25 @@ async fn a_people_page_rolls_back_every_timeout_together() {
     let ids: Vec<_> = items.iter().map(|item| &item.request_id).collect();
     assert_eq!(ids, [second.request_id(), first.request_id()]);
     assert_eq!(output.effects.release(&proof).unwrap().endings.len(), 2);
+}
+
+/// Approvals/D1, D5: a socket admitted on the CLI route reaches an approval
+/// through the client-type policy, exactly as a web socket does.
+#[tokio::test]
+async fn a_cli_socket_reads_an_approval_through_the_client_type_policy() {
+    let (fixture, holder, _, raise, _) = waiting_approval("People on the CLI").await;
+    let attachment = client_attachment(&fixture, &holder, "cli").await;
+    let command = ApprovalPersonOperation::Read(ApprovalReadRequest {
+        organization: holder.organization_id,
+        request_id: raise.request_id().clone(),
+    });
+    let (outcome, _) = apply_person(&fixture, None, &attachment, &command).await;
+    let (proof, output) = outcome.expect("the CLI read must apply");
+    let PersonApprovalStoreReply::Read(reply) = output.reply else {
+        panic!("expected a People read");
+    };
+    assert!(matches!(
+        reply.take_fixture_reply(&proof).unwrap(),
+        ApprovalReadReply::Request { .. }
+    ));
 }
