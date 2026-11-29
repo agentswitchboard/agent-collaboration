@@ -20,7 +20,7 @@ async fn native_person_upgrade_and_lifetime() -> ConformanceResult<()> {
             .build()?;
         let machine_url = fixture.url(fixture.organization_id.as_str());
         let person_url = format!(
-            "{}/person-link",
+            "{}/ws/web",
             machine_url
                 .strip_suffix("/link")
                 .ok_or("machine route fixture")?
@@ -66,7 +66,7 @@ async fn native_person_lists_organization_workspaces() -> ConformanceResult<()> 
             .build()?;
         let machine_url = fixture.url(fixture.organization_id.as_str());
         let person_url = format!(
-            "{}/person-link",
+            "{}/ws/web",
             machine_url
                 .strip_suffix("/link")
                 .ok_or("machine route fixture")?
@@ -107,7 +107,7 @@ async fn check_create(case: CreateCallCase) -> ConformanceResult<()> {
             .build()?;
         let machine_url = fixture.url(fixture.organization_id.as_str());
         let person_url = format!(
-            "{}/person-link",
+            "{}/ws/web",
             machine_url
                 .strip_suffix("/link")
                 .ok_or("machine route fixture")?
@@ -185,8 +185,8 @@ create_case!(
     ChangedOperation
 );
 create_case!(
-    native_person_create_rejects_conflicting_cross_transport_replay,
-    RetainedAcrossTransports
+    native_person_create_replay_serves_the_retained_answer,
+    RetainedReplay
 );
 
 async fn check_read_case(case: OrganizationReadCase) -> ConformanceResult<()> {
@@ -201,7 +201,7 @@ async fn check_read_case(case: OrganizationReadCase) -> ConformanceResult<()> {
             .build()?;
         let machine_url = fixture.url(fixture.organization_id.as_str());
         let person_url = format!(
-            "{}/person-link",
+            "{}/ws/web",
             machine_url
                 .strip_suffix("/link")
                 .ok_or("machine route fixture")?

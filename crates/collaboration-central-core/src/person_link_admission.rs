@@ -5,7 +5,7 @@ mod machine_revocation;
 
 use crate::{
     AdminRefusal, OrganizationAdminResult, PersonApprovalAnswer, WorkspaceRuntime,
-    organization_authority_cache::StampStanding,
+    organization_authority::SignInVerification, organization_authority_cache::StampStanding,
     organization_workspace_plans::apply_workspace_create,
     person_approval_application::PersonApprovalApplication, person_request::CreateWorkspaceRequest,
 };
@@ -23,7 +23,7 @@ use central_link_protocol::{
     },
 };
 use central_person_link::{PersonFrame, PersonSocketAttachment, dispatch};
-use central_storage::StoreFailure;
+use central_storage::{AlarmUpdate, BatchOutcome, StatementBatch, StoreFailure};
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::Envelope;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
@@ -32,8 +32,9 @@ use fleet_signin::{
     authorization_floor_store::{
         organization_guard, person_guard, read_organization_floor, read_person_floor,
     },
+    person_link_token_store::claim_person_link_token,
     person_proof::{
-        AdmissionRefusal, OrganizationFloor, PersonFloor, PersonRequestRefusal,
+        AdmissionRefusal, OrganizationFloor, PersonClientType, PersonFloor, PersonRequestRefusal,
         SECOND_FACTOR_WINDOW_SECONDS,
     },
 };
@@ -54,16 +55,46 @@ pub enum PersonLinkReply {
     ProtocolViolation,
 }
 
+/// What central can say about one person's link from its stored floors.
+enum PersonLinkFloors {
+    /// Both floors are stored under a valid stamp.
+    Ready(OrganizationFloor, PersonFloor),
+    /// Central can judge this organization and does not admit this person:
+    /// another organization, or no floor for the person.
+    PersonRefused,
+    /// Central has no standing for the organization yet: its stamp is not
+    /// valid, or its organization floor is missing. Answered as unavailable.
+    OrganizationUnavailable,
+}
+
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
+    /// Admits a bearer presented on `client`'s route: its signature and claims,
+    /// then the live floors, then its one use. A bearer is recorded as used only
+    /// once central can judge the organization, so a 503 never spends it.
     pub async fn admit_person_link(
         &self,
+        client: PersonClientType,
         token: &str,
     ) -> Result<PersonLinkAdmission, StoreFailure> {
         let check = self
             .signin_authority
             .check()
             .ok_or(StoreFailure::Unavailable)?;
-        let checked = match check.verify_person_link(token).await {
+        self.admit_person_link_with_verifier(client, token, check.as_ref())
+            .await
+    }
+
+    /// Reverify the upgrade inside admission with the host's request-scoped verifier.
+    pub async fn admit_person_link_with_verifier(
+        &self,
+        client: PersonClientType,
+        token: &str,
+        check: &dyn SignInVerification,
+    ) -> Result<PersonLinkAdmission, StoreFailure> {
+        let checked = match check
+            .verify_person_link(token, client, self.execution.organization())
+            .await
+        {
             Ok(checked) => checked,
             Err(PersonRequestRefusal::VerificationUnavailable | PersonRequestRefusal::Policy) => {
                 return Err(StoreFailure::Unavailable);
@@ -71,25 +102,46 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             Err(_) => return Ok(PersonLinkAdmission::Refused),
         };
         let _turn = self.execution.take_central_turn().await;
-        let Some((organization, person)) = self
+        let (organization, person) = match self
             .person_link_floors(&checked.facts().organization_id, &checked.facts().person_id)
             .await?
-        else {
-            return Ok(PersonLinkAdmission::Refused);
+        {
+            PersonLinkFloors::Ready(organization, person) => (organization, person),
+            PersonLinkFloors::PersonRefused => return Ok(PersonLinkAdmission::Refused),
+            // Central cannot judge anyone in this organization yet; sign-in's
+            // guard recovers on this, not on a refusal.
+            PersonLinkFloors::OrganizationUnavailable => return Err(StoreFailure::Unavailable),
         };
         let now = self.execution.clock().now().unix_millis();
-        Ok(
-            match PersonSocketAttachment::admit(
-                &checked,
-                self.execution.organization(),
-                now,
-                &organization,
-                &person,
-            ) {
-                Some(connection) => PersonLinkAdmission::Admitted(connection),
-                None => PersonLinkAdmission::Refused,
-            },
-        )
+        let Some(connection) = PersonSocketAttachment::admit(
+            &checked,
+            self.execution.organization(),
+            now,
+            &organization,
+            &person,
+            self.execution.ids().new_id(),
+        ) else {
+            return Ok(PersonLinkAdmission::Refused);
+        };
+        // Prune and claim in one batch, still inside this organization turn.
+        let statements =
+            claim_person_link_token(checked.token_id(), checked.token_expires_at_ms(), now)?;
+        match self
+            .execution
+            .statement_host()
+            .run_batch(StatementBatch {
+                statements: statements.into(),
+                alarm: AlarmUpdate::Unchanged,
+            })
+            .await?
+        {
+            BatchOutcome::Applied { .. } => Ok(PersonLinkAdmission::Admitted(connection)),
+            // The bearer was already used: a replay, refused like any other bearer.
+            BatchOutcome::GuardFailed { .. } | BatchOutcome::ConstraintViolated { .. } => {
+                Ok(PersonLinkAdmission::Refused)
+            }
+            BatchOutcome::StatementRejected { .. } => Err(StoreFailure::Unavailable),
+        }
     }
 
     /// Register the physical socket under the same turn that advances a revision.
@@ -109,19 +161,23 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         organization: &fleet_identity_protocol::OrganizationId,
         person_id: &workspace_ids::PersonId,
-    ) -> Result<Option<(OrganizationFloor, PersonFloor)>, StoreFailure> {
+    ) -> Result<PersonLinkFloors, StoreFailure> {
         if organization != self.execution.organization() {
-            return Ok(None);
+            return Ok(PersonLinkFloors::PersonRefused);
         }
         self.prepare_signin_authority().await?;
         let store = self.execution.statement_host();
         let organization_floor = read_organization_floor(store, organization.as_str()).await?;
         let person_floor =
             read_person_floor(store, organization.as_str(), person_id.as_str()).await?;
-        if self.signin_authority.standing(self.execution.clock().now()) != StampStanding::Valid {
-            return Ok(None);
-        }
-        Ok(organization_floor.zip(person_floor))
+        let standing = self.signin_authority.standing(self.execution.clock().now());
+        Ok(match (standing, organization_floor, person_floor) {
+            (StampStanding::Valid, Some(organization), Some(person)) => {
+                PersonLinkFloors::Ready(organization, person)
+            }
+            (StampStanding::Valid, Some(_), None) => PersonLinkFloors::PersonRefused,
+            _ => PersonLinkFloors::OrganizationUnavailable,
+        })
     }
 
     async fn current_person_link_floors(
@@ -131,13 +187,23 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         if !attachment.is_current(self.execution.clock().now().unix_millis()) {
             return Ok(None);
         }
-        Ok(self
-            .person_link_floors(attachment.organization(), attachment.person())
-            .await?
-            .filter(|(organization, person)| {
-                attachment.still_matches(organization, person)
-                    && attachment.is_current(self.execution.clock().now().unix_millis())
-            }))
+        // A registered socket is stale unless central can still admit it now.
+        Ok(
+            match self
+                .person_link_floors(attachment.organization(), attachment.person())
+                .await?
+            {
+                PersonLinkFloors::Ready(organization, person)
+                    if attachment.still_matches(&organization, &person)
+                        && attachment.is_current(self.execution.clock().now().unix_millis()) =>
+                {
+                    Some((organization, person))
+                }
+                PersonLinkFloors::Ready(..)
+                | PersonLinkFloors::PersonRefused
+                | PersonLinkFloors::OrganizationUnavailable => None,
+            },
+        )
     }
 
     pub async fn handle_person_link_text(
@@ -329,9 +395,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .map_err(|_| corrupt("workspace.create.name"))?,
             description: request.description.into(),
         };
-        let answer =
-            apply_workspace_create(self, connection.person(), &request, now, statements).await?;
-        match answer.result {
+        match apply_workspace_create(self, connection.person(), &request, now, statements).await? {
             OrganizationAdminResult::Applied { workspace } => Ok(Created {
                 workspace: project_workspace(workspace)?,
             }),
@@ -345,9 +409,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             } => Ok(Refused {
                 reason: Refusal::Conflict {},
             }),
-            OrganizationAdminResult::Found { .. }
-            | OrganizationAdminResult::Records { .. }
-            | OrganizationAdminResult::Refused { .. } => Err(corrupt("workspace.create.result")),
+            OrganizationAdminResult::Refused { .. } => Err(corrupt("workspace.create.result")),
         }
     }
 

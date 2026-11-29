@@ -155,20 +155,6 @@ async fn unstamped_routes_and_forged_foreign_unpublished_expired_profiles_fail_c
             .status,
         503
     );
-    let person = signed::Person::owner(A, signed::NOW_SECONDS)?;
-    let lookup = json!({"organizationId":A,"workspaceId":WORKSPACE});
-    assert_eq!(
-        f.person(
-            signed::LOOKUP,
-            &lookup,
-            &person,
-            &signed::lookup_intent(A, WORKSPACE),
-            &signed::fresh_request_id(signed::NOW_SECONDS)?
-        )
-        .await?
-        .status,
-        503
-    );
     let valid = signed::stamp(A, signed::NOW_SECONDS)?;
     for (statement, status) in [
         (signed::tamper_signature(&valid)?, 422),
@@ -382,8 +368,8 @@ async fn a_warm_key_cache_refuses_a_retired_key_once_its_refresh_bound_passes() 
     );
     assert_eq!(
         (warmed, inside_fetches, boundary_fetches),
-        (1, 1, 3),
-        "stored standing refresh plus incoming key's one forced refresh"
+        (1, 1, 2),
+        "stored standing refresh; the incoming key's forced refresh waits out the 30 s cooldown (C1)"
     );
     assert_eq!(
         f.provision(A, &signed::stamp(A, signed::NOW_SECONDS)?)

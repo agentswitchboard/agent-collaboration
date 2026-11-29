@@ -1,14 +1,18 @@
 //! Exact signed bytes are checked against keys from the configured issuer source.
-use crate::{IssuerKeyCache, issuer_key_resolution::resolve_issuer_key};
+use crate::{
+    IssuerKeyCache, issuer_key_cache::IssuerVerificationKey,
+    issuer_key_resolution::resolve_issuer_key,
+};
 use fleet_contracts::{IssuerKeyId, IssuerSignatureRefusal};
 use fleet_runtime_ports::{Clock, Ed25519Verification, IssuerKeySource, SignatureValidity};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub struct IssuerSignatureVerifier<Platform, Source> {
     platform: Platform,
     source: Source,
     keys: Arc<IssuerKeyCache>,
     clock: Arc<dyn Clock>,
+    request_key: Option<OnceLock<(IssuerKeyId, IssuerVerificationKey)>>,
 }
 
 impl<Platform: Ed25519Verification, Source: IssuerKeySource>
@@ -26,7 +30,16 @@ impl<Platform: Ed25519Verification, Source: IssuerKeySource>
             source,
             keys,
             clock,
+            request_key: None,
         }
+    }
+
+    /// Let one upgrade's two signature checks use the issuer key fetched for it.
+    /// The verifier must be dropped when that upgrade settles.
+    #[must_use]
+    pub fn for_link_upgrade(mut self) -> Self {
+        self.request_key = Some(OnceLock::new());
+        self
     }
 
     pub async fn verify(
@@ -39,15 +52,30 @@ impl<Platform: Ed25519Verification, Source: IssuerKeySource>
             Ok(key_id) => key_id,
             Err(_) => return Ok(SignatureValidity::Invalid),
         };
-        let Some(key) =
-            resolve_issuer_key(&self.source, &self.keys, self.clock.as_ref(), &key_id).await?
-        else {
-            return Ok(SignatureValidity::Invalid);
+        let request_key = self.request_key.as_ref();
+        let key = match request_key.and_then(OnceLock::get) {
+            Some((id, key)) if *id == key_id => key.clone(),
+            _ => {
+                let Some(key) =
+                    resolve_issuer_key(&self.source, &self.keys, self.clock.as_ref(), &key_id)
+                        .await?
+                else {
+                    return Ok(SignatureValidity::Invalid);
+                };
+                key
+            }
         };
-        self.platform
+        let validity = self
+            .platform
             .verify_ed25519(key.public_key(), signed, signature)
             .await
-            .map_err(|reason| IssuerSignatureRefusal::Crypto { reason })
+            .map_err(|reason| IssuerSignatureRefusal::Crypto { reason })?;
+        if matches!(validity, SignatureValidity::Valid)
+            && let Some(slot) = request_key
+        {
+            let _ = slot.set((key_id, key));
+        }
+        Ok(validity)
     }
 }
 

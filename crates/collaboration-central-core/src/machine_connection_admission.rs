@@ -1,5 +1,5 @@
 //! The organization turn owns read-only connection admission and restoration.
-use crate::WorkspaceRuntime;
+use crate::{WorkspaceRuntime, organization_authority::SignInVerification};
 use central_link_protocol::{MachineLinkCloseCode, TokenRenewalRefusal};
 use central_storage::StoreFailure;
 use fleet_contracts::{
@@ -76,11 +76,29 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             .signin_authority
             .check()
             .ok_or(StoreFailure::Unavailable)?;
-        let verified = match check.verify_machine_token(token).await {
+        self.admit_machine_link_with_verifier(token, check.as_ref())
+            .await
+    }
+
+    /// Reverify the upgrade inside admission with the host's request-scoped verifier.
+    pub async fn admit_machine_link_with_verifier(
+        &self,
+        token: &str,
+        check: &dyn SignInVerification,
+    ) -> Result<MachineLinkAdmission, StoreFailure> {
+        let verified = match check
+            .verify_machine_token(token, Some(self.execution.organization()))
+            .await
+        {
             Ok(verified) => verified,
             Err(fleet_signin::machine_token::MachineTokenRefusal::Rejected) => {
                 return Ok(MachineLinkAdmission::Refused(
                     MachineConnectionRefusal::EnrollmentNotActive {},
+                ));
+            }
+            Err(fleet_signin::machine_token::MachineTokenRefusal::WrongOrganization) => {
+                return Ok(MachineLinkAdmission::Refused(
+                    MachineConnectionRefusal::MachineInAnotherOrganization {},
                 ));
             }
             Err(fleet_signin::machine_token::MachineTokenRefusal::Unavailable) => {
@@ -88,11 +106,6 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             }
         };
         let _turn = self.execution.take_central_turn_for_admission().await;
-        if verified.organization_id() != self.execution.organization() {
-            return Ok(MachineLinkAdmission::Refused(
-                MachineConnectionRefusal::MachineInAnotherOrganization {},
-            ));
-        }
         let time = self.machine_login_time(verified.organization_id()).await?;
         match self
             .machine_login_service()
@@ -125,9 +138,13 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             .signin_authority
             .check()
             .ok_or(StoreFailure::Unavailable)?;
-        let verified = match check.verify_machine_token(token).await {
+        // Renewal compares the authenticated identity to the live attachment under the turn.
+        let verified = match check.verify_machine_token(token, None).await {
             Ok(verified) => verified,
-            Err(fleet_signin::machine_token::MachineTokenRefusal::Rejected) => {
+            Err(
+                fleet_signin::machine_token::MachineTokenRefusal::Rejected
+                | fleet_signin::machine_token::MachineTokenRefusal::WrongOrganization,
+            ) => {
                 return Ok(Err(Refusal::TokenRejected));
             }
             Err(fleet_signin::machine_token::MachineTokenRefusal::Unavailable) => {

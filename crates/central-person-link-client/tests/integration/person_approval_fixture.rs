@@ -43,7 +43,7 @@ impl ApprovalFixture {
             } else {
                 300
             };
-            person_link_bearer(&person, now, snapshot, 600).unwrap()
+            client_link_bearer(&person, LinkRoute::Cli, now, snapshot, 600).unwrap()
         })
         .await;
         let fixture = Self {

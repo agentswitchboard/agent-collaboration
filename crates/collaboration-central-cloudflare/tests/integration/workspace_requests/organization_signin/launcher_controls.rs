@@ -26,6 +26,44 @@ struct Bridge {
     client: reqwest::Client,
 }
 
+/// `person` creates one workspace with a typed call on the bridge's public
+/// person link; returns the call's answered body.
+async fn person_create(
+    bridge: &Bridge,
+    person: &signed::Person,
+    operation: &str,
+    name: &str,
+) -> ConformanceResult<Value> {
+    use futures_util::SinkExt;
+    use reqwest_websocket::Message;
+    let url = format!(
+        "{}/public/v1/organizations/{}/ws/web",
+        bridge.origin, person.organization
+    );
+    let bearer = signed::person_link::person_link_bearer(person, signed::NOW_SECONDS, 100, 140)?;
+    let mut socket = signed::person_link::dial(&bridge.client, &url, &bearer).await?;
+    let correlation_id = signed::fresh_request_id(signed::NOW_SECONDS)?;
+    let frame = json!({"kind":"callCentral","correlationId":correlation_id,"request":{
+        "call":"createOrganizationWorkspace","envelope":{"target":person.organization,
+            "body":{"operationId":operation,"name":name,"description":""}}
+    }});
+    socket.send(Message::Text(frame.to_string())).await?;
+    let Message::Text(reply) = signed::person_link::read(&mut socket, "person create").await?
+    else {
+        return Err("the person create reply was not a text frame".into());
+    };
+    let reply: Value = serde_json::from_str(&reply)?;
+    if reply.get("correlationId") != Some(&json!(correlation_id))
+        || reply.pointer("/result/kind") != Some(&json!("answered"))
+    {
+        return Err(format!("the person create was not answered: {reply}").into());
+    }
+    reply
+        .pointer("/result/reply/envelope/body")
+        .cloned()
+        .ok_or_else(|| "the person create answer has no body".into())
+}
+
 impl Drop for Bridge {
     fn drop(&mut self) {
         assert!(
@@ -316,6 +354,9 @@ async fn bridge_controls_share_time_with_live_and_future_orgs_and_fresh_process_
                 "CENTRAL_SIGN_IN_AUDIENCE":signed::AUDIENCE,
                 "CENTRAL_ADMIN_AUDIENCE":signed::ADMIN_AUDIENCE,
                 "CENTRAL_PUBLIC_ORIGIN":signed::PUBLIC_ORIGIN,
+                "CENTRAL_WEB_LINK_AUDIENCE":signed::WEB_LINK_AUDIENCE,
+                "CENTRAL_CLI_LINK_AUDIENCE":signed::CLI_LINK_AUDIENCE,
+                "CENTRAL_ALLOWED_WEB_ORIGIN":signed::ALLOWED_WEB_ORIGIN,
                 "CENTRAL_SIGN_IN_SERVICE_ID":"019f0000-0000-7000-8000-00000000d290"
             },"jwksFixtureUrl":keys.url
         }))?,
@@ -375,6 +416,7 @@ async fn setup_private_observe_matches_rows_and_external_fresh_restart() -> Conf
         "CENTRAL_MACHINE_AUDIENCE":signed::MACHINE_AUDIENCE,
                 "CENTRAL_SIGN_IN_ISSUER":signed::ISSUER,"CENTRAL_SIGN_IN_AUDIENCE":signed::AUDIENCE,
         "CENTRAL_ADMIN_AUDIENCE":signed::ADMIN_AUDIENCE,"CENTRAL_PUBLIC_ORIGIN":signed::PUBLIC_ORIGIN,
+        "CENTRAL_WEB_LINK_AUDIENCE":signed::WEB_LINK_AUDIENCE,"CENTRAL_CLI_LINK_AUDIENCE":signed::CLI_LINK_AUDIENCE,"CENTRAL_ALLOWED_WEB_ORIGIN":signed::ALLOWED_WEB_ORIGIN,
         "CENTRAL_SIGN_IN_SERVICE_ID":"019f0000-0000-7000-8000-00000000d290"
     },"jwksFixtureUrl":keys.url}))?,
     )?;
@@ -402,29 +444,9 @@ async fn setup_private_observe_matches_rows_and_external_fresh_restart() -> Conf
         let _: Value = response.json().await?;
     }
     let person = signed::Person::owner(organization, signed::NOW_SECONDS)?;
-    let request_id = signed::fresh_request_id(signed::NOW_SECONDS)?;
-    let proof = person.headers(
-        signed::CREATE,
-        &signed::create_intent(organization, operation, "Observed setup"),
-        &request_id,
-        signed::NOW_SECONDS,
-    )?;
-    let mut request = bridge
-        .client
-        .post(format!("{private}{}", signed::CREATE))
-        .json(&signed::create_body(
-            organization,
-            operation,
-            "Observed setup",
-        ));
-    for (name, value) in proof {
-        request = request.header(name, value);
-    }
-    let response = request.send().await?;
-    assert_eq!(response.status().as_u16(), 200);
     assert_eq!(
-        response.json::<Value>().await?,
-        json!({"result":"applied","workspace":{"workspaceId":operation,"name":"Observed setup","description":"","state":"active"}})
+        person_create(&bridge, &person, operation, "Observed setup").await?,
+        json!({"result":"created","workspace":{"workspaceId":operation,"name":"Observed setup","description":"","state":"active"}})
     );
     let observed = bridge.observe(organization).await?;
     let expected = json!({
@@ -436,7 +458,7 @@ async fn setup_private_observe_matches_rows_and_external_fresh_restart() -> Conf
         ],
         "organizationFloor":{"revision":3,"state":"active"},
         "personFloors":[{"subjectId":signed::OWNER_SUBJECT,"personId":signed::OWNER,"revision":4,"state":"active"}],
-        "usedRequests":[{"id":request_id}],
+        "usedRequests":[],
         "workspaces":[{"workspaceId":operation,"name":"Observed setup"}],
         "machines":[],
         "machineApprovals":[],

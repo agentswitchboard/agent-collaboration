@@ -17,6 +17,7 @@ mod person_admission;
 mod person_machine_revocation;
 mod person_revocation_audit_scope;
 mod private_enrollment_invalidation;
+mod private_person_link;
 mod receipt_enrollment_clock;
 mod receipt_frames;
 mod renewal_contract;
@@ -237,13 +238,19 @@ async fn public_route_requires_upgrade_and_header_token_and_matching_organizatio
             .status()
             .is_success()
     );
-    for request in [
-        client.get(fixture.url(signed::ORGANIZATION)),
-        client.get(format!(
+    // C2: a query string is refused before routing, even one carrying the token.
+    let queried = client
+        .get(format!(
             "{}?token={}",
             fixture.url(signed::ORGANIZATION),
             fixture.token
-        )),
+        ))
+        .upgrade()
+        .send()
+        .await?;
+    assert_eq!(queried.status().as_u16(), 400);
+    for request in [
+        client.get(fixture.url(signed::ORGANIZATION)),
         client
             .get(fixture.url(signed::ORGANIZATION))
             .bearer_auth(signed::tamper_signature(&fixture.token)?),
@@ -422,21 +429,15 @@ async fn private_route_boundary(fixture: &Fixture) -> Result<()> {
         "/internal/organization-authorization-revisions",
         "/internal/device-login-decisions",
         "/internal/machine-token-decisions",
-        signed::CREATE,
-        signed::LOOKUP,
-        signed::RECORDS,
     ] {
         public_url.set_path(path);
         for authorized in [false, true] {
-            let mut request = public.post(public_url.clone()).json(&signed::create_body(
-                organization,
-                operation,
-                "Public refused",
-            ));
+            let body = json!({"organizationId":organization,"operationId":operation});
+            let mut request = public.post(public_url.clone()).json(&body);
             if authorized {
                 for (name, value) in signed_owner.headers(
                     path,
-                    &signed::create_intent(organization, operation, "Public refused"),
+                    &body,
                     &signed::fresh_request_id(signed::NOW_SECONDS)?,
                     signed::NOW_SECONDS,
                 )? {

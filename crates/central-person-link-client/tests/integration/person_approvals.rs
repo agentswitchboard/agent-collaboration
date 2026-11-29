@@ -34,7 +34,7 @@ use collaboration_central_conformance::{
         ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person,
         approval_socket::{self, PersonApprovalEndpoint, SocketApprovalReply},
         fresh_request_id,
-        person_link::person_link_bearer,
+        person_link::{LinkRoute, client_link_bearer},
     },
 };
 use collaboration_central_tokio::test_support::{

@@ -3,11 +3,8 @@
 use crate::sign_in_crypto::{WorkerEd25519, WorkerEs256};
 use collaboration_central_core::{
     SignInTrustSettings,
-    organization_authority::{SignInVerification, SignInVerifiers},
-    person_request::{
-        PersonRequestInput, PersonRequestPolicy, PersonRequestRefusal, PersonRequestVerifier,
-        VerifiedPersonRequest,
-    },
+    organization_authority::{PersonLinkAudiences, SignInVerification, SignInVerifiers},
+    person_request::{PersonRequestPolicy, PersonRequestRefusal, PersonRequestVerifier},
 };
 use fleet_contracts::FleetOrganizationStatementRefusal;
 use fleet_identity_protocol::OrganizationId;
@@ -20,7 +17,7 @@ use fleet_signin::{
         FleetOrganizationStatementTrust, FleetOrganizationStatementVerifier, InvalidStampTrust,
         StoredStatementFacts, VerifiedFleetOrganizationStatement,
     },
-    person_proof::CheckedPersonLink,
+    person_proof::{CheckedPersonLink, PersonClientType},
 };
 use futures_util::future::BoxFuture;
 use std::{future::Future, sync::Arc};
@@ -33,15 +30,11 @@ const SIGN_IN_KEYS_BINDING: &str = "SIGN_IN_KEYS";
 // Only the service binding routes the request. This URL supplies its fixed request path.
 const SIGN_IN_KEYS_REQUEST: &str = "https://sign-in-keys.invalid/api/auth/jwks";
 
-struct WorkerSignInTrustSettings {
-    issuer: String,
-    audience: String,
-    admin_audience: String,
-    person_link_audience: Option<String>,
-    machine_audience: String,
-    public_origin: String,
-    service_id: Option<message_board::ServiceId>,
-}
+/// The retired single person audience. Its presence is refused as invalid
+/// configuration: the two client routes each name their own audience.
+const RETIRED_PERSON_LINK_AUDIENCE: &str = "CENTRAL_PERSON_LINK_AUDIENCE";
+/// The one browser origin `/ws/web` admits, read on its own by the front door.
+pub(crate) const ALLOWED_WEB_ORIGIN_VARIABLE: &str = "CENTRAL_ALLOWED_WEB_ORIGIN";
 
 pub(crate) enum CloudflareSignInTrustLoad {
     NotConfigured,
@@ -51,7 +44,7 @@ pub(crate) enum CloudflareSignInTrustLoad {
 
 /// Retained by the host so fresh verifiers share the issuer's bounded key cache.
 pub(crate) struct CloudflareSignInTrust {
-    settings: WorkerSignInTrustSettings,
+    settings: SignInTrustSettings,
     keys: WorkerSignInKeys,
     cache: Arc<IssuerKeyCache>,
 }
@@ -63,6 +56,16 @@ impl CloudflareSignInTrust {
         env: &Env,
         organization: OrganizationId,
         clock: Arc<dyn Clock>,
+    ) -> CloudflareSignInTrustLoad {
+        Self::from_env_with_cache(env, organization, clock, Arc::default())
+    }
+
+    /// As [`Self::from_env`], sharing `cache` with every verifier built from it.
+    pub(crate) fn from_env_with_cache(
+        env: &Env,
+        organization: OrganizationId,
+        clock: Arc<dyn Clock>,
+        cache: Arc<IssuerKeyCache>,
     ) -> CloudflareSignInTrustLoad {
         let variable = |name: &str| {
             let present = js_sys::Reflect::has(env, &worker::wasm_bindgen::JsValue::from_str(name))
@@ -77,7 +80,10 @@ impl CloudflareSignInTrust {
         let issuer = variable("CENTRAL_SIGN_IN_ISSUER");
         let audience = variable("CENTRAL_SIGN_IN_AUDIENCE");
         let admin_audience = variable("CENTRAL_ADMIN_AUDIENCE");
-        let person_link_audience = variable("CENTRAL_PERSON_LINK_AUDIENCE");
+        let retired = variable(RETIRED_PERSON_LINK_AUDIENCE);
+        let web_link_audience = variable("CENTRAL_WEB_LINK_AUDIENCE");
+        let cli_link_audience = variable("CENTRAL_CLI_LINK_AUDIENCE");
+        let allowed_web_origin = variable(ALLOWED_WEB_ORIGIN_VARIABLE);
         let machine_audience = variable("CENTRAL_MACHINE_AUDIENCE");
         let public_origin = variable("CENTRAL_PUBLIC_ORIGIN");
         let service_id = variable("CENTRAL_SIGN_IN_SERVICE_ID");
@@ -85,7 +91,10 @@ impl CloudflareSignInTrust {
             &issuer,
             &audience,
             &admin_audience,
-            &person_link_audience,
+            &retired,
+            &web_link_audience,
+            &cli_link_audience,
+            &allowed_web_origin,
             &machine_audience,
             &public_origin,
             &service_id,
@@ -95,43 +104,50 @@ impl CloudflareSignInTrust {
         {
             return CloudflareSignInTrustLoad::NotConfigured;
         }
-        let person_link_configured = !matches!(&person_link_audience, Ok(None));
         let prepare = || {
+            if !matches!(retired, Ok(None)) {
+                return Err(invalid_configuration());
+            }
             let required = |value: Option<String>| {
                 value
                     .filter(|value| !value.is_empty() && !value.contains('\0'))
                     .ok_or_else(invalid_configuration)
             };
-            let settings = WorkerSignInTrustSettings {
+            let settings = SignInTrustSettings {
                 issuer: required(issuer?)?,
                 audience: required(audience?)?,
                 admin_audience: required(admin_audience?)?,
-                person_link_audience: person_link_audience?
-                    .map(|value| required(Some(value)))
-                    .transpose()?,
+                web_link_audience: required(web_link_audience?)?,
+                cli_link_audience: required(cli_link_audience?)?,
+                allowed_web_origin: required(allowed_web_origin?)?,
                 machine_audience: required(machine_audience?)?,
                 public_origin: required(public_origin?)?,
+                // The Worker reads keys only through its service binding.
+                jwks_url: SIGN_IN_KEYS_REQUEST.to_owned(),
                 service_id: service_id?
                     .map(message_board::ServiceId::try_from)
                     .transpose()
                     .map_err(|_| invalid_configuration())?,
             };
-            Self::with_binding(env, settings)?
+            Self::with_binding(env, settings, cache)?
                 .for_organization(organization, clock)
                 .map_err(|InvalidStampTrust| invalid_configuration())
         };
         match prepare() {
             Ok(verification) => CloudflareSignInTrustLoad::Ready(verification),
             Err(_) => {
-                CloudflareSignInTrustLoad::ConfiguredButUnavailable(UnavailableSignInVerification {
-                    person_link_configured,
-                })
+                CloudflareSignInTrustLoad::ConfiguredButUnavailable(UnavailableSignInVerification)
             }
         }
     }
 
-    fn with_binding(env: &Env, settings: WorkerSignInTrustSettings) -> worker::Result<Self> {
-        if !SignInTrustSettings::is_valid_machine_audience(&settings.machine_audience) {
+    fn with_binding(
+        env: &Env,
+        settings: SignInTrustSettings,
+        cache: Arc<IssuerKeyCache>,
+    ) -> worker::Result<Self> {
+        // Machine audience, five distinct audiences and a canonical web origin.
+        if !settings.link_trust_is_valid() {
             return Err(invalid_configuration());
         }
         // Central’s configured origin is used for DPoP, independently of the keys source.
@@ -153,7 +169,7 @@ impl CloudflareSignInTrust {
         Ok(Self {
             settings,
             keys: WorkerSignInKeys(SendWrapper::new(binding)),
-            cache: Arc::default(),
+            cache,
         })
     }
 
@@ -209,14 +225,14 @@ impl CloudflareSignInTrust {
             machine_token_verifier,
             self.settings.service_id.clone(),
             &self.cache,
-            self.settings.person_link_audience.clone(),
+            PersonLinkAudiences::from_settings(&self.settings),
         )))
     }
 }
 
-pub(crate) struct UnavailableSignInVerification {
-    person_link_configured: bool,
-}
+/// Sign-in is configured but its settings or key binding are unusable: every
+/// check is unavailable, so admission answers 503 rather than a refusal.
+pub(crate) struct UnavailableSignInVerification;
 
 impl StampVerification for UnavailableSignInVerification {
     fn verify_statement<'a>(
@@ -243,20 +259,12 @@ impl SignInVerification for UnavailableSignInVerification {
     fn verify_person_link<'a>(
         &'a self,
         _token: &'a str,
+        _client: PersonClientType,
+        _organization: &'a OrganizationId,
     ) -> BoxFuture<'a, Result<CheckedPersonLink, PersonRequestRefusal>> {
-        let refusal = if self.person_link_configured {
-            PersonRequestRefusal::VerificationUnavailable
-        } else {
-            PersonRequestRefusal::Audience
-        };
-        Box::pin(std::future::ready(Err(refusal)))
-    }
-
-    fn verify_person_request<'a>(
-        &'a self,
-        _input: &'a PersonRequestInput,
-    ) -> BoxFuture<'a, Result<VerifiedPersonRequest, PersonRequestRefusal>> {
-        Box::pin(std::future::ready(Err(PersonRequestRefusal::Policy)))
+        Box::pin(std::future::ready(Err(
+            PersonRequestRefusal::VerificationUnavailable,
+        )))
     }
 
     fn sign_in_service(&self) -> Option<message_board::ServiceId> {
@@ -296,11 +304,10 @@ impl IssuerKeySource for WorkerSignInKeys {
                 .map(|value| std::str::from_utf8(value.as_bytes()).map(str::to_owned))
                 .transpose()
                 .map_err(|_| KeyFetchFailure::Unreachable)?;
-            let body =
-                axum::body::to_bytes(axum::body::Body::new(response.into_body()), usize::MAX)
-                    .await
-                    .map_err(|_| KeyFetchFailure::Unreachable)?
-                    .to_vec();
+            let body = axum::body::to_bytes(axum::body::Body::new(response.into_body()), 64 * 1024)
+                .await
+                .map_err(|_| KeyFetchFailure::Unreachable)?
+                .to_vec();
             Ok(RawJwks {
                 body,
                 cache_control,

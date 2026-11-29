@@ -1,6 +1,7 @@
 //! The revision route witnesses standing independently of the digest read.
 use super::{
-    IssuerReply, NOW_SECONDS, TrustTraceHost, claims, digest, set_claim, sign, stamp_header,
+    IssuerReply, NOW_SECONDS, TrustTraceHost, claims, digest,
+    issuer_order::FAILED_ISSUER_FETCH_BACKOFF_MS, set_claim, sign, stamp_header,
     statement_with_times, trust_trace::expect_reply,
 };
 use crate::ConformanceResult;
@@ -104,12 +105,17 @@ pub async fn prove_standing_trace(
     expect_revision_reply(host, "replacement interval passes the old expiry", 200, 0).await?;
 
     // Verification temporarily unavailable leaves the owner unchecked. The
-    // next revision must retry the issuer and then retain the verified result.
+    // The owner retries after backoff and then retains the verified result.
     host.reopen_owner().await?;
     host.issuer_fixture()
         .hold_next_fetch()
         .send_issuer_reply(IssuerReply::Unavailable)?;
     expect_revision_reply(host, "unavailable verification at cold load", 503, 1).await?;
+    host.set_receipt_time(expiry + FAILED_ISSUER_FETCH_BACKOFF_MS - 1)
+        .await?;
+    expect_revision_reply(host, "unchecked standing waits out the key backoff", 503, 0).await?;
+    host.set_receipt_time(expiry + FAILED_ISSUER_FETCH_BACKOFF_MS)
+        .await?;
     expect_revision_reply(
         host,
         "unchecked standing retries after unavailability",
@@ -128,6 +134,7 @@ async fn check_generated_probes(
     // Record the first conclusive observation in the current owner. Sample
     // times span at most 61 seconds, so a successful fetch stays warm.
     let mut checked_at = Some(interval.start);
+    let mut failed_at = None;
     for (index, probe) in probes.iter().enumerate() {
         let now = interval.end + probe.offset_from_expiry_ms;
         host.set_receipt_time(now).await?;
@@ -136,6 +143,7 @@ async fn check_generated_probes(
             StandingSample::Reopen => {
                 host.reopen_owner().await?;
                 checked_at = None;
+                failed_at = None;
                 true
             }
             StandingSample::ReopenWithUnavailableIssuer => {
@@ -144,12 +152,16 @@ async fn check_generated_probes(
                     .hold_next_fetch()
                     .send_issuer_reply(IssuerReply::Unavailable)?;
                 checked_at = None;
+                failed_at = Some(now);
                 false
             }
         };
-        let fetches = usize::from(checked_at.is_none());
-        if issuer_available {
+        let in_backoff = issuer_available
+            && failed_at.is_some_and(|failed| now < failed + FAILED_ISSUER_FETCH_BACKOFF_MS);
+        let fetches = usize::from(checked_at.is_none() && !in_backoff);
+        if issuer_available && !in_backoff {
             checked_at.get_or_insert(now);
+            failed_at = None;
         }
         let trusted = checked_at
             .is_some_and(|checked| interval.contains(&checked) && interval.contains(&now));

@@ -75,7 +75,7 @@ async fn check_revoke(scenario: RevokeScenario) -> ConformanceResult<()> {
         };
         let machine_url = fixture.url(fixture.organization_id.as_str());
         let person_url = format!(
-            "{}/person-link",
+            "{}/ws/web",
             machine_url
                 .strip_suffix("/link")
                 .ok_or("machine route fixture")?

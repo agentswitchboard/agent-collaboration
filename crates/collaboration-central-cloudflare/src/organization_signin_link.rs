@@ -1,9 +1,10 @@
 //! Private Worker entry and routing to the organization's modern central object.
 
-use collaboration_central_core::{
-    identity_contract::AUTHORIZATION_REVISIONS_ROUTE, person_request::AdminRoute,
-};
+use collaboration_central_core::identity_contract::AUTHORIZATION_REVISIONS_ROUTE;
 use fleet_contracts::{ORGANIZATION_STATEMENT_DIGEST_ROUTE, PROVISION_ORGANIZATION_ROUTE};
+
+/// The `x-central-entry` value of a request the private sign-in entry built.
+pub(crate) const PRIVATE_SIGNIN_ENTRY: &str = "private-signin";
 
 pub(crate) fn is_signin_path(path: &str) -> bool {
     [
@@ -12,11 +13,6 @@ pub(crate) fn is_signin_path(path: &str) -> bool {
         AUTHORIZATION_REVISIONS_ROUTE,
         "/internal/device-login-decisions",
         "/internal/machine-token-decisions",
-        AdminRoute::CreateWorkspace.path(),
-        AdminRoute::WorkspaceLookup.path(),
-        AdminRoute::ListWorkspaces.path(),
-        AdminRoute::ReadChangeRecords.path(),
-        AdminRoute::RevokeMachineEnrollment.path(),
     ]
     .contains(&path)
 }
@@ -40,6 +36,14 @@ mod private_entry {
         organization_id: OrganizationId,
     }
 
+    /// An empty refusal of a request whose body was never read; the peer must
+    /// not reuse the connection.
+    fn refused_unread(status: u16) -> Result<Response> {
+        let headers = worker::Headers::new();
+        headers.set("connection", "close")?;
+        Ok(Response::empty()?.with_status(status).with_headers(headers))
+    }
+
     #[event(fetch)]
     pub async fn main(request: Request, env: Env, _context: Context) -> Result<Response> {
         let response = forward(request, &env).await?;
@@ -50,17 +54,21 @@ mod private_entry {
     }
 
     async fn forward(request: Request, env: &Env) -> Result<Response> {
+        // Route and method are judged before any body is read, so no caller can
+        // make the entry buffer a 2 MiB upload it will refuse.
+        if !is_signin_path(&request.path()) {
+            return refused_unread(404);
+        }
+        if request.method() != worker::Method::Post {
+            return refused_unread(405);
+        }
         let request: worker::HttpRequest = request.try_into()?;
         let (mut parts, body) = request.into_parts();
         let body = match http_body::complete(body).await? {
             http_body::BodyCompletion::Complete(body) => body,
             http_body::BodyCompletion::OverLimit => return http_body::over_limit(),
         };
-        if !is_signin_path(parts.uri.path()) {
-            return Response::empty().map(|response| response.with_status(404));
-        }
-        // Completion above has already enforced the upload bound. Preserve these
-        // exact bytes when forwarding DPoP's signed request intent.
+        // Completion above has already enforced the upload bound.
         let bytes = axum::body::to_bytes(body, usize::MAX)
             .await
             .map_err(|_| worker::Error::RustError("sign-in body unavailable".into()))?;
@@ -72,6 +80,11 @@ mod private_entry {
             Ok(stub) => stub,
             Err(_) => return Response::empty().map(|response| response.with_status(503)),
         };
+        // Overwrites any caller-supplied value: only this entry speaks for sign-in.
+        parts.headers.insert(
+            crate::workspace_link_entry::ENTRY_HEADER,
+            http::HeaderValue::from_static(super::PRIVATE_SIGNIN_ENTRY),
+        );
         parts.headers.insert(
             "x-central-object-address",
             http::HeaderValue::from_str(&serde_json::to_string(&address)?)

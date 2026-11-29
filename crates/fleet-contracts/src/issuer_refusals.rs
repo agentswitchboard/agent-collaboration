@@ -9,6 +9,8 @@ pub enum IssuerKeysUnavailable {
     MalformedKeySet,
     #[error("the issuer key cache is unavailable")]
     CacheUnavailable,
+    #[error("the issuer key refresh is throttled")]
+    RefreshThrottled,
     #[error("the receiver's key-cache clock is unavailable")]
     InvalidClock,
 }

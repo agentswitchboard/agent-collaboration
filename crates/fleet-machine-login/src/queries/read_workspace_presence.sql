@@ -1,1 +1,1 @@
-SELECT workspace_id FROM directory_workspaces WHERE workspace_id=?
+SELECT workspace_id,state FROM directory_workspaces WHERE workspace_id=?

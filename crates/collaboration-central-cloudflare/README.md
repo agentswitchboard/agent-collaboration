@@ -55,10 +55,29 @@ worker-build crates/collaboration-central-cloudflare --profile worker-release --
 node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link
 ```
 
-Trust settings belong to the public central object: `CENTRAL_SIGN_IN_ISSUER`,
+Trust settings belong to the public Worker and its central object: `CENTRAL_SIGN_IN_ISSUER`,
 `CENTRAL_SIGN_IN_AUDIENCE`, `CENTRAL_ADMIN_AUDIENCE`, `CENTRAL_MACHINE_AUDIENCE`,
-`CENTRAL_PUBLIC_ORIGIN`, `CENTRAL_PERSON_LINK_AUDIENCE` for person links, and
-`CENTRAL_SIGN_IN_SERVICE_ID` for person admin calls.
+`CENTRAL_WEB_LINK_AUDIENCE` and `CENTRAL_CLI_LINK_AUDIENCE` for the person bearers of
+`/ws/web` and `/ws/cli`, `CENTRAL_ALLOWED_WEB_ORIGIN` (the Sign-in web app's canonical
+origin, the only `Origin` `/ws/web` admits; it never falls back to
+`CENTRAL_PUBLIC_ORIGIN`), `CENTRAL_PUBLIC_ORIGIN`, and `CENTRAL_SIGN_IN_SERVICE_ID` for
+person admin calls. Once any is set all are required; the five audiences must be
+pairwise distinct. The retired `CENTRAL_PERSON_LINK_AUDIENCE` is refused as invalid
+configuration, so every link answers 503.
+
+The public Worker is the front door of `GET /v1/organizations/{organization}/ws/web`,
+`/ws/cli` and `/link` (`/person-link` is gone and answers 404). Before it addresses any
+Durable Object it refuses, with an empty body: a query string (400); a non-upgrade
+(405, or 426 on `/link`); missing or unusable trust (503); a wrong `Origin` (403: `/ws/web`
+requires exactly the allowed web origin, `/ws/cli` and `/link` refuse any); and a bearer
+that is absent, carried the wrong way (`Sec-WebSocket-Protocol: switchboard.v1,
+bearer.<jwt>` on the person routes, `Authorization: Bearer` on `/link`), forged, expired,
+for another audience or for another organization (401). It verifies against an
+isolate-wide issuer key cache. A passing request is rebuilt from an allowlist of headers
+with `x-central-entry: public-ws`; the private sign-in entry marks its requests
+`x-central-entry: private-signin`, and the central object refuses a route whose entry is
+wrong. The object repeats every check, records the bearer's `jti` as used, and answers
+`101` naming only `switchboard.v1`.
 The storage Worker requires the `SIGN_IN_KEYS` service binding to Sign-in's
 `SignInJwks` entrypoint. Deploy that entrypoint before switching Central.
 The runtime verifies organization stamps and person proofs with its injected clock,

@@ -1,5 +1,5 @@
 //! A route-level oracle shared by the Tokio and workerd Hegel suites.
-use super::{ConformanceResult, OWNER, Person, SESSION, fresh_request_id};
+use super::{ConformanceResult, OWNER, Person, fresh_request_id};
 use serde_json::{Value, json};
 
 mod owning_rows;
@@ -7,7 +7,6 @@ use owning_rows::{AuditChange, EnrollmentStatus, ExpectedRows};
 
 const DEVICE: &str = "/internal/device-login-decisions";
 const TOKEN: &str = "/internal/machine-token-decisions";
-const REVOKE: &str = super::revocation_journey::REVOKE_MACHINE;
 const REVISIONS: &str = "/internal/organization-authorization-revisions";
 const WRONG_CLIENT: &str = "019f0000-0000-7000-8000-00000000ee00";
 const WORKING_REQUEST: &str = "019f0000-0000-7000-8000-00000000ee01";
@@ -31,14 +30,24 @@ pub trait MachineLifecycleHost {
     async fn rows(&self, sql: &'static str) -> ConformanceResult<Vec<Value>>;
     async fn advance(&self, millis: u64) -> ConformanceResult<()>;
     async fn reopen(&mut self) -> ConformanceResult<()>;
+    /// `person` revokes `enrollment` with one typed call carrying `operation` on
+    /// a fresh person link; returns the call's answer.
+    async fn revoke(
+        &self,
+        person: &Person,
+        enrollment: &str,
+        operation: &str,
+    ) -> ConformanceResult<Value>;
+    /// As `revoke`, while `machine` holds a live link under `bearer`; the host
+    /// also proves that link closes with Revoked.
     async fn revoke_and_observe_close(
         &self,
         machine: &str,
         bearer: &str,
-        path: &'static str,
-        body: &Value,
-        headers: &[(&'static str, String)],
-    ) -> ConformanceResult<(u16, Value)>;
+        person: &Person,
+        enrollment: &str,
+        operation: &str,
+    ) -> ConformanceResult<Value>;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -140,7 +149,7 @@ impl MachineLifecycleTrace {
         );
         expected.assert_stored(host).await?;
 
-        let (revoked, stale_jti) = match order {
+        let (revoked, stale_revocation) = match order {
             GrantRevokeOrder::GrantThenRevoke => {
                 self.activate(host, &successor, Some(&working)).await?;
                 expected.machine = json!([[self.machine, "enrolled", 2, "Expiring"]]);
@@ -171,8 +180,7 @@ impl MachineLifecycleTrace {
                 );
                 expected.assert_stored(host).await?;
 
-                let stale_revoke = self.signed_revocation(host, &working)?;
-                stale_revoke.reserve_on(&mut expected);
+                let stale_revoke = self.owner_revocation(host, &working)?;
                 stale_revoke.send(host, "alreadyEnded").await?;
                 expected.assert_stored(host).await?;
                 (&successor, Some(stale_revoke))
@@ -180,8 +188,7 @@ impl MachineLifecycleTrace {
             GrantRevokeOrder::RevokeThenGrant => (&working, None),
         };
 
-        let revoke = self.signed_revocation(host, revoked)?;
-        revoke.reserve_on(&mut expected);
+        let revoke = self.owner_revocation(host, revoked)?;
         let granted_at = match order {
             GrantRevokeOrder::GrantThenRevoke => now.div_euclid(1000),
             GrantRevokeOrder::RevokeThenGrant => {
@@ -196,9 +203,15 @@ impl MachineLifecycleTrace {
             granted_at + 600,
         )?;
         let applied = host
-            .revoke_and_observe_close(self.machine, &bearer, REVOKE, &revoke.body, &revoke.headers)
+            .revoke_and_observe_close(
+                self.machine,
+                &bearer,
+                &revoke.owner,
+                &revoke.enrollment,
+                &revoke.operation,
+            )
             .await?;
-        assert_eq!(applied, (200, json!({"result":"revoked"})));
+        assert_eq!(applied, json!({"result":"revoked"}));
         let (generation, base) = match order {
             GrantRevokeOrder::GrantThenRevoke => (3, 1),
             GrantRevokeOrder::RevokeThenGrant => (2, 0),
@@ -213,7 +226,7 @@ impl MachineLifecycleTrace {
             },
         );
         expected.record(
-            &revoke.jti,
+            &revoke.audit_key,
             AuditChange::Revoked(&revoked.enrollment),
             "machine:revoke",
             now,
@@ -222,7 +235,7 @@ impl MachineLifecycleTrace {
         // rows themselves have no order beyond their machine/workspace key.
         for workspace in [first, second] {
             expected.record(
-                &revoke.jti,
+                &revoke.audit_key,
                 AuditChange::Allowance {
                     machine: self.machine,
                     workspace,
@@ -232,7 +245,8 @@ impl MachineLifecycleTrace {
                 now,
             );
         }
-        expected.allowances = self.allowance_rows("withdrawn", &revoke.jti, &revoke.jti);
+        expected.allowances =
+            self.allowance_rows("withdrawn", &revoke.audit_key, &revoke.audit_key);
         expected.assert_stored(host).await?;
 
         if matches!(order, GrantRevokeOrder::RevokeThenGrant) {
@@ -249,9 +263,9 @@ impl MachineLifecycleTrace {
 
         self.probe(host, &successor, &expected, ReplayProbe::Reopen)
             .await?;
-        revoke.assert_reused(host).await?;
-        if let Some(stale_revoke) = stale_jti {
-            stale_revoke.assert_reused(host).await?;
+        revoke.assert_repeat_ended(host, &expected).await?;
+        if let Some(stale_revoke) = stale_revocation {
+            stale_revoke.assert_repeat_ended(host, &expected).await?;
         }
         for &probe in self.replay_probes.iter().rev() {
             self.probe(host, &successor, &expected, probe).await?;
@@ -285,7 +299,6 @@ impl MachineLifecycleTrace {
                 "person"
             ])],
             audit: Vec::new(),
-            proofs: Vec::new(),
         };
         let working = self
             .approve(host, WORKING_REQUEST, "Working", &[first], start + 600)
@@ -515,70 +528,59 @@ impl MachineLifecycleTrace {
         Ok(())
     }
 
-    fn signed_revocation(
+    fn owner_revocation(
         &self,
         host: &impl MachineLifecycleHost,
         approval: &Approval,
-    ) -> ConformanceResult<SignedRevocation> {
+    ) -> ConformanceResult<OwnerRevocation> {
         let now = host.now_millis().div_euclid(1000);
         let mut owner = Person::owner(self.organization, now)?;
         owner.permissions = vec!["machine:revoke".to_owned()];
-        let jti = fresh_request_id(now)?;
-        let intent = json!({
-            "v": 1, "operation": "RevokeMachineEnrollment", "organization": self.organization,
-            "target": approval.enrollment, "operationId": null,
-            "params": {"actor": OWNER, "secondFactorAt": owner.second_factor_at},
-        });
-        let headers = owner.headers(REVOKE, &intent, &jti, now)?;
-        let proof_row = json!([
-            jti,
-            self.organization,
-            (now - 1) * 1000,
-            null,
-            OWNER,
-            SESSION,
-            super::sha256_url(super::canonical(&intent).as_bytes()),
-        ]);
-        Ok(SignedRevocation {
-            body: json!({"organizationId": self.organization, "enrollmentId": approval.enrollment}),
-            headers,
-            jti,
-            proof_row,
+        let operation = fresh_request_id(now)?;
+        Ok(OwnerRevocation {
+            audit_key: format!("personLink:{operation}"),
+            owner,
+            enrollment: approval.enrollment.clone(),
+            operation,
         })
     }
 }
 
-struct SignedRevocation {
-    body: Value,
-    headers: Vec<(&'static str, String)>,
-    jti: String,
-    proof_row: Value,
+/// One owner revocation as a typed person-link call; its audit records are
+/// keyed by the call's operation id.
+struct OwnerRevocation {
+    owner: Person,
+    enrollment: String,
+    operation: String,
+    audit_key: String,
 }
 
-impl SignedRevocation {
-    fn reserve_on(&self, expected: &mut ExpectedRows) {
-        expected.proofs.push(self.proof_row.clone());
-    }
-
+impl OwnerRevocation {
     async fn send(
         &self,
         host: &impl MachineLifecycleHost,
         expected: &str,
     ) -> ConformanceResult<()> {
         assert_eq!(
-            host.post(REVOKE, &self.body, &self.headers).await?,
-            (200, json!({"result":expected}))
+            host.revoke(&self.owner, &self.enrollment, &self.operation)
+                .await?,
+            json!({"result":expected})
         );
         Ok(())
     }
 
-    async fn assert_reused(&self, host: &impl MachineLifecycleHost) -> ConformanceResult<()> {
+    async fn assert_repeat_ended(
+        &self,
+        host: &impl MachineLifecycleHost,
+        expected: &ExpectedRows,
+    ) -> ConformanceResult<()> {
         assert_eq!(
-            host.post(REVOKE, &self.body, &self.headers).await?,
-            (401, Value::Null),
-            "a byte-identical proof may not revoke again, including after owning reopen"
+            host.revoke(&self.owner, &self.enrollment, &self.operation)
+                .await?,
+            json!({"result":"alreadyEnded"}),
+            "a repeated operation may not revoke again, including after owning reopen"
         );
-        Ok(())
+        expected.assert_stored(host).await
     }
 }
 

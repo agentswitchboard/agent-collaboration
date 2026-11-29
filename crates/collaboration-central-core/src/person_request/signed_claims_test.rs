@@ -1,8 +1,8 @@
-use super::{PersonClaims, PersonTokenHeader, ProofClaims, ProofHeader};
+use super::{PersonClaims, PersonTokenHeader};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-pub(crate) fn signed_claims_specimens() -> [(&'static str, Value, Value, Value); 4] {
+pub(crate) fn signed_claims_specimens() -> [(&'static str, Value, Value, Value); 2] {
     let person_header = json!({"alg": "EdDSA", "kid": "stamp-a", "typ": "at+jwt"});
     let accepted_person_header = json!({"alg": "EdDSA", "kid": "stamp-a"});
     let mut wrong_person_header = accepted_person_header.clone();
@@ -19,23 +19,6 @@ pub(crate) fn signed_claims_specimens() -> [(&'static str, Value, Value, Value);
     let mut wrong_person_claims = accepted_person_claims.clone();
     wrong_person_claims["person_revision"] = json!("4");
 
-    let proof_header = json!({
-        "typ": "dpop+jwt",
-        "alg": "ES256",
-        "jwk": {
-            "kty": "EC",
-            "crv": "P-256",
-            "x": "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY",
-            "y": "T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
-        }
-    });
-    let mut wrong_proof_header = proof_header.clone();
-    wrong_proof_header["jwk"]["d"] = json!("unexpected-private-member");
-
-    let proof_claims = proof_claims_json();
-    let mut wrong_proof_claims = proof_claims.clone();
-    wrong_proof_claims["intent"] = json!(false);
-
     [
         specimen::<PersonTokenHeader>(
             "PersonTokenHeader",
@@ -48,18 +31,6 @@ pub(crate) fn signed_claims_specimens() -> [(&'static str, Value, Value, Value);
             person_claims,
             accepted_person_claims,
             wrong_person_claims,
-        ),
-        specimen::<ProofHeader>(
-            "ProofHeader",
-            proof_header.clone(),
-            proof_header,
-            wrong_proof_header,
-        ),
-        specimen::<ProofClaims>(
-            "ProofClaims",
-            proof_claims.clone(),
-            proof_claims,
-            wrong_proof_claims,
         ),
     ]
 }
@@ -109,17 +80,6 @@ fn person_claims_json() -> Value {
     })
 }
 
-fn proof_claims_json() -> Value {
-    json!({
-        "jti": "019f0000-0000-7000-8000-00000000d207",
-        "htm": "POST",
-        "htu": "https://central.example/organization-admin/v1/workspace-lookup",
-        "iat": 1_900_000_000,
-        "ath": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        "intent": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-    })
-}
-
 #[test]
 fn signed_claims_decode_only_exact_nonnegative_timestamps_and_positive_revisions() {
     const LAST_EXACT: i64 = 9_007_199_254_740_991;
@@ -154,13 +114,5 @@ fn signed_claims_decode_only_exact_nonnegative_timestamps_and_positive_revisions
         let mut claims = person_claims_json();
         claims[field] = json!(0);
         assert!(serde_json::from_value::<PersonClaims>(claims).is_err());
-    }
-
-    let mut proof = proof_claims_json();
-    proof["iat"] = json!(LAST_EXACT);
-    assert!(serde_json::from_value::<ProofClaims>(proof.clone()).is_ok());
-    for rejected in [-1, FIRST_UNSAFE, i64::MAX] {
-        proof["iat"] = json!(rejected);
-        assert!(serde_json::from_value::<ProofClaims>(proof.clone()).is_err());
     }
 }

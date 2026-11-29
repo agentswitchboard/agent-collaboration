@@ -270,7 +270,7 @@ async fn load_approval_allowances(
 ) -> Result<(), StoreFailure> {
     let mut selected = BTreeMap::new();
     for workspace in workspaces {
-        if selected.contains_key(workspace) || facts.missing_workspaces.contains(workspace) {
+        if selected.contains_key(workspace) || facts.unavailable_workspaces.contains(workspace) {
             continue;
         }
         let rows = host
@@ -280,14 +280,15 @@ async fn load_approval_allowances(
                 workspace.as_str()
             ))
             .await?;
-        if only_row(
+        // Central owns workspace state: only an active workspace of this
+        // organization can be allowed.
+        let presence = only_row(
             &rows,
             |rows, row| StoredWorkspacePresence::from_store(rows, row)?.decode(),
             "directory_workspaces.workspace_id",
-        )?
-        .is_none()
-        {
-            facts.missing_workspaces.push(workspace.clone());
+        )?;
+        if !matches!(presence, Some((_, message_board::WorkspaceState::Active))) {
+            facts.unavailable_workspaces.push(workspace.clone());
         } else {
             let pair = match &facts.machine {
                 Some(_) => read_allowance(host, machine_id, workspace).await?,

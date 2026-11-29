@@ -25,7 +25,7 @@ use collaboration_central_conformance::{
     approval_provider_scenarios::{ProviderAsk, create_bound, provider_raise},
     signin_fixtures::{
         ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person, SESSION, fresh_request_id,
-        person_link::person_link_bearer,
+        person_link::{LinkRoute, client_link_bearer},
     },
 };
 use collaboration_central_tokio::test_support::{
@@ -85,7 +85,7 @@ impl Fixture {
             let mut person = Person::owner(ORGANIZATION, now).unwrap();
             person.second_factor_at = None;
             configure(&mut person);
-            person_link_bearer(&person, now, 300, 600).unwrap()
+            client_link_bearer(&person, LinkRoute::Cli, now, 300, 600).unwrap()
         })
         .await;
         Self { central, signin }

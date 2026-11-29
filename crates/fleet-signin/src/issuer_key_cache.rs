@@ -10,6 +10,7 @@ use state_machine_core::{
 use std::{collections::BTreeSet, sync::Mutex};
 
 const MAXIMUM_KEY_AGE_SECONDS: u64 = 300;
+pub(crate) const FORCED_REFRESH_COOLDOWN_MS: i64 = 30_000;
 
 #[derive(Clone)]
 pub(crate) struct IssuerVerificationKey {
@@ -27,6 +28,12 @@ impl IssuerVerificationKey {
 #[derive(Clone)]
 pub(crate) struct IssuerKeySet {
     keys: Vec<IssuerVerificationKey>,
+}
+
+pub(crate) struct IssuerKeyFetch {
+    pub(crate) source: String,
+    pub(crate) started_at: DateTime<Utc>,
+    pub(crate) outcome: Option<Result<(), (DateTime<Utc>, IssuerKeysUnavailable)>>,
 }
 
 // This is a projection of the provider-owned public JWK envelope. Registered
@@ -106,6 +113,10 @@ impl IssuerKeySet {
 #[derive(Default)]
 pub struct IssuerKeyCache {
     cached: Mutex<IssuerCacheState>,
+    /// Held for the length of one fetch, so concurrent misses share it.
+    refresh: futures_util::lock::Mutex<Option<IssuerKeyFetch>>,
+    /// Fetches finished, successful or not; a waiter that sees it move reuses the result.
+    finished_fetches: std::sync::atomic::AtomicU64,
     #[cfg(feature = "test-support")]
     unavailable: Mutex<Option<IssuerCacheOperation>>,
 }
@@ -119,10 +130,22 @@ pub enum IssuerCacheOperation {
 }
 
 #[derive(Clone)]
-struct CachedIssuerKeys {
+pub(crate) struct CachedIssuerKeys {
     source: String,
     keys: IssuerKeySet,
     expires_at: DateTime<Utc>,
+    zero_age: bool,
+}
+
+impl CachedIssuerKeys {
+    pub(crate) fn key(&self, key_id: &IssuerKeyId) -> Option<&IssuerVerificationKey> {
+        self.keys.key(key_id)
+    }
+
+    /// These keys spend their entire fallback lifetime inside the refresh cooldown.
+    pub(crate) fn allows_refresh_on_miss(&self) -> bool {
+        !self.zero_age
+    }
 }
 
 #[derive(Clone, Default)]
@@ -222,7 +245,7 @@ impl IssuerKeyCache {
         &self,
         configured_source: &str,
         now: DateTime<Utc>,
-    ) -> Result<Option<IssuerKeySet>, IssuerKeysUnavailable> {
+    ) -> Result<Option<CachedIssuerKeys>, IssuerKeysUnavailable> {
         #[cfg(feature = "test-support")]
         self.take_unavailable(IssuerCacheOperation::Read)?;
         let cached = self
@@ -233,10 +256,29 @@ impl IssuerKeyCache {
             IssuerCacheState::Retained(entry)
                 if entry.source == configured_source && now < entry.expires_at =>
             {
-                Ok(Some(entry.keys.clone()))
+                Ok(Some(entry.clone()))
             }
             IssuerCacheState::Empty | IssuerCacheState::Retained(_) => Ok(None),
         }
+    }
+
+    /// The number of fetches finished so far; read it before waiting for the flight.
+    pub(crate) fn finished_fetches(&self) -> u64 {
+        self.finished_fetches
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Waits until no other caller is fetching, then holds the flight.
+    pub(crate) async fn enter_refresh(
+        &self,
+    ) -> futures_util::lock::MutexGuard<'_, Option<IssuerKeyFetch>> {
+        self.refresh.lock().await
+    }
+
+    /// Called by the flight holder once its fetch has an outcome.
+    pub(crate) fn finish_fetch(&self) {
+        self.finished_fetches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub(crate) fn remember(
@@ -256,10 +298,15 @@ impl IssuerKeyCache {
             })
             .unwrap_or(MAXIMUM_KEY_AGE_SECONDS)
             .min(MAXIMUM_KEY_AGE_SECONDS);
-        let expires_at = received_at
-            .checked_add_signed(chrono::TimeDelta::seconds(
+        let retention = if max_age == 0 {
+            chrono::TimeDelta::milliseconds(FORCED_REFRESH_COOLDOWN_MS)
+        } else {
+            chrono::TimeDelta::seconds(
                 i64::try_from(max_age).map_err(|_| IssuerKeysUnavailable::CacheUnavailable)?,
-            ))
+            )
+        };
+        let expires_at = received_at
+            .checked_add_signed(retention)
             .ok_or(IssuerKeysUnavailable::CacheUnavailable)?;
         #[cfg(feature = "test-support")]
         self.take_unavailable(IssuerCacheOperation::Remember)?;
@@ -273,6 +320,7 @@ impl IssuerKeyCache {
                 source: configured_source,
                 keys: keys.clone(),
                 expires_at,
+                zero_age: max_age == 0,
             }),
         )
         .map_err(|_| IssuerKeysUnavailable::CacheUnavailable)?;

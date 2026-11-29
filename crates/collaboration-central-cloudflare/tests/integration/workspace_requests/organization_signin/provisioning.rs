@@ -230,7 +230,9 @@ async fn warm_key_refresh_boundary_rechecks_stored_and_incoming_stamps() {
         .0,
         422
     );
-    assert_eq!((warmed, inside_fetches, f.keys.fetches()), (1, 1, 3));
+    // The expired set is refetched once. C1: that set lacks the stored stamp's
+    // kid too, but a forced refresh waits 30 seconds after the last fetch.
+    assert_eq!((warmed, inside_fetches, f.keys.fetches()), (1, 1, 2));
     let other = "019f0000-0000-7000-8000-00000000d299";
     f.host.central(&other.to_owned().try_into().unwrap()).await;
     assert_eq!(
@@ -439,7 +441,7 @@ async fn expired_after_cold_reset_and_foreign_stored_stamps_refuse_without_rewri
             f.post(REVISIONS, &org_revision(1, "active")).await,
             (503, serde_json::Value::Null)
         );
-        assert_eq!(f.records(&f.owner()).await, (503, serde_json::Value::Null));
+        assert_eq!(f.device_approval().await, (503, serde_json::Value::Null));
         let after: Result<ReadOutcome, StoreFailure> =
             runtime.control("raw-read", &snapshot()).await.unwrap();
         assert!(

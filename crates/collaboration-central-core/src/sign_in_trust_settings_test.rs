@@ -6,7 +6,9 @@ fn machine_audience_preserves_the_deployments_exact_d08_address() {
         issuer: "https://signin.example.invalid".into(),
         audience: "identity".into(),
         admin_audience: "admin".into(),
-        person_link_audience: None,
+        web_link_audience: "web".into(),
+        cli_link_audience: "cli".into(),
+        allowed_web_origin: "https://signin.example.invalid".into(),
         machine_audience: String::new(),
         public_origin: "https://central.example.invalid".into(),
         jwks_url: "https://signin.example.invalid/api/auth/jwks".into(),
@@ -37,5 +39,59 @@ fn machine_audience_preserves_the_deployments_exact_d08_address() {
     ] {
         settings.machine_audience = address.into();
         assert!(!settings.machine_audience_is_valid(), "{address}");
+    }
+}
+
+fn link_settings() -> SignInTrustSettings {
+    SignInTrustSettings {
+        issuer: "https://signin.example.invalid".into(),
+        audience: "identity".into(),
+        admin_audience: "admin".into(),
+        web_link_audience: "web".into(),
+        cli_link_audience: "cli".into(),
+        allowed_web_origin: "https://signin.example.invalid".into(),
+        machine_audience: "https://central.example.invalid/machine".into(),
+        public_origin: "https://central.example.invalid".into(),
+        jwks_url: "https://signin.example.invalid/api/auth/jwks".into(),
+        service_id: None,
+    }
+}
+
+#[test]
+fn every_pair_of_the_five_audiences_must_differ() {
+    assert!(link_settings().link_trust_is_valid());
+    let fields: [fn(&mut SignInTrustSettings) -> &mut String; 5] = [
+        |settings| &mut settings.audience,
+        |settings| &mut settings.admin_audience,
+        |settings| &mut settings.machine_audience,
+        |settings| &mut settings.web_link_audience,
+        |settings| &mut settings.cli_link_audience,
+    ];
+    for (index, first) in fields.iter().enumerate() {
+        for second in fields.iter().skip(index + 1) {
+            let mut settings = link_settings();
+            let shared = first(&mut settings).clone();
+            *second(&mut settings) = shared;
+            assert!(!settings.audiences_are_distinct());
+            assert!(!settings.link_trust_is_valid());
+        }
+        let mut empty = link_settings();
+        first(&mut empty).clear();
+        assert!(!empty.audiences_are_distinct());
+    }
+}
+
+#[test]
+fn the_allowed_web_origin_is_canonical_and_never_central_itself_by_default() {
+    for origin in [
+        "",
+        "null",
+        "https://signin.example.invalid/",
+        "https://SIGNIN.example.invalid",
+        "https://signin.example.invalid:443",
+    ] {
+        let mut settings = link_settings();
+        settings.allowed_web_origin = origin.into();
+        assert!(!settings.link_trust_is_valid(), "{origin}");
     }
 }

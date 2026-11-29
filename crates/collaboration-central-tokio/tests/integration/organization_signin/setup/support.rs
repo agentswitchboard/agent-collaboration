@@ -1,30 +1,34 @@
-//! Shared real-route setup inputs and opaque owning-row comparisons.
+//! Shared person-link create calls and opaque owning-row comparisons.
 pub(super) use super::super::support::*;
 use central_storage::SqlValue;
 use serde_json::{Value, json};
 
-pub(super) fn body(operation: &str, name: &str, description: &str) -> Value {
-    json!({"organizationId":A,"operationId":operation,"name":name,"description":description})
-}
-pub(super) fn intent(operation: &str, name: &str, description: &str) -> Value {
-    json!({"v":1,"operation":"CreateWorkspace","organization":A,"target":A,"operationId":operation,"params":{"name":name,"description":description}})
-}
+/// One person-link create; returns its answered body.
 pub(super) async fn create(
     f: &Fixture,
     person: &signed::Person,
     operation: &str,
     name: &str,
     description: &str,
-) -> Result<Reply> {
-    f.person(
-        signed::CREATE,
-        &body(operation, name, description),
+) -> Result<Value> {
+    f.person_answer(
         person,
-        &intent(operation, name, description),
-        &signed::fresh_request_id(f.clock_time())?,
+        "createOrganizationWorkspace",
+        json!({"operationId":operation,"name":name,"description":description}),
     )
     .await
 }
+/// The created answer for `operation`.
+pub(super) fn created(operation: &str, name: &str, description: &str) -> Value {
+    json!({"result":"created","workspace":{
+        "workspaceId":operation,"name":name,"description":description,"state":"active"
+    }})
+}
+/// A create refusal of `kind`.
+pub(super) fn refused(kind: &str) -> Value {
+    json!({"result":"refused","reason":{"kind":kind}})
+}
+
 pub(super) async fn durable_effects(f: &Fixture) -> Result<Vec<Vec<Vec<SqlValue>>>> {
     let mut rows = vec![];
     for sql in [

@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 mod approval_case_registration;
 #[cfg(feature = "session-link-test-support")]
 mod approval_harness;
-mod removed_approval_routes;
-pub use removed_approval_routes::check_removed_approval_routes;
+mod removed_private_routes;
+pub use removed_private_routes::check_removed_private_routes;
+#[cfg(feature = "session-link-test-support")]
+pub use removed_private_routes::check_websocket_route_absent;
 #[cfg(feature = "session-link-test-support")]
 pub mod approval_routes;
 #[cfg(feature = "session-link-test-support")]
@@ -28,19 +30,23 @@ mod one_id_vectors;
 pub mod person_approval_races;
 mod person_requests;
 pub use one_id_vectors::check_machine_identity_vectors;
-mod revocation_journey;
+#[cfg(feature = "session-link-test-support")]
+pub use person_link::RevocationJourney;
 pub use person_requests::{
-    CREATE, LIST_WORKSPACES, LOOKUP, MEMBER, MEMBER_SUBJECT, ORGANIZATION, OWNER, OWNER_SUBJECT,
-    POLICY, Person, ProofKey, RECORDS, SESSION, canonical, create_body, create_intent,
-    fresh_request_id, list_workspaces_body, list_workspaces_intent, lookup_intent, records_intent,
-    sha256_url,
+    MEMBER, MEMBER_SUBJECT, ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person, ProofKey, SESSION,
+    canonical, fresh_request_id, sha256_url,
 };
-pub use revocation_journey::RevocationJourney;
 
 pub const ISSUER: &str = "https://sign-in.example.invalid";
 pub const AUDIENCE: &str = "https://central.example.invalid/identity";
 pub const ADMIN_AUDIENCE: &str = "https://central.example.invalid/admin";
 pub const PUBLIC_ORIGIN: &str = "https://central.example.invalid";
+/// Audience of the person bearer for central's `/ws/web` route.
+pub const WEB_LINK_AUDIENCE: &str = "https://sign-in.example.invalid/audiences/central-ws-web";
+/// Audience of the person bearer for central's `/ws/cli` route.
+pub const CLI_LINK_AUDIENCE: &str = "https://sign-in.example.invalid/audiences/central-ws-cli";
+/// The Sign-in web app's origin: the one `Origin` central's `/ws/web` admits.
+pub const ALLOWED_WEB_ORIGIN: &str = ISSUER;
 /// The historical B2 assertion time; scenarios may supply another sample.
 pub const NOW_SECONDS: i64 = 1_900_000_000;
 /// 120 days, the owner's statement lifetime.

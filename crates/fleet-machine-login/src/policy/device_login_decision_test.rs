@@ -195,7 +195,7 @@ fn approval_replays_original_workspace_order_and_duplicates_across_enrollment_st
         let mut facts = empty_facts();
         facts.organization_has_enrollment = true;
         facts.prior_approval = Some(earlier.clone());
-        facts.missing_workspaces = vec![workspace(99)];
+        facts.unavailable_workspaces = vec![workspace(99)];
         let ids = CountingIds::new();
         let plan = decide_device_login(&request, &facts, NOW_MS, time(NOW_MS), &ids).unwrap();
         assert_eq!(
@@ -417,7 +417,7 @@ fn first_machine_exemption_and_later_machine_factor_boundaries_are_preserved() {
 #[test]
 fn unknown_workspace_refuses_without_a_plan_or_minted_ids() {
     let mut facts = empty_facts();
-    facts.missing_workspaces = vec![workspace(50)];
+    facts.unavailable_workspaces = vec![workspace(50)];
     let ids = CountingIds::new();
     assert_eq!(
         decide_device_login(&approval(), &facts, NOW_MS, time(NOW_MS), &ids).unwrap(),

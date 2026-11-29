@@ -3,7 +3,7 @@
 use crate::sign_in_crypto::{NativeEd25519, NativeEs256};
 use collaboration_central_core::{
     SignInTrustSettings,
-    organization_authority::{SignInVerification, SignInVerifiers},
+    organization_authority::{PersonLinkAudiences, SignInVerification, SignInVerifiers},
     person_request::{PersonRequestPolicy, PersonRequestVerifier},
 };
 use fleet_identity_protocol::OrganizationId;
@@ -18,6 +18,14 @@ use fleet_signin::{
 };
 use std::sync::Arc;
 
+/// The largest issuer key document central reads; a longer body is refused.
+const MAX_JWKS_BODY_BYTES: usize = 64 * 1024;
+
+enum VerificationLifetime {
+    Organization,
+    LinkUpgrade,
+}
+
 /// The host retains one trust configuration and key cache across its org runtimes.
 pub struct NativeSignInTrust {
     settings: SignInTrustSettings,
@@ -31,10 +39,17 @@ impl NativeSignInTrust {
             settings,
             client: reqwest::Client::builder()
                 .no_proxy()
+                // The configured key URL is the only source: a redirect is a refusal.
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(10))
                 .build()?,
             cache: Arc::default(),
         })
+    }
+
+    /// The deployment's configured trust, read by the link routes before admission.
+    pub(crate) fn settings(&self) -> &SignInTrustSettings {
+        &self.settings
     }
 
     /// Bind trust to this org and the same clock its runtime uses for admission.
@@ -43,7 +58,24 @@ impl NativeSignInTrust {
         organization: OrganizationId,
         clock: Arc<dyn Clock>,
     ) -> Result<Arc<dyn SignInVerification>, InvalidStampTrust> {
-        if !self.settings.machine_audience_is_valid() {
+        self.verifiers(organization, clock, VerificationLifetime::Organization)
+    }
+
+    pub(crate) fn for_link_upgrade(
+        &self,
+        organization: OrganizationId,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Arc<dyn SignInVerification>, InvalidStampTrust> {
+        self.verifiers(organization, clock, VerificationLifetime::LinkUpgrade)
+    }
+
+    fn verifiers(
+        &self,
+        organization: OrganizationId,
+        clock: Arc<dyn Clock>,
+        lifetime: VerificationLifetime,
+    ) -> Result<Arc<dyn SignInVerification>, InvalidStampTrust> {
+        if !self.settings.link_trust_is_valid() {
             return Err(InvalidStampTrust);
         }
         let trust = FleetOrganizationStatementTrust::new(
@@ -55,6 +87,18 @@ impl NativeSignInTrust {
             client: self.client.clone(),
             source: self.settings.jwks_url.clone(),
         };
+        let signatures = || {
+            let verifier = IssuerSignatureVerifier::new(
+                NativeEd25519,
+                keys(),
+                self.cache.clone(),
+                clock.clone(),
+            );
+            match lifetime {
+                VerificationLifetime::Organization => verifier,
+                VerificationLifetime::LinkUpgrade => verifier.for_link_upgrade(),
+            }
+        };
         let statement_verifier = FleetOrganizationStatementVerifier::new(
             NativeEd25519,
             keys(),
@@ -63,7 +107,7 @@ impl NativeSignInTrust {
             trust,
         );
         let person_request_verifier = PersonRequestVerifier::new(
-            IssuerSignatureVerifier::new(NativeEd25519, keys(), self.cache.clone(), clock.clone()),
+            signatures(),
             NativeEs256,
             clock.clone(),
             PersonRequestPolicy {
@@ -73,7 +117,7 @@ impl NativeSignInTrust {
             },
         );
         let machine_token_verifier = MachineTokenVerifier::new(
-            IssuerSignatureVerifier::new(NativeEd25519, keys(), self.cache.clone(), clock.clone()),
+            signatures(),
             clock,
             MachineTokenPolicy {
                 issuer: self.settings.issuer.clone(),
@@ -86,7 +130,7 @@ impl NativeSignInTrust {
             machine_token_verifier,
             self.settings.service_id.clone(),
             &self.cache,
-            self.settings.person_link_audience.clone(),
+            PersonLinkAudiences::from_settings(&self.settings),
         )))
     }
 }
@@ -109,21 +153,34 @@ impl IssuerKeySource for NativeSignInKeys {
             .await
             .map_err(|_| KeyFetchFailure::Unreachable)?;
         let status = response.status();
-        let response = response
-            .error_for_status()
-            .map_err(|_| KeyFetchFailure::BadResponse {
+        if !status.is_success() {
+            return Err(KeyFetchFailure::BadResponse {
                 status: status.as_u16(),
-            })?;
+            });
+        }
+        let mut response = response;
         let cache_control = response
             .headers()
             .get(reqwest::header::CACHE_CONTROL)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let body = response
-            .bytes()
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_JWKS_BODY_BYTES as u64)
+        {
+            return Err(KeyFetchFailure::Unreachable);
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
             .await
             .map_err(|_| KeyFetchFailure::Unreachable)?
-            .to_vec();
+        {
+            if body.len() + chunk.len() > MAX_JWKS_BODY_BYTES {
+                return Err(KeyFetchFailure::Unreachable);
+            }
+            body.extend_from_slice(&chunk);
+        }
         Ok(RawJwks {
             body,
             cache_control,

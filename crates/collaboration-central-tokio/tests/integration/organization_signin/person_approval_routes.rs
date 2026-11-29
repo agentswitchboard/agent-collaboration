@@ -139,11 +139,11 @@ socket_approval_case!(
 );
 
 #[tokio::test]
-async fn private_entry_returns_404_for_removed_approval_routes() -> Result {
+async fn private_entry_returns_404_for_removed_private_routes() -> Result {
     let fixture = Fixture::new().await?;
     fixture.ready().await?;
     let observed =
-        collaboration_central_conformance::signin_fixtures::check_removed_approval_routes(
+        collaboration_central_conformance::signin_fixtures::check_removed_private_routes(
             &fixture.client(),
             "http://central.local",
             None,

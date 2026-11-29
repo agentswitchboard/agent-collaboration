@@ -56,7 +56,7 @@ fn issuer_keys_expire_at_the_five_minute_boundary() {
 }
 
 #[test]
-fn issuer_keys_preserve_shorter_and_zero_cache_lifetimes() {
+fn issuer_keys_preserve_short_positive_lifetimes_and_retain_zero_age_for_thirty_seconds() {
     let cache = IssuerKeyCache::default();
     cache
         .remember(
@@ -74,7 +74,8 @@ fn issuer_keys_preserve_shorter_and_zero_cache_lifetimes() {
             at(1000),
         )
         .unwrap();
-    assert!(cache.fresh(SOURCE, at(1000)).unwrap().is_none());
+    assert!(cache.fresh(SOURCE, at(30_999)).unwrap().is_some());
+    assert!(cache.fresh(SOURCE, at(31_000)).unwrap().is_none());
 }
 
 #[test]
@@ -165,7 +166,7 @@ fn the_last_valid_receipt_controls_key_bytes_and_expiry(case: hegel::TestCase) {
     for key_byte in 1..=case.draw(gs::integers::<u8>().min_value(1).max_value(32)) {
         receipt += case.draw(gs::integers::<i64>().max_value(301_000).min_value(0));
         let (header, lifetime) = match case.draw(gs::integers::<u8>().max_value(2)) {
-            0 => (Some("max-age=0"), 0),
+            0 => (Some("max-age=0"), 30_000),
             1 => (Some("max-age=2"), 2_000),
             _ => (Some("max-age=303"), 300_000),
         };

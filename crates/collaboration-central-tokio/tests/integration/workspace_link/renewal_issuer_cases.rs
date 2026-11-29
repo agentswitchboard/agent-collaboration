@@ -29,6 +29,8 @@ async fn a_renewal_whose_key_cannot_be_fetched_is_central_unavailable() -> Resul
     let (_client, _attempt, mut socket, _) = connect_client(&fixture, &fixture.token).await?;
     fixture.keys().fail_fetches();
     let token = with_uncached_key(&fixture.token)?;
+    // C1: an unknown kid forces a refresh only 30 s after the last received set.
+    fixture.clock.advance(Duration::from_secs(30))?;
 
     // Act
     send(
@@ -91,7 +93,14 @@ async fn machine_link_distinguishes_issuer_cache_outages_from_unknown_keys() -> 
         ),
         (None, None, 1, TokenRenewalRefusal::TokenRejected, 401),
     ];
+    // C1: an unknown kid forces a refresh only 30 s after the last received
+    // set, so each fetching step first moves past that cooldown.
+    let mut advanced = Duration::ZERO;
     for (arm, document, fetch_count, refusal, expected_status) in phases {
+        if fetch_count == 1 {
+            fixture.clock.advance(Duration::from_secs(30))?;
+            advanced += Duration::from_secs(30);
+        }
         let before = fixture.keys().fetches();
         if let Some(operation) = arm {
             assert!(owner.fail_next_issuer_cache(operation));
@@ -112,6 +121,10 @@ async fn machine_link_distinguishes_issuer_cache_outages_from_unknown_keys() -> 
         assert_eq!(response.status().as_u16(), expected_status);
         assert_eq!(fixture.keys().fetches(), before + fetch_count);
 
+        if fetch_count == 1 {
+            fixture.clock.advance(Duration::from_secs(30))?;
+            advanced += Duration::from_secs(30);
+        }
         let before = fixture.keys().fetches();
         if let Some(operation) = arm {
             assert!(owner.fail_next_issuer_cache(operation));
@@ -142,7 +155,9 @@ async fn machine_link_distinguishes_issuer_cache_outages_from_unknown_keys() -> 
         assert_eq!(fixture.keys().fetches(), before + fetch_count);
     }
 
-    fixture.clock.advance(Duration::from_secs(599))?;
+    fixture
+        .clock
+        .advance(Duration::from_secs(599).saturating_sub(advanced))?;
     let request = client.begin_request(
         caller()?,
         create_workspace(

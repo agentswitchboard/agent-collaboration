@@ -102,29 +102,53 @@ impl MachineLifecycleHost for MachineFixture {
         MachineFixture::reopen(self).await
     }
 
+    async fn revoke(
+        &self,
+        person: &signed::Person,
+        enrollment: &str,
+        operation: &str,
+    ) -> Result<Value> {
+        let person_url = format!(
+            "{}/v1/organizations/{ORG}/ws/web",
+            self.inner.host.public_origin()
+        );
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let answer = signed::person_link::revoke_on_person_link(
+            &client,
+            &person_url,
+            person,
+            self.now_millis().div_euclid(1000),
+            enrollment,
+            operation,
+        )
+        .await?;
+        Ok(serde_json::to_value(answer)?)
+    }
+
     async fn revoke_and_observe_close(
         &self,
         machine: &str,
         bearer: &str,
-        path: &'static str,
-        body: &Value,
-        headers: &[(&'static str, String)],
-    ) -> Result<DecisionReply> {
+        person: &signed::Person,
+        enrollment: &str,
+        operation: &str,
+    ) -> Result<Value> {
         let origin = self.inner.host.public_origin();
         let url = format!("{origin}/v1/organizations/{ORG}/link");
-        signed_revocation_with_live_link(self, &url, machine, bearer, path, body, headers).await
+        person_revocation_with_live_link(self, &url, machine, bearer, person, enrollment, operation)
+            .await
     }
 }
 
-async fn signed_revocation_with_live_link(
+async fn person_revocation_with_live_link(
     fixture: &MachineFixture,
     url: &str,
     machine: &str,
     bearer: &str,
-    path: &'static str,
-    body: &Value,
-    headers: &[(&'static str, String)],
-) -> Result<DecisionReply> {
+    person: &signed::Person,
+    enrollment: &str,
+    operation: &str,
+) -> Result<Value> {
     let client = reqwest::Client::builder().no_proxy().build()?;
     let mut socket = client
         .get(url)
@@ -143,9 +167,9 @@ async fn signed_revocation_with_live_link(
     ) {
         return Err("initial Welcome did not identify the machine".into());
     }
-    let reply = MachineLifecycleHost::post(fixture, path, body, headers).await?;
-    if reply != (200, json!({"result":"revoked"})) {
-        return Err(format!("signed revoke did not commit: {reply:?}").into());
+    let reply = MachineLifecycleHost::revoke(fixture, person, enrollment, operation).await?;
+    if reply != json!({"result":"revoked"}) {
+        return Err(format!("person-link revoke did not commit: {reply}").into());
     }
     // If the revoke observer is removed, a live link answers this with Pong
     // instead of leaving the test to wait for unsolicited traffic.
@@ -155,7 +179,9 @@ async fn signed_revocation_with_live_link(
         Some(Ok(Message::Close { code, .. }))
             if MachineLinkCloseCode::from_code(code.into()) == Some(MachineLinkCloseCode::Revoked)
     ) {
-        return Err("the signed revoke did not close the live machine link with Revoked".into());
+        return Err(
+            "the person-link revoke did not close the live machine link with Revoked".into(),
+        );
     }
     Ok(reply)
 }

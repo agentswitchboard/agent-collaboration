@@ -23,11 +23,10 @@ impl IssuerOrderHost for Fixture {
 }
 
 #[tokio::test]
-async fn issuer_retention_follows_both_completion_orders_and_keeps_the_last_success() -> Result {
+async fn concurrent_offers_share_one_issuer_fetch_and_keep_the_last_success() -> Result {
     for order in [
-        IssuerOrder::EarlierDispatchCompletesLast,
-        IssuerOrder::LaterDispatchCompletesLast,
-        IssuerOrder::MalformedCompletionArrivesLast,
+        IssuerOrder::SecondOfferReusesTheFirstFetch,
+        IssuerOrder::MalformedFirstFetchThrottlesUntilRetry,
     ] {
         let fixture = Fixture::new().await?;
         let result = prove_issuer_completion_order(&fixture, A, order).await;

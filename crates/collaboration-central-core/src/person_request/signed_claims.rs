@@ -1,6 +1,4 @@
-pub(crate) use fleet_signin::person_proof::{
-    PersonClaims, PersonTokenHeader, ProofClaims, ProofHeader,
-};
+pub(crate) use fleet_signin::person_proof::{PersonClaims, PersonTokenHeader};
 
 #[cfg(test)]
 #[path = "signed_claims_test.rs"]

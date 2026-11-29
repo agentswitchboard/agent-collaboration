@@ -4,7 +4,7 @@ use collaboration_central_conformance::fixture_link_reader::read_fixture_frame;
 use fleet_contracts::MachinePrincipal;
 
 #[tokio::test]
-async fn private_signed_revocation_commits_and_closes_the_idle_machine_link() -> Result<()> {
+async fn person_link_revocation_commits_and_closes_the_idle_machine_link() -> Result<()> {
     let fixture = start_fixture().await?;
     let result = revocation_journey(&fixture).await;
     fixture.close().await?;
@@ -23,18 +23,25 @@ async fn revocation_journey(fixture: &Fixture) -> Result<()> {
         .no_proxy()
         .unix_socket(fixture.signin_socket.clone())
         .build()?;
+    let public = fixture.client()?;
+    let person_url = fixture
+        .url(signed::ORGANIZATION)
+        .strip_suffix("/link")
+        .map(|origin| format!("{origin}/ws/web"))
+        .ok_or("machine route fixture")?;
     let revocation = signed::RevocationJourney {
-        client: &private,
-        origin: "http://localhost",
+        private_client: &private,
+        private_origin: "http://localhost",
+        person_client: &public,
+        person_url: &person_url,
         organization: signed::ORGANIZATION,
         now: signed::NOW_SECONDS,
     };
-    let mut owner = revocation.prepare().await?;
+    let owner = revocation.prepare().await?;
     let enrollment = fixture.enrollment_id.as_str();
-    revocation.check_refusals(&mut owner, enrollment).await?;
     send(&mut socket, &LinkFrame::Ping).await?;
     if receive(&mut socket).await? != LinkFrame::Pong {
-        return Err("a refused revocation must leave the original link open".into());
+        return Err("the machine link must be open before the revocation".into());
     }
 
     revocation

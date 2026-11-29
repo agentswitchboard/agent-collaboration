@@ -3,8 +3,9 @@
 use super::{CentralObject, workspace_link_text::write_central_text};
 use central_link_protocol::{PersonLinkCloseCode, encode_central_egress};
 use collaboration_central_core::{
-    PersonConnectionState, PersonLinkAdmission, PersonLinkReply, PersonRevision,
+    PersonClientType, PersonConnectionState, PersonLinkAdmission, PersonLinkReply, PersonRevision,
     PersonSocketAttachment, PersonSocketRegistration,
+    central_link_gate::{CentralLinkRoute, LINK_SUBPROTOCOL},
 };
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::Clock;
@@ -23,19 +24,24 @@ pub(super) fn is_person_socket(state: &State, socket: &WebSocket) -> Result<bool
 }
 
 impl CentralObject {
+    /// Re-runs the front door's checks, then admits the bearer for `client`.
     pub(super) async fn upgrade_person_socket(
         &self,
         organization: OrganizationId,
+        client: PersonClientType,
         request: &Request,
     ) -> Result<Response> {
-        if !crate::workspace_link_entry::is_upgrade(request)? {
-            return Response::empty().map(|response| response.with_status(405));
-        }
-        let Some(token) = crate::workspace_link_entry::bearer(request)? else {
-            return Response::empty().map(|response| response.with_status(401));
+        let route = match client {
+            PersonClientType::Web => CentralLinkRoute::Web,
+            PersonClientType::Cli => CentralLinkRoute::Cli,
+        };
+        let allowed_web_origin = crate::workspace_link_entry::allowed_web_origin(&self.env);
+        let token = match crate::workspace_link_entry::gate(route, request, &allowed_web_origin)? {
+            Ok(token) => token,
+            Err(status) => return crate::workspace_link_entry::empty(status),
         };
         let runtime = self.runtime(organization).await?;
-        let attachment = match runtime.admit_person_link(&token).await {
+        let attachment = match runtime.admit_person_link(client, &token).await {
             Ok(PersonLinkAdmission::Admitted(attachment)) => attachment,
             Ok(PersonLinkAdmission::Refused) => {
                 return Response::empty().map(|response| response.with_status(401));
@@ -51,7 +57,12 @@ impl CentralObject {
             })
             .await
         {
-            Ok(PersonSocketRegistration::Registered(())) => Response::from_websocket(pair.client),
+            Ok(PersonSocketRegistration::Registered(())) => {
+                // The 101 names only the constant subprotocol, never the bearer.
+                let headers = worker::Headers::new();
+                headers.set("sec-websocket-protocol", LINK_SUBPROTOCOL)?;
+                Ok(Response::from_websocket(pair.client)?.with_headers(headers))
+            }
             Ok(PersonSocketRegistration::Stale) => {
                 Response::empty().map(|response| response.with_status(401))
             }

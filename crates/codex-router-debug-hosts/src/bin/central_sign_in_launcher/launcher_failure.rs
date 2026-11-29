@@ -11,12 +11,14 @@ pub(super) enum LauncherFailure {
     RegisterSignals,
     OpenHost,
     OpenLink,
+    OpenPublicLink,
     StartReader,
     ReadCommands,
     JoinReader,
     WriteReadiness,
     WriteAnswer,
     CloseLink,
+    ClosePublicLink,
 }
 
 impl fmt::Display for LauncherFailure {
@@ -29,12 +31,14 @@ impl fmt::Display for LauncherFailure {
             Self::RegisterSignals => output.write_str("could not register shutdown signals"),
             Self::OpenHost => output.write_str("could not open the sign-in fixture host"),
             Self::OpenLink => output.write_str("could not bind the private sign-in socket"),
+            Self::OpenPublicLink => output.write_str("could not bind the public link listener"),
             Self::StartReader => output.write_str("could not start the command reader"),
             Self::ReadCommands => output.write_str("could not read launcher commands"),
             Self::JoinReader => output.write_str("could not join the command reader"),
             Self::WriteReadiness => output.write_str("could not publish launcher readiness"),
             Self::WriteAnswer => output.write_str("could not publish a launcher answer"),
             Self::CloseLink => output.write_str("could not close the private sign-in socket"),
+            Self::ClosePublicLink => output.write_str("could not close the public link listener"),
         }
     }
 }

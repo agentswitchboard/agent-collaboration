@@ -16,7 +16,7 @@ cargo test -p collaboration-central-core
 ```
 
 Permanent tests cover issuer decisions, observable enrollments and
-organization admin contracts.
+authorization revisions.
 
 Bodies refuse unknown fields. Machine token extension claims accept the
 issuer's registered JWT claims alongside them. Writers omit absent optional
@@ -36,10 +36,9 @@ cross-repository real-output checks remain with their consuming tickets.
 `central-sign-in.ts` is the generated TypeScript contract for Sign-in.
 Copy it from an exact Central commit and pin that commit in the consumer.
 Use `_Deserialize` for inputs to Central, including the signed headers and claims
-Central only reads. Use `_Serialize` for Central's replies and the canonical admin
-intent Central recomputes. Use the unsuffixed alias where the exporter emits a
-single phase. `organization-admin-intent-vector.json`
-contains a request, its canonical intent bytes, and the base64url SHA-256 digest.
+Central only reads. Use `_Serialize` for Central's replies. Use the unsuffixed
+alias where the exporter emits a single phase. Organization workspace and audit
+operations travel as typed calls on the person link, not over this contract.
 
 Validated IDs are JSON string aliases. Timestamp decoding accepts exact JSON
 integers from zero through `Number.MAX_SAFE_INTEGER`. Fence revisions start at
@@ -55,12 +54,11 @@ pnpm --dir verification install --frozen-lockfile
 cargo nextest run --locked -p collaboration-central-core --features wire-export --lib --no-tests fail -E 'test(signin_wire_export_test)'
 ```
 
-To update the generated declarations and canonical intent vector after a
-deliberate contract change, run the two generators before checking the fixtures.
+To update the generated declarations after a deliberate contract change, run
+the generator before checking the fixtures.
 
 ```sh
 UPDATE_CENTRAL_SIGNIN_TYPES=1 cargo test --locked -p collaboration-central-core --features wire-export --lib signin_wire_export_test::central_signin_types_match_generated_serde_wire -- --exact
-UPDATE_CENTRAL_SIGNIN_TYPES=1 cargo test --locked -p collaboration-central-core --features wire-export --lib signin_wire_export_test::canonical_signin_intent_hash_matches_shared_vector -- --exact
 ```
 
 The [person approval result matrix](approval-person-results.md) describes the

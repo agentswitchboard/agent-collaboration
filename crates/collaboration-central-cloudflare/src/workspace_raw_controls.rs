@@ -153,6 +153,7 @@ pub(in crate::workspace_central_object) async fn raw_control(
                 "SELECT (SELECT COUNT(*) FROM automation_wakes WHERE state='active'), (SELECT COUNT(*) FROM automation_wakes WHERE state='done'), (SELECT COUNT(*) FROM mail_messages WHERE message_kind='wake')",
                 "SELECT id,organization_statement,created_at,updated_at FROM signin_organization_identity ORDER BY id",
                 "SELECT * FROM signin_change_records ORDER BY id",
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name='signin_organization_identity'",
             ].contains(&statement.sql.as_str())
                 || !statement.args.is_empty()
             {

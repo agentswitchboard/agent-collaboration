@@ -103,9 +103,12 @@ async fn revoke_between_receipts(fixture: &Fixture) -> Result<()> {
     }
     let central = fixture.runtime();
     let origin = fixture.host.signin_origin();
+    let person_url = super::person_admission::person_link_url(fixture.host.public_origin());
     let revocation = signed::RevocationJourney {
-        client: &fixture.client,
-        origin: &origin,
+        private_client: &fixture.client,
+        private_origin: &origin,
+        person_client: &fixture.client,
+        person_url: &person_url,
         organization: ORGANIZATION,
         now: signed::NOW_SECONDS,
     };

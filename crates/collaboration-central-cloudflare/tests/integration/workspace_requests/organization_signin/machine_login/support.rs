@@ -116,6 +116,7 @@ pub(super) async fn snapshot(f: &MachineFixture) -> Result<Vec<Vec<Vec<SqlValue>
     for sql in [
         "SELECT * FROM login_machines ORDER BY machine_id",
         "SELECT * FROM login_machine_approvals ORDER BY approval_id",
+        "SELECT * FROM login_machine_allowances ORDER BY allowance_id",
         "SELECT * FROM signin_change_records ORDER BY id",
         "SELECT name FROM sqlite_schema WHERE type='table' AND name='machine_credentials'",
     ] {
@@ -294,6 +295,25 @@ impl MachineFixture {
             self.inner.runtime().await.control("crash", &()).await;
         assert!(answer.is_err());
         self.inner.runtime().await;
+        Ok(())
+    }
+    /// One statement in the other organization's own store.
+    pub async fn execute_in_other_org(&self, sql: &'static str, args: Vec<SqlValue>) -> Result<()> {
+        let org = OTHER_ORG.to_owned().try_into()?;
+        let answer = self
+            .inner
+            .host
+            .central(&org)
+            .await
+            .run_batch(StatementBatch {
+                statements: vec![GuardedStatement {
+                    statement: Statement { sql, args },
+                    expect: RowExpectation::Any,
+                }],
+                alarm: AlarmUpdate::Unchanged,
+            })
+            .await?;
+        assert!(matches!(answer, BatchOutcome::Applied { .. }));
         Ok(())
     }
     pub async fn other_org(&self) -> Result<()> {

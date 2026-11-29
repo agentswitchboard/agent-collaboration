@@ -2,12 +2,12 @@ use super::{Fixture, ORGANIZATION, fixture::open_sign_in};
 use collaboration_central_conformance::{
     ConformanceResult,
     signin_fixtures::{
-        NOW_SECONDS, Person,
+        ALLOWED_WEB_ORIGIN, NOW_SECONDS, Person, check_websocket_route_absent, machine_token,
         person_link::{
-            CreateCallCase, PersonLinkFixture, check_person_link_admission, check_workspace_create,
-            check_workspace_list,
+            CreateCallCase, LinkRoute, PersonLinkFixture, check_person_link_admission,
+            check_workspace_create, check_workspace_list, client_link_bearer,
             organization_reads::{OrganizationReadCase, check_organization_read},
-            person_link_bearer,
+            person_link_bearer, upgrade_request,
         },
     },
 };
@@ -137,20 +137,29 @@ async fn workerd_person_reads_reject_machine_or_cross_organization_dispatch_buil
     check_read_case(OrganizationReadCase::PrincipalBoundaries).await
 }
 
+/// The retired `/person-link` answers 404 at the public front door, and the
+/// private sign-in entry serves no WebSocket route at all.
 #[tokio::test]
-async fn workerd_private_person_link_404_rejects_leftover_upgrade_route() -> ConformanceResult<()> {
+async fn workerd_person_link_and_private_websockets_404_rejects_leftover_upgrade_route()
+-> ConformanceResult<()> {
     let fixture = Fixture::with_production_dispatcher().await?;
-    let private_url = person_link_url(&fixture.host.signin_origin());
     let result = async {
-        check_empty_person_upgrade_response(&fixture.client, &private_url, None, 404).await?;
-        // Send a bearer as well, so a private route that only forwards bearer requests fails.
-        check_empty_person_upgrade_response(
-            &fixture.client,
-            &private_url,
-            Some(&fixture.token),
-            404,
-        )
-        .await
+        let public = fixture.host.public_origin().to_owned();
+        let private = fixture.host.signin_origin();
+        for (origin, route) in [
+            (&public, "person-link"),
+            (&private, "person-link"),
+            (&private, "ws/web"),
+            (&private, "ws/cli"),
+            (&private, "link"),
+        ] {
+            check_websocket_route_absent(
+                &fixture.client,
+                &format!("{origin}/v1/organizations/{ORGANIZATION}/{route}"),
+            )
+            .await?;
+        }
+        Ok(())
     }
     .await;
     fixture.close().await?;
@@ -166,7 +175,9 @@ async fn workerd_missing_keys_on_person_upgrade_rejects_unconfigured_verifier_bu
     let person = Person::owner(ORGANIZATION, NOW_SECONDS)?;
     let bearer = person_link_bearer(&person, NOW_SECONDS, 100, 140)?;
 
-    check_empty_person_upgrade_response(&client, &person_url, None, 401).await?;
+    // C2: configured trust without its key binding fails closed at the front
+    // door, before it judges the credential, so even a missing bearer is 503.
+    check_empty_person_upgrade_response(&client, &person_url, None, 503).await?;
     let upgrade =
         check_empty_person_upgrade_response(&client, &person_url, Some(&bearer), 503).await;
     host.assert_jwks_requests(0).await?;
@@ -174,8 +185,68 @@ async fn workerd_missing_keys_on_person_upgrade_rejects_unconfigured_verifier_bu
     upgrade
 }
 
+/// C2: a Worker with no sign-in configuration wakes no object on any route.
+#[tokio::test]
+async fn workerd_front_door_without_sign_in_trust_is_unavailable_on_every_route()
+-> ConformanceResult<()> {
+    let clock = std::sync::Arc::new(router_clock::ManualClock::starting_at(
+        runtime_primitives::SyncTime::from_unix_millis(NOW_SECONDS * 1000),
+    )?);
+    let host = super::super::workerd_host::WorkerdHost::open_without_sign_in(clock).await?;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let person = Person::owner(ORGANIZATION, NOW_SECONDS)?;
+    let result = async {
+        for (route, token) in [
+            (
+                "ws/web",
+                person_link_bearer(&person, NOW_SECONDS, 100, 140)?,
+            ),
+            (
+                "ws/cli",
+                client_link_bearer(&person, LinkRoute::Cli, NOW_SECONDS, 100, 140)?,
+            ),
+            (
+                "link",
+                machine_token(
+                    ORGANIZATION,
+                    super::fixture::MACHINE_ID,
+                    "019f0000-0000-7000-8000-00000000cf05",
+                    NOW_SECONDS,
+                    NOW_SECONDS + 300,
+                )?,
+            ),
+        ] {
+            let url = format!(
+                "{}/v1/organizations/{ORGANIZATION}/{route}",
+                host.public_origin()
+            );
+            let response = upgrade_request(&client, &url, &token)?.send().await?;
+            let status = response.status().as_u16();
+            if status != 503 || !response.bytes().await?.is_empty() {
+                return Err(format!("{route}: expected an empty 503, got {status}").into());
+            }
+        }
+        let calls: u64 = client
+            .get(format!(
+                "{}/test-support/front-door/object-calls/{ORGANIZATION}",
+                host.public_origin()
+            ))
+            .send()
+            .await?
+            .json()
+            .await?;
+        if calls != 0 {
+            return Err(format!("the front door made {calls} object calls").into());
+        }
+        Ok(())
+    }
+    .await;
+    host.close().await;
+    result
+}
+
 pub(super) fn person_link_url(origin: &str) -> String {
-    format!("{origin}/v1/organizations/{ORGANIZATION}/person-link")
+    format!("{origin}/v1/organizations/{ORGANIZATION}/ws/web")
 }
 
 async fn check_empty_person_upgrade_response(
@@ -184,15 +255,16 @@ async fn check_empty_person_upgrade_response(
     bearer: Option<&str>,
     expected: u16,
 ) -> ConformanceResult<()> {
-    let request = client
-        .get(url)
-        .header("connection", "Upgrade")
-        .header("upgrade", "websocket")
-        .header("sec-websocket-version", "13")
-        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
     let request = match bearer {
-        Some(token) => request.bearer_auth(token),
-        None => request,
+        Some(token) => upgrade_request(client, url, token)?,
+        // The web app's Origin with no bearer entry: refused as a missing credential.
+        None => client
+            .get(url)
+            .header("origin", ALLOWED_WEB_ORIGIN)
+            .header("connection", "Upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
     };
     let response = request.send().await?;
     if response.status().as_u16() != expected {
@@ -284,6 +356,6 @@ create_case!(
     ChangedOperation
 );
 create_case!(
-    workerd_person_create_rejects_conflicting_cross_transport_replay,
-    RetainedAcrossTransports
+    workerd_person_create_replay_serves_the_retained_answer,
+    RetainedReplay
 );

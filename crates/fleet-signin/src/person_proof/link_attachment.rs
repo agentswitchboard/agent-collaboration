@@ -1,18 +1,25 @@
 //! Admitted facts carried by the host across a person socket’s lifetime.
 
 use super::{
-    CheckedPersonLink, OrganizationFloor, OrganizationFloorState, PersonFloor, PersonFloorState,
-    PersonLinkFacts, PersonLinkSecondFactor,
+    CheckedPersonLink, OrganizationFloor, OrganizationFloorState, PersonClientType, PersonFloor,
+    PersonFloorState, PersonLinkFacts, PersonLinkSecondFactor,
 };
 use crate::{FenceRevision, FleetPermission};
 use fleet_identity_protocol::{OrganizationId, UnixMillis};
+use uuid::Uuid;
 use workspace_ids::PersonId;
 
 /// The private connection state accepted only from signed admission or the owning socket.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersonSocketAttachment {
+    /// Minted by Central for this one socket, a UUIDv7.
+    connection_id: Uuid,
+    /// The route the socket was admitted on; it bounds which calls it may make.
+    client_type: PersonClientType,
     person_id: PersonId,
+    /// The person's Sign-in session the bearer was minted for, a UUIDv7.
+    session_id: Uuid,
     organization_id: OrganizationId,
     permissions: Vec<FleetPermission>,
     authorization_snapshot_at_ms: UnixMillis,
@@ -31,13 +38,17 @@ impl PersonSocketAttachment {
         now_ms: i64,
         organization_floor: &OrganizationFloor,
         person_floor: &PersonFloor,
+        connection_id: Uuid,
     ) -> Option<Self> {
         let facts = checked.facts();
         (now_ms < checked.upgrade_expires_at_ms()
             && &facts.organization_id == organization
             && accepts_floors(facts, organization_floor, person_floor))
         .then(|| Self {
+            connection_id,
+            client_type: facts.client_type,
             person_id: facts.person_id.clone(),
+            session_id: facts.session_id,
             organization_id: facts.organization_id.clone(),
             permissions: facts.permissions.clone(),
             authorization_snapshot_at_ms: facts.authorization_snapshot_at_ms,
@@ -47,6 +58,26 @@ impl PersonSocketAttachment {
             session_expires_at_ms: facts.session_expires_at_ms,
             second_factor: facts.second_factor.clone(),
         })
+    }
+
+    pub fn connection_id(&self) -> Uuid {
+        self.connection_id
+    }
+
+    pub fn client_type(&self) -> PersonClientType {
+        self.client_type
+    }
+
+    pub fn session_id(&self) -> Uuid {
+        self.session_id
+    }
+
+    pub fn permissions(&self) -> &[FleetPermission] {
+        &self.permissions
+    }
+
+    pub fn session_expires_at_ms(&self) -> i64 {
+        self.session_expires_at_ms.0
     }
 
     pub fn organization(&self) -> &OrganizationId {
@@ -95,7 +126,9 @@ impl PersonSocketAttachment {
     pub fn is_well_formed(&self) -> bool {
         let snapshot = self.authorization_snapshot_at_ms.0;
         let snapshot_expiry = self.authorization_snapshot_valid_until_ms.0;
-        snapshot >= 0
+        fleet_runtime_ports::uuid_v7(self.connection_id)
+            && fleet_runtime_ports::uuid_v7(self.session_id)
+            && snapshot >= 0
             && self.session_expires_at_ms.0 <= 9_007_199_254_740_991
             && snapshot_expiry <= 9_007_199_254_740_991
             && snapshot_expiry

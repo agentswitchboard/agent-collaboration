@@ -1,4 +1,8 @@
 //! A dedicated owner-only Unix listener for the modern private sign-in routes.
+//!
+//! It serves only Sign-in's internal HTTP calls: organization provisioning,
+//! floor revisions, device login and digests. It serves no WebSocket; people
+//! dial central's public `/ws/web` and `/ws/cli` routes directly.
 
 use crate::TokioWorkspaceHost;
 use futures_util::FutureExt;

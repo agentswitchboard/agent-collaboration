@@ -24,6 +24,8 @@ async fn key_fetch_journey(fixture: &Fixture) -> Result<()> {
     let rest = fresh.split_once('.').ok_or("token header")?.1;
     let header =
         URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","typ":"at+jwt","kid":"stamp-uncached"}"#);
+    // C1: an unknown kid forces a refresh only 30 seconds after the last fetch.
+    advance(fixture, 30).await?;
 
     let answer = renewal(
         &mut link,
@@ -76,54 +78,46 @@ async fn issuer_cache_journey(fixture: &Fixture) -> Result<()> {
     let header =
         URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","typ":"at+jwt","kid":"stamp-uncached"}"#);
     let unknown = format!("{header}.{rest}");
-    for (arm, document, fetch_count, refusal, expected_status) in [
+    // The front door refuses an upgrade under an unknown kid itself, inside its
+    // own key cooldown (C1), with no fetch: the object's cache, which the
+    // renewals below exercise, is never consulted for an upgrade.
+    let before = fixture.keys().fetches();
+    let response = fixture
+        .client
+        .get(fixture.link_url(ORGANIZATION))
+        .bearer_auth(&unknown)
+        .upgrade()
+        .send()
+        .await?;
+    assert_eq!(response.status().as_u16(), 401);
+    assert_eq!(fixture.keys().fetches(), before);
+    let mut advanced = 0;
+    for (arm, document, fetch_count, refusal) in [
         (
             Some("read"),
             None,
             0,
             TokenRenewalRefusal::CentralUnavailable,
-            503,
         ),
         (
             None,
             Some(json!({})),
             1,
             TokenRenewalRefusal::CentralUnavailable,
-            503,
         ),
         (
             Some("remember"),
             Some(signed::published_keys_except(&["stamp-a".to_owned()])?),
             1,
             TokenRenewalRefusal::CentralUnavailable,
-            503,
         ),
-        (None, None, 1, TokenRenewalRefusal::TokenRejected, 401),
+        (None, None, 1, TokenRenewalRefusal::TokenRejected),
     ] {
-        let before = fixture.keys().fetches();
-        if let Some(operation) = arm {
-            assert!(
-                runtime
-                    .control::<bool>("fail-issuer-cache", &operation)
-                    .await?
-            );
+        // C1: each fetching case waits out the cooldown since the last attempt.
+        if fetch_count == 1 {
+            advance(fixture, 30).await?;
+            advanced += 30;
         }
-        if let Some(document) = document.clone() {
-            fixture
-                .keys()
-                .hold_next_fetch()
-                .send_issuer_reply(signed::IssuerReply::Document(document))?;
-        }
-        let response = fixture
-            .client
-            .get(fixture.link_url(ORGANIZATION))
-            .bearer_auth(&unknown)
-            .upgrade()
-            .send()
-            .await?;
-        assert_eq!(response.status().as_u16(), expected_status);
-        assert_eq!(fixture.keys().fetches(), before + fetch_count);
-
         let before = fixture.keys().fetches();
         if let Some(operation) = arm {
             assert!(
@@ -159,7 +153,7 @@ async fn issuer_cache_journey(fixture: &Fixture) -> Result<()> {
     }
 
     fixture.host.c2_evict(&fixture.organization).await?;
-    advance(fixture, 599).await?;
+    advance(fixture, 599 - advanced).await?;
     let before = link
         .call_as(
             fixture::session_caller()?,

@@ -16,6 +16,7 @@ struct FleetTargetDocument {
     issuer: String,
     organization_id: OrganizationId,
     central_admin_audience: Option<String>,
+    central_public_origin: Option<String>,
     owner_fleet_cli_client_id: Option<String>,
     owner_cli_redirect_uri: Option<String>,
 }
@@ -25,6 +26,7 @@ pub struct FleetTarget {
     issuer_url: Url,
     organization: OrganizationId,
     admin_audience: String,
+    central_public_origin: Url,
     client_id: String,
     redirect_uri: Option<String>,
 }
@@ -53,6 +55,11 @@ impl FleetTarget {
             .central_admin_audience
             .filter(|audience| Url::parse(audience).is_ok())
             .ok_or(FleetTargetError::MissingFleetSettings)?;
+        let central_public_origin = document
+            .central_public_origin
+            .as_deref()
+            .and_then(canonical_central_origin)
+            .ok_or(FleetTargetError::MissingFleetSettings)?;
         let client_id = document
             .owner_fleet_cli_client_id
             .filter(|client_id| !client_id.trim().is_empty())
@@ -62,6 +69,7 @@ impl FleetTarget {
             issuer_url,
             organization: document.organization_id,
             admin_audience,
+            central_public_origin,
             client_id,
             redirect_uri: document.owner_cli_redirect_uri,
         })
@@ -79,6 +87,13 @@ impl FleetTarget {
         &self.admin_audience
     }
 
+    pub(crate) fn central_ws_origin(&self) -> (Option<Host<&str>>, Option<u16>) {
+        (
+            self.central_public_origin.host(),
+            self.central_public_origin.port_or_known_default(),
+        )
+    }
+
     pub(crate) fn client_id(&self) -> &str {
         &self.client_id
     }
@@ -87,9 +102,9 @@ impl FleetTarget {
         self.issuer_route("/api/auth/oauth2/token")
     }
 
-    pub(crate) fn person_link_url(&self) -> Url {
+    pub(crate) fn cli_ws_token_url(&self) -> Url {
         self.issuer_route(&format!(
-            "/api/fleet/person-link/{}",
+            "/api/fleet/organizations/{}/ws/cli-token",
             self.organization.as_str()
         ))
     }
@@ -124,3 +139,15 @@ impl FleetTarget {
         Ok((redirect, socket))
     }
 }
+
+fn canonical_central_origin(value: &str) -> Option<Url> {
+    let url = Url::parse(value).ok()?;
+    let canonical = url.origin().ascii_serialization();
+    (url.scheme() == "https"
+        && (value == canonical || value.strip_suffix('/') == Some(canonical.as_str())))
+    .then_some(url)
+}
+
+#[cfg(test)]
+#[path = "fleet_target_test.rs"]
+mod tests;

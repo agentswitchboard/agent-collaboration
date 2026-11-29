@@ -4,14 +4,14 @@ use axum::{Json, routing::get};
 use central_link_protocol::PersonLinkCloseCode;
 use central_person_link_client::{FleetTarget, PersonLinkClient};
 use collaboration_central_conformance::signin_fixtures::{
-    CREATE, ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, canonical, create_body, create_intent,
-    fresh_request_id,
+    ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, fresh_request_id,
+    person_link::{create_workspace_on_person_link, dial},
 };
 use collaboration_central_core::{SignInTrustSettings, organization_signin_router};
 use collaboration_central_tokio::{TokioWorkspaceHost, WorkspaceLink};
 use fleet_contracts::ProvisionOrganization;
 use router_clock::ManualClock;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
@@ -19,9 +19,12 @@ use super::PERSON;
 use central_person_link_client::test_support::{
     fixture_authority::{
         ADMIN_AUDIENCE, AUDIENCE, CLIENT_ID, FixtureCredential, INITIAL_SECONDS as NOW, IssuerKey,
-        PUBLIC_ORIGIN, fleet_claims, sha256_url,
+        PUBLIC_ORIGIN,
     },
-    fixture_signin::{PERSON_AUDIENCE, TestSignIn, TestTlsListener},
+    fixture_signin::{
+        ALLOWED_WEB_ORIGIN, CLI_LINK_AUDIENCE, FixtureCentral, TestSignIn, TestTlsListener,
+        WEB_LINK_AUDIENCE,
+    },
 };
 
 #[tokio::test]
@@ -34,6 +37,7 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
     let (signin_listener, certificate) =
         TestTlsListener::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
     let issuer = format!("https://{}", signin_listener.tcp.local_addr().unwrap());
+    let cli_edge_listener = signin_listener.loopback_peer().await;
     let central_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let central_origin = format!("http://{}", central_listener.local_addr().unwrap());
     let root = tempfile::tempdir().unwrap();
@@ -45,7 +49,9 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
                 issuer: issuer.clone(),
                 audience: AUDIENCE.to_owned(),
                 admin_audience: ADMIN_AUDIENCE.to_owned(),
-                person_link_audience: Some(PERSON_AUDIENCE.to_owned()),
+                web_link_audience: WEB_LINK_AUDIENCE.to_owned(),
+                cli_link_audience: CLI_LINK_AUDIENCE.to_owned(),
+                allowed_web_origin: ALLOWED_WEB_ORIGIN.to_owned(),
                 machine_audience: "https://central.example.invalid/machine".to_owned(),
                 public_origin: PUBLIC_ORIGIN.to_owned(),
                 jwks_url: format!("{central_origin}/jwks"),
@@ -76,19 +82,31 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
     });
 
     let expected = seed_directory(&host, &central_origin, &issuer, &signing).await;
+    let cli_edge_origin = format!("https://{}", cli_edge_listener.tcp.local_addr().unwrap());
     let signin = TestSignIn::new(
         clock.clone(),
         issuer.clone(),
-        central_origin,
+        Some(FixtureCentral {
+            public_origin: cli_edge_origin.clone(),
+            upstream_origin: central_origin,
+        }),
         signing,
         credential.clone(),
         PERSON,
     );
     let routes = signin.router();
+    let cli_edge_routes = signin.central_router();
     let signin_shutdown = stop.clone();
+    let cli_edge_shutdown = stop.clone();
     let front = tokio::spawn(async move {
         axum::serve(signin_listener, routes)
             .with_graceful_shutdown(signin_shutdown.cancelled_owned())
+            .await
+            .unwrap();
+    });
+    let cli_edge = tokio::spawn(async move {
+        axum::serve(cli_edge_listener, cli_edge_routes)
+            .with_graceful_shutdown(cli_edge_shutdown.cancelled_owned())
             .await
             .unwrap();
     });
@@ -96,7 +114,7 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
         &serde_json::to_vec(&json!({
             "issuer":issuer, "organizationId":ORGANIZATION,
             "centralAdminAudience":ADMIN_AUDIENCE, "ownerFleetCliClientId":CLIENT_ID,
-            "centralPublicOrigin":PUBLIC_ORIGIN,
+            "centralPublicOrigin":cli_edge_origin,
         }))
         .unwrap(),
     )
@@ -105,11 +123,18 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
         PersonLinkClient::with_trusted_root(target, credential, clock.clone(), certificate)
             .unwrap();
 
+    signin.refuse_next_upgrade(reqwest::StatusCode::SERVICE_UNAVAILABLE);
     let first = client.list_workspaces().await.unwrap();
     assert_rows(&first, &expected);
     {
         let evidence = signin.evidence.lock().unwrap();
         assert_eq!((evidence.refreshes, evidence.upgrades), (1, 1));
+        assert_eq!(evidence.mints, 2, "retry must mint a new single-use token");
+        assert_eq!(
+            evidence.recovery_mints, 1,
+            "retry must signal the refused upgrade"
+        );
+        assert_eq!(evidence.refused_upgrades, [503]);
         assert!(evidence.closes.is_empty());
     }
 
@@ -120,6 +145,8 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
     {
         let evidence = signin.evidence.lock().unwrap();
         assert_eq!((evidence.refreshes, evidence.upgrades), (2, 2));
+        assert_eq!(evidence.mints, 3);
+        assert_eq!(evidence.recovery_mints, 1);
         assert_eq!(evidence.closes, [PersonLinkCloseCode::Reconnect.code()]);
         let [first_page, first_next, expired, replay, second_next] = evidence.reads.as_slice()
         else {
@@ -158,6 +185,7 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
     stop.cancel();
     workspace_link.begin_shutdown();
     front.await.unwrap();
+    cli_edge.await.unwrap();
     signin.sockets.close();
     signin.sockets.wait().await;
     central.await.unwrap();
@@ -206,40 +234,47 @@ async fn seed_directory(
             .unwrap();
     }
 
-    let owner = collaboration_central_conformance::signin_fixtures::ProofKey::generate().unwrap();
-    let mut claims = fleet_claims(PERSON, issuer, NOW, &owner.thumbprint().unwrap());
-    claims
-        .as_object_mut()
-        .unwrap()
-        .insert("iat".to_owned(), json!(NOW - 1));
-    let access = signing.sign("at+jwt", &claims);
+    // The owner creates each workspace with a typed call on one person link.
+    let bearer = signing.sign(
+        "at+jwt",
+        &json!({
+            "iss":issuer, "aud":CLI_LINK_AUDIENCE, "sub":PERSON.person, "sid":PERSON.session,
+            "iat":NOW - 1, "exp":NOW + 59,
+            "jti":fresh_request_id(NOW).unwrap(), "token_profile":"person-ws-cli",
+            "organization_id":ORGANIZATION, "authorization_subject_id":OWNER_SUBJECT,
+            "person_revision":4, "organization_revision":3, "permission_policy_digest":POLICY,
+            "permissions":["organization:view", "workspace:create"],
+            "session_expires_at_ms":(NOW + 3_600) * 1000,
+            "authorization_snapshot_at_ms":NOW * 1000,
+            "authorization_snapshot_valid_until_ms":(NOW + 300) * 1000,
+            "second_factor_at":NOW - 60, "second_factor_method":"totp",
+        }),
+    );
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut socket = dial(
+        &http,
+        &format!("{central_origin}/v1/organizations/{ORGANIZATION}/ws/cli"),
+        &bearer,
+    )
+    .await
+    .unwrap();
     let mut names = Vec::new();
-    for number in 0..101 {
+    for number in 0..101_u16 {
         let operation = fresh_request_id(NOW).unwrap();
         let name = format!("Workspace {number:03}");
-        let intent = create_intent(ORGANIZATION, &operation, &name);
-        let proof = owner.proof(&json!({
-            "jti":fresh_request_id(NOW).unwrap(), "htm":"POST","htu":format!("{PUBLIC_ORIGIN}{CREATE}"),
-            "iat":NOW, "ath":sha256_url(access.as_bytes()), "intent":sha256_url(canonical(&intent).as_bytes()),
-        })).unwrap();
-        let response = http
-            .post(format!("{central_origin}{CREATE}"))
-            .header("authorization", format!("DPoP {access}"))
-            .header("dpop", proof)
-            .json(&create_body(ORGANIZATION, &operation, &name))
-            .send()
-            .await
-            .unwrap();
+        let answer = create_workspace_on_person_link(
+            &mut socket,
+            ORGANIZATION,
+            &operation,
+            &name,
+            number + 1,
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            response.status(),
-            reqwest::StatusCode::OK,
+            serde_json::to_value(answer).unwrap().get("result"),
+            Some(&json!("created")),
             "fixture workspace setup"
-        );
-        let result: Value = response.json().await.unwrap();
-        assert_eq!(
-            result.get("result").and_then(Value::as_str),
-            Some("applied")
         );
         names.push(name);
     }

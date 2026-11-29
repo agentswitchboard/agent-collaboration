@@ -21,7 +21,7 @@ fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.
 fleet-rpc.workspace = true
 futures-util.workspace = true
 rcgen = { version = "0.14", optional = true }
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["json"] }
 reqwest-websocket = "=0.5.1"
 ring = "=0.17.14"
 router-clock.workspace = true
@@ -52,7 +52,6 @@ collaboration-central-core = { path = "../collaboration-central-core", version =
 collaboration-central-tokio = { path = "../collaboration-central-tokio", version = "0.1.158", features = ["test-support"] }
 fleet-contracts.workspace = true
 fleet-runtime = { workspace = true, features = ["test-support"] }
-reqwest = { workspace = true, features = ["json"] }
 router-clock = { workspace = true, features = ["test-support"] }
 tempfile = "3.27.0"
 tokio-util.workspace = true

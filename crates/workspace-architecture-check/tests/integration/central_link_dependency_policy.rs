@@ -199,7 +199,7 @@ const REAL_TEST_DEV: &[Edge] = &[
     registry("turmoil", true, &[]),
     workspace(
         "collaboration-central-conformance",
-        &["signin-test-support"],
+        &["signin-test-support", "session-link-test-support"],
     ),
 ];
 

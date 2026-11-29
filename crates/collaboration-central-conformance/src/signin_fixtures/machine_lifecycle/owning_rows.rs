@@ -57,7 +57,6 @@ pub(super) struct ExpectedRows {
     pub(super) approvals: BTreeMap<&'static str, Value>,
     pub(super) allowances: Vec<Value>,
     pub(super) audit: Vec<Value>,
-    pub(super) proofs: Vec<Value>,
 }
 
 impl ExpectedRows {
@@ -85,7 +84,10 @@ impl ExpectedRows {
         let audit = host.rows("SELECT json_array(request_id,kind,origin,actor_person_id,permission_checked,target_id,workspace_id,allowance_state,created_at) FROM signin_change_records WHERE kind IN ('machineEnrolled','machineRevoked','machineExpired','machineAllowanceChanged','allowanceChanged') ORDER BY id").await?;
         assert_eq!(audit, self.audit, "exact ordered machine audit effects");
         let proofs = host.rows("SELECT json_array(id,organization_id,request_time_ms,operation_id,actor_person_id,actor_session_id,intent_digest) FROM admin_used_requests ORDER BY id").await?;
-        assert_eq!(proofs, self.proofs, "proof reservations");
+        assert!(
+            proofs.is_empty(),
+            "a person-link revocation reserves no signed proof: {proofs:?}"
+        );
         Ok(())
     }
 

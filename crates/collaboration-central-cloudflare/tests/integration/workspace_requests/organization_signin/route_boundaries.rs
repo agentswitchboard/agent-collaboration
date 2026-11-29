@@ -1,8 +1,6 @@
 //! Active private Worker routes and the Lead-settled public refusal boundary.
-//! Signed Create joins reads and revisions on the approved private setup surface.
 use super::support::*;
 use central_storage::{ReadOutcome, SqlValue};
-use collaboration_central_conformance::signin_fixtures::{self as signed, NOW_SECONDS};
 use serde_json::{Value, json};
 
 async fn private_reply(
@@ -53,52 +51,18 @@ async fn owning_rows(f: &Fixture) -> Vec<ReadOutcome> {
 }
 
 #[tokio::test]
-async fn unstamped_private_reads_and_revisions_reveal_nothing_and_unknown_routes_remain_absent() {
+async fn unstamped_private_revisions_reveal_nothing_and_unknown_routes_remain_absent() {
     let f = Fixture::new().await;
-    let person = f.owner();
-    let unknown_workspace = "019f0000-0000-7000-8000-00000000d298";
     let before = owning_rows(&f).await;
-    for (path, body, intent) in [
-        (
-            signed::CREATE,
-            signed::create_body(ORG, unknown_workspace, "Unstamped create"),
-            signed::create_intent(ORG, unknown_workspace, "Unstamped create"),
-        ),
-        (
-            RECORDS,
-            json!({"organizationId":ORG,"after":null,"limit":100}),
-            signed::records_intent(ORG, None, 100),
-        ),
-        (
-            LOOKUP,
-            json!({"organizationId":ORG,"workspaceId":unknown_workspace}),
-            signed::lookup_intent(ORG, unknown_workspace),
-        ),
-    ] {
-        let headers = person
-            .headers(
-                path,
-                &intent,
-                &signed::fresh_request_id(NOW_SECONDS).unwrap(),
-                NOW_SECONDS,
-            )
-            .unwrap();
-        let response = private_reply(&f, path, &body, &headers).await;
-        assert_eq!(response.0, 503);
-        assert!(
-            response.1.is_empty(),
-            "an unstamped signed operation revealed a response payload"
-        );
-        assert!(
-            owning_rows(&f).await == before,
-            "an unstamped signed operation changed the owning store"
-        );
-    }
     let revision = private_reply(&f, REVISIONS, &org_revision(1, "active"), &[]).await;
     assert_eq!(revision.0, 503);
     assert!(
         revision.1.is_empty(),
         "an unstamped revision revealed a response payload"
+    );
+    assert!(
+        owning_rows(&f).await == before,
+        "an unstamped revision changed the owning store"
     );
     let digest = private_reply(&f, DIGEST, &json!({"organizationId":ORG}), &[]).await;
     assert_eq!(digest.0, 404);
