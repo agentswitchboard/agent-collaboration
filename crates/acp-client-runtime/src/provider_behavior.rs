@@ -64,6 +64,12 @@ pub trait ProviderBehavior: Send + Sync {
         None
     }
 
+    /// How a steer reaches this agent's running turn (D83). The default is
+    /// the Router's own extension, used only where the agent advertises it.
+    fn steer_wire(&self) -> SteerWire {
+        SteerWire::RouterExtension
+    }
+
     /// Whether the adapter recognizes a missing session in an InvalidParams
     /// reply to load or resume for this exact ID.
     fn restore_invalid_params_means_session_not_found(
@@ -73,6 +79,20 @@ pub trait ProviderBehavior: Send + Sync {
     ) -> bool {
         false
     }
+}
+
+/// How a steer reaches an agent's running turn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SteerWire {
+    /// The Router's `_session/steering` request with its `injected`,
+    /// `promptRequired`, `startedNewTurn` or `failed` reply. Steering is
+    /// offered only when the agent advertises `_meta.steering.supported`.
+    RouterExtension,
+    /// A second `session/prompt` while the turn's prompt is outstanding. The
+    /// agent folds it into the running turn and settles the earlier prompt RPC
+    /// at once; the turn ends with the last RPC's reply. Steering is offered
+    /// whatever the agent advertises.
+    ConcurrentPrompt,
 }
 
 /// The class of action a permission request asks for, as the in-folder

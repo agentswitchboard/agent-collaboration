@@ -164,6 +164,7 @@ async fn settle_prompt_error(provider_shutdown: CancellationToken) -> SessionSna
         reply,
         connection_lost,
         &crate::owner_session_setting::tests::ConnectionCatalogueBehavior,
+        &crate::owner_wire::concurrent_prompt_turns::ConcurrentPromptTurns::default(),
     );
 
     let settled = snapshots

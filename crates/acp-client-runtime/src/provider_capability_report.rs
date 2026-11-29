@@ -30,7 +30,13 @@ pub struct ProviderCapabilityReport {
 }
 
 impl ProviderCapabilityReport {
-    pub(crate) fn from_initialize(response: &InitializeResponse) -> Self {
+    /// The report an agent's hello gives. Steering is offered when the agent
+    /// advertises the Router extension, or always when its behavior steers by
+    /// a concurrent prompt.
+    pub(crate) fn from_initialize(
+        response: &InitializeResponse,
+        steer_wire: crate::SteerWire,
+    ) -> Self {
         let advertised = &response.agent_capabilities;
         Self {
             supports_load: advertised.load_session,
@@ -41,7 +47,8 @@ impl ProviderCapabilityReport {
                 .session_capabilities
                 .additional_directories
                 .is_some(),
-            supports_steering: advertises_steering(response.meta.as_ref()),
+            supports_steering: steer_wire == crate::SteerWire::ConcurrentPrompt
+                || advertises_steering(response.meta.as_ref()),
             router_queue: true,
             supports_cancel_queued: true,
             supports_modes: false,
@@ -144,7 +151,8 @@ mod tests {
     #[test]
     fn advertised_form_elicitation_is_reported_for_each_session() {
         let response = InitializeResponse::new(ProtocolVersion::V1);
-        let report = ProviderCapabilityReport::from_initialize(&response);
+        let report =
+            ProviderCapabilityReport::from_initialize(&response, crate::SteerWire::RouterExtension);
         assert!(report.supports_elicitation);
         assert!(report.to_session_model().elicitation);
     }

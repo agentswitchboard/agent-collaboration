@@ -62,6 +62,25 @@ impl PromptTerminal {
         .ok()
     }
 
+    /// The same terminal, ending with `wire_result`: the reply of the turn's
+    /// last prompt RPC when a concurrent steer took the turn over.
+    pub(super) fn with_wire_result(
+        mut self,
+        wire_result: Result<serde_json::Value, Error>,
+    ) -> Self {
+        if let Some(reply) = self.owned_reply.as_mut() {
+            reply.wire_result = Some(wire_result);
+        }
+        self
+    }
+
+    /// The connection ended before the turn's last prompt RPC replied.
+    pub(super) fn connection_lost(mut self) {
+        if let Some(reply) = self.owned_reply.take() {
+            reply.completion.send(WorkReply::ConnectionLost);
+        }
+    }
+
     pub(crate) fn finish(mut self, response: String, local_cause: Option<LocalCause>) {
         if let Some(reply) = self.owned_reply.take() {
             reply.finish(response, local_cause);

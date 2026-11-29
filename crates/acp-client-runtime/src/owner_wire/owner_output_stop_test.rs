@@ -130,6 +130,7 @@ async fn stopped_writer_settles_each_queued_frame_once_as_unsent() {
                     authorization: authorization.clone(),
                     idle: SteerIdlePolicy::Refuse,
                     completion,
+                    wire: crate::SteerWire::RouterExtension,
                 },
             ),
             _ => {

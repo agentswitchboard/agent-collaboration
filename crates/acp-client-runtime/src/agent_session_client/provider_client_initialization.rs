@@ -9,6 +9,7 @@ use super::{
 
 pub(super) fn provider_protocol_admission(
     response: agent_client_protocol::schema::v1::InitializeResponse,
+    steer_wire: crate::SteerWire,
 ) -> Result<
     (
         super::ExternalProviderAdmission,
@@ -22,7 +23,7 @@ pub(super) fn provider_protocol_admission(
             actual: crate::AcpProtocolVersion::from_sdk(response.protocol_version),
         });
     }
-    let report = crate::ProviderCapabilityReport::from_initialize(&response);
+    let report = crate::ProviderCapabilityReport::from_initialize(&response, steer_wire);
     let admission = super::ExternalProviderAdmission {
         runtime_name: response.agent_info.as_ref().map(|info| info.name.clone()),
         runtime_version: response

@@ -421,7 +421,10 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                             Err(_) => Err(ExternalProviderRuntimeError::InitializeTimeout),
                         },
                     };
-                    let admission = initialized.and_then(super::provider_client_initialization::provider_protocol_admission);
+                    let steer_wire = connection_behavior.steer_wire();
+                    let admission = initialized.and_then(|response| {
+                        super::provider_client_initialization::provider_protocol_admission(response, steer_wire)
+                    });
                     let opened = match admission {
                         Ok((admission, capabilities)) => {
                             let reasoning = super::provider_model_discovery::read_connection_models(

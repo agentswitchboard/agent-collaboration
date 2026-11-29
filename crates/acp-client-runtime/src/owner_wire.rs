@@ -1,5 +1,6 @@
 //! ACP frames submitted through the session owner's ordered writer.
 
+pub(crate) mod concurrent_prompt_turns;
 mod owner_opening_offers;
 pub(crate) use owner_opening_offers::RestoreOffer;
 mod owner_output;
@@ -108,6 +109,12 @@ enum ResponseKind {
         authorization: DispatchAuthorization,
         idle: SteerIdlePolicy,
         completion: ReservedWorkReply,
+        wire: crate::SteerWire,
+    },
+    /// A steer sent as a concurrent prompt, admitted into its turn's RPCs;
+    /// its outcome is settled through the ledger that holds its reply.
+    ConcurrentSteer {
+        ticket: concurrent_prompt_turns::SteerTicket,
     },
     Close {
         run: RunAttempt<CloseAttempt>,

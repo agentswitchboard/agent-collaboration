@@ -136,7 +136,7 @@ pub(crate) async fn compose_provider_startup(
                 {
                     ProviderKind::Cursor => Arc::new(acp_provider_adapters::CursorAcpBehavior),
                     ProviderKind::Antigravity => {
-                        Arc::new(acp_provider_adapters::StandardAcpBehavior)
+                        Arc::new(acp_provider_adapters::AntigravityAcpBehavior)
                     }
                     ProviderKind::ClaudeCode => {
                         let prepared =
