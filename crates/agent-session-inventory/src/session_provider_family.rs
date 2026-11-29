@@ -13,6 +13,7 @@ impl SessionProviderFamily {
             Self::Codex => "Codex",
             Self::External(ProviderKind::ClaudeCode) => "Claude Code",
             Self::External(ProviderKind::Cursor) => "Cursor",
+            Self::External(ProviderKind::Antigravity) => "Antigravity",
             Self::Unclassified => "Unclassified",
         }
     }

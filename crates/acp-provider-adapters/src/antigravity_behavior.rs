@@ -1,0 +1,122 @@
+//! Antigravity (`agy acp`) on the standard ACP surface (D83, D84, D87).
+//!
+//! What it offers beyond the standard, as observed on `agy` 1.5.18–1.5.20
+//! (e-antigravity-real-session.md):
+//! - Steering is a second `session/prompt` during the running turn: the agent
+//!   folds it in and settles the first prompt RPC at once while its tool
+//!   runs on. It rejects the Router's `_session/steering` (`-32601`) and
+//!   advertises no `_meta.steering`.
+//! - Its modes are `default` (asks before edits and commands), `accept-edits`,
+//!   `auto` (approves edits and safe commands, asks before irreversible
+//!   actions) and `plan`. Run-everything is a launch flag the Router never
+//!   passes.
+//! - `compact` is one of its slash commands. Its command rows carry only a
+//!   name and a description, so which of them are skills is not established.
+//! - Model and thinking level are standard `configOptions` (`model`,
+//!   `thought_level`); no vendor metadata describes them.
+
+use acp_client_runtime::{
+    PreparedCompact, ProviderBehavior, ProviderError, ProviderFacts, ProviderUpdate, SteerWire,
+};
+use session_event_model::{PromptContent, ProviderSubmission, SkillSourceError, SkillView};
+
+pub struct AntigravityAcpBehavior;
+
+impl ProviderBehavior for AntigravityAcpBehavior {
+    fn initialization_authentication(
+        &self,
+    ) -> acp_client_runtime::ProviderInitializationAuthentication {
+        // It runs on the Mac's existing Antigravity sign-in (D75 is later).
+        acp_client_runtime::ProviderInitializationAuthentication::NotRequested
+    }
+
+    fn can_reuse_setting_confirmation(
+        &self,
+        _kind: provider_session_machines::ProviderSettingKind,
+    ) -> bool {
+        false
+    }
+
+    fn model_metadata_source(&self) -> acp_client_runtime::ModelMetadataSource {
+        acp_client_runtime::ModelMetadataSource::Unavailable
+    }
+
+    fn decode_model_metadata(
+        &self,
+        _value: &serde_json::Value,
+    ) -> provider_session_machines::ModelReasoningMetadata {
+        provider_session_machines::ModelReasoningMetadata::Unknown(
+            provider_session_machines::ModelReasoningUnknown::UnsupportedSource,
+        )
+    }
+
+    fn auto_permission_mode(&self) -> acp_client_runtime::AutoPermissionMode {
+        // Its own `auto` realizes Router auto; `default` asks first. How its
+        // auto treats actions outside the grant is its own classifier's call
+        // and has not been observed, so it is reported unknown.
+        acp_client_runtime::AutoPermissionMode {
+            realized_by: Some("auto"),
+            fallback: Some("default"),
+            realization: acp_client_runtime::AutoRealization::Unknown,
+            stand_in_reason: None,
+        }
+    }
+
+    fn observe(&self, update: ProviderUpdate) -> Result<ProviderFacts, ProviderError> {
+        let skill_view = match update {
+            ProviderUpdate::SessionAdmitted | ProviderUpdate::Commands { .. } => Some(
+                SkillView::Unavailable(SkillSourceError::UnestablishedClassification),
+            ),
+            ProviderUpdate::SessionClosed => Some(SkillView::Unknown),
+            ProviderUpdate::ToolStatus { .. } => None,
+        };
+        Ok(ProviderFacts {
+            skill_view,
+            compaction: None,
+        })
+    }
+
+    fn prepare(&self, submission: ProviderSubmission) -> Result<Vec<PromptContent>, ProviderError> {
+        // Slash commands pass through as the person typed them; a selected
+        // skill needs a classification Antigravity does not give.
+        if !submission.selected.is_empty() {
+            return Err(ProviderError::SourceUnavailable);
+        }
+        Ok(submission.content)
+    }
+
+    fn compact(&self) -> Result<PreparedCompact, ProviderError> {
+        Ok(PreparedCompact::Prompt(vec![
+            PromptContent::text("/compact".into()).map_err(|_| ProviderError::Unsupported)?,
+        ]))
+    }
+
+    fn steer_wire(&self) -> SteerWire {
+        SteerWire::ConcurrentPrompt
+    }
+
+    /// agy 1.5.20 compiles tool schema patterns with Go's RE2
+    /// (docs/upstream-workarounds/uw-20-antigravity-re2-tool-schema-patterns.md).
+    fn mcp_tool_schema_patterns(&self) -> acp_client_runtime::McpToolSchemaPatterns {
+        acp_client_runtime::McpToolSchemaPatterns::Re2
+    }
+
+    /// Antigravity names a call to tool `<tool>` of MCP server `<server>`
+    /// `mcp_<server>_<tool>` and titles it `Run mcp_<server>_<tool>`
+    /// (real-session step 8).
+    fn mcp_tool_call_identity(
+        &self,
+        server: &str,
+        tool: &str,
+    ) -> Option<acp_client_runtime::McpToolCallIdentity> {
+        let name = format!("mcp_{server}_{tool}");
+        Some(acp_client_runtime::McpToolCallIdentity {
+            title: format!("Run {name}"),
+            name,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "antigravity_behavior_test.rs"]
+mod tests;

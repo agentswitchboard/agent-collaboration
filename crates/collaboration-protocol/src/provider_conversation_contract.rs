@@ -14,6 +14,30 @@ use std::{borrow::Cow, collections::BTreeSet};
 pub enum ProviderKind {
     ClaudeCode,
     Cursor,
+    Antigravity,
+}
+
+impl ProviderKind {
+    /// Every built-in agent a Host can start, in publication order.
+    pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Cursor, Self::Antigravity];
+
+    /// The endpoint a Host publishes this agent's managed sessions under.
+    #[must_use]
+    pub const fn canonical_endpoint_id(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude-local",
+            Self::Cursor => "cursor-local",
+            Self::Antigravity => "antigravity-local",
+        }
+    }
+
+    /// The built-in agent whose managed sessions live under `endpoint_id`.
+    #[must_use]
+    pub fn from_canonical_endpoint_id(endpoint_id: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|provider| provider.canonical_endpoint_id() == endpoint_id)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]

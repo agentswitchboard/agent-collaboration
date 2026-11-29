@@ -1,4 +1,5 @@
 //! Isolated provider admission and endpoint publication for one Host start.
+use crate::built_in_provider_profile::built_in_provider_profile;
 use crate::{ExternalProviderLaunchBinding, ExternalProviderRuntime, ExternalProviderSupervisor};
 use collaboration_protocol::{
     ChannelDescription, CodexGeneration, EndpointAvailability, EndpointDescription, EndpointId,
@@ -124,14 +125,8 @@ pub(crate) async fn compose_provider_startup(
                     )?);
                     continue;
                 }
-                launch.persistence_target = match binding.provider {
-                    ProviderKind::Cursor => {
-                        acp_client_runtime::ProviderPersistenceTarget::CursorAllowlist
-                    }
-                    ProviderKind::ClaudeCode => {
-                        acp_client_runtime::ProviderPersistenceTarget::ClaudeSettingsRule
-                    }
-                };
+                let profile = built_in_provider_profile(binding.provider);
+                launch.persistence_target = profile.persistence_target;
                 let endpoint = EndpointRef {
                     service_id: service_id.clone(),
                     endpoint_id: binding.endpoint_id.clone(),
@@ -140,6 +135,9 @@ pub(crate) async fn compose_provider_startup(
                 let behavior: Arc<dyn acp_client_runtime::ProviderBehavior> = match binding.provider
                 {
                     ProviderKind::Cursor => Arc::new(acp_provider_adapters::CursorAcpBehavior),
+                    ProviderKind::Antigravity => {
+                        Arc::new(acp_provider_adapters::AntigravityAcpBehavior)
+                    }
                     ProviderKind::ClaudeCode => {
                         let prepared =
                             acp_provider_adapters::prepare_claude_launch(launch, |budget| {
@@ -188,8 +186,15 @@ pub(crate) async fn compose_provider_startup(
                     );
                 let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
                     launch,
-                    provider_model_picker(binding.provider),
-                    mcp_servers.to_vec(),
+                    profile.model_picker,
+                    mcp_servers
+                        .iter()
+                        .cloned()
+                        .map(|server| match &binding.mcp_stdio_bridge {
+                            Some(bridge) => server.with_stdio_bridge(bridge.clone()),
+                            None => server,
+                        })
+                        .collect(),
                     Arc::clone(hub.as_ref().ok_or_else(|| {
                         io::Error::other("provider Session hub unavailable for configured launch")
                     })?),
@@ -204,14 +209,11 @@ pub(crate) async fn compose_provider_startup(
                             .set_endpoint_id(String::from(binding.endpoint_id.clone()))
                             .await;
                         let generation_number = generation_number(binding.provider)?;
-                        let runtime_name =
-                            runtime.admission().runtime_name.clone().unwrap_or_else(|| {
-                                match binding.provider {
-                                    ProviderKind::ClaudeCode => "claude-code",
-                                    ProviderKind::Cursor => "cursor",
-                                }
-                                .to_owned()
-                            });
+                        let runtime_name = runtime
+                            .admission()
+                            .runtime_name
+                            .clone()
+                            .unwrap_or_else(|| profile.fallback_runtime_name.to_owned());
                         let runtime_identity = ProviderRuntimeIdentity {
                             provider: binding.provider,
                             runtime_name: text(&runtime_name)?,
@@ -225,7 +227,10 @@ pub(crate) async fn compose_provider_startup(
                         };
                         let capabilities = provider_capabilities(
                             runtime.admission().supports_load,
-                            runtime.admission().supports_mcp_http,
+                            collaboration_mcp_route(
+                                runtime.admission().supports_mcp_http,
+                                binding.mcp_stdio_bridge.is_some(),
+                            ),
                         )?;
                         let binding_id =
                             ProviderBindingId::try_from(String::from(new_service_uuid()?))
@@ -266,7 +271,7 @@ pub(crate) async fn compose_provider_startup(
                         // whatever the roots list holds: their working, scratch
                         // and project tmp/ folders still bound them (D1 R18).
                         let hook = match binding.provider {
-                            ProviderKind::Cursor => {
+                            ProviderKind::Cursor | ProviderKind::Antigravity => {
                                 crate::provider_session_setup::session_work_roots::WorkRootsHook::NotNeeded
                             }
                             ProviderKind::ClaudeCode => claude_work_roots_hook(
@@ -287,19 +292,11 @@ pub(crate) async fn compose_provider_startup(
                         bindings.push(runtime.into_binding(identity));
                     }
                     Err(error) => {
-                        let fix = match binding.provider {
-                            ProviderKind::ClaudeCode => {
-                                "install claude-agent-acp or set the Claude executable in the settings.jsonc providers section or --claude-acp-executable"
-                            }
-                            ProviderKind::Cursor => {
-                                "install Cursor agent or set the Cursor executable in the settings.jsonc providers section or --cursor-acp-executable"
-                            }
-                        };
                         endpoints.push(unavailable_endpoint(
                             service_id,
                             binding.provider,
                             text(&provider_startup_failure_reason(&executable, &error))?,
-                            text(fix)?,
+                            text(profile.install_fix)?,
                             clock.as_ref(),
                         )?);
                     }
@@ -351,10 +348,8 @@ fn unavailable_endpoint(
     fix: NonEmptyText,
     clock: &dyn router_clock::RuntimeClock,
 ) -> io::Result<EndpointDescription> {
-    let (endpoint_id, label) = match provider {
-        ProviderKind::ClaudeCode => ("claude-local", "Claude Code"),
-        ProviderKind::Cursor => ("cursor-local", "Cursor"),
-    };
+    let profile = built_in_provider_profile(provider);
+    let (endpoint_id, label) = (provider.canonical_endpoint_id(), profile.label);
     Ok(EndpointDescription {
         endpoint: EndpointRef {
             service_id: service_id.clone(),
@@ -399,27 +394,39 @@ fn text(value: &str) -> io::Result<NonEmptyText> {
 }
 
 fn generation_number(provider: ProviderKind) -> io::Result<GenerationNumber> {
-    let ordinal = match provider {
-        ProviderKind::ClaudeCode => 1,
-        ProviderKind::Cursor => 2,
-    };
-    GenerationNumber::try_from(ordinal).map_err(io::Error::other)
-}
-
-fn provider_model_picker(provider: ProviderKind) -> acp_client_runtime::ProviderModelPicker {
-    match provider {
-        ProviderKind::Cursor => acp_client_runtime::ProviderModelPicker::CursorParameterized,
-        ProviderKind::ClaudeCode => acp_client_runtime::ProviderModelPicker::Standard,
-    }
+    GenerationNumber::try_from(built_in_provider_profile(provider).generation_ordinal)
+        .map_err(io::Error::other)
 }
 
 #[cfg(test)]
 #[path = "provider_startup_model_picker_test.rs"]
 mod model_picker_tests;
 
+/// How an agent's sessions reach the Router's MCP endpoints, if at all.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CollaborationMcpRoute {
+    /// The agent advertised HTTP MCP.
+    AdvertisedHttp,
+    /// Every ACP agent runs client-supplied stdio MCP servers; the Router
+    /// supplies its bridge.
+    RouterStdioBridge,
+    Unavailable,
+}
+
+const fn collaboration_mcp_route(
+    supports_mcp_http: bool,
+    has_stdio_bridge: bool,
+) -> CollaborationMcpRoute {
+    match (supports_mcp_http, has_stdio_bridge) {
+        (true, _) => CollaborationMcpRoute::AdvertisedHttp,
+        (false, true) => CollaborationMcpRoute::RouterStdioBridge,
+        (false, false) => CollaborationMcpRoute::Unavailable,
+    }
+}
+
 fn provider_capabilities(
     supports_load: bool,
-    supports_mcp_http: bool,
+    collaboration_mcp: CollaborationMcpRoute,
 ) -> io::Result<ProviderCapabilities> {
     ProviderCapabilities::try_from(vec![
         ProviderCapability {
@@ -457,15 +464,17 @@ fn provider_capabilities(
         },
         ProviderCapability {
             name: ProviderCapabilityName::CollaborationMcp,
-            status: if supports_mcp_http {
-                ProviderCapabilityStatus::Supported
-            } else {
-                ProviderCapabilityStatus::Unsupported
+            status: match collaboration_mcp {
+                CollaborationMcpRoute::AdvertisedHttp
+                | CollaborationMcpRoute::RouterStdioBridge => ProviderCapabilityStatus::Supported,
+                CollaborationMcpRoute::Unavailable => ProviderCapabilityStatus::Unsupported,
             },
-            evidence: if supports_mcp_http {
-                ProviderCapabilityEvidence::Advertised
-            } else {
-                ProviderCapabilityEvidence::NotAvailable
+            evidence: match collaboration_mcp {
+                CollaborationMcpRoute::AdvertisedHttp => ProviderCapabilityEvidence::Advertised,
+                CollaborationMcpRoute::RouterStdioBridge => {
+                    ProviderCapabilityEvidence::RouterQualified
+                }
+                CollaborationMcpRoute::Unavailable => ProviderCapabilityEvidence::NotAvailable,
             },
         },
         ProviderCapability {

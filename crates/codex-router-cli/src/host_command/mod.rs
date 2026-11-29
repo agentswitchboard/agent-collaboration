@@ -106,6 +106,8 @@ pub(crate) struct HostCommand {
     claude_acp_arguments: Vec<String>,
     cursor_acp_executable: Option<PathBuf>,
     cursor_acp_arguments: Vec<String>,
+    antigravity_acp_executable: Option<PathBuf>,
+    antigravity_acp_arguments: Vec<String>,
     require_debug_isolation: bool,
 }
 
@@ -132,6 +134,8 @@ impl HostCommand {
             claude_acp_arguments: parsed.claude_acp_arguments,
             cursor_acp_executable: parsed.cursor_acp_executable,
             cursor_acp_arguments: parsed.cursor_acp_arguments,
+            antigravity_acp_executable: parsed.antigravity_acp_executable,
+            antigravity_acp_arguments: parsed.antigravity_acp_arguments,
             require_debug_isolation: parsed.require_debug_isolation,
         })
     }
@@ -210,6 +214,15 @@ struct ClapHostCommand {
         requires = "cursor_acp_executable"
     )]
     cursor_acp_arguments: Vec<String>,
+    #[arg(long, global = true)]
+    antigravity_acp_executable: Option<PathBuf>,
+    #[arg(
+        long,
+        global = true,
+        allow_hyphen_values = true,
+        requires = "antigravity_acp_executable"
+    )]
+    antigravity_acp_arguments: Vec<String>,
     #[arg(long, global = true, hide = true)]
     require_debug_isolation: bool,
 }
@@ -402,6 +415,15 @@ fn external_provider_launches(
             codex_router_host::ExternalProviderLaunchBinding::cursor(
                 executable,
                 command.cursor_acp_arguments.clone(),
+            )
+            .map_err(|error| HostCommandError::RouterRoot(error.to_owned()))?,
+        );
+    }
+    if let Some(executable) = command.antigravity_acp_executable.clone() {
+        launches.push(
+            codex_router_host::ExternalProviderLaunchBinding::antigravity(
+                executable,
+                command.antigravity_acp_arguments.clone(),
             )
             .map_err(|error| HostCommandError::RouterRoot(error.to_owned()))?,
         );

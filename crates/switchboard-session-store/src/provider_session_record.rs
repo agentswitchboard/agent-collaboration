@@ -87,7 +87,7 @@ impl ProviderSessionResumeInputs {
 impl ProviderSessionRecord {
     fn validate(&self) -> Result<(), ProviderOperationStoreError> {
         let endpoint_id = String::from(self.target.endpoint.endpoint_id.clone());
-        if !matches!(endpoint_id.as_str(), "claude-local" | "cursor-local")
+        if collaboration_protocol::ProviderKind::from_canonical_endpoint_id(&endpoint_id).is_none()
             || self.created_by.session().is_some_and(|session| {
                 session.endpoint.service_id != self.target.endpoint.service_id
             })

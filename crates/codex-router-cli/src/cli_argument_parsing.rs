@@ -33,6 +33,13 @@ pub(super) enum CliCommand {
     Enroll(EnrollArguments),
     #[cfg(unix)]
     EnrollmentStatus,
+    /// Carries a stdio MCP client to one Router MCP endpoint (D84); started
+    /// by an agent the Router configured with it, never by a person.
+    McpStdioBridge {
+        url: String,
+        /// `--re2-schema-patterns`: the client compiles patterns with RE2.
+        re2_schema_patterns: bool,
+    },
     Version,
     Help(&'static str),
 }
@@ -104,6 +111,21 @@ impl CliCommand {
                 HostCommand::parse(parser.remaining_arguments())
                     .map_err(|message| CliError::HostParse { message })?,
             )),
+            "mcp-stdio-bridge" => {
+                let mut flag = parser.next_string()?;
+                let re2_schema_patterns = flag.as_deref() == Some("--re2-schema-patterns");
+                if re2_schema_patterns {
+                    flag = parser.next_string()?;
+                }
+                let (Some("--url"), Some(url)) = (flag.as_deref(), parser.next_string()?) else {
+                    return Err(CliError::McpStdioBridgeUsage);
+                };
+                parser.reject_remaining()?;
+                Ok(Self::McpStdioBridge {
+                    url,
+                    re2_schema_patterns,
+                })
+            }
             "--version" | "-V" | "version" => {
                 parser.reject_remaining()?;
                 Ok(Self::Version)

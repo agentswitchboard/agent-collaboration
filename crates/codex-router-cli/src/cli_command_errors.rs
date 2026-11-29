@@ -130,6 +130,14 @@ pub enum CliError {
     #[cfg(unix)]
     #[error("enrollment commands require async CLI dispatch")]
     EnrollmentRequiresAsyncDispatch,
+    /// The stdio MCP bridge was started without its one argument.
+    #[error(
+        "usage: codex-router mcp-stdio-bridge [--re2-schema-patterns] --url <http://127.0.0.1:PORT/mcp/ENDPOINT>"
+    )]
+    McpStdioBridgeUsage,
+    /// The stdio MCP bridge runs only as the process, on its own stdin and stdout.
+    #[error("mcp-stdio-bridge runs only as the codex-router process entry")]
+    McpStdioBridgeRequiresProcessIo,
     /// Live quota command needs exactly one source.
     #[error("live quota requires --profiles-root")]
     LiveQuotaSourceRequired,

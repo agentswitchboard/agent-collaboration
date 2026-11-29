@@ -9,10 +9,17 @@ pub(crate) enum SessionProviderFilter {
     Codex,
     ClaudeCode,
     Cursor,
+    Antigravity,
 }
 
 impl SessionProviderFilter {
-    pub(crate) const CHOICES: [Self; 4] = [Self::All, Self::Codex, Self::ClaudeCode, Self::Cursor];
+    pub(crate) const CHOICES: [Self; 5] = [
+        Self::All,
+        Self::Codex,
+        Self::ClaudeCode,
+        Self::Cursor,
+        Self::Antigravity,
+    ];
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
@@ -20,6 +27,7 @@ impl SessionProviderFilter {
             Self::Codex => "Codex",
             Self::ClaudeCode => "Claude Code",
             Self::Cursor => "Cursor",
+            Self::Antigravity => "Antigravity",
         }
     }
 
@@ -29,6 +37,9 @@ impl SessionProviderFilter {
             Self::Codex => family == SessionProviderFamily::Codex,
             Self::ClaudeCode => family == SessionProviderFamily::External(ProviderKind::ClaudeCode),
             Self::Cursor => family == SessionProviderFamily::External(ProviderKind::Cursor),
+            Self::Antigravity => {
+                family == SessionProviderFamily::External(ProviderKind::Antigravity)
+            }
         }
     }
 }

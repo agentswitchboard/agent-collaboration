@@ -218,6 +218,7 @@ async fn fork_response_loss_after_session_new_reports_unknown_without_replay() {
             .env("CODEX_THREAD_ID", "fork-requester")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CURSOR_CONVERSATION_ID")
+            .env_remove("ANTIGRAVITY_CONVERSATION_ID")
             .output(),
     )
     .await
@@ -327,6 +328,7 @@ async fn acp_initialize_response_loss_reports_no_effect_before_conversation_crea
             .env("CODEX_THREAD_ID", "initialize-requester")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CURSOR_CONVERSATION_ID")
+            .env_remove("ANTIGRAVITY_CONVERSATION_ID")
             .output(),
     )
     .await
@@ -493,6 +495,7 @@ async fn compiled_cli_conversation_records_deserialize_for_success_errors_deadli
         .env("CODEX_THREAD_ID", "record-creator")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
         .output()
         .await
         .expect("create output");
@@ -545,6 +548,7 @@ async fn compiled_cli_conversation_records_deserialize_for_success_errors_deadli
             .env("CODEX_THREAD_ID", "record-prompter")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CURSOR_CONVERSATION_ID")
+            .env_remove("ANTIGRAVITY_CONVERSATION_ID")
             .output()
             .await
             .expect("prompt output")
@@ -629,7 +633,8 @@ async fn compiled_cli_conversation_records_deserialize_for_success_errors_deadli
         .stderr(Stdio::piped())
         .env("CODEX_THREAD_ID", "record-interrupter")
         .env_remove("CLAUDE_CODE_SESSION_ID")
-        .env_remove("CURSOR_CONVERSATION_ID");
+        .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID");
     let child = interrupted.spawn().expect("interrupt command");
     interrupt_prompt_ready
         .await
@@ -814,6 +819,7 @@ async fn run_resumed_prompt_after_load(load_error: Option<Value>) -> std::proces
             .env("CODEX_THREAD_ID", "resumed-requester")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CURSOR_CONVERSATION_ID")
+            .env_remove("ANTIGRAVITY_CONVERSATION_ID")
             .output(),
     )
     .await

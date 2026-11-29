@@ -41,7 +41,7 @@ struct ConversationArguments {
 enum ConversationCommand {
     /// Create a conversation and return its stable SessionRef without submitting a prompt.
     #[command(
-        long_about = "Create a conversation and return its stable SessionRef without submitting a prompt. --model and --effort are required for Codex endpoints. Claude and Cursor require --mode: auto, or a mode the agent offers; they accept advertised --model and --effort values, and run with fast off unless --fast auto. Example: agent-collaboration conversation create --endpoint codex-local --model gpt-5.6 --effort medium --access workspace-write --cwd /path/to/project"
+        long_about = "Create a conversation and return its stable SessionRef without submitting a prompt. --model and --effort are required for Codex endpoints. ACP agents (Claude, Cursor, Antigravity) require --mode: auto, or a mode the agent offers; they accept advertised --model and --effort values, and run with fast off unless --fast auto. Example: agent-collaboration conversation create --endpoint codex-local --model gpt-5.6 --effort medium --access workspace-write --cwd /path/to/project"
     )]
     Create(CreateArguments),
     /// Run an ACP prompt and wait up to the caller deadline. A detached Codex turn
@@ -69,11 +69,11 @@ enum ConversationCommand {
 struct CreateArguments {
     #[arg(long)]
     endpoint: String,
-    /// Required for Claude and Cursor: auto, or a mode the agent offers.
+    /// Required for ACP agents (Claude, Cursor, Antigravity): auto, or a mode the agent offers.
     #[arg(long)]
     mode: Option<String>,
     /// The agent's fast option: off (the default) turns it off and keeps it
-    /// off; auto leaves it to the agent. Claude and Cursor only.
+    /// off; auto leaves it to the agent. ACP agents only.
     #[arg(long, value_enum)]
     fast: Option<ConversationFast>,
     /// Required for Codex endpoints; provider value must be advertised by the agent.
@@ -101,7 +101,7 @@ struct CreateArguments {
     approver_owner: bool,
     #[arg(long)]
     root_message_id: Option<String>,
-    /// A folder this Claude or Cursor session, started in auto, may also work
+    /// A folder this ACP agent session, started in auto, may also work
     /// in without asking, on top of the Router's work roots. Repeatable.
     #[arg(long = "work-root")]
     work_roots: Vec<PathBuf>,
@@ -130,7 +130,7 @@ struct PromptArguments {
     model: Option<String>,
     #[arg(long)]
     effort: Option<String>,
-    /// With --new, required for Claude and Cursor: auto, or a mode the agent offers.
+    /// With --new, required for ACP agents: auto, or a mode the agent offers.
     #[arg(long)]
     mode: Option<String>,
     /// With --new: off (the default) or auto, as on conversation create.
@@ -142,7 +142,7 @@ struct PromptArguments {
     operation_id: Option<String>,
     #[arg(long)]
     prompt_operation_id: Option<String>,
-    /// For a busy Claude or Cursor session: auto steers if the agent can and
+    /// For a busy ACP agent session: auto steers if the agent can and
     /// otherwise says cannot steer, naming queue and interrupt; queue waits
     /// for the running turn to end; steer steers or is refused.
     #[arg(long, value_enum, default_value = "auto")]
@@ -158,7 +158,7 @@ struct PromptArguments {
     /// Board root message ID used to share owner-private scratch across sessions.
     #[arg(long)]
     root_message_id: Option<String>,
-    /// With --new: a folder this Claude or Cursor session, started in auto,
+    /// With --new: a folder this ACP agent session, started in auto,
     /// may also work in without asking, on top of the Router work roots.
     /// Repeatable.
     #[arg(long = "work-root", requires = "new_session")]

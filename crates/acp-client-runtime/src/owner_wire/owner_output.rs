@@ -2,6 +2,7 @@
 
 #[cfg(feature = "test-observation")]
 use super::FixtureDispatchPoint;
+use super::concurrent_prompt_turns::{ConcurrentPromptTurns, ReleasedTerminal, SteerRpcEnd};
 use super::prompt_terminal::PromptTerminal;
 use super::writer_reply_signals::{WriterReplySignals, error_reply_lost};
 use super::{AcpFrame, ResponseKind};
@@ -15,7 +16,9 @@ use provider_session_machines::{
     session_turn_machine::TurnId,
 };
 use std::sync::Arc;
-use switchboard_harness_contracts::{CloseUncertainty, SteerIdlePolicy, WorkReply};
+use switchboard_harness_contracts::{
+    AuthorizationTarget, CloseUncertainty, SteerIdlePolicy, WorkReply,
+};
 use tokio::sync::mpsc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
@@ -53,7 +56,12 @@ impl OwnerAcpOutput {
         else {
             panic!("expected an exact close request");
         };
-        correlation.complete(Some(reply), false, behavior);
+        correlation.complete(
+            Some(reply),
+            false,
+            behavior,
+            &ConcurrentPromptTurns::default(),
+        );
     }
 
     #[cfg(test)]
@@ -72,6 +80,7 @@ impl OwnerAcpOutput {
     ) {
         let signals = WriterReplySignals::new(shutdown.child_token(), transport_ending);
         let replies = TaskTracker::new();
+        let turns = Arc::new(ConcurrentPromptTurns::default());
         loop {
             let next = tokio::select! {
                 biased;
@@ -130,15 +139,22 @@ impl OwnerAcpOutput {
                     let witness = match &correlation {
                         ResponseKind::Prompt { authorization, .. }
                         | ResponseKind::Steer { authorization, .. } => {
-                            Some((authorization, message.method.clone()))
+                            Some((authorization.clone(), message.method.clone()))
                         }
-                        ResponseKind::Close { .. } | ResponseKind::Setting(_) => None,
+                        ResponseKind::ConcurrentSteer { .. }
+                        | ResponseKind::Close { .. }
+                        | ResponseKind::Setting(_) => None,
+                    };
+                    // A steer by concurrent prompt goes out only while its
+                    // turn is still running on the wire.
+                    let Some(correlation) = correlation.enter_turn(&turns) else {
+                        continue;
                     };
                     let request = connection.send_request(message);
                     #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
                     if let Some((authorization, method)) = witness {
                         crate::work_call_observation::record_frame_id(
-                            authorization,
+                            &authorization,
                             &method,
                             request.id(),
                         );
@@ -146,6 +162,7 @@ impl OwnerAcpOutput {
                     let request = request.block_task();
                     let signals = signals.clone();
                     let connection = connection.clone();
+                    let turns = Arc::clone(&turns);
                     #[cfg(feature = "test-observation")]
                     let reply_test_wire = configuration.reply_test_wire.clone();
                     replies.spawn(async move {
@@ -158,7 +175,7 @@ impl OwnerAcpOutput {
                                 signals.transport_ended(&connection, error)
                             })
                             .await;
-                        correlation.complete(response, connection_lost, behavior.as_ref());
+                        correlation.complete(response, connection_lost, behavior.as_ref(), &turns);
                     });
                 }
             }
@@ -215,6 +232,51 @@ impl ResponseKind {
             }
             Self::Close { run, completion } => completion.send(CloseFact::NotOffered { run }),
             Self::Setting(setting) => setting.settle_unsent(),
+            // Admitted only as its frame is sent, so it is never unsent.
+            Self::ConcurrentSteer { .. } => {}
+        }
+    }
+
+    /// Records the turn's prompt RPCs as the writer sends them. A steer by
+    /// concurrent prompt is admitted only while an RPC of its turn is still
+    /// outstanding; otherwise its turn has ended and it is answered here,
+    /// unsent, and `None` is returned.
+    fn enter_turn(self, turns: &ConcurrentPromptTurns) -> Option<Self> {
+        match self {
+            Self::Prompt {
+                ref authorization,
+                turn,
+                ..
+            } => {
+                turns.primary_sent((transport_run(authorization), turn));
+                Some(self)
+            }
+            Self::Steer {
+                authorization,
+                idle,
+                completion,
+                wire: crate::SteerWire::ConcurrentPrompt,
+            } => {
+                let AuthorizationTarget::ExistingTurn { turn } = authorization.target else {
+                    completion.send(WorkReply::Dispatch(steer_prompt_required(
+                        authorization,
+                        idle,
+                    )));
+                    return None;
+                };
+                let key = (transport_run(&authorization), turn);
+                match turns.admit_steer(key, authorization, completion) {
+                    Ok(ticket) => Some(Self::ConcurrentSteer { ticket }),
+                    Err((authorization, completion)) => {
+                        completion.send(WorkReply::Dispatch(steer_prompt_required(
+                            authorization,
+                            idle,
+                        )));
+                        None
+                    }
+                }
+            }
+            other => Some(other),
         }
     }
 
@@ -241,6 +303,7 @@ impl ResponseKind {
         reply: Option<Result<serde_json::Value, Error>>,
         connection_lost: bool,
         behavior: &dyn crate::ProviderBehavior,
+        turns: &ConcurrentPromptTurns,
     ) {
         // An error from a connection already known to be ending is
         // missing peer evidence. Completed results stay intact.
@@ -253,11 +316,27 @@ impl ResponseKind {
                 reader,
                 completion,
             } => {
+                let key = (transport_run(&authorization), turn);
                 if connection_lost {
+                    turns.primary_lost(key);
                     completion.send(WorkReply::ConnectionLost);
-                } else {
-                    PromptTerminal::new(turn, compact, authorization, reply, completion)
-                        .route(reader);
+                } else if let Some((terminal, reader)) = turns.primary_settled(
+                    key,
+                    PromptTerminal::new(turn, compact, authorization, reply, completion),
+                    reader,
+                ) {
+                    terminal.route(reader);
+                }
+            }
+            Self::ConcurrentSteer { ticket } => {
+                let end = match reply {
+                    Some(reply) => SteerRpcEnd::Replied(reply),
+                    None => SteerRpcEnd::ConnectionLost,
+                };
+                match turns.steer_ended(ticket, end) {
+                    Some(ReleasedTerminal::Route { terminal, reader }) => terminal.route(reader),
+                    Some(ReleasedTerminal::ConnectionLost(terminal)) => terminal.connection_lost(),
+                    None => {}
                 }
             }
             Self::Setting(setting) => {
@@ -267,6 +346,7 @@ impl ResponseKind {
                 authorization,
                 idle,
                 completion,
+                ..
             } => {
                 completion.send(WorkReply::Dispatch(settle_steer_reply(
                     authorization,
@@ -306,13 +386,7 @@ fn settle_steer_reply(
                 authorization,
                 turn: TurnId(Uuid::now_v7()),
             },
-            Some("promptRequired") => match idle {
-                SteerIdlePolicy::AllowOwnerPrompt => DispatchResult::PromptRequired {
-                    authorization,
-                    replacement_turn: TurnId(Uuid::now_v7()),
-                },
-                SteerIdlePolicy::Refuse => DispatchResult::SteerNeedsPrompt(authorization),
-            },
+            Some("promptRequired") => steer_prompt_required(authorization, idle),
             Some("injected") => DispatchResult::SteerFinished {
                 authorization,
                 outcome: WireOutcome::Confirmed(()),
@@ -334,7 +408,30 @@ fn settle_steer_reply(
     }
 }
 
-fn definite_refusal(error: &Error) -> bool {
+/// A steer that found no running turn: the caller's idle policy says whether
+/// the owner may prompt in its place, or the steer is refused.
+fn steer_prompt_required(
+    authorization: DispatchAuthorization,
+    idle: SteerIdlePolicy,
+) -> DispatchResult {
+    match idle {
+        SteerIdlePolicy::AllowOwnerPrompt => DispatchResult::PromptRequired {
+            authorization,
+            replacement_turn: TurnId(Uuid::now_v7()),
+        },
+        SteerIdlePolicy::Refuse => DispatchResult::SteerNeedsPrompt(authorization),
+    }
+}
+
+/// The ordered transport route an authorization was issued for.
+fn transport_run(authorization: &DispatchAuthorization) -> crate::acp_transport::TransportRun {
+    crate::acp_transport::TransportRun {
+        incarnation: authorization.incarnation,
+        generation: authorization.run,
+    }
+}
+
+pub(super) fn definite_refusal(error: &Error) -> bool {
     !agent_client_protocol::is_incoming_transport_closed(error)
         && matches!(
             error.code,

@@ -26,6 +26,10 @@ use tokio::net::UnixStream;
 /// The human the ACP connection acts for; the Host's owner.
 const OWNER: &str = "acp-owner";
 
+/// The stdio bridge command the Antigravity binding is configured with; the
+/// fixture records it and never runs it.
+pub(super) const ANTIGRAVITY_BRIDGE: &str = "/fixture/bin/codex-router";
+
 /// The agent behind the Router's ACP socket.
 pub(super) enum BusyAgent<'behaviours> {
     /// `provider-steering-agent.ts send-race`, an agent that steers unless
@@ -34,6 +38,10 @@ pub(super) enum BusyAgent<'behaviours> {
     /// `cursor-settings-agent.ts reactive`, an agent that cannot steer unless
     /// told `advertise-steering`, served as the Cursor endpoint.
     Cursor(&'behaviours [&'behaviours str]),
+    /// `antigravity-acp-agent.ts reactive`, an agent that steers by a
+    /// concurrent `session/prompt` as `agy acp` does, served as the
+    /// Antigravity endpoint.
+    Antigravity,
 }
 
 impl BusyAgent<'_> {
@@ -41,6 +49,7 @@ impl BusyAgent<'_> {
         match self {
             Self::SendRace(_) => "claude-local",
             Self::Cursor(_) => "cursor-local",
+            Self::Antigravity => "antigravity-local",
         }
     }
 
@@ -50,6 +59,7 @@ impl BusyAgent<'_> {
         let (program, scenario, behaviours) = match self {
             Self::SendRace(behaviours) => ("provider-steering-agent.ts", "send-race", behaviours),
             Self::Cursor(behaviours) => ("cursor-settings-agent.ts", "reactive", behaviours),
+            Self::Antigravity => ("antigravity-acp-agent.ts", "reactive", &[].as_slice()),
         };
         let mut arguments = vec![
             node_test_fixture::fixture_program(program)
@@ -72,6 +82,12 @@ impl BusyAgent<'_> {
             }
             Self::Cursor(_) => ExternalProviderLaunchBinding::cursor(node, arguments)
                 .unwrap_or_else(|error| panic!("Cursor binding: {error}")),
+            Self::Antigravity => ExternalProviderLaunchBinding::antigravity(node, arguments)
+                .unwrap_or_else(|error| panic!("Antigravity binding: {error}"))
+                .with_mcp_stdio_bridge(codex_router_host::McpStdioBridge {
+                    executable: PathBuf::from(ANTIGRAVITY_BRIDGE),
+                    arguments: vec!["mcp-stdio-bridge".to_owned()],
+                }),
         }
     }
 }
@@ -440,5 +456,88 @@ impl HubTurns {
                 TurnOutcome::Ended { stop_reason, .. } => Some(stop_reason),
                 TurnOutcome::Lost { .. } => None,
             })
+    }
+}
+
+impl AcpBusyHost {
+    /// Asks the Host, through the collaboration API, to steer `text` into the
+    /// session's running turn by name (D83).
+    pub(super) async fn named_steer(
+        &self,
+        text: &str,
+    ) -> Result<
+        collaboration_client::ConversationOperationResult,
+        collaboration_client::ConversationClientError,
+    > {
+        let owner: collaboration_protocol::ProviderIdentity =
+            serde_json::from_value(json!({"kind":"human","humanId":OWNER}))
+                .unwrap_or_else(|error| panic!("owner identity: {error}"));
+        let client = CollaborationClient::connect(self.root.path(), "acp-busy-prompt", "1")
+            .await
+            .unwrap_or_else(|error| panic!("collaboration API client: {error}"));
+        crate::provider_conversation_submission::submit_provider_prompt(
+            &client,
+            collaboration_protocol::ConversationPromptRequest {
+                delivery: collaboration_protocol::MessageDelivery::Steer,
+                input_id: None,
+                operation_id: collaboration_protocol::OperationId::generate(),
+                target: self.session.clone(),
+                generation: None,
+                requested_by: owner.clone(),
+                approver: owner,
+                prompt: collaboration_protocol::MessageContent::HumanUser {
+                    text: collaboration_protocol::MessageText::try_from(text.to_owned())
+                        .unwrap_or_else(|error| panic!("steer text: {error}")),
+                },
+            },
+        )
+        .await
+    }
+}
+
+impl AcpBusyHost {
+    /// Sends the `session/cancel` notification for this session.
+    pub(super) async fn send_cancel(&mut self) {
+        let frame = json!({"jsonrpc":"2.0","method":"session/cancel","params":{
+            "sessionId":self.session_id
+        }});
+        self.acp.send(&frame).await;
+    }
+}
+
+/// Every frame the agent read, in order, as the fixture recorded it. The
+/// fixture rewrites the whole receipt on each frame it reads, so a read can
+/// meet a file half written; it is read again until it parses whole.
+pub(super) fn agent_frame_list(receipt: &Path) -> Vec<Value> {
+    loop {
+        match std::fs::read(receipt) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => panic!("receipt {}: {error}", receipt.display()),
+            Ok(bytes) => {
+                if let Ok(frames) = serde_json::from_slice::<Vec<Value>>(&bytes) {
+                    return frames;
+                }
+            }
+        }
+        std::thread::yield_now();
+    }
+}
+
+impl AcpBusyHost {
+    /// The capabilities this Host publishes for the agent's endpoint.
+    pub(super) async fn published_capabilities(&self, endpoint_id: &str) -> Value {
+        let client = CollaborationClient::connect(self.root.path(), "acp-busy-prompt", "1")
+            .await
+            .unwrap_or_else(|error| panic!("collaboration API client: {error}"));
+        let inventory = client
+            .list_endpoints()
+            .await
+            .unwrap_or_else(|error| panic!("endpoint inventory: {error}"));
+        let endpoint = inventory
+            .endpoints
+            .into_iter()
+            .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == endpoint_id)
+            .unwrap_or_else(|| panic!("endpoint {endpoint_id} published"));
+        serde_json::to_value(&endpoint.channels).unwrap_or_else(|error| panic!("channels: {error}"))
     }
 }

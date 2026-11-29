@@ -2,12 +2,14 @@ use super::*;
 
 #[test]
 fn only_cursor_requests_parameterized_model_picker() {
-    assert_eq!(
-        provider_model_picker(ProviderKind::Cursor),
-        acp_client_runtime::ProviderModelPicker::CursorParameterized
-    );
-    assert_eq!(
-        provider_model_picker(ProviderKind::ClaudeCode),
-        acp_client_runtime::ProviderModelPicker::Standard
-    );
+    for provider in ProviderKind::ALL {
+        let expected = match provider {
+            ProviderKind::Cursor => acp_client_runtime::ProviderModelPicker::CursorParameterized,
+            ProviderKind::ClaudeCode | ProviderKind::Antigravity => {
+                acp_client_runtime::ProviderModelPicker::Standard
+            }
+        };
+
+        assert_eq!(built_in_provider_profile(provider).model_picker, expected);
+    }
 }

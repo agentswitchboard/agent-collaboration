@@ -64,6 +64,27 @@ pub trait ProviderBehavior: Send + Sync {
         None
     }
 
+    /// The exact `name` and `title` this agent gives a tool call of tool
+    /// `tool` on the MCP server it was configured with as `server`; `None`
+    /// when the agent does not name MCP calls in a way that can be matched,
+    /// so every request asks. Only the Router's own servers and tools are
+    /// ever passed.
+    fn mcp_tool_call_identity(&self, _server: &str, _tool: &str) -> Option<McpToolCallIdentity> {
+        None
+    }
+
+    /// The regular-expression dialect this agent compiles MCP tool schema
+    /// `pattern`s with; JSON Schema's own ECMA-262 by default.
+    fn mcp_tool_schema_patterns(&self) -> McpToolSchemaPatterns {
+        McpToolSchemaPatterns::Ecma262
+    }
+
+    /// How a steer reaches this agent's running turn (D83). The default is
+    /// the Router's own extension, used only where the agent advertises it.
+    fn steer_wire(&self) -> SteerWire {
+        SteerWire::RouterExtension
+    }
+
     /// Whether the adapter recognizes a missing session in an InvalidParams
     /// reply to load or resume for this exact ID.
     fn restore_invalid_params_means_session_not_found(
@@ -73,6 +94,40 @@ pub trait ProviderBehavior: Send + Sync {
     ) -> bool {
         false
     }
+}
+
+/// How an agent names one MCP tool call in a permission request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct McpToolCallIdentity {
+    /// The tool call's `name`.
+    pub name: String,
+    /// The tool call's `title`.
+    pub title: String,
+}
+
+/// The dialect an agent compiles MCP tool schema `pattern`s with.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum McpToolSchemaPatterns {
+    /// JSON Schema's ECMA-262: the Router's schemas as served.
+    Ecma262,
+    /// Go's RE2, which lacks `\uHHHH` escapes and lookaround: the Router's
+    /// stdio bridge rewrites listed patterns to forms it accepts
+    /// (docs/upstream-workarounds/uw-20-antigravity-re2-tool-schema-patterns.md).
+    Re2,
+}
+
+/// How a steer reaches an agent's running turn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SteerWire {
+    /// The Router's `_session/steering` request with its `injected`,
+    /// `promptRequired`, `startedNewTurn` or `failed` reply. Steering is
+    /// offered only when the agent advertises `_meta.steering.supported`.
+    RouterExtension,
+    /// A second `session/prompt` while the turn's prompt is outstanding. The
+    /// agent folds it into the running turn and settles the earlier prompt RPC
+    /// at once; the turn ends with the last RPC's reply. Steering is offered
+    /// whatever the agent advertises.
+    ConcurrentPrompt,
 }
 
 /// The class of action a permission request asks for, as the in-folder

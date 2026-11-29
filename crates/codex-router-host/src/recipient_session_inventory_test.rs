@@ -146,7 +146,7 @@ fn provider_record_for_session(
     session_id: &SessionId,
 ) -> ProviderSessionRecord {
     let target = collaboration_protocol::SessionRef {
-        endpoint: inventory.endpoints.get(endpoint).unwrap().clone(),
+        endpoint: inventory.endpoints.get(endpoint).unwrap().0.clone(),
         session_id: session_id.as_str().to_owned().try_into().unwrap(),
     };
     let actor = ProviderIdentity::Session(target.clone());

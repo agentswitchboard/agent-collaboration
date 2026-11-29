@@ -150,7 +150,8 @@ async fn run_whoami(
         .arg(service_directory)
         .env("CODEX_THREAD_ID", "whoami-machine-proof")
         .env_remove("CLAUDE_CODE_SESSION_ID")
-        .env_remove("CURSOR_CONVERSATION_ID");
+        .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID");
     if machine_output {
         command.arg("--json");
     }

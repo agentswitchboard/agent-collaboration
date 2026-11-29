@@ -21,6 +21,12 @@ async fn main() -> ExampleResult<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if let Some(("--antigravity", rest)) = arguments
+        .split_first()
+        .map(|(first, rest)| (first.as_str(), rest))
+    {
+        return run_antigravity(rest).await;
+    }
     if arguments == ["--help"] {
         println!(
             "provider-only-debug-host RUN_DIRECTORY ROUTER_PORT MCP_PORT CLAUDE_ACP_EXECUTABLE\n\
@@ -29,7 +35,12 @@ async fn main() -> ExampleResult<()> {
              Ports must be distinct, unused loopback ports (never 8787, 8788, 19741, 19742, 19743 or 43127).\n\
              Reuse the same directory after this Host exits to observe a fresh generation.\n\
              SIGTERM/Ctrl-C shuts down the actual provider; SIGKILL tests abrupt Host death.\n\
-             No model input is sent. Select and observe the model through conversation create."
+             No model input is sent. Select and observe the model through conversation create.\n\
+             \n\
+             provider-only-debug-host --antigravity RUN_DIRECTORY MCP_PORT AGY_EXECUTABLE BRIDGE_EXECUTABLE\n\
+             Serves antigravity-local only: `agy acp` on the Mac's own Antigravity sign-in, its\n\
+             data under RUN_DIRECTORY/gemini, and the Router's MCP over the signed\n\
+             BRIDGE_EXECUTABLE's `mcp-stdio-bridge`. No Router child is needed."
         );
         return Ok(());
     }
@@ -71,6 +82,56 @@ async fn main() -> ExampleResult<()> {
             token.expose_secret().to_owned(),
         ),
     ];
+    serve_provider_only(&run_directory, provider, mcp_port, Some(router_port)).await
+}
+
+/// `--antigravity RUN_DIRECTORY MCP_PORT AGY_EXECUTABLE BRIDGE_EXECUTABLE`.
+async fn run_antigravity(arguments: &[String]) -> ExampleResult<()> {
+    let [run_directory, mcp_port, agy, bridge] = arguments else {
+        return Err("--antigravity takes four arguments; see --help".into());
+    };
+    if !cfg!(debug_assertions) {
+        return Err("debug build required; see --help".into());
+    }
+    let run_directory = PathBuf::from(run_directory);
+    validate_private_directory(&run_directory)?;
+    if run_directory.canonicalize()?.parent() != Some(Path::new("/tmp").canonicalize()?.as_path()) {
+        return Err("run directory must be a direct child of /tmp".into());
+    }
+    let mcp_port = parse_port(mcp_port)?;
+    let (agy, bridge) = (PathBuf::from(agy), PathBuf::from(bridge));
+    for executable in [&agy, &bridge] {
+        if !executable.is_absolute() || !executable.is_file() {
+            return Err("AGY_EXECUTABLE and BRIDGE_EXECUTABLE must be absolute file paths".into());
+        }
+    }
+    let gemini = run_directory.join("gemini");
+    if !gemini.exists() {
+        std::fs::DirBuilder::new().mode(0o700).create(&gemini)?;
+    }
+    validate_private_directory(&gemini)?;
+    let provider = ExternalProviderLaunchBinding::antigravity(
+        agy,
+        vec![
+            "acp".to_owned(),
+            "--gemini-dir".to_owned(),
+            gemini.display().to_string(),
+        ],
+    )?
+    .with_mcp_stdio_bridge(codex_router_host::McpStdioBridge {
+        executable: bridge,
+        arguments: vec!["mcp-stdio-bridge".to_owned()],
+    });
+    serve_provider_only(&run_directory, provider, mcp_port, None).await
+}
+
+/// Serves one provider from `run_directory` until SIGTERM or Ctrl-C.
+async fn serve_provider_only(
+    run_directory: &Path,
+    provider: ExternalProviderLaunchBinding,
+    mcp_port: u16,
+    router_port: Option<u16>,
+) -> ExampleResult<()> {
     let service_directory = run_directory.join("agent-communication");
     let empty_catalog = run_directory.join("empty-codex-catalog");
     let peer_registry = run_directory.join("peer-registry");

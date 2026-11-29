@@ -43,6 +43,19 @@ pub use message_startup::HostMessageSystemFixture;
 #[cfg(test)]
 pub(crate) use message_startup::v0_message_admission_for_test;
 
+/// Whether `argument` sets the launch flag `flag` (written `--name`) in any
+/// form a Go `flag` parser accepts: `-name` or `--name`, alone or `=value`.
+fn names_launch_flag(argument: &str, flag: &str) -> bool {
+    let name = flag.trim_start_matches('-');
+    argument
+        .strip_prefix("--")
+        .or_else(|| argument.strip_prefix('-'))
+        .is_some_and(|rest| rest.split_once('=').map_or(rest, |(key, _)| key) == name)
+}
+
+/// Why a launch that switches every permission check off is refused (D1 R19).
+pub const FULL_ACCESS_LAUNCH_REFUSAL: &str = "the launch arguments switch every permission check off; full access is refused until the Router can prove the request comes from you (session authentication, D1 R19): remove that argument";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExternalProviderLaunchBinding {
     pub endpoint_id: EndpointId,
@@ -56,8 +69,19 @@ pub struct ExternalProviderLaunchBinding {
     /// absolute. Empty means sessions get no work roots beyond their own
     /// folders.
     pub work_roots: Vec<PathBuf>,
+    /// The command that carries this agent to the Router's MCP endpoints
+    /// over stdio, used only when its hello advertises no HTTP MCP (D84).
+    pub mcp_stdio_bridge: Option<acp_client_runtime::McpStdioBridge>,
 }
 impl ExternalProviderLaunchBinding {
+    /// Sessions of an agent without HTTP MCP reach the Router's MCP
+    /// endpoints through `bridge`.
+    #[must_use]
+    pub fn with_mcp_stdio_bridge(mut self, bridge: acp_client_runtime::McpStdioBridge) -> Self {
+        self.mcp_stdio_bridge = Some(bridge);
+        self
+    }
+
     #[must_use]
     pub fn with_cache_warm(mut self, setting: crate::CacheWarmSetting) -> Self {
         self.cache_warm = Some(setting);
@@ -72,36 +96,35 @@ impl ExternalProviderLaunchBinding {
     }
 
     pub fn claude(executable: PathBuf, arguments: Vec<String>) -> Result<Self, &'static str> {
-        Self::fixed(
-            "claude-local",
-            "Claude Code",
-            ProviderKind::ClaudeCode,
-            executable,
-            arguments,
-        )
+        Self::built_in(ProviderKind::ClaudeCode, executable, arguments)
     }
 
     pub fn cursor(executable: PathBuf, arguments: Vec<String>) -> Result<Self, &'static str> {
-        Self::fixed(
-            "cursor-local",
-            "Cursor",
-            ProviderKind::Cursor,
-            executable,
-            arguments,
-        )
+        Self::built_in(ProviderKind::Cursor, executable, arguments)
     }
 
-    fn fixed(
-        endpoint_id: &str,
-        label: &str,
+    pub fn antigravity(executable: PathBuf, arguments: Vec<String>) -> Result<Self, &'static str> {
+        Self::built_in(ProviderKind::Antigravity, executable, arguments)
+    }
+
+    /// A launch of one built-in agent under its canonical endpoint and label.
+    pub fn built_in(
         provider: ProviderKind,
         executable: PathBuf,
         arguments: Vec<String>,
     ) -> Result<Self, &'static str> {
+        let profile = crate::built_in_provider_profile::built_in_provider_profile(provider);
+        if let Some(flag) = profile.full_access_flag
+            && arguments
+                .iter()
+                .any(|argument| names_launch_flag(argument, flag))
+        {
+            return Err(FULL_ACCESS_LAUNCH_REFUSAL);
+        }
         Ok(Self {
-            endpoint_id: EndpointId::try_from(endpoint_id.to_owned())
+            endpoint_id: EndpointId::try_from(provider.canonical_endpoint_id().to_owned())
                 .map_err(|_| "invalid external provider endpoint ID")?,
-            label: NonEmptyText::try_from(label.to_owned())?,
+            label: NonEmptyText::try_from(profile.label.to_owned())?,
             provider,
             launch: crate::ExternalProviderLaunch {
                 persistence_target: acp_client_runtime::ProviderPersistenceTarget::Unspecified,
@@ -111,6 +134,7 @@ impl ExternalProviderLaunchBinding {
             },
             cache_warm: None,
             work_roots: Vec::new(),
+            mcp_stdio_bridge: None,
         })
     }
 
@@ -119,12 +143,15 @@ impl ExternalProviderLaunchBinding {
         self.provider
     }
 
+    /// The executable a built-in agent's settings entry without one starts.
+    #[must_use]
+    pub const fn default_executable(provider: ProviderKind) -> &'static str {
+        crate::built_in_provider_profile::built_in_provider_profile(provider).default_executable
+    }
+
     #[must_use]
     pub const fn command_flags(&self) -> (&'static str, &'static str) {
-        match self.provider {
-            ProviderKind::ClaudeCode => ("--claude-acp-executable", "--claude-acp-arguments"),
-            ProviderKind::Cursor => ("--cursor-acp-executable", "--cursor-acp-arguments"),
-        }
+        crate::built_in_provider_profile::built_in_provider_profile(self.provider).command_flags
     }
 }
 pub struct BackendSchemaEvidence<'a> {

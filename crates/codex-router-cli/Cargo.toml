@@ -27,6 +27,7 @@ keychain-test-support = [
 workspace = true
 
 [dependencies]
+collaboration-client = { path = "../collaboration-client", version = "0.1.14" }
 codex-router-quota-service = { version = "0.1.105", path = "../codex-router-quota-service" }
 agent-router-quota-tui = { version = "0.1.105", path = "../agent-router-quota-tui" }
 base64.workspace = true
@@ -59,7 +60,7 @@ serde_json.workspace = true
 sha2.workspace = true
 sqlx = { workspace = true, features = ["sqlite"] }
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-opentelemetry.workspace = true
@@ -87,7 +88,6 @@ agent-router-quota-tui = { version = "0.1.105", path = "../agent-router-quota-tu
 codex-router-quota-service = { version = "0.1.105", path = "../codex-router-quota-service", features = ["test-support"] }
 tempfile = "3.27.0"
 codex-router-host = { path = "../codex-router-host", version = "0.1.4", features = ["keychain-test-support"] }
-collaboration-client = { path = "../collaboration-client", version = "0.1.14" }
 codex-router-secret-store = { path = "../codex-router-secret-store", version = "0.1.4", features = ["keychain-test-guard", "test-support"] }
 codex-router-auth = { path = "../codex-router-auth", version = "0.1.4", features = ["sync-rusqlite-fixtures", "test-support"] }
 codex-router-state = { path = "../codex-router-state", version = "0.1.4", features = ["sync-rusqlite-fixtures"] }

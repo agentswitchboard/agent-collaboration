@@ -20,7 +20,7 @@ pub(super) fn configured_provider_startups(
                 .map(PathBuf::from)
                 .unwrap_or_default();
             let work_roots = configuration.work_roots(&home, &std::env::temp_dir());
-            Ok(vec![
+            let mut startups = vec![
                 configured_provider(
                     ProviderKind::ClaudeCode,
                     configuration.claude(),
@@ -33,7 +33,15 @@ pub(super) fn configured_provider_startups(
                     explicit_launches,
                 )?
                 .with_work_roots(&work_roots),
-            ])
+            ];
+            // Antigravity is opt-in: its settings entry or its explicit flag
+            // starts it; neither means no Antigravity endpoint at all.
+            if let Some(startup) =
+                opted_in_antigravity(configuration.antigravity(), explicit_launches)?
+            {
+                startups.push(startup.with_work_roots(&work_roots));
+            }
+            Ok(startups)
         }
         Err(error) => {
             let reason = error.to_string();
@@ -41,12 +49,73 @@ pub(super) fn configured_provider_startups(
                 "correct the \"providers\" section of {} and restart the Host",
                 router_settings_path(router_root).display()
             );
-            Ok(vec![
+            let mut startups = vec![
                 unavailable(ProviderKind::ClaudeCode, reason.clone(), fix.clone())?,
-                unavailable(ProviderKind::Cursor, reason, fix)?,
-            ])
+                unavailable(ProviderKind::Cursor, reason.clone(), fix.clone())?,
+            ];
+            // A broken section can't say whether Antigravity was opted in;
+            // only an explicit flag for this start says it was.
+            if explicit_launches
+                .iter()
+                .any(|binding| binding.provider() == ProviderKind::Antigravity)
+            {
+                startups.push(unavailable(ProviderKind::Antigravity, reason, fix)?);
+            }
+            Ok(startups)
         }
     }
+}
+
+/// The Antigravity startup when the owner opted in, by its settings entry
+/// or by an explicit flag for this start.
+fn opted_in_antigravity(
+    entry: Option<&ProviderConfigurationEntry>,
+    explicit_launches: &[ExternalProviderLaunchBinding],
+) -> Result<Option<ExternalProviderStartup>, HostCommandError> {
+    let explicit = explicit_launches
+        .iter()
+        .any(|binding| binding.provider() == ProviderKind::Antigravity);
+    match entry {
+        Some(entry) => {
+            configured_provider(ProviderKind::Antigravity, entry, explicit_launches).map(Some)
+        }
+        None if explicit => configured_provider(
+            ProviderKind::Antigravity,
+            &ProviderConfigurationEntry {
+                enabled: true,
+                executable: None,
+                arguments: vec!["acp".to_owned()],
+                cache_warm: None,
+            },
+            explicit_launches,
+        )
+        .map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Every launched agent can reach the Router's MCP endpoints over stdio
+/// through `router_executable mcp-stdio-bridge`, the Host's own executable;
+/// an agent whose hello advertises HTTP MCP still gets HTTP (D84).
+pub(super) fn with_router_mcp_stdio_bridge(
+    startups: Vec<ExternalProviderStartup>,
+    router_executable: Option<PathBuf>,
+) -> Vec<ExternalProviderStartup> {
+    let Some(executable) = router_executable else {
+        return startups;
+    };
+    startups
+        .into_iter()
+        .map(|startup| match startup {
+            ExternalProviderStartup::Launch(binding) => ExternalProviderStartup::Launch(
+                binding.with_mcp_stdio_bridge(codex_router_host::McpStdioBridge {
+                    executable: executable.clone(),
+                    arguments: vec!["mcp-stdio-bridge".to_owned()],
+                }),
+            ),
+            unavailable @ ExternalProviderStartup::Unavailable { .. } => unavailable,
+        })
+        .collect()
 }
 
 fn configured_provider(
@@ -72,20 +141,25 @@ fn configured_provider(
         );
     }
     let executable = entry.executable.clone().unwrap_or_else(|| {
-        PathBuf::from(match provider {
-            ProviderKind::ClaudeCode => "claude-agent-acp",
-            ProviderKind::Cursor => "agent",
-        })
+        PathBuf::from(ExternalProviderLaunchBinding::default_executable(provider))
     });
-    let binding = match provider {
-        ProviderKind::ClaudeCode => {
-            ExternalProviderLaunchBinding::claude(executable, entry.arguments.clone())
+    let binding = match ExternalProviderLaunchBinding::built_in(
+        provider,
+        executable,
+        entry.arguments.clone(),
+    ) {
+        Ok(binding) => binding,
+        // A settings entry that switches every check off leaves this agent
+        // unavailable, saying why; the other agents still start.
+        Err(reason) if reason == codex_router_host::FULL_ACCESS_LAUNCH_REFUSAL => {
+            return unavailable(
+                    provider,
+                    reason.to_owned(),
+                    "remove the dangerously-skip-permissions argument from this provider's \"arguments\" in the settings.jsonc providers section and restart the Host".to_owned(),
+                );
         }
-        ProviderKind::Cursor => {
-            ExternalProviderLaunchBinding::cursor(executable, entry.arguments.clone())
-        }
-    }
-    .map_err(|error| HostCommandError::RouterRoot(error.to_owned()))?;
+        Err(error) => return Err(HostCommandError::RouterRoot(error.to_owned())),
+    };
     Ok(ExternalProviderStartup::Launch(with_entry_cache_warm(
         binding, entry,
     )))
@@ -99,7 +173,7 @@ fn with_entry_cache_warm(
 ) -> ExternalProviderLaunchBinding {
     match binding.provider() {
         ProviderKind::ClaudeCode => binding.with_cache_warm(entry.effective_cache_warm()),
-        ProviderKind::Cursor => binding,
+        ProviderKind::Cursor | ProviderKind::Antigravity => binding,
     }
 }
 
@@ -115,6 +189,75 @@ fn unavailable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Oracle: D84 — the Router's tools reach an agent without HTTP MCP over
+    /// stdio, through the Host's own executable's bridge subcommand.
+    #[test]
+    fn launched_agents_carry_the_hosts_own_stdio_bridge() {
+        let root = tempfile::tempdir().expect("router root");
+        let startups = configured_provider_startups(root.path(), &[]).expect("defaults");
+
+        let bridged =
+            with_router_mcp_stdio_bridge(startups, Some(PathBuf::from("/opt/bin/codex-router")));
+
+        for startup in bridged {
+            let ExternalProviderStartup::Launch(binding) = startup else {
+                panic!("defaults launch")
+            };
+            assert_eq!(
+                binding.mcp_stdio_bridge,
+                Some(codex_router_host::McpStdioBridge {
+                    executable: PathBuf::from("/opt/bin/codex-router"),
+                    arguments: vec!["mcp-stdio-bridge".to_owned()],
+                })
+            );
+        }
+    }
+
+    /// Oracle: D1 R19 — a launch that switches every permission check off is
+    /// refused: from settings, Antigravity is published unavailable saying why;
+    /// from the flag, the start is refused.
+    #[test]
+    fn antigravity_full_access_flag_is_refused_from_settings_and_flags() {
+        for flag in [
+            "--dangerously-skip-permissions",
+            "--dangerously-skip-permissions=true",
+            "-dangerously-skip-permissions",
+            "-dangerously-skip-permissions=true",
+            "-dangerously-skip-permissions=1",
+        ] {
+            let root = tempfile::tempdir().expect("router root");
+            let bytes = format!(
+                r#"{{"providers": {{"version":1,"providers":{{"claude":{{"enabled":true,"executable":null,"arguments":[]}},"cursor":{{"enabled":true,"executable":null,"arguments":["acp"]}},"antigravity":{{"enabled":true,"executable":null,"arguments":["acp","{flag}"]}}}}}}}}"#
+            );
+            std::fs::write(root.path().join("settings.jsonc"), bytes).expect("settings");
+
+            let startups =
+                configured_provider_startups(root.path(), &[]).expect("other agents start");
+            let flagged = ExternalProviderLaunchBinding::antigravity(
+                PathBuf::from("/opt/agy"),
+                vec!["acp".to_owned(), flag.to_owned()],
+            );
+
+            let [
+                _,
+                _,
+                ExternalProviderStartup::Unavailable {
+                    provider: ProviderKind::Antigravity,
+                    reason,
+                    ..
+                },
+            ] = startups.as_slice()
+            else {
+                panic!("Antigravity must be unavailable: {startups:?}")
+            };
+            assert!(
+                String::from(reason.clone()).contains("D1 R19"),
+                "{reason:?}"
+            );
+            assert_eq!(flagged, Err(codex_router_host::FULL_ACCESS_LAUNCH_REFUSAL));
+        }
+    }
 
     #[test]
     fn default_file_selects_both_providers_without_flags() {
@@ -266,6 +409,117 @@ mod tests {
             panic!("Cursor should launch")
         };
         assert_eq!(cursor.cache_warm, None);
+    }
+
+    /// Oracle: DEL-12 Slice 1, Antigravity is opt-in: no entry and no flag
+    /// starts no Antigravity endpoint at all.
+    #[test]
+    fn antigravity_starts_only_when_opted_in() {
+        let root = tempfile::tempdir().expect("router root");
+
+        let startups = configured_provider_startups(root.path(), &[]).expect("defaults");
+
+        assert!(startups.iter().all(|startup| !matches!(
+            startup,
+            ExternalProviderStartup::Launch(binding) if binding.provider() == ProviderKind::Antigravity
+        )));
+        assert_eq!(startups.len(), 2);
+    }
+
+    #[test]
+    fn an_antigravity_entry_without_executable_starts_agy_acp_under_its_endpoint() {
+        let root = tempfile::tempdir().expect("router root");
+        let bytes = br#"{"providers": {"version":1,"providers":{"claude":{"enabled":true,"executable":null,"arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"]},"antigravity":{"enabled":true,"executable":null,"arguments":["acp"]}}}}"#;
+        std::fs::write(root.path().join("settings.jsonc"), bytes).expect("settings");
+
+        let startups = configured_provider_startups(root.path(), &[]).expect("providers");
+
+        let [_, _, ExternalProviderStartup::Launch(antigravity)] = startups.as_slice() else {
+            panic!("Antigravity should launch third: {startups:?}")
+        };
+        assert_eq!(antigravity.provider(), ProviderKind::Antigravity);
+        assert_eq!(
+            String::from(antigravity.endpoint_id.clone()),
+            "antigravity-local"
+        );
+        assert_eq!(antigravity.launch.executable, PathBuf::from("agy"));
+        assert_eq!(antigravity.launch.arguments, vec!["acp"]);
+        assert_eq!(antigravity.cache_warm, None);
+    }
+
+    #[test]
+    fn a_disabled_antigravity_entry_is_published_unavailable() {
+        let root = tempfile::tempdir().expect("router root");
+        let bytes = br#"{"providers": {"version":1,"providers":{"claude":{"enabled":true,"executable":null,"arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"]},"antigravity":{"enabled":false,"executable":null,"arguments":["acp"]}}}}"#;
+        std::fs::write(root.path().join("settings.jsonc"), bytes).expect("settings");
+
+        let startups = configured_provider_startups(root.path(), &[]).expect("providers");
+
+        assert!(
+            matches!(
+                startups.as_slice(),
+                [
+                    _,
+                    _,
+                    ExternalProviderStartup::Unavailable {
+                        provider: ProviderKind::Antigravity,
+                        ..
+                    }
+                ]
+            ),
+            "{startups:?}"
+        );
+    }
+
+    #[test]
+    fn the_antigravity_flag_starts_it_without_an_entry_and_overrides_the_entry() {
+        let root = tempfile::tempdir().expect("router root");
+        let explicit = ExternalProviderLaunchBinding::antigravity(
+            PathBuf::from("/override/agy"),
+            vec!["acp".to_owned(), "--add-dir".to_owned()],
+        )
+        .expect("explicit launch");
+
+        let startups =
+            configured_provider_startups(root.path(), &[explicit]).expect("flag-only start");
+
+        let [_, _, ExternalProviderStartup::Launch(antigravity)] = startups.as_slice() else {
+            panic!("the flag should start Antigravity: {startups:?}")
+        };
+        assert_eq!(
+            antigravity.launch.executable,
+            PathBuf::from("/override/agy")
+        );
+        assert_eq!(antigravity.launch.arguments, vec!["acp", "--add-dir"]);
+    }
+
+    #[test]
+    fn a_broken_section_marks_antigravity_unavailable_only_when_flagged() {
+        let root = tempfile::tempdir().expect("router root");
+        std::fs::write(root.path().join("settings.jsonc"), b"{not-json").expect("malformed");
+        let explicit =
+            ExternalProviderLaunchBinding::antigravity(PathBuf::from("/override/agy"), Vec::new())
+                .expect("explicit launch");
+
+        let unflagged = configured_provider_startups(root.path(), &[]).expect("isolated");
+        let flagged =
+            configured_provider_startups(root.path(), &[explicit]).expect("isolated flagged");
+
+        assert_eq!(unflagged.len(), 2);
+        assert!(
+            matches!(
+                flagged.as_slice(),
+                [
+                    _,
+                    _,
+                    ExternalProviderStartup::Unavailable {
+                        provider: ProviderKind::Antigravity,
+                        ..
+                    }
+                ]
+            ),
+            "{flagged:?}"
+        );
     }
 
     #[test]

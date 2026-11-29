@@ -108,7 +108,8 @@ pub fn compute_session_groups<'a, TZone: TimeZone>(
                     SessionProviderFamily::Codex => 0,
                     SessionProviderFamily::External(ProviderKind::ClaudeCode) => 1,
                     SessionProviderFamily::External(ProviderKind::Cursor) => 2,
-                    SessionProviderFamily::Unclassified => 3,
+                    SessionProviderFamily::External(ProviderKind::Antigravity) => 3,
+                    SessionProviderFamily::Unclassified => 4,
                 };
                 (order, row.provider_family.label().to_owned())
             }

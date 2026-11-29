@@ -11,11 +11,13 @@ pub(super) const FULL_ACCESS_REFUSAL: &str = "full access is refused until the R
 /// Whether `mode` is the provider's mode that switches every check off.
 /// Claude advertises bypassPermissions. Cursor's ACP modes (agent, plan, ask)
 /// include none: its run-everything is a CLI flag, not a mode a Router
-/// session can name. Codex sessions take only the Router's two access modes.
+/// session can name. Antigravity's ACP modes (default, accept-edits, auto,
+/// plan) include none either: its `--dangerously-skip-permissions` is a launch
+/// flag the Router never passes. Codex sessions take only the Router's two access modes.
 pub(super) fn is_full_access_mode(provider: ProviderKind, mode: &str) -> bool {
     match provider {
         ProviderKind::ClaudeCode => mode == "bypassPermissions",
-        ProviderKind::Cursor => false,
+        ProviderKind::Cursor | ProviderKind::Antigravity => false,
     }
 }
 

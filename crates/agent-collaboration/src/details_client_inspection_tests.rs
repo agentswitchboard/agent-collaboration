@@ -14,10 +14,7 @@ const SERVICE: &str = "00000000-0000-4000-8000-000000000001";
 const EPOCH: &str = "00000000-0000-4000-8000-000000000002";
 
 fn provider_endpoint(provider: ProviderKind) -> &'static str {
-    match provider {
-        ProviderKind::Cursor => "cursor-local",
-        ProviderKind::ClaudeCode => "claude-local",
-    }
+    provider.canonical_endpoint_id()
 }
 
 fn endpoint_inventory(load: bool, provider: ProviderKind) -> Value {

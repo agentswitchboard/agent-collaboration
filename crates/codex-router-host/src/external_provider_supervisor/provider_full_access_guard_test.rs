@@ -2,7 +2,7 @@ use super::is_full_access_mode;
 use collaboration_protocol::ProviderKind;
 
 /// Oracle: D1 R19, "Claude's bypassPermissions ... refused"; every other
-/// Claude mode and every Cursor mode stays allowed (R5).
+/// Claude mode and every Cursor and Antigravity mode stays allowed (R5).
 #[test]
 fn only_claudes_bypass_permissions_is_full_access() {
     // Arrange
@@ -16,6 +16,10 @@ fn only_claudes_bypass_permissions_is_full_access() {
         (ProviderKind::Cursor, "agent", false),
         (ProviderKind::Cursor, "ask", false),
         (ProviderKind::Cursor, "bypassPermissions", false),
+        (ProviderKind::Antigravity, "default", false),
+        (ProviderKind::Antigravity, "accept-edits", false),
+        (ProviderKind::Antigravity, "auto", false),
+        (ProviderKind::Antigravity, "bypassPermissions", false),
     ];
 
     for (provider, mode, expected) in cases {

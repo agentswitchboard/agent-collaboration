@@ -24,11 +24,9 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
     for provider_kind in [
         collaboration_protocol::ProviderKind::Cursor,
         collaboration_protocol::ProviderKind::ClaudeCode,
+        collaboration_protocol::ProviderKind::Antigravity,
     ] {
-        let endpoint_id = match provider_kind {
-            collaboration_protocol::ProviderKind::Cursor => "cursor-local",
-            collaboration_protocol::ProviderKind::ClaudeCode => "claude-local",
-        };
+        let endpoint_id = provider_kind.canonical_endpoint_id();
         let root = tempfile::Builder::new()
             .prefix("source-action-")
             .tempdir_in("/tmp")?;
@@ -54,8 +52,10 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
                 owner_human_id: None,
             },
             vec![ExternalProviderStartup::Launch(match provider_kind {
-                collaboration_protocol::ProviderKind::Cursor => {
-                    ExternalProviderLaunchBinding::cursor(
+                collaboration_protocol::ProviderKind::Cursor
+                | collaboration_protocol::ProviderKind::Antigravity => {
+                    ExternalProviderLaunchBinding::built_in(
+                        provider_kind,
                         provider,
                         vec![provider_log.display().to_string()],
                     )?

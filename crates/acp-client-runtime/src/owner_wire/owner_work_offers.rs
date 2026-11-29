@@ -62,14 +62,20 @@ impl OwnerAcpWire {
         idle: SteerIdlePolicy,
         completion: ReservedWorkReply,
     ) -> Result<(), WorkOfferRefusal> {
-        let request = UntypedMessage::new(
-            "_session/steering",
-            serde_json::json!({
-                "sessionId": session,
-                "prompt": blocks,
-                "_meta": { "steering": { "idleBehavior": "promptRequired" } },
-            }),
-        );
+        let wire = self.behavior.steer_wire();
+        let request = match wire {
+            crate::SteerWire::RouterExtension => UntypedMessage::new(
+                "_session/steering",
+                serde_json::json!({
+                    "sessionId": session,
+                    "prompt": blocks,
+                    "_meta": { "steering": { "idleBehavior": "promptRequired" } },
+                }),
+            ),
+            crate::SteerWire::ConcurrentPrompt => {
+                PromptRequest::new(session, blocks).to_untyped_message()
+            }
+        };
         self.offer_work_request(
             authorization.clone(),
             None,
@@ -78,6 +84,7 @@ impl OwnerAcpWire {
                 authorization,
                 idle,
                 completion,
+                wire,
             },
         )
     }

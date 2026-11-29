@@ -304,3 +304,32 @@ fn configured_filter_choices_explain_unavailability_without_rewriting_query() {
     }
     assert_eq!(model.data_query(), original);
 }
+
+/// Oracle: DEL-12 Slice 1, Antigravity sessions catalog under their own
+/// family: the Antigravity filter shows exactly the row whose endpoint
+/// publishes an Antigravity runtime, and every other client filter hides it.
+#[test]
+fn antigravity_rows_have_their_own_family_and_filter() {
+    // Arrange
+    let mut request = mixed_request();
+    let antigravity = provider_row("antigravity", ProviderKind::Antigravity);
+    assert_eq!(
+        antigravity.provider_family,
+        SessionProviderFamily::External(ProviderKind::Antigravity)
+    );
+    assert_eq!(antigravity.provider_family.label(), "Antigravity");
+    request.records.push(antigravity);
+    let mut model = SessionsPickerModel::new(request, 120);
+
+    for (selection, expected) in [
+        (SessionProviderFilter::Antigravity, vec!["antigravity"]),
+        (SessionProviderFilter::Cursor, vec!["cursor"]),
+        (SessionProviderFilter::ClaudeCode, vec!["claude"]),
+    ] {
+        // Act
+        apply(&mut model, selection);
+
+        // Assert
+        assert_eq!(visible_ids(&model), expected, "{selection:?}");
+    }
+}

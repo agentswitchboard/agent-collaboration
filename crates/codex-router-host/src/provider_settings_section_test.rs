@@ -146,3 +146,65 @@ fn zero_for_hours_is_refused_naming_the_field() {
 
     assert!(error.contains("forHours"), "{error}");
 }
+
+/// A router root whose `settings.jsonc` also carries this Antigravity entry.
+fn router_root_with_antigravity(antigravity: &str) -> tempfile::TempDir {
+    let root = tempfile::tempdir().expect("router root");
+    let text = format!(
+        r#"{{"providers": {{"version":1,"providers":{{"claude":{CLAUDE_WITHOUT_CACHE_WARM},"cursor":{CURSOR_WITHOUT_CACHE_WARM},"antigravity":{antigravity}}}}}}}"#
+    );
+    std::fs::write(router_settings_path(root.path()), text).expect("settings fixture");
+    root
+}
+
+fn load_providers_with_antigravity(
+    antigravity: &str,
+) -> Result<ProviderConfigurationEntries, crate::RouterSettingsError> {
+    let root = router_root_with_antigravity(antigravity);
+    load_or_create_provider_settings(root.path())
+}
+
+/// Oracle: DEL-12 Slice 1, Antigravity is opt-in: a file naming only Claude
+/// and Cursor starts no Antigravity endpoint, and the default file written
+/// for a new router root carries none.
+#[test]
+fn antigravity_is_absent_unless_the_owner_adds_its_entry() {
+    // Arrange
+    let root = tempfile::tempdir().expect("router root");
+
+    // Act
+    let existing = load_providers(CLAUDE_WITHOUT_CACHE_WARM, CURSOR_WITHOUT_CACHE_WARM)
+        .expect("two-entry file stays valid");
+    let fresh = load_or_create_provider_settings(root.path()).expect("default file");
+
+    // Assert
+    assert_eq!(existing.antigravity(), None);
+    assert_eq!(fresh.antigravity(), None);
+    let written = std::fs::read_to_string(router_settings_path(root.path())).expect("file");
+    assert!(!written.contains("antigravity"), "{written}");
+}
+
+#[test]
+fn an_antigravity_entry_is_read_as_written() {
+    let providers = load_providers_with_antigravity(
+        r#"{"enabled":true,"executable":"/opt/agy","arguments":["acp","--add-dir","/w"]}"#,
+    )
+    .expect("antigravity entry");
+
+    let entry = providers.antigravity().expect("opted in");
+    assert!(entry.enabled);
+    assert_eq!(entry.executable, Some(PathBuf::from("/opt/agy")));
+    assert_eq!(entry.arguments, vec!["acp", "--add-dir", "/w"]);
+}
+
+#[test]
+fn cache_warm_on_the_antigravity_entry_is_refused_naming_the_field() {
+    let error = load_providers_with_antigravity(
+        r#"{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":55,"forHours":8}}"#,
+    )
+    .expect_err("Antigravity has no cache to keep warm")
+    .to_string();
+
+    assert!(error.contains("cacheWarm"), "{error}");
+    assert!(error.contains("antigravity"), "{error}");
+}

@@ -6,7 +6,7 @@ use super::{
     AcpRequestPayloads, AcpRequestPolicy, ActiveApprovalContext, AgentSessionClient, Arc,
     CancellationToken, Client, Duration, ExternalProviderApprovalRefusalReason,
     ExternalProviderLaunch, ExternalProviderRuntimeError, HashMap, Lines, MAX_ACP_FRAME_BYTES,
-    McpServer, Ordering, OwnerApprovalBindings, PermissionDispatchState, ProviderAuthStatusHandler,
+    Ordering, OwnerApprovalBindings, PermissionDispatchState, ProviderAuthStatusHandler,
     ProviderCommand, ProviderCursorCreatePlanHandler, ProviderCursorQuestionHandler,
     ProviderCursorTodoHandler, ProviderFormElicitationHandler, ProviderFrameObservation,
     ProviderRequestFallback, ProviderRequestSessionGuard, RequestPermissionRequest,
@@ -22,7 +22,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         launch: ExternalProviderLaunch,
         model_picker: crate::ProviderModelPicker,
         initialize_timeout: Duration,
-        configured_mcp_servers: Vec<McpServer>,
+        configured_mcp_servers: crate::mcp_http_server::RouterMcpServers,
         request_policy: Arc<AcpRequestPolicy<P>>,
         event_sink: Arc<dyn SessionEventSink>,
         behavior: Arc<dyn crate::ProviderBehavior>,
@@ -53,7 +53,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         persistence_target: crate::ProviderPersistenceTarget,
         model_picker: crate::ProviderModelPicker,
         initialize_timeout: Duration,
-        configured_mcp_servers: Vec<McpServer>,
+        configured_mcp_servers: crate::mcp_http_server::RouterMcpServers,
         request_policy: Arc<AcpRequestPolicy<P>>,
         event_sink: Arc<dyn SessionEventSink>,
         behavior: Arc<dyn crate::ProviderBehavior>,
@@ -112,6 +112,12 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         let todo_state = owner_wire.cursor_plan_items();
         let connection_behavior = Arc::clone(&behavior);
         let permission_behavior = Arc::clone(&behavior);
+        // The names of the Router MCP servers this connection's sessions
+        // carry, known once the agent's hello says which transport it takes.
+        let injected_mcp_names = Arc::new(std::sync::OnceLock::<
+            Vec<crate::mcp_http_server::RouterMcpTool>,
+        >::new());
+        let callback_injected_mcp_names = Arc::clone(&injected_mcp_names);
         let task_event_sink = Arc::clone(&event_sink);
         #[cfg(any(test, feature = "test-observation"))]
         let permission_request_count = Arc::new(AtomicU64::new(0));
@@ -294,32 +300,19 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                                 })
                             }).cloned()
                         });
-                        // A scoped grant can answer without sending the request to a person.
+                        // The Router's own MCP tools (D84) and a scoped grant (D1 R18)
+                        // answer without sending the request to a person.
                         if let Some(context) = context.as_ref()
                             && let Some(scope) = scope
-                            && let Some(permission) = crate::in_folder_allowance::InFolderPermission::from_offer(
-                                &request.tool_call, &request.options, &|action, title| {
-                                    permission_behavior.stated_permission_target(action, title)
-                                },
-                            )
-                            && let Some(option) = permission_callbacks.select_in_folder_permission(
-                                request.session_id.0.as_ref(),
-                                request.tool_call.tool_call_id.0.as_ref(),
+                            && let Some(option) = super::permission_answer_without_person::option_without_a_person(
+                                &request,
                                 scope,
-                                permission,
+                                &permission_callbacks,
+                                permission_behavior.as_ref(),
+                                callback_injected_mcp_names.get().map_or(&[][..], Vec::as_slice),
                             )
                         {
-                            use agent_client_protocol::schema::v1::{
-                                RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome,
-                            };
-                            if let Some(guard) = context.track_response("session/request_permission", responder.id(), responder.cancellation()) {
-                                let selected = RequestPermissionResponse::new(
-                                    RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option)),
-                                );
-                                let declined = RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled);
-                                return guard.commit(|open| responder.respond(if open { selected } else { declined }));
-                            }
-                            return responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled));
+                            return super::permission_answer_without_person::answer_without_a_person(context, responder, option);
                         }
                         let dispatch_state = PermissionDispatchState {
                             request_policy: Arc::clone(&callback_interaction_port),
@@ -421,15 +414,20 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                             Err(_) => Err(ExternalProviderRuntimeError::InitializeTimeout),
                         },
                     };
-                    let admission = initialized.and_then(super::provider_client_initialization::provider_protocol_admission);
+                    let steer_wire = connection_behavior.steer_wire();
+                    let admission = initialized.and_then(|response| {
+                        super::provider_client_initialization::provider_protocol_admission(response, steer_wire)
+                    });
                     let opened = match admission {
                         Ok((admission, capabilities)) => {
+                            let injected_mcp = configured_mcp_servers.for_agent(admission.supports_mcp_http, connection_behavior.mcp_tool_schema_patterns());
+                            let _already_set = injected_mcp_names.set(injected_mcp.router_tools.clone());
                             let reasoning = super::provider_model_discovery::read_connection_models(
                                 &connection, connection_behavior.as_ref(), clock.as_ref(), initialize_deadline, &task_shutdown,
                             ).await;
                             let configuration = crate::owner_session_open::OwnerOpenConfiguration {
                                 behavior: connection_behavior,
-                                mcp_servers: if admission.supports_mcp_http { configured_mcp_servers } else { Vec::new() },
+                                mcp_servers: injected_mcp.servers,
                                 capabilities: capabilities.clone(), reasoning,
                                 auth_status: open_auth_status,
                                 #[cfg(any(test, feature = "test-observation"))]

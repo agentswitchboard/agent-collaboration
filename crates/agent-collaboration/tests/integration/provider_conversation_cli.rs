@@ -845,7 +845,10 @@ fn conversation_create_help_explains_codex_and_provider_setting_rules() {
         words.contains("--model and --effort are required for Codex endpoints"),
         "{help}"
     );
-    assert!(words.contains("Claude and Cursor require --mode"), "{help}");
+    assert!(
+        words.contains("ACP agents (Claude, Cursor, Antigravity) require --mode"),
+        "{help}"
+    );
     assert!(
         words.contains("accept advertised --model and --effort values"),
         "{help}"

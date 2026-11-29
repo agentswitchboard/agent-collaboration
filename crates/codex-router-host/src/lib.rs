@@ -4,6 +4,7 @@ mod app_server_endpoint_guard;
 mod binding_dispatch_permit;
 #[cfg(any(test, feature = "test-support"))]
 mod binding_store_fixture;
+mod built_in_provider_profile;
 mod host_request_policy;
 mod live_session_ownership_check;
 mod operation_machines;
@@ -69,6 +70,8 @@ pub use provider_acp_delivery_route::{
 };
 mod external_provider_approval_context;
 mod provider_acp_session_loading;
+/// The command that carries an agent without HTTP MCP to the Router's MCP endpoints.
+pub use acp_client_runtime::McpStdioBridge;
 pub use external_provider_approval_context::ExternalProviderApprovalContext;
 pub use external_provider_runtime::{
     ExternalProviderAdmission, ExternalProviderLaunch, ExternalProviderPromptOutcome,
@@ -224,7 +227,7 @@ pub use collaboration_runtime::scratch_sweep::{
 };
 pub use collaboration_runtime::{
     BackendSchemaEvidence, CollaborationFailure, CollaborationRuntime, CollaborationRuntimeInputs,
-    ExternalProviderLaunchBinding,
+    ExternalProviderLaunchBinding, FULL_ACCESS_LAUNCH_REFUSAL,
 };
 
 mod native_schema_cache;
