@@ -202,8 +202,11 @@ pub async fn run_mcp_stdio_bridge(
                         reply::error_reply(id, "the Router MCP endpoint did not answer in time")
                     }),
             };
+            // A client that leaves its output unread cannot hold this place
+            // past the deadline either.
             if let Some(reply) = reply {
-                let _client_gone = lines.send(reply).await;
+                let _sent_or_given_up =
+                    router_clock::timeout(clock.as_ref(), REQUEST_TIMEOUT, lines.send(reply)).await;
             }
         });
         while in_flight.try_join_next().is_some() {}

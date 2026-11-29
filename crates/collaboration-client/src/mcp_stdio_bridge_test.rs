@@ -808,3 +808,46 @@ async fn hung_requests_free_their_places_at_the_request_deadline() {
             .any(|reply| reply["id"] == "last" && reply["result"].is_object())
     );
 }
+
+/// Oracle: Sol Medium — with the client's output open but unread, replies
+/// that cannot be queued give up at the request deadline and free their
+/// places, so the input's end is reached and the drain bound ends the bridge.
+#[tokio::test]
+async fn replies_stuck_behind_an_unread_output_free_their_places_at_the_deadline() {
+    let (endpoint, _received) = serve_stub().await;
+    let clock = Arc::new(router_clock::ManualClock::new(
+        "2026-11-29T00:00:00Z".parse().expect("fixed instant"),
+    ));
+    let (mut client_input, bridge_input) = duplex(1 << 20);
+    let (bridge_output, _unread_output) = duplex(8);
+    let running = tokio::spawn(run_mcp_stdio_bridge(
+        endpoint,
+        ToolSchemaPatterns::AsServed,
+        clock.clone(),
+        bridge_input,
+        bridge_output,
+    ));
+    // More replies than the writer, its queue and every place can hold.
+    for id in 0..160 {
+        client_input
+            .write_all(
+                format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/list\"}}\n")
+                    .as_bytes(),
+            )
+            .await
+            .expect("client writes");
+    }
+    drop(client_input);
+
+    // Only the injected clock moves: request deadlines, then the drain bound.
+    while !running.is_finished() {
+        clock.advance(REQUEST_TIMEOUT).expect("advance");
+        tokio::task::yield_now().await;
+    }
+    let result = running.await.expect("bridge task");
+
+    assert!(
+        matches!(result, Err(McpStdioBridgeError::DrainTimedOut)),
+        "{result:?}"
+    );
+}
