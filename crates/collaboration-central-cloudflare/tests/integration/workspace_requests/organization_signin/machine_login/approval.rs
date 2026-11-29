@@ -478,8 +478,8 @@ async fn approval_refuses_a_workspace_that_is_not_active_and_changes_nothing() -
     );
     // Corrupt stored state fails closed: unavailable, empty body, no mutation.
     assert_eq!(
-        f.post(DEVICE, &corrupt).await?,
-        (503, serde_json::Value::Null)
+        f.inner.post_bytes(DEVICE, &corrupt, &[]).await,
+        (503, Vec::new())
     );
     assert!(
         snapshot(&f).await? == before,
