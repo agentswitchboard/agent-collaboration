@@ -57,7 +57,8 @@ pub(super) async fn verify(
             "MCP readiness requires an actual bound nonzero loopback address",
         ));
     }
-    // Slice 4: readiness checks the endpoints the exposure serves; until then the session one.
+    // Readiness is checked on the session endpoint, the one the exposure publishes; it serves
+    // `endpoints_list`, whose answer proves this Router's identity.
     let url = format!(
         "http://{backend}{}",
         collaboration_protocol::SESSION_MCP_PATH

@@ -67,8 +67,9 @@ impl PreparedTailscaleExposure {
             let after = read_serve_status(&self.command).await?;
             let session_id =
                 after.owned_session(node_name, https_port, &format!("http://{backend}"))?;
-            // Slice 4: the private exposure names the endpoints a remote client is configured
-            // for; until then it names the session endpoint.
+            // Serve proxies the whole listener (`--set-path=/`), so all three endpoints are
+            // reachable on the tailnet. The one URL it publishes is the session endpoint's:
+            // its consumer is remote session inventory and control, which use session tools.
             let url = format!(
                 "https://{node_name}:{https_port}{}",
                 collaboration_protocol::SESSION_MCP_PATH

@@ -140,8 +140,10 @@ async fn assert_cancel_order(kind: &str, expired: bool) {
             persistence_target: ProviderPersistenceTarget::Unspecified,
         },
         ProviderModelPicker::Standard,
-        "fixture",
-        "http://127.0.0.1:1/mcp",
+        vec![acp_client_runtime::McpHttpServer::new(
+            "fixture",
+            "http://127.0.0.1:1/mcp",
+        )],
         Arc::new(HeldInteractionPort {
             started: Arc::clone(&started),
             cancellation_observed: cancellation_observed.clone(),

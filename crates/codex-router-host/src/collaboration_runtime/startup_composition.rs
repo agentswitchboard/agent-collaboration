@@ -198,15 +198,15 @@ impl CollaborationRuntime {
             BoundCollaborationApi::bind(inputs.mcp_bind, proxy_authority).await?;
         let exposure_backend = collaboration_api.local_address();
         let mcp_selectors = collaboration_api.mcp_selectors();
-        // Slice 4: provider launches get the endpoints their configuration names; until then
-        // they are injected with the session endpoint alone.
-        let mcp_url = collaboration_api.url(collaboration_protocol::McpEndpoint::Session);
+        // Every harness gets all three endpoints until a client's configuration narrows it.
+        let harness_mcp_servers =
+            crate::provider_mcp_servers::HarnessMcpEndpoints::default().servers(&mcp_selectors);
         let startup = crate::provider_startup_composition::compose_provider_startup(
             provider_launches,
             provider_store.clone(),
             &service_id,
             &service_epoch,
-            &mcp_url,
+            &harness_mcp_servers,
             inputs
                 .directory
                 .parent()

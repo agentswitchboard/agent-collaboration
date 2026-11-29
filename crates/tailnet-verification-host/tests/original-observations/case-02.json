@@ -2,9 +2,20 @@
   "function": "parse_manifest_mcp",
   "args": [
     {
+      "version": 4,
       "mcp": {
-        "transport": "unixJsonLines",
-        "url": "http://127.0.0.1:8788/mcp"
+        "session": {
+          "transport": "unixJsonLines",
+          "url": "http://127.0.0.1:8788/mcp/session"
+        },
+        "coordination": {
+          "transport": "streamableHttp",
+          "url": "http://127.0.0.1:8788/mcp/coordination"
+        },
+        "workspace": {
+          "transport": "streamableHttp",
+          "url": "http://127.0.0.1:8788/mcp/workspace"
+        }
       }
     }
   ],

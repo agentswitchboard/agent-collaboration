@@ -141,15 +141,10 @@ impl<P: AcpRequestPayloads> PolicyFixtureClient<P> {
         Ok(Self::from_connection(connection, sink))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Matches the client constructor used by the fixture cases."
-    )]
     pub async fn initialize_with_mcp_http(
         launch: ExternalProviderLaunch,
         picker: ProviderModelPicker,
-        name: impl Into<String>,
-        url: impl Into<String>,
+        mcp_servers: Vec<crate::McpHttpServer>,
         interactions: Arc<AcpRequestPolicy<P>>,
         sink: Arc<dyn SessionEventSink>,
         behavior: Arc<dyn ProviderBehavior>,
@@ -158,8 +153,7 @@ impl<P: AcpRequestPayloads> PolicyFixtureClient<P> {
         let connection = AgentSessionClient::initialize_with_mcp_http(
             launch,
             picker,
-            name,
-            url,
+            mcp_servers,
             interactions,
             sink.clone(),
             behavior,

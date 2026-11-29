@@ -71,8 +71,10 @@ async fn owner_door_uses_the_real_acp_connection_for_restore_prompt_and_close() 
             ],
         ),
         acp_client_runtime::ProviderModelPicker::Standard,
-        "fixture",
-        "http://127.0.0.1:1/mcp",
+        vec![acp_client_runtime::McpHttpServer::new(
+            "fixture",
+            "http://127.0.0.1:1/mcp",
+        )],
         hub.clone(),
         board.endpoint.clone(),
         Arc::new(acp_provider_adapters::StandardAcpBehavior),

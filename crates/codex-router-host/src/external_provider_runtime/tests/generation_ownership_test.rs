@@ -74,8 +74,10 @@ async fn hub_runtime_with_launch(
     let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
         launch(&receipt),
         acp_client_runtime::ProviderModelPicker::Standard,
-        "fixture",
-        "http://127.0.0.1:1/mcp",
+        vec![acp_client_runtime::McpHttpServer::new(
+            "fixture",
+            "http://127.0.0.1:1/mcp",
+        )],
         Arc::clone(&hub),
         hub_target.endpoint.clone(),
         Arc::new(acp_provider_adapters::StandardAcpBehavior),

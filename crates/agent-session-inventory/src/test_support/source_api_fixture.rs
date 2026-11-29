@@ -220,8 +220,8 @@ impl SourceApiFixture {
             api,
             shutdown.clone(),
         ));
-        // Slice 4: a configured source names the endpoints it reads; until then its one URL is
-        // the session endpoint, which serves the inventory tools.
+        // A configured source's one stored URL is the session endpoint's, which serves the
+        // inventory and control tools it reads.
         let session_url = format!(
             "http://{address}{}",
             collaboration_client::protocol::SESSION_MCP_PATH

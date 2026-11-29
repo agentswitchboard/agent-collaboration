@@ -15,7 +15,7 @@ pub struct HttpsEndpoint {
 impl HttpsEndpoint {
     pub fn parsed(&self) -> DriverResult<reqwest::Url> {
         let parsed = reqwest::Url::parse(&self.url)
-            .map_err(|_| DriverError::Invalid("expected private ts.net HTTPS /mcp URL"))?;
+            .map_err(|_| DriverError::Invalid("expected private ts.net HTTPS /mcp/session URL"))?;
         if parsed.scheme() != "https"
             || !parsed
                 .host_str()
@@ -24,12 +24,12 @@ impl HttpsEndpoint {
             || parsed.password().is_some()
             || parsed.query().is_some()
             || parsed.fragment().is_some()
-            || parsed.path() != "/mcp"
+            || parsed.path() != SESSION_MCP_PATH
             || !literal_mcp_path(&self.url)
             || parsed.port() == Some(0)
         {
             return Err(DriverError::Invalid(
-                "expected private ts.net HTTPS /mcp URL",
+                "expected private ts.net HTTPS /mcp/session URL",
             ));
         }
         Ok(parsed)
@@ -51,6 +51,10 @@ impl HttpsEndpoint {
     }
 }
 
+/// The Router endpoint the driver observes: session inventory and readiness are session tools.
+pub const SESSION_MCP_PATH: &str = "/mcp/session";
+
+/// Whether `value` names [`SESSION_MCP_PATH`] literally, before any URL normalization.
 #[must_use]
 pub fn literal_mcp_path(value: &str) -> bool {
     let normalized = value.replace(['\t', '\r', '\n'], "");
@@ -58,7 +62,7 @@ pub fn literal_mcp_path(value: &str) -> bool {
         .split_once("://")
         .and_then(|(_, tail)| tail.find('/').and_then(|start| tail.get(start..)))
         .and_then(|path| path.split(['?', '#']).next())
-        == Some("/mcp")
+        == Some(SESSION_MCP_PATH)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

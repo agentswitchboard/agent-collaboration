@@ -302,8 +302,7 @@ impl ExternalProviderRuntime {
     pub async fn initialize_with_mcp_http(
         launch: ExternalProviderLaunch,
         model_picker: acp_client_runtime::ProviderModelPicker,
-        server_name: impl Into<String>,
-        server_url: impl Into<String>,
+        mcp_servers: Vec<acp_client_runtime::McpHttpServer>,
         behavior: Arc<dyn acp_client_runtime::ProviderBehavior>,
         clock: Arc<dyn router_clock::RuntimeClock>,
     ) -> Result<Self, ExternalProviderRuntimeError> {
@@ -312,8 +311,7 @@ impl ExternalProviderRuntime {
         let client = AgentSessionClient::initialize_with_mcp_http(
             launch,
             model_picker,
-            server_name,
-            server_url,
+            mcp_servers,
             request_policy,
             Arc::new(acp_client_runtime::HarnessCallbackEventSink::new(
                 owner_ingress.clone(),
@@ -336,15 +334,10 @@ impl ExternalProviderRuntime {
         })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The hub and ACP connection share the Host clock."
-    )]
     pub(crate) async fn initialize_with_mcp_http_and_hub(
         launch: ExternalProviderLaunch,
         model_picker: acp_client_runtime::ProviderModelPicker,
-        server_name: impl Into<String>,
-        server_url: impl Into<String>,
+        mcp_servers: Vec<acp_client_runtime::McpHttpServer>,
         _hub: Arc<ProviderSessionEventHub>,
         _endpoint: SessionEndpointRef,
         behavior: Arc<dyn acp_client_runtime::ProviderBehavior>,
@@ -355,8 +348,7 @@ impl ExternalProviderRuntime {
         let client = AgentSessionClient::initialize_with_mcp_http(
             launch,
             model_picker,
-            server_name,
-            server_url,
+            mcp_servers,
             request_policy,
             Arc::new(acp_client_runtime::HarnessCallbackEventSink::new(
                 owner_ingress.clone(),
@@ -390,8 +382,10 @@ impl ExternalProviderRuntime {
         Self::initialize_with_mcp_http_and_hub(
             launch,
             acp_client_runtime::ProviderModelPicker::Standard,
-            "fixture",
-            "http://127.0.0.1:1/mcp",
+            vec![acp_client_runtime::McpHttpServer::new(
+                "fixture",
+                "http://127.0.0.1:1/mcp",
+            )],
             hub,
             endpoint,
             behavior,

@@ -28,8 +28,10 @@ async fn cursor_effort_setting_reports_adjusted_catalog_without_public_api_expan
     let runtime = ExternalProviderRuntime::initialize_with_mcp_http(
         provider_launch,
         acp_client_runtime::ProviderModelPicker::CursorParameterized,
-        "fixture",
-        "http://127.0.0.1:1/mcp",
+        vec![acp_client_runtime::McpHttpServer::new(
+            "fixture",
+            "http://127.0.0.1:1/mcp",
+        )],
         std::sync::Arc::new(acp_provider_adapters::StandardAcpBehavior),
         fixture_clock.clone(),
     )

@@ -74,15 +74,14 @@ async fn exercise_boundary(
     let port = listener.local_addr()?.port();
     let requests = Arc::new(AtomicUsize::new(0));
     let authority = format!("node.tail.ts.net:{remote_port}");
-    let application =
-        Router::new()
-            .route("/mcp", post(mcp_response))
-            .with_state(AuthorityFixture {
-                authority: authority.clone(),
-                local_origin: format!("http://127.0.0.1:{port}"),
-                enforce,
-                requests: Arc::clone(&requests),
-            });
+    let application = Router::new()
+        .route("/mcp/session", post(mcp_response))
+        .with_state(AuthorityFixture {
+            authority: authority.clone(),
+            local_origin: format!("http://127.0.0.1:{port}"),
+            enforce,
+            requests: Arc::clone(&requests),
+        });
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
         axum::serve(listener, application)
@@ -92,7 +91,7 @@ async fn exercise_boundary(
             .await
     });
     let result = tokio::task::spawn_blocking(move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let local = LoopbackEndpoint::parse(format!("http://127.0.0.1:{port}/mcp"))?; let remote = HttpsEndpoint { url: format!("https://{authority}/mcp") };
+        let local = LoopbackEndpoint::parse(format!("http://127.0.0.1:{port}/mcp/session"))?; let remote = HttpsEndpoint { url: format!("https://{authority}/mcp/session") };
         let observed = observe_http_boundary(&local, &remote);
         if enforce {
             let statuses = observed?;
@@ -150,7 +149,7 @@ async fn real_unix_transport_reaches_literal_mcp_response()
         requests: Arc::new(AtomicUsize::new(0)),
     };
     let application = Router::new()
-        .route("/mcp", post(mcp_response))
+        .route("/mcp/session", post(mcp_response))
         .with_state(fixture);
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
