@@ -1,5 +1,5 @@
-//! The collaboration API: one stateless MCP server over the typed collaboration application,
-//! served on every listener the Host holds.
+//! The collaboration API: three stateless MCP endpoints over the typed collaboration
+//! application, served on every listener the Host holds.
 
 mod collaboration_api_router;
 mod local_collaboration;
@@ -10,9 +10,8 @@ mod router_executable_check;
 mod tool_call_registry;
 
 pub use collaboration_api_router::{
-    COLLABORATION_API_PATH, CollaborationApiConfig, CollaborationApiListener,
-    CollaborationApiRouter, DEFAULT_CONCURRENT_REQUESTS, collaboration_api_router,
-    serve_collaboration_api,
+    CollaborationApiConfig, CollaborationApiListener, CollaborationApiRouter,
+    DEFAULT_CONCURRENT_REQUESTS, collaboration_api_router, serve_collaboration_api,
 };
 pub use loopback_bind_address::{LoopbackBindAddress, LoopbackBindAddressError};
 pub use native_schema_definitions::NativeSchemaDefinitions;

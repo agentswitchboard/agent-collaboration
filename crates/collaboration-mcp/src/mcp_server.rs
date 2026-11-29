@@ -13,13 +13,13 @@ use collaboration_client::{
 };
 use collaboration_protocol::{
     ConversationCloseRequest, ConversationCreateOutcome, ConversationOperationSubmission,
-    ConversationResumeRequest, EndpointInventory, InstallationIdentity, NativeInspectParams,
-    NativeInspectResult, NativeInterruptParams, NativeInterruptResult, NativeRenameParams,
-    NativeRenameResult, NativeSessionListParams, NativeSessionListResult, OperationId,
-    ProviderInspectFailure, ProviderSessionInspectRequest, ProviderSessionInspectResult,
-    ProviderSessionListParams, ProviderSessionListResult, ProviderSettingsAcceptRequest,
-    ProviderSettingsFailure, ProviderSettingsResult, ProviderSettingsSetRequest,
-    router_build_warning,
+    ConversationResumeRequest, EndpointInventory, InstallationIdentity, McpEndpoint,
+    NativeInspectParams, NativeInspectResult, NativeInterruptParams, NativeInterruptResult,
+    NativeRenameParams, NativeRenameResult, NativeSessionListParams, NativeSessionListResult,
+    OperationId, ProviderInspectFailure, ProviderSessionInspectRequest,
+    ProviderSessionInspectResult, ProviderSessionListParams, ProviderSessionListResult,
+    ProviderSettingsAcceptRequest, ProviderSettingsFailure, ProviderSettingsResult,
+    ProviderSettingsSetRequest, router_build_warning,
 };
 use collaboration_service::CollaborationApplication;
 use collaboration_service::collaboration_application::API_RESULT_BUDGET;
@@ -80,30 +80,67 @@ use tool_output_contract::{McpToolError, McpToolOutput};
 #[serde(deny_unknown_fields)]
 struct EmptyToolInput {}
 
-/// The tools every server copy offers, routed and with their schemas bound once.
+/// One endpoint's tools, routed and with their schemas bound once; every server copy for that
+/// endpoint offers exactly these.
 pub(crate) struct ToolSurface {
+    endpoint: McpEndpoint,
     router: ToolRouter<CollaborationMcpServer>,
     tools: Vec<Tool>,
 }
 
 impl ToolSurface {
-    pub(crate) fn new(native_definitions: Option<&NativeSchemaDefinitions>) -> Self {
-        let mut router = CollaborationMcpServer::session_tool_router()
-            + CollaborationMcpServer::provider_control_tool_router()
-            + CollaborationMcpServer::carrier_tool_router()
-            + CollaborationMcpServer::message_tool_router()
-            + CollaborationMcpServer::link_tool_router();
-        register_conversation_operation_tools(&mut router);
+    pub(crate) fn new(
+        endpoint: McpEndpoint,
+        native_definitions: Option<&NativeSchemaDefinitions>,
+    ) -> Self {
+        let router = endpoint_tool_router(endpoint);
         let tools = resolve_tool_schemas(
             &router,
             native_definitions.map(NativeSchemaDefinitions::definitions),
         );
-        Self { router, tools }
+        Self {
+            endpoint,
+            router,
+            tools,
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn tools(&self) -> &[Tool] {
         &self.tools
+    }
+}
+
+/// The tools `endpoint` serves, and no other group's: the one authority on which endpoint a
+/// tool belongs to.
+fn endpoint_tool_router(endpoint: McpEndpoint) -> ToolRouter<CollaborationMcpServer> {
+    match endpoint {
+        McpEndpoint::Session => {
+            let mut router = CollaborationMcpServer::session_tool_router()
+                + CollaborationMcpServer::provider_control_tool_router()
+                + CollaborationMcpServer::carrier_tool_router();
+            register_conversation_operation_tools(&mut router);
+            router
+        }
+        McpEndpoint::Coordination => CollaborationMcpServer::message_tool_router(),
+        McpEndpoint::Workspace => CollaborationMcpServer::link_tool_router(),
+    }
+}
+
+/// The endpoint that serves `tool`, read from the same routers the endpoints are built from.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn endpoint_serving(tool: &str) -> Option<McpEndpoint> {
+    McpEndpoint::ALL
+        .into_iter()
+        .find(|endpoint| endpoint_tool_router(*endpoint).has_route(tool))
+}
+
+/// The MCP server name an endpoint reports at initialize.
+const fn server_name(endpoint: McpEndpoint) -> &'static str {
+    match endpoint {
+        McpEndpoint::Session => "codex-router-session",
+        McpEndpoint::Coordination => "codex-router-coordination",
+        McpEndpoint::Workspace => "codex-router-workspace",
     }
 }
 
@@ -142,7 +179,7 @@ impl CollaborationMcpServer {
         service_directory: std::path::PathBuf,
     ) -> Self {
         Self {
-            surface: Arc::new(ToolSurface::new(None)),
+            surface: Arc::new(ToolSurface::new(McpEndpoint::Session, None)),
             carrier_access: carrier_access(&application, &service_directory),
             application,
             router_executable_check: Arc::new(crate::FixedRouterExecutableRelation(
@@ -154,7 +191,8 @@ impl CollaborationMcpServer {
         }
     }
 
-    /// A server over a Router with no stores, for tests that read its tool catalog.
+    /// A session-endpoint server over a Router with no stores, for tests that call its tool
+    /// methods directly.
     #[cfg(test)]
     pub(crate) fn catalog_only() -> Self {
         Self::for_application(
@@ -163,9 +201,14 @@ impl CollaborationMcpServer {
         )
     }
 
+    /// Every endpoint's resolved tools, for tests that read one tool's schema wherever it
+    /// is served.
     #[cfg(test)]
-    pub(crate) fn resolved_tools(&self) -> Vec<Tool> {
-        self.surface.tools.clone()
+    pub(crate) fn every_endpoint_tools() -> Vec<Tool> {
+        McpEndpoint::ALL
+            .into_iter()
+            .flat_map(|endpoint| ToolSurface::new(endpoint, None).tools)
+            .collect()
     }
 }
 
@@ -285,7 +328,10 @@ fn normalize_schema_or_schema_array(schema: &mut serde_json::Value) {
 impl ServerHandler for CollaborationMcpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
-            Implementation::new("codex-router-collaboration", env!("CARGO_PKG_VERSION")),
+            Implementation::new(
+                server_name(self.surface.endpoint),
+                env!("CARGO_PKG_VERSION"),
+            ),
         )
     }
 

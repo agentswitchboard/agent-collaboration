@@ -57,13 +57,32 @@ async fn inspect_without_a_codex_backend_is_a_typed_unavailable_error() {
     assert_eq!(structured["effect"], "none");
 }
 
-const MAIN_SUCCESS_SCHEMA_SNAPSHOT: &str = include_str!("../snapshots/main_success_schemas.json");
+/// Each endpoint's golden success schemas: its file name and the bytes it holds.
+const SUCCESS_SCHEMA_SNAPSHOTS: [(collaboration_protocol::McpEndpoint, &str, &str); 3] = [
+    (
+        collaboration_protocol::McpEndpoint::Session,
+        "session_success_schemas.json",
+        include_str!("../snapshots/session_success_schemas.json"),
+    ),
+    (
+        collaboration_protocol::McpEndpoint::Coordination,
+        "coordination_success_schemas.json",
+        include_str!("../snapshots/coordination_success_schemas.json"),
+    ),
+    (
+        collaboration_protocol::McpEndpoint::Workspace,
+        "workspace_success_schemas.json",
+        include_str!("../snapshots/workspace_success_schemas.json"),
+    ),
+];
 
-fn resolved_success_schemas() -> std::collections::BTreeMap<String, Value> {
-    let server = CollaborationMcpServer::catalog_only();
-    server
-        .resolved_tools()
-        .into_iter()
+fn resolved_success_schemas(
+    endpoint: collaboration_protocol::McpEndpoint,
+) -> std::collections::BTreeMap<String, Value> {
+    super::super::ToolSurface::new(endpoint, None)
+        .tools()
+        .iter()
+        .cloned()
         .filter_map(|tool| {
             tool.output_schema.map(|schema| {
                 let union = Value::Object((*schema).clone());
@@ -122,30 +141,50 @@ fn export_success_schemas(schemas: &std::collections::BTreeMap<String, Value>) -
 }
 
 #[test]
-fn success_schema_branches_match_main_golden_snapshot() {
-    // Set UPDATE_MAIN_SUCCESS_SCHEMA_SNAPSHOT=1 to refresh from the resolved tool catalog.
-    let expected: std::collections::BTreeMap<String, Value> =
-        serde_json::from_str(MAIN_SUCCESS_SCHEMA_SNAPSHOT).expect("main success schema snapshot");
-    let actual = resolved_success_schemas();
-    if std::env::var_os("UPDATE_MAIN_SUCCESS_SCHEMA_SNAPSHOT").is_some() {
-        let snapshot_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/mcp_server/snapshots/main_success_schemas.json");
-        std::fs::write(snapshot_path, export_success_schemas(&actual))
-            .expect("write resolved MCP success schemas");
-        return;
+fn each_endpoint_s_success_schema_branches_match_its_golden_snapshot() {
+    // Set UPDATE_MAIN_SUCCESS_SCHEMA_SNAPSHOT=1 to refresh from each endpoint's tool catalog.
+    let mut total = 0;
+    for (endpoint, file_name, snapshot) in SUCCESS_SCHEMA_SNAPSHOTS {
+        // Arrange
+        let actual = resolved_success_schemas(endpoint);
+        if std::env::var_os("UPDATE_MAIN_SUCCESS_SCHEMA_SNAPSHOT").is_some() {
+            let snapshot_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/mcp_server/snapshots")
+                .join(file_name);
+            std::fs::write(snapshot_path, export_success_schemas(&actual))
+                .expect("write resolved MCP success schemas");
+            continue;
+        }
+
+        // Act
+        let expected: std::collections::BTreeMap<String, Value> =
+            serde_json::from_str(snapshot).expect("endpoint success schema snapshot");
+
+        // Assert
+        assert_eq!(actual.len(), expected.len(), "{endpoint:?}");
+        total += actual.len();
+        for (name, success) in actual {
+            assert_eq!(
+                success, expected[&name],
+                "{endpoint:?} {name} success schema drifted"
+            );
+        }
     }
-    assert_eq!(actual.len(), 42);
-    assert_eq!(expected.len(), 42);
-    for (name, success) in actual {
-        assert_eq!(success, expected[&name], "{name} success schema drifted");
+    if std::env::var_os("UPDATE_MAIN_SUCCESS_SCHEMA_SNAPSHOT").is_none() {
+        assert_eq!(total, 42);
     }
 }
 
 #[test]
-fn main_success_schema_keeps_export_bytes() {
-    let exported = export_success_schemas(&resolved_success_schemas());
-    assert!(
-        exported == MAIN_SUCCESS_SCHEMA_SNAPSHOT,
-        "main success schema export bytes drifted"
-    );
+fn each_endpoint_s_success_schema_keeps_export_bytes() {
+    for (endpoint, file_name, snapshot) in SUCCESS_SCHEMA_SNAPSHOTS {
+        // Act
+        let exported = export_success_schemas(&resolved_success_schemas(endpoint));
+
+        // Assert
+        assert!(
+            exported == snapshot,
+            "{file_name} success schema export bytes drifted"
+        );
+    }
 }

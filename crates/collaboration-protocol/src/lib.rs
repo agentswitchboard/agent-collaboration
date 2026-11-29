@@ -145,10 +145,12 @@ pub use endpoint_description::{
 
 pub use endpoint_description::NonEmptyText;
 
+mod mcp_endpoint;
+pub use mcp_endpoint::{COORDINATION_MCP_PATH, McpEndpoint, SESSION_MCP_PATH, WORKSPACE_MCP_PATH};
 mod service_manifest;
 pub use service_manifest::{
-    ApiSelector, ApiSocketPath, ApiTransport, McpSelector, McpTransport, SERVICE_MANIFEST_VERSION,
-    ServiceManifest,
+    ApiSelector, ApiSocketPath, ApiTransport, McpEndpointSelectors, McpSelector, McpTransport,
+    SERVICE_MANIFEST_VERSION, SINGLE_ENDPOINT_MANIFEST_REFUSAL, ServiceManifest,
 };
 mod acp_schema_catalog;
 pub use acp_schema_catalog::{

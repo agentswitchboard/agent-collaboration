@@ -5,9 +5,8 @@
 //! manifest before the Router's dependencies are composed; the socket is bound before the
 //! manifest is published. Both start serving once the application over those dependencies
 //! exists.
-use collaboration_mcp::{
-    COLLABORATION_API_PATH, CollaborationApiConfig, CollaborationApiListener, LoopbackBindAddress,
-};
+use collaboration_mcp::{CollaborationApiConfig, CollaborationApiListener, LoopbackBindAddress};
+use collaboration_protocol::McpEndpoint;
 use collaboration_runtime::OwnerOnlySocket;
 use collaboration_runtime::SocketCleanup;
 use std::{io, net::SocketAddr, path::Path};
@@ -46,8 +45,22 @@ impl BoundCollaborationApi {
         Ok(self)
     }
 
-    pub(super) fn url(&self) -> String {
-        format!("http://{}{COLLABORATION_API_PATH}", self.local_address)
+    /// The localhost URL models reach `endpoint` on.
+    pub(super) fn url(&self, endpoint: McpEndpoint) -> String {
+        format!("http://{}{}", self.local_address, endpoint.path())
+    }
+
+    /// The manifest's selectors for the three endpoints on the TCP listener.
+    pub(super) fn mcp_selectors(&self) -> collaboration_protocol::McpEndpointSelectors {
+        let selector = |endpoint| collaboration_protocol::McpSelector {
+            transport: collaboration_protocol::McpTransport::StreamableHttp,
+            url: self.url(endpoint),
+        };
+        collaboration_protocol::McpEndpointSelectors {
+            session: selector(McpEndpoint::Session),
+            coordination: selector(McpEndpoint::Coordination),
+            workspace: selector(McpEndpoint::Workspace),
+        }
     }
 
     pub(super) const fn local_address(&self) -> SocketAddr {

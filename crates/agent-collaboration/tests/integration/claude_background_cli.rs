@@ -72,11 +72,11 @@ impl ClaudeProcessFixture {
         fs::write(
             root.path().join("router/agent-communication/service.json"),
             serde_json::json!({
-                "version":3,"serviceId":"00000000-0000-4000-8000-000000000001",
+                "version":4,"serviceId":"00000000-0000-4000-8000-000000000001",
                 "machineLabel":"fixture","serviceEpoch":"00000000-0000-4000-8000-000000000002",
                 "serviceVersion":env!("CARGO_PKG_VERSION"),
                 "api":{"transport":"streamableHttpUnix","path":"control.sock"},
-                "mcp":{"transport":"streamableHttp","url":"http://127.0.0.1:18788/mcp"},
+                "mcp":{"session":{"transport":"streamableHttp","url":"http://127.0.0.1:18788/mcp/session"},"coordination":{"transport":"streamableHttp","url":"http://127.0.0.1:18788/mcp/coordination"},"workspace":{"transport":"streamableHttp","url":"http://127.0.0.1:18788/mcp/workspace"}},
                 "routerProxyEndpoint":endpoint.to_string(),
             })
             .to_string(),

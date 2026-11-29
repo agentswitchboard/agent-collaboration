@@ -1,14 +1,14 @@
 //! The typed client for the collaboration API on this machine.
 //!
-//! A client reads the published version 3 manifest for the Router's identity and version,
+//! A client reads the published version 4 manifest for the Router's identity and version,
 //! then calls tools over the owner-only API socket. There is no handshake: each call stands
 //! alone, and nothing is replayed after an uncertain answer.
 use crate::api_connection::{
     ApiConnection, DEFAULT_CALL_TIMEOUT, ToolAnswer, rejection_from_tool_failure,
 };
 use collaboration_protocol::{
-    EndpointInventory, MachineLabel, SERVICE_MANIFEST_VERSION, SchemaDigest, ServiceManifest,
-    UuidIdentity,
+    EndpointInventory, MachineLabel, McpEndpoint, SERVICE_MANIFEST_VERSION, SchemaDigest,
+    ServiceManifest, UuidIdentity,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -134,6 +134,18 @@ impl CollaborationClient {
         self.message_call("message_inbox", &arguments).await
     }
 
+    /// Calls one session tool on the session endpoint.
+    pub(crate) async fn session_call(
+        &self,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, ClientError> {
+        self.connection
+            .call(McpEndpoint::Session, tool, arguments)
+            .await
+    }
+
+    /// Calls one direct-message tool on the coordination endpoint.
     async fn message_call<Args: Serialize, Outcome: DeserializeOwned>(
         &self,
         tool: &str,
@@ -143,7 +155,12 @@ impl CollaborationClient {
             .map_err(|_| ClientError::InvalidRequest("invalid message arguments"))?;
         match self
             .connection
-            .answer_with_timeout(tool, arguments, DEFAULT_CALL_TIMEOUT)
+            .answer_with_timeout(
+                McpEndpoint::Coordination,
+                tool,
+                arguments,
+                DEFAULT_CALL_TIMEOUT,
+            )
             .await?
         {
             ToolAnswer::Success(value) => serde_json::from_value(value)
@@ -252,7 +269,7 @@ impl CollaborationClient {
         if !(1..=100).contains(&params.page_size) {
             return Err(ClientError::InvalidRequest("invalid session page size"));
         }
-        let value = self.connection.call("sessions_list", json!(params)).await?;
+        let value = self.session_call("sessions_list", json!(params)).await?;
         let result: collaboration_protocol::NativeSessionListResult = serde_json::from_value(value)
             .map_err(|_| ClientError::Protocol("invalid session inventory"))?;
         if result.endpoint != params.endpoint
@@ -277,8 +294,7 @@ impl CollaborationClient {
             ));
         }
         let value = self
-            .connection
-            .call("provider_sessions_list", json!(params))
+            .session_call("provider_sessions_list", json!(params))
             .await?;
         let result: collaboration_protocol::ProviderSessionListResult =
             serde_json::from_value(value)
@@ -304,10 +320,7 @@ impl CollaborationClient {
         let params = collaboration_protocol::NativeInspectParams {
             target: target.clone(),
         };
-        let result = self
-            .connection
-            .call("session_inspect", json!(params))
-            .await?;
+        let result = self.session_call("session_inspect", json!(params)).await?;
         let result: collaboration_protocol::NativeInspectResult = serde_json::from_value(result)
             .map_err(|_| ClientError::Protocol("invalid inspection result"))?;
         if result.target != *target
@@ -325,10 +338,7 @@ impl CollaborationClient {
         params: collaboration_protocol::NativeRenameParams,
     ) -> Result<collaboration_protocol::NativeRenameResult, ClientError> {
         let target = params.target.clone();
-        let result = self
-            .connection
-            .call("session_rename", json!(params))
-            .await?;
+        let result = self.session_call("session_rename", json!(params)).await?;
         let result: collaboration_protocol::NativeRenameResult = serde_json::from_value(result)
             .map_err(|_| ClientError::Protocol("invalid rename result"))?;
         if result.target != target {
@@ -350,10 +360,7 @@ impl CollaborationClient {
             generation: generation.clone(),
             turn_id: turn_id.clone(),
         };
-        let value = self
-            .connection
-            .call("turn_interrupt", json!(params))
-            .await?;
+        let value = self.session_call("turn_interrupt", json!(params)).await?;
         let result: collaboration_protocol::NativeInterruptResult =
             serde_json::from_value(value)
                 .map_err(|_| ClientError::Protocol("invalid interruption result"))?;
@@ -365,7 +372,7 @@ impl CollaborationClient {
     }
 
     pub async fn list_endpoints(&self) -> Result<EndpointInventory, ClientError> {
-        let value = self.connection.call("endpoints_list", json!({})).await?;
+        let value = self.session_call("endpoints_list", json!({})).await?;
         let result: EndpointInventory = serde_json::from_value(value)
             .map_err(|_| ClientError::Protocol("invalid endpoint inventory"))?;
         if result.service_epoch != self.identity.service_epoch
@@ -380,7 +387,7 @@ impl CollaborationClient {
     pub async fn installation_show(
         &self,
     ) -> Result<collaboration_protocol::InstallationIdentity, ClientError> {
-        let value = match self.connection.call("installation_show", json!({})).await {
+        let value = match self.session_call("installation_show", json!({})).await {
             // rmcp reports an absent tool as invalid_params with no data. This
             // operation has no arguments, so our empty request cannot fail input validation.
             Err(ClientError::Rejected {
@@ -404,7 +411,8 @@ impl CollaborationClient {
     }
 }
 
-/// Reads the service manifest; only version 3 is read.
+/// Reads the service manifest; only version 4 is read, and a version 3 one is refused with the
+/// restart that replaces it.
 pub(crate) fn read_manifest(directory: &Path) -> Result<ServiceManifest, ClientError> {
     let path = directory.join("service.json");
     let metadata = std::fs::symlink_metadata(&path)?;
@@ -424,12 +432,18 @@ pub(crate) fn read_manifest(directory: &Path) -> Result<ServiceManifest, ClientE
             "invalid service manifest",
         ))
     })?;
-    if value.get("version").and_then(serde_json::Value::as_u64)
-        != Some(u64::from(SERVICE_MANIFEST_VERSION))
-    {
-        return Err(ClientError::Protocol(
-            "unsupported service manifest version; expected version 3",
-        ));
+    match value.get("version").and_then(serde_json::Value::as_u64) {
+        Some(version) if version == u64::from(SERVICE_MANIFEST_VERSION) => {}
+        Some(3) => {
+            return Err(ClientError::Protocol(
+                collaboration_protocol::SINGLE_ENDPOINT_MANIFEST_REFUSAL,
+            ));
+        }
+        _ => {
+            return Err(ClientError::Protocol(
+                "unsupported service manifest version; expected version 4",
+            ));
+        }
     }
     serde_json::from_value(value).map_err(|error| {
         ClientError::Transport(io::Error::new(
@@ -446,9 +460,23 @@ mod link_calls;
 mod tests {
     use super::CollaborationClient;
 
+    /// What discovery answers for `manifest` written into a fresh service directory.
+    async fn discovery_error(manifest: &serde_json::Value) -> String {
+        let directory = tempfile::tempdir().expect("temporary service directory");
+        std::fs::write(
+            directory.path().join("service.json"),
+            serde_json::to_vec(manifest).expect("manifest JSON"),
+        )
+        .expect("manifest fixture");
+        match CollaborationClient::connect(directory.path(), "test-client", "1").await {
+            Ok(_) => panic!("an old manifest must fail discovery"),
+            Err(error) => error.to_string(),
+        }
+    }
+
     #[tokio::test]
     async fn a_version_two_manifest_is_refused_before_socket_resolution() {
-        let directory = tempfile::tempdir().expect("temporary service directory");
+        // Arrange
         let manifest = serde_json::json!({
             "version":2,
             "serviceId":"00000000-0000-4000-8000-000000000001",
@@ -458,18 +486,40 @@ mod tests {
             "controlSchemaDigest":format!("sha256:{}", "a".repeat(64)),
             "mcp":{"transport":"streamableHttp","url":"http://127.0.0.1:0/mcp"}
         });
-        std::fs::write(
-            directory.path().join("service.json"),
-            serde_json::to_vec(&manifest).expect("manifest JSON"),
-        )
-        .expect("manifest fixture");
-        let error = match CollaborationClient::connect(directory.path(), "test-client", "1").await {
-            Ok(_) => panic!("a version two manifest must fail discovery"),
-            Err(error) => error,
-        };
+
+        // Act
+        let error = discovery_error(&manifest).await;
+
+        // Assert
         assert_eq!(
-            error.to_string(),
-            "collaboration API protocol violation: unsupported service manifest version; expected version 3"
+            error,
+            "collaboration API protocol violation: unsupported service manifest version; expected version 4"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_version_three_manifest_is_refused_with_the_restart_that_replaces_it() {
+        // Arrange
+        let manifest = serde_json::json!({
+            "version":3,
+            "serviceId":"00000000-0000-4000-8000-000000000001",
+            "serviceEpoch":"00000000-0000-4000-8000-000000000002",
+            "machineLabel":"fixture-host",
+            "serviceVersion":"0.1.40",
+            "api":{"transport":"streamableHttpUnix","path":"control.sock"},
+            "mcp":{"transport":"streamableHttp","url":"http://127.0.0.1:0/mcp"}
+        });
+
+        // Act
+        let error = discovery_error(&manifest).await;
+
+        // Assert
+        assert_eq!(
+            error,
+            format!(
+                "collaboration API protocol violation: {}",
+                collaboration_protocol::SINGLE_ENDPOINT_MANIFEST_REFUSAL
+            )
         );
     }
 }

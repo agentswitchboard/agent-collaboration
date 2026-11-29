@@ -1,4 +1,5 @@
 use crate::api_test_harness::{ServedApi, api_config};
+use collaboration_protocol::McpEndpoint;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde_json::{Value, json};
@@ -53,7 +54,7 @@ async fn stateless_http_application_deadline_detaches_without_cancelling_turn() 
     let client = reqwest::Client::new();
     let endpoint = json!({"serviceId":SERVICE_ID,"endpointId":"codex-local"});
     let caller = json!({"endpoint":endpoint,"sessionId":"deadline-caller"});
-    let response = client.post(fixture.listener.url()).header(CONTENT_TYPE,"application/json").header(ACCEPT,"application/json, text/event-stream").header("mcp-protocol-version","2025-11-25").json(&json!({
+    let response = client.post(fixture.listener.url(McpEndpoint::Session)).header(CONTENT_TYPE,"application/json").header(ACCEPT,"application/json, text/event-stream").header("mcp-protocol-version","2025-11-25").json(&json!({
         "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"conversation_create_and_prompt","arguments":{
             "create":{"operationId":collaboration_protocol::OperationId::generate(),"endpoint":endpoint,"workingDirectory":fixture.root.path(),"fork":null,"model":"gpt-5.6-luna","effort":"low","access":"workspace-write","createdBy":caller,"approver":caller,"rootMessageId":null},
             "message":{"kind":"humanUser","text":"deadline proof"},"promptEffort":"low","timeoutSeconds":1
@@ -89,7 +90,7 @@ async fn stateless_http_observation_distinguishes_malformed_frame_from_clean_eof
     for closure in [ObservationClosure::Clean, ObservationClosure::Malformed] {
         let fixture = NativeObservationFixture::start(closure).await;
         let client = reqwest::Client::new();
-        let response = client.post(fixture.fixture.listener.url()).header(CONTENT_TYPE,"application/json").header(ACCEPT,"application/json, text/event-stream").header("mcp-protocol-version","2025-11-25").json(&json!({
+        let response = client.post(fixture.fixture.listener.url(McpEndpoint::Session)).header(CONTENT_TYPE,"application/json").header(ACCEPT,"application/json, text/event-stream").header("mcp-protocol-version","2025-11-25").json(&json!({
             "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"events_observe","arguments":{
                 "target":{"endpoint":{"serviceId":SERVICE_ID,"endpointId":"codex-local"},"sessionId":"observe-thread"},
                 "timeoutSeconds":2,"maxEvents":8,"maxBytes":4096

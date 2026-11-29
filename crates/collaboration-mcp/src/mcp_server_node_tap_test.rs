@@ -583,10 +583,13 @@ fn schema_kind(surface: &ToolSurface, tool_name: &str) -> (String, Value) {
 #[test]
 fn node_tap_advertised_schema_binds_codex_shapes_when_definitions_exist() {
     let definitions = thread_definitions();
-    let surface = ToolSurface::new(Some(
-        &crate::NativeSchemaDefinitions::from_bundle(&bundle_with(&definitions))
-            .expect("bundle definitions"),
-    ));
+    let surface = ToolSurface::new(
+        collaboration_protocol::McpEndpoint::Session,
+        Some(
+            &crate::NativeSchemaDefinitions::from_bundle(&bundle_with(&definitions))
+                .expect("bundle definitions"),
+        ),
+    );
     let mut case = new_case(
         "advertised_schema_bound_with_codex_definitions",
         "N11 section: Codex shapes spliced into tool schemas at runtime (schema_binding.rs:3)",
@@ -622,7 +625,7 @@ fn node_tap_advertised_schema_binds_codex_shapes_when_definitions_exist() {
 
 #[test]
 fn node_tap_advertised_schema_is_opaque_without_codex_definitions() {
-    let surface = ToolSurface::new(None);
+    let surface = ToolSurface::new(collaboration_protocol::McpEndpoint::Session, None);
     let mut case = new_case(
         "advertised_schema_opaque_without_codex_definitions",
         "N11 section: Codex shapes spliced into tool schemas at runtime (schema_binding.rs:3)",

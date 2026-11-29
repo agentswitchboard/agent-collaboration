@@ -1,5 +1,6 @@
 //! The Central-backed tools of the collaboration client: each sends its arguments to the tool of
 //! the same name and decodes the one typed output, whether the tool answered or refused.
+use collaboration_protocol::McpEndpoint;
 use serde::Serialize;
 use switchboard_workspace_ports::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
 use switchboard_workspace_ports::link_tool_result::LinkToolOutput;
@@ -172,7 +173,7 @@ impl CollaborationClient {
         self.link_call("workspace_list", &arguments).await
     }
 
-    /// Calls one Central-backed tool. Its tool errors carry the same typed output, so both a
+    /// Calls one Central-backed tool on the workspace endpoint. Its tool errors carry the same typed output, so both a
     /// success and a refusal decode into it.
     async fn link_call<Args: Serialize>(
         &self,
@@ -183,7 +184,12 @@ impl CollaborationClient {
             .map_err(|_| ClientError::InvalidRequest("invalid Central tool arguments"))?;
         match self
             .connection
-            .answer_with_timeout(tool, arguments, DEFAULT_CALL_TIMEOUT)
+            .answer_with_timeout(
+                McpEndpoint::Workspace,
+                tool,
+                arguments,
+                DEFAULT_CALL_TIMEOUT,
+            )
             .await?
         {
             ToolAnswer::Success(value) => serde_json::from_value(value)

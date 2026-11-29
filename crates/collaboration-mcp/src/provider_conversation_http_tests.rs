@@ -2,6 +2,7 @@
 //! Router's own provider operations, here a scripted provider backend that records what it
 //! was asked.
 use crate::api_test_harness::{ServedApi, api_config, test_identity};
+use collaboration_protocol::McpEndpoint;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use scripted_provider_backend::ScriptedProviderBackend;
 use serde_json::{Value, json};
@@ -530,7 +531,7 @@ async fn call_mcp(
     params: Value,
 ) -> Value {
     let response = client
-        .post(listener.url())
+        .post(listener.url(McpEndpoint::Session))
         .header(CONTENT_TYPE, "application/json")
         .header(ACCEPT, "application/json, text/event-stream")
         .header("mcp-protocol-version", "2025-11-25")
@@ -598,7 +599,7 @@ async fn shutdown_aborts_a_call_that_ignores_cancellation_and_joins_it() {
     let listener =
         ServedApi::tcp_with_call_grace(&config, std::time::Duration::from_millis(200)).await;
     let client = reqwest::Client::new();
-    let url = listener.url();
+    let url = listener.url(McpEndpoint::Session);
     let closing = tokio::spawn(async move {
         client
             .post(url)

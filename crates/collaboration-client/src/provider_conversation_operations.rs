@@ -3,6 +3,7 @@
 //! tools (`ProviderConversations`).
 
 use crate::{ClientError, CollaborationClient};
+use collaboration_protocol::McpEndpoint;
 use collaboration_protocol::{
     ConversationCloseRequest, ConversationOperationReconcileRequest,
     ConversationOperationShowRequest, ConversationOperationSnapshot,
@@ -82,7 +83,12 @@ impl CollaborationClient {
             .map_err(|_| ClientError::InvalidRequest("invalid provider conversation request"))?;
         let response = self
             .connection
-            .call_with_timeout("conversation_operation_wait", params, transport_timeout)
+            .call_with_timeout(
+                McpEndpoint::Session,
+                "conversation_operation_wait",
+                params,
+                transport_timeout,
+            )
             .await?;
         let result: ConversationOperationWaitResult = serde_json::from_value(response)
             .map_err(|_| ClientError::Protocol("invalid provider conversation response"))?;
@@ -128,7 +134,7 @@ impl CollaborationClient {
     {
         let params = serde_json::to_value(request)
             .map_err(|_| ClientError::InvalidRequest("invalid provider conversation request"))?;
-        let response = self.connection.call(method, params).await?;
+        let response = self.session_call(method, params).await?;
         serde_json::from_value(response)
             .map_err(|_| ClientError::Protocol("invalid provider conversation response"))
     }

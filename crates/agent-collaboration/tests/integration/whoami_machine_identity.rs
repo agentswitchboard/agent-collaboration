@@ -16,7 +16,7 @@ async fn whoami_displays_service_id_and_machine_label_in_text_and_json() {
     let root = tempfile::tempdir().expect("temporary service directory");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private service directory");
-    // The CLI reads the machine label from the version 3 manifest the API publishes.
+    // The CLI reads the machine label from the version 4 manifest the API publishes.
     let machine_identity = MachineIdentity::new(
         UuidIdentity::try_from(SERVICE_ID.to_owned()).expect("service id"),
         Some("Sunbook-Pro-M4"),

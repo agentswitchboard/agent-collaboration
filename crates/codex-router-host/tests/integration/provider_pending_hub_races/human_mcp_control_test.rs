@@ -138,7 +138,7 @@ async fn human_mcp_prompt_and_exact_cancel_reach_real_host_runtime() -> TestResu
     with_owned_host(runtime, async |_runtime| {
     let manifest: collaboration_protocol::ServiceManifest =
         serde_json::from_slice(&std::fs::read(root.path().join("service.json"))?)?;
-    let url = manifest.mcp.url;
+    let url = manifest.mcp.session.url;
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()?;
@@ -369,7 +369,7 @@ async fn dropped_human_mcp_waiter_does_not_cancel_or_redispatch_the_released_tur
     with_owned_host(runtime, async |runtime| {
         let manifest: collaboration_protocol::ServiceManifest =
             serde_json::from_slice(&std::fs::read(root.path().join("service.json"))?)?;
-        let url = manifest.mcp.url;
+        let url = manifest.mcp.session.url;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .build()?;

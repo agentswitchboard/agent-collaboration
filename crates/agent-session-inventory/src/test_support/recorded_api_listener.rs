@@ -8,7 +8,8 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 struct RecorderState {
-    api_url: String,
+    /// Each served path and the genuine API URL its calls are forwarded to.
+    routes: Vec<(String, String)>,
     client: reqwest::Client,
     requests: Mutex<Vec<serde_json::Value>>,
     shutdown: CancellationToken,
@@ -25,7 +26,7 @@ impl RecordedApiListener {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let address = listener.local_addr()?;
         let state = Arc::new(RecorderState {
-            api_url,
+            routes: vec![("/mcp".to_owned(), api_url)],
             client: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -54,13 +55,26 @@ impl RecordedApiListener {
         reason = "The async listener fixture defers socket creation until its caller awaits setup."
     )]
     pub async fn start_on_unix(
-        api_url: String,
+        api: &collaboration_client::protocol::McpEndpointSelectors,
         path: &std::path::Path,
         shutdown: CancellationToken,
     ) -> std::io::Result<Self> {
         let listener = tokio::net::UnixListener::bind(path)?;
+        let routes: Vec<(String, String)> = collaboration_client::protocol::McpEndpoint::ALL
+            .into_iter()
+            .map(|endpoint| {
+                (
+                    endpoint.path().to_owned(),
+                    api.selector(endpoint).url.clone(),
+                )
+            })
+            .collect();
+        let mut router = Router::new();
+        for (served, _) in &routes {
+            router = router.route(served, post(record_call));
+        }
         let state = Arc::new(RecorderState {
-            api_url,
+            routes,
             client: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -69,9 +83,7 @@ impl RecordedApiListener {
             requests: Mutex::new(Vec::new()),
             shutdown: shutdown.clone(),
         });
-        let router = Router::new()
-            .route("/mcp", post(record_call))
-            .with_state(Arc::clone(&state));
+        let router = router.with_state(Arc::clone(&state));
         let task = tokio::spawn(async move {
             axum::serve(listener, router)
                 .with_graceful_shutdown(shutdown.cancelled_owned())
@@ -147,7 +159,13 @@ async fn record_call(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(message);
     }
-    let mut forwarded = state.client.post(&state.api_url);
+    let api_url = state
+        .routes
+        .iter()
+        .find(|(served, _)| served == parts.uri.path())
+        .map(|(_, url)| url.as_str())
+        .ok_or(axum::http::StatusCode::NOT_FOUND)?;
+    let mut forwarded = state.client.post(api_url);
     for header in [
         reqwest::header::CONTENT_TYPE,
         reqwest::header::ACCEPT,

@@ -148,7 +148,13 @@ async fn exercise_public_stdio(message_kind: &str, interaction_kind: &str) {
         .timeout(Duration::from_secs(10))
         .build()
         .expect("bounded client");
-    let inventory = tool(&client, &manifest.mcp.url, "endpoints_list", json!({})).await;
+    let inventory = tool(
+        &client,
+        &manifest.mcp.session.url,
+        "endpoints_list",
+        json!({}),
+    )
+    .await;
     let endpoint = inventory["endpoints"]
         .as_array()
         .expect("endpoint inventory")
@@ -160,7 +166,7 @@ async fn exercise_public_stdio(message_kind: &str, interaction_kind: &str) {
     let human = json!({"kind":"human","humanId":"test-owner"});
     let created = tool(
         &client,
-        &manifest.mcp.url,
+        &manifest.mcp.session.url,
         "conversation_create",
         json!({
             "operationId":CREATE_OPERATION,"endpoint":endpoint,"workingDirectory":root.path(),
@@ -177,7 +183,7 @@ async fn exercise_public_stdio(message_kind: &str, interaction_kind: &str) {
     };
     let prompt = tool(
         &client,
-        &manifest.mcp.url,
+        &manifest.mcp.session.url,
         "conversation_prompt",
         json!({
             "operationId":PROMPT_OPERATION,"target":target,"requestedBy":actor,"approver":human,
@@ -194,7 +200,7 @@ async fn exercise_public_stdio(message_kind: &str, interaction_kind: &str) {
     );
     let settled = tool(
         &client,
-        &manifest.mcp.url,
+        &manifest.mcp.session.url,
         "conversation_operation_wait",
         json!({"operationId":PROMPT_OPERATION,"timeoutSeconds":2}),
     )

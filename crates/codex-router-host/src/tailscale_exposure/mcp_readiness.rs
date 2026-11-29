@@ -57,7 +57,11 @@ pub(super) async fn verify(
             "MCP readiness requires an actual bound nonzero loopback address",
         ));
     }
-    let url = format!("http://{backend}/mcp");
+    // Slice 4: readiness checks the endpoints the exposure serves; until then the session one.
+    let url = format!(
+        "http://{backend}{}",
+        collaboration_protocol::SESSION_MCP_PATH
+    );
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
         reqwest::header::HOST,

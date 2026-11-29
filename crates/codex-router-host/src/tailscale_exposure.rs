@@ -67,7 +67,12 @@ impl PreparedTailscaleExposure {
             let after = read_serve_status(&self.command).await?;
             let session_id =
                 after.owned_session(node_name, https_port, &format!("http://{backend}"))?;
-            let url = format!("https://{node_name}:{https_port}/mcp");
+            // Slice 4: the private exposure names the endpoints a remote client is configured
+            // for; until then it names the session endpoint.
+            let url = format!(
+                "https://{node_name}:{https_port}{}",
+                collaboration_protocol::SESSION_MCP_PATH
+            );
             tokio::select! {
                 ready = mcp_readiness::verify(backend, &self.authority, service_id, service_epoch) => ready?,
                 failure = process.failure() => return Err(failure),

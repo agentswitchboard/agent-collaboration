@@ -1,5 +1,6 @@
 //! The common cancellation tool must not turn Codex ACP work into provider cancellation.
 use crate::api_test_harness::{ServedApi, api_config};
+use collaboration_protocol::McpEndpoint;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
@@ -68,7 +69,7 @@ async fn codex_conversation_cancel_names_turn_interrupt_without_sending_acp_canc
     let client = reqwest::Client::new();
     let target = json!({"endpoint":endpoint,"sessionId":"codex-thread"});
     let response = client
-        .post(listener.url())
+        .post(listener.url(McpEndpoint::Session))
         .header(CONTENT_TYPE, "application/json")
         .header(ACCEPT, "application/json, text/event-stream")
         .header("mcp-protocol-version", "2025-11-25")
@@ -103,7 +104,7 @@ async fn codex_conversation_cancel_names_turn_interrupt_without_sending_acp_canc
     );
     let prompt_operation_id = collaboration_protocol::OperationId::generate();
     let response = client
-        .post(listener.url())
+        .post(listener.url(McpEndpoint::Session))
         .header(CONTENT_TYPE, "application/json")
         .header(ACCEPT, "application/json, text/event-stream")
         .header("mcp-protocol-version", "2025-11-25")
@@ -145,7 +146,7 @@ async fn codex_conversation_cancel_names_turn_interrupt_without_sending_acp_canc
     );
     let load_operation_id = collaboration_protocol::OperationId::generate();
     let response = client
-        .post(listener.url())
+        .post(listener.url(McpEndpoint::Session))
         .header(CONTENT_TYPE, "application/json")
         .header(ACCEPT, "application/json, text/event-stream")
         .header("mcp-protocol-version", "2025-11-25")
@@ -182,7 +183,7 @@ async fn codex_conversation_cancel_names_turn_interrupt_without_sending_acp_canc
         "omit the operation ID for Codex prompts; it is not inspectable"
     );
     let response = client
-        .post(listener.url())
+        .post(listener.url(McpEndpoint::Session))
         .header(CONTENT_TYPE, "application/json")
         .header(ACCEPT, "application/json, text/event-stream")
         .header("mcp-protocol-version", "2025-11-25")
@@ -236,7 +237,7 @@ async fn codex_conversation_cancel_names_turn_interrupt_without_sending_acp_canc
         ),
     ] {
         let response = client
-            .post(listener.url())
+            .post(listener.url(McpEndpoint::Session))
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
             .header("mcp-protocol-version", "2025-11-25")

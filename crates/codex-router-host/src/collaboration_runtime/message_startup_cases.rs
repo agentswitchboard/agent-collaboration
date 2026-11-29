@@ -152,7 +152,11 @@ async fn served_message_send_distinguishes_unenrolled_front_from_missing_link() 
             }
         });
         let response = client
-            .post(format!("http://{}/mcp", runtime.mcp_listen_address()))
+            .post(format!(
+                "http://{}{}",
+                runtime.mcp_listen_address(),
+                collaboration_protocol::COORDINATION_MCP_PATH
+            ))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", "2025-11-25")

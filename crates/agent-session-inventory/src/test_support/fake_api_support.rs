@@ -1,7 +1,7 @@
 //! A stand-in collaboration API for CLI tests that need answers the real Router never
 //! gives: malformed results, lost responses, or a fixed rejection.
 //!
-//! It publishes a version 3 manifest beside `control.sock` and answers each MCP
+//! It publishes a version 4 manifest beside `control.sock` and answers each MCP
 //! `tools/call` (one HTTP/1.1 request per connection, as the CLI's client sends them) with
 //! the reply the test scripted. Connections that carry no request, such as the client's
 //! reachability probe, are skipped.
@@ -157,13 +157,13 @@ fn receipt_presentation(mut receipt: Value) -> (Value, bool) {
 
 pub fn manifest_json(service_id: &str, service_epoch: &str) -> Value {
     json!({
-        "version": 3,
+        "version": 4,
         "serviceId": service_id,
         "serviceEpoch": service_epoch,
         "machineLabel": "fixture-host",
         "serviceVersion": env!("CARGO_PKG_VERSION"),
         "api": {"transport": "streamableHttpUnix", "path": "control.sock"},
-        "mcp": {"transport": "streamableHttp", "url": "http://127.0.0.1:0/mcp"}
+        "mcp": {"session":{"transport":"streamableHttp","url":"http://127.0.0.1:0/mcp/session"},"coordination":{"transport":"streamableHttp","url":"http://127.0.0.1:0/mcp/coordination"},"workspace":{"transport":"streamableHttp","url":"http://127.0.0.1:0/mcp/workspace"}}
     })
 }
 

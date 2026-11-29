@@ -153,7 +153,7 @@ async fn mcp_initialize_instructions(address: std::net::SocketAddr) -> Option<St
     let response: serde_json::Value = reqwest::Client::new()
         .post(format!(
             "http://{address}{}",
-            collaboration_mcp::COLLABORATION_API_PATH
+            collaboration_protocol::SESSION_MCP_PATH
         ))
         .header(
             reqwest::header::ACCEPT,

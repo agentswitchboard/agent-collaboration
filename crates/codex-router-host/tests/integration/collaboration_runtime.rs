@@ -64,9 +64,10 @@ async fn host_serves_the_stateless_collaboration_api_at_the_manifest_url() {
     );
     let authority = manifest
         .mcp
+        .session
         .url
         .strip_prefix("http://")
-        .and_then(|rest| rest.strip_suffix("/mcp"))
+        .and_then(|rest| rest.strip_suffix(collaboration_protocol::SESSION_MCP_PATH))
         .expect("loopback MCP URL")
         .to_owned();
     let body = serde_json::to_vec(&serde_json::json!({
@@ -82,7 +83,8 @@ async fn host_serves_the_stateless_collaboration_api_at_the_manifest_url() {
     stream
         .write_all(
             format!(
-                "POST /mcp HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: 2025-11-25\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "POST {} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: 2025-11-25\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                collaboration_protocol::SESSION_MCP_PATH,
                 body.len()
             )
             .as_bytes(),
@@ -216,18 +218,21 @@ async fn host_composes_discovery_and_retires_only_owned_communication_sockets() 
     .unwrap_or_else(|e| panic!("manifest decode: {e}"));
     assert_eq!(&manifest.service_id, runtime.service_id());
     assert_eq!(manifest.machine_label.as_str(), "remote-control-fixture");
-    assert_eq!(manifest.version, 3);
+    assert_eq!(manifest.version, 4);
     assert_eq!(
         manifest.api.path,
         collaboration_protocol::ApiSocketPath::ServiceSocket
     );
     assert!(manifest.native_schema_digest.is_some());
-    assert_eq!(
-        manifest.mcp.transport,
-        collaboration_protocol::McpTransport::StreamableHttp
-    );
-    assert!(manifest.mcp.url.starts_with("http://127.0.0.1:"));
-    assert!(manifest.mcp.url.ends_with("/mcp"));
+    for endpoint in collaboration_protocol::McpEndpoint::ALL {
+        let selector = manifest.mcp.selector(endpoint);
+        assert_eq!(
+            selector.transport,
+            collaboration_protocol::McpTransport::StreamableHttp
+        );
+        assert!(selector.url.starts_with("http://127.0.0.1:"));
+        assert!(selector.url.ends_with(endpoint.path()), "{endpoint:?}");
+    }
     assert_eq!(
         minted_version(&manifest.service_id),
         7,
