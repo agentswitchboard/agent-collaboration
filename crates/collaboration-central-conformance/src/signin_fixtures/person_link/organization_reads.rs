@@ -236,7 +236,7 @@ fn text_field<'value>(value: &'value Value, field: &str) -> Option<&'value str> 
 }
 
 /// One typed read on `socket`; returns the answered body.
-async fn call_reply(
+pub(super) async fn call_reply(
     socket: &mut WebSocket,
     serial: u16,
     organization: &str,
@@ -266,13 +266,13 @@ async fn call_reply(
         .ok_or_else(|| format!("{call}: the answered reply has no body").into())
 }
 
-fn answered(organization: &str, call: &str, body: Value) -> Value {
+pub(super) fn answered(organization: &str, call: &str, body: Value) -> Value {
     json!({"kind":"answered","reply":{"call":call,"envelope":{
         "target":organization,"body":body
     }}})
 }
 
-async fn expect_call(
+pub(super) async fn expect_call(
     socket: &mut WebSocket,
     serial: u16,
     organization: &str,

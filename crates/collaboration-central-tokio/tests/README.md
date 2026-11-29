@@ -82,6 +82,13 @@ produce two consecutive changes, both are drained, and replay preserves the curs
   replies in the owning store. `workspace_link::approval_calls` checks that a socket
   decision reaches the registered machine holder and settles once.
 
+- `organization_signin::person_link_edges` runs the shared person-link edge
+  oracles: upgrades refused for a wrong subject, a policy-digest mismatch, a
+  stopped, deleted or unstamped organization, and at each bearer deadline
+  (admitted one millisecond before); a list refused without `organization:view`
+  or over a corrupt directory row; and a held create that keeps the organization
+  turn while a floor revision waits.
+
 - `organization_signin::machine_login`: the real private device/token decision
   routes, exact immutable three-field approval replies across reopen, both BA1
   grant orders, generation-stable active repeats, code and receipt boundaries,

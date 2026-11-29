@@ -140,6 +140,11 @@ approval and organization admin paths at the private Sign-in entry. `machine_lin
 checks that a socket decision reaches the registered machine holder and settles
 once.
 
+`workspace_requests::organization_signin::person_link_edges` runs the same shared
+person-link edge oracles as the native host (floor, stamp and deadline refusals at
+upgrade, list refusals, a held create keeping the organization turn) and bounds the
+Durable Object rows a person-link workspace page reads.
+
 `workspace_requests::organization_signin::machine_login` drives the actual private
 Worker decision binding with exact approval snapshots, BA1 grant ordering and
 generation checks, code/receipt deadlines, live renewal and idle expiry, client/

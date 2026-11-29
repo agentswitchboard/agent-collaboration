@@ -9,6 +9,7 @@ mod linearization;
 mod machine_login;
 mod observations;
 mod person_approval_routes;
+mod person_link_edges;
 mod post_turn;
 mod provisioning;
 mod rollback;
