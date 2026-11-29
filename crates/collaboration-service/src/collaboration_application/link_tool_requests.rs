@@ -1,7 +1,5 @@
 //! Each Central-backed tool's inputs mapped to its one request: no lookups, no extra calls.
-use collaboration_protocol::central_tool_port::{
-    ItemRef, ListQuery, RequestId, WorkspaceOperation, WorkspaceRequest,
-};
+use central_tool_port::{ItemRef, ListQuery, RequestId, WorkspaceOperation, WorkspaceRequest};
 use collaboration_protocol::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
 use collaboration_protocol::thread_write_tools::{
     ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,

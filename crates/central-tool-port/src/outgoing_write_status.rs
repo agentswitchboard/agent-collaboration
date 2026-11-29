@@ -4,10 +4,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use workspace_model::{
-    ChangePosition, PostId, PostText, RequestId, ThreadId, Timestamp, WorkspaceId,
+    ChangePosition, PostId, PostText, RefusalReason, RequestId, ThreadId, Timestamp, WorkspaceId,
+    central_mail::CentralMailRefusal,
 };
-
-use crate::message_tools::MessageWriteRefusal;
 
 /// What became of one of the caller's own writes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -91,4 +90,18 @@ pub enum PendingPostState {
     Refused { reason: MessageWriteRefusal },
     /// The Router stopped trying after 15 minutes; its text is gone.
     Ended { reason: RequestEndReason },
+}
+
+/// A retained refusal reported by the outbox or the Central request log.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
+pub enum MessageWriteRefusal {
+    RequestIdConflict,
+    CentralMail(CentralMailRefusal),
+    CentralWorkspace(RefusalReason),
 }

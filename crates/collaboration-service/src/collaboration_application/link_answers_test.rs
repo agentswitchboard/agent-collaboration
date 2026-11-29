@@ -1,12 +1,10 @@
 use std::collections::{BTreeSet, HashSet};
 
-use collaboration_protocol::central_tool_port::{
-    CentralMailRefusal, CentralMailResult, RefusalReason, WorkspaceResult,
+use central_tool_port::{
+    CentralMailRefusal, CentralMailResult, InvalidRequestReason, LinkRefusal, MessageCallerRefusal,
+    MessageFrontRefusal, RefusalReason, RemovedField, WorkspaceResult,
 };
-use collaboration_protocol::link_tool_result::{
-    InvalidRequestReason, LinkRefusal, LinkToolOutput, LinkToolResult, MessageCallerRefusal,
-    MessageFrontRefusal, RemovedField,
-};
+use collaboration_protocol::link_tool_result::{LinkToolOutput, LinkToolResult};
 use serde_json::{Value, json};
 
 use super::{

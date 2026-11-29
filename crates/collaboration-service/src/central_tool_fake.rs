@@ -5,13 +5,12 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use collaboration_protocol::central_tool_port::{
+use central_tool_port::{
     AdmittedLocalSession, CentralPendingPostsFuture, CentralStatusFuture, CentralSubmission,
-    CentralToolFuture, CentralToolPayload, CentralToolPort, RequestId, RequestScope,
+    CentralToolFuture, CentralToolPayload, CentralToolPort, LinkRefusal, PendingThreadPost,
+    RequestId, RequestScope, RequestStatus,
 };
-use collaboration_protocol::link_tool_result::LinkRefusal;
 use collaboration_protocol::message_tools::SessionRef;
-use collaboration_protocol::outgoing_write_tools::{PendingThreadPost, RequestStatus};
 
 /// One scripted answer of the port: what the link reports, or how it refused.
 pub type ScriptedCentralOutcome = Result<CentralSubmission, LinkRefusal>;

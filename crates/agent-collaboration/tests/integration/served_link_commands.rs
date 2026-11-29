@@ -7,10 +7,11 @@ use std::{
     sync::Arc,
 };
 
-use collaboration_client::protocol::central_tool_port::{
-    CentralSubmission, CentralToolPayload, ItemRef, ListQuery, WorkspaceOperation, WorkspaceRequest,
+use collaboration_client::central_tool_port::{
+    CentralSubmission, CentralToolPayload, ItemRef, ListQuery, RemovedField, WorkspaceOperation,
+    WorkspaceRequest,
 };
-use collaboration_client::protocol::link_tool_result::{LinkToolOutput, RemovedField};
+use collaboration_client::protocol::link_tool_result::LinkToolOutput;
 use collaboration_client::protocol::message_tools::{SessionId, SessionRef};
 use collaboration_client::protocol::thread_write_tools::PostText;
 use collaboration_client::protocol::workspace_list_tools::{

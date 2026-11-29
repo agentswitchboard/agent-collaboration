@@ -1,7 +1,5 @@
 //! The next step for each of Central's own refusals, matched exhaustively.
-use collaboration_protocol::central_tool_port::{
-    CentralMailRefusal, RefusalReason, TimingRequirement,
-};
+use central_tool_port::{CentralMailRefusal, RefusalReason, TimingRequirement};
 
 use super::Wording;
 

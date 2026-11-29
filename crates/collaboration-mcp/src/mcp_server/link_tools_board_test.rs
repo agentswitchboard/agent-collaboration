@@ -1,8 +1,6 @@
 //! `thread_create`, `thread_join` and `area_list` over MCP: each is a success only for
 //! Central's done answer, and removed or bad input is refused before Central.
-use collaboration_protocol::central_tool_port::{
-    CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest,
-};
+use central_tool_port::{CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest};
 use collaboration_protocol::thread_write_tools::{MemberRole, PostText, ResourceName};
 use collaboration_protocol::workspace_list_tools::{ListCursor, ListOrder, PageLimit};
 use serde_json::{Value, json};

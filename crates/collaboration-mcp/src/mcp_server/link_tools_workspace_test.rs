@@ -1,7 +1,5 @@
 //! `workspace_list` over MCP.
-use collaboration_protocol::central_tool_port::{
-    CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest,
-};
+use central_tool_port::{CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest};
 use collaboration_protocol::workspace_list_tools::{ListCursor, ListOrder, PageLimit};
 use serde_json::{Value, json};
 

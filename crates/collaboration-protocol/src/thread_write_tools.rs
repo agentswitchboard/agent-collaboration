@@ -7,8 +7,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use workspace_model::{Addressee, AreaId, MemberRole, PostText, RequestId, ResourceName};
 
-use crate::link_tool_result::{LinkToolArguments, RemovedField};
+use crate::link_tool_result::LinkToolArguments;
 use crate::workspace_tools::{SessionId, ThreadId, WorkspaceId};
+use central_tool_port::RemovedField;
 
 pub const THREAD_RESOLVE_DESCRIPTION: &str = "Resolve one thread in Central by workspaceId and threadId; reason becomes the closing post, written in the same step. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";
 pub const THREAD_LEAVE_DESCRIPTION: &str = "Leave one thread in Central by workspaceId and threadId. Leaving neither resolves nor hands over the thread: call thread_resolve first to resolve it. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";

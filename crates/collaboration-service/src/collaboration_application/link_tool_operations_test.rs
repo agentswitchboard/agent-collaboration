@@ -4,12 +4,11 @@ use std::{
     sync::Arc,
 };
 
-use collaboration_protocol::central_tool_port::{
-    CentralToolPayload, ItemRef, WorkspaceOperation, WorkspaceRequest,
+use central_tool_port::{
+    CentralToolPayload, ItemRef, LinkRefusal, MessageCallerRefusal, MessageFrontRefusal,
+    WorkspaceOperation, WorkspaceRequest,
 };
-use collaboration_protocol::link_tool_result::{
-    LinkRefusal, LinkToolResult, MessageCallerRefusal, MessageFrontRefusal,
-};
+use collaboration_protocol::link_tool_result::LinkToolResult;
 use collaboration_protocol::message_tools::SessionId;
 use collaboration_protocol::workspace_tools::{ThreadId, ThreadShowArguments, WorkspaceId};
 use serde_json::json;
@@ -41,13 +40,11 @@ fn thread_show_submits_one_show_of_the_generated_thread_and_returns_central_s_an
         json!({"kind":"thread","id":thread}),
     );
     answers.push((
-        Ok(
-            collaboration_protocol::central_tool_port::CentralSubmission::Answered(
-                super::test_fixture::workspace_reply(
-                    json!({"kind":"refused","answer":{"kind":"notMember","threadId":thread}}),
-                ),
+        Ok(central_tool_port::CentralSubmission::Answered(
+            super::test_fixture::workspace_reply(
+                json!({"kind":"refused","answer":{"kind":"notMember","threadId":thread}}),
             ),
-        ),
+        )),
         false,
     ));
     let (answer, success, port) = draw_answer(&case, answers);

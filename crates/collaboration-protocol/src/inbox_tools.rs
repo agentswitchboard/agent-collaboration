@@ -6,8 +6,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use workspace_model::{ChangePosition, PageLimit, ReadScope, RequestId};
 
-use crate::link_tool_result::{LinkToolArguments, RemovedField};
+use crate::link_tool_result::LinkToolArguments;
 use crate::workspace_tools::{SessionId, WorkspaceId};
+use central_tool_port::RemovedField;
 
 pub const INBOX_FETCH_DESCRIPTION: &str = "Read one page of your unread board changes in a workspace from Central, across the threads you follow, oldest first. Pass the answer's nextAfter as after to continue, and acknowledge what you read with inbox_acknowledge. Report your current callerSessionId.";
 pub const INBOX_ACKNOWLEDGE_DESCRIPTION: &str = "Mark your board changes read through a change position in Central, for the whole inbox ({\"kind\":\"inbox\"}) or one thread ({\"kind\":\"thread\",\"thread_id\":...}). Changes after that position stay unread. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";

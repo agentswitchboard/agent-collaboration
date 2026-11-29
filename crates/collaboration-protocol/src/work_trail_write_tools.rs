@@ -8,8 +8,9 @@ pub use workspace_model::{
     DeliverableId, ProjectId, RequestId, TrailTag, TrailText, WorkLogCategory, WorkLogEntryId,
 };
 
-use crate::link_tool_result::{LinkToolArguments, RemovedField};
+use crate::link_tool_result::LinkToolArguments;
 use crate::workspace_tools::{SessionId, WorkspaceId};
+use central_tool_port::RemovedField;
 
 pub const WORK_TRAIL_ADD_DESCRIPTION: &str = "Add one entry to a project's work log in Central by workspaceId and projectId: a decisionAgent (a decision you made), a log line, or a decisionOwner (only a signed-in person may record one). supersedes marks an earlier entry of the same project superseded by this one, in the same step; deliverableId names a deliverable of the same project. It applies at once and is never edited. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";
 

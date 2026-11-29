@@ -2,10 +2,11 @@
 //! own request ID unchanged, or a fresh UUIDv7 stamped from the injected clock.
 use std::sync::Arc;
 
-use collaboration_protocol::central_tool_port::{
-    CentralSubmission, CentralToolPayload, RequestId, WorkspaceOperation, WorkspaceRequest,
+use central_tool_port::{
+    CentralSubmission, CentralToolPayload, LinkRefusal, RequestId, WorkspaceOperation,
+    WorkspaceRequest,
 };
-use collaboration_protocol::link_tool_result::{LinkRefusal, LinkToolResult};
+use collaboration_protocol::link_tool_result::LinkToolResult;
 use collaboration_protocol::thread_write_tools::{
     Addressee, AreaId, MemberRole, PostText, ResourceName, ThreadCreateArguments,
     ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,

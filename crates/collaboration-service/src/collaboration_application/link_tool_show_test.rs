@@ -1,7 +1,5 @@
 //! `project_show` and `post_show`: each is one immediate Show of its item.
-use collaboration_protocol::central_tool_port::{
-    CentralToolPayload, ItemRef, WorkspaceOperation, WorkspaceRequest,
-};
+use central_tool_port::{CentralToolPayload, ItemRef, WorkspaceOperation, WorkspaceRequest};
 use collaboration_protocol::workspace_tools::{
     PostId, PostShowArguments, ProjectId, ProjectShowArguments, WorkspaceId,
 };

@@ -5,6 +5,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use central_tool_port::{MessageCallerRefusal, MessageFrontRefusal, MessageWriteRefusal};
 pub use workspace_ids::{
     AdmittedLocalSession, MachineId, MessageId, RequestId, SessionId, SessionRef,
 };
@@ -159,35 +160,6 @@ pub trait MessageUnitPort: Send + Sync {
     ) -> MessageOperationFuture<'call, MessageInboxPage>;
 }
 
-/// A retained refusal reported by the outbox or the Central request log.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    content = "value",
-    rename_all = "camelCase",
-    deny_unknown_fields
-)]
-pub enum MessageWriteRefusal {
-    RequestIdConflict,
-    CentralMail(CentralMailRefusal),
-    CentralWorkspace(RefusalReason),
-}
-
-/// The message unit maps the executor's refusal at the generation admission gate into this vocabulary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum MessageFrontRefusal {
-    AwaitingFirstRead,
-    NotEnrolled,
-    EnrollmentEnded,
-    MetadataUnreadable,
-    Starting,
-    Restarting,
-    EnrollmentMismatch,
-    ShuttingDown,
-    CouldNotStart,
-}
-
 /// The message unit projects a definite custody submission refusal into this vocabulary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -200,16 +172,6 @@ pub enum MessageSubmitRefusal {
     InvalidSendTime,
     UnmeasurableWrite,
     InvalidRequest,
-}
-
-/// The local admission owner reports why a message call could not be attributed to a session.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum MessageCallerRefusal {
-    CallerRequired,
-    UnknownSession,
-    AmbiguousSession,
-    CouldNotTell,
 }
 
 /// A refusal produced at the Router's message door, application, or message unit.

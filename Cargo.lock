@@ -1022,6 +1022,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "central-tool-port"
+version = "0.1.169"
+dependencies = [
+ "central-link-protocol",
+ "schemars 1.2.2",
+ "serde",
+ "workspace-ids",
+ "workspace-model",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1345,6 +1356,7 @@ dependencies = [
  "axum",
  "central-link-client",
  "central-link-protocol",
+ "central-tool-port",
  "chrono",
  "claude-code-peer-messaging",
  "codex-acp-adapter",
@@ -1794,6 +1806,7 @@ dependencies = [
 name = "collaboration-client"
 version = "0.1.169"
 dependencies = [
+ "central-tool-port",
  "codex-acp-adapter",
  "codex-native-integration",
  "collaboration-mcp",
@@ -1850,6 +1863,7 @@ dependencies = [
  "acp-provider-adapters",
  "agent-collaboration",
  "axum",
+ "central-tool-port",
  "codex-acp-adapter",
  "codex-native-integration",
  "codex-router-host",
@@ -1892,6 +1906,7 @@ dependencies = [
  "agent-automation",
  "base64 0.22.1",
  "central-link-protocol",
+ "central-tool-port",
  "chrono",
  "collaboration-mail-protocol",
  "fleet-identity-protocol",
@@ -1951,6 +1966,7 @@ version = "0.1.169"
 dependencies = [
  "agent-automation",
  "base64 0.22.1",
+ "central-tool-port",
  "chrono",
  "claude-code-peer-messaging",
  "codex-acp-adapter",
@@ -6092,9 +6108,9 @@ dependencies = [
  "central-link-client",
  "central-link-protocol",
  "central-storage",
+ "central-tool-port",
  "collaboration-central-conformance",
  "collaboration-central-tokio",
- "collaboration-protocol",
  "fleet-runtime",
  "reqwest 0.12.28",
  "router-clock",
@@ -6239,6 +6255,7 @@ name = "switchboard-message-system"
 version = "0.1.169"
 dependencies = [
  "central-link-protocol",
+ "central-tool-port",
  "collaboration-protocol",
  "futures-util",
  "hegeltest",

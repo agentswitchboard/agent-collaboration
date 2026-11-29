@@ -4,12 +4,11 @@
 //! current generation's custody and projects custody's answer into the port's public types.
 use central_link_protocol::ProtocolError;
 use central_link_protocol::RequestStatusQuery;
-use collaboration_protocol::central_tool_port::{
+use central_tool_port::{
     AdmittedLocalSession, CentralPendingPostsFuture, CentralStatusFuture, CentralSubmission,
-    CentralToolFuture, CentralToolPayload, CentralToolPort, RequestId, RequestScope, Timestamp,
+    CentralToolFuture, CentralToolPayload, CentralToolPort, InvalidRequestReason, LinkRefusal,
+    RequestId, RequestScope, RequestStatus, Timestamp,
 };
-use collaboration_protocol::link_tool_result::{InvalidRequestReason, LinkRefusal};
-use collaboration_protocol::outgoing_write_tools::RequestStatus;
 use switchboard_message_custody::{
     custody_submission::{Submission, SubmissionPayload, SubmitRefusal},
     custody_task::CustodyTaskHandle,

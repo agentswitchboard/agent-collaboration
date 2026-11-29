@@ -2,12 +2,12 @@
 //! served socket.
 use std::{os::unix::fs::PermissionsExt, sync::Arc};
 
-use collaboration_client::protocol::central_tool_port::{
-    CentralToolPayload, RequestScope, WorkspaceOperation, WorkspaceRequest,
+use collaboration_client::central_tool_port::{
+    CentralToolPayload, RemovedField, RequestScope, RequestStatus, WorkspaceOperation,
+    WorkspaceRequest,
 };
-use collaboration_client::protocol::link_tool_result::{LinkToolOutput, RemovedField};
+use collaboration_client::protocol::link_tool_result::LinkToolOutput;
 use collaboration_client::protocol::message_tools::SessionRef;
-use collaboration_client::protocol::outgoing_write_tools::RequestStatus;
 use collaboration_client::protocol::thread_write_tools::{Addressee, PostText};
 use collaboration_mcp::test_support::ServedCollaborationApi;
 use collaboration_service::{

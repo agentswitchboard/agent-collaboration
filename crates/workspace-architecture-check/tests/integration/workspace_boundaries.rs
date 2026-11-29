@@ -190,7 +190,7 @@ const APPROVAL_HOLDER: (&str, &[&str]) = (
     ],
 );
 
-const PURE_CRATES: [(&str, &[&str]); 8] = [
+const PURE_CRATES: [(&str, &[&str]); 9] = [
     ("workspace-ids", &[]),
     (
         "workspace-model",
@@ -211,6 +211,10 @@ const PURE_CRATES: [(&str, &[&str]); 8] = [
             "workspace-ids",
             "workspace-model",
         ],
+    ),
+    (
+        "central-tool-port",
+        &["central-link-protocol", "workspace-ids", "workspace-model"],
     ),
     ("central-storage", &[]),
     ("state-machine-core", &[]),

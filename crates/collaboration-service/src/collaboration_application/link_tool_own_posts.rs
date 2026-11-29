@@ -4,13 +4,12 @@
 //! module only picks the posts the read covers and drops those Central's answer already shows.
 use std::collections::HashSet;
 
-use collaboration_protocol::central_tool_port::{
-    ItemView, ReplyPayload, WorkspaceAnswer, WorkspaceReply, WorkspaceResult,
+use central_tool_port::{
+    ItemView, LinkRefusal, PendingPostState, PendingThreadPost, ReplyPayload, WorkspaceAnswer,
+    WorkspaceReply, WorkspaceResult,
 };
-use collaboration_protocol::link_tool_result::{LinkRefusal, LinkToolResult};
-use collaboration_protocol::outgoing_write_tools::{
-    OwnPendingPosts, PendingPostState, PendingThreadPost, PostId,
-};
+use collaboration_protocol::link_tool_result::LinkToolResult;
+use collaboration_protocol::outgoing_write_tools::{OwnPendingPosts, PostId};
 use collaboration_protocol::workspace_tools::{ThreadId, WorkspaceId};
 
 /// What a read shows of the board, and so which pending posts belong beside it.

@@ -1,9 +1,8 @@
 //! `thread create`, `thread join` and `area list`: the board loop's first steps, through the
 //! real binary over a served socket.
-use collaboration_client::protocol::central_tool_port::{
-    CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest,
+use collaboration_client::central_tool_port::{
+    CentralToolPayload, ListQuery, RemovedField, WorkspaceOperation, WorkspaceRequest,
 };
-use collaboration_client::protocol::link_tool_result::RemovedField;
 use collaboration_client::protocol::thread_write_tools::{MemberRole, PostText, ResourceName};
 use collaboration_client::protocol::workspace_list_tools::{ListCursor, ListOrder, PageLimit};
 use serde_json::json;

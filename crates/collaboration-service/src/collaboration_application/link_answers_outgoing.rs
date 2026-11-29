@@ -1,11 +1,11 @@
 //! The wording of the caller's own outgoing writes: one write's status (`request_status`), and
 //! the posts on their way that a thread read lists beside Central's answer.
-use collaboration_protocol::central_tool_port::RequestId;
-use collaboration_protocol::link_tool_result::LinkToolResult;
-use collaboration_protocol::outgoing_write_tools::{
-    MessageWriteRefusal, OwnPendingPosts, PendingPostState, PendingThreadPost, RequestEndReason,
+use central_tool_port::{
+    MessageWriteRefusal, PendingPostState, PendingThreadPost, RequestEndReason, RequestId,
     RequestStatus,
 };
+use collaboration_protocol::link_tool_result::LinkToolResult;
+use collaboration_protocol::outgoing_write_tools::OwnPendingPosts;
 
 use super::{Wording, link_tool_text, mail_refusal, refusal_wording, workspace_refusal};
 

@@ -6,8 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use collaboration_protocol::central_tool_port::{CentralSubmission, CentralToolPayload};
-use collaboration_protocol::link_tool_result::{LinkRefusal, MessageFrontRefusal};
+use central_tool_port::{CentralSubmission, CentralToolPayload, LinkRefusal, MessageFrontRefusal};
 use collaboration_protocol::message_tools::{SessionId, SessionRef};
 use collaboration_service::FakeCentralToolPort;
 use collaboration_service::collaboration_application::link_tool_operations::LinkToolOperations;

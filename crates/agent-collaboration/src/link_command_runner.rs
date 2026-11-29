@@ -8,10 +8,8 @@ use std::{future::Future, io::Write, path::PathBuf};
 use clap::Args;
 use collaboration_client::{
     ClientError, CollaborationClient,
-    protocol::{
-        link_tool_result::{LinkToolOutput, RemovedField},
-        workspace_tools::SessionId,
-    },
+    central_tool_port::RemovedField,
+    protocol::{link_tool_result::LinkToolOutput, workspace_tools::SessionId},
 };
 
 use crate::{

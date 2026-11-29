@@ -1,7 +1,5 @@
 //! `project_show` and `post_show` over MCP.
-use collaboration_protocol::central_tool_port::{
-    CentralToolPayload, ItemRef, WorkspaceOperation, WorkspaceRequest,
-};
+use central_tool_port::{CentralToolPayload, ItemRef, WorkspaceOperation, WorkspaceRequest};
 use serde_json::{Value, json};
 
 use super::test_fixture::{

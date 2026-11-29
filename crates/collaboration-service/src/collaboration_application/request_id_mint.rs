@@ -1,6 +1,6 @@
 //! A fresh write ID for a caller that sent none: a UUIDv7 stamped from the injected clock,
 //! never from ambient time.
-use collaboration_protocol::central_tool_port::RequestId;
+use central_tool_port::RequestId;
 use router_clock::RuntimeClock;
 
 /// `None` when the clock reads a time a UUIDv7 cannot hold (before 1970, or past its 48-bit

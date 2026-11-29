@@ -20,13 +20,11 @@ use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
     StatementBatch,
 };
+use central_tool_port::{
+    CentralSubmission, CentralToolPayload, CentralToolPort, MessageWriteRefusal, PendingPostState,
+    PendingThreadPost, RequestEndReason, RequestScope, RequestStatus,
+};
 use collaboration_central_tokio::test_support::start_machine_link_fixture;
-use collaboration_protocol::central_tool_port::{
-    CentralSubmission, CentralToolPayload, CentralToolPort, RequestScope,
-};
-use collaboration_protocol::outgoing_write_tools::{
-    MessageWriteRefusal, PendingPostState, PendingThreadPost, RequestStatus,
-};
 use router_clock::{ManualClock, RuntimeClock};
 use runtime_primitives::SyncTime;
 use switchboard_message_custody::flush_clock::{FlushJitter, MachineFlushJitter, wake_for_mark};
@@ -559,9 +557,15 @@ async fn a_post_that_cannot_leave_within_15_minutes_reads_as_ended_and_stays_lis
 
     // Assert: ended, not dropped, on both reads.
     assert_eq!(
-        status(&front, &author, &unsent, RequestScope::Workspace(workspace.clone())).await,
+        status(
+            &front,
+            &author,
+            &unsent,
+            RequestScope::Workspace(workspace.clone())
+        )
+        .await,
         RequestStatus::Ended {
-            reason: collaboration_protocol::outgoing_write_tools::RequestEndReason::NotSentWithin15Minutes,
+            reason: RequestEndReason::NotSentWithin15Minutes,
         }
     );
     assert_eq!(
@@ -572,7 +576,7 @@ async fn a_post_that_cannot_leave_within_15_minutes_reads_as_ended_and_stays_lis
             thread_id: thread,
             flush_at: mark,
             state: PendingPostState::Ended {
-                reason: collaboration_protocol::outgoing_write_tools::RequestEndReason::NotSentWithin15Minutes,
+                reason: RequestEndReason::NotSentWithin15Minutes,
             },
         }],
         "the ended post stays listed with its reason, without its text"

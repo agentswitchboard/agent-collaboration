@@ -19,7 +19,7 @@ switchboard-machine-core-store = { workspace = true, features = ["test-support"]
 switchboard-message-custody.workspace = true
 switchboard-message-system = { workspace = true, features = ["test-support"] }
 collaboration-central-tokio = { workspace = true, features = ["test-support"] }
-collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.158" }
+central-tool-port.workspace = true
 collaboration-central-conformance = { workspace = true, features = ["signin-test-support"] }
 fleet-runtime = { workspace = true, features = ["test-support"] }
 router-clock = { workspace = true, features = ["test-support"] }

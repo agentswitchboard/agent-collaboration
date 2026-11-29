@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 base64.workspace = true
 central-link-protocol.workspace = true
+central-tool-port.workspace = true
 workspace-ids.workspace = true
 workspace-model.workspace = true
 fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.118" }

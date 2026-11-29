@@ -1,7 +1,5 @@
 //! `workspace_list`: one immediate List of the workspace directory, naming no workspace.
-use collaboration_protocol::central_tool_port::{
-    CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest,
-};
+use central_tool_port::{CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest};
 use collaboration_protocol::workspace_list_tools::{
     ListCursor, ListOrder, PageLimit, WorkspaceListArguments,
 };

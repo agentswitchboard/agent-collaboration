@@ -1,5 +1,5 @@
 //! The text of each item Central shows: one fact per line, so an agent reads it at a glance.
-use collaboration_protocol::central_tool_port::{
+use central_tool_port::{
     Addressee, Area, AreaState, ChangeEvent, ChangePosition, DeliverableRole, InboxEntry, ItemView,
     ListCursor, MemberRole, NotificationSetting, Post, Project, ProjectRole, ReadScope, Thread,
     ThreadReaderView, ThreadState, WorkLogCategory, WorkLogEntry, WorkLogStanding, WorkStatus,

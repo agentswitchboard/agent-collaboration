@@ -10,8 +10,9 @@ pub use workspace_model::{
     TrailTag,
 };
 
-use crate::link_tool_result::{LinkToolArguments, RemovedField, removed_input_by_name};
+use crate::link_tool_result::{LinkToolArguments, removed_input_by_name};
 use crate::workspace_tools::{SessionId, WorkspaceId};
+use central_tool_port::RemovedField;
 
 pub const THREAD_LIST_DESCRIPTION: &str = "List one page of threads from Central: in one area by areaId, or in the whole workspace without it. followedOnly keeps the threads you are a member of. Pass cursor {\"order\":\"newestFirst\"} or {\"order\":\"oldestFirst\"} to start, and the answer's next cursor to continue. Report your current callerSessionId.";
 pub const POST_LIST_DESCRIPTION: &str = "List one page of posts from Central in a scope: {\"kind\":\"workspace\"}, {\"kind\":\"area\",\"areaId\":...} or {\"kind\":\"thread\",\"threadId\":...}. Pass cursor {\"order\":\"newestFirst\"} or {\"order\":\"oldestFirst\"} to start, and the answer's next cursor to continue. Report your current callerSessionId.";

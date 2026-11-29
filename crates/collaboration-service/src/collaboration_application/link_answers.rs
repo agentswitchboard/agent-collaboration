@@ -2,14 +2,12 @@
 //!
 //! Every non-success answer names the state and a valid next step (R10). Each match is
 //! exhaustive, so a new Central or Router variant fails to compile until it is worded here.
-use collaboration_protocol::central_tool_port::{
-    CentralMailResult, ChangePosition, ItemRef, ReplyPayload, WorkspaceAnswer, WorkspaceReply,
-    WorkspaceResult,
+use central_tool_port::{
+    CentralMailResult, ChangePosition, InvalidRequestReason, ItemRef, LinkRefusal,
+    MessageCallerRefusal, MessageFrontRefusal, RemovedField, ReplyPayload, WorkspaceAnswer,
+    WorkspaceReply, WorkspaceResult,
 };
-use collaboration_protocol::link_tool_result::{
-    InvalidRequestReason, LinkRefusal, LinkToolOutput, LinkToolResult, MessageCallerRefusal,
-    MessageFrontRefusal, RemovedField,
-};
+use collaboration_protocol::link_tool_result::{LinkToolOutput, LinkToolResult};
 use collaboration_protocol::outgoing_write_tools::OwnPendingPosts;
 use item_wording::{inbox_text, item_view_text, marked_text, page_text};
 use outgoing_wording::{own_pending_posts_text, request_status_text};

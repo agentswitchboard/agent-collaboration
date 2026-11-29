@@ -3,7 +3,7 @@
 //!
 //! The outbox row's lifecycle is `OutboxRowMachine`'s; this module only names each of its
 //! states in the port's words and adds no state of its own.
-use collaboration_protocol::outgoing_write_tools::{
+use central_tool_port::{
     PendingPostState, PendingThreadPost, RequestEndReason, RequestStatus, Timestamp,
 };
 use switchboard_machine_core_store::{

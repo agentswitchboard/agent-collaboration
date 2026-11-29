@@ -4,10 +4,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use central_tool_port::MessageCallerRefusal;
 use collaboration_protocol::message_tools::{
-    AdmittedLocalSession, DirectMessageWrite, MachineId, MessageCallerRefusal,
-    MessageDeliveryObservation, MessageInboxAcknowledgment, MessageInboxRead,
-    MessageOperationFuture, MessageUnitPort, Timestamp,
+    AdmittedLocalSession, DirectMessageWrite, MachineId, MessageDeliveryObservation,
+    MessageInboxAcknowledgment, MessageInboxRead, MessageOperationFuture, MessageUnitPort,
+    Timestamp,
 };
 use collaboration_service::collaboration_application::message_operations::{
     MessageOperations, MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission,

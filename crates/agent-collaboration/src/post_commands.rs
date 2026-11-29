@@ -7,7 +7,8 @@ use collaboration_client::protocol::workspace_list_tools::{
 };
 use collaboration_client::protocol::workspace_tools::{PostId, PostShowArguments, WorkspaceId};
 
-use collaboration_client::protocol::link_tool_result::{LinkToolArguments, RemovedField};
+use collaboration_client::central_tool_port::RemovedField;
+use collaboration_client::protocol::link_tool_result::LinkToolArguments;
 
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};

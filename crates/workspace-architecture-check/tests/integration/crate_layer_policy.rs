@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::workspace_boundaries;
 
-const LAYER_POLICY: [(&str, &[&str]); 52] = [
+const LAYER_POLICY: [(&str, &[&str]); 53] = [
     ("workspace-ids", &[]),
     (
         "workspace-model",
@@ -21,6 +21,10 @@ const LAYER_POLICY: [(&str, &[&str]); 52] = [
             "workspace-ids",
             "workspace-model",
         ],
+    ),
+    (
+        "central-tool-port",
+        &["central-link-protocol", "workspace-ids", "workspace-model"],
     ),
     (
         "central-person-link",
@@ -108,6 +112,7 @@ const LAYER_POLICY: [(&str, &[&str]); 52] = [
         "switchboard-message-system",
         &[
             "central-link-protocol",
+            "central-tool-port",
             "collaboration-protocol",
             "workspace-model",
             "router-clock",
@@ -361,6 +366,7 @@ const LAYER_POLICY: [(&str, &[&str]); 52] = [
     (
         "collaboration-service",
         &[
+            "central-tool-port",
             "collaboration-contracts",
             "collaboration-runtime",
             "router-clock",

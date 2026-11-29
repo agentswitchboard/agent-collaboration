@@ -1,5 +1,5 @@
 use central_link_protocol::ReplyPayload;
-use collaboration_protocol::outgoing_write_tools::{
+use central_tool_port::{
     MessageWriteRefusal, PendingPostState, PendingThreadPost, RequestEndReason, RequestStatus,
     Timestamp,
 };

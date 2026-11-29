@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 pub use workspace_ids::SessionId;
 pub use workspace_model::{PostId, ProjectId, ThreadId, WorkspaceId};
 
-use crate::link_tool_result::{LinkToolArguments, RemovedField};
+use crate::link_tool_result::LinkToolArguments;
+use central_tool_port::RemovedField;
 
 pub const THREAD_SHOW_DESCRIPTION: &str = "Read one thread from Central by workspaceId and threadId. Report your current callerSessionId. This reads the thread itself, not its posts.";
 pub const PROJECT_SHOW_DESCRIPTION: &str = "Read one project from Central by workspaceId and projectId. Report your current callerSessionId.";

@@ -1,7 +1,5 @@
 //! `thread_resolve` and `thread_leave` over MCP.
-use collaboration_protocol::central_tool_port::{
-    CentralToolPayload, WorkspaceOperation, WorkspaceRequest,
-};
+use central_tool_port::{CentralToolPayload, WorkspaceOperation, WorkspaceRequest};
 use collaboration_protocol::thread_write_tools::PostText;
 use serde_json::{Value, json};
 

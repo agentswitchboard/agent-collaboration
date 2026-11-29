@@ -3,11 +3,10 @@
 //! refused before anything is sent or read.
 use std::sync::Arc;
 
-use collaboration_protocol::central_tool_port::{
-    CentralSubmission, CentralToolPayload, RequestScope, WorkspaceOperation, WorkspaceRequest,
+use central_tool_port::{
+    CentralSubmission, CentralToolPayload, LinkRefusal, RequestScope, RequestStatus,
+    WorkspaceOperation, WorkspaceRequest,
 };
-use collaboration_protocol::link_tool_result::LinkRefusal;
-use collaboration_protocol::outgoing_write_tools::RequestStatus;
 use collaboration_protocol::thread_write_tools::PostText;
 use collaboration_service::{FakeCentralToolPort, RecordedStatusRead};
 use serde_json::{Value, json};

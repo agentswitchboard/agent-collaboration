@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use collaboration_protocol::central_tool_port::{
-    CentralSubmission, CentralToolPayload, ItemRef, WorkspaceOperation, WorkspaceRequest,
+use central_tool_port::{
+    CentralSubmission, CentralToolPayload, ItemRef, LinkRefusal, MessageFrontRefusal,
+    WorkspaceOperation, WorkspaceRequest,
 };
-use collaboration_protocol::link_tool_result::{LinkRefusal, MessageFrontRefusal};
 use collaboration_service::FakeCentralToolPort;
 use serde_json::{Value, json};
 

@@ -1,7 +1,5 @@
 //! `work_trail_show`: one immediate List of a project's work log with the caller's tags.
-use collaboration_protocol::central_tool_port::{
-    CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest,
-};
+use central_tool_port::{CentralToolPayload, ListQuery, WorkspaceOperation, WorkspaceRequest};
 use collaboration_protocol::workspace_list_tools::{
     ListCursor, ListOrder, PageLimit, ProjectId, TrailTag, WorkTrailShowArguments,
 };
@@ -99,7 +97,7 @@ fn work_trail_show_submits_one_list_of_the_project_s_work_log_with_the_generated
 fn work_trail_add_submits_one_entry_with_its_category_supersede_and_deliverable_under_one_id(
     case: hegel::TestCase,
 ) {
-    use collaboration_protocol::central_tool_port::{CentralSubmission, RequestId};
+    use central_tool_port::{CentralSubmission, RequestId};
     use collaboration_protocol::work_trail_write_tools::{
         DeliverableId, TrailText, WorkLogCategory, WorkLogEntryId, WorkTrailAddArguments,
     };

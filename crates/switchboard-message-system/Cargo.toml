@@ -14,6 +14,7 @@ test-support = []
 
 [dependencies]
 central-link-protocol.workspace = true
+central-tool-port.workspace = true
 collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.158" }
 futures-util.workspace = true
 router-clock.workspace = true

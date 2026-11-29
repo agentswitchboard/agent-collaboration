@@ -1,4 +1,7 @@
 //! Reusable collaboration SDK: typed calls to the collaboration API and the carrier clients.
+/// The port every Central-backed tool submits through, and the refusals and write statuses it
+/// answers in.
+pub use central_tool_port;
 /// Shared request, result, identity and schema definitions used by the service.
 pub use collaboration_protocol as protocol;
 /// Message-board request, result and validated domain types.

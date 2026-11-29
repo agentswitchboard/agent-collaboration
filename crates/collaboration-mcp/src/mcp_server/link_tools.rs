@@ -3,13 +3,12 @@
 //! error carrying the same typed output and text.
 use std::future::Future;
 
+use central_tool_port::LinkRefusal;
 use collaboration_protocol::inbox_tools::{
     INBOX_ACKNOWLEDGE_DESCRIPTION, INBOX_FETCH_DESCRIPTION, InboxAcknowledgeArguments,
     InboxFetchArguments,
 };
-use collaboration_protocol::link_tool_result::{
-    LinkRefusal, LinkToolArguments, LinkToolOutput, LinkToolResult,
-};
+use collaboration_protocol::link_tool_result::{LinkToolArguments, LinkToolOutput, LinkToolResult};
 use collaboration_protocol::outgoing_write_tools::{
     REQUEST_STATUS_DESCRIPTION, RequestStatusArguments,
 };

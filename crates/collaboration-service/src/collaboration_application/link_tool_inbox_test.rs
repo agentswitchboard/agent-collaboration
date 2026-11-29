@@ -2,7 +2,7 @@
 //! and one MarkRead of the inbox or a thread, each worded with every change kind Central keeps.
 use std::sync::Arc;
 
-use collaboration_protocol::central_tool_port::{
+use central_tool_port::{
     CentralSubmission, CentralToolPayload, RequestId, WorkspaceOperation, WorkspaceRequest,
 };
 use collaboration_protocol::inbox_tools::{
