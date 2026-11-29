@@ -26,6 +26,10 @@ use tokio::net::UnixStream;
 /// The human the ACP connection acts for; the Host's owner.
 const OWNER: &str = "acp-owner";
 
+/// The stdio bridge command the Antigravity binding is configured with; the
+/// fixture records it and never runs it.
+pub(super) const ANTIGRAVITY_BRIDGE: &str = "/fixture/bin/codex-router";
+
 /// The agent behind the Router's ACP socket.
 pub(super) enum BusyAgent<'behaviours> {
     /// `provider-steering-agent.ts send-race`, an agent that steers unless
@@ -79,7 +83,11 @@ impl BusyAgent<'_> {
             Self::Cursor(_) => ExternalProviderLaunchBinding::cursor(node, arguments)
                 .unwrap_or_else(|error| panic!("Cursor binding: {error}")),
             Self::Antigravity => ExternalProviderLaunchBinding::antigravity(node, arguments)
-                .unwrap_or_else(|error| panic!("Antigravity binding: {error}")),
+                .unwrap_or_else(|error| panic!("Antigravity binding: {error}"))
+                .with_mcp_stdio_bridge(codex_router_host::McpStdioBridge {
+                    executable: PathBuf::from(ANTIGRAVITY_BRIDGE),
+                    arguments: vec!["mcp-stdio-bridge".to_owned()],
+                }),
         }
     }
 }
@@ -503,4 +511,23 @@ pub(super) fn agent_frame_list(receipt: &Path) -> Vec<Value> {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
         .unwrap_or_default()
+}
+
+impl AcpBusyHost {
+    /// The capabilities this Host publishes for the agent's endpoint.
+    pub(super) async fn published_capabilities(&self, endpoint_id: &str) -> Value {
+        let client = CollaborationClient::connect(self.root.path(), "acp-busy-prompt", "1")
+            .await
+            .unwrap_or_else(|error| panic!("collaboration API client: {error}"));
+        let inventory = client
+            .list_endpoints()
+            .await
+            .unwrap_or_else(|error| panic!("endpoint inventory: {error}"));
+        let endpoint = inventory
+            .endpoints
+            .into_iter()
+            .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == endpoint_id)
+            .unwrap_or_else(|| panic!("endpoint {endpoint_id} published"));
+        serde_json::to_value(&endpoint.channels).unwrap_or_else(|error| panic!("channels: {error}"))
+    }
 }

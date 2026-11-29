@@ -54,3 +54,36 @@ fn slash_commands_pass_through_and_unclassified_skills_are_refused() {
         Err(ProviderError::SourceUnavailable)
     );
 }
+
+/// Oracle: real-session step 8 — agy titles an MCP call `Run mcp_<server>_<tool>`.
+#[test]
+fn an_mcp_call_title_names_its_server_only_when_it_is_one_of_those_passed() {
+    let servers = ["router-session", "router-coordination"].map(str::to_owned);
+
+    for (title, expected) in [
+        ("Run mcp_router-session_inbox_fetch", Some("router-session")),
+        (
+            "Run mcp_router-coordination_thread_show",
+            Some("router-coordination"),
+        ),
+        ("Run mcp_router_probe_router_echo", None),
+        ("Run mcp_router-session_", None),
+        ("Run mcp_router-sessions_inbox_fetch", None),
+        ("sleep 8", None),
+    ] {
+        assert_eq!(
+            AntigravityAcpBehavior.mcp_tool_server_in_title(title, &servers),
+            expected,
+            "{title}"
+        );
+    }
+}
+
+/// Oracle: the live agy 1.5.20 toolbox error on `\u0000` (RE2 patterns).
+#[test]
+fn antigravity_compiles_tool_schema_patterns_with_re2() {
+    assert_eq!(
+        AntigravityAcpBehavior.mcp_tool_schema_patterns(),
+        acp_client_runtime::McpToolSchemaPatterns::Re2
+    );
+}

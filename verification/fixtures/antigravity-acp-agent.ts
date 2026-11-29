@@ -84,6 +84,8 @@ class AntigravityAgent {
   private readonly promptedSessions = new Set<string>();
   private sessions = 0;
   private tools = 0;
+  /** Permission requests sent to the client, by id: the prompt each holds. */
+  private readonly pendingPermissions = new Map<string, Record<string, unknown>>();
 
   private readonly agent: AcpExchange;
   private readonly receiptPath: string;
@@ -113,6 +115,7 @@ class AntigravityAgent {
   }
 
   answer(request: Record<string, unknown>): void {
+    if (request.method === undefined) return this.permissionAnswered(request);
     switch (request.method) {
       case "session/new":
         return this.newSession(request);
@@ -189,8 +192,56 @@ class AntigravityAgent {
     this.agent.respond(request, {});
   }
 
+  /**
+   * "call router tool" and "call other tool": the agent asks permission for
+   * one MCP tool call, titled as Antigravity titles them, and ends the turn
+   * once the client answers, saying which option it got.
+   */
+  private askToolPermission(request: Record<string, unknown>, server: string): void {
+    this.tools += 1;
+    const id = `permission-${this.tools}`;
+    const toolCallId = `call_fixture_${this.tools}`;
+    this.pendingPermissions.set(id, request);
+    this.agent.send({
+      jsonrpc: "2.0",
+      id,
+      method: "session/request_permission",
+      params: {
+        sessionId: sessionOf(request),
+        toolCall: {
+          toolCallId,
+          title: `Run mcp_${server}_inbox_fetch`,
+          kind: "other",
+          status: "pending",
+        },
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      },
+    });
+  }
+
+  private permissionAnswered(response: Record<string, unknown>): void {
+    const prompt = this.pendingPermissions.get(String(response.id));
+    if (prompt === undefined) return;
+    this.pendingPermissions.delete(String(response.id));
+    const result = response.result as { outcome?: { optionId?: string } } | undefined;
+    this.agent.update(
+      {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `permission:${result?.outcome?.optionId ?? "none"}` },
+      },
+      sessionOf(prompt),
+    );
+    this.agent.endTurn(prompt);
+  }
+
   private prompt(request: Record<string, unknown>): void {
     const sessionId = sessionOf(request);
+    const text = promptText(request);
+    if (text === "call router tool") return this.askToolPermission(request, "router-session");
+    if (text === "call other tool") return this.askToolPermission(request, "github");
     const turn = this.running.get(sessionId);
     if (turn !== undefined) {
       // A steer: the earlier RPC is answered at once while the tool runs on.
@@ -244,6 +295,15 @@ class AntigravityAgent {
       );
     this.agent.endTurn(last, stopReason);
   }
+}
+
+function promptText(request: Record<string, unknown>): string | undefined {
+  const prompt = requestParameters(request).prompt;
+  if (!Array.isArray(prompt)) return undefined;
+  const first: unknown = prompt[0];
+  return typeof first === "object" && first !== null && "text" in first
+    ? String(first.text)
+    : undefined;
 }
 
 function sessionOf(request: Record<string, unknown>): string {

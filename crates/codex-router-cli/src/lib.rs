@@ -35,6 +35,7 @@ mod enrollment_process;
 mod enrollment_status;
 mod host_command;
 mod live;
+mod mcp_stdio_bridge_command;
 mod presentation;
 pub mod profile;
 pub mod quota;
@@ -104,6 +105,15 @@ pub async fn run_async() -> i32 {
     let args = std::env::args_os().collect::<Vec<_>>();
     let context = CliContext::from_process();
     let parsed_command = CliCommand::parse(args.clone());
+    // Its stdout carries only JSON-RPC, so it starts before any telemetry.
+    if let Ok(CliCommand::McpStdioBridge {
+        url,
+        re2_schema_patterns,
+    }) = &parsed_command
+    {
+        return mcp_stdio_bridge_command::run_mcp_stdio_bridge_process(url, *re2_schema_patterns)
+            .await;
+    }
     let uses_async_dispatch = matches!(&parsed_command, Ok(CliCommand::Quota(_)))
         || matches!(&parsed_command, Ok(CliCommand::Host(_)));
     #[cfg(unix)]
@@ -672,6 +682,7 @@ where
         CliCommand::Enroll(_) | CliCommand::EnrollmentStatus => {
             return Err(CliError::EnrollmentRequiresAsyncDispatch);
         }
+        CliCommand::McpStdioBridge { .. } => return Err(CliError::McpStdioBridgeRequiresProcessIo),
         CliCommand::Version => {
             writeln!(stdout, "codex-router {}", env!("CARGO_PKG_VERSION"))
                 .map_err(CliError::Stdout)?;

@@ -94,6 +94,30 @@ impl ProviderBehavior for AntigravityAcpBehavior {
     fn steer_wire(&self) -> SteerWire {
         SteerWire::ConcurrentPrompt
     }
+
+    /// agy 1.5.20 compiles tool schema patterns with Go's RE2
+    /// (docs/upstream-workarounds/uw-20-antigravity-re2-tool-schema-patterns.md).
+    fn mcp_tool_schema_patterns(&self) -> acp_client_runtime::McpToolSchemaPatterns {
+        acp_client_runtime::McpToolSchemaPatterns::Re2
+    }
+
+    /// Antigravity titles a call to tool `<tool>` of MCP server `<server>`
+    /// as `Run mcp_<server>_<tool>` (real-session step 8).
+    fn mcp_tool_server_in_title<'servers>(
+        &self,
+        title: &str,
+        servers: &'servers [String],
+    ) -> Option<&'servers str> {
+        let tool = title.strip_prefix("Run mcp_")?;
+        servers
+            .iter()
+            .find(|server| {
+                tool.strip_prefix(server.as_str())
+                    .and_then(|rest| rest.strip_prefix('_'))
+                    .is_some_and(|name| !name.is_empty())
+            })
+            .map(String::as_str)
+    }
 }
 
 #[cfg(test)]

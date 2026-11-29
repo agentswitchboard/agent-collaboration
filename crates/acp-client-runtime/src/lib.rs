@@ -66,6 +66,7 @@ pub mod owner_wire;
 #[cfg(feature = "test-support")]
 #[path = "test_support/acp_owner_fixture.rs"]
 mod policy_fixture_client;
+mod router_mcp_tool_allowance;
 #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
 pub mod work_call_observation;
 pub use owner_wire::{owner_session_open, owner_session_setting, owner_session_stream};
@@ -120,7 +121,7 @@ pub use interaction_port::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use interaction_port::{FixtureCancellation, InteractionPort};
-pub use mcp_http_server::McpHttpServer;
+pub use mcp_http_server::{McpHttpServer, McpStdioBridge};
 pub use permission_mode_plan::{
     AUTO_PERMISSION_MODE, AutoPermissionMode, AutoRealization, PermissionModePlan,
     PermissionModeReason, PermissionModeRefusal, PermissionModeReport, RequestedPermissionMode,

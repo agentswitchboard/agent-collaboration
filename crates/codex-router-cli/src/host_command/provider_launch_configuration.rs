@@ -94,6 +94,30 @@ fn opted_in_antigravity(
     }
 }
 
+/// Every launched agent can reach the Router's MCP endpoints over stdio
+/// through `router_executable mcp-stdio-bridge`, the Host's own executable;
+/// an agent whose hello advertises HTTP MCP still gets HTTP (D84).
+pub(super) fn with_router_mcp_stdio_bridge(
+    startups: Vec<ExternalProviderStartup>,
+    router_executable: Option<PathBuf>,
+) -> Vec<ExternalProviderStartup> {
+    let Some(executable) = router_executable else {
+        return startups;
+    };
+    startups
+        .into_iter()
+        .map(|startup| match startup {
+            ExternalProviderStartup::Launch(binding) => ExternalProviderStartup::Launch(
+                binding.with_mcp_stdio_bridge(codex_router_host::McpStdioBridge {
+                    executable: executable.clone(),
+                    arguments: vec!["mcp-stdio-bridge".to_owned()],
+                }),
+            ),
+            unavailable @ ExternalProviderStartup::Unavailable { .. } => unavailable,
+        })
+        .collect()
+}
+
 fn configured_provider(
     provider: ProviderKind,
     entry: &ProviderConfigurationEntry,
@@ -151,6 +175,30 @@ fn unavailable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Oracle: D84 — the Router's tools reach an agent without HTTP MCP over
+    /// stdio, through the Host's own executable's bridge subcommand.
+    #[test]
+    fn launched_agents_carry_the_hosts_own_stdio_bridge() {
+        let root = tempfile::tempdir().expect("router root");
+        let startups = configured_provider_startups(root.path(), &[]).expect("defaults");
+
+        let bridged =
+            with_router_mcp_stdio_bridge(startups, Some(PathBuf::from("/opt/bin/codex-router")));
+
+        for startup in bridged {
+            let ExternalProviderStartup::Launch(binding) = startup else {
+                panic!("defaults launch")
+            };
+            assert_eq!(
+                binding.mcp_stdio_bridge,
+                Some(codex_router_host::McpStdioBridge {
+                    executable: PathBuf::from("/opt/bin/codex-router"),
+                    arguments: vec!["mcp-stdio-bridge".to_owned()],
+                })
+            );
+        }
+    }
 
     #[test]
     fn default_file_selects_both_providers_without_flags() {

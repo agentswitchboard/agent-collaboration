@@ -187,7 +187,14 @@ pub(crate) async fn compose_provider_startup(
                 let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
                     launch,
                     profile.model_picker,
-                    mcp_servers.to_vec(),
+                    mcp_servers
+                        .iter()
+                        .cloned()
+                        .map(|server| match &binding.mcp_stdio_bridge {
+                            Some(bridge) => server.with_stdio_bridge(bridge.clone()),
+                            None => server,
+                        })
+                        .collect(),
                     Arc::clone(hub.as_ref().ok_or_else(|| {
                         io::Error::other("provider Session hub unavailable for configured launch")
                     })?),
@@ -220,7 +227,10 @@ pub(crate) async fn compose_provider_startup(
                         };
                         let capabilities = provider_capabilities(
                             runtime.admission().supports_load,
-                            runtime.admission().supports_mcp_http,
+                            collaboration_mcp_route(
+                                runtime.admission().supports_mcp_http,
+                                binding.mcp_stdio_bridge.is_some(),
+                            ),
                         )?;
                         let binding_id =
                             ProviderBindingId::try_from(String::from(new_service_uuid()?))
@@ -392,9 +402,31 @@ fn generation_number(provider: ProviderKind) -> io::Result<GenerationNumber> {
 #[path = "provider_startup_model_picker_test.rs"]
 mod model_picker_tests;
 
+/// How an agent's sessions reach the Router's MCP endpoints, if at all.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CollaborationMcpRoute {
+    /// The agent advertised HTTP MCP.
+    AdvertisedHttp,
+    /// Every ACP agent runs client-supplied stdio MCP servers; the Router
+    /// supplies its bridge.
+    RouterStdioBridge,
+    Unavailable,
+}
+
+const fn collaboration_mcp_route(
+    supports_mcp_http: bool,
+    has_stdio_bridge: bool,
+) -> CollaborationMcpRoute {
+    match (supports_mcp_http, has_stdio_bridge) {
+        (true, _) => CollaborationMcpRoute::AdvertisedHttp,
+        (false, true) => CollaborationMcpRoute::RouterStdioBridge,
+        (false, false) => CollaborationMcpRoute::Unavailable,
+    }
+}
+
 fn provider_capabilities(
     supports_load: bool,
-    supports_mcp_http: bool,
+    collaboration_mcp: CollaborationMcpRoute,
 ) -> io::Result<ProviderCapabilities> {
     ProviderCapabilities::try_from(vec![
         ProviderCapability {
@@ -432,15 +464,17 @@ fn provider_capabilities(
         },
         ProviderCapability {
             name: ProviderCapabilityName::CollaborationMcp,
-            status: if supports_mcp_http {
-                ProviderCapabilityStatus::Supported
-            } else {
-                ProviderCapabilityStatus::Unsupported
+            status: match collaboration_mcp {
+                CollaborationMcpRoute::AdvertisedHttp
+                | CollaborationMcpRoute::RouterStdioBridge => ProviderCapabilityStatus::Supported,
+                CollaborationMcpRoute::Unavailable => ProviderCapabilityStatus::Unsupported,
             },
-            evidence: if supports_mcp_http {
-                ProviderCapabilityEvidence::Advertised
-            } else {
-                ProviderCapabilityEvidence::NotAvailable
+            evidence: match collaboration_mcp {
+                CollaborationMcpRoute::AdvertisedHttp => ProviderCapabilityEvidence::Advertised,
+                CollaborationMcpRoute::RouterStdioBridge => {
+                    ProviderCapabilityEvidence::RouterQualified
+                }
+                CollaborationMcpRoute::Unavailable => ProviderCapabilityEvidence::NotAvailable,
             },
         },
         ProviderCapability {

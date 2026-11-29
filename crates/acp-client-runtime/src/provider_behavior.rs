@@ -64,6 +64,24 @@ pub trait ProviderBehavior: Send + Sync {
         None
     }
 
+    /// Which of `servers` a permission request's tool belongs to, read from
+    /// the request's title the way this agent names MCP tools; `None` when the
+    /// title names no tool of theirs. The default reads no titles, so every
+    /// request asks. Only servers the Router injected are ever passed.
+    fn mcp_tool_server_in_title<'servers>(
+        &self,
+        _title: &str,
+        _servers: &'servers [String],
+    ) -> Option<&'servers str> {
+        None
+    }
+
+    /// The regular-expression dialect this agent compiles MCP tool schema
+    /// `pattern`s with; JSON Schema's own ECMA-262 by default.
+    fn mcp_tool_schema_patterns(&self) -> McpToolSchemaPatterns {
+        McpToolSchemaPatterns::Ecma262
+    }
+
     /// How a steer reaches this agent's running turn (D83). The default is
     /// the Router's own extension, used only where the agent advertises it.
     fn steer_wire(&self) -> SteerWire {
@@ -79,6 +97,17 @@ pub trait ProviderBehavior: Send + Sync {
     ) -> bool {
         false
     }
+}
+
+/// The dialect an agent compiles MCP tool schema `pattern`s with.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum McpToolSchemaPatterns {
+    /// JSON Schema's ECMA-262: the Router's schemas as served.
+    Ecma262,
+    /// Go's RE2, which lacks `\uHHHH` escapes and lookaround: the Router's
+    /// stdio bridge rewrites listed patterns to forms it accepts
+    /// (docs/upstream-workarounds/uw-20-antigravity-re2-tool-schema-patterns.md).
+    Re2,
 }
 
 /// How a steer reaches an agent's running turn.

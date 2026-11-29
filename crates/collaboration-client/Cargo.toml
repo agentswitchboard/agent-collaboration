@@ -29,6 +29,9 @@ thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 [dev-dependencies]
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+regex = "=1.12.4"
+axum = { workspace = true, features = ["tokio", "http1", "json"] }
 router-clock = { workspace = true, features = ["test-support"] }
 codex-native-integration = { workspace = true, features = ["test-support"] }
 collaboration-runtime = { version = "0.1.105", path = "../collaboration-runtime" }

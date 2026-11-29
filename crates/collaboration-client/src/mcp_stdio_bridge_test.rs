@@ -1,0 +1,313 @@
+//! Oracle: D84 "the Router's own tools must be usable by an agent on every
+//! harness, Antigravity included, as tools or through MCP" and the stdio MCP
+//! exchange of the Antigravity real-session record (discover, initialize,
+//! notifications, tools/list, tools/call). The bridge must carry each
+//! message to the endpoint unchanged and each reply back, answer every
+//! request even when the endpoint cannot, and never stall one call on another.
+
+use super::*;
+use axum::{
+    Router,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use serde_json::json;
+use std::sync::Arc;
+use tokio::io::duplex;
+use tokio::sync::Notify;
+
+/// What the stub endpoint received: each message's body and headers.
+#[derive(Default)]
+struct Received {
+    messages: Mutex<Vec<(Value, HeaderMap)>>,
+    second_arrived: Notify,
+}
+
+async fn stub_endpoint(
+    State(received): State<Arc<Received>>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let message: Value = serde_json::from_str(&body).expect("the bridge forwards JSON");
+    let count = {
+        let mut messages = received.messages.lock().expect("received");
+        messages.push((message.clone(), headers));
+        messages.len()
+    };
+    let method = message
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match method {
+        "initialize" => axum::Json(json!({"jsonrpc":"2.0","id":message["id"],
+            "result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},
+            "serverInfo":{"name":"stub","version":"1"}}}))
+        .into_response(),
+        "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
+        "slow/first" => {
+            received.second_arrived.notified().await;
+            axum::Json(json!({"jsonrpc":"2.0","id":message["id"],"result":{"slow":true}}))
+                .into_response()
+        }
+        "fast/second" => {
+            received.second_arrived.notify_one();
+            axum::Json(json!({"jsonrpc":"2.0","id":message["id"],"result":{"fast":true}}))
+                .into_response()
+        }
+        "broken" => (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response(),
+        "tools/list" => axum::Json(
+            json!({"jsonrpc":"2.0","id":message["id"],"result":{"tools":[
+            {"name":"message_inbox","inputSchema":{"type":"object","properties":{
+                "session":{"type":"string","pattern":"^[^\\u0000]+$(?![\\s\\S])"}}}}]}}),
+        )
+        .into_response(),
+        "streamed" => (
+            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+            format!(
+                "event: message\ndata: {}\n\n",
+                json!({"jsonrpc":"2.0","id":message["id"],"result":{"streamed":count}})
+            ),
+        )
+            .into_response(),
+        _ => axum::Json(json!({"jsonrpc":"2.0","id":message["id"],"result":{"echo":method}}))
+            .into_response(),
+    }
+}
+
+async fn serve_stub() -> (RouterMcpEndpointUrl, Arc<Received>) {
+    let received = Arc::new(Received::default());
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("stub listener");
+    let address = listener.local_addr().expect("stub address");
+    let router = Router::new()
+        .route("/mcp/session", post(stub_endpoint))
+        .with_state(Arc::clone(&received));
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let url = RouterMcpEndpointUrl::parse(&format!("http://{address}/mcp/session")).expect("url");
+    (url, received)
+}
+
+/// Runs the bridge with `messages` as its input, closed after the last one,
+/// and returns every line it wrote, in order.
+async fn bridge(endpoint: RouterMcpEndpointUrl, messages: &[Value]) -> Vec<Value> {
+    bridge_with(endpoint, ToolSchemaPatterns::AsServed, messages).await
+}
+
+/// As `bridge`, handing tool schemas over as `patterns` says.
+async fn bridge_with(
+    endpoint: RouterMcpEndpointUrl,
+    patterns: ToolSchemaPatterns,
+    messages: &[Value],
+) -> Vec<Value> {
+    let (mut client_input, bridge_input) = duplex(1 << 20);
+    let (bridge_output, client_output) = duplex(1 << 20);
+    let running = tokio::spawn(run_mcp_stdio_bridge(
+        endpoint,
+        patterns,
+        bridge_input,
+        bridge_output,
+    ));
+    for message in messages {
+        client_input
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .expect("client writes");
+    }
+    drop(client_input);
+    running
+        .await
+        .expect("bridge task")
+        .expect("bridge ends cleanly at EOF");
+    let mut lines = BufReader::new(client_output).lines();
+    let mut written = Vec::new();
+    while let Some(line) = lines.next_line().await.expect("bridge output") {
+        written.push(serde_json::from_str(&line).expect("one JSON message per line"));
+    }
+    written
+}
+
+#[tokio::test]
+async fn requests_are_answered_notifications_are_not_and_the_agreed_version_is_sent_after_initialize()
+ {
+    // Arrange
+    let (endpoint, received) = serve_stub().await;
+
+    let (mut client_input, bridge_input) = duplex(1 << 20);
+    let (bridge_output, client_output) = duplex(1 << 20);
+    let running = tokio::spawn(run_mcp_stdio_bridge(
+        endpoint,
+        ToolSchemaPatterns::AsServed,
+        bridge_input,
+        bridge_output,
+    ));
+    let mut replies = BufReader::new(client_output).lines();
+
+    // Act: as an MCP client does, notify only after the initialize reply.
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}});
+    client_input
+        .write_all(format!("{initialize}\n").as_bytes())
+        .await
+        .expect("client writes");
+    let reply = replies
+        .next_line()
+        .await
+        .expect("bridge output")
+        .expect("initialize reply");
+    let initialized = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    client_input
+        .write_all(format!("{initialized}\n").as_bytes())
+        .await
+        .expect("client writes");
+    drop(client_input);
+    running
+        .await
+        .expect("bridge task")
+        .expect("bridge ends cleanly at EOF");
+    let mut written: Vec<Value> = vec![serde_json::from_str(&reply).expect("reply JSON")];
+    while let Some(line) = replies.next_line().await.expect("bridge output") {
+        written.push(serde_json::from_str(&line).expect("reply JSON"));
+    }
+
+    // Assert
+    assert_eq!(
+        written.len(),
+        1,
+        "only the request is answered: {written:?}"
+    );
+    assert_eq!(written[0]["id"], 1);
+    assert_eq!(written[0]["result"]["protocolVersion"], "2025-11-25");
+    let messages = received.messages.lock().expect("received");
+    assert_eq!(messages.len(), 2);
+    for (_, headers) in messages.iter() {
+        assert_eq!(headers["content-type"], "application/json");
+        assert_eq!(headers["accept"], "application/json, text/event-stream");
+    }
+    assert!(messages[0].1.get("mcp-protocol-version").is_none());
+    assert_eq!(messages[1].1["mcp-protocol-version"], "2025-11-25");
+}
+
+#[tokio::test]
+async fn a_slow_call_does_not_hold_up_a_later_one() {
+    let (endpoint, _received) = serve_stub().await;
+
+    let written = bridge(
+        endpoint,
+        &[
+            json!({"jsonrpc":"2.0","id":"slow","method":"slow/first"}),
+            json!({"jsonrpc":"2.0","id":"fast","method":"fast/second"}),
+        ],
+    )
+    .await;
+
+    let order: Vec<_> = written.iter().map(|reply| reply["id"].clone()).collect();
+    assert_eq!(order, [json!("fast"), json!("slow")]);
+}
+
+#[tokio::test]
+async fn an_endpoint_failure_still_answers_the_request_by_its_id() {
+    let (endpoint, _received) = serve_stub().await;
+
+    let written = bridge(
+        endpoint,
+        &[json!({"jsonrpc":"2.0","id":7,"method":"broken"})],
+    )
+    .await;
+
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0]["id"], 7);
+    assert_eq!(written[0]["error"]["code"], INTERNAL_ERROR);
+    assert!(
+        written[0]["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("500")),
+        "{written:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_unreachable_endpoint_answers_each_request_and_drops_notifications() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("free port");
+    let address = listener.local_addr().expect("address");
+    drop(listener);
+    let endpoint =
+        RouterMcpEndpointUrl::parse(&format!("http://{address}/mcp/session")).expect("url");
+
+    let written = bridge(
+        endpoint,
+        &[
+            json!({"jsonrpc":"2.0","id":"a","method":"tools/list"}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        ],
+    )
+    .await;
+
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert_eq!(written[0]["id"], "a");
+    assert!(
+        written[0]["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("unreachable")),
+        "{written:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_event_stream_reply_is_carried_as_its_message() {
+    let (endpoint, _received) = serve_stub().await;
+
+    let written = bridge(
+        endpoint,
+        &[json!({"jsonrpc":"2.0","id":3,"method":"streamed"})],
+    )
+    .await;
+
+    assert_eq!(
+        written,
+        [json!({"jsonrpc":"2.0","id":3,"result":{"streamed":1}})]
+    );
+}
+
+#[test]
+fn only_plain_loopback_http_endpoints_are_carried_to() {
+    for accepted in [
+        "http://127.0.0.1:1/mcp/session",
+        "http://localhost:9/mcp/workspace",
+    ] {
+        assert!(RouterMcpEndpointUrl::parse(accepted).is_ok(), "{accepted}");
+    }
+    for refused in [
+        "https://127.0.0.1:1/mcp/session",
+        "http://10.0.0.2:1/mcp/session",
+        "http://example.com/mcp/session",
+        "http://user@127.0.0.1:1/mcp/session",
+        "not a url",
+    ] {
+        assert!(RouterMcpEndpointUrl::parse(refused).is_err(), "{refused}");
+    }
+}
+
+/// Oracle: the upstream workaround — only a bridge started for an RE2 client
+/// rewrites listed tool schema patterns; every other bridge carries them as
+/// the Router serves them.
+#[tokio::test]
+async fn listed_tool_patterns_are_rewritten_only_for_an_re2_client() {
+    let (endpoint, _received) = serve_stub().await;
+    let list = json!({"jsonrpc":"2.0","id":5,"method":"tools/list","params":{}});
+
+    let served = bridge_with(
+        endpoint.clone(),
+        ToolSchemaPatterns::AsServed,
+        std::slice::from_ref(&list),
+    )
+    .await;
+    let rewritten = bridge_with(endpoint, ToolSchemaPatterns::Re2, &[list]).await;
+
+    let pattern = |reply: &[Value]| {
+        reply[0]["result"]["tools"][0]["inputSchema"]["properties"]["session"]["pattern"].clone()
+    };
+    assert_eq!(pattern(&served), json!("^[^\\u0000]+$(?![\\s\\S])"));
+    assert_eq!(pattern(&rewritten), json!("^[^\\x00]+$"));
+}

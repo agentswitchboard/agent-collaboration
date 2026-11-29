@@ -56,8 +56,19 @@ pub struct ExternalProviderLaunchBinding {
     /// absolute. Empty means sessions get no work roots beyond their own
     /// folders.
     pub work_roots: Vec<PathBuf>,
+    /// The command that carries this agent to the Router's MCP endpoints
+    /// over stdio, used only when its hello advertises no HTTP MCP (D84).
+    pub mcp_stdio_bridge: Option<acp_client_runtime::McpStdioBridge>,
 }
 impl ExternalProviderLaunchBinding {
+    /// Sessions of an agent without HTTP MCP reach the Router's MCP
+    /// endpoints through `bridge`.
+    #[must_use]
+    pub fn with_mcp_stdio_bridge(mut self, bridge: acp_client_runtime::McpStdioBridge) -> Self {
+        self.mcp_stdio_bridge = Some(bridge);
+        self
+    }
+
     #[must_use]
     pub fn with_cache_warm(mut self, setting: crate::CacheWarmSetting) -> Self {
         self.cache_warm = Some(setting);
@@ -103,6 +114,7 @@ impl ExternalProviderLaunchBinding {
             },
             cache_warm: None,
             work_roots: Vec::new(),
+            mcp_stdio_bridge: None,
         })
     }
 

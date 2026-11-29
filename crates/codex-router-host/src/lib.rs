@@ -70,6 +70,8 @@ pub use provider_acp_delivery_route::{
 };
 mod external_provider_approval_context;
 mod provider_acp_session_loading;
+/// The command that carries an agent without HTTP MCP to the Router's MCP endpoints.
+pub use acp_client_runtime::McpStdioBridge;
 pub use external_provider_approval_context::ExternalProviderApprovalContext;
 pub use external_provider_runtime::{
     ExternalProviderAdmission, ExternalProviderLaunch, ExternalProviderPromptOutcome,

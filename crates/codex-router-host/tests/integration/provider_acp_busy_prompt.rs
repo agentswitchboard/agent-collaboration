@@ -6,6 +6,7 @@
 //! placements and not-sent endings through the same Host path.
 
 mod acp_busy_host;
+mod antigravity_mcp;
 mod antigravity_placements;
 mod queued_placements;
 mod steering_placements;
