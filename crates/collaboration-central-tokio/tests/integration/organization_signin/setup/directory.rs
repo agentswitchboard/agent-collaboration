@@ -23,7 +23,7 @@ async fn generic(f: &Fixture, request: &str, name: &str) -> Result<m::WorkspaceR
 
 #[expect(
     clippy::panic_in_result_fn,
-    reason = "The same real directory index governs generic and signed admin create without fabricated origin rights."
+    reason = "The same real directory index governs generic and person-link create without fabricated origin rights."
 )]
 #[tokio::test]
 async fn generic_create_defaults_description_and_shares_admin_name_uniqueness_and_replay() -> Result
@@ -34,10 +34,8 @@ async fn generic_create_defaults_description_and_shares_admin_name_uniqueness_an
     let owner = signed::Person::owner(A, signed::NOW_SECONDS)?;
     let operation = "019f0000-0000-7000-8000-00000000d791";
     assert_eq!(
-        create(&f, &owner, operation, "Admin name", "admin description")
-            .await?
-            .status,
-        200
+        create(&f, &owner, operation, "Admin name", "admin description").await?,
+        created(operation, "Admin name", "admin description")
     );
     let request = "019f0000-0000-7000-8000-00000000d792";
     let created = generic(&f, request, "Generic name").await?;
@@ -106,18 +104,16 @@ async fn generic_create_defaults_description_and_shares_admin_name_uniqueness_an
             "duplicate-name refusal was not retained exactly"
         );
     }
-    let duplicate = create(
-        &f,
-        &owner,
-        "019f0000-0000-7000-8000-00000000d795",
-        "GENERIC NAME",
-        "different description",
-    )
-    .await?;
-    assert_eq!(duplicate.status, 200);
     assert_eq!(
-        duplicate.value()?,
-        json!({"result":"refused","reason":"nameInUse"})
+        create(
+            &f,
+            &owner,
+            "019f0000-0000-7000-8000-00000000d795",
+            "GENERIC NAME",
+            "different description",
+        )
+        .await?,
+        refused("nameInUse")
     );
     assert_eq!(f.rows(A,"SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM signin_change_records WHERE kind='workspaceCreated'),(SELECT COUNT(*) FROM runtime_request_log)",vec![]).await?,vec![vec![number(2)?,number(1)?,number(5)?]]);
     assert!(
@@ -145,16 +141,14 @@ async fn generic_create_defaults_description_and_shares_admin_name_uniqueness_an
         "existing callers' name refusals changed actor mappings"
     );
     let lookup = f
-        .person(
-            signed::LOOKUP,
-            &json!({"organizationId":A,"workspaceId":workspace.workspace_id}),
+        .person_answer(
             &owner,
-            &signed::lookup_intent(A, workspace.workspace_id.as_str()),
-            &signed::fresh_request_id(signed::NOW_SECONDS)?,
+            "lookupOrganizationWorkspace",
+            json!({"workspaceId":workspace.workspace_id}),
         )
         .await?;
     assert_eq!(
-        lookup.value()?,
+        lookup,
         json!({"result":"found","workspace":{"workspaceId":workspace.workspace_id,"name":"Generic name","description":"","state":"active"}})
     );
     f.close().await
@@ -172,11 +166,9 @@ async fn descriptions_ascii_collision_index_and_non_ascii_names_keep_their_exact
     let owner = signed::Person::owner(A, signed::NOW_SECONDS)?;
     let operation = "019f0000-0000-7000-8000-00000000d7a1";
     let description = "Research notes\nwith a second line";
-    let created = create(&f, &owner, operation, "Research", description).await?;
-    assert_eq!(created.status, 200);
     assert_eq!(
-        created.value()?,
-        json!({"result":"applied","workspace":{"workspaceId":operation,"name":"Research","description":description,"state":"active"}})
+        create(&f, &owner, operation, "Research", description).await?,
+        created(operation, "Research", description)
     );
     let before = f
         .rows(
@@ -185,18 +177,16 @@ async fn descriptions_ascii_collision_index_and_non_ascii_names_keep_their_exact
             vec![],
         )
         .await?;
-    let collision = create(
-        &f,
-        &owner,
-        "019f0000-0000-7000-8000-00000000d7a2",
-        "rEsEaRcH",
-        "",
-    )
-    .await?;
-    assert_eq!(collision.status, 200);
     assert_eq!(
-        collision.value()?,
-        json!({"result":"refused","reason":"nameInUse"})
+        create(
+            &f,
+            &owner,
+            "019f0000-0000-7000-8000-00000000d7a2",
+            "rEsEaRcH",
+            "",
+        )
+        .await?,
+        refused("nameInUse")
     );
     assert_eq!(
         f.rows(
@@ -208,20 +198,6 @@ async fn descriptions_ascii_collision_index_and_non_ascii_names_keep_their_exact
         before
     );
     let unchanged = all_effects(&f).await?;
-    let noncanonical = create(
-        &f,
-        &owner,
-        "019f0000-0000-7000-8000-00000000d7a3",
-        " Research ",
-        "",
-    )
-    .await?;
-    assert_eq!(noncanonical.status, 401);
-    assert!(noncanonical.body.is_empty());
-    assert!(
-        all_effects(&f).await? == unchanged,
-        "signed noncanonical input must not be rewritten or admitted"
-    );
     // Independently prove the SQL index itself rejects padded ASCII collisions.
     let result=f.runtime(A).await?.runtime().statement_host().run_batch(StatementBatch {
         statements:vec![GuardedStatement {statement:Statement {
@@ -244,11 +220,9 @@ async fn descriptions_ascii_collision_index_and_non_ascii_names_keep_their_exact
         ("019f0000-0000-7000-8000-00000000d7a5", "Ärea"),
         ("019f0000-0000-7000-8000-00000000d7a6", "ärea"),
     ] {
-        let answer = create(&f, &owner, operation, name, "").await?;
-        assert_eq!(answer.status, 200);
         assert_eq!(
-            answer.value()?.get("result"),
-            Some(&json!("applied")),
+            create(&f, &owner, operation, name, "").await?,
+            created(operation, name, ""),
             "SQLite ASCII-only lower must not invent Unicode folding"
         );
     }
@@ -272,8 +246,10 @@ async fn person_create_records_checked_origin_without_machine_rights() -> Result
     let before = machine_rows(&f).await?;
     let owner = signed::Person::owner(A, signed::NOW_SECONDS)?;
     let operation = "019f0000-0000-7000-8000-00000000d7b1";
-    let created = create(&f, &owner, operation, "Person directory", "").await?;
-    assert_eq!(created.status, 200);
+    assert_eq!(
+        create(&f, &owner, operation, "Person directory", "").await?,
+        created(operation, "Person directory", "")
+    );
     assert!(
         machine_rows(&f).await? == before,
         "person create changed machine enrollment or credential state"
@@ -362,42 +338,26 @@ async fn concurrent_same_name_creates_keep_the_first_workspace_and_retain_the_se
         .runtime()
         .pause_points()
         .hold_central(fleet_runtime::PausePoint::AfterSignInSample);
-    let first_headers = owner.headers(
-        signed::CREATE,
-        &intent(first_id, "Concurrent name", "winner"),
-        &signed::fresh_request_id(signed::NOW_SECONDS)?,
-        signed::NOW_SECONDS,
+    let create_body = |operation: &str, name: &str, description: &str| json!({"operationId":operation,"name":name,"description":description});
+    let first = f.person_call_task(
+        &owner,
+        "createOrganizationWorkspace",
+        create_body(first_id, "Concurrent name", "winner"),
     )?;
-    let first_body = serde_json::to_string(&body(first_id, "Concurrent name", "winner"))?;
-    let client = f.client();
-    let first =
-        tokio::spawn(async move { post(&client, signed::CREATE, first_body, first_headers).await });
     held.until_held().await;
-    let second_headers = owner.headers(
-        signed::CREATE,
-        &intent(second_id, "CONCURRENT NAME", "loser"),
-        &signed::fresh_request_id(signed::NOW_SECONDS)?,
-        signed::NOW_SECONDS,
+    let mut second = f.person_call_task(
+        &owner,
+        "createOrganizationWorkspace",
+        create_body(second_id, "CONCURRENT NAME", "loser"),
     )?;
-    let second_body = serde_json::to_string(&body(second_id, "CONCURRENT NAME", "loser"))?;
-    let client = f.client();
-    let mut second =
-        tokio::spawn(
-            async move { post(&client, signed::CREATE, second_body, second_headers).await },
-        );
     let queued =
         tokio::select! {()=runtime.runtime().until_central_waiting(1)=>true,_=&mut second=>false};
     assert!(queued, "second create crossed the held org turn");
     held.release();
-    let first = first.await??;
-    let second = second.await??;
-    assert_eq!(first.status, 200);
-    assert_eq!(first.value()?.get("result"), Some(&json!("applied")));
-    assert_eq!(second.status, 200);
-    assert_eq!(
-        second.value()?,
-        json!({"result":"refused","reason":"nameInUse"})
-    );
+    let first = answered_body("createOrganizationWorkspace", &first.await??)?;
+    let second = answered_body("createOrganizationWorkspace", &second.await??)?;
+    assert_eq!(first, created(first_id, "Concurrent name", "winner"));
+    assert_eq!(second, refused("nameInUse"));
     assert_eq!(
         f.rows(
             A,
@@ -411,12 +371,10 @@ async fn concurrent_same_name_creates_keep_the_first_workspace_and_retain_the_se
             text("winner")
         ]]
     );
-    assert_eq!(f.rows(A,"SELECT (SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM signin_change_records WHERE kind='workspaceCreated'),(SELECT COUNT(*) FROM admin_used_requests)",vec![]).await?,vec![vec![number(2)?,number(1)?,number(2)?]]);
+    assert_eq!(f.rows(A,"SELECT (SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM signin_change_records WHERE kind='workspaceCreated')",vec![]).await?,vec![vec![number(2)?,number(1)?]]);
     assert_eq!(
-        create(&f, &owner, second_id, "CONCURRENT NAME", "loser")
-            .await?
-            .body,
-        second.body,
+        create(&f, &owner, second_id, "CONCURRENT NAME", "loser").await?,
+        second,
         "the queued name refusal is itself retained"
     );
     f.close().await

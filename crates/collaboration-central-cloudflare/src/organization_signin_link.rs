@@ -1,8 +1,6 @@
 //! Private Worker entry and routing to the organization's modern central object.
 
-use collaboration_central_core::{
-    identity_contract::AUTHORIZATION_REVISIONS_ROUTE, person_request::AdminRoute,
-};
+use collaboration_central_core::identity_contract::AUTHORIZATION_REVISIONS_ROUTE;
 use fleet_contracts::{ORGANIZATION_STATEMENT_DIGEST_ROUTE, PROVISION_ORGANIZATION_ROUTE};
 
 pub(crate) fn is_signin_path(path: &str) -> bool {
@@ -12,11 +10,6 @@ pub(crate) fn is_signin_path(path: &str) -> bool {
         AUTHORIZATION_REVISIONS_ROUTE,
         "/internal/device-login-decisions",
         "/internal/machine-token-decisions",
-        AdminRoute::CreateWorkspace.path(),
-        AdminRoute::WorkspaceLookup.path(),
-        AdminRoute::ListWorkspaces.path(),
-        AdminRoute::ReadChangeRecords.path(),
-        AdminRoute::RevokeMachineEnrollment.path(),
     ]
     .contains(&path)
 }

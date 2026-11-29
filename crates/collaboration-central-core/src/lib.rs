@@ -51,6 +51,7 @@ pub use machine_login_test_control::{MachineLoginControl, machine_login_control}
 pub use workspace_runtime::WorkspaceRuntime;
 mod applying_request_failure;
 mod organization_workspace_plans;
+mod organization_workspace_reads;
 mod workspace_directory_requests;
 mod workspace_item_reads;
 mod workspace_read_queries;
@@ -88,7 +89,6 @@ mod authorization_revision_plans;
 mod engine_admin_fixture;
 mod engine_admin_types;
 mod organization_admin_contract;
-mod organization_admin_plans;
 mod organization_authority_cache;
 #[cfg_attr(
     not(feature = "test-support"),
@@ -112,8 +112,6 @@ pub use person_approval_application::{
     AppliedPersonApproval, PersonApprovalAnswer, PersonApprovalApplication,
     PersonApprovalTransactions,
 };
-mod person_admission_plans;
-mod person_proof_repository;
 mod private_machine_revocation;
 pub use organization_admin_contract::*;
 pub use organization_signin_http::organization_signin_router;

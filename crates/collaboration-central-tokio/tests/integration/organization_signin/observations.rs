@@ -177,29 +177,26 @@ async fn every_statement_profile_refusal_logs_one_closed_kind_without_signed_mat
     let valid = signed::stamp(VALID, signed::NOW_SECONDS)?;
     assert_eq!(f.provision(VALID, &valid).await?.status, 200);
     material.push(valid);
-    // A real DPoP-bound person request also supplies credentials to the same
-    // link. Missing floors refuse its admission without a statement refusal.
+    // A real person-link bearer also reaches the same host. Missing floors
+    // refuse its admission without a statement refusal.
     let person = signed::Person::owner(VALID, signed::NOW_SECONDS)?;
-    let body = json!({"organizationId":VALID,"workspaceId":WORKSPACE});
-    let headers = person.headers(
-        signed::LOOKUP,
-        &signed::lookup_intent(VALID, WORKSPACE),
-        &signed::fresh_request_id(signed::NOW_SECONDS)?,
-        signed::NOW_SECONDS,
-    )?;
-    material.extend(
-        headers
-            .iter()
-            .map(|(_, value)| value.strip_prefix("DPoP ").unwrap_or(value).to_owned()),
-    );
-    let response = post(
-        &f.client(),
-        signed::LOOKUP,
-        serde_json::to_string(&body)?,
-        headers,
-    )
-    .await?;
-    assert_eq!(response.status, 200);
+    let bearer = signed::person_link::person_link_bearer(&person, signed::NOW_SECONDS, 100, 140)?;
+    material.push(bearer.clone());
+    let public = PublicLink::start(&f.host).await?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()?
+        .get(public.person_url(VALID))
+        .bearer_auth(&bearer)
+        .header("connection", "Upgrade")
+        .header("upgrade", "websocket")
+        .header("sec-websocket-version", "13")
+        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .send()
+        .await?;
+    let status = response.status().as_u16();
+    public.close().await?;
+    assert_eq!(status, 401);
     assert!(
         logs.refusals(VALID)?.is_empty(),
         "valid statement control emitted a refusal"

@@ -8,7 +8,7 @@ mod setup_ipc;
 use child_process::LauncherChild;
 use collaboration_central_conformance::signin_fixtures as signed;
 use observation_assertions::{
-    assert_empty, assert_floors_and_used_request, assert_record, assert_stamp,
+    assert_empty, assert_floors_without_used_requests, assert_record, assert_stamp,
 };
 use serde_json::json;
 
@@ -32,7 +32,7 @@ async fn provision(child: &LauncherChild, organization: &str, statement: &str) -
     Ok(())
 }
 
-async fn push_floors_and_read(child: &LauncherChild) -> TestResult<String> {
+async fn push_floors(child: &LauncherChild) -> TestResult {
     let organization = json!({"kind":"organization","organizationId":signed::ORGANIZATION,"revision":3,"state":"active","permissionPolicyDigest":signed::POLICY});
     let person = json!({"kind":"person","organizationId":signed::ORGANIZATION,"personId":signed::OWNER,"subjectId":signed::OWNER_SUBJECT,"revision":4,"state":"active"});
     for (body, revision) in [(organization, 3), (person, 4)] {
@@ -41,25 +41,7 @@ async fn push_floors_and_read(child: &LauncherChild) -> TestResult<String> {
             return Err("real private revision did not acknowledge the retained floor".into());
         }
     }
-    let request = signed::fresh_request_id(signed::NOW_SECONDS)?;
-    let owner = signed::Person::owner(signed::ORGANIZATION, signed::NOW_SECONDS)?;
-    let headers = owner.headers(
-        signed::RECORDS,
-        &signed::records_intent(signed::ORGANIZATION, None, 100),
-        &request,
-        signed::NOW_SECONDS,
-    )?;
-    let answer = child
-        .post(
-            signed::RECORDS,
-            &json!({"organizationId":signed::ORGANIZATION,"after":null,"limit":100}),
-            &headers,
-        )
-        .await?;
-    if answer.get("result") != Some(&json!("records")) {
-        return Err("real signed records read was not admitted".into());
-    }
-    Ok(request)
+    Ok(())
 }
 
 #[expect(
@@ -119,14 +101,14 @@ async fn real_launcher_keeps_private_ipc_clock_observation_and_fresh_restart_con
             && initial.person_floors.is_empty()
             && initial.used_requests.is_empty()
     );
-    let request = push_floors_and_read(&child).await?;
+    push_floors(&child).await?;
     let admitted = child.observe(signed::ORGANIZATION).await?;
     assert_stamp(
         &admitted,
         &first,
         signed::NOW_SECONDS - 60 + signed::LIFETIME_SECONDS,
     )?;
-    assert_floors_and_used_request(&admitted, &request)?;
+    assert_floors_without_used_requests(&admitted)?;
 
     let moved = signed::NOW_SECONDS + 3_600;
     assert_eq!(child.set_time_ms(moved * 1000).await?, 1);

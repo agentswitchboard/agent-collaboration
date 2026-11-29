@@ -1,15 +1,17 @@
-//! Probe removed approval paths through the actual private entry on both hosts.
+//! Probe removed signed person routes through the actual private entry on both hosts.
+//! Approvals and the organization workspace, audit and revocation operations
+//! moved to typed person-link calls; their old paths answer as unknown routes.
 
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
-use super::{
-    LIST_WORKSPACES, NOW_SECONDS, ORGANIZATION, Person, fresh_request_id, list_workspaces_body,
-    list_workspaces_intent,
-};
+use super::{NOW_SECONDS, ORGANIZATION, Person, fresh_request_id};
 use crate::ConformanceResult;
 
-pub async fn check_removed_approval_routes(
+/// The remaining private read that proves the entry still serves its organization.
+const STATEMENT_DIGEST: &str = "/internal/organization-statement-digest";
+
+pub async fn check_removed_private_routes(
     client: &Client,
     origin: &str,
     expected_entry: Option<&str>,
@@ -18,6 +20,10 @@ pub async fn check_removed_approval_routes(
     let request = "019f0000-0000-7000-8000-00000000000a";
     let operation = "019f0000-0000-7000-8000-000000000064";
     let answer = json!({"kind":"approval","optionId":1});
+    let workspace = "019f0000-0000-7000-8000-000000000065";
+    let enrollment = "019f0000-0000-7000-8000-000000000066";
+    let person_id = person.id.clone();
+    let factor = person.second_factor_at;
     let paths = [
         (
             "/organization-admin/v1/approval-list",
@@ -37,9 +43,39 @@ pub async fn check_removed_approval_routes(
             json!({"v":1,"operation":"ApprovalDecide","organization":ORGANIZATION,
                 "target":request,"operationId":operation,"params":{"answer":answer}}),
         ),
+        (
+            "/organization-admin/v1/create-workspace",
+            json!({"organizationId":ORGANIZATION,"operationId":operation,"name":"Removed route","description":""}),
+            json!({"v":1,"operation":"CreateWorkspace","organization":ORGANIZATION,"target":ORGANIZATION,
+                "operationId":operation,"params":{"name":"Removed route","description":""}}),
+        ),
+        (
+            "/organization-admin/v1/workspace-lookup",
+            json!({"organizationId":ORGANIZATION,"workspaceId":workspace}),
+            json!({"v":1,"operation":"WorkspaceLookup","organization":ORGANIZATION,"target":workspace,
+                "operationId":null,"params":{}}),
+        ),
+        (
+            "/organization-admin/v1/list-workspaces",
+            json!({"organizationId":ORGANIZATION,"limit":100}),
+            json!({"v":1,"operation":"ListWorkspaces","organization":ORGANIZATION,"target":ORGANIZATION,
+                "operationId":null,"params":{"after":null,"limit":100}}),
+        ),
+        (
+            "/organization-admin/v1/change-records",
+            json!({"organizationId":ORGANIZATION,"limit":100}),
+            json!({"v":1,"operation":"ReadChangeRecords","organization":ORGANIZATION,"target":ORGANIZATION,
+                "operationId":null,"params":{"after":null,"limit":100}}),
+        ),
+        (
+            "/organization-admin/v1/revoke-machine-enrollment",
+            json!({"organizationId":ORGANIZATION,"enrollmentId":enrollment}),
+            json!({"v":1,"operation":"RevokeMachineEnrollment","organization":ORGANIZATION,"target":enrollment,
+                "operationId":null,"params":{"actor":person_id,"secondFactorAt":factor}}),
+        ),
     ];
 
-    let control = "/organization-admin/v1/unknown-approval-route";
+    let control = "/organization-admin/v1/unknown-route";
     let response = client
         .post(format!("{origin}{control}"))
         .json(&json!({}))
@@ -62,20 +98,18 @@ pub async fn check_removed_approval_routes(
         }
     }
 
-    let response = signed_post(
-        client,
-        origin,
-        &person,
-        LIST_WORKSPACES,
-        &list_workspaces_body(ORGANIZATION, None, Some(100)),
-        &list_workspaces_intent(ORGANIZATION, None, 100),
-    )
-    .await?;
+    let response = client
+        .post(format!("{origin}{STATEMENT_DIGEST}"))
+        .json(&json!({"organizationId":ORGANIZATION}))
+        .send()
+        .await?;
     assert_eq!(entry(&response)?, expected_entry);
     assert_eq!(response.status(), StatusCode::OK);
     let body: Value = serde_json::from_slice(&response.bytes().await?)?;
     assert!(
-        body.get("workspaces").is_some_and(Value::is_array),
+        body.get("digest")
+            .and_then(Value::as_str)
+            .is_some_and(|digest| digest.len() == 64),
         "remaining private operation: {body}"
     );
     Ok(())

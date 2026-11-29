@@ -195,9 +195,6 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     | CentralMailResult::OutcomeUnknown
                     | CentralMailResult::CentralUnavailable,
                 )
-                | OrganizationDecision::PrivateAdmin(
-                    OrganizationAdminResult::Found { .. } | OrganizationAdminResult::Records { .. },
-                )
                 | OrganizationDecision::EngineAdmin(
                     EngineAdminResult::EngineHealth { .. }
                     | EngineAdminResult::EngineRetired { .. },

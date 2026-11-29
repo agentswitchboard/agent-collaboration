@@ -1,29 +1,25 @@
 use super::support::*;
 
-async fn change_page(fixture: &MachineFixture) -> Result<(u16, Value)> {
+/// The owner's whole change page as the person link's typed call result.
+async fn change_page(fixture: &MachineFixture) -> Result<Value> {
     let owner = signed::Person::owner(ORG, fixture.now())?;
-    let reply = fixture
+    fixture
         .inner
-        .person(
-            signed::RECORDS,
-            &json!({"organizationId":ORG,"after":null,"limit":100}),
+        .person_call(
             &owner,
-            &signed::records_intent(ORG, None, 100),
-            &signed::fresh_request_id(fixture.now())?,
+            "readOrganizationChangeRecords",
+            json!({"limit":100}),
         )
-        .await?;
-    Ok((
-        reply.status,
-        if reply.body.is_empty() {
-            Value::Null
-        } else {
-            reply.value()?
-        },
-    ))
+        .await
+}
+
+fn central_fault() -> Value {
+    json!({"kind":"refused","reason":{"kind":"centralFault"}})
 }
 
 #[tokio::test]
-async fn signed_change_page_decodes_machine_allowances_and_rejects_corrupt_rows() -> Result<()> {
+async fn person_link_change_page_decodes_machine_allowances_and_rejects_corrupt_rows() -> Result<()>
+{
     let fixture = MachineFixture::new().await?;
     let schema = fixture.rows("PRAGMA table_info(login_machines)").await?;
     if schema.is_empty()
@@ -83,10 +79,9 @@ async fn verify_change_page(fixture: MachineFixture, legacy_request: Option<&str
         Some("approved")
     );
 
-    let (status, reply) = change_page(&fixture).await?;
-    assert_eq!(status, 200);
+    let reply = change_page(&fixture).await?;
     let records = reply
-        .get("records")
+        .pointer("/reply/envelope/body/records")
         .and_then(Value::as_array)
         .ok_or("records missing")?;
     let provisioning = records
@@ -156,13 +151,9 @@ async fn verify_change_page(fixture: MachineFixture, legacy_request: Option<&str
         ),
     ] {
         fixture.execute(corrupt, vec![]).await?;
-        assert_eq!(
-            change_page(&fixture).await?,
-            (503, Value::Null),
-            "{corrupt}"
-        );
+        assert_eq!(change_page(&fixture).await?, central_fault(), "{corrupt}");
         fixture.execute(restore, vec![restored]).await?;
     }
-    assert_eq!(change_page(&fixture).await?, (200, reply));
+    assert_eq!(change_page(&fixture).await?, reply);
     fixture.close().await
 }

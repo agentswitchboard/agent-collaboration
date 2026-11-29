@@ -1,5 +1,4 @@
-//! A person's signed admin operation and admission against retained floors.
-mod admin_operations;
+//! A person's workspace create, the person-link verifier and admission against retained floors.
 mod compact_jwt;
 pub(crate) mod floor_delivery;
 mod refusal;
@@ -7,21 +6,15 @@ pub(crate) mod request_admission;
 mod request_verifier;
 #[cfg(all(test, feature = "wire-export", not(target_arch = "wasm32")))]
 mod signed_claims;
+mod workspace_create_request;
 
-pub(crate) use admin_operations::MAXIMUM_RECORD_PAGE;
-pub use admin_operations::{
-    AdminOperation, AdminOperationId, AdminRoute, CreateWorkspaceRequest, ListWorkspacesRequest,
-    OrganizationAdminIntent, ReadChangeRecordsRequest, RecordPageLimit, WorkspaceLookupRequest,
-    WorkspaceName,
-};
 pub use refusal::PersonRequestRefusal;
 pub use request_admission::{
-    AdmissionRefusal, AdmittedRequest, FloorRevision, OrganizationFloor, OrganizationFloorState,
-    PersonFloor, PersonFloorState, SECOND_FACTOR_WINDOW_SECONDS,
+    AdmissionRefusal, FloorRevision, OrganizationFloor, OrganizationFloorState, PersonFloor,
+    PersonFloorState, SECOND_FACTOR_WINDOW_SECONDS,
 };
-pub use request_verifier::{
-    PersonRequestInput, PersonRequestPolicy, PersonRequestVerifier, VerifiedPersonRequest,
-};
+pub use request_verifier::{PersonRequestPolicy, PersonRequestVerifier};
+pub use workspace_create_request::{AdminOperationId, CreateWorkspaceRequest, WorkspaceName};
 
 #[cfg(all(test, feature = "wire-export", not(target_arch = "wasm32")))]
 pub(crate) use signed_claims::{

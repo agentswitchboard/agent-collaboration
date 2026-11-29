@@ -1,11 +1,52 @@
 use super::support::*;
+use futures_util::SinkExt;
+use reqwest_websocket::Message;
 
-async fn change_page(fixture: &MachineFixture) -> Result<(u16, Value)> {
-    Ok(fixture.inner.records(&fixture.inner.owner()).await)
+/// One audit page of 100 read by an auditor on a fresh person link; returns the
+/// call's typed result (answered body or refusal).
+async fn change_page(fixture: &MachineFixture) -> Result<Value> {
+    let now = fixture.now();
+    let mut auditor = signed::Person::owner(ORG, now)?;
+    auditor.permissions = vec!["organization:readAudit".to_owned()];
+    auditor.second_factor_at = None;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let url = format!(
+        "{}/v1/organizations/{ORG}/person-link",
+        fixture.inner.host.public_origin()
+    );
+    let mut socket = signed::person_link::dial(
+        &client,
+        &url,
+        &signed::person_link::person_link_bearer(&auditor, now, 100, 140)?,
+    )
+    .await?;
+    let correlation_id = "019f0000-0000-7000-8000-00000000cf99";
+    let frame = json!({"kind":"callCentral","correlationId":correlation_id,"request":{
+        "call":"readOrganizationChangeRecords","envelope":{"target":ORG,"body":{"limit":100}}
+    }});
+    socket.send(Message::Text(frame.to_string())).await?;
+    let Message::Text(reply) = signed::person_link::read(&mut socket, "audit page").await? else {
+        return Err("the audit page was not a text frame".into());
+    };
+    let reply: Value = serde_json::from_str(&reply)?;
+    if reply.get("correlationId") != Some(&json!(correlation_id)) {
+        return Err(format!("the audit page lost its correlation: {reply}").into());
+    }
+    Ok(reply.get("result").cloned().unwrap_or(Value::Null))
+}
+
+fn page_body(result: &Value) -> Result<&Value> {
+    if result.get("kind") != Some(&json!("answered")) {
+        return Err(format!("the audit page was not answered: {result}").into());
+    }
+    result
+        .pointer("/reply/envelope/body")
+        .ok_or_else(|| "the answered audit page has no body".into())
 }
 
 #[tokio::test]
-async fn signed_change_page_decodes_machine_allowances_and_rejects_corrupt_rows() -> Result<()> {
+async fn person_link_change_page_decodes_machine_allowances_and_rejects_corrupt_rows() -> Result<()>
+{
     let fixture = MachineFixture::new().await?;
     let schema = fixture.rows("PRAGMA table_info(login_machines)").await?;
     if schema.is_empty()
@@ -49,8 +90,9 @@ async fn verify_change_page(fixture: MachineFixture, legacy_request: Option<&str
         Some("approved")
     );
 
-    let (status, reply) = change_page(&fixture).await?;
-    assert_eq!(status, 200);
+    let answered = change_page(&fixture).await?;
+    let reply = page_body(&answered)?.clone();
+    assert_eq!(reply.get("result"), Some(&json!("records")));
     let records = reply
         .get("records")
         .and_then(Value::as_array)
@@ -124,11 +166,11 @@ async fn verify_change_page(fixture: MachineFixture, legacy_request: Option<&str
         fixture.execute(corrupt, vec![]).await?;
         assert_eq!(
             change_page(&fixture).await?,
-            (503, Value::Null),
+            json!({"kind":"refused","reason":{"kind":"centralFault"}}),
             "{corrupt}"
         );
         fixture.execute(restore, vec![restored]).await?;
     }
-    assert_eq!(change_page(&fixture).await?, (200, reply));
+    assert_eq!(change_page(&fixture).await?, answered);
     fixture.close().await
 }

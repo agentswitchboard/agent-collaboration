@@ -253,9 +253,16 @@ async fn real_central_revocation_ends_the_sqlite_enrollment_and_never_redials_it
         .unix_socket(central.signin_socket.clone())
         .build()
         .unwrap();
+    let public = central.client().unwrap();
+    let person_url = format!(
+        "{}/v1/organizations/{organization}/person-link",
+        central.origin()
+    );
     let revoke = signed::RevocationJourney {
-        client: &private,
-        origin: "http://localhost",
+        private_client: &private,
+        private_origin: "http://localhost",
+        person_client: &public,
+        person_url: &person_url,
         organization,
         now,
     };

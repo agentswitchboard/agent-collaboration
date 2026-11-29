@@ -1,5 +1,5 @@
 //! Actual launcher machine decisions followed by its private observation IPC.
-use super::{TestResult, child_process::LauncherChild, provision, push_floors_and_read};
+use super::{TestResult, child_process::LauncherChild, provision, push_floors};
 use collaboration_central_conformance::signin_fixtures as signed;
 use collaboration_central_core::signin_test_observation::SignInObservation;
 use serde_json::{Value, json};
@@ -114,35 +114,16 @@ fn machine_arrays(observation: &SignInObservation) -> TestResult<(Value, Value)>
     Ok((machines, approvals))
 }
 
+/// Device approvals require existing workspaces, and the launcher serves only
+/// the private sign-in link: since the signed create route was removed it has
+/// no live way to create one, so this precondition fails loudly.
 async fn create_workspaces(child: &LauncherChild) -> TestResult {
-    push_floors_and_read(child).await?;
-    for (operation, name) in [
-        (FIRST_WORKSPACE, "Machine observation first"),
-        (SECOND_WORKSPACE, "Machine observation second"),
-    ] {
-        let body = json!({"organizationId":signed::ORGANIZATION,"operationId":operation,
-            "name":name,"description":"Created over the launcher's signed private route"});
-        let intent = json!({"v":1,"operation":"CreateWorkspace",
-            "organization":signed::ORGANIZATION,"target":signed::ORGANIZATION,
-            "operationId":operation,"params":{"name":name,
-            "description":"Created over the launcher's signed private route"}});
-        let owner = signed::Person::owner(signed::ORGANIZATION, signed::NOW_SECONDS)?;
-        let headers = owner.headers(
-            signed::CREATE,
-            &intent,
-            &signed::fresh_request_id(signed::NOW_SECONDS)?,
-            signed::NOW_SECONDS,
-        )?;
-        let answer = child.post(signed::CREATE, &body, &headers).await?;
-        if answer
-            != json!({"result":"applied","workspace":{"workspaceId":operation,
-            "name":name,"description":"Created over the launcher's signed private route",
-            "state":"active"}})
-        {
-            return Err("machine observation workspace precondition was not created".into());
-        }
-    }
-    Ok(())
+    push_floors(child).await?;
+    Err(format!(
+        "the launcher has no live workspace-create path since the signed create route was removed; \
+         workspaces {FIRST_WORKSPACE} and {SECOND_WORKSPACE} cannot be created"
+    )
+    .into())
 }
 
 #[expect(

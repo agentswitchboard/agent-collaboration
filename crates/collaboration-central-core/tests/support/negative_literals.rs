@@ -3,9 +3,7 @@ use serde_json::{Value, json};
 pub fn explicit_negatives(name: &str, literals: &[Value]) -> Vec<Value> {
     let mut invalid = vec![Value::Null];
     match name {
-        "RevokeMachineEnrollmentRequest"
-        | "MachineEnrollmentRevocationResult"
-        | "ProvisionOrganization"
+        "ProvisionOrganization"
         | "ProvisionOrganizationResult"
         | "ReadOrganizationStatementDigest"
         | "OrganizationStatementDigestReply" => {
@@ -15,9 +13,6 @@ pub fn explicit_negatives(name: &str, literals: &[Value]) -> Vec<Value> {
                     missing.as_object_mut().unwrap().remove(field);
                     invalid.push(missing);
                 }
-            }
-            if name == "MachineEnrollmentRevocationResult" {
-                invalid.push(json!({"result":"refused","reason":"unrecognizedVariant"}));
             }
         }
         "AuthorizationRevision" | "AuthorizationRevisionAcknowledgement" => {
@@ -44,102 +39,6 @@ pub fn explicit_negatives(name: &str, literals: &[Value]) -> Vec<Value> {
                         invalid.push(value);
                     }
                 }
-            }
-        }
-        "OrganizationAdminResult" => {
-            let applied = literals.iter().find(|value| value["result"] == "applied").unwrap();
-            let mut legacy = applied.clone();
-            legacy["alreadyExisted"] = json!(false);
-            invalid.push(legacy);
-            let mut missing_description = applied.clone();
-            missing_description["workspace"].as_object_mut().unwrap().remove("description");
-            invalid.push(missing_description);
-            invalid.extend([
-                json!({"result":"alreadyExisted"}),
-                json!({"result":"refused","reason":"unrecognizedVariant"}),
-                json!({"result":"refused","reason":{"kind":"nameInUse"}}),
-            ]);
-            let allowance = literals
-                .iter()
-                .filter_map(|value| value["records"].as_array())
-                .flatten()
-                .find(|record| record["kind"] == "machineAllowanceChanged")
-                .unwrap();
-            let mut retired = allowance.clone();
-            let retired = retired.as_object_mut().unwrap();
-            retired.remove("machineId");
-            retired.remove("workspaceId");
-            retired.remove("state");
-            retired.insert("kind".into(), json!("allowanceChanged"));
-            retired.insert("targetId".into(), allowance["workspaceId"].clone());
-            invalid.push(json!({"result":"records","records":[retired]}));
-            for field in ["machineId", "workspaceId", "state"] {
-                let mut missing = allowance.clone();
-                missing.as_object_mut().unwrap().remove(field);
-                invalid.push(json!({"result":"records","records":[missing]}));
-            }
-            for (field, value) in [
-                ("state", json!("inactive")),
-                ("machineId", json!(7)),
-                ("workspaceId", Value::Null),
-                ("targetId", allowance["machineId"].clone()),
-            ] {
-                let mut wrong = allowance.clone();
-                wrong[field] = value;
-                invalid.push(json!({"result":"records","records":[wrong]}));
-            }
-        }
-        "CreateWorkspaceRequest" => {
-            let mut missing_description = literals[0].clone();
-            missing_description.as_object_mut().unwrap().remove("description");
-            invalid.push(missing_description);
-            let mut padded_name = literals[0].clone();
-            padded_name["name"] = json!(" Fixture workspace ");
-            invalid.push(padded_name);
-            let mut wrong_operation = literals[0].clone();
-            wrong_operation["operationId"] = json!("00000000-0000-4000-8000-000000000001");
-            invalid.push(wrong_operation);
-        }
-        "ReadChangeRecordsRequest" | "ListWorkspacesRequest" => {
-            for limit in [json!(0), json!(101), json!(1.5)] {
-                let mut wrong_limit = literals[0].clone();
-                wrong_limit["limit"] = limit;
-                invalid.push(wrong_limit);
-            }
-        }
-        "ListWorkspacesResult" => {
-            let first_row = literals.iter()
-                .find_map(|reply| reply["workspaces"].as_array()?.first()).unwrap();
-            invalid.push(json!({"result":"workspaces","workspaces":vec![first_row.clone(); 101],"next":null}));
-            invalid.push(json!({"result":"workspaces","workspaces":[]}));
-        }
-        "OrganizationAdminIntent" => {
-            for literal in literals {
-                for version in [0, 2] {
-                    let mut wrong_version = literal.clone();
-                    wrong_version["v"] = json!(version);
-                    invalid.push(wrong_version);
-                }
-                let mut wrong_identity = literal.clone();
-                wrong_identity["operationId"] = if matches!(
-                    literal["operation"].as_str(),
-                    Some("CreateWorkspace")
-                ) {
-                    Value::Null
-                } else {
-                    json!("019a3dce-2000-7000-8000-000000000003")
-                };
-                invalid.push(wrong_identity);
-                let mut wrong_params = literal.clone();
-                wrong_params["params"] = if matches!(
-                    literal["operation"].as_str(),
-                    Some("WorkspaceLookup")
-                ) {
-                    json!({"name":"Fixture workspace","description":"Fixture description"})
-                } else {
-                    json!({})
-                };
-                invalid.push(wrong_params);
             }
         }
         "DecideDeviceLogin" | "PresentedMachine" => {
@@ -284,36 +183,7 @@ pub fn explicit_negatives(name: &str, literals: &[Value]) -> Vec<Value> {
         _ => {}
     }
     invalid.extend(composed_byte_overflows(name, literals));
-    invalid.extend(description_byte_overflows(name, literals));
     invalid.extend(scalar_rule_negatives(literals));
-    invalid
-}
-
-fn description_byte_overflows(name: &str, literals: &[Value]) -> Vec<Value> {
-    let pointer = match name {
-        "CreateWorkspaceRequest" => "/description",
-        "OrganizationAdminResult" => "/workspace/description",
-        "OrganizationAdminIntent" => "/params/description",
-        _ => return Vec::new(),
-    };
-    let mut invalid = Vec::new();
-    for literal in literals
-        .iter()
-        .filter(|literal| literal.pointer(pointer).is_some())
-    {
-        // Multibyte values stay below maxLength while crossing the UTF-8 byte bound.
-        for description in [
-            "a".repeat(2049),
-            format!("{}a", "é".repeat(1024)),
-            format!("{}a", "😀".repeat(512)),
-            "😀".repeat(513),
-        ] {
-            assert!(description.len() > 2048);
-            let mut overflow = literal.clone();
-            *overflow.pointer_mut(pointer).unwrap() = json!(description);
-            invalid.push(overflow);
-        }
-    }
     invalid
 }
 

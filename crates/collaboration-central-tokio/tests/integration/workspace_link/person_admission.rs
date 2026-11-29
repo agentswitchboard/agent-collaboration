@@ -185,8 +185,8 @@ create_case!(
     ChangedOperation
 );
 create_case!(
-    native_person_create_rejects_conflicting_cross_transport_replay,
-    RetainedAcrossTransports
+    native_person_create_replay_serves_the_retained_answer,
+    RetainedReplay
 );
 
 async fn check_read_case(case: OrganizationReadCase) -> ConformanceResult<()> {

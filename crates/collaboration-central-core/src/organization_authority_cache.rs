@@ -66,20 +66,6 @@ impl fleet_signin::StampVerification for UnconfiguredStatementCheck {
 }
 
 impl SignInVerification for UnconfiguredStatementCheck {
-    fn verify_person_request<'a>(
-        &'a self,
-        _input: &'a crate::person_request::PersonRequestInput,
-    ) -> BoxFuture<
-        'a,
-        Result<
-            crate::person_request::VerifiedPersonRequest,
-            crate::person_request::PersonRequestRefusal,
-        >,
-    > {
-        Box::pin(std::future::ready(Err(
-            crate::person_request::PersonRequestRefusal::Policy,
-        )))
-    }
     fn sign_in_service(&self) -> Option<message_board::ServiceId> {
         None
     }

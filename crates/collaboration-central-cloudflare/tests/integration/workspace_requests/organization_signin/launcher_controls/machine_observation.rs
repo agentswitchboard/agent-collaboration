@@ -1,5 +1,5 @@
 //! Machine rows observed through the established launcher IPC after real HTTP decisions.
-use super::{Bridge, ConformanceResult, Value, json, signed};
+use super::{Bridge, ConformanceResult, Value, json, person_create, signed};
 use std::path::Path;
 
 const INSTALLATION: &str = "019f0000-0000-7000-8000-00000000e101";
@@ -22,6 +22,7 @@ fn write_plan(path: &Path, keys: &signed::SignInKeys) -> ConformanceResult<()> {
             "CENTRAL_SIGN_IN_AUDIENCE":signed::AUDIENCE,
             "CENTRAL_ADMIN_AUDIENCE":signed::ADMIN_AUDIENCE,
             "CENTRAL_PUBLIC_ORIGIN":signed::PUBLIC_ORIGIN,
+            "CENTRAL_PERSON_LINK_AUDIENCE":format!("{}/audiences/central-person-link", signed::ISSUER),
             "CENTRAL_SIGN_IN_SERVICE_ID":"019f0000-0000-7000-8000-00000000d290"
         },"jwksFixtureUrl":keys.url}))?,
     )?;
@@ -40,7 +41,7 @@ async fn post(bridge: &Bridge, path: &str, body: &Value) -> ConformanceResult<Va
 }
 
 async fn create_workspaces(bridge: &Bridge) -> ConformanceResult<()> {
-    // Existing signed setup is a directory precondition, never seeded machine state.
+    // Person-link setup is a directory precondition, never seeded machine state.
     for revision in [
         json!({"kind":"organization","organizationId":signed::ORGANIZATION,"revision":3,"state":"active","permissionPolicyDigest":signed::POLICY}),
         json!({"kind":"person","organizationId":signed::ORGANIZATION,"personId":signed::OWNER,"subjectId":signed::OWNER_SUBJECT,"revision":4,"state":"active"}),
@@ -57,24 +58,9 @@ async fn create_workspaces(bridge: &Bridge) -> ConformanceResult<()> {
         (WORKSPACE_ONE, "Observation one"),
         (WORKSPACE_TWO, "Observation two"),
     ] {
-        let proof = owner.headers(
-            signed::CREATE,
-            &signed::create_intent(signed::ORGANIZATION, operation, name),
-            &signed::fresh_request_id(signed::NOW_SECONDS)?,
-            signed::NOW_SECONDS,
-        )?;
-        let mut request = bridge
-            .client
-            .post(format!("{}/private{}", bridge.origin, signed::CREATE))
-            .json(&signed::create_body(signed::ORGANIZATION, operation, name));
-        for (header, value) in proof {
-            request = request.header(header, value);
-        }
-        let response = request.send().await?;
-        assert_eq!(response.status().as_u16(), 200);
         assert_eq!(
-            response.json::<Value>().await?,
-            json!({"result":"applied","workspace":{"workspaceId":operation,"name":name,"description":"","state":"active"}})
+            person_create(bridge, &owner, operation, name).await?,
+            json!({"result":"created","workspace":{"workspaceId":operation,"name":name,"description":"","state":"active"}})
         );
     }
     Ok(())

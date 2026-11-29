@@ -1,20 +1,16 @@
 //! Actual private Worker binding, WebCrypto, guarded SQL and owning readback.
-mod admission;
 mod alarm_recovery;
 mod causal_races;
-mod deadlines;
 mod expiry_holds;
 mod floors;
 mod issuer_order;
 mod launcher_controls;
 mod linearization;
-mod list_workspaces;
 mod machine_login;
 mod observations;
 mod person_approval_routes;
 mod post_turn;
 mod provisioning;
-mod records;
 mod rollback;
 mod support;
 

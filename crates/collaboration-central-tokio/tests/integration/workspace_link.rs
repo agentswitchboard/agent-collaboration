@@ -422,21 +422,15 @@ async fn private_route_boundary(fixture: &Fixture) -> Result<()> {
         "/internal/organization-authorization-revisions",
         "/internal/device-login-decisions",
         "/internal/machine-token-decisions",
-        signed::CREATE,
-        signed::LOOKUP,
-        signed::RECORDS,
     ] {
         public_url.set_path(path);
         for authorized in [false, true] {
-            let mut request = public.post(public_url.clone()).json(&signed::create_body(
-                organization,
-                operation,
-                "Public refused",
-            ));
+            let body = json!({"organizationId":organization,"operationId":operation});
+            let mut request = public.post(public_url.clone()).json(&body);
             if authorized {
                 for (name, value) in signed_owner.headers(
                     path,
-                    &signed::create_intent(organization, operation, "Public refused"),
+                    &body,
                     &signed::fresh_request_id(signed::NOW_SECONDS)?,
                     signed::NOW_SECONDS,
                 )? {

@@ -4,14 +4,14 @@ use axum::{Json, routing::get};
 use central_link_protocol::PersonLinkCloseCode;
 use central_person_link_client::{FleetTarget, PersonLinkClient};
 use collaboration_central_conformance::signin_fixtures::{
-    CREATE, ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, canonical, create_body, create_intent,
-    fresh_request_id,
+    ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, fresh_request_id,
+    person_link::{create_workspace_on_person_link, dial},
 };
 use collaboration_central_core::{SignInTrustSettings, organization_signin_router};
 use collaboration_central_tokio::{TokioWorkspaceHost, WorkspaceLink};
 use fleet_contracts::ProvisionOrganization;
 use router_clock::ManualClock;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
@@ -19,7 +19,7 @@ use super::PERSON;
 use central_person_link_client::test_support::{
     fixture_authority::{
         ADMIN_AUDIENCE, AUDIENCE, CLIENT_ID, FixtureCredential, INITIAL_SECONDS as NOW, IssuerKey,
-        PUBLIC_ORIGIN, fleet_claims, sha256_url,
+        PUBLIC_ORIGIN,
     },
     fixture_signin::{PERSON_AUDIENCE, TestSignIn, TestTlsListener},
 };
@@ -206,40 +206,46 @@ async fn seed_directory(
             .unwrap();
     }
 
-    let owner = collaboration_central_conformance::signin_fixtures::ProofKey::generate().unwrap();
-    let mut claims = fleet_claims(PERSON, issuer, NOW, &owner.thumbprint().unwrap());
-    claims
-        .as_object_mut()
-        .unwrap()
-        .insert("iat".to_owned(), json!(NOW - 1));
-    let access = signing.sign("at+jwt", &claims);
+    // The owner creates each workspace with a typed call on one person link.
+    let bearer = signing.sign(
+        "at+jwt",
+        &json!({
+            "iss":issuer, "aud":PERSON_AUDIENCE, "sub":PERSON.person, "iat":NOW - 1, "exp":NOW + 59,
+            "jti":fresh_request_id(NOW).unwrap(), "token_profile":"person-link",
+            "organization_id":ORGANIZATION, "authorization_subject_id":OWNER_SUBJECT,
+            "person_revision":4, "organization_revision":3, "permission_policy_digest":POLICY,
+            "permissions":["organization:view", "workspace:create"],
+            "session_expires_at_ms":(NOW + 3_600) * 1000,
+            "authorization_snapshot_at_ms":NOW * 1000,
+            "authorization_snapshot_valid_until_ms":(NOW + 300) * 1000,
+            "second_factor_at":NOW - 60, "second_factor_method":"totp",
+        }),
+    );
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut socket = dial(
+        &http,
+        &format!("{central_origin}/v1/organizations/{ORGANIZATION}/person-link"),
+        &bearer,
+    )
+    .await
+    .unwrap();
     let mut names = Vec::new();
-    for number in 0..101 {
+    for number in 0..101_u16 {
         let operation = fresh_request_id(NOW).unwrap();
         let name = format!("Workspace {number:03}");
-        let intent = create_intent(ORGANIZATION, &operation, &name);
-        let proof = owner.proof(&json!({
-            "jti":fresh_request_id(NOW).unwrap(), "htm":"POST","htu":format!("{PUBLIC_ORIGIN}{CREATE}"),
-            "iat":NOW, "ath":sha256_url(access.as_bytes()), "intent":sha256_url(canonical(&intent).as_bytes()),
-        })).unwrap();
-        let response = http
-            .post(format!("{central_origin}{CREATE}"))
-            .header("authorization", format!("DPoP {access}"))
-            .header("dpop", proof)
-            .json(&create_body(ORGANIZATION, &operation, &name))
-            .send()
-            .await
-            .unwrap();
+        let answer = create_workspace_on_person_link(
+            &mut socket,
+            ORGANIZATION,
+            &operation,
+            &name,
+            number + 1,
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            response.status(),
-            reqwest::StatusCode::OK,
+            serde_json::to_value(answer).unwrap().get("result"),
+            Some(&json!("created")),
             "fixture workspace setup"
-        );
-        let result: Value = response.json().await.unwrap();
-        assert_eq!(
-            result.get("result").and_then(Value::as_str),
-            Some("applied")
         );
         names.push(name);
     }

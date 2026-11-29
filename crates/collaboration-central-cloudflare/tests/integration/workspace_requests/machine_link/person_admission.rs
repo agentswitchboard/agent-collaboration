@@ -284,6 +284,6 @@ create_case!(
     ChangedOperation
 );
 create_case!(
-    workerd_person_create_rejects_conflicting_cross_transport_replay,
-    RetainedAcrossTransports
+    workerd_person_create_replay_serves_the_retained_answer,
+    RetainedReplay
 );

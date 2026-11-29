@@ -12,14 +12,16 @@ The `e2e` aggregate requires `signin-test-support`. Its
 `CARGO_BIN_EXE_central_sign_in_launcher` as a separate owned process. It checks
 the exact localhost/socket readiness envelope, socket mode 0600, typed stdin
 and stderr IPC, unknown-org observation without creating a store, real signed
-provisioning and person-proof/floor rows, one clock reaching a renewal and a
+provisioning and floor rows with no reserved person proof, one clock reaching a renewal and a
 new org, refusal of an unknown command and malformed time command followed by
 live valid commands, SIGTERM and SIGINT with stdin still open, socket removal,
 and an external fresh-root restart. Signed statement and observation comparisons never print
 their values on failure. Child failure cleanup uses `kill_on_drop`; successful
 shutdown explicitly waits and reaps. Event waits use the existing nextest case
 budget, with no wall-clock sleeps or test timeouts.
-Machine journeys drive the private approval/token routes and compare both
+Machine journeys drive the private approval/token routes. The launcher serves no
+person link, so it has no workspace-create path; the machine observation journey
+fails at that precondition until it gets one. They compare both
 machines, independent allowance snapshots, creation-ordered approvals and
 canonical UTC timestamps/nulls. A separate first observation after idle expiry
 checks Automatic audit rows and the generation fence.

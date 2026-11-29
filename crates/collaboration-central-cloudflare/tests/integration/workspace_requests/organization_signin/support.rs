@@ -14,8 +14,7 @@ pub const ORG: &str = "019f0000-0000-7000-8000-00000000d201";
 pub const PROVISION: &str = "/internal/organization-provisioning";
 pub const DIGEST: &str = "/internal/organization-statement-digest";
 pub const REVISIONS: &str = "/internal/organization-authorization-revisions";
-pub const RECORDS: &str = "/organization-admin/v1/change-records";
-pub const LOOKUP: &str = "/organization-admin/v1/workspace-lookup";
+pub const DEVICE_LOGIN: &str = "/internal/device-login-decisions";
 pub struct Fixture {
     pub host: WorkerdHost,
     pub keys: SignInKeys,
@@ -185,21 +184,16 @@ impl Fixture {
             200
         );
     }
-    pub fn owner(&self) -> Person {
-        Person::owner(ORG, NOW_SECONDS).unwrap()
-    }
-    pub async fn records(&self, person: &Person) -> (u16, Value) {
-        let body = json!({"organizationId":ORG,"after":null,"limit":100});
-        let intent = json!({"v":1,"operation":"ReadChangeRecords","organization":ORG,"target":ORG,"operationId":null,"params":{"after":null,"limit":100}});
-        let headers = person
-            .headers(
-                RECORDS,
-                &intent,
-                &fixture::fresh_request_id(NOW_SECONDS).unwrap(),
-                NOW_SECONDS,
-            )
-            .unwrap();
-        self.post_with(RECORDS, &body, &headers).await
+    /// A person's device approval, the stamped private decision a person authorizes.
+    pub async fn device_approval(&self) -> (u16, Value) {
+        self.post(
+            DEVICE_LOGIN,
+            &json!({"organizationId":ORG,"approver":fixture::OWNER,"permissionChecked":"machine:enroll",
+                "requestId":"019f0000-0000-7000-8000-00000000d2a1","machineId":FIXTURE_MACHINE,
+                "label":"Stamped probe","allowedWorkspaces":[],"approverSecondFactorAt":NOW_SECONDS-60,
+                "codeExpiresAt":NOW_SECONDS+600}),
+        )
+        .await
     }
     pub async fn close(self) {
         self.host.close().await;
@@ -240,5 +234,90 @@ impl Fixture {
             FIXTURE_ENROLLMENT.to_owned(),
             now,
         )
+    }
+}
+
+/// Person-link calls by a signed person, with the token issued at the fixture clock.
+impl Fixture {
+    /// The fixture's injected clock, in seconds.
+    pub fn clock_time(&self) -> i64 {
+        runtime_primitives::Clock::now(self.clock.as_ref())
+            .unix_millis()
+            .div_euclid(1000)
+    }
+
+    fn person_url(&self, organization: &str) -> String {
+        format!(
+            "{}/v1/organizations/{organization}/person-link",
+            self.host.public_origin()
+        )
+    }
+
+    /// The status of a person-link upgrade by `person`; 101 when admitted.
+    pub async fn person_upgrade_status(
+        &self,
+        person: &Person,
+    ) -> collaboration_central_conformance::ConformanceResult<u16> {
+        let bearer = fixture::person_link::person_link_bearer(person, self.clock_time(), 100, 140)?;
+        let response = self
+            .client
+            .get(self.person_url(&person.organization))
+            .bearer_auth(&bearer)
+            .header("connection", "Upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .send()
+            .await?;
+        Ok(response.status().as_u16())
+    }
+
+    /// One typed call on a fresh person link; returns the call's `result`.
+    pub async fn person_call(
+        &self,
+        person: &Person,
+        call: &str,
+        body: Value,
+    ) -> collaboration_central_conformance::ConformanceResult<Value> {
+        use futures_util::SinkExt;
+        use reqwest_websocket::Message;
+        let bearer = fixture::person_link::person_link_bearer(person, self.clock_time(), 100, 140)?;
+        let mut socket = fixture::person_link::dial(
+            &self.client,
+            &self.person_url(&person.organization),
+            &bearer,
+        )
+        .await?;
+        let correlation = "019f0000-0000-7000-8000-00000000cfa1";
+        let frame = json!({"kind":"callCentral","correlationId":correlation,"request":{
+            "call":call,"envelope":{"target":person.organization,"body":body}
+        }});
+        socket.send(Message::Text(frame.to_string())).await?;
+        let Message::Text(reply) = fixture::person_link::read(&mut socket, "person call").await?
+        else {
+            return Err(format!("{call} was not answered with text").into());
+        };
+        let reply: Value = serde_json::from_str(&reply)?;
+        if reply.get("correlationId") != Some(&json!(correlation)) {
+            return Err(format!("uncorrelated {call} reply: {reply}").into());
+        }
+        reply
+            .get("result")
+            .cloned()
+            .ok_or_else(|| format!("{call} reply without a result: {reply}").into())
+    }
+
+    /// The answered body of one typed call; a link refusal is an error.
+    pub async fn person_answer(
+        &self,
+        person: &Person,
+        call: &str,
+        body: Value,
+    ) -> collaboration_central_conformance::ConformanceResult<Value> {
+        let result = self.person_call(person, call, body).await?;
+        result
+            .pointer("/reply/envelope/body")
+            .cloned()
+            .ok_or_else(|| format!("{call} was not answered: {result}").into())
     }
 }

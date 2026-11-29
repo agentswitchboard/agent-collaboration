@@ -329,9 +329,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .map_err(|_| corrupt("workspace.create.name"))?,
             description: request.description.into(),
         };
-        let answer =
-            apply_workspace_create(self, connection.person(), &request, now, statements).await?;
-        match answer.result {
+        match apply_workspace_create(self, connection.person(), &request, now, statements).await? {
             OrganizationAdminResult::Applied { workspace } => Ok(Created {
                 workspace: project_workspace(workspace)?,
             }),
@@ -345,9 +343,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             } => Ok(Refused {
                 reason: Refusal::Conflict {},
             }),
-            OrganizationAdminResult::Found { .. }
-            | OrganizationAdminResult::Records { .. }
-            | OrganizationAdminResult::Refused { .. } => Err(corrupt("workspace.create.result")),
+            OrganizationAdminResult::Refused { .. } => Err(corrupt("workspace.create.result")),
         }
     }
 

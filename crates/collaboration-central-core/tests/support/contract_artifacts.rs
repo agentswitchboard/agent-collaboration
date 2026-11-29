@@ -24,18 +24,6 @@ pub fn assert_contract<T: JsonSchema + Serialize + DeserializeOwned>(
     );
 }
 
-pub fn assert_request_contract<T: JsonSchema + Serialize + DeserializeOwned>(
-    name: &str,
-    literals: Vec<Value>,
-) {
-    assert_contract_for::<T>(
-        name,
-        literals,
-        false,
-        SchemaSettings::draft2020_12().for_deserialize(),
-    );
-}
-
 fn assert_contract_for<T: JsonSchema + Serialize + DeserializeOwned>(
     name: &str,
     literals: Vec<Value>,

@@ -26,10 +26,10 @@ serves the private sign-in routes.
 
 The `machine_link` integration module opens real workerd sockets with signed
 machine tokens. It exercises admission, batch replies, renewal, alarm rearm,
-delivery and acknowledgement replay, and private signed revocation of an idle
-link. The person read cases use the public person carrier and compare workspace
-lookup and audit pages against signed private HTTP. They check the distinct
-permissions and the organization and machine boundaries. The witness cases
+delivery and acknowledgement replay, and an owner's person-link revocation of an
+idle link. The person read cases use the public person carrier for workspace
+lookup and audit pages. They check the distinct permissions and the
+organization and machine boundaries. The witness cases
 distinguish object eviction and restored attachments
 from warm-socket behavior. The production bundle guard excludes the witness
 controls.
@@ -125,17 +125,18 @@ cargo nextest run --locked -p collaboration-central-cloudflare --features test-s
 ```
 
 Cases cover stamp and record atomicity, expiry and predecessor checks, current
-revision floors, signed person reads, fresh proofs, causal races, cold reopen,
-query-derived alarm activation and safe refusal observations. Unknown private
-paths return `404`.
-Setup cases exercise real signed create, non-null lookup, byte-identical replay,
-canonical name collisions, atomic directory/ledger/audit writes and facts-only
-digest reads outside both time bounds.
+revision floors, causal races, cold reopen, query-derived alarm activation and
+safe refusal observations. Unknown private paths, including the removed signed
+`/organization-admin/v1/*` routes, return `404`.
+Setup cases create over the public person link: lookup, retained replay, canonical
+name collisions, actor and permission checks on replay, ledger expiry, lost-answer
+recovery, final-statement rollback and corrupt retained answers, plus facts-only
+digest reads outside both time bounds while person decisions stay refused.
 
 `workspace_requests::organization_signin::person_approval_routes` drives list,
 read and decide on the Workerd person websocket and checks visibility, deadlines,
-authority and retained replies in the owning store. It also observes the retired
-approval paths at the private Sign-in entry. `machine_link::approval_calls`
+authority and retained replies in the owning store. It also observes the removed
+approval and organization admin paths at the private Sign-in entry. `machine_link::approval_calls`
 checks that a socket decision reaches the registered machine holder and settles
 once.
 

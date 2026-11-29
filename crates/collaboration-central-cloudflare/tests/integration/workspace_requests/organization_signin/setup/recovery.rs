@@ -1,117 +1,167 @@
-use super::{owned_rows, support::*};
-use central_storage::{
-    AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
-    StatementBatch,
-};
+//! Lost answers, final-statement rollback and the person create's authority.
+use super::support::*;
+use std::time::Duration;
 
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Lost-answer recovery must expose the first committed answer through the owning reopened store."
+)]
 #[tokio::test]
-async fn lost_create_answer_recovers_identical_result_after_reopen() {
+async fn lost_create_answer_recovers_identical_result_after_reopen() -> Result<()> {
     let f = ready().await;
-    let owner = f.owner();
+    let owner = signed::Person::owner(ORG, NOW_SECONDS)?;
     let operation = operation(0x741);
-    let (body, intent) = create(&operation, "Lost answer", "Retained description");
-    let operation_id: workspace_model::RequestId = operation.clone().try_into().unwrap();
+    let operation_id: workspace_model::RequestId = operation.clone().try_into()?;
     assert!(
         f.runtime()
             .await
             .control::<bool>("lose-reply", &operation_id)
-            .await
-            .unwrap()
+            .await?
     );
     let lost = f
-        .post_bytes(
-            signed::CREATE,
-            &body,
-            &headers(&owner, &intent, NOW_SECONDS),
+        .person_call(
+            &owner,
+            "createOrganizationWorkspace",
+            json!({"operationId":operation,"name":"Lost answer","description":"Retained description"}),
         )
-        .await;
-    assert_eq!(lost.0, 503);
-    assert!(lost.1.is_empty());
-    let before = stable_effects(&f).await;
-    assert_eq!(f.read("SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM signin_change_records),(SELECT COUNT(*) FROM admin_used_requests)").await.rows,vec![vec![number(1),number(1),number(2),number(1)]]);
-    let retained = f
-        .read("SELECT answer FROM runtime_request_log ORDER BY request_id")
-        .await
-        .rows;
-    let Some(SqlValue::Text(retained)) = retained.first().and_then(|row| row.first()) else {
-        panic!("retained answer missing")
-    };
-    let expected: Value = serde_json::from_str(retained).unwrap();
+        .await?;
+    assert_eq!(lost, central_fault());
     assert_eq!(
-        expected,
-        json!({"result":"applied","workspace":{"workspaceId":operation,"name":"Lost answer","description":"Retained description","state":"active"}})
+        f.read("SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM signin_change_records)").await.rows,
+        vec![vec![number(1), number(1), number(2)]],
+        "the lost answer followed a real complete commit"
     );
+    let before = durable_effects(&f).await;
     crash(&f).await;
-    let replay = f
-        .post_bytes(
-            signed::CREATE,
-            &body,
-            &headers(&owner, &intent, NOW_SECONDS),
-        )
-        .await;
-    assert_eq!(replay.0, 200);
+    let recovered = create(
+        &f,
+        &owner,
+        &operation,
+        "Lost answer",
+        "Retained description",
+    )
+    .await?;
+    assert_eq!(
+        recovered,
+        created(&operation, "Lost answer", "Retained description"),
+        "reopen replay returns the first retained answer"
+    );
     assert!(
-        replay.1 == retained.as_bytes(),
-        "reopen recovery must return the exact first retained answer bytes"
+        durable_effects(&f).await == before,
+        "recovery rewrote the directory, answer, actor or audit"
     );
     assert_eq!(
-        serde_json::from_slice::<Value>(&replay.1).unwrap(),
-        expected
-    );
-    let again = f
-        .post_bytes(
-            signed::CREATE,
-            &body,
-            &headers(&owner, &intent, NOW_SECONDS),
+        create(
+            &f,
+            &owner,
+            &operation,
+            "Lost answer",
+            "Retained description"
         )
-        .await;
-    assert_eq!(again.0, 200);
-    assert!(
-        again.1 == replay.1,
-        "fresh-proof replays after owning reopen return byte-identical first answer"
-    );
-    assert!(
-        stable_effects(&f).await == before,
-        "replay changes no directory, ledger, actor or record"
-    );
-    assert_eq!(
-        f.read("SELECT COUNT(*) FROM admin_used_requests")
-            .await
-            .rows,
-        vec![vec![number(3)]]
+        .await?,
+        recovered
     );
     f.close().await;
+    Ok(())
 }
 
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "A real trigger on the final ledger cleanup statement must roll back all earlier prepared effects."
+)]
 #[tokio::test]
-async fn person_create_records_checked_origin_without_machine_rights() {
+async fn last_ledger_statement_failure_rolls_back_create_record_and_actor_then_retry_applies_once()
+-> Result<()> {
     let f = ready().await;
-    let caller = super::super::super::support::machine_caller(
-        f.org.clone(),
-        workspace_model::Caller::Session(workspace_ids::SessionRef {
-            machine_id: "019f0000-0000-7000-8000-00000000d752".parse().unwrap(),
-            session_id: "setup-origin-machine".to_owned().try_into().unwrap(),
-        }),
-        "019f0000-0000-7000-8000-00000000d753".to_owned(),
-        NOW_SECONDS,
+    let owner = signed::Person::owner(ORG, NOW_SECONDS)?;
+    let earlier = operation(0x744);
+    assert_eq!(
+        create(&f, &owner, &earlier, "Earlier real create", "").await?,
+        created(&earlier, "Earlier real create", "")
     );
+    f.clock.advance(Duration::from_secs(86_401))?;
+    f.runtime().await;
+    let mut other = signed::Person::member(ORG, f.clock_time())?;
+    other.permissions = vec!["workspace:create".to_owned()];
+    // request_log::retain ends with this DELETE. A real older create makes
+    // its expired row eligible, so the final cleanup statement must visit it.
+    apply(&f, "CREATE TRIGGER fail_setup_ledger BEFORE DELETE ON runtime_request_log BEGIN SELECT RAISE(ABORT,'fixture last setup statement failure'); END", vec![]).await;
+    let before = all_effects(&f).await;
+    let operation = operation(0x743);
+    let body = json!({"operationId":operation,"name":"Atomic","description":"atomic description"});
+    let failed = f
+        .person_call(&other, "createOrganizationWorkspace", body.clone())
+        .await?;
+    assert_eq!(failed, central_fault());
+    assert!(
+        all_effects(&f).await == before,
+        "final ledger failure partially committed directory, audit, actor or ledger"
+    );
+    apply(&f, "DROP TRIGGER fail_setup_ledger", vec![]).await;
+    let healthy = f
+        .person_answer(&other, "createOrganizationWorkspace", body)
+        .await?;
+    assert_eq!(
+        healthy,
+        created(&operation, "Atomic", "atomic description"),
+        "the same operation applies after rollback"
+    );
+    assert_eq!(
+        f.read("SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM signin_change_records),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM access_actor_identities)").await.rows,
+        vec![vec![number(2), number(3), number(1), number(2)]]
+    );
+    assert_eq!(
+        create(&f, &other, &operation, "Atomic", "atomic description").await?,
+        healthy
+    );
+    f.close().await;
+    Ok(())
+}
+
+fn setup_machine_caller(
+    machine: &str,
+    enrollment: &str,
+) -> Result<super::super::super::support::FixtureCaller> {
+    Ok(super::super::super::support::machine_caller(
+        ORG.to_owned().try_into()?,
+        workspace_model::Caller::Session(workspace_ids::SessionRef {
+            machine_id: machine.parse()?,
+            session_id: "setup-origin-machine".to_owned().try_into()?,
+        }),
+        enrollment.to_owned(),
+        NOW_SECONDS,
+    ))
+}
+
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Origin, machine-row and allowance assertions over a real person create propagate fixture errors."
+)]
+#[tokio::test]
+async fn person_create_records_checked_origin_without_machine_rights() -> Result<()> {
+    let f = ready().await;
+    let caller = setup_machine_caller(
+        "019f0000-0000-7000-8000-00000000d752",
+        "019f0000-0000-7000-8000-00000000d753",
+    )?;
     super::super::super::support::seed_enrollment(&f.host, &caller, "[]", NOW_SECONDS).await;
-    let before = f
+    let machines = f
         .read("SELECT * FROM login_machines ORDER BY machine_id")
         .await;
     let approvals = f
         .read("SELECT * FROM login_machine_approvals ORDER BY approval_id")
         .await;
     let operation = operation(0x742);
+    let owner = signed::Person::owner(ORG, NOW_SECONDS)?;
     assert_eq!(
-        submit(&f, &f.owner(), &operation, "Person origin").await.1["result"],
-        "applied"
+        create(&f, &owner, &operation, "Person origin", "").await?,
+        created(&operation, "Person origin", "")
     );
-    assert_eq!(f.read("SELECT request_id,kind,origin,actor_person_id,permission_checked,target_id FROM signin_change_records WHERE kind='workspaceCreated'").await.rows,vec![vec![SqlValue::Text(operation.clone()),SqlValue::Text("workspaceCreated".into()),SqlValue::Text("person".into()),SqlValue::Text(signed::OWNER.into()),SqlValue::Text("workspace:create".into()),SqlValue::Text(operation.clone())]]);
+    assert_eq!(f.read("SELECT request_id,kind,origin,actor_person_id,permission_checked,target_id FROM signin_change_records WHERE kind='workspaceCreated'").await.rows,vec![vec![text(&operation),text("workspaceCreated"),text("person"),text(signed::OWNER),text("workspace:create"),text(&operation)]]);
     assert_eq!(
         f.read("SELECT * FROM login_machines ORDER BY machine_id")
             .await,
-        before
+        machines
     );
     assert_eq!(
         f.read("SELECT * FROM login_machine_approvals ORDER BY approval_id")
@@ -119,14 +169,14 @@ async fn person_create_records_checked_origin_without_machine_rights() {
         approvals
     );
     let request = workspace_model::WorkspaceRequest {
-        request_id: Some(super::support::operation(0x754).try_into().unwrap()),
-        workspace_id: Some(operation.clone().try_into().unwrap()),
+        request_id: Some(operation_id(0x754)?),
+        workspace_id: Some(operation.clone().try_into()?),
         operation: workspace_model::WorkspaceOperation::CreateArea {
-            name: "Allowed control".to_owned().try_into().unwrap(),
-            description: "Test description".to_owned().try_into().unwrap(),
+            name: "Allowed control".to_owned().try_into()?,
+            description: "Test description".to_owned().try_into()?,
         },
     };
-    let denied = f.host.request(&caller, request.clone()).await.unwrap();
+    let denied = f.host.request(&caller, request.clone()).await?;
     assert!(
         matches!(
             denied.result,
@@ -139,46 +189,52 @@ async fn person_create_records_checked_origin_without_machine_rights() {
     f.execute(
         collaboration_central_conformance::REPLACE_FIXTURE_ALLOWANCES_SQL,
         vec![
-            SqlValue::Text(serde_json::to_string(&vec![&operation]).unwrap()),
-            SqlValue::Text(caller.caller.machine_id().to_string()),
+            text(serde_json::to_string(&vec![&operation])?),
+            text(caller.caller.machine_id()),
         ],
     )
     .await;
-    let allowed = f.host.request(&caller, request).await.unwrap();
+    let allowed = f.host.request(&caller, request).await?;
     assert!(
         matches!(allowed.result, workspace_model::WorkspaceResult::Done(_)),
         "explicit machine allowance still enables its normal request"
     );
     f.close().await;
+    Ok(())
 }
 
+fn operation_id(serial: u16) -> Result<workspace_model::RequestId> {
+    Ok(operation(serial).try_into()?)
+}
+
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Generic and person creates share one directory; assertions propagate fixture errors."
+)]
 #[tokio::test]
-async fn generic_create_trims_names_defaults_description_and_shares_name_uniqueness() {
+async fn generic_create_trims_names_defaults_description_and_shares_name_uniqueness() -> Result<()>
+{
     let f = ready().await;
-    let caller = super::super::super::support::machine_caller(
-        f.org.clone(),
-        workspace_model::Caller::Session(workspace_ids::SessionRef {
-            machine_id: "019f0000-0000-7000-8000-00000000d762".parse().unwrap(),
-            session_id: "generic-setup".to_owned().try_into().unwrap(),
-        }),
-        "019f0000-0000-7000-8000-00000000d763".to_owned(),
-        NOW_SECONDS,
-    );
+    let caller = setup_machine_caller(
+        "019f0000-0000-7000-8000-00000000d762",
+        "019f0000-0000-7000-8000-00000000d763",
+    )?;
     super::super::super::support::seed_enrollment(&f.host, &caller, "[]", NOW_SECONDS).await;
-    let request = |serial, name: &str| workspace_model::WorkspaceRequest {
-        request_id: Some(operation(serial).try_into().unwrap()),
-        workspace_id: None,
-        operation: workspace_model::WorkspaceOperation::CreateWorkspace {
-            name: name.to_owned().try_into().unwrap(),
-        },
+    let request = |serial, name: &str| -> Result<workspace_model::WorkspaceRequest> {
+        Ok(workspace_model::WorkspaceRequest {
+            request_id: Some(operation_id(serial)?),
+            workspace_id: None,
+            operation: workspace_model::WorkspaceOperation::CreateWorkspace {
+                name: name.to_owned().try_into()?,
+            },
+        })
     };
-    let created = f
+    let created_generic = f
         .host
-        .request(&caller, request(0x764, "  Shared name  "))
-        .await
-        .unwrap();
+        .request(&caller, request(0x764, "  Shared name  ")?)
+        .await?;
     assert!(matches!(
-        created.result,
+        created_generic.result,
         workspace_model::WorkspaceResult::Done(
             workspace_model::WorkspaceAnswer::WorkspaceCreated { .. }
         )
@@ -187,25 +243,22 @@ async fn generic_create_trims_names_defaults_description_and_shares_name_uniquen
         f.read("SELECT name,description FROM directory_workspaces")
             .await
             .rows,
-        vec![vec![
-            SqlValue::Text("Shared name".into()),
-            SqlValue::Text("".into())
-        ]]
+        vec![vec![text("Shared name"), text("")]]
     );
     let duplicate = f
         .host
-        .request(&caller, request(0x765, "shared NAME"))
-        .await
-        .unwrap();
+        .request(&caller, request(0x765, "shared NAME")?)
+        .await?;
     assert!(matches!(
         duplicate.result,
         workspace_model::WorkspaceResult::Refused(
             workspace_model::RefusalReason::WorkspaceNameInUse { .. }
         )
     ));
+    let owner = signed::Person::owner(ORG, NOW_SECONDS)?;
     assert_eq!(
-        submit(&f, &f.owner(), &operation(0x766), "SHARED NAME").await,
-        (200, json!({"result":"refused","reason":"nameInUse"}))
+        create(&f, &owner, &operation(0x766), "SHARED NAME", "").await?,
+        refused("nameInUse")
     );
     assert_eq!(
         f.read("SELECT COUNT(*) FROM directory_workspaces")
@@ -214,73 +267,5 @@ async fn generic_create_trims_names_defaults_description_and_shares_name_uniquen
         vec![vec![number(1)]]
     );
     f.close().await;
-}
-
-#[tokio::test]
-async fn last_statement_failure_rolls_back_directory_actor_ledger_proof_and_change() {
-    let f = ready().await;
-    member_floor(&f).await;
-    let earlier_operation = operation(0x744);
-    assert_eq!(
-        submit(&f, &f.owner(), &earlier_operation, "Earlier real create")
-            .await
-            .1["result"],
-        "applied"
-    );
-    f.clock
-        .advance(std::time::Duration::from_secs(86_401))
-        .unwrap();
-    f.runtime().await;
-    let now = NOW_SECONDS + 86_401;
-    let mut person = signed::Person::member(ORG, now).unwrap();
-    person.permissions = vec!["workspace:create".into()];
-    let runtime = f.runtime().await;
-    // request_log::retain ends with this DELETE. A real older create makes
-    // its expired row eligible, so the final cleanup statement must visit it.
-    let outcome=runtime.run_batch(StatementBatch{statements:vec![GuardedStatement{statement:Statement{sql:"CREATE TRIGGER fail_setup_ledger BEFORE DELETE ON runtime_request_log BEGIN SELECT RAISE(ABORT,'fixture last setup statement failure'); END",args:vec![]},expect:RowExpectation::Any}],alarm:AlarmUpdate::Unchanged}).await.unwrap();
-    assert!(matches!(outcome, BatchOutcome::Applied { .. }));
-    let before = owned_rows(&f).await;
-    let operation = operation(0x743);
-    let (body, intent) = create(&operation, "Atomic", "atomic description");
-    let proof = headers(&person, &intent, now);
-    let failed = f.post_bytes(signed::CREATE, &body, &proof).await;
-    assert_eq!(failed.0, 503);
-    assert!(failed.1.is_empty());
-    assert!(
-        owned_rows(&f).await == before,
-        "final ledger DELETE failure must roll back all six owning tables, including the new person's actor"
-    );
-    assert!(matches!(
-        runtime
-            .run_batch(StatementBatch {
-                statements: vec![GuardedStatement {
-                    statement: Statement {
-                        sql: "DROP TRIGGER fail_setup_ledger",
-                        args: vec![]
-                    },
-                    expect: RowExpectation::Any
-                }],
-                alarm: AlarmUpdate::Unchanged
-            })
-            .await
-            .unwrap(),
-        BatchOutcome::Applied { .. }
-    ));
-    let healthy = f.post_bytes(signed::CREATE, &body, &proof).await;
-    assert_eq!(healthy.0, 200);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&healthy.1).unwrap()["result"],
-        "applied",
-        "the exact same proof remains fresh after full rollback"
-    );
-    assert_eq!(f.read("SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM signin_change_records),(SELECT COUNT(*) FROM admin_used_requests),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM access_actor_identities)").await.rows,vec![vec![number(2),number(3),number(2),number(1),number(2)]]);
-    let replay = f
-        .post_bytes(signed::CREATE, &body, &headers(&person, &intent, now))
-        .await;
-    assert_eq!(replay.0, 200);
-    assert!(
-        replay.1 == healthy.1,
-        "fresh-proof retry retains the one successfully applied outcome"
-    );
-    f.close().await;
+    Ok(())
 }

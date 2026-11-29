@@ -1,10 +1,9 @@
-//! Compare the real person websocket reads with the still-served signed reads.
+//! The real person websocket reads of the organization directory and audit records.
 
-use super::super::{
-    CREATE, LOOKUP, NOW_SECONDS, OWNER, Person, RECORDS, create_body, create_intent,
-    fresh_request_id, lookup_intent, records_intent,
+use super::super::{NOW_SECONDS, OWNER, Person, fresh_request_id};
+use super::{
+    PersonLinkFixture, correlation, create_workspace, dial, install_floors, open_person, read,
 };
-use super::{PersonLinkFixture, correlation, dial, install_floors, open_person, read};
 use crate::ConformanceResult as Result;
 use central_link_protocol::{FrameDirection, decode_text};
 use futures_util::SinkExt;
@@ -15,6 +14,7 @@ const LOOKUP_CALL: &str = "lookupOrganizationWorkspace";
 const RECORDS_CALL: &str = "readOrganizationChangeRecords";
 const FOREIGN_ORGANIZATION: &str = "019f0000-0000-7000-8000-00000000fe01";
 const OTHER_MACHINE: &str = "019f0000-0000-7000-8000-00000000fe02";
+const WORKSPACE_NAME: &str = "Person websocket reads";
 
 #[derive(Clone, Copy)]
 pub enum OrganizationReadCase {
@@ -37,16 +37,13 @@ pub async fn check_organization_read(
         case,
         OrganizationReadCase::Lookup | OrganizationReadCase::AuditPages
     ) {
-        let name = "Person websocket reads";
-        let created = signed_read(
-            &post,
-            &owner,
-            CREATE,
-            create_body(organization, &workspace, name),
-            create_intent(organization, &workspace, name),
-        )
-        .await?;
-        assert_eq!(text_field(&created, "result"), Some("applied"));
+        let mut creator = open_person(&fixture, &owner, NOW_SECONDS, 100, 140).await?;
+        create_workspace::expect_created(
+            &create_workspace::create(&mut creator, organization, &workspace, WORKSPACE_NAME, 90)
+                .await?,
+            &workspace,
+            WORKSPACE_NAME,
+        )?;
     }
     match case {
         OrganizationReadCase::Lookup => {
@@ -56,27 +53,11 @@ pub async fn check_organization_read(
             let mut socket = open_person(&fixture, &person, NOW_SECONDS, 100, 140).await?;
             let absent = fresh_request_id(NOW_SECONDS)?;
             for (serial, workspace_id, exists) in [(1, &workspace, true), (2, &absent, false)] {
-                let signed = signed_read(
-                    &post,
-                    &person,
-                    LOOKUP,
-                    json!({"organizationId":organization,"workspaceId":workspace_id}),
-                    lookup_intent(organization, workspace_id),
-                )
-                .await?;
-                assert_eq!(text_field(&signed, "result"), Some("found"));
-                let workspace = signed
-                    .get("workspace")
-                    .ok_or("signed lookup omitted workspace")?;
-                assert_eq!(workspace.is_object(), exists);
                 let answer = if exists {
-                    assert_eq!(
-                        text_field(workspace, "workspaceId"),
-                        Some(workspace_id.as_str())
-                    );
-                    json!({"result":"found","workspace":workspace})
+                    json!({"result":"found","workspace":{
+                        "workspaceId":workspace_id,"name":WORKSPACE_NAME,"description":"","state":"active",
+                    }})
                 } else {
-                    assert_eq!(workspace, &Value::Null);
                     json!({"result":"absent"})
                 };
                 expect_call(
@@ -94,31 +75,18 @@ pub async fn check_organization_read(
             check_audit_pages(&fixture, &post, &workspace).await?;
         }
         OrganizationReadCase::Permissions => {
-            for (serial, permission, route, call, body, intent, request) in [
+            for (serial, permission, call, request) in [
                 (
                     1,
                     "organization:readAudit",
-                    LOOKUP,
                     LOOKUP_CALL,
-                    json!({"organizationId":organization,"workspaceId":workspace}),
-                    lookup_intent(organization, &workspace),
                     json!({"workspaceId":workspace}),
                 ),
-                (
-                    2,
-                    "organization:view",
-                    RECORDS,
-                    RECORDS_CALL,
-                    json!({"organizationId":organization,"limit":1}),
-                    records_intent(organization, None, 1),
-                    json!({"limit":1}),
-                ),
+                (2, "organization:view", RECORDS_CALL, json!({"limit":1})),
             ] {
                 let mut person = Person::owner(organization, NOW_SECONDS)?;
                 person.permissions = vec![permission.into()];
                 person.second_factor_at = None;
-                let signed = signed_read(&post, &person, route, body, intent).await?;
-                assert_eq!(signed, json!({"result":"refused","reason":"notPermitted"}));
                 let mut socket = open_person(&fixture, &person, NOW_SECONDS, 100, 140).await?;
                 expect_call(
                     &mut socket,
@@ -192,19 +160,21 @@ async fn check_audit_pages(
     let mut auditor = Person::owner(organization, NOW_SECONDS)?;
     auditor.permissions = vec!["organization:readAudit".into()];
     auditor.second_factor_at = None;
-    let signed = signed_read(
-        post,
-        &auditor,
-        RECORDS,
-        json!({"organizationId":organization,"limit":100}),
-        records_intent(organization, None, 100),
+    let mut socket = open_person(fixture, &auditor, NOW_SECONDS, 100, 140).await?;
+    let whole = call_reply(
+        &mut socket,
+        200,
+        organization,
+        RECORDS_CALL,
+        json!({"limit":100}),
     )
     .await?;
-    assert_eq!(text_field(&signed, "result"), Some("records"));
-    let records = signed
+    assert_eq!(text_field(&whole, "result"), Some("records"));
+    assert_eq!(whole.get("next"), Some(&Value::Null));
+    let records = whole
         .get("records")
         .and_then(Value::as_array)
-        .ok_or("expected signed audit rows")?;
+        .ok_or("expected the whole audit page")?;
     let record_ids = records
         .iter()
         .map(|record| text_field(record, "id").ok_or("expected record id"))
@@ -227,7 +197,6 @@ async fn check_audit_pages(
         && text_field(record, "workspaceId") == Some(workspace)
         && text_field(record, "state") == Some("active")));
 
-    let mut socket = open_person(fixture, &auditor, NOW_SECONDS, 100, 140).await?;
     let mut after = None;
     for (index, (record, cursor)) in records.iter().zip(record_ids).enumerate() {
         let next = (index + 1 < records.len()).then_some(cursor);
@@ -266,17 +235,35 @@ fn text_field<'value>(value: &'value Value, field: &str) -> Option<&'value str> 
     value.get(field).and_then(Value::as_str)
 }
 
-async fn signed_read(
-    post: &impl AsyncFn(&str, &Value, Vec<(&'static str, String)>) -> Result<(u16, Vec<u8>)>,
-    person: &Person,
-    path: &str,
-    body: Value,
-    intent: Value,
+/// One typed read on `socket`; returns the answered body.
+async fn call_reply(
+    socket: &mut WebSocket,
+    serial: u16,
+    organization: &str,
+    call: &'static str,
+    request: Value,
 ) -> Result<Value> {
-    let headers = person.headers(path, &intent, &fresh_request_id(NOW_SECONDS)?, NOW_SECONDS)?;
-    let (status, bytes) = post(path, &body, headers).await?;
-    assert_eq!(status, 200, "signed {path}");
-    Ok(serde_json::from_slice(&bytes)?)
+    let correlation_id = correlation(serial)?;
+    let frame = json!({"kind":"callCentral","correlationId":correlation_id,"request":{
+        "call":call,"envelope":{"target":organization,"body":request}
+    }});
+    socket.send(Message::Text(frame.to_string())).await?;
+    let Message::Text(reply) = read(socket, call).await? else {
+        return Err(format!("{call}: expected a text reply").into());
+    };
+    decode_text(&reply, FrameDirection::ToRouter)?;
+    let received = serde_json::from_str::<Value>(&reply)?;
+    let answered = received.pointer("/result/reply");
+    if received.get("correlationId") != Some(&json!(correlation_id))
+        || received.pointer("/result/kind") != Some(&json!("answered"))
+        || answered.and_then(|reply| reply.get("call")) != Some(&json!(call))
+    {
+        return Err(format!("{call}: expected an answered reply, received {received}").into());
+    }
+    answered
+        .and_then(|reply| reply.pointer("/envelope/body"))
+        .cloned()
+        .ok_or_else(|| format!("{call}: the answered reply has no body").into())
 }
 
 fn answered(organization: &str, call: &str, body: Value) -> Value {

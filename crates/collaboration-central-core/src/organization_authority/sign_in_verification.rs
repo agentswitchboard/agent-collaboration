@@ -1,8 +1,6 @@
 //! An organization's injected checks against the sign-in service's keys: its
-//! organization stamp, a person's DPoP-bound admin request and machine access tokens.
-use crate::person_request::{
-    PersonRequestInput, PersonRequestRefusal, PersonRequestVerifier, VerifiedPersonRequest,
-};
+//! organization stamp, a person's person-link token and machine access tokens.
+use crate::person_request::{PersonRequestRefusal, PersonRequestVerifier};
 use fleet_contracts::FleetOrganizationStatementRefusal;
 use fleet_runtime_ports::Es256Verification;
 use fleet_runtime_ports::{Ed25519Verification, IssuerKeySource};
@@ -27,11 +25,6 @@ pub trait SignInVerification: fleet_signin::StampVerification + 'static {
         Box::pin(async { Err(PersonRequestRefusal::Audience) })
     }
 
-    fn verify_person_request<'a>(
-        &'a self,
-        input: &'a PersonRequestInput,
-    ) -> BoxFuture<'a, Result<VerifiedPersonRequest, PersonRequestRefusal>>;
-
     fn verify_machine_token<'a>(
         &'a self,
         token: &'a str,
@@ -41,7 +34,6 @@ pub trait SignInVerification: fleet_signin::StampVerification + 'static {
     }
 
     /// Origin recorded for writes made by the sign-in authority for a person.
-    /// Admin calls require this origin to be configured.
     fn sign_in_service(&self) -> Option<message_board::ServiceId>;
 
     #[cfg(feature = "test-support")]
@@ -141,13 +133,6 @@ where
                 .ok_or(PersonRequestRefusal::Audience)?;
             self.persons.verify_person_link(token, audience).await
         })
-    }
-
-    fn verify_person_request<'a>(
-        &'a self,
-        input: &'a PersonRequestInput,
-    ) -> BoxFuture<'a, Result<VerifiedPersonRequest, PersonRequestRefusal>> {
-        Box::pin(self.persons.verify(input))
     }
 
     fn verify_machine_token<'a>(

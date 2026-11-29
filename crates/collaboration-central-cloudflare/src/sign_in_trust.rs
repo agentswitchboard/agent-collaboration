@@ -4,10 +4,7 @@ use crate::sign_in_crypto::{WorkerEd25519, WorkerEs256};
 use collaboration_central_core::{
     SignInTrustSettings,
     organization_authority::{SignInVerification, SignInVerifiers},
-    person_request::{
-        PersonRequestInput, PersonRequestPolicy, PersonRequestRefusal, PersonRequestVerifier,
-        VerifiedPersonRequest,
-    },
+    person_request::{PersonRequestPolicy, PersonRequestRefusal, PersonRequestVerifier},
 };
 use fleet_contracts::FleetOrganizationStatementRefusal;
 use fleet_identity_protocol::OrganizationId;
@@ -250,13 +247,6 @@ impl SignInVerification for UnavailableSignInVerification {
             PersonRequestRefusal::Audience
         };
         Box::pin(std::future::ready(Err(refusal)))
-    }
-
-    fn verify_person_request<'a>(
-        &'a self,
-        _input: &'a PersonRequestInput,
-    ) -> BoxFuture<'a, Result<VerifiedPersonRequest, PersonRequestRefusal>> {
-        Box::pin(std::future::ready(Err(PersonRequestRefusal::Policy)))
     }
 
     fn sign_in_service(&self) -> Option<message_board::ServiceId> {

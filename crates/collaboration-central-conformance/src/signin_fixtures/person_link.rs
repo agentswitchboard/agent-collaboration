@@ -3,8 +3,8 @@
 pub mod organization_reads;
 
 use super::{
-    ADMIN_AUDIENCE, ISSUER, LIST_WORKSPACES, NOW_SECONDS, OWNER, OWNER_SUBJECT, POLICY, Person,
-    fresh_request_id, list_workspaces_body, list_workspaces_intent, sign,
+    ADMIN_AUDIENCE, ISSUER, NOW_SECONDS, OWNER, OWNER_SUBJECT, POLICY, Person, fresh_request_id,
+    sign,
 };
 use crate::{ConformanceResult as Result, fixture_link_reader::read_fixture_frame};
 use central_link_protocol::PersonLinkCloseCode;
@@ -13,14 +13,18 @@ use reqwest_websocket::{Message, RequestBuilderExt, WebSocket};
 use serde_json::{Value, json};
 
 mod create_workspace;
-pub use create_workspace::{CreateCallCase, check_workspace_create};
+pub use create_workspace::{
+    CreateCallCase, check_workspace_create, create as create_workspace_on_person_link,
+};
 mod machine_revocation;
 pub use machine_revocation::{
     REVOCATION_AUDIT, REVOCATION_READBACK, REVOKED_MACHINE_WORKSPACE, RevocationStored,
     RevokeCallCase, RevokeStoreFault, check_machine_revoke, check_machine_revoke_with_store_fault,
     check_revocation_audit, check_revocation_readback, revocation_allowance_seed,
-    revoke_with_chosen_operation_id,
+    revoke_on_person_link, revoke_with_chosen_operation_id,
 };
+mod revocation_journey;
+pub use revocation_journey::RevocationJourney;
 
 const REVISIONS: &str = "/internal/organization-authorization-revisions";
 
@@ -106,23 +110,6 @@ pub async fn check_person_link_admission(
         if url == fixture.person_url && !refused.bytes().await?.is_empty() {
             return Err(format!("{label}: refused person upgrade must have an empty body").into());
         }
-    }
-
-    let headers = person.headers_with(
-        LIST_WORKSPACES,
-        &list_workspaces_intent(fixture.organization, None, 100),
-        &fresh_request_id(NOW_SECONDS)?,
-        NOW_SECONDS,
-        &|claims| *claims = normal.clone(),
-    )?;
-    let refused = post(
-        LIST_WORKSPACES,
-        &list_workspaces_body(fixture.organization, None, None),
-        headers,
-    )
-    .await?;
-    if refused.0 != 401 || !refused.1.is_empty() {
-        return Err("person-link token entered the private admin route".into());
     }
 
     let mut snapshot = dial(fixture.client, fixture.person_url, &person_token).await?;
@@ -350,26 +337,14 @@ pub async fn check_workspace_list(
         fresh_request_id(NOW_SECONDS)?,
         "Second person-link workspace",
     );
-    for (create_id, name) in [&first, &second] {
-        let headers = person.headers(
-            super::CREATE,
-            &super::create_intent(organization, create_id, name),
-            &fresh_request_id(NOW_SECONDS)?,
-            NOW_SECONDS,
-        )?;
-        expect_http(
-            post(
-                super::CREATE,
-                &super::create_body(organization, create_id, name),
-                headers,
-            )
-            .await?,
-            200,
-            "workspace creation",
+    let mut socket = open_person(&fixture, &person, NOW_SECONDS, 100, 140).await?;
+    for (serial, (create_id, name)) in [(101, &first), (102, &second)] {
+        create_workspace::expect_created(
+            &create_workspace::create(&mut socket, organization, create_id, name, serial).await?,
+            create_id,
+            name,
         )?;
     }
-
-    let mut socket = open_person(&fixture, &person, NOW_SECONDS, 100, 140).await?;
     let operation: workspace_ids::RequestId = fresh_request_id(NOW_SECONDS)?.parse()?;
     let list = |serial, after| -> Result<LinkFrame> {
         Ok(LinkFrame::Data(DataFrame::CallCentral {

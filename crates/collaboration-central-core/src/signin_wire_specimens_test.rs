@@ -1,15 +1,12 @@
 use super::{
-    AdminOperation, AdminRoute, AuthorizationRevision, AuthorizationRevisionAcknowledgement,
-    CreateWorkspaceRequest, DecideDeviceLogin, Deserialize, MachineAccessTokenClaims,
-    MachineAccessTokenHeader, MachineTokenClaims, MachineTokenDecision, OrganizationAdminIntent,
-    OrganizationAdminResult, OrganizationChangeRecord, OrganizationStampClaims,
-    OrganizationStampHeader, Serialize, UnixMillis, UnixSeconds, WirePhase, WireSpecimen,
-    change_records_replies, contract_directory, core_reply, core_request, read_contract_json,
+    AuthorizationRevision, AuthorizationRevisionAcknowledgement, DecideDeviceLogin, Deserialize,
+    MachineAccessTokenClaims, MachineAccessTokenHeader, MachineTokenClaims, MachineTokenDecision,
+    OrganizationStampClaims, OrganizationStampHeader, Serialize, UnixMillis, UnixSeconds,
+    WirePhase, WireSpecimen, core_reply, core_request,
 };
 use crate::person_request::signed_claims_specimens;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::fs;
 
 fn wire_specimen(label: impl Into<String>, phase: WirePhase, value: Value) -> WireSpecimen {
     WireSpecimen {
@@ -174,50 +171,10 @@ pub(super) fn invalid_specimens() -> Vec<(&'static str, WireSpecimen)> {
         Deserialize,
         device_login,
     );
-    let mut intent = core_reply("OrganizationAdminIntent").remove(0).value;
-    intent["operation"] = json!("createWorkspace");
-    let wrong_tag = wire_specimen(
-        "intent uses a camelCase operation discriminant",
-        Serialize,
-        intent,
-    );
-    let mut intent = core_reply("OrganizationAdminIntent").remove(0).value;
-    intent["v"] = json!(2);
-    let wrong_version = wire_specimen("intent uses version two", Serialize, intent);
-    let mut read_intent = core_reply("OrganizationAdminIntent").remove(1).value;
-    read_intent.as_object_mut().unwrap().remove("operationId");
-    let required_null = wire_specimen(
-        "read intent omits its null operation ID",
-        Serialize,
-        read_intent,
-    );
-    let mut workspace_page = core_reply("ListWorkspacesResult")
-        .into_iter()
-        .find(|specimen| {
-            specimen.value["next"].is_null() && specimen.value["result"] == "workspaces"
-        })
-        .expect("last workspace page fixture")
-        .value;
-    workspace_page.as_object_mut().unwrap().remove("next");
-    let missing_serialized_cursor = wire_specimen(
-        "workspace page reply omits its required nullable cursor",
-        Serialize,
-        workspace_page.clone(),
-    );
-    let missing_accepted_cursor = wire_specimen(
-        "workspace page reader sees no required nullable cursor",
-        Deserialize,
-        workspace_page,
-    );
     vec![
         ("MachineTokenDecision", numeric),
         ("MachineTokenDecision", omit_only),
         ("DecideDeviceLogin", required_nullable),
-        ("OrganizationAdminIntent", wrong_tag),
-        ("OrganizationAdminIntent", wrong_version),
-        ("OrganizationAdminIntent", required_null),
-        ("ListWorkspacesResult", missing_serialized_cursor),
-        ("ListWorkspacesResult", missing_accepted_cursor),
     ]
     .into_iter()
     .chain(
@@ -243,29 +200,7 @@ pub(super) fn invalid_specimens() -> Vec<(&'static str, WireSpecimen)> {
             json!("organization:unknown"),
         ),
     )])
-    .chain(allowance_record_negatives())
     .collect()
-}
-
-fn allowance_record_negatives() -> impl Iterator<Item = (&'static str, WireSpecimen)> {
-    let negatives: Vec<Value> =
-        read_contract_json(&contract_directory().join("OrganizationAdminResult.negatives.json"));
-    negatives
-        .into_iter()
-        .filter(|reply| reply["records"][0]["kind"] == "machineAllowanceChanged")
-        .enumerate()
-        .flat_map(|(index, reply)| {
-            [Serialize, Deserialize].map(move |phase| {
-                (
-                    "OrganizationChangeRecord",
-                    wire_specimen(
-                        format!("invalid machine allowance record {}", index + 1),
-                        phase,
-                        reply["records"][0].clone(),
-                    ),
-                )
-            })
-        })
 }
 
 fn check_integer<Contract: DeserializeOwned + serde::Serialize>(base: &Value, field: &str) {
@@ -299,10 +234,6 @@ pub(super) fn numeric_boundary_specimens() {
     }
     let claims = core_request("MachineTokenClaims").remove(0).value;
     check_integer::<MachineTokenClaims>(&claims, "/grant_expires_at");
-    let record = change_records_replies("OrganizationChangeRecord")
-        .remove(0)
-        .value;
-    check_integer::<OrganizationChangeRecord>(&record, "/createdAtMillis");
     for revision in core_request("AuthorizationRevision") {
         check_integer::<AuthorizationRevision>(&revision.value, "/revision");
     }
@@ -313,54 +244,6 @@ pub(super) fn numeric_boundary_specimens() {
         &acknowledgement,
         "/acknowledgedRevision",
     );
-}
-
-fn check_description<Contract: DeserializeOwned + serde::Serialize>(mut input: Value, field: &str) {
-    let half_limit = fleet_contracts::MAXIMUM_DESCRIPTION_BYTES / 2;
-    *input.pointer_mut(field).unwrap() = json!("é".repeat(half_limit));
-    assert_eq!(serde_roundtrip::<Contract>(input.clone()), input);
-    *input.pointer_mut(field).unwrap() = json!("é".repeat(half_limit + 1));
-    assert!(serde_json::from_value::<Contract>(input).is_err());
-}
-
-pub(super) fn description_codec_specimens() {
-    check_description::<CreateWorkspaceRequest>(
-        core_request("CreateWorkspaceRequest").remove(0).value,
-        "/description",
-    );
-    check_description::<OrganizationAdminResult>(
-        core_reply("OrganizationAdminResult").remove(0).value,
-        "/workspace/description",
-    );
-    check_description::<OrganizationAdminIntent>(
-        core_reply("OrganizationAdminIntent").remove(0).value,
-        "/params/description",
-    );
-}
-
-pub(super) fn signed_intent_vector() {
-    let path = contract_directory().join("organization-admin-intent-vector.json");
-    let request = core_request("CreateWorkspaceRequest").remove(0).value;
-    let operation = AdminOperation::parse(
-        AdminRoute::CreateWorkspace,
-        &serde_json::to_vec(&request).unwrap(),
-    )
-    .unwrap();
-    let canonical = operation.canonical_intent().unwrap();
-    let actual = json!({
-        "route":"createWorkspace",
-        "requestBody":request,
-        "canonicalIntent":canonical,
-        "intentSha256Base64Url":operation.intent_digest().unwrap()
-    });
-    if std::env::var("UPDATE_CENTRAL_SIGNIN_TYPES").as_deref() == Ok("1") {
-        fs::write(
-            &path,
-            format!("{}\n", serde_json::to_string_pretty(&actual).unwrap()),
-        )
-        .unwrap();
-    }
-    assert_eq!(read_contract_json::<Value>(&path), actual);
 }
 
 pub fn fleet_permission_specimens(name: &str) -> Vec<WireSpecimen> {

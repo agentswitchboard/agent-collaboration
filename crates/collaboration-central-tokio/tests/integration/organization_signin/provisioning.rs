@@ -155,20 +155,6 @@ async fn unstamped_routes_and_forged_foreign_unpublished_expired_profiles_fail_c
             .status,
         503
     );
-    let person = signed::Person::owner(A, signed::NOW_SECONDS)?;
-    let lookup = json!({"organizationId":A,"workspaceId":WORKSPACE});
-    assert_eq!(
-        f.person(
-            signed::LOOKUP,
-            &lookup,
-            &person,
-            &signed::lookup_intent(A, WORKSPACE),
-            &signed::fresh_request_id(signed::NOW_SECONDS)?
-        )
-        .await?
-        .status,
-        503
-    );
     let valid = signed::stamp(A, signed::NOW_SECONDS)?;
     for (statement, status) in [
         (signed::tamper_signature(&valid)?, 422),

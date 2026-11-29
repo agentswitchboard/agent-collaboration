@@ -28,10 +28,9 @@ use central_storage::{
     BatchOutcome, ReadOutcome, Statement, StatementBatch, StoreCall, StoreFailure, StoreReply,
 };
 use collaboration_central_core::{
-    MacCallResult, OrganizationAdminAnswer, OrganizationSignInPort, SignInTrustSettings,
-    TYPED_LINK_CALL_TIMEOUT, WorkspaceRuntime, finish_mac_call,
+    MacCallResult, OrganizationSignInPort, SignInTrustSettings, TYPED_LINK_CALL_TIMEOUT,
+    WorkspaceRuntime, finish_mac_call,
     identity_contract::{AuthorizationRevision, AuthorizationRevisionAcknowledgement},
-    person_request::PersonRequestInput,
 };
 use fleet_contracts::AuthorizationRevisionFailure;
 use fleet_identity_protocol::OrganizationId;
@@ -521,16 +520,6 @@ impl OrganizationSignInPort for TokioWorkspaceHost {
             .await
     }
 
-    async fn admin(
-        &self,
-        organization: OrganizationId,
-        input: PersonRequestInput,
-    ) -> Result<OrganizationAdminAnswer, StoreFailure> {
-        self.central(&organization)
-            .await?
-            .admin(organization, input)
-            .await
-    }
     async fn device_login(
         &self,
         request: &fleet_contracts::DecideDeviceLogin,

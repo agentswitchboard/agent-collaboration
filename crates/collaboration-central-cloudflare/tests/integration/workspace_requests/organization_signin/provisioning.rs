@@ -439,7 +439,7 @@ async fn expired_after_cold_reset_and_foreign_stored_stamps_refuse_without_rewri
             f.post(REVISIONS, &org_revision(1, "active")).await,
             (503, serde_json::Value::Null)
         );
-        assert_eq!(f.records(&f.owner()).await, (503, serde_json::Value::Null));
+        assert_eq!(f.device_approval().await, (503, serde_json::Value::Null));
         let after: Result<ReadOutcome, StoreFailure> =
             runtime.control("raw-read", &snapshot()).await.unwrap();
         assert!(

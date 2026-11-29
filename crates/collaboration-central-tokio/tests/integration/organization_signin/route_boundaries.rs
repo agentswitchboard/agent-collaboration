@@ -1,4 +1,4 @@
-//! The active private surface refuses unstamped reads, creates and revisions without a body.
+//! The active private surface refuses unstamped digests and revisions without a body.
 use super::support::*;
 use serde_json::json;
 
@@ -7,42 +7,9 @@ use serde_json::json;
     reason = "Exact private status/body and owning-row assertions propagate fixture failures."
 )]
 #[tokio::test]
-async fn unstamped_private_reads_and_revisions_reveal_nothing_and_unknown_routes_remain_absent()
+async fn unstamped_private_digests_and_revisions_reveal_nothing_and_unknown_routes_remain_absent()
 -> Result {
     let f = Fixture::new().await?;
-    let person = signed::Person::owner(A, signed::NOW_SECONDS)?;
-    for (path, body, intent) in [
-        (
-            signed::CREATE,
-            signed::create_body(A, "019f0000-0000-7000-8000-00000000d7c1", "Unstamped"),
-            signed::create_intent(A, "019f0000-0000-7000-8000-00000000d7c1", "Unstamped"),
-        ),
-        (
-            signed::RECORDS,
-            json!({"organizationId":A,"after":null,"limit":100}),
-            signed::records_intent(A, None, 100),
-        ),
-        (
-            signed::LOOKUP,
-            json!({"organizationId":A,"workspaceId":WORKSPACE}),
-            signed::lookup_intent(A, WORKSPACE),
-        ),
-    ] {
-        let response = f
-            .person(
-                path,
-                &body,
-                &person,
-                &intent,
-                &signed::fresh_request_id(signed::NOW_SECONDS)?,
-            )
-            .await?;
-        assert_eq!(response.status, 503);
-        assert!(
-            response.body.is_empty(),
-            "an unstamped signed read revealed a response payload"
-        );
-    }
     let revision = f
         .post(REVISIONS, &organization_floor(A, 1, "active"))
         .await?;

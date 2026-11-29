@@ -396,7 +396,7 @@ async fn cold_foreign_compact_with_the_correct_row_id_refuses_every_stamped_call
         f.post(REVISIONS, &org_revision(1, "active")).await,
         (503, Value::Null)
     );
-    assert_eq!(f.records(&f.owner()).await, (503, Value::Null));
+    assert_eq!(f.device_approval().await, (503, Value::Null));
     assert!(
         snapshot(&f).await == before,
         "refusing each stamped call must rewrite neither identity nor records"
