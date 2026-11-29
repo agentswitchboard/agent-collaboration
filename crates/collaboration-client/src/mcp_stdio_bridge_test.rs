@@ -511,14 +511,16 @@ async fn a_client_that_stops_reading_ends_the_bridge_while_its_input_is_silent()
 }
 
 #[tokio::test]
-async fn a_full_unread_output_cannot_hold_the_exit_past_the_drain_bound() {
-    // Arrange: an output with room for almost nothing, never read.
+async fn a_writer_stalled_on_a_full_output_cannot_hold_the_exit_past_the_drain_bound() {
+    use tokio::io::AsyncReadExt as _;
+
+    // Arrange: an output with room for 8 bytes and a reply far longer.
     let (endpoint, _received) = serve_stub().await;
     let clock = Arc::new(router_clock::ManualClock::new(
         "2026-11-29T00:00:00Z".parse().expect("fixed instant"),
     ));
     let (mut client_input, bridge_input) = duplex(1 << 16);
-    let (bridge_output, _unread_output) = duplex(8);
+    let (bridge_output, mut unread_output) = duplex(8);
     let running = tokio::spawn(run_mcp_stdio_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
@@ -526,22 +528,71 @@ async fn a_full_unread_output_cannot_hold_the_exit_past_the_drain_bound() {
         bridge_input,
         bridge_output,
     ));
-
-    // Act: a request whose reply cannot fit, then the input ends.
     client_input
         .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"full\",\"method\":\"tools/list\"}\n")
         .await
         .expect("client writes");
+    // The reply has reached the writer, which now fills the output and blocks.
+    let mut first = [0_u8; 1];
+    unread_output
+        .read_exact(&mut first)
+        .await
+        .expect("the writer starts the reply");
+
+    // Act: the input ends; once the drain bound is armed, it passes once.
+    let checkpoint = clock.wait_checkpoint();
     drop(client_input);
-    while !running.is_finished() {
-        clock.advance(EOF_DRAIN).expect("advance");
+    while !clock
+        .wait_registrations_since(checkpoint)
+        .iter()
+        .any(|wait| wait.first_polled_at.is_some())
+    {
         tokio::task::yield_now().await;
     }
+    clock.advance(EOF_DRAIN).expect("advance");
+    let result = running.await.expect("bridge task");
+
+    // Assert: the bridge gave up and released its output first.
+    assert!(
+        matches!(result, Err(McpStdioBridgeError::DrainTimedOut)),
+        "{result:?}"
+    );
+    let mut rest = Vec::new();
+    unread_output
+        .read_to_end(&mut rest)
+        .await
+        .expect("the output reaches its end");
+    assert_eq!(first, [b'{']);
+}
+
+#[tokio::test]
+async fn a_client_that_stops_reading_during_the_drain_ends_it_without_waiting() {
+    // Arrange: one request that never answers and one that does.
+    let (endpoint, _received) = serve_stub().await;
+    let (mut client_input, bridge_input) = duplex(1 << 16);
+    let (bridge_output, client_output) = duplex(1 << 16);
+    let running = tokio::spawn(run_mcp_stdio_bridge(
+        endpoint,
+        ToolSchemaPatterns::AsServed,
+        manual_clock(),
+        bridge_input,
+        bridge_output,
+    ));
+    client_input
+        .write_all(
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hang\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n",
+        )
+        .await
+        .expect("client writes");
+
+    // Act: the client stops reading and closes its input; the clock never moves.
+    drop(client_output);
+    drop(client_input);
     let result = running.await.expect("bridge task");
 
     // Assert
     assert!(
-        matches!(result, Err(McpStdioBridgeError::DrainTimedOut)),
+        matches!(result, Err(McpStdioBridgeError::ClientStoppedReading)),
         "{result:?}"
     );
 }
