@@ -68,9 +68,9 @@ async fn check_revoke(case: RevokeCallCase) -> ConformanceResult<()> {
             })
             .await?
             .rows;
-        check_revocation_readback(case, &before, &after)?;
+        check_revocation_readback(case.stored(), &before, &after)?;
         check_revocation_audit(
-            case,
+            case.stored(),
             &operation,
             fixture.enrollment.as_str(),
             MACHINE_ID,

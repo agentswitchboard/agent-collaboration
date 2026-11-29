@@ -7,7 +7,9 @@ use central_link_protocol::person_link_rpc::{
 };
 use central_person_link::PersonSocketAttachment;
 use central_storage::StoreFailure;
-use fleet_contracts::{AdmittedRevoke, MachineEnrollmentRevocationResult, RevokePermission};
+use fleet_contracts::{
+    AdmittedRevoke, MachineEnrollmentRevocationResult, RevocationAuditKey, RevokePermission,
+};
 use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
 use fleet_signin::{
     FleetPermission,
@@ -52,9 +54,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .to_owned()
                 .try_into()
                 .map_err(|_| corrupt("person_link.person_id"))?,
-            proof_request_id: String::from(request.operation_id)
-                .try_into()
-                .map_err(|_| corrupt("person_link.revoke.operation_id"))?,
+            audit_key: RevocationAuditKey::PersonLinkOperation(
+                String::from(request.operation_id)
+                    .try_into()
+                    .map_err(|_| corrupt("person_link.revoke.operation_id"))?,
+            ),
             permission: RevokePermission::MachineRevoke,
         };
         match self

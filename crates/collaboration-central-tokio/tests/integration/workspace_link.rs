@@ -15,6 +15,7 @@ mod link_support;
 #[path = "workspace_link/person_admission.rs"]
 mod person_admission;
 mod person_machine_revocation;
+mod person_revocation_audit_scope;
 mod private_enrollment_invalidation;
 mod receipt_enrollment_clock;
 mod receipt_frames;

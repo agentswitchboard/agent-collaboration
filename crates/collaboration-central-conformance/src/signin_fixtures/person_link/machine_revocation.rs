@@ -127,6 +127,111 @@ pub async fn check_machine_revoke(
     Ok(operation)
 }
 
+/// One permitted revoke whose operation id the person chose, such as an id
+/// another enrollment's own transitions key their audit records by.
+pub async fn revoke_with_chosen_operation_id(
+    fixture: PersonLinkFixture<'_>,
+    enrollment: &str,
+    operation: &str,
+    post: impl AsyncFn(&str, &Value, Vec<(&'static str, String)>) -> Result<(u16, Vec<u8>)>,
+) -> Result<Answer> {
+    install_floors(fixture.organization, &post).await?;
+    let mut person = Person::owner(fixture.organization, NOW_SECONDS)?;
+    person.permissions.push("machine:revoke".to_owned());
+    let mut socket = open_person(&fixture, &person, NOW_SECONDS, 100, 140).await?;
+    revoke(&mut socket, fixture.organization, operation, enrollment, 1).await
+}
+
+/// A store fault a host arms just before the person's revoke reaches central.
+#[derive(Clone, Copy, Debug)]
+pub enum RevokeStoreFault {
+    /// The revocation commits, then its engine alarm fails to publish: the
+    /// machine's links still close, and the person is not told it rolled back.
+    PublicationFailsAfterCommit,
+    /// The approval transaction fails after its writes and rolls back: the
+    /// person is told `CentralFault` and the machine stays connected.
+    ApprovalFailsBeforeCommit,
+}
+
+impl RevokeStoreFault {
+    #[must_use]
+    pub const fn stored(self) -> RevocationStored {
+        match self {
+            Self::PublicationFailsAfterCommit => RevocationStored::Committed,
+            Self::ApprovalFailsBeforeCommit => RevocationStored::Unchanged,
+        }
+    }
+}
+
+/// The close code a host sends when central fails under a person call.
+const PERSON_LINK_CENTRAL_ERROR: u16 = 1011;
+
+/// One permitted revoke with `arm_fault` run just before it is sent. Returns
+/// the operation id of that revoke, for the audit readback.
+pub async fn check_machine_revoke_with_store_fault(
+    fixture: PersonLinkFixture<'_>,
+    enrollment: &str,
+    fault: RevokeStoreFault,
+    post: impl AsyncFn(&str, &Value, Vec<(&'static str, String)>) -> Result<(u16, Vec<u8>)>,
+    arm_fault: impl AsyncFn() -> Result<()>,
+) -> Result<String> {
+    let organization = fixture.organization;
+    install_floors(organization, &post).await?;
+    let mut person = Person::owner(organization, NOW_SECONDS)?;
+    person.permissions.push("machine:revoke".to_owned());
+    let mut machine = dial(fixture.client, fixture.machine_url, fixture.machine_token).await?;
+    if !matches!(
+        read_wire(&mut machine, "machine Welcome").await?,
+        LinkFrame::Data(DataFrame::Welcome { .. })
+    ) {
+        return Err("the enrolled machine was not welcomed before the revocation".into());
+    }
+    let mut socket = open_person(&fixture, &person, NOW_SECONDS, 100, 140).await?;
+    let operation = fresh_request_id(NOW_SECONDS)?;
+    arm_fault().await?;
+    send_revoke(&mut socket, organization, &operation, enrollment, 1).await?;
+    match fault {
+        RevokeStoreFault::PublicationFailsAfterCommit => {
+            // No answer at all: an answer of CentralFault would claim a rollback.
+            let frame = read(&mut socket, "person link close after a committed revoke").await?;
+            if !matches!(frame, Message::Close { code, .. }
+                if u16::from(code) == PERSON_LINK_CENTRAL_ERROR)
+            {
+                return Err(format!(
+                    "a committed revoke whose alarm did not publish must close the person \
+                     link unanswered, got {frame:?}"
+                )
+                .into());
+            }
+            expect_revoked_close(&mut machine, "the open machine link").await?;
+            // The person repeats the same command with the same operation id.
+            let mut retry = open_person(&fixture, &person, NOW_SECONDS, 100, 140).await?;
+            expect(
+                revoke(&mut retry, organization, &operation, enrollment, 2).await?,
+                Answer::AlreadyEnded {},
+            )?;
+            let mut reconnect =
+                dial(fixture.client, fixture.machine_url, fixture.machine_token).await?;
+            expect_revoked_close(&mut reconnect, "a reconnect after the revocation").await?;
+        }
+        RevokeStoreFault::ApprovalFailsBeforeCommit => {
+            let refused = receive_call_result(&mut socket, 1).await?;
+            if refused
+                != (TypedCallResult::Refused {
+                    reason: LinkCallRefusal::CentralFault,
+                })
+            {
+                return Err(format!(
+                    "a rolled-back revoke must answer CentralFault, got {refused:?}"
+                )
+                .into());
+            }
+            expect_pong(&mut machine).await?;
+        }
+    }
+    Ok(operation)
+}
+
 async fn expect_revoked_close(machine: &mut WebSocket, label: &str) -> Result<()> {
     let frame = read(machine, "machine link close after revocation").await?;
     if !matches!(frame, Message::Close { code, .. }
@@ -164,11 +269,21 @@ async fn call(
     enrollment: &str,
     serial: u16,
 ) -> Result<TypedCallResult<CentralCallReply>> {
-    let id = correlation(serial)?;
+    send_revoke(socket, organization, operation, enrollment, serial).await?;
+    receive_call_result(socket, serial).await
+}
+
+async fn send_revoke(
+    socket: &mut WebSocket,
+    organization: &str,
+    operation: &str,
+    enrollment: &str,
+    serial: u16,
+) -> Result<()> {
     send_frame(
         socket,
         LinkFrame::Data(DataFrame::CallCentral {
-            correlation_id: id.clone(),
+            correlation_id: correlation(serial)?,
             request: Box::new(RevokeOrganizationMachineEnrollmentRpc::request(Envelope {
                 target: organization.to_owned().try_into()?,
                 body: RevokeOrganizationMachineEnrollment {
@@ -178,7 +293,14 @@ async fn call(
             })),
         }),
     )
-    .await?;
+    .await
+}
+
+async fn receive_call_result(
+    socket: &mut WebSocket,
+    serial: u16,
+) -> Result<TypedCallResult<CentralCallReply>> {
+    let id = correlation(serial)?;
     let LinkFrame::Data(DataFrame::CentralCallReply {
         correlation_id,
         result,
@@ -199,10 +321,26 @@ fn expect(answer: Answer, expected: Answer) -> Result<()> {
     Ok(())
 }
 
+/// What a case leaves in the store for the readback and audit oracles.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RevocationStored {
+    /// The revocation committed once, for the acting person.
+    Committed,
+    /// The enrollment row and the change records are as they were.
+    Unchanged,
+}
+
 impl RevokeCallCase {
     #[must_use]
-    pub const fn revokes(self) -> bool {
-        matches!(self, Self::Revokes | Self::RevokesAtFactorLimit)
+    pub const fn stored(self) -> RevocationStored {
+        match self {
+            Self::Revokes | Self::RevokesAtFactorLimit => RevocationStored::Committed,
+            Self::NoPermission
+            | Self::MissingFactor
+            | Self::PastFactorLimit
+            | Self::UnknownEnrollment
+            | Self::OtherOrganization => RevocationStored::Unchanged,
+        }
     }
 }
 
@@ -215,12 +353,12 @@ pub const REVOCATION_READBACK: &str = "SELECT m.state,(SELECT json_group_array(w
 /// Every other case leaves the same row unchanged, including the total
 /// number of change records in the organization.
 pub fn check_revocation_readback(
-    case: RevokeCallCase,
+    stored: RevocationStored,
     before: &[Vec<central_storage::SqlValue>],
     after: &[Vec<central_storage::SqlValue>],
 ) -> Result<()> {
     use central_storage::SqlValue;
-    if !case.revokes() {
+    if stored == RevocationStored::Unchanged {
         if before != after {
             return Err(
                 format!("a refused revoke changed the store: {before:?} -> {after:?}").into(),
@@ -259,10 +397,11 @@ pub const REVOCATION_AUDIT: &str = "SELECT request_id,kind,target_id,workspace_i
 
 /// A revocation writes one `machineRevoked` record for the enrollment and one
 /// withdrawn `machineAllowanceChanged` record for each allowance that was
-/// active before, each keyed by the submitted operation id. A refusal writes
+/// active before, each keyed by the submitted operation id under the
+/// `personLink:` scope. A refusal writes
 /// none.
 pub fn check_revocation_audit(
-    case: RevokeCallCase,
+    stored: RevocationStored,
     operation: &str,
     enrollment: &str,
     machine: &str,
@@ -270,7 +409,7 @@ pub fn check_revocation_audit(
     audit: &[Vec<central_storage::SqlValue>],
 ) -> Result<()> {
     use central_storage::SqlValue;
-    if !case.revokes() {
+    if stored == RevocationStored::Unchanged {
         if !audit.is_empty() {
             return Err(format!("a refused revoke wrote change records: {audit:?}").into());
         }
@@ -287,7 +426,9 @@ pub fn check_revocation_audit(
         return Err("the fixture machine held no allowance to withdraw".into());
     }
     let mut expected = vec![vec![
-        SqlValue::Text(format!("{operation}:machineRevoked:{enrollment}")),
+        SqlValue::Text(format!(
+            "personLink:{operation}:machineRevoked:{enrollment}"
+        )),
         SqlValue::Text("machineRevoked".into()),
         SqlValue::Text(enrollment.to_owned()),
         SqlValue::Null,
@@ -295,7 +436,9 @@ pub fn check_revocation_audit(
     ]];
     expected.extend(workspaces.iter().map(|workspace| {
         vec![
-            SqlValue::Text(format!("{operation}:machineAllowanceChanged:{workspace}")),
+            SqlValue::Text(format!(
+                "personLink:{operation}:machineAllowanceChanged:{workspace}"
+            )),
             SqlValue::Text("machineAllowanceChanged".into()),
             SqlValue::Text(machine.to_owned()),
             SqlValue::Text(workspace.clone()),

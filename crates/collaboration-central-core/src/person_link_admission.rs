@@ -219,6 +219,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                             body: answer,
                         }),
                     },
+                    // The revocation committed but its alarm did not publish, or its
+                    // answer was lost: `CentralFault` would claim a rollback. The
+                    // person gets no answer and a retry reads the stored outcome.
+                    Err(
+                        error
+                        @ (StoreFailure::AnswerLost | StoreFailure::AlarmUnpublishable { .. }),
+                    ) => return Err(error),
                     Err(_) => TypedCallResult::Refused {
                         reason: LinkCallRefusal::CentralFault,
                     },
