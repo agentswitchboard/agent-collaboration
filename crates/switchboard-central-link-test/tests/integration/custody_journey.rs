@@ -24,15 +24,15 @@ use switchboard_message_custody::{
     custody_link::CustodyLink,
     custody_status::CustodyRequestStatus,
     custody_submission::{Submission, SubmissionPayload},
-    custody_task::{CustodyEventSink, CustodyTaskEvent, custody_task},
+    custody_task::{CustodyTaskEvent, custody_task},
     flush_clock::{FlushJitter, MachineFlushJitter, wake_for_mark},
     flush_marks::next_mark_after,
-    outbox_dispatch::FlushReport,
     outbox_work::OutboxWork,
     receipt_delivery::ReceiptFrameOutcome,
     recipient_inbox::RecipientInbox,
     recipient_sessions::{RecipientSessionAnswer, RecipientSessionDirectory},
 };
+use switchboard_message_system::test_support::{RecordCustody, next_flush};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
@@ -147,28 +147,6 @@ impl RecipientSessionDirectory for KnownDeliverySession {
             RecipientSessionAnswer::UnknownSession
         };
         Box::pin(std::future::ready(answer))
-    }
-}
-
-pub(super) struct RecordCustody(pub(super) mpsc::UnboundedSender<CustodyTaskEvent>);
-
-impl CustodyEventSink for RecordCustody {
-    fn record_event(&self, event: CustodyTaskEvent) {
-        let _ = self.0.send(event);
-    }
-}
-
-pub(super) async fn next_flush(
-    events: &mut mpsc::UnboundedReceiver<CustodyTaskEvent>,
-) -> FlushReport {
-    loop {
-        match events.recv().await.unwrap() {
-            CustodyTaskEvent::Flush(report) => return report,
-            CustodyTaskEvent::Receipt(_) => {}
-            failure @ (CustodyTaskEvent::Operator(_) | CustodyTaskEvent::Failed(_)) => {
-                panic!("custody failed before observing a real batch: {failure:?}");
-            }
-        }
     }
 }
 

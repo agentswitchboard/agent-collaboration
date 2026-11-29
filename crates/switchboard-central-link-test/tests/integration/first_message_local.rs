@@ -12,8 +12,6 @@
 
 use std::{
     future::Future,
-    os::unix::fs::DirBuilderExt as _,
-    path::PathBuf,
     pin::Pin,
     sync::{
         Arc,
@@ -23,46 +21,37 @@ use std::{
 
 use central_link_client::WelcomeClockAnchor;
 use central_link_protocol::{ReceiptResult, ReplyPayload};
-use collaboration_central_tokio::test_support::{MachineLinkFixture, start_machine_link_fixture};
+use collaboration_central_tokio::test_support::start_machine_link_fixture;
 use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 use runtime_primitives::{Clock, SyncTime};
-use switchboard_central_link::{
-    DialAddress,
-    link_driver::{DriverSettings, LinkDriver},
-};
 use switchboard_machine_core_store::{
     DirectHandoff, DirectHandoffRow, InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalStore,
-    load_or_create_machine_id,
 };
 use switchboard_message_custody::{
     custody_task::CustodyTaskEvent,
     flush_clock::{FlushJitter, MachineFlushJitter, wake_for_mark},
     flush_marks::{earliest_open_mark, next_mark_after},
-    handover_notice::{ClaimedNotice, ManagedNoticePort},
+    handover_notice::ClaimedNotice,
     receipt_delivery::ReceiptFrameOutcome,
     recipient_sessions::{RecipientSessionAnswer, RecipientSessionDirectory},
 };
 use switchboard_message_system::{
-    CloseReport, MessageFront, MessageRoots, MessageSystem, MessageSystemEvents,
-    MessageSystemStatus,
+    CloseReport, MessageFront,
     test_support::{
-        AdmittedLocalSession, DirectMessageWrite, LinkFixture, MessageInboxAcknowledgment,
-        MessageInboxPage, MessageInboxRead, MessageSendOutcome, MessageToolResult, MessageUnitPort,
-        MessageWriteStatus, message_inbox_text, message_send_text, message_status_text,
-        start_with_link_fixture,
+        AdmittedLocalSession, DirectMessageWrite, EPOCH, EnrolledFixtureMac, KnownRecipient,
+        MessageInboxAcknowledgment, MessageInboxPage, MessageInboxRead, MessageSendOutcome,
+        MessageToolResult, MessageUnitPort, MessageWriteStatus, message_inbox_text,
+        message_send_text, message_status_text,
     },
 };
 use tokio::sync::{mpsc, watch};
-use workspace_ids::{MessageId, RequestId, SessionId, SessionRef};
+use workspace_ids::{MessageId, RequestId, SessionId};
 use workspace_model::central_mail::{CentralMailAnswer, CentralMailResult};
 
 use super::{
     custody_journey::next_receipt,
     managed_prompt_fixture::{ManagedPromptPort, NoticeResultScript},
-    message_unit_fixture::{
-        EPOCH, FixtureDiscovery, FixtureRefresh, KnownRecipient, RecordCustody, enroll,
-        grant_at_central, open_store,
-    },
+    message_unit_fixture::{enroll_mac, start_mac},
 };
 
 const SENDER_REQUEST: &str = "019f0000-0000-7000-8000-00000000cd13";
@@ -72,128 +61,6 @@ const CENTRAL_AWAITING_KEEP: &str =
     "Central has no delivery confirmation from the recipient's Mac.";
 const DELIVERED_WORDS: &str = "Delivered to the recipient's Mac.";
 const SEEN_WORDS: &str = "Seen: the recipient session was told.";
-
-pub(super) struct EnrolledFixtureMac {
-    root: PathBuf,
-    pub(super) address: SessionRef,
-    refresh: FixtureRefresh,
-}
-
-pub(super) struct RunningFixtureMac {
-    pub(super) system: MessageSystem,
-    pub(super) front: MessageFront,
-    pub(super) events: mpsc::UnboundedReceiver<CustodyTaskEvent>,
-}
-
-impl EnrolledFixtureMac {
-    pub(super) async fn enroll(
-        central: &MachineLinkFixture,
-        name: &str,
-        approval_request: RequestId,
-    ) -> Self {
-        let root = central.root_path().join(name);
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&root)
-            .unwrap();
-        let clock = central.clock.clone();
-        let machine_id = load_or_create_machine_id(&root, clock.utc_now().timestamp_millis())
-            .await
-            .unwrap();
-        let (enrollment_id, bearer) =
-            grant_at_central(central, &machine_id, approval_request).await;
-        let store = open_store(&root, machine_id.clone(), clock).await;
-        enroll(
-            &store,
-            machine_id.clone(),
-            central.organization_id.as_str().parse().unwrap(),
-            enrollment_id,
-        )
-        .await;
-        store.request_close();
-        assert!(store.join().await.unwrap().outcome.is_ok());
-        let address = SessionRef {
-            machine_id,
-            session_id: name.parse().unwrap(),
-        };
-        Self {
-            root,
-            address,
-            refresh: FixtureRefresh {
-                enrollment_id,
-                bearer,
-            },
-        }
-    }
-
-    pub(super) async fn start(
-        &self,
-        central: &MachineLinkFixture,
-        recipients: Arc<dyn RecipientSessionDirectory>,
-        notice: Option<Arc<ManagedPromptPort>>,
-    ) -> RunningFixtureMac {
-        let machine = self.address.machine_id.clone();
-        let clock = central.clock.clone();
-        let store = open_store(&self.root, machine.clone(), clock.clone()).await;
-        let (events, observed) = mpsc::unbounded_channel();
-        let events = MessageSystemEvents::new(Arc::new(RecordCustody(events)));
-        let events = match notice {
-            Some(port) => {
-                events.with_managed_notice(move |_| port.clone() as Arc<dyn ManagedNoticePort>)
-            }
-            None => events,
-        };
-        let address = central
-            .url(central.organization_id.as_str())
-            .replacen("http://", "ws://", 1);
-        let (discovery, _discoveries) = mpsc::unbounded_channel();
-        let system = start_with_link_fixture(
-            MessageRoots::new(self.root.clone(), self.root.join("secrets")),
-            machine.clone(),
-            store,
-            clock,
-            recipients,
-            events,
-            LinkFixture {
-                discovery: FixtureDiscovery(discovery),
-                refresh: self.refresh.clone(),
-                run_driver: move |mut driver: LinkDriver<_, _>| {
-                    let address = address.clone();
-                    async move {
-                        let loopback_settings = {
-                            let published = driver
-                                .settings
-                                .wait_for(|found| found.address.is_ok())
-                                .await
-                                .unwrap();
-                            DriverSettings {
-                                binding: published.binding.clone(),
-                                address: DialAddress::test_loopback(&address),
-                            }
-                        };
-                        let (_settings, updates) = watch::channel(loopback_settings);
-                        driver.settings = updates;
-                        driver.run().await;
-                    }
-                },
-            },
-        );
-        let mut status = system.status();
-        drop(
-            status
-                .wait_for(|found| found.status == MessageSystemStatus::Connected)
-                .await
-                .unwrap(),
-        );
-        let front = system.front();
-        assert_eq!(front.available_machine(), Ok(machine));
-        RunningFixtureMac {
-            system,
-            front,
-            events: observed,
-        }
-    }
-}
 
 struct HeldRecipientLookup {
     session_id: SessionId,
@@ -261,13 +128,13 @@ enum FirstMessageCase {
 async fn first_message_local(journey: FirstMessageCase) {
     let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
     let central = start_machine_link_fixture(clock.clone()).await.unwrap();
-    let sender_mac = EnrolledFixtureMac::enroll(
+    let sender_mac = enroll_mac(
         &central,
         "sender-mac",
         "019f0000-0000-7000-8000-00000000cd11".parse().unwrap(),
     )
     .await;
-    let recipient_mac = EnrolledFixtureMac::enroll(
+    let recipient_mac = enroll_mac(
         &central,
         "managed-claude",
         "019f0000-0000-7000-8000-00000000cd12".parse().unwrap(),
@@ -301,17 +168,21 @@ async fn first_message_local(journey: FirstMessageCase) {
         offers,
         result: notice_result,
     });
-    let mut mac_a = sender_mac
-        .start(
-            &central,
-            Arc::new(KnownRecipient(sender.address().session_id.clone())),
-            None,
-        )
-        .await;
-    let mut mac_b = recipient_mac
-        .start(&central, directory.clone(), Some(port.clone()))
-        .await;
-    let observer = MachineLocalStore::open(&recipient_mac.root.join(MACHINE_LOCAL_DATABASE))
+    let mut mac_a = start_mac(
+        &sender_mac,
+        &central,
+        Arc::new(KnownRecipient(sender.address().session_id.clone())),
+        None,
+    )
+    .await;
+    let mut mac_b = start_mac(
+        &recipient_mac,
+        &central,
+        directory.clone(),
+        Some(port.clone()),
+    )
+    .await;
+    let observer = MachineLocalStore::open(&recipient_mac.root().join(MACHINE_LOCAL_DATABASE))
         .await
         .unwrap();
     let mut inbox = InboxStore::new(observer);
@@ -501,7 +372,7 @@ async fn first_message_local(journey: FirstMessageCase) {
                 DirectHandoff::Writing { .. }
             ));
             assert_eq!(mac_b.system.close().await, CloseReport::Closed);
-            mac_b = recipient_mac.start(&central, directory, Some(port)).await;
+            mac_b = start_mac(&recipient_mac, &central, directory, Some(port)).await;
             observe_handoff(&mut inbox, message_id, |state| {
                 !matches!(state, DirectHandoff::Writing { .. })
             })

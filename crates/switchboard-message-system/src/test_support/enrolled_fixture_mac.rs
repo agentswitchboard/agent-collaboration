@@ -1,0 +1,168 @@
+//! One fixture Mac enrolled with a real Central: its own root, machine ID and enrollment store,
+//! and a running message system that dials the Central link at a loopback address.
+//!
+//! Central's side of the grant is the caller's: this module names no Central implementation.
+#![expect(
+    clippy::expect_used,
+    reason = "a journey stops at the first broken fixture precondition"
+)]
+
+use std::{future::Future, os::unix::fs::DirBuilderExt as _, path::PathBuf, sync::Arc};
+
+use router_clock::RuntimeClock;
+use switchboard_central_link::{
+    DialAddress,
+    link_driver::{DriverSettings, LinkDriver},
+};
+use switchboard_coordination_ports::message_tools::SessionRef;
+use switchboard_machine_core_store::load_or_create_machine_id;
+use switchboard_machine_enrollment::{EnrollmentId, MachineId, OrganizationId, SecretValue};
+use switchboard_machine_enrollment_store::test_support::{
+    open_fixture_store, write_fixture_enrollment,
+};
+use switchboard_message_custody::{
+    custody_task::CustodyTaskEvent, handover_notice::ManagedNoticePort,
+    recipient_sessions::RecipientSessionDirectory,
+};
+use tokio::sync::{mpsc, watch};
+
+use super::{
+    FixtureDiscovery, FixtureRefresh, LinkFixture, RecordCustody, start_with_link_fixture,
+};
+use crate::{MessageFront, MessageRoots, MessageSystem, MessageSystemEvents, MessageSystemStatus};
+
+/// A Mac whose enrollment is written into its store, not yet running.
+pub struct EnrolledFixtureMac {
+    root: PathBuf,
+    /// The Mac's machine ID and the session named after the fixture.
+    pub address: SessionRef,
+    refresh: FixtureRefresh,
+}
+
+/// A running fixture Mac: its message system, front and custody events.
+pub struct RunningFixtureMac {
+    pub system: MessageSystem,
+    pub front: MessageFront,
+    pub events: mpsc::UnboundedReceiver<CustodyTaskEvent>,
+}
+
+impl EnrolledFixtureMac {
+    /// The Mac's own root directory, holding its store and secrets.
+    #[must_use]
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
+    /// Creates `<parent>/<name>` owner-only, its machine ID, and an enrollment Central granted
+    /// through `grant`, which answers the enrollment ID and bearer for the machine ID it is
+    /// given.
+    pub async fn enroll<Grant, Granted>(
+        parent: &std::path::Path,
+        name: &str,
+        clock: Arc<dyn RuntimeClock + Send + Sync>,
+        organization_id: OrganizationId,
+        grant: Grant,
+    ) -> Self
+    where
+        Grant: FnOnce(MachineId) -> Granted,
+        Granted: Future<Output = (EnrollmentId, SecretValue)>,
+    {
+        let root = parent.join(name);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .expect("fixture Mac root");
+        let machine_id = load_or_create_machine_id(&root, clock.utc_now().timestamp_millis())
+            .await
+            .expect("fixture machine ID");
+        let (enrollment_id, bearer) = grant(machine_id.clone()).await;
+        let store = open_fixture_store(&root, machine_id.clone(), clock).await;
+        write_fixture_enrollment(&store, machine_id.clone(), organization_id, enrollment_id).await;
+        store.request_close();
+        assert!(
+            store
+                .join()
+                .await
+                .expect("fixture store joins")
+                .outcome
+                .is_ok()
+        );
+        let address = SessionRef {
+            machine_id,
+            session_id: name.parse().expect("fixture session ID"),
+        };
+        Self {
+            root,
+            address,
+            refresh: FixtureRefresh {
+                enrollment_id,
+                bearer,
+            },
+        }
+    }
+
+    /// Starts the Mac's real message system, dialing `link` once the link is configured, and
+    /// waits until it is connected.
+    pub async fn start(
+        &self,
+        link: DialAddress,
+        clock: Arc<dyn RuntimeClock + Send + Sync>,
+        recipients: Arc<dyn RecipientSessionDirectory>,
+        notice: Option<Arc<dyn ManagedNoticePort>>,
+    ) -> RunningFixtureMac {
+        let machine = self.address.machine_id.clone();
+        let store = open_fixture_store(&self.root, machine.clone(), clock.clone()).await;
+        let (events, observed) = mpsc::unbounded_channel();
+        let events = MessageSystemEvents::new(Arc::new(RecordCustody(events)));
+        let events = match notice {
+            Some(port) => events.with_managed_notice(move |_| port.clone()),
+            None => events,
+        };
+        let (discovery, _discoveries) = mpsc::unbounded_channel();
+        let system = start_with_link_fixture(
+            MessageRoots::new(self.root.clone(), self.root.join("secrets")),
+            machine.clone(),
+            store,
+            clock,
+            recipients,
+            events,
+            LinkFixture {
+                discovery: FixtureDiscovery(discovery),
+                refresh: self.refresh.clone(),
+                run_driver: move |mut driver: LinkDriver<_, _>| {
+                    let link = link.clone();
+                    async move {
+                        let loopback_settings = {
+                            let published = driver
+                                .settings
+                                .wait_for(|found| found.address.is_ok())
+                                .await
+                                .expect("published link settings");
+                            DriverSettings {
+                                binding: published.binding.clone(),
+                                address: Ok(link),
+                            }
+                        };
+                        let (_settings, updates) = watch::channel(loopback_settings);
+                        driver.settings = updates;
+                        driver.run().await;
+                    }
+                },
+            },
+        );
+        let mut status = system.status();
+        drop(
+            status
+                .wait_for(|found| found.status == MessageSystemStatus::Connected)
+                .await
+                .expect("the fixture Mac connects"),
+        );
+        let front = system.front();
+        assert_eq!(front.available_machine(), Ok(machine));
+        RunningFixtureMac {
+            system,
+            front,
+            events: observed,
+        }
+    }
+}

@@ -23,6 +23,13 @@ use crate::{
 
 pub use crate::status::StatusPublicationHold;
 
+mod enrolled_fixture_mac;
+mod fixture_ports;
+pub use enrolled_fixture_mac::{EnrolledFixtureMac, RunningFixtureMac};
+pub use fixture_ports::{
+    EPOCH, FixtureDiscovery, FixtureRefresh, KnownRecipient, RecordCustody, next_flush,
+};
+
 impl MessageSystemEvents {
     #[must_use]
     pub fn with_status_publication_hold(mut self, hold: StatusPublicationHold) -> Self {

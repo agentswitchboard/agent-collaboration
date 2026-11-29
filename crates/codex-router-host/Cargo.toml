@@ -76,6 +76,8 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 central-tool-port.workspace = true
+collaboration-central-tokio = { workspace = true, features = ["test-support"] }
+workspace-ids.workspace = true
 central-link-client.workspace = true
 central-link-protocol.workspace = true
 switchboard-central-link = { workspace = true, features = ["test-support"] }

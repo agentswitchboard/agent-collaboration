@@ -10,7 +10,7 @@ autotests = false
 workspace = true
 
 [features]
-test-support = []
+test-support = ["switchboard-machine-enrollment-store/test-support"]
 
 [dependencies]
 central-link-protocol.workspace = true

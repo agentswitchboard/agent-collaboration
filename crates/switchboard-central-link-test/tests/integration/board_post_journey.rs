@@ -16,10 +16,6 @@ use std::sync::Arc;
 
 use central_link_client::WelcomeClockAnchor;
 use central_link_protocol::ReplyPayload;
-use central_storage::{
-    AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
-    StatementBatch,
-};
 use central_tool_port::{
     CentralSubmission, CentralToolPayload, CentralToolPort, MessageWriteRefusal, PendingPostState,
     PendingThreadPost, RequestEndReason, RequestScope, RequestStatus,
@@ -28,7 +24,10 @@ use collaboration_central_tokio::test_support::start_machine_link_fixture;
 use router_clock::{ManualClock, RuntimeClock};
 use runtime_primitives::SyncTime;
 use switchboard_message_custody::flush_clock::{FlushJitter, MachineFlushJitter, wake_for_mark};
-use switchboard_message_system::{CloseReport, MessageFront, test_support::AdmittedLocalSession};
+use switchboard_message_system::{
+    CloseReport, MessageFront,
+    test_support::{AdmittedLocalSession, EPOCH, KnownRecipient, next_flush},
+};
 use workspace_ids::{AreaId, PostId, RequestId, SessionRef, ThreadId, WorkspaceId};
 use workspace_model::{
     ItemRef, ItemView, ListCursor, ListOrder, ListQuery, PageLimit, PostScope, PostText,
@@ -37,9 +36,8 @@ use workspace_model::{
 };
 
 use super::{
-    custody_journey::next_flush,
-    first_message_local::{EnrolledFixtureMac, move_clock},
-    message_unit_fixture::{EPOCH, KnownRecipient},
+    first_message_local::move_clock,
+    message_unit_fixture::{enroll_mac, start_mac},
 };
 
 const POST_REQUEST: &str = "019f0000-0000-7000-8000-00000000ce21";
@@ -113,33 +111,13 @@ async fn board(
         panic!("Central did not create the workspace");
     };
     let workspace = workspace.workspace_id;
-    let runtime = central
-        .host
-        .central(&central.organization_id)
+    central
+        .allow_workspaces(
+            &author.address().machine_id.to_string(),
+            std::slice::from_ref(&workspace),
+        )
         .await
         .unwrap();
-    let allowance = StatementBatch {
-        statements: vec![GuardedStatement {
-            statement: Statement {
-                sql: collaboration_central_conformance::REPLACE_FIXTURE_ALLOWANCES_SQL,
-                args: vec![
-                    SqlValue::Text(serde_json::to_string(&vec![workspace.clone()]).unwrap()),
-                    SqlValue::Text(author.address().machine_id.to_string()),
-                ],
-            },
-            expect: RowExpectation::Exactly(1),
-        }],
-        alarm: AlarmUpdate::Unchanged,
-    };
-    assert!(matches!(
-        runtime
-            .runtime()
-            .statement_host()
-            .run_batch(allowance)
-            .await
-            .unwrap(),
-        BatchOutcome::Applied { .. }
-    ));
     let ItemRef::Area(area) = created(
         submit(
             front,
@@ -259,20 +237,20 @@ async fn a_post_is_the_author_s_own_pending_post_until_central_holds_it_under_th
     // Arrange
     let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
     let central = start_machine_link_fixture(clock.clone()).await.unwrap();
-    let enrolled = EnrolledFixtureMac::enroll(
+    let enrolled = enroll_mac(
         &central,
         "poster-mac",
         "019f0000-0000-7000-8000-00000000ce11".parse().unwrap(),
     )
     .await;
     let author_address = enrolled.address.clone();
-    let mut mac = enrolled
-        .start(
-            &central,
-            Arc::new(KnownRecipient(author_address.session_id.clone())),
-            None,
-        )
-        .await;
+    let mut mac = start_mac(
+        &enrolled,
+        &central,
+        Arc::new(KnownRecipient(author_address.session_id.clone())),
+        None,
+    )
+    .await;
     let anchor = WelcomeClockAnchor {
         central_time: clock.utc_now(),
         observed_at: clock.monotonic_now(),
@@ -406,20 +384,20 @@ async fn a_post_central_refuses_reads_as_refused_with_central_s_reason() {
     // Arrange
     let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
     let central = start_machine_link_fixture(clock.clone()).await.unwrap();
-    let enrolled = EnrolledFixtureMac::enroll(
+    let enrolled = enroll_mac(
         &central,
         "refused-mac",
         "019f0000-0000-7000-8000-00000000ce12".parse().unwrap(),
     )
     .await;
     let author_address = enrolled.address.clone();
-    let mut mac = enrolled
-        .start(
-            &central,
-            Arc::new(KnownRecipient(author_address.session_id.clone())),
-            None,
-        )
-        .await;
+    let mut mac = start_mac(
+        &enrolled,
+        &central,
+        Arc::new(KnownRecipient(author_address.session_id.clone())),
+        None,
+    )
+    .await;
     let anchor = WelcomeClockAnchor {
         central_time: clock.utc_now(),
         observed_at: clock.monotonic_now(),
@@ -501,20 +479,20 @@ async fn a_post_that_cannot_leave_within_15_minutes_reads_as_ended_and_stays_lis
     // Arrange
     let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
     let central = start_machine_link_fixture(clock.clone()).await.unwrap();
-    let enrolled = EnrolledFixtureMac::enroll(
+    let enrolled = enroll_mac(
         &central,
         "offline-mac",
         "019f0000-0000-7000-8000-00000000ce13".parse().unwrap(),
     )
     .await;
     let author_address = enrolled.address.clone();
-    let mut mac = enrolled
-        .start(
-            &central,
-            Arc::new(KnownRecipient(author_address.session_id.clone())),
-            None,
-        )
-        .await;
+    let mut mac = start_mac(
+        &enrolled,
+        &central,
+        Arc::new(KnownRecipient(author_address.session_id.clone())),
+        None,
+    )
+    .await;
     let author = AdmittedLocalSession::admitted_by_local_session_directory(author_address);
     let front = mac.front.clone();
     let (workspace, thread) = board(&central, &front, &author).await;

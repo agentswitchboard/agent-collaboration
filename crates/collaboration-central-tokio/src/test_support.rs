@@ -13,6 +13,8 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+mod machine_grants;
+
 /// The enrolled machine on the fixture organization link.
 pub const MACHINE_LINK_FIXTURE_MACHINE: &str = "019f0000-0000-7000-8000-00000000ce01";
 

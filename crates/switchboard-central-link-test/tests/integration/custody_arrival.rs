@@ -28,6 +28,7 @@ use switchboard_message_custody::{
     recipient_inbox::RecipientInbox,
     recipient_sessions::{RecipientSessionAnswer, RecipientSessionDirectory},
 };
+use switchboard_message_system::test_support::{RecordCustody, next_flush};
 use tokio::sync::{Mutex, Notify, mpsc, watch};
 use workspace_ids::{MessageId, SessionId, SessionRef};
 use workspace_model::{
@@ -38,9 +39,7 @@ use workspace_model::{
     },
 };
 
-use super::{
-    CustodyJourney, MACHINE_LINK_FIXTURE_MACHINE, RecordCustody, next_flush, next_receipt,
-};
+use super::{CustodyJourney, MACHINE_LINK_FIXTURE_MACHINE, next_receipt};
 
 struct QueueObservedLane {
     driver: LinkLaneHandle,

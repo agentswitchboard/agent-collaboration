@@ -1366,6 +1366,7 @@ dependencies = [
  "codex-router-secret-store",
  "codex-router-state",
  "codex-router-test-support",
+ "collaboration-central-tokio",
  "collaboration-client",
  "collaboration-contracts",
  "collaboration-mail-protocol",
@@ -1411,6 +1412,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "workspace-ids",
  "workspace-model",
 ]
 
