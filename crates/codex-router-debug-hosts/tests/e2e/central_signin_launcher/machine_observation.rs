@@ -114,16 +114,28 @@ fn machine_arrays(observation: &SignInObservation) -> TestResult<(Value, Value)>
     Ok((machines, approvals))
 }
 
-/// Device approvals require existing workspaces, and the launcher serves only
-/// the private sign-in link: since the signed create route was removed it has
-/// no live way to create one, so this precondition fails loudly.
+/// Device approvals require existing workspaces; the owner creates them over
+/// the person link on the launcher's private socket, as sign-in forwards it.
 async fn create_workspaces(child: &LauncherChild) -> TestResult {
     push_floors(child).await?;
-    Err(format!(
-        "the launcher has no live workspace-create path since the signed create route was removed; \
-         workspaces {FIRST_WORKSPACE} and {SECOND_WORKSPACE} cannot be created"
-    )
-    .into())
+    let mut socket = child.open_owner_person_link(signed::NOW_SECONDS).await?;
+    for (serial, workspace, name) in [
+        (1, FIRST_WORKSPACE, "First observed workspace"),
+        (2, SECOND_WORKSPACE, "Second observed workspace"),
+    ] {
+        let answer = signed::person_link::create_workspace_on_person_link(
+            &mut socket,
+            signed::ORGANIZATION,
+            workspace,
+            name,
+            serial,
+        )
+        .await?;
+        if serde_json::to_value(&answer)?.get("result") != Some(&json!("created")) {
+            return Err(format!("the owner could not create workspace {workspace}").into());
+        }
+    }
+    Ok(())
 }
 
 #[expect(

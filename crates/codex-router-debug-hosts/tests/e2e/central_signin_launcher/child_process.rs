@@ -37,6 +37,8 @@ pub(super) fn launcher_command(
         .arg(signed::ADMIN_AUDIENCE)
         .arg("--machine-audience")
         .arg(signed::MACHINE_AUDIENCE)
+        .arg("--person-link-audience")
+        .arg(format!("{}/audiences/central-person-link", signed::ISSUER))
         .arg("--public-origin")
         .arg(signed::PUBLIC_ORIGIN)
         .arg("--jwks-url")
@@ -236,6 +238,21 @@ impl LauncherChild {
                 Err("launcher did not return an observation for the addressed organization".into())
             }
         }
+    }
+
+    /// The owner's person link on the private socket, as sign-in forwards it.
+    pub(super) async fn open_owner_person_link(
+        &self,
+        now_seconds: i64,
+    ) -> TestResult<reqwest_websocket::WebSocket> {
+        let owner = signed::Person::owner(signed::ORGANIZATION, now_seconds)?;
+        let bearer = signed::person_link::person_link_bearer(&owner, now_seconds, 100, 140)?;
+        let url = format!(
+            "{}/v1/organizations/{}/person-link",
+            self.base_url,
+            signed::ORGANIZATION
+        );
+        signed::person_link::dial(&self.client, &url, &bearer).await
     }
 
     pub(super) async fn post(

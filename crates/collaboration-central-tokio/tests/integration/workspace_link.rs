@@ -17,6 +17,7 @@ mod person_admission;
 mod person_machine_revocation;
 mod person_revocation_audit_scope;
 mod private_enrollment_invalidation;
+mod private_person_link;
 mod receipt_enrollment_clock;
 mod receipt_frames;
 mod renewal_contract;

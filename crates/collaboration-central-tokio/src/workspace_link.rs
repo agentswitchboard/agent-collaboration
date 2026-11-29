@@ -72,6 +72,18 @@ impl WorkspaceLink {
             .with_state(self.state.clone())
     }
 
+    /// Only the person link, for central's private sign-in socket: sign-in
+    /// forwards a person's admitted upgrade there, so people never reach a
+    /// public listener.
+    pub fn person_link_router(&self) -> Router {
+        Router::new()
+            .route(
+                "/v1/organizations/{organization}/person-link",
+                get(person_socket::upgrade),
+            )
+            .with_state(self.state.clone())
+    }
+
     pub fn begin_shutdown(&self) {
         self.state.stop.cancel();
     }
