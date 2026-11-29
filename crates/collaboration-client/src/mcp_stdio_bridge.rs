@@ -35,6 +35,10 @@ const MAX_IN_FLIGHT: usize = 64;
 /// running before it abandons them.
 pub const EOF_DRAIN: Duration = Duration::from_secs(30);
 
+/// How long one request may wait for the endpoint's answer before it is
+/// answered with an error, so a hung request frees its place in flight.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// How long the bridge waits to connect to the endpoint.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -142,8 +146,7 @@ pub async fn run_mcp_stdio_bridge(
         let read = tokio::select! {
             biased;
             () = lines.closed() => {
-                in_flight.abort_all();
-                return Err(McpStdioBridgeError::ClientStoppedReading);
+                return stop_for_closed_output(in_flight, lines, writer).await;
             }
             read = limited.read_until(b'\n', &mut message) => {
                 read.map_err(McpStdioBridgeError::Input)?
@@ -164,15 +167,42 @@ pub async fn run_mcp_stdio_bridge(
         if text.is_empty() {
             continue;
         }
-        let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
+        // With every place in flight taken, a client that stops reading
+        // still ends the bridge; each hung request frees its place within
+        // REQUEST_TIMEOUT.
+        let permit = tokio::select! {
+            biased;
+            () = lines.closed() => {
+                return stop_for_closed_output(in_flight, lines, writer).await;
+            }
+            permit = Arc::clone(&permits).acquire_owned() => permit,
+        };
+        let Ok(permit) = permit else {
             break;
         };
         let session = Arc::clone(&session);
         let lines = lines.clone();
+        let clock = Arc::clone(&clock);
         let text = text.to_owned();
         in_flight.spawn(async move {
             let _permit = permit;
-            if let Some(reply) = session.forward(&text).await {
+            let reply = match router_clock::timeout(
+                clock.as_ref(),
+                REQUEST_TIMEOUT,
+                session.forward(&text),
+            )
+            .await
+            {
+                Ok(reply) => reply,
+                Err(_) => serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .as_ref()
+                    .and_then(reply::request_id)
+                    .map(|id| {
+                        reply::error_reply(id, "the Router MCP endpoint did not answer in time")
+                    }),
+            };
+            if let Some(reply) = reply {
                 let _client_gone = lines.send(reply).await;
             }
         });
@@ -215,6 +245,21 @@ pub async fn run_mcp_stdio_bridge(
             Err(McpStdioBridgeError::DrainTimedOut)
         }
     }
+}
+
+/// Ends the bridge for a client that stopped reading: every request is
+/// aborted and the writer is stopped and joined, releasing the output.
+async fn stop_for_closed_output(
+    mut in_flight: tokio::task::JoinSet<()>,
+    lines: mpsc::Sender<String>,
+    writer: tokio::task::JoinHandle<Result<(), McpStdioBridgeError>>,
+) -> Result<(), McpStdioBridgeError> {
+    in_flight.abort_all();
+    drop(lines);
+    writer.abort();
+    let _stopped = writer.await;
+    while in_flight.join_next().await.is_some() {}
+    Err(McpStdioBridgeError::ClientStoppedReading)
 }
 
 /// The endpoint one client is carried to, and the protocol version the

@@ -188,3 +188,11 @@ fn no_catalog_or_no_single_allow_once_asks() {
         None
     );
 }
+
+#[test]
+fn a_call_without_raw_input_asks() {
+    let mut call = agy_call("mcp_router-session_endpoints_list");
+    call.fields.raw_input = None;
+
+    assert_eq!(answer(&call), None);
+}

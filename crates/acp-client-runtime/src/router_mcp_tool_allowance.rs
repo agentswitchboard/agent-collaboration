@@ -12,7 +12,7 @@
 //!   from the tools each of those endpoints serves; any other name, suffix or
 //!   server-name prefix asks;
 //! - it has the shape of an MCP call: `kind: other`, no file `locations`, no
-//!   `content`, and `rawInput`, when given, a JSON object of arguments;
+//!   `content`, and `rawInput` a JSON object of arguments (agy always sends one);
 //! - it offers exactly one Allow Once choice.
 //!
 //! What remains: an MCP server the agent was configured with by someone else,
@@ -40,7 +40,7 @@ pub(crate) fn router_mcp_tool_allowance(
         && fields
             .raw_input
             .as_ref()
-            .is_none_or(serde_json::Value::is_object);
+            .is_some_and(serde_json::Value::is_object);
     if !has_mcp_call_shape {
         return None;
     }

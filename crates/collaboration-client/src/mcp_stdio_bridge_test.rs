@@ -665,3 +665,121 @@ async fn a_client_that_stops_reading_during_the_drain_ends_it_without_waiting() 
         "the drain bound was armed first"
     );
 }
+
+/// Writes `count` requests to the `hang` route, then one `tools/list`.
+async fn saturate(client_input: &mut tokio::io::DuplexStream, count: usize) {
+    for id in 0..count {
+        client_input
+            .write_all(
+                format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"hang\"}}\n").as_bytes(),
+            )
+            .await
+            .expect("client writes");
+    }
+    client_input
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"last\",\"method\":\"tools/list\"}\n")
+        .await
+        .expect("client writes");
+}
+
+/// Yields until `count` waits made after `checkpoint` have been polled.
+async fn until_waits_are_armed(clock: &router_clock::ManualClock, checkpoint: usize, count: usize) {
+    while clock
+        .wait_registrations_since(checkpoint)
+        .iter()
+        .filter(|wait| wait.first_polled_at.is_some())
+        .count()
+        < count
+    {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Oracle: Sol Medium — with every place in flight taken by hung requests, a
+/// client that stops reading still ends the bridge. A closed output shows
+/// only when written to, so the hung requests' deadline is what writes.
+#[tokio::test]
+async fn a_saturated_bridge_ends_when_its_client_stops_reading() {
+    // Arrange: 64 hung requests and one more waiting for a place.
+    let (endpoint, received) = serve_stub().await;
+    let clock = Arc::new(router_clock::ManualClock::new(
+        "2026-11-29T00:00:00Z".parse().expect("fixed instant"),
+    ));
+    let checkpoint = clock.wait_checkpoint();
+    let (mut client_input, bridge_input) = duplex(1 << 16);
+    let (bridge_output, client_output) = duplex(1 << 16);
+    let running = tokio::spawn(run_mcp_stdio_bridge(
+        endpoint,
+        ToolSchemaPatterns::AsServed,
+        clock.clone(),
+        bridge_input,
+        bridge_output,
+    ));
+    saturate(&mut client_input, 64).await;
+    until_waits_are_armed(&clock, checkpoint, 64).await;
+    while received.messages.lock().expect("received").len() < 64 {
+        tokio::task::yield_now().await;
+    }
+
+    // Act: the client stops reading; the hung requests reach their deadline.
+    drop(client_output);
+    clock.advance(REQUEST_TIMEOUT).expect("advance");
+    let result = running.await.expect("bridge task");
+
+    // Assert
+    assert!(
+        matches!(result, Err(McpStdioBridgeError::ClientStoppedReading)),
+        "{result:?}"
+    );
+    drop(client_input);
+}
+
+/// Oracle: Sol Medium — hung requests free their places within
+/// REQUEST_TIMEOUT, each answered with an error by its id; the request that
+/// waited is then carried, and the input's end is reached.
+#[tokio::test]
+async fn hung_requests_free_their_places_at_the_request_deadline() {
+    // Arrange
+    let (endpoint, _received) = serve_stub().await;
+    let clock = Arc::new(router_clock::ManualClock::new(
+        "2026-11-29T00:00:00Z".parse().expect("fixed instant"),
+    ));
+    let checkpoint = clock.wait_checkpoint();
+    let (mut client_input, bridge_input) = duplex(1 << 16);
+    let (bridge_output, client_output) = duplex(1 << 20);
+    let running = tokio::spawn(run_mcp_stdio_bridge(
+        endpoint,
+        ToolSchemaPatterns::AsServed,
+        clock.clone(),
+        bridge_input,
+        bridge_output,
+    ));
+    saturate(&mut client_input, 64).await;
+    drop(client_input);
+    until_waits_are_armed(&clock, checkpoint, 64).await;
+
+    // Act: once, the request deadline passes.
+    clock.advance(REQUEST_TIMEOUT).expect("advance");
+    let result = running.await.expect("bridge task");
+
+    // Assert: every request answered once; the waiting one by the endpoint.
+    assert!(result.is_ok(), "{result:?}");
+    let mut lines = BufReader::new(client_output).lines();
+    let mut replies = Vec::new();
+    while let Some(line) = lines.next_line().await.expect("bridge output") {
+        replies.push(serde_json::from_str::<Value>(&line).expect("reply JSON"));
+    }
+    assert_eq!(replies.len(), 65, "{replies:?}");
+    let timed_out = replies
+        .iter()
+        .filter(|reply| {
+            reply["error"]["message"] == "the Router MCP endpoint did not answer in time"
+        })
+        .count();
+    assert_eq!(timed_out, 64);
+    assert!(
+        replies
+            .iter()
+            .any(|reply| reply["id"] == "last" && reply["result"].is_object())
+    );
+}
