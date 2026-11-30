@@ -4,6 +4,7 @@ pub mod approvals;
 mod connection_machine;
 mod error;
 mod fleet_target;
+pub mod workspaces;
 
 pub use error::{
     FleetCredentialError, FleetLoginError, FleetTargetError, PersonLinkError, RefreshUncertainty,

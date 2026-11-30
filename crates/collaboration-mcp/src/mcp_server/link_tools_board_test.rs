@@ -139,6 +139,121 @@ async fn thread_join_refuses_removed_invalid_and_unadmitted_input_before_central
 }
 
 #[tokio::test]
+async fn area_create_is_a_success_only_for_central_s_done_answer() {
+    use switchboard_workspace_ports::workspace_write_tools::Description;
+
+    assert_success_only_for_done(
+        "area_create",
+        json!({"callerSessionId":READER,"workspaceId":WORKSPACE,
+            "name":"Releases","description":"Release coordination","requestId":REQUEST}),
+        &json!({"kind":"done","answer":{"kind":"created",
+            "item":{"kind":"area","id":AREA},"position":4}}),
+        &format!("Created: area {AREA}\nChange: 4"),
+        write(WorkspaceOperation::CreateArea {
+            name: ResourceName::try_from("Releases".to_owned()).unwrap(),
+            description: Description::try_from("Release coordination".to_owned()).unwrap(),
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn area_create_refuses_removed_invalid_and_unadmitted_input_before_central() {
+    let args = json!({"callerSessionId":READER,"workspaceId":WORKSPACE,
+        "name":"Releases","description":"Release coordination","requestId":REQUEST});
+    assert_refused_before_central(
+        "area_create",
+        vec![
+            (
+                with(&args, "protocolVersion", json!(1)),
+                json!({"kind":"removedInput","field":"protocolVersion"}),
+            ),
+            (
+                with(&args, "actingFor", json!("human:owner")),
+                json!({"kind":"removedInput","field":"actingFor"}),
+            ),
+            (without(&args, "name"), json!({"kind":"invalidArguments"})),
+            (
+                with(&args, "name", json!("")),
+                json!({"kind":"invalidArguments"}),
+            ),
+            (
+                with(&args, "description", json!("   ")),
+                json!({"kind":"invalidArguments"}),
+            ),
+            (
+                with(&args, "requestId", json!("not-a-uuid")),
+                json!({"kind":"invalidArguments"}),
+            ),
+            (
+                with(&args, "callerSessionId", json!("someone-else")),
+                json!({"kind":"caller","reason":"unknownSession"}),
+            ),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn project_create_is_a_success_only_for_central_s_done_answer() {
+    use switchboard_workspace_ports::workspace_write_tools::{ActorRef, Description};
+
+    assert_success_only_for_done(
+        "project_create",
+        json!({"callerSessionId":READER,"workspaceId":WORKSPACE,"areaId":AREA,
+            "title":"Release 0.2","description":"Release milestone","lead":{"kind":"me"},"requestId":REQUEST}),
+        &json!({"kind":"done","answer":{"kind":"created",
+            "item":{"kind":"project","id":THREAD},"position":7}}),
+        &format!("Created: project {THREAD}\nChange: 7"),
+        write(WorkspaceOperation::CreateProject {
+            area_id: AREA.parse().unwrap(),
+            title: ResourceName::try_from("Release 0.2".to_owned()).unwrap(),
+            description: Description::try_from("Release milestone".to_owned()).unwrap(),
+            lead: Some(ActorRef::Me),
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn project_create_refuses_removed_invalid_and_unadmitted_input_before_central() {
+    let args = json!({"callerSessionId":READER,"workspaceId":WORKSPACE,"areaId":AREA,
+        "title":"Release 0.2","description":"Release milestone","requestId":REQUEST});
+    assert_refused_before_central(
+        "project_create",
+        vec![
+            (
+                with(&args, "protocolVersion", json!(1)),
+                json!({"kind":"removedInput","field":"protocolVersion"}),
+            ),
+            (
+                with(&args, "actingFor", json!("human:owner")),
+                json!({"kind":"removedInput","field":"actingFor"}),
+            ),
+            (without(&args, "areaId"), json!({"kind":"invalidArguments"})),
+            (without(&args, "title"), json!({"kind":"invalidArguments"})),
+            (
+                with(&args, "title", json!("")),
+                json!({"kind":"invalidArguments"}),
+            ),
+            (
+                with(&args, "description", json!("   ")),
+                json!({"kind":"invalidArguments"}),
+            ),
+            (
+                with(&args, "requestId", json!("not-a-uuid")),
+                json!({"kind":"invalidArguments"}),
+            ),
+            (
+                with(&args, "callerSessionId", json!("someone-else")),
+                json!({"kind":"caller","reason":"unknownSession"}),
+            ),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn area_list_is_a_success_only_for_central_s_done_answer() {
     let page = json!({"kind":"done","answer":{"kind":"page","items":[{"kind":"area","item":{
         "areaId":AREA,"workspaceId":WORKSPACE,"name":"Releases",

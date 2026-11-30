@@ -193,6 +193,94 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
     host.close().await;
 }
 
+#[tokio::test]
+async fn creates_a_workspace_and_surfaces_refusals_on_real_central() {
+    use central_person_link_client::test_support::fixture_signin::ApprovalSignIn;
+    use central_person_link_client::workspaces::{
+        CreateOrganizationWorkspaceRefusal, CreateOrganizationWorkspaceResult,
+        WorkspaceCreateDescription, WorkspaceCreateName,
+    };
+    use collaboration_central_conformance::signin_fixtures::{
+        Person,
+        person_link::{LinkRoute, client_link_bearer},
+    };
+    use collaboration_central_tokio::test_support::start_session_link_fixture;
+
+    let clock = Arc::new(ManualClock::new(
+        chrono::DateTime::from_timestamp(NOW, 0).unwrap(),
+    ));
+    let central = start_session_link_fixture(clock.clone()).await.unwrap();
+    let runtime = central
+        .host
+        .central(&central.organization_id)
+        .await
+        .unwrap();
+    for floor in [
+        json!({"kind":"organization", "organizationId":ORGANIZATION, "revision":3,
+            "state":"active", "permissionPolicyDigest":POLICY}),
+        json!({"kind":"person", "organizationId":ORGANIZATION, "personId":OWNER,
+            "subjectId":OWNER_SUBJECT, "revision":4, "state":"active"}),
+    ] {
+        runtime
+            .deliver_authorization_revision(&serde_json::from_value(floor).unwrap())
+            .await
+            .unwrap();
+    }
+    let signin = ApprovalSignIn::start(clock.clone(), central.origin(), PERSON, move |now, _| {
+        let mut person = Person::owner(ORGANIZATION, now).unwrap();
+        person.second_factor_at = Some(now - 30);
+        client_link_bearer(&person, LinkRoute::Cli, now, 300, 600).unwrap()
+    })
+    .await;
+    let mut client = signin.client();
+
+    let name = WorkspaceCreateName::try_from("Engineering".to_owned()).unwrap();
+    let description =
+        WorkspaceCreateDescription::try_from("Core engineering workspace".to_owned()).unwrap();
+    let created = client
+        .create_workspace(name.clone(), description.clone())
+        .await
+        .unwrap();
+    let CreateOrganizationWorkspaceResult::Created { workspace } = created else {
+        panic!("expected workspace creation to succeed: {created:?}");
+    };
+    assert_eq!(workspace.name.as_str(), "Engineering");
+    assert_eq!(workspace.description.as_str(), "Core engineering workspace");
+
+    let listed = client.list_workspaces().await.unwrap();
+    assert!(
+        listed
+            .iter()
+            .any(|row| row.workspace_id == workspace.workspace_id)
+    );
+
+    let duplicate = client.create_workspace(name, description).await.unwrap();
+    assert_eq!(
+        duplicate,
+        CreateOrganizationWorkspaceResult::Refused {
+            reason: CreateOrganizationWorkspaceRefusal::NameInUse {},
+        }
+    );
+
+    {
+        let evidence = signin.relay.evidence.lock().unwrap();
+        assert_eq!(evidence.workspace_creates.len(), 2);
+        let first_op = &evidence.workspace_creates[0].request.operation_id;
+        let second_op = &evidence.workspace_creates[1].request.operation_id;
+        assert_ne!(first_op, second_op);
+        assert_eq!(
+            uuid::Uuid::parse_str(first_op.as_str())
+                .unwrap()
+                .get_version_num(),
+            7
+        );
+    }
+
+    drop(client);
+    signin.close().await;
+    central.close().await.unwrap();
+}
+
 fn assert_rows(
     rows: &[central_link_protocol::person_link_rpc::OrganizationWorkspace],
     expected: &[String],

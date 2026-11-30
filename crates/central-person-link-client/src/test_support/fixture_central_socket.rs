@@ -1,7 +1,7 @@
 //! Separate Central-side TLS endpoint for observing the client's direct upgrade.
 use super::{
-    ObservedApprovalCall, ObservedRead, TestSignIn, approval_reply_with_fault, header,
-    scripted_approval_reply,
+    ObservedApprovalCall, ObservedRead, ObservedWorkspaceCreate, TestSignIn,
+    approval_reply_with_fault, header, scripted_approval_reply,
 };
 use axum::{
     extract::{
@@ -118,6 +118,15 @@ async fn relay(
                     signin.evidence.lock().unwrap().reads.push(ObservedRead {
                         socket, correlation: correlation_id, request: request.body,
                     });
+                } else if let CentralCall::CreateOrganizationWorkspace(request) = *request {
+                    assert_eq!(request.target.as_str(), signin.person.organization);
+                    signin.evidence.lock().unwrap().workspace_creates.push(
+                        ObservedWorkspaceCreate {
+                            socket,
+                            correlation: correlation_id,
+                            request: request.body,
+                        },
+                    );
                 } else if signin.approval_bearer.is_some()
                     && matches!(*request, CentralCall::ListPersonApprovals(_) | CentralCall::ReadPersonApproval(_) | CentralCall::DecidePersonApproval(_))
                 {

@@ -388,6 +388,148 @@ fn thread_join_submits_one_join_in_the_chosen_role_under_the_right_id(case: hege
     assert_eq!(output.result.succeeded(), success, "{output:?}");
 }
 
+#[hegel::test(test_cases = 100)]
+fn area_create_submits_one_create_area_under_the_right_id(case: hegel::TestCase) {
+    use switchboard_workspace_ports::workspace_write_tools::{
+        AreaCreateArguments, Description, RequiredDescription,
+    };
+
+    // Arrange
+    let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
+    let area: AreaId = draw_id(&case, "019f0000-0000-7000-8020");
+    let name = case.draw(
+        gs::text()
+            .alphabet("abcdefghijklmnopqrstuvwxyz")
+            .min_size(1)
+            .max_size(40),
+    );
+    let description = case.draw(
+        gs::text()
+            .alphabet("abcdefghijklmnopqrstuvwxyz")
+            .min_size(1)
+            .max_size(80),
+    );
+    let requested = draw_requested(&case);
+    let (clock_millis, clock) = draw_clock(&case);
+    let echo: RequestId = draw_id(&case, "019f0000-0000-7000-8008");
+    let mut answers = write_answers(&draw_id(&case, "019f0000-0000-7000-8011"), &echo);
+    answers[0] = (
+        Ok(CentralSubmission::Answered(workspace_reply(
+            json!({"kind":"done","answer":{"kind":"created",
+                "item":{"kind":"area","id":area},"position":5}}),
+        ))),
+        true,
+    );
+    let (answer, success) = pick(&case, answers);
+    let port = Arc::new(FakeCentralToolPort::answering([answer.clone()]));
+    let input = AreaCreateArguments {
+        caller_session_id: CALLER.parse().unwrap(),
+        workspace_id: workspace.clone(),
+        name: ResourceName::try_from(name.clone()).unwrap(),
+        description: RequiredDescription::try_from(description.clone()).unwrap(),
+        request_id: requested.clone(),
+    };
+
+    // Act
+    let output = run(link_tools_at(port.clone(), clock).create_area(input));
+
+    // Assert
+    let (sent, payload) = submitted_write(&port);
+    assert_write_id(&sent, requested.as_ref(), clock_millis);
+    assert_eq!(
+        payload,
+        CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id: Some(sent),
+            workspace_id: Some(workspace),
+            operation: WorkspaceOperation::CreateArea {
+                name: ResourceName::try_from(name).unwrap(),
+                description: Description::try_from(description).unwrap(),
+            },
+        })
+    );
+    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result.succeeded(), success, "{output:?}");
+    if success {
+        assert_eq!(output.text, format!("Created: area {area}\nChange: 5"));
+    }
+}
+
+#[hegel::test(test_cases = 100)]
+fn project_create_submits_one_create_project_in_the_area_under_the_right_id(case: hegel::TestCase) {
+    use switchboard_workspace_ports::workspace_tools::ProjectId;
+    use switchboard_workspace_ports::workspace_write_tools::{
+        ActorRef, Description, ProjectCreateArguments, RequiredDescription,
+    };
+
+    // Arrange
+    let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
+    let area: AreaId = draw_id(&case, "019f0000-0000-7000-8021");
+    let project: ProjectId = draw_id(&case, "019f0000-0000-7000-8022");
+    let title = case.draw(
+        gs::text()
+            .alphabet("abcdefghijklmnopqrstuvwxyz")
+            .min_size(1)
+            .max_size(40),
+    );
+    let description = case.draw(
+        gs::text()
+            .alphabet("abcdefghijklmnopqrstuvwxyz")
+            .min_size(1)
+            .max_size(80),
+    );
+    let lead = case.draw(gs::booleans()).then_some(ActorRef::Me);
+    let requested = draw_requested(&case);
+    let (clock_millis, clock) = draw_clock(&case);
+    let echo: RequestId = draw_id(&case, "019f0000-0000-7000-8008");
+    let mut answers = write_answers(&draw_id(&case, "019f0000-0000-7000-8011"), &echo);
+    answers[0] = (
+        Ok(CentralSubmission::Answered(workspace_reply(
+            json!({"kind":"done","answer":{"kind":"created",
+                "item":{"kind":"project","id":project},"position":6}}),
+        ))),
+        true,
+    );
+    let (answer, success) = pick(&case, answers);
+    let port = Arc::new(FakeCentralToolPort::answering([answer.clone()]));
+    let input = ProjectCreateArguments {
+        caller_session_id: CALLER.parse().unwrap(),
+        workspace_id: workspace.clone(),
+        area_id: area.clone(),
+        title: ResourceName::try_from(title.clone()).unwrap(),
+        description: RequiredDescription::try_from(description.clone()).unwrap(),
+        lead: lead.clone(),
+        request_id: requested.clone(),
+    };
+
+    // Act
+    let output = run(link_tools_at(port.clone(), clock).create_project(input));
+
+    // Assert
+    let (sent, payload) = submitted_write(&port);
+    assert_write_id(&sent, requested.as_ref(), clock_millis);
+    assert_eq!(
+        payload,
+        CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id: Some(sent),
+            workspace_id: Some(workspace),
+            operation: WorkspaceOperation::CreateProject {
+                area_id: area,
+                title: ResourceName::try_from(title).unwrap(),
+                description: Description::try_from(description).unwrap(),
+                lead,
+            },
+        })
+    );
+    assert_eq!(output.result, expected_result(answer));
+    assert_eq!(output.result.succeeded(), success, "{output:?}");
+    if success {
+        assert_eq!(
+            output.text,
+            format!("Created: project {project}\nChange: 6")
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_clock_no_uuidv7_can_hold_refuses_a_write_without_an_id_and_sends_nothing() {
     // Arrange

@@ -5,6 +5,9 @@ use clap::{Args, Parser, Subcommand};
 use collaboration_client::switchboard_workspace_ports::workspace_tools::{
     ProjectId, ProjectShowArguments, WorkspaceId,
 };
+use collaboration_client::switchboard_workspace_ports::workspace_write_tools::{
+    ActorRef, AreaId, ProjectCreateArguments, RequestId, RequiredDescription, ResourceName,
+};
 
 use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToolArguments;
 
@@ -12,10 +15,16 @@ use crate::link_command::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
 
 /// The project commands this build carries; every other `project` subcommand stays retired.
-pub(crate) const PROJECT_COMMANDS: &[LinkCommand] = &[LinkCommand {
-    verb: "show",
-    removed_inputs: ProjectShowArguments::REMOVED_INPUTS,
-}];
+pub(crate) const PROJECT_COMMANDS: &[LinkCommand] = &[
+    LinkCommand {
+        verb: "show",
+        removed_inputs: ProjectShowArguments::REMOVED_INPUTS,
+    },
+    LinkCommand {
+        verb: "create",
+        removed_inputs: ProjectCreateArguments::REMOVED_INPUTS,
+    },
+];
 
 #[derive(Parser)]
 #[command(
@@ -34,6 +43,8 @@ struct ProjectArguments {
 enum ProjectCommand {
     /// Read one project from Central.
     Show(ShowArguments),
+    /// Create one project in an area of a workspace.
+    Create(CreateArguments),
 }
 
 #[derive(Args)]
@@ -41,6 +52,26 @@ struct ShowArguments {
     #[arg(long)]
     workspace_id: WorkspaceId,
     project_id: ProjectId,
+}
+
+#[derive(Args)]
+struct CreateArguments {
+    #[arg(long)]
+    workspace_id: WorkspaceId,
+    /// The area the project belongs to; find it with `area list`.
+    #[arg(long)]
+    area_id: AreaId,
+    #[arg(long, value_parser = parse_resource_name)]
+    title: ResourceName,
+    /// Non-blank description of the project.
+    #[arg(long, value_parser = parse_required_description)]
+    description: RequiredDescription,
+    /// Project lead as JSON (for example {"kind":"me"}); defaults to the calling session.
+    #[arg(long, value_parser = parse_actor_ref)]
+    lead: Option<ActorRef>,
+    /// Your own write ID, for a safe resend within 24 hours.
+    #[arg(long)]
+    request_id: Option<RequestId>,
 }
 
 /// Runs one project command through the collaboration API socket and returns the exit code.
@@ -60,5 +91,30 @@ pub(crate) fn run_project_command(arguments: Vec<OsString>) -> i32 {
             },
             |client, input| async move { client.project_show(input).await },
         ),
+        ProjectCommand::Create(create) => run_link_call(
+            args.options,
+            |caller_session_id| ProjectCreateArguments {
+                caller_session_id,
+                workspace_id: create.workspace_id,
+                area_id: create.area_id,
+                title: create.title,
+                description: create.description,
+                lead: create.lead,
+                request_id: create.request_id,
+            },
+            |client, input| async move { client.project_create(input).await },
+        ),
     }
+}
+
+fn parse_resource_name(value: &str) -> Result<ResourceName, String> {
+    ResourceName::try_from(value.to_owned()).map_err(|error| error.to_string())
+}
+
+fn parse_required_description(value: &str) -> Result<RequiredDescription, String> {
+    RequiredDescription::try_from(value.to_owned()).map_err(|error| error.to_string())
+}
+
+fn parse_actor_ref(value: &str) -> Result<ActorRef, String> {
+    serde_json::from_str(value).map_err(|error| error.to_string())
 }

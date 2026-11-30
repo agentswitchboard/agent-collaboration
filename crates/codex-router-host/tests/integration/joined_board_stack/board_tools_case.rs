@@ -240,5 +240,64 @@ async fn every_board_tool_is_answered_by_real_central_through_the_workspace_endp
         "{}",
         inbox.text
     );
+
+    let created_area = client
+        .area_create(arguments(json!({
+            "callerSessionId":AUTHOR,
+            "workspaceId":workspace,
+            "name":"Platform",
+            "description":"Platform engineering area",
+            "requestId":request(CASE, 9)
+        })))
+        .await
+        .unwrap();
+    let created_area_id = match done(&created_area) {
+        WorkspaceAnswer::Created {
+            item: ItemRef::Area(id),
+            ..
+        } => id.to_string(),
+        other => panic!("area_create did not create an area: {other:?}"),
+    };
+    assert!(
+        first_line(&created_area).starts_with("Created: area "),
+        "{}",
+        created_area.text
+    );
+    let created_project = client
+        .project_create(arguments(json!({
+            "callerSessionId":AUTHOR,
+            "workspaceId":workspace,
+            "areaId":created_area_id,
+            "title":"CLI Ergonomics",
+            "description":"Ship workspace, area, and project create",
+            "requestId":request(CASE, 10)
+        })))
+        .await
+        .unwrap();
+    let created_project_id = match done(&created_project) {
+        WorkspaceAnswer::Created {
+            item: ItemRef::Project(id),
+            ..
+        } => id.to_string(),
+        other => panic!("project_create did not create a project: {other:?}"),
+    };
+    assert!(
+        first_line(&created_project).starts_with("Created: project "),
+        "{}",
+        created_project.text
+    );
+    let created_project_shown = client
+        .project_show(arguments(json!({
+            "callerSessionId":AUTHOR,
+            "workspaceId":workspace,
+            "projectId":created_project_id
+        })))
+        .await
+        .unwrap();
+    assert_eq!(
+        first_line(&created_project_shown),
+        "Project: CLI Ergonomics"
+    );
+
     stack.close().await;
 }

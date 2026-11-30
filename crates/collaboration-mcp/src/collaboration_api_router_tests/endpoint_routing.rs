@@ -55,7 +55,7 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
     // Assert
     assert_eq!(session.len(), 21, "{session:?}");
     assert_eq!(coordination.len(), 3, "{coordination:?}");
-    assert_eq!(workspace.len(), 18, "{workspace:?}");
+    assert_eq!(workspace.len(), 20, "{workspace:?}");
     assert_eq!(
         coordination,
         ["message_inbox", "message_send", "message_status"]
@@ -66,6 +66,8 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
     assert!(session.is_disjoint(&workspace));
     assert!(coordination.is_disjoint(&workspace));
     for name in [
+        "area_create",
+        "project_create",
         "request_status",
         "thread_post",
         "work_trail_add",

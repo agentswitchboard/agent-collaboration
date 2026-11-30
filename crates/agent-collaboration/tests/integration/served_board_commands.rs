@@ -90,6 +90,77 @@ async fn cli_thread_join_sends_the_chosen_role_under_the_given_request_id() {
 }
 
 #[tokio::test]
+async fn cli_area_create_sends_name_and_description_under_the_given_request_id() {
+    use collaboration_client::central_tool_port::Description;
+
+    assert_command_contract(
+        &[
+            "area",
+            "create",
+            "--workspace-id",
+            WORKSPACE,
+            "--name",
+            "Releases",
+            "--description",
+            "Release coordination",
+            "--request-id",
+            REQUEST,
+        ],
+        &json!({"kind":"done","answer":{"kind":"created",
+            "item":{"kind":"area","id":AREA},"position":4}}),
+        &format!("Created: area {AREA}\nChange: 4"),
+        write(WorkspaceOperation::CreateArea {
+            name: ResourceName::try_from("Releases".to_owned()).unwrap(),
+            description: Description::try_from("Release coordination".to_owned()).unwrap(),
+        }),
+        &[
+            ("--protocol-version", RemovedField::ProtocolVersion),
+            ("--acting-for", RemovedField::ActingFor),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn cli_project_create_sends_area_title_description_and_optional_lead_under_the_given_request_id()
+ {
+    use collaboration_client::central_tool_port::{ActorRef, Description};
+
+    assert_command_contract(
+        &[
+            "project",
+            "create",
+            "--workspace-id",
+            WORKSPACE,
+            "--area-id",
+            AREA,
+            "--title",
+            "Release 0.2",
+            "--description",
+            "Release milestone",
+            "--lead",
+            r#"{"kind":"me"}"#,
+            "--request-id",
+            REQUEST,
+        ],
+        &json!({"kind":"done","answer":{"kind":"created",
+            "item":{"kind":"project","id":ITEM},"position":5}}),
+        &format!("Created: project {ITEM}\nChange: 5"),
+        write(WorkspaceOperation::CreateProject {
+            area_id: AREA.parse().unwrap(),
+            title: ResourceName::try_from("Release 0.2".to_owned()).unwrap(),
+            description: Description::try_from("Release milestone".to_owned()).unwrap(),
+            lead: Some(ActorRef::Me),
+        }),
+        &[
+            ("--protocol-version", RemovedField::ProtocolVersion),
+            ("--acting-for", RemovedField::ActingFor),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn cli_area_list_sends_one_list_of_the_workspace_s_areas() {
     assert_command_contract(
         &[

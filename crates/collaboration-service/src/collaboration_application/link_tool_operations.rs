@@ -27,16 +27,19 @@ use switchboard_workspace_ports::workspace_list_tools::{
 use switchboard_workspace_ports::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
 };
+use switchboard_workspace_ports::workspace_write_tools::{
+    AreaCreateArguments, ProjectCreateArguments,
+};
 
 use super::link_answers::{link_tool_output, read_output_with_own_posts};
 use super::message_operations::MessageCallerAdmission;
 use super::request_id_mint::mint_request_id;
 use link_tool_requests::{
-    area_list_request, inbox_acknowledge_request, inbox_fetch_request, post_list_request,
-    post_search_request, post_show_request, project_show_request, thread_create_request,
-    thread_join_request, thread_leave_request, thread_list_request, thread_post_request,
-    thread_resolve_request, thread_show_request, work_trail_add_request, work_trail_show_request,
-    workspace_list_request,
+    area_create_request, area_list_request, inbox_acknowledge_request, inbox_fetch_request,
+    post_list_request, post_search_request, post_show_request, project_create_request,
+    project_show_request, thread_create_request, thread_join_request, thread_leave_request,
+    thread_list_request, thread_post_request, thread_resolve_request, thread_show_request,
+    work_trail_add_request, work_trail_show_request, workspace_list_request,
 };
 use own_pending_posts::{OwnPostsInRead, own_pending_posts};
 
@@ -210,6 +213,26 @@ impl LinkToolOperations {
     pub async fn list_areas(&self, input: AreaListArguments) -> LinkToolOutput {
         let caller = input.caller_session_id.clone();
         self.workspace(caller, area_list_request(input)).await
+    }
+
+    /// `area_create`: one immediate CreateArea in a workspace.
+    pub async fn create_area(&self, input: AreaCreateArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        let requested = input.request_id.clone();
+        self.write(caller, requested, |request_id| {
+            area_create_request(input, request_id)
+        })
+        .await
+    }
+
+    /// `project_create`: one immediate CreateProject in an area of a workspace.
+    pub async fn create_project(&self, input: ProjectCreateArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        let requested = input.request_id.clone();
+        self.write(caller, requested, |request_id| {
+            project_create_request(input, request_id)
+        })
+        .await
     }
 
     /// `thread_post`: one ThreadPost, kept in this Mac's outbox until the next minute mark

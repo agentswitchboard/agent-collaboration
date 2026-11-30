@@ -83,3 +83,95 @@ fn approval_decide_accepts_exactly_one_typed_answer() {
         assert!(parse(&args).is_err(), "accepted invalid choice {flags:?}");
     }
 }
+
+#[test]
+fn workspace_create_parses_target_name_optional_description_and_json_while_keeping_workspaces() {
+    assert_eq!(
+        parse(&["workspaces", "--target", "fleet.json"]).unwrap(),
+        CentralCommand::Workspaces(FleetTargetArguments {
+            target: "fleet.json".into(),
+        })
+    );
+
+    assert_eq!(
+        parse(&[
+            "workspace",
+            "create",
+            "--target",
+            "fleet.json",
+            "--name",
+            "Engineering",
+        ])
+        .unwrap(),
+        CentralCommand::Workspace(WorkspaceCommand::Create(WorkspaceCreateArguments {
+            fleet: FleetTargetArguments {
+                target: "fleet.json".into(),
+            },
+            name: WorkspaceCreateName::try_from("Engineering".to_owned()).unwrap(),
+            description: WorkspaceCreateDescription::try_from(String::new()).unwrap(),
+            json: false,
+        }))
+    );
+
+    assert_eq!(
+        parse(&[
+            "workspace",
+            "create",
+            "--target",
+            "fleet.json",
+            "--name",
+            "Engineering",
+            "--description",
+            "Core engineering workspace",
+            "--json",
+        ])
+        .unwrap(),
+        CentralCommand::Workspace(WorkspaceCommand::Create(WorkspaceCreateArguments {
+            fleet: FleetTargetArguments {
+                target: "fleet.json".into(),
+            },
+            name: WorkspaceCreateName::try_from("Engineering".to_owned()).unwrap(),
+            description: WorkspaceCreateDescription::try_from(
+                "Core engineering workspace".to_owned()
+            )
+            .unwrap(),
+            json: true,
+        }))
+    );
+
+    let oversized_description = "a".repeat(2049);
+    for invalid in [
+        &["workspace", "create", "--target", "fleet.json"][..],
+        &[
+            "workspace",
+            "create",
+            "--target",
+            "fleet.json",
+            "--name",
+            "",
+        ][..],
+        &[
+            "workspace",
+            "create",
+            "--target",
+            "fleet.json",
+            "--name",
+            " untrimmed ",
+        ][..],
+        &[
+            "workspace",
+            "create",
+            "--target",
+            "fleet.json",
+            "--name",
+            "Engineering",
+            "--description",
+            oversized_description.as_str(),
+        ][..],
+    ] {
+        assert!(
+            parse(invalid).is_err(),
+            "accepted invalid workspace create arguments {invalid:?}"
+        );
+    }
+}

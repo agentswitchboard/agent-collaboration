@@ -90,6 +90,11 @@ impl From<RequiredDescription> for String {
         value.0
     }
 }
+impl From<RequiredDescription> for Description {
+    fn from(value: RequiredDescription) -> Self {
+        Self(value.0)
+    }
+}
 impl RequiredDescription {
     #[must_use]
     pub fn as_str(&self) -> &str {

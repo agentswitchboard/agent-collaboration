@@ -4,7 +4,12 @@ use approval_request_protocol::{
 };
 use central_link_protocol::{
     CentralCallReply, LinkCallRefusal,
-    person_link_rpc::{OrganizationWorkspacePage, PersonWorkspacePageLimit},
+    person_link_rpc::{
+        CreateOrganizationWorkspace, CreateOrganizationWorkspaceRefusal,
+        CreateOrganizationWorkspaceResult, CreateOrganizationWorkspaceRpc,
+        OrganizationWorkspacePage, PersonWorkspacePageLimit, WorkspaceCreateDescription,
+        WorkspaceCreateName,
+    },
 };
 use hegel::generators as gs;
 use state_machine_core::{
@@ -33,13 +38,19 @@ fn correlation(serial: u16) -> CorrelationId {
         .unwrap()
 }
 
-fn person_calls() -> [PersonCall; 4] {
+fn person_calls() -> [PersonCall; 5] {
     let request_id: ApprovalRequestId = "019f0000-0000-7000-8000-00000000c813".parse().unwrap();
     [
         PersonCall::ListWorkspaces(ListOrganizationWorkspaces {
             operation_id: "019f0000-0000-7000-8000-00000000c811".parse().unwrap(),
             after: Some("019f0000-0000-7000-8000-00000000c812".parse().unwrap()),
             limit: PersonWorkspacePageLimit::try_from(1).unwrap(),
+        }),
+        PersonCall::CreateWorkspace(CreateOrganizationWorkspace {
+            operation_id: "019f0000-0000-7000-8000-00000000c815".parse().unwrap(),
+            name: WorkspaceCreateName::try_from("Fixture workspace".to_owned()).unwrap(),
+            description: WorkspaceCreateDescription::try_from("Fixture description".to_owned())
+                .unwrap(),
         }),
         PersonCall::ListApprovals(ListPersonApprovals {
             filter: ApprovalListFilter::Waiting,
@@ -72,6 +83,12 @@ fn reply(call: &PersonCall, serial: u16, target: OrganizationId) -> Event {
             body: OrganizationWorkspacePage {
                 workspaces: Vec::new(),
                 next: None,
+            },
+        }),
+        PersonCall::CreateWorkspace(_) => CreateOrganizationWorkspaceRpc::reply(Envelope {
+            target,
+            body: CreateOrganizationWorkspaceResult::Refused {
+                reason: CreateOrganizationWorkspaceRefusal::NameInUse {},
             },
         }),
         PersonCall::ListApprovals(_) => ListPersonApprovalsRpc::reply(Envelope {
@@ -234,13 +251,24 @@ fn check_call_history(
 
 #[test]
 fn decide_rejects_a_correlated_reply_of_another_call_type() {
-    let [workspace_list, approval_list, approval_read, decide] = person_calls();
+    let [
+        workspace_list,
+        workspace_create,
+        approval_list,
+        approval_read,
+        decide,
+    ] = person_calls();
     let state = State::Connected(Some(CallAttempt {
         call: person_call(decide),
         correlation: correlation(1),
     }));
 
-    for call in [workspace_list, approval_list, approval_read] {
+    for call in [
+        workspace_list,
+        workspace_create,
+        approval_list,
+        approval_read,
+    ] {
         let (next, effects) = Machine::transition(&state, reply(&call, 1, organization())).unwrap();
 
         assert!(matches!(next, State::Refused(PersonLinkError::Protocol)));
