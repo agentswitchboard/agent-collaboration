@@ -36,6 +36,8 @@ use crate::{
 
 #[path = "link_driver_calls.rs"]
 mod calls;
+#[path = "link_driver_mac_calls.rs"]
+mod mac_calls;
 #[path = "link_driver_receive.rs"]
 mod receive;
 #[path = "link_driver_registration.rs"]
@@ -577,6 +579,11 @@ where
                 let _ = self.client.closed(attempt);
                 return Ok(());
             }
+            if admitted_lane.mac_calls.try_poll_dropped() {
+                log::debug!("closing Central link after a Mac call handler dropped its answer");
+                self.close(attempt, None);
+                return Ok(());
+            }
             let can_read = admitted_lane.can_read_without_delay();
             if can_read || !admitted_lane.is_admitted() {
                 delivery_stall_at = None;
@@ -659,27 +666,43 @@ where
                 .chain(self.registration.next_deadline())
                 .chain(delivery_stall_at)
                 .min();
-            let calls = (acquiring.is_none()
+            let can_write_work = acquiring.is_none()
                 && admitted_lane.is_registered(attempt)
-                && self.work_write_can_start(self.clock.monotonic_now()))
-            .then_some((&admitted_lane.calls, attempt));
+                && self.work_write_can_start(self.clock.monotonic_now());
+            let can_offer = admitted_lane.can_offer();
+            let read_admission = admitted_lane.read_admission();
+            let calls = can_write_work.then_some((&admitted_lane.calls, attempt));
+            let mac_calls = &mut admitted_lane.mac_calls;
             let input = control
                 .during(async {
                     tokio::select! {
                         biased;
                         () = sleep_if_due(self.clock.as_ref(), deadline) => SocketInput::Timer,
-                        input = next_socket_input(socket, &mut acquiring, &mut lane_owner.commands, admitted_lane.can_offer(), admitted_lane.read_admission(), priority, calls) => input,
+                        input = next_socket_input(
+                            socket,
+                            &mut acquiring,
+                            &mut lane_owner.commands,
+                            can_offer,
+                            read_admission,
+                            priority,
+                            calls,
+                            mac_calls,
+                            can_write_work,
+                        ) => input,
                     }
                 })
                 .await?;
             // Rotate first poll across the effect lanes. A Close already
             // read below ends the attempt before another lane can run.
             priority = match &input {
-                SocketInput::Timer | SocketInput::EventSpace => priority,
+                SocketInput::Timer | SocketInput::EventSpace | SocketInput::MacCallDropped => {
+                    priority
+                }
                 SocketInput::Frame(..) => SocketPriority::AcquireLease,
                 SocketInput::Lease(_) => SocketPriority::AcceptCommand,
                 SocketInput::Command(_) => SocketPriority::AcceptCall,
-                SocketInput::Call => SocketPriority::ReadFrame,
+                SocketInput::Call => SocketPriority::WriteMacCallReply,
+                SocketInput::MacCallReply => SocketPriority::ReadFrame,
             };
             match input {
                 SocketInput::Timer => {}
@@ -808,6 +831,26 @@ where
                         self.close(attempt, None);
                         return Ok(());
                     }
+                }
+                SocketInput::MacCallReply => {
+                    if !self
+                        .write_mac_call_reply(
+                            socket,
+                            control,
+                            admitted_lane,
+                            timing.writes,
+                            delivery_stall_at,
+                        )
+                        .await?
+                    {
+                        self.close(attempt, None);
+                        return Ok(());
+                    }
+                }
+                SocketInput::MacCallDropped => {
+                    log::debug!("closing Central link after a Mac call handler dropped its answer");
+                    self.close(attempt, None);
+                    return Ok(());
                 }
                 SocketInput::Lease(result) => {
                     acquiring = None;

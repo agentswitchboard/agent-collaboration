@@ -6,6 +6,7 @@ use collaboration_central_core::SignInTrustSettings;
 use fleet_contracts::ProvisionOrganization;
 use fleet_contracts::{DeviceLoginDecision, MachineTokenDecision};
 use fleet_identity_protocol::{EnrollmentId, OrganizationId};
+pub use fleet_rpc::CallFailure;
 use reqwest_websocket::{RequestBuilderExt, WebSocket};
 use router_clock::{ManualClock, RuntimeClock};
 use serde_json::json;

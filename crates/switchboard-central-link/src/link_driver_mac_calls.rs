@@ -1,0 +1,100 @@
+//! Writes one Central-to-Mac reply through the same bounded writer as work calls.
+
+use central_link_client::{LinkLocalFault, MacCallResponse, link_frame_write_deadline};
+use central_link_protocol::{DataFrame, LinkFrame, TypedCallResult};
+use futures_util::Sink;
+use router_clock::ClockInstant;
+use tokio_tungstenite::tungstenite::{Error as WebSocketError, Message};
+
+use super::{BindingDriver, Control, Interrupted, bounded_wire_text};
+use crate::{
+    admitted_lane_socket::AdmittedSocketLane,
+    lane_writer::{FrameWrite, SendFence, write_fenced_frame},
+    lease_source::LeaseSource,
+    wire_write_fence::{LinkConnector, WireWriteFence},
+};
+
+impl<Binding, Source, MakeConnector, Connector> BindingDriver<'_, Binding, Source, MakeConnector>
+where
+    Binding: Clone + Eq + Send + Sync,
+    Source: LeaseSource<Binding>,
+    MakeConnector: Fn() -> Connector + Sync,
+    Connector: LinkConnector,
+{
+    pub(super) async fn write_mac_call_reply(
+        &mut self,
+        socket: &mut (impl Sink<Message, Error = WebSocketError> + Unpin),
+        control: &mut Control<'_, Binding>,
+        lane: &mut AdmittedSocketLane<'_>,
+        writes: &WireWriteFence,
+        delivery_stall_at: Option<ClockInstant>,
+    ) -> Result<bool, Interrupted> {
+        let clock = self.clock.clone();
+        let now = clock.monotonic_now();
+        let Some(authority_until) = self.state.renewal_deadline() else {
+            return Ok(false);
+        };
+        let renewal_fence = self.state.next_deadline().unwrap_or(authority_until);
+        if !self.work_write_can_start(now) {
+            return Ok(true);
+        }
+        let Some((correlation_id, response)) = lane.mac_calls.begin_write() else {
+            return Ok(true);
+        };
+        let result = match response {
+            MacCallResponse::Answered(reply) => TypedCallResult::Answered { reply: *reply },
+            MacCallResponse::Refused(reason) => TypedCallResult::Refused { reason },
+        };
+        let frame = LinkFrame::Data(DataFrame::MacCallReply {
+            correlation_id: correlation_id.clone(),
+            result: Box::new(result),
+        });
+        let Ok(wire) = bounded_wire_text(&frame) else {
+            lane.mac_calls.write_not_flushed(&correlation_id);
+            log::debug!("closing Central link after Mac call reply exceeded frame limits");
+            return Ok(false);
+        };
+        let write_until = link_frame_write_deadline(now);
+        let fence = SendFence {
+            send_before: write_until.min(authority_until).min(renewal_fence),
+            authority_until: authority_until.min(renewal_fence),
+            write_until,
+        };
+        let stalled = lane.wait_for_delivery_stall(clock.as_ref(), delivery_stall_at);
+        let writing = lane.keeping_reply_deadline(
+            clock.as_ref(),
+            control.during(write_fenced_frame(
+                socket,
+                wire,
+                fence,
+                clock.as_ref(),
+                writes,
+            )),
+        );
+        let result = tokio::select! {
+            biased;
+            () = stalled => None,
+            result = writing => Some(result),
+        };
+        match result {
+            None => {
+                lane.mac_calls.write_not_flushed(&correlation_id);
+                lane.mark_local_fault(LinkLocalFault::DeliveryConsumerStalled);
+                Ok(false)
+            }
+            Some(Err(interrupted)) => {
+                lane.mac_calls.write_not_flushed(&correlation_id);
+                Err(interrupted)
+            }
+            Some(Ok(FrameWrite::Flushed)) => {
+                lane.mac_calls.write_flushed(&correlation_id);
+                Ok(true)
+            }
+            Some(Ok(_)) => {
+                lane.mac_calls.write_not_flushed(&correlation_id);
+                log::debug!("closing Central link after Mac call reply was not flushed");
+                Ok(false)
+            }
+        }
+    }
+}

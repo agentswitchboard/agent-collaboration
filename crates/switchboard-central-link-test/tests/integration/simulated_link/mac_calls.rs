@@ -1,0 +1,256 @@
+use std::time::Duration;
+
+use central_link_client::{
+    CorrelatedStatusReply, LinkLaneDisposition, MacCallAnswerError, ReadyLinkLane,
+    RequestStatusCommand,
+};
+use central_link_protocol::{
+    CorrelationId, DataFrame, HandledMacCalls, LinkFrame, MacCall, MacCallKind, MacCallReply,
+    RequestScope, RequestStatusAnswer, RequestStatusQuery, TypedCallResult,
+    approval_rpc::{ApprovalHolderTarget, DeliverEndingReply, DeliverEndingRpc},
+};
+use collaboration_central_tokio::test_support::CallFailure;
+use router_clock::RuntimeClock;
+use serde_json::json;
+use workspace_ids::{MachineId, RouterRunId};
+
+use super::{
+    MACHINE_LINK_FIXTURE_MACHINE, SimulatedLink, run_link_case, run_link_case_with_handled_calls,
+};
+
+const DIGEST: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+fn handled_endings() -> HandledMacCalls {
+    HandledMacCalls::try_from(vec![MacCallKind::DeliverEnding]).unwrap()
+}
+
+fn holder_target(link: &SimulatedLink, run: &RouterRunId) -> ApprovalHolderTarget {
+    ApprovalHolderTarget {
+        organization_id: link.central.organization_id.clone(),
+        machine_id: MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
+        enrollment_id: link.central.enrollment_id.clone(),
+        router_run: run.clone(),
+    }
+}
+
+fn ending_envelope_value(target: &ApprovalHolderTarget, request_id: &str) -> serde_json::Value {
+    json!({
+        "target": target,
+        "body": {
+            "requestId": request_id,
+            "contentsDigest": DIGEST,
+            "ending": {"kind": "providerApproval", "ending": {"kind": "timedOut"}}
+        }
+    })
+}
+
+async fn wait_registered_run(link: &SimulatedLink) -> RouterRunId {
+    link.lane
+        .watch_registered()
+        .wait_for(|registered| {
+            registered.as_ref().is_some_and(|registered| {
+                registered.admitted().connection == link.admission.connection
+            })
+        })
+        .await
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .router_run()
+        .clone()
+}
+
+async fn ordinary_status_exchange(link: &SimulatedLink, corr_hex: &str) {
+    let correlation_id: CorrelationId = corr_hex.parse().unwrap();
+    let outcome = link
+        .lane
+        .request_status(RequestStatusCommand {
+            connection: link.admission.connection.clone(),
+            send_before: link.clock.monotonic_now().after(Duration::from_secs(5)),
+            correlation_id: correlation_id.clone(),
+            caller: serde_json::from_value(json!({
+                "kind": "session",
+                "value": {"machineId": MACHINE_LINK_FIXTURE_MACHINE, "sessionId": "fixture-mac-calls"}
+            }))
+            .unwrap(),
+            query: RequestStatusQuery {
+                request_id: "01890f2e-7b4c-7cc0-98c4-0000000000f2".parse().unwrap(),
+                scope: RequestScope::Organization,
+            },
+        })
+        .await;
+    assert!(
+        matches!(
+            &outcome,
+            LinkLaneDisposition::Answered {
+                reply: CorrelatedStatusReply { correlation_id: actual, result }, ..
+            } if actual == &correlation_id && **result == RequestStatusAnswer::NotFound
+        ),
+        "real Central must answer the ordinary request on the replacement socket: {outcome:?}"
+    );
+}
+
+#[test]
+fn real_central_delivers_ending_and_mac_answers_on_registered_link() {
+    run_link_case_with_handled_calls(handled_endings(), |link| async move {
+        let run = wait_registered_run(&link).await;
+        let machine: MachineId = MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap();
+        let target = holder_target(&link, &run);
+        let request = serde_json::from_value(ending_envelope_value(
+            &target,
+            "01890f2e-7b4c-7cc0-98c4-0000000000c1",
+        ))
+        .unwrap();
+
+        let mac_calls = link.lane.mac_calls();
+        let central_call = tokio::spawn({
+            let host = link.central.host.clone();
+            let org = link.central.organization_id.clone();
+            async move {
+                host.fixture_call_machine::<DeliverEndingRpc>(&org, &machine, request)
+                    .await
+            }
+        });
+
+        let incoming = mac_calls.next_call().await.unwrap();
+        assert_eq!(incoming.connection.router_run(), &run);
+        let MacCall::DeliverEnding(envelope) = *incoming.request else {
+            panic!("expected DeliverEnding from real Central");
+        };
+        assert_eq!(envelope.target, target);
+        incoming
+            .answer
+            .answer(MacCallReply::deliver_ending(
+                envelope.target,
+                DeliverEndingReply::Received {},
+            ))
+            .unwrap();
+
+        let outcome = central_call.await.unwrap();
+        assert!(
+            matches!(
+                outcome,
+                Ok(TypedCallResult::Answered { ref reply })
+                    if reply.target == target && reply.body == DeliverEndingReply::Received {}
+            ),
+            "real Central must observe the typed DeliverEndingReply: {outcome:?}"
+        );
+        link.close().await;
+    });
+}
+
+#[test]
+fn cut_after_handler_acted_reports_answer_lost_and_writes_no_late_reply_on_replacement() {
+    run_link_case_with_handled_calls(handled_endings(), |mut link| async move {
+        let first_run = wait_registered_run(&link).await;
+        let machine: MachineId = MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap();
+        let target = holder_target(&link, &first_run);
+        let request = serde_json::from_value(ending_envelope_value(
+            &target,
+            "01890f2e-7b4c-7cc0-98c4-0000000000c2",
+        ))
+        .unwrap();
+
+        let mac_calls = link.lane.mac_calls();
+        let central_call = tokio::spawn({
+            let host = link.central.host.clone();
+            let org = link.central.organization_id.clone();
+            async move {
+                host.fixture_call_machine::<DeliverEndingRpc>(&org, &machine, request)
+                    .await
+            }
+        });
+
+        // Handler receives the call, records its effect, and holds the answer across the cut
+        let mut incoming = mac_calls.next_call().await.unwrap();
+        let MacCall::DeliverEnding(envelope) = *incoming.request else {
+            panic!("expected DeliverEnding from real Central");
+        };
+        let original_call_port = link
+            .network
+            .frames()
+            .iter()
+            .find(|entry| matches!(entry.frame, LinkFrame::Data(DataFrame::CallMac { .. })))
+            .expect("the CallMac frame must have crossed simulated TCP")
+            .connection_port;
+
+        // Cut the connection before Central's 5-second timeout
+        link.reset_socket().await;
+        let outcome = central_call.await.unwrap();
+        assert!(
+            matches!(outcome, Err(CallFailure::AnswerLost)),
+            "Central must record AnswerLost when cut after frame write: {outcome:?}"
+        );
+
+        // Late answer from the handler is refused locally and cannot cross to any later connection
+        incoming.answer.closed().await;
+        assert!(!incoming.answer.is_connection_open());
+        assert_eq!(
+            incoming.answer.answer(MacCallReply::deliver_ending(
+                envelope.target,
+                DeliverEndingReply::Received {},
+            )),
+            Err(MacCallAnswerError::ConnectionClosed)
+        );
+
+        // Replacement socket registers the same run, handles an ordinary exchange, and carries zero MacCallReply
+        link.reconnect().await;
+        let second_run = wait_registered_run(&link).await;
+        assert_eq!(second_run, first_run);
+        ordinary_status_exchange(&link, "01890f2e-7b4c-7cc0-98c4-0000000000c3").await;
+
+        let leaked_replies: Vec<_> = link
+            .network
+            .frames()
+            .into_iter()
+            .filter(|entry| {
+                entry.connection_port != original_call_port
+                    && matches!(entry.frame, LinkFrame::Data(DataFrame::MacCallReply { .. }))
+            })
+            .collect();
+        assert!(
+            leaked_replies.is_empty(),
+            "no late MacCallReply may appear on the replacement connection: {leaked_replies:?}"
+        );
+        link.close().await;
+    });
+}
+
+#[test]
+fn unannounced_ending_is_refused_by_real_central_without_sending_a_frame() {
+    run_link_case(|link| async move {
+        let run = wait_registered_run(&link).await;
+        let machine: MachineId = MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap();
+        let target = holder_target(&link, &run);
+        let request = serde_json::from_value(ending_envelope_value(
+            &target,
+            "01890f2e-7b4c-7cc0-98c4-0000000000c4",
+        ))
+        .unwrap();
+
+        let outcome = link
+            .central
+            .host
+            .fixture_call_machine::<DeliverEndingRpc>(
+                &link.central.organization_id,
+                &machine,
+                request,
+            )
+            .await;
+        assert!(
+            matches!(outcome, Err(CallFailure::NeverReached)),
+            "Central must refuse to send an unannounced call kind: {outcome:?}"
+        );
+        let sent_calls: Vec<_> = link
+            .network
+            .frames()
+            .into_iter()
+            .filter(|entry| matches!(entry.frame, LinkFrame::Data(DataFrame::CallMac { .. })))
+            .collect();
+        assert!(
+            sent_calls.is_empty(),
+            "no CallMac frame may be sent for an unannounced kind: {sent_calls:?}"
+        );
+        link.close().await;
+    });
+}

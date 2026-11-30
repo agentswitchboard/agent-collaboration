@@ -20,7 +20,7 @@ use switchboard_central_link::{
     DialAddress,
     lease_source::{LeaseFailure, LeaseFuture, LeaseSource, LinkLease},
     link_driver::{DriverSettings, LinkDriver},
-    link_lane::{LinkLaneHandle, link_lane_channel},
+    link_lane::{HandledMacCalls, LinkLaneHandle, link_lane_channel_with_handled_calls},
     link_policy::{LeaseVersion, LeaseWindow, LinkStatus},
 };
 use tokio::{
@@ -40,6 +40,7 @@ use self::{
 
 pub(super) mod central_receive;
 mod custody_cases;
+mod mac_calls;
 mod mac_capabilities;
 mod machine_identity_case;
 mod packet_flight;
@@ -145,9 +146,28 @@ impl SimulatedLink {
         network: PacketFlight,
         central: Arc<MachineLinkFixture>,
     ) -> Self {
+        Self::start_with_handled_calls(clock, network, central, HandledMacCalls::default()).await
+    }
+
+    async fn start_with_handled_calls(
+        clock: Arc<ManualClock>,
+        network: PacketFlight,
+        central: Arc<MachineLinkFixture>,
+        handled_calls: HandledMacCalls,
+    ) -> Self {
         let machine = MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap();
         let token = central.token.clone();
-        Self::start_enrolled(clock, network, central, machine, token, None).await
+        Self::start_enrolled_with_options(
+            clock,
+            network,
+            central,
+            machine,
+            token,
+            None,
+            None,
+            handled_calls,
+        )
+        .await
     }
 
     async fn start_enrolled(
@@ -173,6 +193,33 @@ impl SimulatedLink {
         prior_run: Option<RouterRunId>,
         sent: Option<SocketFrameTrace>,
     ) -> Self {
+        Self::start_enrolled_with_options(
+            clock,
+            network,
+            central,
+            machine,
+            token,
+            prior_run,
+            sent,
+            HandledMacCalls::default(),
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Test harness helper plumbing explicit fixture controls."
+    )]
+    async fn start_enrolled_with_options(
+        clock: Arc<ManualClock>,
+        network: PacketFlight,
+        central: Arc<MachineLinkFixture>,
+        machine: MachineId,
+        token: String,
+        prior_run: Option<RouterRunId>,
+        sent: Option<SocketFrameTrace>,
+        handled_calls: HandledMacCalls,
+    ) -> Self {
         let address = format!(
             "ws://127.0.0.1:{LINK_PORT}/v1/organizations/{}/link",
             central.organization_id.as_str(),
@@ -183,7 +230,7 @@ impl SimulatedLink {
         });
         let (shutdown, shutdown_rx) = watch::channel(false);
         let (status, link_status) = watch::channel(LinkStatus::NotEnrolled);
-        let (lane, owner) = link_lane_channel();
+        let (lane, owner) = link_lane_channel_with_handled_calls(handled_calls);
         let (breaker, mut socket_breakers) = mpsc::unbounded_channel();
         let (dial_finished, mut dial_results) = mpsc::unbounded_channel();
         let driver_clock = Arc::new(ObservedClock::new(clock.clone()));
@@ -571,6 +618,24 @@ where
     Running: Future<Output = ()> + 'static,
 {
     run_link_case_with_network(PacketFlight::new(), case);
+}
+
+fn run_link_case_with_handled_calls<Case, Running>(handled_calls: HandledMacCalls, case: Case)
+where
+    Case: FnOnce(SimulatedLink) -> Running + 'static,
+    Running: Future<Output = ()> + 'static,
+{
+    run_native_central_case(
+        PacketFlight::new(),
+        None,
+        |clock, network, fixture| async move {
+            case(
+                SimulatedLink::start_with_handled_calls(clock, network, fixture, handled_calls)
+                    .await,
+            )
+            .await;
+        },
+    );
 }
 
 fn run_link_case_with_network<Case, Running>(network: PacketFlight, case: Case)

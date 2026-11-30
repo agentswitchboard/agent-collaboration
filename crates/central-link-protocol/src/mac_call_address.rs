@@ -46,6 +46,21 @@ impl MacCallAddress {
         }
     }
 
+    /// Check the target fields owned by the Mac link: this machine and, for an
+    /// ending, the Router run registered on this connection.
+    #[must_use]
+    pub fn matches_mac_and_run(&self, machine: &MachineId, run: &RouterRunId) -> bool {
+        if self.machine_id() != machine {
+            return false;
+        }
+        match self {
+            Self::DeliverEnding(target) => &target.router_run == run,
+            Self::ApprovalNotice(_) => true,
+            #[cfg(any(test, feature = "test-support"))]
+            Self::MacProbe(_) => true,
+        }
+    }
+
     /// Revalidate this address against the current physical socket before writing.
     pub fn permits(
         &self,

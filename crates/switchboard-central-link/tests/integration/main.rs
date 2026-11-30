@@ -22,7 +22,7 @@ use switchboard_central_link::{
     DialAddress,
     lease_source::{LeaseFailure, LeaseFuture, LeaseSource, LinkLease},
     link_driver::{DriverSettings, LinkDriver},
-    link_lane::{LinkLaneHandle, link_lane_channel},
+    link_lane::{LinkLaneHandle, link_lane_channel_with_handled_calls},
     link_policy::{LeaseVersion, LeaseWindow, LinkStatus},
 };
 use tokio::{
@@ -44,6 +44,7 @@ mod admitted_commands;
 mod central_calls;
 mod credential_diagnostics;
 mod lease_boundaries;
+mod mac_calls;
 mod mac_capabilities;
 mod registered_commands;
 mod renewal_endings;
@@ -151,6 +152,13 @@ impl Fixture {
     }
 
     async fn with_initial_lease(initial_gate: Option<InitialLeaseGate>) -> Self {
+        Self::with_handled_calls(HandledMacCalls::default(), initial_gate).await
+    }
+
+    async fn with_handled_calls(
+        handled_calls: HandledMacCalls,
+        initial_gate: Option<InitialLeaseGate>,
+    ) -> Self {
         let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dial = DialAddress::test_loopback(&format!(
@@ -165,7 +173,7 @@ impl Fixture {
         let (status_tx, status) = watch::channel(LinkStatus::NotEnrolled);
         let (acquired_tx, acquired) = mpsc::unbounded_channel();
         let (ended_tx, ended) = mpsc::unbounded_channel();
-        let (lane_handle, lane) = link_lane_channel();
+        let (lane_handle, lane) = link_lane_channel_with_handled_calls(handled_calls);
         let mut driver = Box::pin(
             LinkDriver {
                 machine_id: machine(),
@@ -219,16 +227,30 @@ async fn send_welcome(socket: &mut WebSocketStream<TcpStream>) {
 }
 
 async fn welcome(socket: &mut WebSocketStream<TcpStream>) {
-    welcome_before_registration(socket).await;
+    welcome_expecting_capabilities(socket, HandledMacCalls::default()).await;
+}
+
+async fn welcome_expecting_capabilities(
+    socket: &mut WebSocketStream<TcpStream>,
+    expected: HandledMacCalls,
+) {
+    welcome_before_registration_expecting(socket, expected).await;
     acknowledge_registration(socket).await;
 }
 
 async fn welcome_before_registration(socket: &mut WebSocketStream<TcpStream>) {
+    welcome_before_registration_expecting(socket, HandledMacCalls::default()).await;
+}
+
+async fn welcome_before_registration_expecting(
+    socket: &mut WebSocketStream<TcpStream>,
+    expected: HandledMacCalls,
+) {
     send_welcome(socket).await;
     assert_eq!(
         decode_text(&text(socket).await, FrameDirection::ToCentral).unwrap(),
         LinkFrame::Data(DataFrame::MacCapabilities(MacCapabilities {
-            handled_calls: HandledMacCalls::default(),
+            handled_calls: expected,
         }))
     );
 }
