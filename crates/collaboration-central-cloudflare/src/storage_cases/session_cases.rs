@@ -4,8 +4,9 @@ use central_engine_model::{Context, IdSource};
 use central_link_call_composition::{OrganizationLoan, OrganizationLoanFailure};
 use chrono::{DateTime, SecondsFormat};
 use fleet_actor_identity::{
-    LiveSessionFacts, SessionAvailability, SessionCallOutcome, SessionLookupScope,
-    SessionSecretSource, SessionService, SessionServiceError,
+    ListSessionsRequest, LiveSessionFacts, RevokeSessionTarget, SessionAvailability,
+    SessionCallOutcome, SessionLookupScope, SessionSecretSource, SessionService,
+    SessionServiceError,
 };
 use fleet_approvals::{
     ActorApprovalSessionFacts, ApprovalEnrollment, ApprovalRouting, ApprovalSession,
@@ -27,9 +28,12 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use worker::{Response, Result, Storage};
-use workspace_ids::{CentralSessionId, MachineId};
+use workspace_ids::{CentralSessionId, MachineId, SessionRef};
 
 use crate::statement_store::WorkerExecutorLender;
+
+#[path = "session_list_cases.rs"]
+mod session_list_cases;
 
 const FIXED_TIME: &str = "2026-11-22T10:00:00.000Z";
 const ADDRESS_QUERY: &str =
@@ -89,6 +93,39 @@ enum SessionCommand {
     FailDelegateInsert,
     FailSessionUpdate,
     ClearFailures,
+    Revoke {
+        requested_organization: OrganizationId,
+        target: RevokeSessionTarget,
+    },
+    LookupById {
+        requested_organization: OrganizationId,
+        session_id: CentralSessionId,
+    },
+    LookupByAddress {
+        requested_organization: OrganizationId,
+        address: SessionRef,
+    },
+    ListSessions {
+        requested_organization: OrganizationId,
+        request: ListSessionsRequest,
+    },
+    AddMachine {
+        machine_id: MachineId,
+        enrollment_id: EnrollmentId,
+        request_id: String,
+    },
+    SeedOldSession {
+        session_id: CentralSessionId,
+        operation_id: String,
+        harness_session_id: String,
+        bound_at: String,
+        reserved_until: String,
+    },
+    SeedListBudget {
+        other_machine_id: MachineId,
+        other_enrollment_id: EnrollmentId,
+    },
+    DropListIndexes,
 }
 
 struct HeldSessionId(uuid::Uuid);
@@ -337,6 +374,88 @@ async fn apply_command(
                 .execute(transaction)
                 .await?;
             Ok(json!({ "cleared": true }))
+        }
+        SessionCommand::Revoke {
+            requested_organization,
+            target,
+        } => Ok(call_reply(
+            SessionService::in_transaction(&mut lender)
+                .revoke(&requested_organization, target, &mut context)
+                .await?,
+        )),
+        SessionCommand::LookupById {
+            requested_organization,
+            session_id,
+        } => {
+            let record = SessionService::in_transaction(&mut lender)
+                .lookup_bound_session_by_id(&requested_organization, &session_id, now)
+                .await
+                .map_err(SessionServiceError::from)?;
+            Ok(record.map_or(Value::Null, session_list_cases::bound_session_json))
+        }
+        SessionCommand::LookupByAddress {
+            requested_organization,
+            address,
+        } => {
+            let record = SessionService::in_transaction(&mut lender)
+                .lookup_bound_session_by_address(&requested_organization, &address, now)
+                .await
+                .map_err(SessionServiceError::from)?;
+            Ok(record.map_or(Value::Null, session_list_cases::bound_session_json))
+        }
+        SessionCommand::ListSessions {
+            requested_organization,
+            request,
+        } => {
+            let outcome = SessionService::in_transaction(&mut lender)
+                .list_sessions(&requested_organization, request, now)
+                .await;
+            Ok(session_list_cases::list_page_json(outcome))
+        }
+        SessionCommand::AddMachine {
+            machine_id,
+            enrollment_id,
+            request_id,
+        } => {
+            session_list_cases::add_machine(transaction, &machine_id, &enrollment_id, &request_id)
+                .await?;
+            Ok(json!({ "added": true }))
+        }
+        SessionCommand::SeedOldSession {
+            session_id,
+            operation_id,
+            harness_session_id,
+            bound_at,
+            reserved_until,
+        } => {
+            session_list_cases::seed_old_session(
+                transaction,
+                &caller,
+                &session_id,
+                &operation_id,
+                &harness_session_id,
+                &bound_at,
+                &reserved_until,
+            )
+            .await?;
+            Ok(json!({ "seededOld": true }))
+        }
+        SessionCommand::SeedListBudget {
+            other_machine_id,
+            other_enrollment_id,
+        } => {
+            session_list_cases::seed_list_budget(
+                transaction,
+                &caller,
+                &other_machine_id,
+                &other_enrollment_id,
+            )
+            .await?;
+            Ok(json!({ "seededBudget": true }))
+        }
+        SessionCommand::DropListIndexes => {
+            session_list_cases::drop_list_indexes(transaction).await?;
+            Ok(json!({ "dropped": true }))
         }
     }
 }

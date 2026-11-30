@@ -4,9 +4,10 @@ use fleet_identity_protocol::{
     CreateSessionRefusal, EndedSessionCause, NewAbandonmentCause, NewEndSettlement, SessionTime,
 };
 use hegel::generators as gs;
-use workspace_ids::{CentralSessionId, SessionRef};
+use workspace_ids::{CentralSessionId, MachineId, SessionRef};
 
 use super::*;
+use crate::RevokeSessionReply;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Reservation {
@@ -61,6 +62,10 @@ enum Ledger {
 
 fn session_identity() -> CentralSessionId {
     "019ac1b0-0000-7000-8000-000000000002".parse().unwrap()
+}
+
+fn machine_identity() -> MachineId {
+    "019ac1b0-0000-7000-8000-000000000003".parse().unwrap()
 }
 
 fn timestamp(millis: i64) -> SessionTime {
@@ -249,6 +254,40 @@ impl Ledger {
                 };
                 SessionReceipt::End(reply)
             }
+            Action::Revoke => {
+                let reply = match effective {
+                    Self::Missing => RevokeSessionReply::NoSuchSession {},
+                    Self::Reserved(saved) => {
+                        *self = Self::Abandoned(saved, AbandonedSessionCause::Revoked {}, now);
+                        RevokeSessionReply::Settled {
+                            session_id: session_identity(),
+                            machine_id: machine_identity(),
+                            settlement: SessionSettlement::Abandoned {
+                                cause: AbandonedSessionCause::Revoked {},
+                                time: timestamp(now),
+                            },
+                        }
+                    }
+                    Self::Active(saved, address, bound) => {
+                        *self =
+                            Self::Ended(saved, address, bound, EndedSessionCause::Revoked {}, now);
+                        RevokeSessionReply::Settled {
+                            session_id: session_identity(),
+                            machine_id: machine_identity(),
+                            settlement: SessionSettlement::Ended {
+                                cause: EndedSessionCause::Revoked {},
+                                time: timestamp(now),
+                            },
+                        }
+                    }
+                    Self::Abandoned(..) | Self::Ended(..) => {
+                        let settlement = effective.settlement().unwrap();
+                        *self = effective;
+                        RevokeSessionReply::AlreadySettled { settlement }
+                    }
+                };
+                SessionReceipt::Revoke(reply)
+            }
         }
     }
 
@@ -318,6 +357,7 @@ enum Action {
         taken: bool,
     },
     End(EndTarget),
+    Revoke,
 }
 
 impl Action {
@@ -359,6 +399,7 @@ impl Action {
                 EndTarget::Central => None,
                 EndTarget::Operation(content) => Some(content.digest()),
             }),
+            Self::Revoke => SessionEvent::Revoke,
         }
     }
 }
@@ -423,7 +464,7 @@ fn histories_match_the_independent_start_ledger(case: hegel::TestCase) {
             enrollment_end = Some(now);
         }
         let attempt = case.draw(gs::integers::<u8>().min_value(1).max_value(4));
-        let action = match case.draw(gs::integers::<u8>().max_value(10)) {
+        let action = match case.draw(gs::integers::<u8>().max_value(11)) {
             0..=2 => Action::Create {
                 attempt,
                 content: Content::Original,
@@ -437,9 +478,10 @@ fn histories_match_the_independent_start_ledger(case: hegel::TestCase) {
             6 => Action::End(EndTarget::Central),
             7 => Action::End(EndTarget::Operation(Content::Original)),
             8 => Action::End(EndTarget::Operation(Content::Changed)),
+            9 => Action::Revoke,
             index => Action::Bind {
                 attempt,
-                address: if index == 9 {
+                address: if index == 10 {
                     Address::First
                 } else {
                     Address::Second

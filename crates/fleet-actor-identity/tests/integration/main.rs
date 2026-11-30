@@ -7,7 +7,11 @@ mod fixtures;
 #[cfg(test)]
 mod lifecycle;
 #[cfg(test)]
+mod owner_revoke;
+#[cfg(test)]
 mod query_budgets;
+#[cfg(test)]
+mod session_list;
 #[cfg(test)]
 mod storage_guards;
 

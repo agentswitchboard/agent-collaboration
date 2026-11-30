@@ -372,3 +372,6 @@ fn store_error(error: sqlx_core::error::Error) -> StoreFailure {
         _ => StoreFailure::Unavailable,
     }
 }
+
+#[path = "session_list_repository.rs"]
+mod session_list_repository;

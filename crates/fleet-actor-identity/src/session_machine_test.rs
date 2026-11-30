@@ -157,6 +157,7 @@ fn samples_witness_each_declared_transition_and_only_declared_transitions() {
         end(None),
         end(Some(digest)),
         end(Some(conflicting_digest())),
+        SessionEvent::Revoke,
     ];
     let states = [SessionState::Missing, reserved, active, abandoned, ended];
     let mut cases = Vec::new();

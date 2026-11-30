@@ -11,8 +11,8 @@ use fleet_identity_protocol::{
 use workspace_ids::{SessionId, SessionRef};
 
 use crate::{
-    AddressAvailability, BoundSession, NewSessionAdmission, ReservedSession, SessionApply,
-    SessionCreatorAdmission, SessionEndIdentity, SessionEvent, SessionMachineRefusal,
+    AddressAvailability, BoundSession, NewSessionAdmission, ReservedSession, RevokeSessionReply,
+    SessionApply, SessionCreatorAdmission, SessionEndIdentity, SessionEvent, SessionMachineRefusal,
     SessionReceipt, SessionSecretHash, SessionState,
 };
 
@@ -75,6 +75,7 @@ impl Machine for SessionLifecycle {
             SessionEvent::End { by, cause } => {
                 end(state, &by, cause, now, apply.enrollment_ended_at)
             }
+            SessionEvent::Revoke => revoke(state, now, apply.enrollment_ended_at),
         }
     }
 
@@ -355,6 +356,71 @@ fn end(
             settlement,
         })],
     ))
+}
+
+fn revoke(
+    state: &SessionState,
+    now: EngineTime,
+    enrollment_ended_at: Option<EngineTime>,
+) -> SessionChange {
+    let effective = state.read_at(now, enrollment_ended_at);
+    if let Some(settlement) = settlement_of(&effective)? {
+        return Ok((
+            effective,
+            vec![SessionReceipt::Revoke(RevokeSessionReply::AlreadySettled {
+                settlement,
+            })],
+        ));
+    }
+    match effective {
+        SessionState::Missing => unchanged(
+            state,
+            SessionReceipt::Revoke(RevokeSessionReply::NoSuchSession {}),
+        ),
+        SessionState::Reserved(reserved) => {
+            let session_id = reserved.reservation.session_id.clone();
+            let machine_id = reserved.reservation.machine_id.clone();
+            let settlement = SessionSettlement::Abandoned {
+                cause: AbandonedSessionCause::Revoked {},
+                time: wire_time(now)?,
+            };
+            Ok((
+                SessionState::Abandoned {
+                    reserved,
+                    cause: AbandonedSessionCause::Revoked {},
+                    at: now,
+                },
+                vec![SessionReceipt::Revoke(RevokeSessionReply::Settled {
+                    session_id,
+                    machine_id,
+                    settlement,
+                })],
+            ))
+        }
+        SessionState::Active(bound) => {
+            let session_id = bound.reserved.reservation.session_id.clone();
+            let machine_id = bound.reserved.reservation.machine_id.clone();
+            let settlement = SessionSettlement::Ended {
+                cause: EndedSessionCause::Revoked {},
+                time: wire_time(now)?,
+            };
+            Ok((
+                SessionState::Ended {
+                    bound,
+                    cause: EndedSessionCause::Revoked {},
+                    at: now,
+                },
+                vec![SessionReceipt::Revoke(RevokeSessionReply::Settled {
+                    session_id,
+                    machine_id,
+                    settlement,
+                })],
+            ))
+        }
+        SessionState::Abandoned { .. } | SessionState::Ended { .. } => Err(
+            TransitionError::Domain(SessionMachineRefusal::ContradictoryReservation),
+        ),
+    }
 }
 
 fn address_of(bound: &BoundSession) -> SessionRef {
