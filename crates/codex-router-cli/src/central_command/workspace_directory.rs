@@ -1,5 +1,6 @@
 use std::{io::Write, path::Path};
 
+#[cfg(any(target_os = "macos", test))]
 use central_person_link_client::{
     PersonLinkClient,
     workspaces::{
@@ -98,6 +99,7 @@ pub(super) async fn create(
     create_with_client(arguments, &mut client, stdout).await
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(super) async fn create_with_client(
     arguments: &WorkspaceCreateArguments,
     client: &mut PersonLinkClient,
@@ -137,6 +139,7 @@ pub(super) async fn create_with_client(
     Ok(status)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn workspace_refusal_text(reason: CreateOrganizationWorkspaceRefusal) -> String {
     match reason {
         CreateOrganizationWorkspaceRefusal::NotPermitted {} => {
