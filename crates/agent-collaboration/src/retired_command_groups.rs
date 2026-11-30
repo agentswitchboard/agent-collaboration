@@ -43,6 +43,12 @@ const RETIRED_COMMAND_GROUPS: &[&str] = &[
 const NOT_AVAILABLE: &str = "not available in this build";
 const USAGE_EXIT: i32 = 2;
 
+/// Whether `group` still has retired subcommands handled by `refuse_retired_command_group`.
+#[must_use]
+pub(crate) fn is_retired_command_group(group: &str) -> bool {
+    RETIRED_COMMAND_GROUPS.contains(&group)
+}
+
 /// After the active message and thread commands have been dispatched, refuses `arguments` when the first word
 /// of its first argument names a retired group, and
 /// returns the exit code. The first argument may hold the whole command as one quoted string

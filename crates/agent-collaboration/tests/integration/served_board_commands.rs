@@ -324,3 +324,148 @@ async fn cli_inbox_fetch_and_acknowledge_send_the_workspace_inbox_read_and_mark(
     )
     .await;
 }
+
+#[test]
+fn unknown_subcommands_on_non_retired_link_groups_print_clap_usage_instead_of_launching_picker() {
+    for group in ["area", "request"] {
+        let plain = std::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
+            .args([group, "unknown-subcommand"])
+            .output()
+            .expect("CLI executes");
+        assert_eq!(plain.status.code(), Some(2), "{group} unknown-subcommand");
+        let stderr = String::from_utf8_lossy(&plain.stderr);
+        assert!(
+            stderr.contains("unrecognized subcommand")
+                && stderr.contains(&format!("agent-collaboration {group}")),
+            "expected clap usage for {group} unknown-subcommand, got stderr={stderr}"
+        );
+
+        let json = std::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
+            .args([group, "unknown-subcommand", "--json"])
+            .output()
+            .expect("CLI executes");
+        assert_eq!(
+            json.status.code(),
+            Some(2),
+            "{group} unknown-subcommand --json"
+        );
+        let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap_or_else(|e| {
+            panic!(
+                "{group} unknown-subcommand --json must answer JSON ({e}): stderr={}",
+                String::from_utf8_lossy(&json.stderr)
+            )
+        });
+        assert_eq!(value["error"]["kind"], "invalidField", "{value}");
+        assert_eq!(value["error"]["stage"], "validation", "{value}");
+    }
+}
+
+#[tokio::test]
+async fn cli_link_commands_accept_switchboard_session_id_and_surface_actionable_recovery_errors() {
+    use std::{os::unix::fs::PermissionsExt, sync::Arc};
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let empty_page = json!({"kind":"done","answer":{"kind":"page","nextCursor":null,"items":[]}});
+    let port = Arc::new(collaboration_service::FakeCentralToolPort::answering([
+        super::served_link_commands::answered(&empty_page),
+        super::served_link_commands::answered(&empty_page),
+    ]));
+    let link_tools =
+        collaboration_service::collaboration_application::link_tool_operations::LinkToolOperations::new(
+            Arc::new(
+                collaboration_service::collaboration_application::message_operations::V0MessageAdmission::new(
+                    super::served_link_commands::MACHINE.parse().unwrap(),
+                    Arc::new(super::served_link_commands::OneKnownSession),
+                ),
+            ),
+            port,
+            Arc::new(router_clock::ManualClock::new(
+                "2026-11-28T12:00:00Z".parse().unwrap(),
+            )),
+        );
+    let application = collaboration_service::ApplicationFixture::new(
+        "00000000-0000-4000-8000-000000000323",
+        "00000000-0000-4000-8000-000000000324",
+    )
+    .unwrap()
+    .build()
+    .with_link_tools(link_tools);
+    let api = collaboration_mcp::test_support::ServedCollaborationApi::start(
+        directory.path(),
+        application,
+    )
+    .unwrap();
+
+    let run = |extra_env: &[(&str, &str)]| {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"));
+        command
+            .args(["workspace", "list", "--limit", "5", "--service-directory"])
+            .arg(directory.path())
+            .env_remove("SWITCHBOARD_SESSION_ID")
+            .env_remove("CODEX_THREAD_ID")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("CURSOR_CONVERSATION_ID")
+            .env_remove("ANTIGRAVITY_CONVERSATION_ID");
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        command
+    };
+
+    // Fallback when no harness variable is exported.
+    let fallback = run(&[(
+        "SWITCHBOARD_SESSION_ID",
+        super::served_link_commands::READER,
+    )])
+    .output()
+    .await
+    .unwrap();
+    assert_eq!(fallback.status.code(), Some(0), "{fallback:?}");
+
+    // Explicit override disambiguates conflicting nested harness variables.
+    let override_out = run(&[
+        (
+            "SWITCHBOARD_SESSION_ID",
+            super::served_link_commands::READER,
+        ),
+        ("CODEX_THREAD_ID", "nested-codex"),
+        ("ANTIGRAVITY_CONVERSATION_ID", "nested-agy"),
+    ])
+    .output()
+    .await
+    .unwrap();
+    assert_eq!(override_out.status.code(), Some(0), "{override_out:?}");
+
+    // Unknown SWITCHBOARD_SESSION_ID is refused by Host admission with actionable recovery text.
+    let unknown = run(&[("SWITCHBOARD_SESSION_ID", "not-admitted")])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status.code(), Some(3), "{unknown:?}");
+    let unknown_text = String::from_utf8_lossy(&unknown.stdout);
+    assert!(
+        unknown_text.contains("SWITCHBOARD_SESSION_ID")
+            && unknown_text.contains("agent-collaboration whoami"),
+        "expected recovery guidance on unknownSession, got: {unknown_text}"
+    );
+
+    // Missing all variables exits 2 with actionable recovery text naming all variables and whoami.
+    let missing = run(&[]).output().await.unwrap();
+    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+    let missing_text = String::from_utf8_lossy(&missing.stderr);
+    for required in [
+        "SWITCHBOARD_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "CURSOR_CONVERSATION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "agent-collaboration whoami",
+    ] {
+        assert!(
+            missing_text.contains(required),
+            "missing identity error omits {required}: {missing_text}"
+        );
+    }
+
+    api.stop().await.unwrap();
+}

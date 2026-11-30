@@ -93,6 +93,7 @@ async fn new_offer_sees_record_created_after_predecessor_enumeration() {
             codex: Arc::new(EmptyInventory),
             managed_providers: Arc::new(EmptyInventory),
             claude_terminal: inventory.clone(),
+            antigravity_cli: Arc::new(EmptyInventory),
         },
     )
     .await;

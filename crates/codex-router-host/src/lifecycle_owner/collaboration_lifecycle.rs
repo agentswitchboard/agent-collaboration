@@ -12,6 +12,7 @@ pub(super) struct CollaborationLifecycle {
     message_roots: Option<crate::collaboration_runtime::HostMessageStartup>,
     codex_home: PathBuf,
     peer_registry_directory: Option<PathBuf>,
+    antigravity_conversations_directory: Option<PathBuf>,
     backend_socket: PathBuf,
     mcp_bind: std::net::SocketAddr,
     remote_access: Option<crate::RemoteAccess>,
@@ -72,6 +73,9 @@ impl CollaborationLifecycle {
                 .to_owned(),
             peer_registry_directory: config
                 .collaboration_peer_registry_directory()
+                .map(PathBuf::from),
+            antigravity_conversations_directory: config
+                .collaboration_antigravity_conversations_directory()
                 .map(PathBuf::from),
             backend_socket: config.app_server_socket().to_owned(),
             mcp_bind: config.mcp_bind(),
@@ -153,6 +157,9 @@ impl CollaborationLifecycle {
             let mut runtime = CollaborationRuntime::start_for_host_with_router_proxy_endpoint(
                 crate::HostCollaborationInputs {
                     message_roots: self.message_roots.clone(),
+                    antigravity_conversations_directory: self
+                        .antigravity_conversations_directory
+                        .clone(),
                     collaboration_runtime: CollaborationRuntimeInputs {
                         directory: self.directory.clone(),
                         codex_home: self.codex_home.clone(),

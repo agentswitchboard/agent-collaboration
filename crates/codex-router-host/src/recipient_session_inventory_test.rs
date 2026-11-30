@@ -1,6 +1,6 @@
 use super::{
-    ClaudeTerminalSessionInventory, CodexSessionInventory, ManagedProviderSessionInventory,
-    UNAVAILABLE, complete,
+    AntigravityCliSessionInventory, ClaudeTerminalSessionInventory, CodexSessionInventory,
+    ManagedProviderSessionInventory, UNAVAILABLE, complete,
 };
 use claude_code_peer_messaging::ClaudeCodeSessionRegistry;
 use collaboration_protocol::{
@@ -310,6 +310,9 @@ async fn managed_claude_takes_precedence_over_the_same_id_in_the_terminal() {
         )),
         managed_providers: Arc::new(managed),
         claude_terminal: Arc::new(terminal_inventory(root.path())),
+        antigravity_cli: Arc::new(AntigravityCliSessionInventory::new(
+            root.path().join("antigravity-conversations"),
+        )),
     });
 
     assert_eq!(
@@ -375,6 +378,9 @@ async fn damaged_endpoint_preserves_other_matches_and_prevents_authoritative_abs
         )),
         managed_providers: inventory,
         claude_terminal: Arc::new(terminal_inventory(root.path())),
+        antigravity_cli: Arc::new(AntigravityCliSessionInventory::new(
+            root.path().join("antigravity-conversations"),
+        )),
     });
     assert_eq!(
         directory.query_recipient_session(&id).await,

@@ -88,8 +88,23 @@ fn approval_decide_accepts_exactly_one_typed_answer() {
 fn workspace_create_parses_target_name_optional_description_and_json_while_keeping_workspaces() {
     assert_eq!(
         parse(&["workspaces", "--target", "fleet.json"]).unwrap(),
-        CentralCommand::Workspaces(FleetTargetArguments {
-            target: "fleet.json".into(),
+        CentralCommand::Workspaces(WorkspacesListArguments {
+            fleet: FleetTargetArguments {
+                target: "fleet.json".into(),
+            },
+            json: false,
+            watch: false,
+        })
+    );
+
+    assert_eq!(
+        parse(&["workspaces", "--target", "fleet.json", "--json", "--watch"]).unwrap(),
+        CentralCommand::Workspaces(WorkspacesListArguments {
+            fleet: FleetTargetArguments {
+                target: "fleet.json".into(),
+            },
+            json: true,
+            watch: true,
         })
     );
 

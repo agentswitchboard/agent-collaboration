@@ -71,10 +71,18 @@ fn carried_group(arguments: &[OsString]) -> Option<&'static LinkCommandGroup> {
     let group = LINK_COMMAND_GROUPS
         .iter()
         .find(|candidate| group == candidate.name)?;
+    // Groups without retired leaves (for example `area` and `request`) always stay in their
+    // own clap parser so unknown subcommands print usage instead of launching the TUI picker.
+    if !crate::retired_command_groups::is_retired_command_group(group.name) {
+        return Some(group);
+    }
     arguments
         .get(1)
         .is_none_or(|verb| {
-            verb == "--help" || verb == "-h" || carried_command(group, verb).is_some()
+            verb == "--help"
+                || verb == "-h"
+                || verb == "help"
+                || carried_command(group, verb).is_some()
         })
         .then_some(group)
 }

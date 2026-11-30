@@ -82,6 +82,8 @@ pub enum SessionInventorySource {
     Independent,
     ManagedClaude,
     ClaudeTerminal,
+    ManagedAntigravity,
+    AntigravityCli,
 }
 
 /// A disjoint part of an authority. Its completed answer replaces any evidence
@@ -149,41 +151,52 @@ fn resolve_recipient_parts(
     let mut independent = EMPTY_INVENTORY;
     let mut managed_claude = EMPTY_INVENTORY;
     let mut claude_terminal = EMPTY_INVENTORY;
+    let mut managed_antigravity = EMPTY_INVENTORY;
+    let mut antigravity_cli = EMPTY_INVENTORY;
     for (source, answer) in parts {
         let slot = match source {
             SessionInventorySource::Independent => &mut independent,
             SessionInventorySource::ManagedClaude => &mut managed_claude,
             SessionInventorySource::ClaudeTerminal => &mut claude_terminal,
+            SessionInventorySource::ManagedAntigravity => &mut managed_antigravity,
+            SessionInventorySource::AntigravityCli => &mut antigravity_cli,
         };
         *slot = slot.merge(answer);
     }
     combine_inventory_answers([
         independent,
-        prefer_managed_claude(managed_claude, claude_terminal),
+        prefer_managed_over_local(managed_claude, claude_terminal),
+        prefer_managed_over_local(managed_antigravity, antigravity_cli),
     ])
 }
 
-/// A managed Claude claim owns this Mac's address. A terminal sighting of the
-/// same ID has no separate address, even when someone explicitly reuses the ID
-/// in another project (Claude Code 2.1.331), or opens the pre-clear conversation
-/// after a context reset kept the ACP ID but minted a new native ID
-/// (claude-agent-acp 0.81.0). The Lead accepted both cases.
-fn prefer_managed_claude(
+/// A managed provider claim owns this Mac's address when the same session ID is
+/// also observed through that provider's local CLI or terminal files (Claude
+/// Code terminal sessions, or Antigravity CLI conversation databases).
+///
+/// For Claude, a terminal sighting of the same ID has no separate address even
+/// when someone reuses the ID in another project (Claude Code 2.1.331) or opens
+/// the pre-clear conversation after a context reset kept the ACP ID but minted
+/// a new native ID (claude-agent-acp 0.81.0). For Antigravity, an ACP-managed
+/// `agy` session also writes its `<uuid>.db` file under
+/// `~/.gemini/antigravity-cli/conversations/`, so both sightings belong to the
+/// same session and must count once.
+fn prefer_managed_over_local(
     managed: SessionInventoryAnswer,
-    terminal: SessionInventoryAnswer,
+    local: SessionInventoryAnswer,
 ) -> SessionInventoryAnswer {
-    let terminal_count = match managed {
-        SessionInventoryAnswer::Complete(0) => return terminal,
-        // Until the managed lookup can prove absence, multiple terminal sightings
-        // establish only one guaranteed Claude claim.
-        SessionInventoryAnswer::AtLeast(0) => terminal.proved().min(1),
+    let local_count = match managed {
+        SessionInventoryAnswer::Complete(0) => return local,
+        // Until the managed lookup can prove absence, local sightings establish
+        // at most one guaranteed claim for this provider pair.
+        SessionInventoryAnswer::AtLeast(0) => local.proved().min(1),
         SessionInventoryAnswer::Complete(_) | SessionInventoryAnswer::AtLeast(_) => 0,
     };
-    let terminal = match terminal {
-        SessionInventoryAnswer::Complete(_) => SessionInventoryAnswer::Complete(terminal_count),
-        SessionInventoryAnswer::AtLeast(_) => SessionInventoryAnswer::AtLeast(terminal_count),
+    let local = match local {
+        SessionInventoryAnswer::Complete(_) => SessionInventoryAnswer::Complete(local_count),
+        SessionInventoryAnswer::AtLeast(_) => SessionInventoryAnswer::AtLeast(local_count),
     };
-    managed.merge(terminal)
+    managed.merge(local)
 }
 
 /// Resolves endpoint-free addresses against the Mac's session sources.
@@ -196,6 +209,7 @@ pub struct RecipientSessionSources {
     pub codex: Arc<dyn SessionInventory>,
     pub managed_providers: Arc<dyn SessionInventory>,
     pub claude_terminal: Arc<dyn SessionInventory>,
+    pub antigravity_cli: Arc<dyn SessionInventory>,
 }
 
 impl CombinedRecipientSessionDirectory {
@@ -214,6 +228,7 @@ impl CombinedRecipientSessionDirectory {
             &self.sources.codex,
             &self.sources.managed_providers,
             &self.sources.claude_terminal,
+            &self.sources.antigravity_cli,
         ]
         .into_iter()
         .flat_map(|source| source.lookup_parts(session_id, cutoff))

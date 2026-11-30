@@ -5,11 +5,14 @@ use central_person_link_client::{
     PersonLinkClient,
     workspaces::{
         CreateOrganizationWorkspaceRefusal, CreateOrganizationWorkspaceResult,
-        OrganizationWorkspaceState,
+        OrganizationWorkspace, OrganizationWorkspaceState,
     },
 };
 
-use super::{CentralCommandError, arguments::WorkspaceCreateArguments};
+use super::{
+    CentralCommandError,
+    arguments::{WorkspaceCreateArguments, WorkspacesListArguments},
+};
 #[cfg(not(target_os = "macos"))]
 use central_person_link_client::FleetCredentialError;
 
@@ -56,21 +59,18 @@ pub(super) async fn login(
 
 #[cfg(target_os = "macos")]
 pub(super) async fn run(
-    target: &Path,
+    arguments: &WorkspacesListArguments,
     interactive: bool,
     stdout: &mut (impl Write + Send),
 ) -> Result<(), CentralCommandError> {
     let mut client = build_person_client(
-        target,
+        &arguments.fleet.target,
         std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
     )
     .await?;
     loop {
-        for workspace in client.list_workspaces().await? {
-            writeln!(stdout, "{}", workspace.name.as_str())?;
-        }
-        stdout.flush()?;
-        if !interactive {
+        list_with_client(arguments, &mut client, stdout).await?;
+        if !arguments.watch || !interactive {
             return Ok(());
         }
 
@@ -83,6 +83,59 @@ pub(super) async fn run(
         if bytes_read == 0 {
             return Ok(());
         }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) async fn list_with_client(
+    arguments: &WorkspacesListArguments,
+    client: &mut PersonLinkClient,
+    stdout: &mut impl Write,
+) -> Result<(), CentralCommandError> {
+    let workspaces = client.list_workspaces().await?;
+    write_workspaces(&workspaces, arguments.json, stdout)?;
+    stdout.flush()?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn write_workspaces(
+    workspaces: &[OrganizationWorkspace],
+    json: bool,
+    stdout: &mut impl Write,
+) -> Result<(), CentralCommandError> {
+    if json {
+        serde_json::to_writer(
+            &mut *stdout,
+            &serde_json::json!({ "workspaces": workspaces }),
+        )?;
+        writeln!(stdout)?;
+        return Ok(());
+    }
+    if workspaces.is_empty() {
+        writeln!(stdout, "No workspaces.")?;
+        return Ok(());
+    }
+    for (index, workspace) in workspaces.iter().enumerate() {
+        if index > 0 {
+            writeln!(stdout)?;
+        }
+        writeln!(stdout, "Workspace ID: {}", workspace.workspace_id)?;
+        writeln!(stdout, "Name: {}", workspace.name.as_str())?;
+        writeln!(stdout, "State: {}", workspace_state_label(workspace.state))?;
+        if !workspace.description.as_str().is_empty() {
+            writeln!(stdout, "Description: {}", workspace.description.as_str())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+const fn workspace_state_label(state: OrganizationWorkspaceState) -> &'static str {
+    match state {
+        OrganizationWorkspaceState::Active => "active",
+        OrganizationWorkspaceState::Archiving => "archiving",
+        OrganizationWorkspaceState::Archived => "archived",
     }
 }
 
@@ -118,11 +171,7 @@ pub(super) async fn create_with_client(
     } else {
         match &result {
             CreateOrganizationWorkspaceResult::Created { workspace } => {
-                let state = match workspace.state {
-                    OrganizationWorkspaceState::Active => "active",
-                    OrganizationWorkspaceState::Archiving => "archiving",
-                    OrganizationWorkspaceState::Archived => "archived",
-                };
+                let state = workspace_state_label(workspace.state);
                 writeln!(stdout, "Created workspace: {}", workspace.name.as_str())?;
                 writeln!(stdout, "Workspace ID: {}", workspace.workspace_id)?;
                 writeln!(stdout, "State: {state}")?;
@@ -172,7 +221,7 @@ pub(super) async fn login(
 
 #[cfg(not(target_os = "macos"))]
 pub(super) async fn run(
-    _target: &Path,
+    _arguments: &WorkspacesListArguments,
     _interactive: bool,
     _stdout: &mut (impl Write + Send),
 ) -> Result<(), CentralCommandError> {

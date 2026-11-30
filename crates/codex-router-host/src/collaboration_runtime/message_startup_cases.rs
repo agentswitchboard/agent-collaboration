@@ -45,6 +45,7 @@ async fn start_host(
                 owner_human_id: None,
             },
             message_roots: roots.map(Into::into),
+            antigravity_conversations_directory: Some(root.join("antigravity-conversations")),
             router_proxy_endpoint: SocketAddr::from(([127, 0, 0, 1], 1)),
             remote_access: None,
             provider_operation_retention_days: None,

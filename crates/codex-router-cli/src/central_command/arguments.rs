@@ -15,7 +15,7 @@ use std::{
 pub(crate) enum CentralCommand {
     Serve(ServeArguments),
     Login(FleetTargetArguments),
-    Workspaces(FleetTargetArguments),
+    Workspaces(WorkspacesListArguments),
     Workspace(WorkspaceCommand),
     Approvals(ApprovalCommand),
     Help(String),
@@ -57,7 +57,7 @@ enum CentralAction {
     /// Sign in to Central as a person.
     Login(FleetTargetArguments),
     /// List the organization’s workspaces through Sign-in.
-    Workspaces(FleetTargetArguments),
+    Workspaces(WorkspacesListArguments),
     /// Manage organization workspaces through Sign-in.
     Workspace {
         #[command(subcommand)]
@@ -81,6 +81,18 @@ pub(crate) struct FleetTargetArguments {
     /// Existing JSON target used by the Node owner CLI's Fleet commands.
     #[arg(long, value_name = "FILE")]
     pub target: PathBuf,
+}
+
+#[derive(Args, Clone, Debug, Eq, PartialEq)]
+pub(crate) struct WorkspacesListArguments {
+    #[command(flatten)]
+    pub fleet: FleetTargetArguments,
+    /// Print one JSON document listing the organization's workspaces.
+    #[arg(long)]
+    pub json: bool,
+    /// Stay open and refresh the list on Return until Ctrl-D.
+    #[arg(long)]
+    pub watch: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

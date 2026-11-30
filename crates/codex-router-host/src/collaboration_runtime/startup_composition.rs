@@ -38,6 +38,7 @@ impl CollaborationRuntime {
             None,
             std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
             None,
+            None,
         ))
         .await
     }
@@ -67,6 +68,7 @@ impl CollaborationRuntime {
             prepared_exposure,
             worker_clock.clone(),
             host_inputs.message_roots,
+            host_inputs.antigravity_conversations_directory,
         ))
         .await?;
         crate::debug_readiness_timing::record_with_clock(
@@ -121,10 +123,15 @@ impl CollaborationRuntime {
             None,
             worker_clock,
             None,
+            None,
         ))
         .await
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "startup composition wires each Host-owned root explicitly"
+    )]
     pub(super) async fn start_with_optional_router_proxy_endpoint(
         inputs: CollaborationRuntimeInputs,
         provider_launches: Vec<crate::ExternalProviderStartup>,
@@ -133,6 +140,7 @@ impl CollaborationRuntime {
         prepared_exposure: Option<crate::tailscale_exposure::PreparedTailscaleExposure>,
         worker_clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
         message_roots: Option<HostMessageStartup>,
+        antigravity_conversations_directory: Option<std::path::PathBuf>,
     ) -> io::Result<Self> {
         let mut owner_human_id = inputs.owner_human_id.clone();
         let service_id = load_service_identity(&inputs.directory)?;
@@ -464,6 +472,11 @@ impl CollaborationRuntime {
         )?;
         let (message_system, message_tools, link_tools) = match message_roots {
             Some(startup) => {
+                let antigravity_conversations_directory = antigravity_conversations_directory
+                    .map_or_else(
+                        crate::recipient_antigravity_inventory::default_antigravity_conversations_directory,
+                        Ok,
+                    )?;
                 let custody_events = Arc::new(HostCustodyEvents);
                 let recipient_directory = Arc::new(CombinedRecipientSessionDirectory::new(
                     RecipientSessionSources {
@@ -487,6 +500,11 @@ impl CollaborationRuntime {
                                 claude_code_sessions,
                                 worker_clock.clone(),
                                 custody_events.clone(),
+                            ),
+                        ),
+                        antigravity_cli: Arc::new(
+                            crate::recipient_session_inventory::AntigravityCliSessionInventory::new(
+                                antigravity_conversations_directory,
                             ),
                         ),
                     },

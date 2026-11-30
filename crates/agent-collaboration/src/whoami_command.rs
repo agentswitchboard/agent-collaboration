@@ -1,5 +1,8 @@
 //! Prints the caller's own SessionRef so agents can pass it to MCP tools as `from`/`actor`.
-use crate::current_session_identity::{HarnessSessionIdentity, read_harness_session_identity};
+use crate::current_session_identity::{
+    CallerSessionIdentity, HarnessSessionIdentity, SessionIdentitySource,
+    read_caller_session_identity,
+};
 use crate::endpoint_commands::{report_failure, resolve_directory, result_envelope};
 use clap::Parser;
 use collaboration_client::{ClientError, CollaborationClient, protocol::SessionRef};
@@ -20,14 +23,15 @@ struct WhoamiArguments {
 }
 
 struct ResolvedCurrentSession {
-    session: SessionRef,
+    session: Option<SessionRef>,
+    session_id: String,
     endpoint_registered: bool,
     machine_id: String,
     peer_id: String,
     machine_label: String,
 }
 
-/// Resolves the harness session and binds it to the running Router service.
+/// Resolves the calling session and binds it to the running Router service.
 pub fn run_whoami_command(arguments: Vec<OsString>) -> i32 {
     let arguments =
         match crate::automation_argument_feedback::parse_arguments::<WhoamiArguments>(arguments) {
@@ -35,7 +39,7 @@ pub fn run_whoami_command(arguments: Vec<OsString>) -> i32 {
             Err(code) => return code,
         };
     let machine_output = arguments.json;
-    let harness = match read_harness_session_identity() {
+    let caller = match read_caller_session_identity() {
         Ok(value) => value,
         Err(error) => {
             return report_failure("identityUnavailable", &error.to_string(), 2, machine_output);
@@ -56,8 +60,8 @@ pub fn run_whoami_command(arguments: Vec<OsString>) -> i32 {
             machine_output,
         );
     };
-    match runtime.block_on(resolve_current_session(&directory, &harness)) {
-        Ok(resolved) => print_current_session(&harness, &resolved, machine_output),
+    match runtime.block_on(resolve_current_session(&directory, &caller)) {
+        Ok(resolved) => print_current_session(&caller, &resolved, machine_output),
         Err(ResolveFailure::Invalid(message)) => {
             report_failure("identityUnavailable", &message, 2, machine_output)
         }
@@ -97,7 +101,7 @@ enum ResolveFailure {
 
 async fn resolve_current_session(
     directory: &std::path::Path,
-    harness: &HarnessSessionIdentity,
+    caller: &CallerSessionIdentity,
 ) -> Result<ResolvedCurrentSession, ResolveFailure> {
     let client =
         CollaborationClient::connect(directory, "agent-collaboration", env!("CARGO_PKG_VERSION"))
@@ -113,15 +117,34 @@ async fn resolve_current_session(
         .installation_show()
         .await
         .map_err(ResolveFailure::Client)?;
-    let session = harness
-        .session_ref(&service_id)
-        .map_err(ResolveFailure::Invalid)?;
-    let endpoint_registered = inventory
-        .endpoints
-        .iter()
-        .any(|entry| entry.endpoint == session.endpoint);
+    let (session, endpoint_registered) = match caller.source {
+        SessionIdentitySource::Harness(harness) => {
+            let session = HarnessSessionIdentity {
+                harness,
+                session_id: caller.session_id.clone(),
+            }
+            .session_ref(&service_id)
+            .map_err(ResolveFailure::Invalid)?;
+            let registered = inventory
+                .endpoints
+                .iter()
+                .any(|entry| entry.endpoint == session.endpoint);
+            (Some(session), registered)
+        }
+        SessionIdentitySource::SwitchboardOverride => {
+            let _validated: collaboration_client::protocol::SessionId =
+                caller.session_id.clone().try_into().map_err(|_| {
+                    ResolveFailure::Invalid(format!(
+                        "{} must contain a non-empty session ID without NUL",
+                        caller.source.environment_variable()
+                    ))
+                })?;
+            (None, false)
+        }
+    };
     Ok(ResolvedCurrentSession {
         session,
+        session_id: caller.session_id.clone(),
         endpoint_registered,
         machine_id: String::from(service_id),
         peer_id: installation.peer_id.as_str().to_owned(),
@@ -130,18 +153,20 @@ async fn resolve_current_session(
 }
 
 fn print_current_session(
-    harness: &HarnessSessionIdentity,
+    caller: &CallerSessionIdentity,
     resolved: &ResolvedCurrentSession,
     machine_output: bool,
 ) -> i32 {
     let mut out = io::stdout().lock();
+    let source = caller.source.environment_variable();
     let printed = if machine_output {
         writeln!(
             out,
             "{}",
             result_envelope(json!({
                 "session": resolved.session,
-                "source": harness.harness.environment_variable,
+                "sessionId": resolved.session_id,
+                "source": source,
                 "endpointRegistered": resolved.endpoint_registered,
                 "machineId": resolved.machine_id,
                 "peerId": resolved.peer_id,
@@ -149,24 +174,33 @@ fn print_current_session(
             }))
         )
     } else {
-        let Ok(session) = serde_json::to_string(&resolved.session) else {
-            return 3;
-        };
-        let registration = if resolved.endpoint_registered {
-            String::new()
-        } else {
-            format!(
-                "\nnote: endpoint {} is not registered with this Router; others cannot deliver to this session",
-                harness.harness.endpoint_id
-            )
-        };
         let machine_label =
             collaboration_client::protocol::escape_push_line_field(&resolved.machine_label);
-        writeln!(
-            out,
-            "machine: {} · {machine_label}\npeer: {}\n{session}\nsource: {}{registration}",
-            resolved.machine_id, resolved.peer_id, harness.harness.environment_variable
-        )
+        match (&resolved.session, caller.source) {
+            (Some(session), SessionIdentitySource::Harness(harness)) => {
+                let Ok(session) = serde_json::to_string(session) else {
+                    return 3;
+                };
+                let registration = if resolved.endpoint_registered {
+                    String::new()
+                } else {
+                    format!(
+                        "\nnote: endpoint {} is not registered with this Router; others cannot deliver to this session",
+                        harness.endpoint_id
+                    )
+                };
+                writeln!(
+                    out,
+                    "machine: {} · {machine_label}\npeer: {}\n{session}\nsource: {source}{registration}",
+                    resolved.machine_id, resolved.peer_id
+                )
+            }
+            _ => writeln!(
+                out,
+                "machine: {} · {machine_label}\npeer: {}\nsessionId: {}\nsource: {source}\nnote: {source} identifies this session for boards and messages without binding a harness endpoint",
+                resolved.machine_id, resolved.peer_id, resolved.session_id
+            ),
+        }
     };
     if printed.is_err() { 3 } else { 0 }
 }

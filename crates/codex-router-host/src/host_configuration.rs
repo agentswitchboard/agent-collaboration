@@ -70,6 +70,7 @@ pub struct HostConfig {
     collaboration_directory: Option<PathBuf>,
     collaboration_codex_home: Option<PathBuf>,
     collaboration_peer_registry_directory: Option<PathBuf>,
+    collaboration_antigravity_conversations_directory: Option<PathBuf>,
     coordination_paths: HostCoordinationPaths,
     router_endpoint: SocketAddr,
     mcp_bind: SocketAddr,
@@ -109,6 +110,7 @@ impl HostConfig {
             collaboration_directory: None,
             collaboration_codex_home: None,
             collaboration_peer_registry_directory: None,
+            collaboration_antigravity_conversations_directory: None,
             coordination_paths: inputs.coordination_paths,
             router_endpoint: inputs.router_endpoint,
             mcp_bind: inputs.mcp_bind,
@@ -182,6 +184,23 @@ impl HostConfig {
     #[must_use]
     pub fn collaboration_peer_registry_directory(&self) -> Option<&Path> {
         self.collaboration_peer_registry_directory.as_deref()
+    }
+
+    /// Selects the interactive Antigravity CLI conversations fixture directory at Host composition.
+    /// Ordinary callers retain the default `$HOME/.gemini/antigravity-cli/conversations` path.
+    #[must_use]
+    pub fn with_collaboration_antigravity_conversations_directory(
+        mut self,
+        directory: PathBuf,
+    ) -> Self {
+        self.collaboration_antigravity_conversations_directory = Some(directory);
+        self
+    }
+
+    #[must_use]
+    pub fn collaboration_antigravity_conversations_directory(&self) -> Option<&Path> {
+        self.collaboration_antigravity_conversations_directory
+            .as_deref()
     }
 
     #[must_use]

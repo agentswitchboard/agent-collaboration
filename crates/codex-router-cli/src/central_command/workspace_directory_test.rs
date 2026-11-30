@@ -69,6 +69,18 @@ impl WorkspaceFixture {
     }
 }
 
+fn parse_workspaces(extra: &[&str]) -> WorkspacesListArguments {
+    let args = ["workspaces", "--target", "fleet.json"]
+        .into_iter()
+        .chain(extra.iter().copied())
+        .map(OsString::from)
+        .collect();
+    match CentralCommand::parse(args).unwrap() {
+        CentralCommand::Workspaces(arguments) => arguments,
+        other => panic!("expected workspaces command, got {other:?}"),
+    }
+}
+
 fn parse_create(extra: &[&str]) -> WorkspaceCreateArguments {
     let args = ["workspace", "create", "--target", "fleet.json"]
         .into_iter()
@@ -175,6 +187,58 @@ async fn workspace_create_reports_second_factor_refusal_cleanly() {
     assert!(
         text.contains("recent second-factor sign-in required"),
         "{text}"
+    );
+
+    drop(client);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn workspaces_list_prints_id_name_state_and_json_on_real_central() {
+    let fixture = WorkspaceFixture::start(|_| {}).await;
+    let mut client = fixture.signin.client();
+
+    let mut create_out = Vec::new();
+    let status = create_with_client(
+        &parse_create(&["--name", "Engineering", "--description", "Core engineering"]),
+        &mut client,
+        &mut create_out,
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, WorkspaceCreateExit::Created);
+
+    let mut text_stdout = Vec::new();
+    list_with_client(&parse_workspaces(&[]), &mut client, &mut text_stdout)
+        .await
+        .unwrap();
+    let text = String::from_utf8(text_stdout).unwrap();
+    assert!(text.contains("Workspace ID: "), "{text}");
+    assert!(text.contains("Name: Engineering\n"), "{text}");
+    assert!(text.contains("State: active\n"), "{text}");
+    assert!(text.contains("Description: Core engineering\n"), "{text}");
+    assert!(
+        !text.contains("Press Return to refresh"),
+        "default workspaces output must exit cleanly without watch prompt: {text}"
+    );
+
+    let mut json_stdout = Vec::new();
+    list_with_client(
+        &parse_workspaces(&["--json"]),
+        &mut client,
+        &mut json_stdout,
+    )
+    .await
+    .unwrap();
+    let payload: serde_json::Value = serde_json::from_slice(&json_stdout).unwrap();
+    let workspaces = payload["workspaces"].as_array().unwrap();
+    assert!(
+        workspaces.iter().any(|entry| {
+            entry["name"] == "Engineering"
+                && entry["state"] == "active"
+                && entry["workspaceId"].as_str().is_some()
+        }),
+        "{payload}"
     );
 
     drop(client);

@@ -119,6 +119,7 @@ async fn pause_retired_queue_settlement() -> PausedQueueSettlement {
             None,
             clock.clone(),
             None,
+            None,
         ),
     )
     .await
