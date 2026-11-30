@@ -11,10 +11,11 @@ use central_link_client::{
     AdmittedConnection, ClientEvent, ConnectionAttempt, LinkLaneEvent, LinkLocalFault,
     RegisteredConnection, UntouchedCommand, ValidatedDeliveryOffer, link_frame_answer_deadline,
 };
-use central_link_protocol::{CorrelationId, MachineLinkCloseCode};
+use central_link_protocol::{CorrelationId, HandledMacCalls, MacCall, MachineLinkCloseCode};
 use router_clock::{ClockInstant, RuntimeClock};
 use state_machine_core::{StateMachine, StateMachineResult};
 use tokio::sync::{mpsc, oneshot, watch};
+use workspace_ids::MachineId;
 
 use crate::{
     admitted_lane_policy::{
@@ -22,6 +23,7 @@ use crate::{
     },
     central_call_lane::{CallEnding, CentralCallHandle},
     link_lane::{CommandIntake, LaneRequest, LinkLaneOwner},
+    mac_call_lane::{MacCallArrival, MacCallIntake, MacCallTable},
     wire_write_fence::WireWriteFence,
 };
 
@@ -45,6 +47,9 @@ pub(super) struct AdmittedSocketLane<'fence> {
     registered: watch::Sender<Option<RegisteredConnection>>,
     registration_correlation: Option<CorrelationId>,
     pub(super) calls: CentralCallHandle,
+    handled_mac_calls: HandledMacCalls,
+    mac_call_intake: Arc<MacCallIntake>,
+    pub(super) mac_calls: MacCallTable,
     call_ending: CallEnding,
     intake: Arc<CommandIntake>,
     events: mpsc::Sender<LinkLaneEvent>,
@@ -79,6 +84,9 @@ impl<'fence> AdmittedSocketLane<'fence> {
             registered: owner.registered.clone(),
             registration_correlation: None,
             calls: owner.calls.clone(),
+            handled_mac_calls: owner.handled_mac_calls.clone(),
+            mac_call_intake: owner.mac_call_intake.clone(),
+            mac_calls: MacCallTable::default(),
             call_ending: CallEnding::DriverDropped,
             intake: owner.intake.clone(),
             events: owner.events.clone(),
@@ -227,11 +235,50 @@ impl<'fence> AdmittedSocketLane<'fence> {
         self.state.admitted()
     }
 
+    pub(super) fn handled_mac_calls(&self) -> &HandledMacCalls {
+        &self.handled_mac_calls
+    }
+
     pub(super) fn is_registered(&self, attempt: &ConnectionAttempt) -> bool {
         self.registered
             .borrow()
             .as_ref()
             .is_some_and(|registered| &registered.admitted().connection == attempt)
+    }
+
+    pub(super) fn registered_connection(
+        &self,
+        attempt: &ConnectionAttempt,
+    ) -> Option<RegisteredConnection> {
+        self.registered
+            .borrow()
+            .as_ref()
+            .filter(|registered| &registered.admitted().connection == attempt)
+            .cloned()
+    }
+
+    pub(super) fn admit_unknown_mac_call(
+        &mut self,
+        correlation_id: CorrelationId,
+    ) -> MacCallArrival {
+        self.mac_calls.admit_unknown_call(correlation_id)
+    }
+
+    pub(super) fn admit_mac_call(
+        &mut self,
+        correlation_id: CorrelationId,
+        registered: RegisteredConnection,
+        request: Box<MacCall>,
+        machine_id: &MachineId,
+    ) -> MacCallArrival {
+        self.mac_calls.admit_call(
+            correlation_id,
+            registered,
+            request,
+            &self.handled_mac_calls,
+            machine_id,
+            &self.mac_call_intake,
+        )
     }
 
     pub(super) fn publish_registered(
@@ -242,9 +289,11 @@ impl<'fence> AdmittedSocketLane<'fence> {
         self.registration_correlation = Some(correlation.clone());
         let connection = registered.admitted().connection.clone();
         // A reader of this watch may submit work while it holds its read guard.
-        // Take the watch lock first, then linearize the call gate under its queue lock.
+        // Take the watch lock first, then linearize the call gate and incoming
+        // waiting-call intake under their locks.
         self.registered.send_modify(|current| {
-            self.calls.registered(connection);
+            self.calls.registered(connection.clone());
+            self.mac_call_intake.open(connection);
             *current = Some(registered);
         });
     }
@@ -416,6 +465,7 @@ impl Drop for AdmittedSocketLane<'_> {
             }
             self.registered.send_if_modified(|current| {
                 self.calls.retire(&connection, self.call_ending);
+                self.mac_call_intake.close_connection(&connection);
                 current.take().is_some()
             });
             self.admitted.send_replace(None);

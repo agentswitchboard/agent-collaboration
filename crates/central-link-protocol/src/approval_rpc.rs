@@ -1,11 +1,13 @@
 //! Approval RPC markers and addresses carried by the authenticated machine link.
-pub use approval_request_protocol::{ApprovalNotice, ApprovalNoticeReply, RegisterRunReply};
+pub use approval_request_protocol::{
+    ApprovalNotice, ApprovalNoticeReply, DeliverEndingReply, DeliverEndingRequest, RegisterRunReply,
+};
 use approval_request_protocol::{
     ApprovalSessionCall, DecideApprovalAsSessionReply, DecideApprovalAsSessionRequest, DecideReply,
-    DecideRequest, DeliverEndingReply, DeliverEndingRequest, ListApprovalsForSessionReply,
-    ListApprovalsForSessionRequest, PassOnApprovalReply, PassOnApprovalRequest, PassOnReply,
-    PassOnRequest, Raise, RaiseReply, ReadApprovalForSessionReply, ReadApprovalForSessionRequest,
-    RegisterRunRequest, RouterRunId, StopReply, StopRequest, decode_named_map,
+    DecideRequest, ListApprovalsForSessionReply, ListApprovalsForSessionRequest,
+    PassOnApprovalReply, PassOnApprovalRequest, PassOnReply, PassOnRequest, Raise, RaiseReply,
+    ReadApprovalForSessionReply, ReadApprovalForSessionRequest, RegisterRunRequest, RouterRunId,
+    StopReply, StopRequest, decode_named_map,
 };
 use fleet_identity_protocol::{EnrollmentId, OrganizationId, SessionSecret};
 use fleet_rpc::{IndependentReplyRpc, Rpc};
@@ -16,6 +18,18 @@ impl crate::CentralCall {
     /// Wrap the run gate's request for the exact organization on this link.
     pub fn register_run(target: ApprovalServiceTarget, body: RegisterRunRequest) -> Self {
         Self::RegisterRun(fleet_rpc::Envelope { target, body })
+    }
+}
+
+impl crate::MacCallReply {
+    /// Wrap an ending handler's reply with the incoming call's target.
+    pub fn deliver_ending(target: ApprovalHolderTarget, body: DeliverEndingReply) -> Self {
+        Self::DeliverEnding(fleet_rpc::Envelope { target, body })
+    }
+
+    /// Wrap an approval-notice handler's reply with the incoming call's target.
+    pub fn approval_notice(target: ApprovalNoticeTarget, body: ApprovalNoticeReply) -> Self {
+        Self::ApprovalNotice(fleet_rpc::Envelope { target, body })
     }
 }
 

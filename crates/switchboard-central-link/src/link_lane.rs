@@ -14,13 +14,17 @@ use central_link_client::{
     SubmitReceiptsCommand, UntouchedCommand, WRITE_BATCH_ENVELOPE_BYTES, WriteBatchCommand,
     WriteBatchDisposition, WriteBatchMemberDisposition, encoded_request_size,
 };
+pub use central_link_client::{IncomingMacCall, MacCallAnswer, MacCallAnswerError};
+pub use central_link_protocol::HandledMacCalls;
 use central_link_protocol::{DataFrame, LinkRequestBatch};
 use router_clock::ClockInstant;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 
+pub use crate::mac_call_lane::MacCallHandle;
 use crate::{
     admitted_lane_policy::{ExpectedReply, LaneAnswer, LaneResult},
     central_call_lane::CentralCallHandle,
+    mac_call_lane::MacCallIntake,
 };
 
 const OPERATION_CAPACITY: usize = 16;
@@ -32,6 +36,7 @@ type LaneFuture<'handle, Answer> = Pin<Box<dyn Future<Output = Answer> + Send + 
 #[derive(Clone)]
 pub struct LinkLaneHandle {
     calls: CentralCallHandle,
+    mac_calls: MacCallHandle,
     commands: mpsc::Sender<LaneRequest>,
     intake: Arc<CommandIntake>,
     events: Arc<AsyncMutex<mpsc::Receiver<LinkLaneEvent>>>,
@@ -42,6 +47,8 @@ pub struct LinkLaneHandle {
 /// The socket-side endpoint created by `link_lane_channel` for one running driver.
 pub struct LinkLaneOwner {
     pub(super) calls: CentralCallHandle,
+    pub(super) handled_mac_calls: HandledMacCalls,
+    pub(super) mac_call_intake: Arc<MacCallIntake>,
     pub(super) commands: mpsc::Receiver<LaneRequest>,
     pub(super) intake: Arc<CommandIntake>,
     pub(super) events: mpsc::Sender<LinkLaneEvent>,
@@ -49,17 +56,29 @@ pub struct LinkLaneOwner {
     pub(super) registered: watch::Sender<Option<RegisteredConnection>>,
 }
 
-/// Create the paired user handle and socket endpoint for one driver lifetime.
+/// Create the paired user handle and socket endpoint for one driver lifetime,
+/// announcing no Central-to-Mac calls.
 pub fn link_lane_channel() -> (LinkLaneHandle, LinkLaneOwner) {
+    link_lane_channel_with_handled_calls(HandledMacCalls::default())
+}
+
+/// Create the paired user handle and socket endpoint with a fixed set of
+/// Central-to-Mac call kinds announced at every welcome and checked on arrival.
+pub fn link_lane_channel_with_handled_calls(
+    handled_mac_calls: HandledMacCalls,
+) -> (LinkLaneHandle, LinkLaneOwner) {
     let (commands_out, commands) = mpsc::channel(OPERATION_CAPACITY);
     let (events, events_in) = mpsc::channel(EVENT_CAPACITY);
     let (admitted, watch_admitted) = watch::channel(None);
     let (registered, watch_registered) = watch::channel(None);
     let intake = Arc::new(CommandIntake::default());
     let calls = CentralCallHandle::default();
+    let mac_call_intake = Arc::new(MacCallIntake::default());
+    let mac_calls = MacCallHandle::new(handled_mac_calls.clone(), mac_call_intake.clone());
     (
         LinkLaneHandle {
             calls: calls.clone(),
+            mac_calls,
             commands: commands_out,
             intake: intake.clone(),
             events: Arc::new(AsyncMutex::new(events_in)),
@@ -68,6 +87,8 @@ pub fn link_lane_channel() -> (LinkLaneHandle, LinkLaneOwner) {
         },
         LinkLaneOwner {
             calls,
+            handled_mac_calls,
+            mac_call_intake,
             commands,
             intake,
             events,
@@ -155,6 +176,7 @@ impl LinkLaneOwner {
 impl Drop for LinkLaneOwner {
     fn drop(&mut self) {
         self.intake.close();
+        self.mac_call_intake.close_permanently();
         self.commands.close();
         self.reject_queued();
     }
@@ -212,6 +234,10 @@ fn check_batch_budget(requests: &LinkRequestBatch) -> Result<(), UntouchedComman
 impl LinkLaneHandle {
     pub fn central_calls(&self) -> CentralCallHandle {
         self.calls.clone()
+    }
+
+    pub fn mac_calls(&self) -> MacCallHandle {
+        self.mac_calls.clone()
     }
 
     fn is_admitted(&self, connection: &ConnectionAttempt) -> bool {

@@ -5,8 +5,8 @@ use central_link_client::{
     WelcomeClockAnchor, link_frame_write_deadline,
 };
 use central_link_protocol::{
-    CentralCallReply, CorrelationId, DataFrame, FrameDirection, HandledMacCalls, LinkCallRefusal,
-    LinkFrame, MacCapabilities, ProtocolError, TokenRenewalResult, TypedCallResult, decode_text,
+    CentralCallReply, CorrelationId, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame,
+    MacCapabilities, ProtocolError, TokenRenewalResult, TypedCallResult, decode_text,
 };
 use futures_util::Sink;
 use router_clock::ClockInstant;
@@ -20,6 +20,7 @@ use crate::{
     lane_writer::{FrameWrite, SendFence, write_fenced_frame},
     lease_source::LeaseSource,
     link_policy::{LinkInput, LinkStatus},
+    mac_call_lane::MacCallArrival,
     wire_write_fence::{LinkConnector, WireWriteFence},
 };
 
@@ -27,7 +28,10 @@ pub(super) enum SocketReceive {
     Continue,
     Close,
     AnnounceCapabilities(AdmittedConnection),
-    RefuseCall(CorrelationId),
+    RefuseCall {
+        correlation_id: CorrelationId,
+        reason: LinkCallRefusal,
+    },
     CentralReply {
         attempt: ConnectionAttempt,
         correlation_id: CorrelationId,
@@ -63,7 +67,16 @@ where
             Err(ProtocolError::UnknownTypedCall { correlation_id })
                 if admitted_lane.is_registered(attempt) =>
             {
-                SocketReceive::RefuseCall(correlation_id)
+                match admitted_lane.admit_unknown_mac_call(correlation_id.clone()) {
+                    MacCallArrival::Duplicate => SocketReceive::Continue,
+                    MacCallArrival::Refuse(reason) => SocketReceive::RefuseCall {
+                        correlation_id,
+                        reason,
+                    },
+                    MacCallArrival::HandedOver | MacCallArrival::CloseConnection => {
+                        SocketReceive::Close
+                    }
+                }
             }
             Err(_) => SocketReceive::Close,
         }
@@ -109,19 +122,20 @@ where
             }
             SocketReceive::AnnounceCapabilities(admission) => {
                 let frame = DataFrame::MacCapabilities(MacCapabilities {
-                    handled_calls: HandledMacCalls::default(),
+                    handled_calls: admitted_lane.handled_mac_calls().clone(),
                 });
                 let flushed = self
                     .write_socket_control(frame, socket, control, admitted_lane, writes)
                     .await?;
                 Ok(flushed && admitted_lane.admit(admission))
             }
-            SocketReceive::RefuseCall(correlation_id) => {
+            SocketReceive::RefuseCall {
+                correlation_id,
+                reason,
+            } => {
                 let frame = DataFrame::MacCallReply {
                     correlation_id,
-                    result: Box::new(TypedCallResult::Refused {
-                        reason: LinkCallRefusal::UnknownCall,
-                    }),
+                    result: Box::new(TypedCallResult::Refused { reason }),
                 };
                 self.write_socket_control(frame, socket, control, admitted_lane, writes)
                     .await
@@ -337,11 +351,30 @@ where
                 correlation_id,
                 result,
             },
-            ClientEvent::CallMac { correlation_id, .. } if admitted_lane.is_registered(attempt) => {
-                SocketReceive::RefuseCall(correlation_id)
+            ClientEvent::CallMac {
+                correlation_id,
+                request,
+            } => {
+                let Some(registered) = admitted_lane.registered_connection(attempt) else {
+                    return SocketReceive::Close;
+                };
+                match admitted_lane.admit_mac_call(
+                    correlation_id.clone(),
+                    registered,
+                    request,
+                    &self.machine_id,
+                ) {
+                    MacCallArrival::Duplicate | MacCallArrival::HandedOver => {
+                        SocketReceive::Continue
+                    }
+                    MacCallArrival::Refuse(reason) => SocketReceive::RefuseCall {
+                        correlation_id,
+                        reason,
+                    },
+                    MacCallArrival::CloseConnection => SocketReceive::Close,
+                }
             }
-            ClientEvent::CallMac { .. }
-            | ClientEvent::CentralCallReply { .. }
+            ClientEvent::CentralCallReply { .. }
             | ClientEvent::ReceiptResults { .. }
             | ClientEvent::LateReply { .. }
             | ClientEvent::Reply { .. } => SocketReceive::Close,

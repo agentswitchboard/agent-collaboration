@@ -1,6 +1,7 @@
 //! Event-driven client policy. The Host owns socket I/O and drives the injected-clock deadline.
 mod error;
 mod link_state;
+mod mac_call;
 mod pending_calls;
 mod ready_lane;
 mod reply_matcher;
@@ -11,6 +12,10 @@ pub use reply_matcher::ReplyExpectation;
 pub use link_state::{
     AttemptOutcome, ClientAction, ClientEvent, ConnectionAttempt, EnrollmentEnd, LinkClient,
     LinkFault, LinkStatus,
+};
+pub use mac_call::{
+    IncomingMacCall, MacCallAnswer, MacCallAnswerError, MacCallAnswerReceiver, MacCallOutcome,
+    MacCallResponse,
 };
 pub use pending_calls::{CallFailure, FailedCall, SendFailure};
 pub use ready_lane::{

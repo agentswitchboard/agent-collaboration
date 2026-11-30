@@ -86,3 +86,86 @@ fn register_run_request_and_reply_envelopes_use_named_fields() {
     );
     check_envelope::<RegisterRunReply>(json!({"kind":"registered"}));
 }
+
+#[test]
+fn mac_calls_classify_announceable_kinds_check_mac_and_run_and_build_matching_replies() {
+    use crate::{
+        MacCall, MacCallAddress, MacCallKind, MacCallReply, TypedCallResult,
+        approval_rpc::{ApprovalNotice, ApprovalNoticeReply, ApprovalNoticeTarget},
+        test_calls::ProbeRequest,
+    };
+    use fleet_rpc::Envelope;
+
+    let organization: fleet_identity_protocol::OrganizationId =
+        serde_json::from_value(json!("01934a50-1000-7000-8000-000000000001")).unwrap();
+    let machine: workspace_ids::MachineId = "01934a50-1000-7000-8000-000000000002".parse().unwrap();
+    let other_machine: workspace_ids::MachineId =
+        "01934a50-1000-7000-8000-000000000099".parse().unwrap();
+    let enrollment: fleet_identity_protocol::EnrollmentId =
+        serde_json::from_value(json!("01934a50-1000-7000-8000-000000000003")).unwrap();
+    let run: approval_request_protocol::RouterRunId =
+        "01934a50-1000-7000-8000-000000000004".parse().unwrap();
+    let other_run: approval_request_protocol::RouterRunId =
+        "01934a50-1000-7000-8000-000000000005".parse().unwrap();
+
+    let ending_target = ApprovalHolderTarget {
+        organization_id: organization.clone(),
+        machine_id: machine.clone(),
+        enrollment_id: enrollment.clone(),
+        router_run: run.clone(),
+    };
+    let ending_body: DeliverEndingRequest = serde_json::from_value(json!({
+        "requestId": "01934a50-1000-7000-8000-000000000010",
+        "contentsDigest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "ending": {"kind": "providerApproval", "ending": {"kind": "timedOut"}}
+    }))
+    .unwrap();
+    let ending_call = MacCall::DeliverEnding(Envelope {
+        target: ending_target.clone(),
+        body: ending_body,
+    });
+    assert_eq!(
+        ending_call.announceable_kind(),
+        Some(MacCallKind::DeliverEnding)
+    );
+    let ending_address = MacCallAddress::from(&ending_call);
+    assert!(ending_address.matches_mac_and_run(&machine, &run));
+    assert!(!ending_address.matches_mac_and_run(&other_machine, &run));
+    assert!(!ending_address.matches_mac_and_run(&machine, &other_run));
+    let ending_reply = MacCallReply::deliver_ending(ending_target, DeliverEndingReply::Received {});
+    assert!(ending_address.matches_reply(&TypedCallResult::Answered {
+        reply: ending_reply,
+    }));
+
+    let notice_target = ApprovalNoticeTarget {
+        organization_id: organization,
+        machine_id: machine.clone(),
+        enrollment_id: enrollment,
+        session_id: "01934a50-1000-7000-8000-000000000011".parse().unwrap(),
+    };
+    let notice_call = MacCall::ApprovalNotice(Envelope {
+        target: notice_target.clone(),
+        body: ApprovalNotice {
+            request_id: "01934a50-1000-7000-8000-000000000012".parse().unwrap(),
+        },
+    });
+    assert_eq!(
+        notice_call.announceable_kind(),
+        Some(MacCallKind::ApprovalNotice)
+    );
+    let notice_address = MacCallAddress::from(&notice_call);
+    assert!(notice_address.matches_mac_and_run(&machine, &run));
+    assert!(notice_address.matches_mac_and_run(&machine, &other_run));
+    assert!(!notice_address.matches_mac_and_run(&other_machine, &run));
+    let notice_reply =
+        MacCallReply::approval_notice(notice_target, ApprovalNoticeReply::Received {});
+    assert!(notice_address.matches_reply(&TypedCallResult::Answered {
+        reply: notice_reply,
+    }));
+
+    let probe_call = MacCall::MacProbe(Envelope {
+        target: machine,
+        body: ProbeRequest { sequence: 1 },
+    });
+    assert_eq!(probe_call.announceable_kind(), None);
+}

@@ -291,6 +291,19 @@ register_calls! {
     #[cfg(any(test, feature = "test-support"))] "macProbe" => MacProbe(test_calls::MacProbe),
 }
 
+impl MacCall {
+    /// The announceable call kind for a production call, or `None` for test-only calls.
+    #[must_use]
+    pub const fn announceable_kind(&self) -> Option<crate::MacCallKind> {
+        match self {
+            Self::DeliverEnding(_) => Some(crate::MacCallKind::DeliverEnding),
+            Self::ApprovalNotice(_) => Some(crate::MacCallKind::ApprovalNotice),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::MacProbe(_) => None,
+        }
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_calls {
     use fleet_rpc::{IndependentReplyRpc, Rpc};

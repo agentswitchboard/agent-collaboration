@@ -37,6 +37,8 @@ use std::{
 use tokio_tungstenite::tungstenite::{Message, protocol::CloseFrame};
 use workspace_model::central_mail::{CentralMailAnswer, CentralMailResult, NoticeCadence};
 
+#[path = "mac_call_driver_test.rs"]
+mod mac_calls;
 #[path = "work_call_review_test.rs"]
 mod review;
 

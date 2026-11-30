@@ -1,0 +1,489 @@
+use std::{collections::BTreeSet, time::Duration};
+
+use central_link_client::{
+    CorrelatedStatusReply, LinkLaneDisposition, MacCallAnswerError, ReadyLinkLane,
+    RequestStatusCommand,
+};
+use central_link_protocol::{
+    CorrelationId, DataFrame, HandledMacCalls, LinkFrame, MacCall, MacCallKind, MacCallReply,
+    MacWorkRpc, RequestScope, RequestStatusAnswer, RequestStatusQuery, TypedCallResult,
+    approval_rpc::{
+        ApprovalHolderTarget, ApprovalServiceTarget, DeliverEndingReply, DeliverEndingRpc,
+        RaiseApprovalRpc,
+    },
+};
+use central_storage::{SqlValue, Statement};
+use collaboration_central_tokio::test_support::{
+    CallFailure, FixtureApprovalAnswer, FixtureApprovalDecision,
+};
+use router_clock::RuntimeClock;
+use serde_json::json;
+use switchboard_central_link::central_call_lane::{CallSettlement, CentralCallSubmission};
+use workspace_ids::{ApprovalRequestId, MachineId, RouterRunId};
+
+use super::{
+    MACHINE_LINK_FIXTURE_MACHINE, SimulatedLink, run_link_case, run_link_case_with_handled_calls,
+};
+
+const DIGEST: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+fn handled_endings() -> HandledMacCalls {
+    HandledMacCalls::try_from(vec![MacCallKind::DeliverEnding]).unwrap()
+}
+
+fn holder_target(link: &SimulatedLink, run: &RouterRunId) -> ApprovalHolderTarget {
+    ApprovalHolderTarget {
+        organization_id: link.central.organization_id.clone(),
+        machine_id: MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
+        enrollment_id: link.central.enrollment_id.clone(),
+        router_run: run.clone(),
+    }
+}
+
+fn ending_envelope_value(target: &ApprovalHolderTarget, request_id: &str) -> serde_json::Value {
+    json!({
+        "target": target,
+        "body": {
+            "requestId": request_id,
+            "contentsDigest": DIGEST,
+            "ending": {"kind": "providerApproval", "ending": {"kind": "timedOut"}}
+        }
+    })
+}
+
+async fn wait_registered_run(link: &SimulatedLink) -> RouterRunId {
+    link.lane
+        .watch_registered()
+        .wait_for(|registered| {
+            registered.as_ref().is_some_and(|registered| {
+                registered.admitted().connection == link.admission.connection
+            })
+        })
+        .await
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .router_run()
+        .clone()
+}
+
+async fn ordinary_status_exchange(link: &SimulatedLink, corr_hex: &str) {
+    let correlation_id: CorrelationId = corr_hex.parse().unwrap();
+    let outcome = link
+        .lane
+        .request_status(RequestStatusCommand {
+            connection: link.admission.connection.clone(),
+            send_before: link.clock.monotonic_now().after(Duration::from_secs(5)),
+            correlation_id: correlation_id.clone(),
+            caller: serde_json::from_value(json!({
+                "kind": "session",
+                "value": {"machineId": MACHINE_LINK_FIXTURE_MACHINE, "sessionId": "fixture-mac-calls"}
+            }))
+            .unwrap(),
+            query: RequestStatusQuery {
+                request_id: "01890f2e-7b4c-7cc0-98c4-0000000000f2".parse().unwrap(),
+                scope: RequestScope::Organization,
+            },
+        })
+        .await;
+    assert!(
+        matches!(
+            &outcome,
+            LinkLaneDisposition::Answered {
+                reply: CorrelatedStatusReply { correlation_id: actual, result }, ..
+            } if actual == &correlation_id && **result == RequestStatusAnswer::NotFound
+        ),
+        "real Central must answer the ordinary request on the replacement socket: {outcome:?}"
+    );
+}
+
+#[test]
+fn real_central_delivers_ending_and_mac_answers_on_registered_link() {
+    run_link_case_with_handled_calls(handled_endings(), |link| async move {
+        let run = wait_registered_run(&link).await;
+        let machine: MachineId = MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap();
+        let target = holder_target(&link, &run);
+        let request = serde_json::from_value(ending_envelope_value(
+            &target,
+            "01890f2e-7b4c-7cc0-98c4-0000000000c1",
+        ))
+        .unwrap();
+
+        let mac_calls = link.lane.mac_calls();
+        let central_call = tokio::spawn({
+            let host = link.central.host.clone();
+            let org = link.central.organization_id.clone();
+            async move {
+                host.fixture_call_machine::<DeliverEndingRpc>(&org, &machine, request)
+                    .await
+            }
+        });
+
+        let incoming = mac_calls.next_call().await.unwrap();
+        assert_eq!(incoming.connection.router_run(), &run);
+        let MacCall::DeliverEnding(envelope) = *incoming.request else {
+            panic!("expected DeliverEnding from real Central");
+        };
+        assert_eq!(envelope.target, target);
+        incoming
+            .answer
+            .answer(MacCallReply::deliver_ending(
+                envelope.target,
+                DeliverEndingReply::Received {},
+            ))
+            .unwrap();
+
+        let outcome = central_call.await.unwrap();
+        assert!(
+            matches!(
+                outcome,
+                Ok(TypedCallResult::Answered { ref reply })
+                    if reply.target == target && reply.body == DeliverEndingReply::Received {}
+            ),
+            "real Central must observe the typed DeliverEndingReply: {outcome:?}"
+        );
+        link.close().await;
+    });
+}
+
+#[test]
+fn cut_after_handler_acted_reports_answer_lost_and_writes_no_late_reply_on_replacement() {
+    run_link_case_with_handled_calls(handled_endings(), |mut link| async move {
+        let first_run = wait_registered_run(&link).await;
+        let machine: MachineId = MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap();
+        let target = holder_target(&link, &first_run);
+        let request = serde_json::from_value(ending_envelope_value(
+            &target,
+            "01890f2e-7b4c-7cc0-98c4-0000000000c2",
+        ))
+        .unwrap();
+
+        let mac_calls = link.lane.mac_calls();
+        let central_call = tokio::spawn({
+            let host = link.central.host.clone();
+            let org = link.central.organization_id.clone();
+            async move {
+                host.fixture_call_machine::<DeliverEndingRpc>(&org, &machine, request)
+                    .await
+            }
+        });
+
+        // Handler receives the call, records its effect, and holds the answer across the cut
+        let mut incoming = mac_calls.next_call().await.unwrap();
+        let MacCall::DeliverEnding(envelope) = *incoming.request else {
+            panic!("expected DeliverEnding from real Central");
+        };
+        let original_call_port = link
+            .network
+            .frames()
+            .iter()
+            .find(|entry| matches!(entry.frame, LinkFrame::Data(DataFrame::CallMac { .. })))
+            .expect("the CallMac frame must have crossed simulated TCP")
+            .connection_port;
+
+        // Cut the connection before Central's 5-second timeout
+        link.reset_socket().await;
+        let outcome = central_call.await.unwrap();
+        assert!(
+            matches!(outcome, Err(CallFailure::AnswerLost)),
+            "Central must record AnswerLost when cut after frame write: {outcome:?}"
+        );
+
+        // Late answer from the handler is refused locally and cannot cross to any later connection
+        incoming.answer.closed().await;
+        assert!(!incoming.answer.is_connection_open());
+        assert_eq!(
+            incoming.answer.answer(MacCallReply::deliver_ending(
+                envelope.target,
+                DeliverEndingReply::Received {},
+            )),
+            Err(MacCallAnswerError::ConnectionClosed)
+        );
+
+        // Replacement socket registers the same run, handles an ordinary exchange, and carries zero MacCallReply
+        link.reconnect().await;
+        let second_run = wait_registered_run(&link).await;
+        assert_eq!(second_run, first_run);
+        ordinary_status_exchange(&link, "01890f2e-7b4c-7cc0-98c4-0000000000c3").await;
+
+        let leaked_replies: Vec<_> = link
+            .network
+            .frames()
+            .into_iter()
+            .filter(|entry| {
+                entry.connection_port != original_call_port
+                    && matches!(entry.frame, LinkFrame::Data(DataFrame::MacCallReply { .. }))
+            })
+            .collect();
+        assert!(
+            leaked_replies.is_empty(),
+            "no late MacCallReply may appear on the replacement connection: {leaked_replies:?}"
+        );
+        link.close().await;
+    });
+}
+
+#[test]
+fn unannounced_ending_is_refused_by_real_central_without_sending_a_frame() {
+    run_link_case(|link| async move {
+        let run = wait_registered_run(&link).await;
+        let machine: MachineId = MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap();
+        let target = holder_target(&link, &run);
+        let request = serde_json::from_value(ending_envelope_value(
+            &target,
+            "01890f2e-7b4c-7cc0-98c4-0000000000c4",
+        ))
+        .unwrap();
+
+        let outcome = link
+            .central
+            .host
+            .fixture_call_machine::<DeliverEndingRpc>(
+                &link.central.organization_id,
+                &machine,
+                request,
+            )
+            .await;
+        assert!(
+            matches!(outcome, Err(CallFailure::NeverReached)),
+            "Central must refuse to send an unannounced call kind: {outcome:?}"
+        );
+        let sent_calls: Vec<_> = link
+            .network
+            .frames()
+            .into_iter()
+            .filter(|entry| matches!(entry.frame, LinkFrame::Data(DataFrame::CallMac { .. })))
+            .collect();
+        assert!(
+            sent_calls.is_empty(),
+            "no CallMac frame may be sent for an unannounced kind: {sent_calls:?}"
+        );
+        link.close().await;
+    });
+}
+
+async fn read_approval_states(link: &SimulatedLink, request_id: &str) -> Vec<SqlValue> {
+    let owner = link
+        .central
+        .host
+        .central(&link.central.organization_id)
+        .await
+        .unwrap();
+    let outcome = owner
+        .runtime()
+        .statement_host()
+        .read(Statement {
+            sql: "SELECT record_state,delivery_state FROM approval_requests WHERE request_id=?",
+            args: vec![SqlValue::Text(request_id.to_owned())],
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.rows.len(), 1, "expected one durable approval row");
+    outcome.rows.into_iter().next().unwrap()
+}
+
+fn call_mac_correlations_for_port(link: &SimulatedLink, port: u16) -> Vec<CorrelationId> {
+    link.network
+        .frames()
+        .into_iter()
+        .filter_map(|entry| {
+            (entry.connection_port == port)
+                .then_some(entry.frame)
+                .and_then(|frame| {
+                    if let LinkFrame::Data(DataFrame::CallMac { correlation_id, .. }) = frame {
+                        Some(correlation_id)
+                    } else {
+                        None
+                    }
+                })
+        })
+        .collect()
+}
+
+#[test]
+fn owed_ending_reoffered_after_cut_under_fresh_correlation_with_single_effect() {
+    run_link_case_with_handled_calls(handled_endings(), |mut link| async move {
+        let first_run = wait_registered_run(&link).await;
+        let request_id_str = "01890f2e-7b4c-7cc0-98c4-0000000000d1";
+        let request_id: ApprovalRequestId = request_id_str.parse().unwrap();
+
+        // 1. Seed a real waiting approval request owned by this registered Router run.
+        let raise = serde_json::from_value(json!({
+            "kind": "unprovenCall",
+            "requestId": request_id_str,
+            "holder": {"routerRun": first_run.as_str()},
+            "invocation": DIGEST,
+            "offer": {
+                "operation": {
+                    "kind": "startSession",
+                    "agentProgram": "claude",
+                    "workingFolder": "/fixture",
+                    "mode": "default",
+                    "workFolders": []
+                }
+            }
+        }))
+        .unwrap();
+        let work = RaiseApprovalRpc::work_request(
+            ApprovalServiceTarget {
+                organization_id: link.central.organization_id.clone(),
+            },
+            raise,
+        );
+        let CentralCallSubmission::Accepted(submitted) = link.lane.central_calls().submit(
+            work,
+            link.clock.monotonic_now().after(Duration::from_secs(5)),
+        ) else {
+            panic!("RaiseApprovalRpc must be accepted on registered link");
+        };
+        assert!(matches!(
+            submitted.resolve().await,
+            CallSettlement::Answered(_)
+        ));
+        assert_eq!(
+            read_approval_states(&link, request_id_str).await,
+            vec![SqlValue::Text("waiting".to_owned()), SqlValue::Null]
+        );
+
+        // 2. Central decides the approval -> real Central commits the owed ending and offers it on socket 1.
+        let mac_calls = link.lane.mac_calls();
+        link.central
+            .host
+            .fixture_decide_approval(
+                &link.central.organization_id,
+                FixtureApprovalDecision {
+                    answer: FixtureApprovalAnswer::HeldStart,
+                    request_id: request_id.clone(),
+                    operation_id: "01890f2e-7b4c-7cc0-98c4-0000000000d2".parse().unwrap(),
+                    person_id: "01890f2e-7b4c-7cc0-98c4-0000000000d3".parse().unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+
+        // Independent handler effect witness: tracks both entry count and deduplicated effect records.
+        let mut handler_entries = 0usize;
+        let mut recorded_effects: BTreeSet<String> = BTreeSet::new();
+
+        // First offer arrives on socket 1: handler applies its effect once and holds the answer across the cut.
+        let mut first_offer = mac_calls.next_call().await.unwrap();
+        let MacCall::DeliverEnding(first_env) = *first_offer.request else {
+            panic!("expected owed DeliverEnding from real Central");
+        };
+        handler_entries += 1;
+        let first_req_id = serde_json::to_value(&first_env.body).unwrap()["requestId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(first_req_id, request_id_str);
+        recorded_effects.insert(first_req_id);
+
+        let first_call = link
+            .network
+            .frames()
+            .into_iter()
+            .find(|entry| matches!(entry.frame, LinkFrame::Data(DataFrame::CallMac { .. })))
+            .expect("first CallMac frame must have crossed simulated TCP");
+        let first_port = first_call.connection_port;
+        let first_correlations = call_mac_correlations_for_port(&link, first_port);
+        assert_eq!(first_correlations.len(), 1);
+
+        // 3. Cut socket 1 before the handler answers -> debt stays owed in Central's durable store.
+        link.reset_socket().await;
+        first_offer.answer.closed().await;
+        assert_eq!(
+            first_offer.answer.answer(MacCallReply::deliver_ending(
+                first_env.target,
+                DeliverEndingReply::Received {},
+            )),
+            Err(MacCallAnswerError::ConnectionClosed)
+        );
+        assert_eq!(
+            read_approval_states(&link, request_id_str).await,
+            vec![
+                SqlValue::Text("ended".to_owned()),
+                SqlValue::Text("owed".to_owned()),
+            ]
+        );
+
+        // 4. Reconnect and register the same run -> real Central re-offers the same owed ending under a fresh correlation.
+        link.reconnect().await;
+        let second_run = wait_registered_run(&link).await;
+        assert_eq!(second_run, first_run);
+
+        let second_offer = mac_calls.next_call().await.unwrap();
+        let MacCall::DeliverEnding(second_env) = *second_offer.request else {
+            panic!("expected recovered DeliverEnding on replacement socket");
+        };
+        handler_entries += 1;
+        let second_req_id = serde_json::to_value(&second_env.body).unwrap()["requestId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(second_req_id, request_id_str);
+        recorded_effects.insert(second_req_id);
+
+        // Arm Central's deterministic settlement pause point before sending the reply.
+        let owner = link
+            .central
+            .host
+            .central(&link.central.organization_id)
+            .await
+            .unwrap();
+        let mut answer_applied = owner
+            .runtime()
+            .pause_points()
+            .hold_central(fleet_runtime::PausePoint::ApprovalEndingAnswerApplied);
+
+        // Handler answers idempotently on the replacement connection.
+        second_offer
+            .answer
+            .answer(MacCallReply::deliver_ending(
+                second_env.target,
+                DeliverEndingReply::Received {},
+            ))
+            .unwrap();
+
+        // Wait deterministically until Central has applied and committed the holder's answer.
+        answer_applied.until_held().await;
+        answer_applied.release();
+        ordinary_status_exchange(&link, "01890f2e-7b4c-7cc0-98c4-0000000000d9").await;
+
+        let second_correlations: Vec<_> = link
+            .network
+            .frames()
+            .into_iter()
+            .filter_map(|entry| {
+                (entry.connection_port != first_port)
+                    .then_some(entry.frame)
+                    .and_then(|frame| {
+                        if let LinkFrame::Data(DataFrame::CallMac { correlation_id, .. }) = frame {
+                            Some(correlation_id)
+                        } else {
+                            None
+                        }
+                    })
+            })
+            .collect();
+        assert_eq!(second_correlations.len(), 1);
+        assert_ne!(
+            first_correlations.first(),
+            second_correlations.first(),
+            "recovered ending on replacement socket must carry a fresh correlation ID"
+        );
+        assert_eq!(handler_entries, 2);
+        assert_eq!(
+            recorded_effects.len(),
+            1,
+            "independent effect witness must show exactly one effect across replay"
+        );
+        assert_eq!(
+            read_approval_states(&link, request_id_str).await,
+            vec![
+                SqlValue::Text("ended".to_owned()),
+                SqlValue::Text("received_by_holder".to_owned()),
+            ]
+        );
+        link.close().await;
+    });
+}
