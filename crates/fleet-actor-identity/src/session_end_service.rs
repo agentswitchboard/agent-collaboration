@@ -110,7 +110,7 @@ where
                     ended_session,
                 }))
             }
-            SessionReceipt::Create(_) | SessionReceipt::Bind(_) => {
+            SessionReceipt::Create(_) | SessionReceipt::Bind(_) | SessionReceipt::Revoke(_) => {
                 Err(corrupt("actor_sessions.end_receipt").into())
             }
         }

@@ -195,7 +195,7 @@ where
             .await?;
         match receipt {
             SessionReceipt::Create(reply) => Ok(SessionCallOutcome::Answered(reply)),
-            SessionReceipt::Bind(_) | SessionReceipt::End(_) => {
+            SessionReceipt::Bind(_) | SessionReceipt::End(_) | SessionReceipt::Revoke(_) => {
                 Err(corrupt("actor_sessions.create_receipt").into())
             }
         }
@@ -273,7 +273,7 @@ where
             .await?;
         match receipt {
             SessionReceipt::Bind(reply) => Ok(SessionCallOutcome::Answered(reply)),
-            SessionReceipt::Create(_) | SessionReceipt::End(_) => {
+            SessionReceipt::Create(_) | SessionReceipt::End(_) | SessionReceipt::Revoke(_) => {
                 Err(corrupt("actor_sessions.bind_receipt").into())
             }
         }
@@ -549,3 +549,5 @@ fn reserve_until(now: EngineTime) -> Result<EngineTime, SessionServiceError> {
 
 #[path = "session_end_service.rs"]
 mod session_end_service;
+#[path = "session_read_and_revoke_service.rs"]
+mod session_read_and_revoke_service;

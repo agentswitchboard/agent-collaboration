@@ -3,13 +3,13 @@ use central_engine_model::{EngineTime, EventTag, RefusalTag, StateTag};
 use fleet_identity_protocol::{
     AbandonedSessionCause, BindFleetSessionReply, CreateFleetSessionReply, CreateSessionAttempt,
     CreateSessionDigest, CreateSessionKind, CreateSessionRefusal, EndFleetSessionReply,
-    EndedSessionCause, EnrollmentId, HarnessKind, RouterEndCause, SessionSecret,
+    EndedSessionCause, EnrollmentId, HarnessKind, RouterEndCause, SessionSecret, SessionSettlement,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use subtle::ConstantTimeEq;
-use workspace_ids::{CentralSessionId, MachineId, SessionId, SessionOperationId};
+use workspace_ids::{CentralSessionId, MachineId, SessionId, SessionOperationId, SessionRef};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Eq, PartialEq)]
@@ -210,6 +210,7 @@ pub enum SessionEvent {
         by: SessionEndIdentity,
         cause: RouterEndCause,
     },
+    Revoke,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -224,7 +225,96 @@ impl EventTag for SessionApply {
             SessionEvent::Create { .. } => "create",
             SessionEvent::Bind { .. } => "bind",
             SessionEvent::End { .. } => "end",
+            SessionEvent::Revoke => "revoke",
         }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum RevokeSessionTarget {
+    CentralId { session_id: CentralSessionId },
+    Address { address: SessionRef },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "result",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum RevokeSessionReply {
+    Settled {
+        session_id: CentralSessionId,
+        machine_id: MachineId,
+        settlement: SessionSettlement,
+    },
+    AlreadySettled {
+        settlement: SessionSettlement,
+    },
+    NoSuchSession {},
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum BoundSessionState {
+    Active {},
+    Ended {
+        cause: EndedSessionCause,
+        at: EngineTime,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoundSessionRecord {
+    pub session_id: CentralSessionId,
+    pub address: SessionRef,
+    pub enrollment_id: EnrollmentId,
+    pub agent_program: HarnessKind,
+    pub kind: CreateSessionKind,
+    pub creator: RecordedSessionCreator,
+    pub state: BoundSessionState,
+    pub bound_at: EngineTime,
+}
+
+impl BoundSessionRecord {
+    /// Project an effective session state into a public bound-session record.
+    /// Reserved, Abandoned, and Missing rows are never exposed as actors (R16).
+    pub fn from_effective_state(state: SessionState) -> Option<Self> {
+        let (bound, public_state) = match state {
+            SessionState::Active(bound) => (bound, BoundSessionState::Active {}),
+            SessionState::Ended { bound, cause, at } => {
+                (bound, BoundSessionState::Ended { cause, at })
+            }
+            SessionState::Missing | SessionState::Reserved(_) | SessionState::Abandoned { .. } => {
+                return None;
+            }
+        };
+        let reservation = bound.reserved.reservation;
+        Some(Self {
+            session_id: reservation.session_id,
+            address: SessionRef {
+                machine_id: reservation.machine_id,
+                session_id: bound.harness_session_id,
+            },
+            enrollment_id: reservation.enrollment_id,
+            agent_program: reservation.agent_program,
+            kind: reservation.kind,
+            creator: reservation.creator,
+            state: public_state,
+            bound_at: bound.bound_at,
+        })
     }
 }
 
@@ -233,6 +323,7 @@ pub enum SessionReceipt {
     Create(CreateFleetSessionReply),
     Bind(BindFleetSessionReply),
     End(EndFleetSessionReply),
+    Revoke(RevokeSessionReply),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -1,11 +1,15 @@
 use std::{ffi::OsString, path::Path, process::Command};
 
-use fleet_actor_identity::{LiveSessionFacts, SessionAvailability};
+use fleet_actor_identity::{
+    ListSessionsRequest, LiveSessionFacts, SessionAvailability, SessionListMode,
+    SessionListPageSize, SessionListScope,
+};
 use fleet_identity_protocol::{
-    BindFleetSession, CreateSessionKind, EndFleetSession, EndSessionTarget, PresentedSessionSecret,
-    RouterEndCause, SessionCreator,
+    BindFleetSession, CreateSessionKind, EndFleetSession, EndSessionTarget, EnrollmentId,
+    PresentedSessionSecret, RouterEndCause, SessionCreator,
 };
 use sqlx::{Arguments, AssertSqlSafe, Connection, Row, SqliteConnection};
+use workspace_ids::MachineId;
 
 use super::{
     enrollment_endings::replace_enrollment,
@@ -248,4 +252,197 @@ async fn service_dispatches_bounded_reads_at_twenty_and_ten_thousand_rows() {
             "{size} sessions: address found/missing {address_found}/{address_missing}; ordinary admission live/ended/missing {live}/{ended}/{missing}; delegate admission live/ended-enrollment {live_delegate}/{ended_delegate}"
         );
     }
+}
+
+#[tokio::test]
+async fn list_queries_stay_within_row_ceilings_at_ten_thousand_actors_and_fail_without_indexes() {
+    let store = SessionStoreFixture::new().await;
+    let org = store.organization_id().clone();
+    let machine_a = store.caller.machine_id.clone();
+    let machine_b: MachineId = id(20).parse().unwrap();
+    let enrollment_b: EnrollmentId = id(21).try_into().unwrap();
+    store.add_machine(&machine_b, &enrollment_b, 22).await;
+
+    // Seed 10,000 actors:
+    // - 1..=1000: machine A recent bound sessions (newest 25 include delegates)
+    // - 1001..=9500: machine B bound sessions (mix of recent and >30d old)
+    // - 9501..=10000: machine A reserved (unbound) sessions
+    let mut connection = store.open().await;
+    sqlx::query("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 10000) INSERT INTO actor_identities (actor_id,actor_kind,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),'session',?,? FROM seq")
+        .bind(FIXED_TIME).bind(FIXED_TIME).execute(&mut connection).await.unwrap();
+    // Machine A bound sessions (1..=1000)
+    sqlx::query("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 1000) INSERT INTO actor_sessions (actor_id,machine_id,enrollment_id,harness_session_id,create_operation_id,create_contents_digest,create_attempt,agent_program,session_kind,creator_kind,secret_hash,session_state,reserved_until,bound_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?,?,printf('ma-%d', n),printf('019cc1c0-0000-7000-8000-%012x', n),'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',1,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','active','2026-11-22T10:10:00.000Z',printf('2026-11-22T09:%02d:%02d.000Z', (n / 60) % 60, n % 60),?,? FROM seq")
+        .bind(machine_a.as_str()).bind(store.caller.enrollment_id.as_str())
+        .bind(FIXED_TIME).bind(FIXED_TIME).execute(&mut connection).await.unwrap();
+    // Machine B bound sessions (1001..=9500), mostly older than 30 days plus some recent
+    sqlx::query("WITH RECURSIVE seq(n) AS (SELECT 1001 UNION ALL SELECT n + 1 FROM seq WHERE n < 9500) INSERT INTO actor_sessions (actor_id,machine_id,enrollment_id,harness_session_id,create_operation_id,create_contents_digest,create_attempt,agent_program,session_kind,creator_kind,secret_hash,session_state,reserved_until,bound_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?,?,printf('mb-%d', n),printf('019cc1c0-0000-7000-8000-%012x', n),'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',1,'claude','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','active',CASE WHEN n > 9400 THEN '2026-11-22T10:10:00.000Z' ELSE '2026-10-10T10:10:00.000Z' END,CASE WHEN n > 9400 THEN printf('2026-11-22T09:50:%02d.000Z', n % 60) ELSE '2026-10-10T10:00:00.000Z' END,?,? FROM seq")
+        .bind(machine_b.as_str()).bind(enrollment_b.as_str())
+        .bind(FIXED_TIME).bind(FIXED_TIME).execute(&mut connection).await.unwrap();
+    // Reserved (unbound) sessions (9501..=10000)
+    sqlx::query("WITH RECURSIVE seq(n) AS (SELECT 9501 UNION ALL SELECT n + 1 FROM seq WHERE n < 10000) INSERT INTO actor_sessions (actor_id,machine_id,enrollment_id,harness_session_id,create_operation_id,create_contents_digest,create_attempt,agent_program,session_kind,creator_kind,secret_hash,session_state,reserved_until,bound_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?,?,NULL,printf('019cc1c0-0000-7000-8000-%012x', n),'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',1,'cursor','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','reserved','2026-11-22T10:10:00.000Z',NULL,?,? FROM seq")
+        .bind(machine_a.as_str()).bind(store.caller.enrollment_id.as_str())
+        .bind(FIXED_TIME).bind(FIXED_TIME).execute(&mut connection).await.unwrap();
+    // Mark 5 of machine A's newest sessions as delegates of session #1.
+    sqlx::query("UPDATE actor_sessions SET session_kind='delegate', creator_kind='session', creator_actor_id='019bc1c0-0000-7000-8000-000000000001' WHERE actor_id IN ('019bc1c0-0000-7000-8000-0000000003e0','019bc1c0-0000-7000-8000-0000000003e1','019bc1c0-0000-7000-8000-0000000003e2','019bc1c0-0000-7000-8000-0000000003e3','019bc1c0-0000-7000-8000-0000000003e4')")
+        .execute(&mut connection).await.unwrap();
+    sqlx::query("INSERT INTO actor_delegates (actor_id,parent_actor_id,created_at,updated_at) SELECT actor_id,'019bc1c0-0000-7000-8000-000000000001',?,? FROM actor_sessions WHERE session_kind='delegate'")
+        .bind(FIXED_TIME).bind(FIXED_TIME).execute(&mut connection).await.unwrap();
+    connection.close().await.unwrap();
+
+    // 1. Organization list first page (25) and next page (25)
+    let sample = BudgetSample::begin(&store);
+    let org_first = store
+        .list_sessions(
+            &org,
+            ListSessionsRequest {
+                scope: SessionListScope::Organization {},
+                mode: SessionListMode::LastThirtyDays,
+                page_size: SessionListPageSize::DEFAULT,
+                cursor: None,
+            },
+            0,
+        )
+        .await
+        .unwrap();
+    let org_first_reads = sample.count(&store, false).await;
+    assert_eq!(org_first.sessions.len(), 25);
+    let org_cursor = org_first.next_cursor.expect("org list must have next page");
+
+    let sample = BudgetSample::begin(&store);
+    let org_next = store
+        .list_sessions(
+            &org,
+            ListSessionsRequest {
+                scope: SessionListScope::Organization {},
+                mode: SessionListMode::LastThirtyDays,
+                page_size: SessionListPageSize::DEFAULT,
+                cursor: Some(org_cursor),
+            },
+            0,
+        )
+        .await
+        .unwrap();
+    let org_next_reads = sample.count(&store, false).await;
+    assert_eq!(org_next.sessions.len(), 25);
+
+    // 2. Machine A list first page (25) and next page (5)
+    let sample = BudgetSample::begin(&store);
+    let machine_first = store
+        .list_sessions(
+            &org,
+            ListSessionsRequest {
+                scope: SessionListScope::Machine {
+                    machine_id: machine_a.clone(),
+                },
+                mode: SessionListMode::LastThirtyDays,
+                page_size: SessionListPageSize::DEFAULT,
+                cursor: None,
+            },
+            0,
+        )
+        .await
+        .unwrap();
+    let machine_first_reads = sample.count(&store, false).await;
+    assert_eq!(machine_first.sessions.len(), 25);
+    let machine_cursor = machine_first
+        .next_cursor
+        .expect("machine list must have next page");
+
+    let sample = BudgetSample::begin(&store);
+    let machine_next = store
+        .list_sessions(
+            &org,
+            ListSessionsRequest {
+                scope: SessionListScope::Machine {
+                    machine_id: machine_a.clone(),
+                },
+                mode: SessionListMode::LastThirtyDays,
+                page_size: SessionListPageSize::try_from(5).unwrap(),
+                cursor: Some(machine_cursor),
+            },
+            0,
+        )
+        .await
+        .unwrap();
+    let machine_next_reads = sample.count(&store, false).await;
+    assert_eq!(machine_next.sessions.len(), 5);
+
+    println!(
+        "10,000 actors list scans: org first/next = {org_first_reads}/{org_next_reads}; machine first(25)/next(5) = {machine_first_reads}/{machine_next_reads}"
+    );
+    // Ceilings: 26 fetched rows + up to 25 delegate joins + 2 rows per distinct active enrollment.
+    const ORG_PAGE_25_CEILING: u64 = 60;
+    const MACHINE_PAGE_25_CEILING: u64 = 60;
+    const MACHINE_PAGE_5_CEILING: u64 = 20;
+    assert!(
+        org_first_reads <= ORG_PAGE_25_CEILING,
+        "org first page exceeded ceiling: {org_first_reads} > {ORG_PAGE_25_CEILING}"
+    );
+    assert!(
+        org_next_reads <= ORG_PAGE_25_CEILING,
+        "org next page exceeded ceiling: {org_next_reads} > {ORG_PAGE_25_CEILING}"
+    );
+    assert!(
+        machine_first_reads <= MACHINE_PAGE_25_CEILING,
+        "machine first page exceeded ceiling: {machine_first_reads} > {MACHINE_PAGE_25_CEILING}"
+    );
+    assert!(
+        machine_next_reads <= MACHINE_PAGE_5_CEILING,
+        "machine next page exceeded ceiling: {machine_next_reads} > {MACHINE_PAGE_5_CEILING}"
+    );
+
+    // 3. V2 negative control: dropping the indexes MUST cause the same queries to exceed the ceilings!
+    let mut connection = store.open().await;
+    sqlx::query("DROP INDEX actor_sessions_by_bound")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("DROP INDEX actor_sessions_by_machine_bound")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+
+    let sample = BudgetSample::begin(&store);
+    let _ = store
+        .list_sessions(
+            &org,
+            ListSessionsRequest {
+                scope: SessionListScope::Organization {},
+                mode: SessionListMode::LastThirtyDays,
+                page_size: SessionListPageSize::DEFAULT,
+                cursor: None,
+            },
+            0,
+        )
+        .await
+        .unwrap();
+    let org_unindexed = sample.count(&store, false).await;
+    assert!(
+        org_unindexed > ORG_PAGE_25_CEILING * 10,
+        "dropping actor_sessions_by_bound must violate the org list ceiling (observed {org_unindexed})"
+    );
+
+    let sample = BudgetSample::begin(&store);
+    let _ = store
+        .list_sessions(
+            &org,
+            ListSessionsRequest {
+                scope: SessionListScope::Machine {
+                    machine_id: machine_a,
+                },
+                mode: SessionListMode::LastThirtyDays,
+                page_size: SessionListPageSize::DEFAULT,
+                cursor: None,
+            },
+            0,
+        )
+        .await
+        .unwrap();
+    let machine_unindexed = sample.count(&store, false).await;
+    assert!(
+        machine_unindexed > MACHINE_PAGE_25_CEILING * 10,
+        "dropping actor_sessions_by_machine_bound must violate the machine list ceiling (observed {machine_unindexed})"
+    );
+    println!("10,000 actors unindexed controls: org={org_unindexed}, machine={machine_unindexed}");
 }

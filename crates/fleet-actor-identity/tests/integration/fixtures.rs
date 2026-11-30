@@ -6,8 +6,9 @@ use std::{
 
 use central_engine_model::{Context, EngineTime, IdSource};
 use fleet_actor_identity::{
-    AuthenticatedSession, SessionAvailability, SessionCallOutcome, SessionLookupScope,
-    SessionSecretSource, SessionService, SessionServiceError,
+    AuthenticatedSession, BoundSessionRecord, ListSessionsPage, ListSessionsRequest,
+    RevokeSessionReply, RevokeSessionTarget, SessionAvailability, SessionCallOutcome,
+    SessionListError, SessionLookupScope, SessionSecretSource, SessionService, SessionServiceError,
 };
 use fleet_contracts::{ClientId, MachineConnectionAttachment};
 use fleet_identity_protocol::{
@@ -19,6 +20,7 @@ use fleet_lent_transaction::{CentralTransaction, OrganizationTransaction};
 use fleet_machine_login::link_authority::{ValidatedMachineConnection, restore_fixture_link};
 use fleet_store_sqlx::SqliteObjectStore;
 use sqlx::{Connection, Sqlite, SqliteConnection, sqlite::SqliteConnectOptions};
+use workspace_ids::{CentralSessionId, MachineId, SessionRef};
 
 pub const FIXED_TIME: &str = "2026-11-22T10:00:00.000Z";
 
@@ -376,6 +378,141 @@ impl SessionStoreFixture {
             .unwrap();
         connection.close().await.unwrap();
         count
+    }
+
+    pub fn organization_id(&self) -> &OrganizationId {
+        &self.organization
+    }
+
+    pub async fn add_machine(
+        &self,
+        machine_id: &MachineId,
+        enrollment_id: &EnrollmentId,
+        request_seed: u16,
+    ) {
+        let mut connection = self.open().await;
+        sqlx::query("INSERT INTO login_machines (machine_id,label,state,enrollment_generation,created_at,updated_at) VALUES (?,'Extra machine','enrolled',1,?,?)")
+            .bind(machine_id.as_str()).bind(FIXED_TIME).bind(FIXED_TIME)
+            .execute(&mut connection).await.unwrap();
+        sqlx::query("INSERT INTO login_machine_approvals (approval_id,request_id,machine_id,label,allowed_workspaces,state,approved_by_person_id,permission_checked,base_generation,code_expires_at,machine_client_id,last_grant_at,created_at,updated_at) VALUES (?,?,?,'Extra machine','[]','enrolled',?,'machine:enroll',0,?,?,?,?,?)")
+            .bind(enrollment_id.as_str()).bind(id(request_seed)).bind(machine_id.as_str())
+            .bind(id(4)).bind(FIXED_TIME).bind(enrollment_id.as_str()).bind(FIXED_TIME)
+            .bind(FIXED_TIME).bind(FIXED_TIME).execute(&mut connection).await.unwrap();
+        connection.close().await.unwrap();
+    }
+
+    pub async fn revoke(
+        &mut self,
+        organization_id: &OrganizationId,
+        target: RevokeSessionTarget,
+        at: i64,
+    ) -> Result<SessionCallOutcome<RevokeSessionReply>, SessionServiceError> {
+        let store = self.open_tokio_store().await;
+        let result = store
+            .run_transaction(async |connection| {
+                let mut lent = SqliteTransaction {
+                    connection,
+                    organization: &self.organization,
+                    reads: self.reads.clone(),
+                };
+                let mut context = Context {
+                    now: time(at),
+                    ids: &mut self.ids,
+                };
+                let outcome = SessionService::in_transaction(&mut lent)
+                    .revoke(organization_id, target, &mut context)
+                    .await;
+                Ok(match outcome {
+                    Ok(reply) => ControlFlow::Continue(reply),
+                    Err(failure) => ControlFlow::Break(failure),
+                })
+            })
+            .await;
+        store.close().await;
+        match result? {
+            ControlFlow::Continue(reply) => Ok(reply),
+            ControlFlow::Break(failure) => Err(failure),
+        }
+    }
+
+    pub async fn lookup_by_id(
+        &self,
+        organization_id: &OrganizationId,
+        session_id: &CentralSessionId,
+        at: i64,
+    ) -> Result<Option<BoundSessionRecord>, central_storage::StoreFailure> {
+        let store = self.open_tokio_store().await;
+        let result = store
+            .run_transaction(async |connection| {
+                let mut lent = SqliteTransaction {
+                    connection,
+                    organization: &self.organization,
+                    reads: self.reads.clone(),
+                };
+                let record = SessionService::in_transaction(&mut lent)
+                    .lookup_bound_session_by_id(organization_id, session_id, time(at))
+                    .await?;
+                Ok(ControlFlow::<std::convert::Infallible, _>::Continue(record))
+            })
+            .await;
+        store.close().await;
+        let ControlFlow::Continue(record) = result?;
+        Ok(record)
+    }
+
+    pub async fn lookup_by_address(
+        &self,
+        organization_id: &OrganizationId,
+        address: &SessionRef,
+        at: i64,
+    ) -> Result<Option<BoundSessionRecord>, central_storage::StoreFailure> {
+        let store = self.open_tokio_store().await;
+        let result = store
+            .run_transaction(async |connection| {
+                let mut lent = SqliteTransaction {
+                    connection,
+                    organization: &self.organization,
+                    reads: self.reads.clone(),
+                };
+                let record = SessionService::in_transaction(&mut lent)
+                    .lookup_bound_session_by_address(organization_id, address, time(at))
+                    .await?;
+                Ok(ControlFlow::<std::convert::Infallible, _>::Continue(record))
+            })
+            .await;
+        store.close().await;
+        let ControlFlow::Continue(record) = result?;
+        Ok(record)
+    }
+
+    pub async fn list_sessions(
+        &self,
+        organization_id: &OrganizationId,
+        request: ListSessionsRequest,
+        at: i64,
+    ) -> Result<ListSessionsPage, SessionListError> {
+        let store = self.open_tokio_store().await;
+        let result = store
+            .run_transaction(async |connection| {
+                let mut lent = SqliteTransaction {
+                    connection,
+                    organization: &self.organization,
+                    reads: self.reads.clone(),
+                };
+                let page = SessionService::in_transaction(&mut lent)
+                    .list_sessions(organization_id, request, time(at))
+                    .await;
+                Ok(match page {
+                    Ok(page) => ControlFlow::Continue(page),
+                    Err(error) => ControlFlow::Break(error),
+                })
+            })
+            .await;
+        store.close().await;
+        match result? {
+            ControlFlow::Continue(page) => Ok(page),
+            ControlFlow::Break(error) => Err(error),
+        }
     }
 }
 
