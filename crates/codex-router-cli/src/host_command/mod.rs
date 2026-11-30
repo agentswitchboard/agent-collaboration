@@ -136,7 +136,7 @@ impl HostCommand {
         let mut argv = vec![OsString::from("host")];
         argv.extend(arguments);
         let parsed = ClapHostCommand::try_parse_from(&argv)
-            .map_err(|error| start_flag_validation::format_host_parse_error(&argv, error))?;
+            .map_err(start_flag_validation::format_host_parse_error)?;
         if let Some(action) = parsed.action {
             start_flag_validation::reject_start_only_flags_for_action(action, &parsed)?;
         }

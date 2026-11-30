@@ -310,4 +310,18 @@ fn host_subcommands_reject_start_only_flags_instead_of_silently_discarding_them(
             .unwrap_or_else(|error| panic!("expected global flags to parse for {args:?}: {error}"));
         assert_eq!(parsed.router_root(), Some(Path::new("/tmp/host-root")));
     }
+
+    // Foreground `host` typo alongside a valid start-only flag must not emit subcommand guidance.
+    let typo_error = HostCommand::parse(
+        ["--port", "9999", "--bogus"]
+            .into_iter()
+            .map(OsString::from)
+            .collect(),
+    )
+    .expect_err("unknown flag on foreground host must fail");
+    assert!(typo_error.contains("--bogus"), "{typo_error}");
+    assert!(
+        !typo_error.contains("Start-only host option") && !typo_error.contains("settings.jsonc"),
+        "foreground typo should not emit subcommand guidance: {typo_error}"
+    );
 }

@@ -143,7 +143,7 @@ fn enrollment_status_arguments_parse_optional_router_root() {
 
 #[tokio::test]
 async fn enrollment_commands_thread_explicit_router_root_through_cli_dispatch() {
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     let temp = tempfile::tempdir().expect("temp root");
     let custom_root = temp.path().join("custom-router");
@@ -187,6 +187,8 @@ async fn enrollment_commands_thread_explicit_router_root_through_cli_dispatch() 
         .mode(0o755)
         .create(&non_private_root)
         .expect("non-private custom root");
+    std::fs::set_permissions(&non_private_root, std::fs::Permissions::from_mode(0o755))
+        .expect("force non-private permissions regardless of umask");
     let mut enroll_stdout = Vec::new();
     let mut enroll_stderr = Vec::new();
     let error = crate::run_with_io_async(

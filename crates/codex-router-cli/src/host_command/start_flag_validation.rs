@@ -1,7 +1,5 @@
 //! Rejects start-only Host CLI flags when a Host subcommand is invoked.
 
-use std::ffi::OsString;
-
 use super::{ClapHostCommand, HostAction};
 
 const START_ONLY_HOST_FLAGS: &[&str] = &[
@@ -19,30 +17,26 @@ const START_ONLY_HOST_FLAGS: &[&str] = &[
     "--antigravity-acp-arguments",
 ];
 
-pub(super) fn format_host_parse_error(argv: &[OsString], error: clap::Error) -> String {
-    if error.kind() == clap::error::ErrorKind::UnknownArgument {
-        let matched: Vec<&str> = START_ONLY_HOST_FLAGS
-            .iter()
-            .copied()
-            .filter(|flag| {
-                argv.iter().skip(1).any(|arg| {
-                    arg.to_str().is_some_and(|text| {
-                        text == *flag
-                            || text
-                                .strip_prefix(*flag)
-                                .is_some_and(|rest| rest.starts_with('='))
-                    })
-                })
-            })
-            .collect();
-        if !matched.is_empty() {
-            return format!(
-                "{error}\nStart-only host option(s) ({}) cannot be passed to a host subcommand; stop and start `codex-router host` with those options, or edit settings.jsonc.",
-                matched.join(", ")
-            );
-        }
+pub(super) fn format_host_parse_error(error: clap::Error) -> String {
+    if error.kind() == clap::error::ErrorKind::UnknownArgument
+        && let Some(clap::error::ContextValue::String(offending)) =
+            error.get(clap::error::ContextKind::InvalidArg)
+        && let Some(flag) = matching_start_only_flag(offending)
+    {
+        return format!(
+            "{error}\nStart-only host option ({flag}) cannot be passed to a host subcommand; stop and start `codex-router host` with that option, or edit settings.jsonc."
+        );
     }
     error.to_string()
+}
+
+fn matching_start_only_flag(offending: &str) -> Option<&'static str> {
+    START_ONLY_HOST_FLAGS.iter().copied().find(|flag| {
+        offending == *flag
+            || offending
+                .strip_prefix(*flag)
+                .is_some_and(|rest| rest.starts_with('=') || rest.starts_with(' '))
+    })
 }
 
 pub(super) fn reject_start_only_flags_for_action(

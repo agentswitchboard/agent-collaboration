@@ -109,6 +109,16 @@ pub fn read_router_settings_section_json(
     Ok(read_router_settings_section::<serde_json::Value>(router_root, section)?.value)
 }
 
+/// Reads and validates the `providers` section without creating `settings.jsonc`.
+pub fn read_provider_settings(
+    router_root: &Path,
+) -> Result<ProviderConfigurationEntries, RouterSettingsError> {
+    validated_providers(read_router_settings_section(
+        router_root,
+        RouterSettingsSection::Providers,
+    )?)
+}
+
 /// Loads the `providers` section, creating the settings file with provider
 /// defaults when it does not exist yet.
 pub fn load_or_create_provider_settings(

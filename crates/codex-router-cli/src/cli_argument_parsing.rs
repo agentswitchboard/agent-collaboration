@@ -78,16 +78,19 @@ impl CliCommand {
             "profile" => Ok(Self::Profile(ProfileCommand::parse(parser)?)),
             "doctor" => {
                 let arguments = parser.remaining_arguments();
-                if matches!(
-                    arguments.as_slice(),
-                    [help] if help == "--help" || help == "-h" || help == "help"
-                ) {
+                if matches!(arguments.as_slice(), [help] if help == "help") {
                     return Ok(Self::Help(crate::doctor_command::DOCTOR_HELP));
                 }
-                Ok(Self::Doctor(
-                    crate::doctor_command::DoctorCommand::parse(arguments)
-                        .map_err(|message| CliError::DoctorParse { message })?,
-                ))
+                match crate::doctor_command::DoctorCommand::parse(arguments)
+                    .map_err(|message| CliError::DoctorParse { message })?
+                {
+                    crate::doctor_command::DoctorParseOutcome::Help => {
+                        Ok(Self::Help(crate::doctor_command::DOCTOR_HELP))
+                    }
+                    crate::doctor_command::DoctorParseOutcome::Run(command) => {
+                        Ok(Self::Doctor(command))
+                    }
+                }
             }
             "token" => Ok(Self::Token(TokenCommand::parse(parser)?)),
             "account" => Ok(Self::Account(AccountCommand::parse(parser)?)),

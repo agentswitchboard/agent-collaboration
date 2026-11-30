@@ -47,10 +47,56 @@ fn doctor_command_parses_optional_router_root_json_and_help() {
         CliCommand::parse(["codex-router", "doctor", "--help"].map(OsString::from)),
         Ok(CliCommand::Help(DOCTOR_HELP))
     ));
+    assert!(matches!(
+        CliCommand::parse(["codex-router", "doctor", "--json", "--help"].map(OsString::from)),
+        Ok(CliCommand::Help(DOCTOR_HELP))
+    ));
+    assert!(matches!(
+        CliCommand::parse(
+            [
+                "codex-router",
+                "doctor",
+                "--router-root",
+                "/tmp/custom-doctor",
+                "-h"
+            ]
+            .map(OsString::from),
+        ),
+        Ok(CliCommand::Help(DOCTOR_HELP))
+    ));
     assert!(
         CliCommand::parse(["codex-router", "doctor", "--unknown-flag"].map(OsString::from))
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn doctor_reports_invalid_ports_and_provider_settings_as_invalid() {
+    for (case, settings_jsonc) in [
+        ("zero router port", r#"{"ports":{"router":0}}"#),
+        (
+            "duplicate router and mcp ports",
+            r#"{"ports":{"router":28741,"mcp":28741}}"#,
+        ),
+        ("unknown ports field", r#"{"ports":{"unknown":1}}"#),
+        (
+            "unsupported providers version",
+            r#"{"providers":{"version":99,"providers":{"claude":{"enabled":true,"executable":null,"arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"]}}}}"#,
+        ),
+        (
+            "cacheWarm on cursor",
+            r#"{"providers":{"version":1,"providers":{"claude":{"enabled":true,"executable":null,"arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":30,"forHours":2}}}}}"#,
+        ),
+    ] {
+        let temp = tempfile::tempdir().expect("temp dir");
+        fs::write(temp.path().join("settings.jsonc"), settings_jsonc).expect("write settings");
+        let report = collect_doctor_report(temp.path(), &CliContext::new(Vec::new())).await;
+        assert!(
+            matches!(report.settings.status, SettingsStatus::Invalid { .. }),
+            "case `{case}` must be reported as invalid, got: {:?}",
+            report.settings.status
+        );
+    }
 }
 
 #[tokio::test]

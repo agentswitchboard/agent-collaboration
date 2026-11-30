@@ -10,9 +10,9 @@ use std::{
 
 use clap::Parser;
 use codex_router_host::{
-    ExternalProviderLaunchBinding, HostCoordinationPaths, HostedReadiness, OperatorFrame,
-    OperatorRequest, ProviderConfigurationEntries, ProviderConfigurationEntry,
-    RouterSettingsSection, read_router_settings_section_json, router_settings_path,
+    ExternalProviderLaunchBinding, HostCoordinationPaths, HostPortOverrides, HostedReadiness,
+    OperatorFrame, OperatorRequest, ProviderConfigurationEntries, ProviderConfigurationEntry,
+    read_provider_settings, resolve_host_ports, router_settings_path,
 };
 use collaboration_protocol::ProviderKind;
 use serde::Serialize;
@@ -57,15 +57,26 @@ struct DoctorOptions {
     json: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum DoctorParseOutcome {
+    Run(DoctorCommand),
+    Help,
+}
+
 impl DoctorCommand {
-    pub(crate) fn parse(arguments: Vec<OsString>) -> Result<Self, String> {
+    pub(crate) fn parse(arguments: Vec<OsString>) -> Result<DoctorParseOutcome, String> {
         let mut argv = vec![OsString::from("doctor")];
         argv.extend(arguments);
-        let parsed = DoctorOptions::try_parse_from(argv).map_err(|error| error.to_string())?;
-        Ok(Self {
-            router_root: parsed.router_root,
-            json: parsed.json,
-        })
+        match DoctorOptions::try_parse_from(argv) {
+            Ok(parsed) => Ok(DoctorParseOutcome::Run(Self {
+                router_root: parsed.router_root,
+                json: parsed.json,
+            })),
+            Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
+                Ok(DoctorParseOutcome::Help)
+            }
+            Err(error) => Err(error.to_string()),
+        }
     }
 }
 
@@ -293,7 +304,7 @@ async fn inspect_enrollment(router_root: &Path) -> EnrollmentDoctorReport {
 
 #[cfg(not(unix))]
 async fn inspect_enrollment(_router_root: &Path) -> EnrollmentDoctorReport {
-    EnrollmentDoctorReport::Unsupported
+    std::future::ready(EnrollmentDoctorReport::Unsupported).await
 }
 
 fn inspect_settings(router_root: &Path) -> (SettingsDoctorReport, ProviderConfigurationEntries) {
@@ -324,15 +335,10 @@ fn inspect_settings(router_root: &Path) -> (SettingsDoctorReport, ProviderConfig
 }
 
 fn load_settings_entries(router_root: &Path) -> Result<ProviderConfigurationEntries, String> {
-    let providers =
-        read_router_settings_section_json(router_root, RouterSettingsSection::Providers)
-            .map_err(|error| error.to_string())?;
-    read_router_settings_section_json(router_root, RouterSettingsSection::Ports)
+    let entries = read_provider_settings(router_root).map_err(|error| error.to_string())?;
+    resolve_host_ports(router_root, false, HostPortOverrides::default())
         .map_err(|error| error.to_string())?;
-    match providers {
-        Some(value) => serde_json::from_value(value).map_err(|error| error.to_string()),
-        None => Ok(ProviderConfigurationEntries::default()),
-    }
+    Ok(entries)
 }
 
 fn inspect_providers(
