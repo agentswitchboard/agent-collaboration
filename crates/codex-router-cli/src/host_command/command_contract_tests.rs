@@ -242,3 +242,72 @@ fn antigravity_single_dash_full_access_flags_are_refused() {
         assert!(refused.to_string().contains("D1 R19"), "{flag}: {refused}");
     }
 }
+
+#[test]
+fn host_subcommands_reject_start_only_flags_instead_of_silently_discarding_them() {
+    for (args, expected_flag) in [
+        (&["restart", "--port", "9999"][..], "--port"),
+        (&["--port", "9999", "restart"][..], "--port"),
+        (
+            &["restart", "--antigravity-acp-executable", "/tmp/agy"][..],
+            "--antigravity-acp-executable",
+        ),
+        (
+            &["--antigravity-acp-executable", "/tmp/agy", "restart"][..],
+            "--antigravity-acp-executable",
+        ),
+        (&["stop", "--mcp-bind", "127.0.0.1:19000"][..], "--mcp-bind"),
+        (
+            &["status", "--owner-human-id", "alice"][..],
+            "--owner-human-id",
+        ),
+        (&["router", "restart", "--port=9999"][..], "--port"),
+        (
+            &[
+                "app-server",
+                "restart",
+                "--claude-acp-executable",
+                "/tmp/claude",
+            ][..],
+            "--claude-acp-executable",
+        ),
+        (
+            &[
+                "app-server",
+                "update",
+                "--provider-operation-retention-days",
+                "7",
+            ][..],
+            "--provider-operation-retention-days",
+        ),
+    ] {
+        let error = HostCommand::parse(args.iter().map(OsString::from).collect())
+            .expect_err(&format!("expected subcommand to reject {args:?}"));
+        assert!(
+            error.contains(expected_flag),
+            "expected error for {args:?} to name {expected_flag}, got: {error}"
+        );
+        assert!(
+            error.contains("codex-router host") && error.contains("settings.jsonc"),
+            "expected actionable guidance for {args:?}, got: {error}"
+        );
+    }
+
+    // Global flags continue to work before and after subcommands.
+    for args in [
+        &["restart", "--router-root", "/tmp/host-root"][..],
+        &["--router-root", "/tmp/host-root", "restart"][..],
+        &[
+            "status",
+            "--router-root",
+            "/tmp/host-root",
+            "--require-debug-isolation",
+        ][..],
+        &["router", "restart", "--router-root", "/tmp/host-root"][..],
+        &["app-server", "restart", "--router-root", "/tmp/host-root"][..],
+    ] {
+        let parsed = HostCommand::parse(args.iter().map(OsString::from).collect())
+            .unwrap_or_else(|error| panic!("expected global flags to parse for {args:?}: {error}"));
+        assert_eq!(parsed.router_root(), Some(Path::new("/tmp/host-root")));
+    }
+}

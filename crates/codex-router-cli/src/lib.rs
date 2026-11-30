@@ -26,6 +26,7 @@ mod central_command;
 mod credential_runtime;
 mod credential_upkeep_worker;
 pub mod doctor;
+mod doctor_command;
 #[cfg(unix)]
 #[doc(hidden)]
 pub mod enrollment_command;
@@ -115,12 +116,13 @@ pub async fn run_async() -> i32 {
             .await;
     }
     let uses_async_dispatch = matches!(&parsed_command, Ok(CliCommand::Quota(_)))
-        || matches!(&parsed_command, Ok(CliCommand::Host(_)));
+        || matches!(&parsed_command, Ok(CliCommand::Host(_)))
+        || matches!(&parsed_command, Ok(CliCommand::Doctor(_)));
     #[cfg(unix)]
     let uses_async_dispatch = uses_async_dispatch
         || matches!(
             &parsed_command,
-            Ok(CliCommand::Central(_) | CliCommand::Enroll(_) | CliCommand::EnrollmentStatus)
+            Ok(CliCommand::Central(_) | CliCommand::Enroll(_) | CliCommand::EnrollmentStatus(_))
         );
     if !uses_async_dispatch {
         return std::thread::spawn(move || run_sync_process_args(args))
@@ -253,14 +255,14 @@ where
         }
         #[cfg(unix)]
         CliCommand::Enroll(arguments) => {
-            enrollment_process::enroll_from_process(arguments, &default_router_root()?, stdout)
-                .await?;
+            let router_root = router_root_or_default(arguments.router_root.clone())?;
+            enrollment_process::enroll_from_process(arguments, &router_root, stdout).await?;
             stderr.flush().map_err(CliError::Stderr)
         }
         #[cfg(unix)]
-        CliCommand::EnrollmentStatus => {
-            enrollment_process::enrollment_status_from_process(&default_router_root()?, stdout)
-                .await?;
+        CliCommand::EnrollmentStatus(arguments) => {
+            let router_root = router_root_or_default(arguments.router_root)?;
+            enrollment_process::enrollment_status_from_process(&router_root, stdout).await?;
             stderr.flush().map_err(CliError::Stderr)
         }
         CliCommand::Host(command) => {
@@ -271,6 +273,11 @@ where
                 telemetry_shutdown,
             ))
             .await?;
+            stderr.flush().map_err(CliError::Stderr)
+        }
+        CliCommand::Doctor(command) => {
+            let router_root = router_root_or_default(command.router_root)?;
+            doctor_command::run_doctor_command(&router_root, command.json, context, stdout).await?;
             stderr.flush().map_err(CliError::Stderr)
         }
         _ => run_with_io(args, context, stdout, stderr),
@@ -674,6 +681,7 @@ where
         CliCommand::Quota(_) => return Err(QuotaCommandError::AsyncDispatchRequired.into()),
         CliCommand::Live(command) => live::run_live_command(stdout, command)?,
         CliCommand::Host(_) => return Err(CliError::HostRequiresAsyncDispatch),
+        CliCommand::Doctor(_) => return Err(CliError::DoctorRequiresAsyncDispatch),
         #[cfg(unix)]
         CliCommand::Central(central_command::CentralCommand::Help(text)) => {
             stdout
@@ -685,7 +693,7 @@ where
             return Err(central_command::CentralCommandError::AsyncDispatchRequired.into());
         }
         #[cfg(unix)]
-        CliCommand::Enroll(_) | CliCommand::EnrollmentStatus => {
+        CliCommand::Enroll(_) | CliCommand::EnrollmentStatus(_) => {
             return Err(CliError::EnrollmentRequiresAsyncDispatch);
         }
         CliCommand::McpStdioBridge { .. } => return Err(CliError::McpStdioBridgeRequiresProcessIo),
@@ -897,9 +905,9 @@ commands:
   host app-server update         Update managed Codex and activate it if changed
   host router restart            Restart the router when host-owned
   central serve --config FILE   Run a self-hosted central
-  central login --target FILE   Sign in to Central as a person
-  central workspaces --target FILE   List an organization’s workspaces through Sign-in
-  central workspace create --target FILE --name <NAME> [--description <DESC>] [--json]  Create an organization workspace
+  central login [--target FILE]   Sign in to Central as a person
+  central workspaces [--target FILE]   List an organization’s workspaces through Sign-in
+  central workspace create [--target FILE] --name <NAME> [--description <DESC>] [--json]  Create an organization workspace
   central approvals             List, read or answer Central approvals
   enroll --organization <uuid> --sign-in <https-origin>  Enroll this Mac
   enrollment status             Show this Mac's stored enrollment

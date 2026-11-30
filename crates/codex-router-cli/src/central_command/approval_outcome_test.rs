@@ -237,6 +237,7 @@ async fn real_upgrade_refusal_reports_decision_was_not_sent() {
             "--json",
         ])
         .unwrap(),
+        Path::new(TARGET),
         &mut client,
         fixture.central.clock.as_ref(),
         &mut stdout,

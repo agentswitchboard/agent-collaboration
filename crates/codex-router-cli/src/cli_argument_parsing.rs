@@ -16,7 +16,9 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 #[cfg(unix)]
-use crate::enrollment_command::{ENROLL_HELP, EnrollArguments, EnrollCommandError, STATUS_HELP};
+use crate::enrollment_command::{
+    ENROLL_HELP, EnrollArguments, EnrollCommandError, EnrollmentStatusArguments, STATUS_HELP,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum CliCommand {
@@ -27,12 +29,13 @@ pub(super) enum CliCommand {
     Quota(QuotaCommand),
     Live(LiveCommand),
     Host(HostCommand),
+    Doctor(crate::doctor_command::DoctorCommand),
     #[cfg(unix)]
     Central(super::central_command::CentralCommand),
     #[cfg(unix)]
     Enroll(EnrollArguments),
     #[cfg(unix)]
-    EnrollmentStatus,
+    EnrollmentStatus(EnrollmentStatusArguments),
     /// Carries a stdio MCP client to one Router MCP endpoint (D84); started
     /// by an agent the Router configured with it, never by a person.
     McpStdioBridge {
@@ -74,8 +77,17 @@ impl CliCommand {
             }
             "profile" => Ok(Self::Profile(ProfileCommand::parse(parser)?)),
             "doctor" => {
-                parser.reject_remaining()?;
-                Ok(Self::Profile(ProfileCommand::Doctor))
+                let arguments = parser.remaining_arguments();
+                if matches!(
+                    arguments.as_slice(),
+                    [help] if help == "--help" || help == "-h" || help == "help"
+                ) {
+                    return Ok(Self::Help(crate::doctor_command::DOCTOR_HELP));
+                }
+                Ok(Self::Doctor(
+                    crate::doctor_command::DoctorCommand::parse(arguments)
+                        .map_err(|message| CliError::DoctorParse { message })?,
+                ))
             }
             "token" => Ok(Self::Token(TokenCommand::parse(parser)?)),
             "account" => Ok(Self::Account(AccountCommand::parse(parser)?)),
@@ -97,11 +109,13 @@ impl CliCommand {
             "enrollment" => {
                 let arguments = parser.remaining_arguments();
                 match arguments.as_slice() {
-                    [status] if status == "status" => Ok(Self::EnrollmentStatus),
-                    [status, help]
-                        if status == "status" && is_enrollment_help(std::slice::from_ref(help)) =>
-                    {
-                        Ok(Self::Help(STATUS_HELP))
+                    [status, rest @ ..] if status == "status" => {
+                        if is_enrollment_help(rest) {
+                            return Ok(Self::Help(STATUS_HELP));
+                        }
+                        Ok(Self::EnrollmentStatus(EnrollmentStatusArguments::parse(
+                            rest.iter().cloned(),
+                        )?))
                     }
                     arguments if is_enrollment_help(arguments) => Ok(Self::Help(STATUS_HELP)),
                     _ => Err(EnrollCommandError::StatusArguments.into()),

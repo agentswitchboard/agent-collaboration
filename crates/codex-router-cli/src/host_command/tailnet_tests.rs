@@ -52,18 +52,23 @@ fn tailnet_access_retains_a_selected_nonzero_https_port() {
 }
 
 #[test]
-fn tailnet_access_options_can_accompany_the_existing_restart_command() {
-    let command = parse_host(&[
+fn tailnet_access_options_are_rejected_on_restart_instead_of_silently_ignored() {
+    let error = parse_host(&[
         "restart",
         "--remote-access",
         "tailscale",
         "--tailscale-https-port",
         "9443",
     ])
-    .expect("global Host options remain valid after the action");
+    .expect_err("start-only Tailscale options must not be silently dropped by host restart");
 
-    assert_eq!(command.action(), HostAction::Restart);
-    assert!(!command.runs_foreground());
+    assert!(error.contains("--remote-access"), "{error}");
+    assert!(error.contains("settings.jsonc"), "{error}");
+
+    let root_only = parse_host(&["restart", "--router-root", "/tmp/tailnet-root"])
+        .expect("router-root remains global across host subcommands");
+    assert_eq!(root_only.action(), HostAction::Restart);
+    assert!(!root_only.runs_foreground());
 }
 
 #[test]

@@ -76,11 +76,46 @@ pub(crate) struct ServeArguments {
     pub config: PathBuf,
 }
 
+pub(crate) const DEFAULT_CENTRAL_TARGET_FILE: &str = "central-target.json";
+pub(crate) const FALLBACK_CENTRAL_TARGET_FILE: &str = "prod-central-target.json";
+
 #[derive(Args, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct FleetTargetArguments {
     /// Existing JSON target used by the Node owner CLI's Fleet commands.
+    /// Defaults to <router-root>/central-target.json or <router-root>/prod-central-target.json.
     #[arg(long, value_name = "FILE")]
-    pub target: PathBuf,
+    pub target: Option<PathBuf>,
+    /// Router state directory used to find a default saved target when --target is omitted.
+    #[arg(long, value_name = "PATH")]
+    pub router_root: Option<PathBuf>,
+}
+
+impl FleetTargetArguments {
+    pub(super) fn resolve_target(&self) -> Result<PathBuf, super::CentralCommandError> {
+        if let Some(target) = &self.target {
+            return Ok(target.clone());
+        }
+        let router_root = crate::router_root_or_default(self.router_root.clone())
+            .map_err(|error| super::CentralCommandError::TargetResolution(error.to_string()))?;
+        resolve_default_target_in_root(&router_root)
+    }
+}
+
+pub(super) fn resolve_default_target_in_root(
+    router_root: &Path,
+) -> Result<PathBuf, super::CentralCommandError> {
+    let preferred = router_root.join(DEFAULT_CENTRAL_TARGET_FILE);
+    if preferred.is_file() {
+        return Ok(preferred);
+    }
+    let fallback = router_root.join(FALLBACK_CENTRAL_TARGET_FILE);
+    if fallback.is_file() {
+        return Ok(fallback);
+    }
+    Err(super::CentralCommandError::MissingDefaultTarget {
+        preferred,
+        fallback,
+    })
 }
 
 #[derive(Args, Clone, Debug, Eq, PartialEq)]
@@ -151,12 +186,12 @@ pub(crate) enum ApprovalCommand {
 }
 
 impl ApprovalCommand {
-    pub(super) fn target(&self) -> &Path {
+    pub(super) fn fleet(&self) -> &FleetTargetArguments {
         let output = match self {
             Self::List { output, .. } | Self::Read { output, .. } => output,
             Self::Decide(arguments) => &arguments.output,
         };
-        &output.fleet.target
+        &output.fleet
     }
 }
 

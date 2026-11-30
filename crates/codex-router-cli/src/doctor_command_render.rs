@@ -1,0 +1,126 @@
+//! Human-readable rendering for `codex-router doctor`.
+
+use std::io::Write;
+
+use super::{EnrollmentDoctorReport, HostDoctorReport, LocalDoctorReport, SettingsStatus};
+
+pub(super) fn write_text_report(
+    stdout: &mut impl Write,
+    report: &LocalDoctorReport,
+) -> std::io::Result<()> {
+    writeln!(stdout, "version: {}", report.version)?;
+    let root = &report.router_root;
+    if !root.exists {
+        writeln!(stdout, "router_root: {} (missing)", root.path)?;
+    } else if !root.is_directory {
+        writeln!(stdout, "router_root: {} (not a directory)", root.path)?;
+    } else if let (Some(mode), Some(private)) = (&root.permissions_octal, root.private_permissions)
+    {
+        let note = if private {
+            "ok"
+        } else {
+            "warning: expected 0700"
+        };
+        writeln!(
+            stdout,
+            "router_root: {} (exists, mode {mode}, {note})",
+            root.path
+        )?;
+    } else {
+        writeln!(stdout, "router_root: {} (exists)", root.path)?;
+    }
+    match &report.host {
+        HostDoctorReport::Running {
+            readiness,
+            router_port,
+            mcp_port,
+            tailscale_https_port,
+            ..
+        } => {
+            let mut details = vec![format!("readiness={readiness}")];
+            for (label, port) in [
+                ("router_port", router_port),
+                ("mcp_port", mcp_port),
+                ("tailscale_https_port", tailscale_https_port),
+            ] {
+                if let Some(port) = port {
+                    details.push(format!("{label}={port}"));
+                }
+            }
+            writeln!(stdout, "host: running ({})", details.join(", "))?;
+        }
+        HostDoctorReport::NotRunning => writeln!(stdout, "host: not running")?,
+        HostDoctorReport::Error { message } => writeln!(stdout, "host: error ({message})")?,
+    }
+    match &report.enrollment {
+        #[cfg(unix)]
+        EnrollmentDoctorReport::Enrolled {
+            machine_id,
+            organization_id,
+            sign_in,
+        } => writeln!(
+            stdout,
+            "enrollment: enrolled (machine={machine_id}, organization={organization_id}, sign_in={sign_in})"
+        )?,
+        #[cfg(unix)]
+        EnrollmentDoctorReport::NotEnrolled {
+            machine_id: Some(id),
+        } => {
+            writeln!(stdout, "enrollment: not enrolled (machine={id})")?;
+        }
+        #[cfg(unix)]
+        EnrollmentDoctorReport::NotEnrolled { machine_id: None } => {
+            writeln!(stdout, "enrollment: not enrolled")?;
+        }
+        #[cfg(unix)]
+        EnrollmentDoctorReport::Ended {
+            machine_id,
+            organization_id,
+        } => writeln!(
+            stdout,
+            "enrollment: ended (machine={machine_id}, organization={organization_id})"
+        )?,
+        #[cfg(unix)]
+        EnrollmentDoctorReport::Error { message } => {
+            writeln!(stdout, "enrollment: error ({message})")?;
+        }
+        #[cfg(not(unix))]
+        EnrollmentDoctorReport::Unsupported => writeln!(stdout, "enrollment: unsupported")?,
+    }
+    match &report.settings.status {
+        SettingsStatus::Valid => writeln!(stdout, "settings: {} (valid)", report.settings.path)?,
+        SettingsStatus::Absent => writeln!(
+            stdout,
+            "settings: {} (absent; using defaults)",
+            report.settings.path
+        )?,
+        SettingsStatus::Invalid { message } => writeln!(
+            stdout,
+            "settings: {} (invalid: {message})",
+            report.settings.path
+        )?,
+    }
+    writeln!(stdout, "providers:")?;
+    for provider in &report.providers {
+        let state = if !provider.configured {
+            "not configured"
+        } else if provider.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        };
+        match &provider.resolved_path {
+            Some(path) => writeln!(
+                stdout,
+                "  {}: {state}, executable={}, found ({path})",
+                provider.provider, provider.executable
+            )?,
+            None => writeln!(
+                stdout,
+                "  {}: {state}, executable={}, missing",
+                provider.provider, provider.executable
+            )?,
+        }
+    }
+    Ok(())
+}

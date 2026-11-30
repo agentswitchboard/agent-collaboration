@@ -183,6 +183,21 @@ pub enum CliError {
     #[error("host command requires native async dispatch")]
     HostRequiresAsyncDispatch,
 
+    /// Doctor command failed to parse.
+    #[error("{message}")]
+    DoctorParse {
+        /// Clap-rendered parse error.
+        message: String,
+    },
+
+    /// Doctor command failed.
+    #[error(transparent)]
+    Doctor(#[from] crate::doctor_command::DoctorCommandError),
+
+    /// Doctor command uses the process's existing Tokio runtime.
+    #[error("doctor command requires native async dispatch")]
+    DoctorRequiresAsyncDispatch,
+
     /// Loopback bind failed.
     #[error(transparent)]
     Bind(#[from] ServerBindError),

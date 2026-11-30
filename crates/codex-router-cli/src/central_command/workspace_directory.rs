@@ -59,12 +59,13 @@ pub(super) async fn login(
 
 #[cfg(target_os = "macos")]
 pub(super) async fn run(
+    target: &Path,
     arguments: &WorkspacesListArguments,
     interactive: bool,
     stdout: &mut (impl Write + Send),
 ) -> Result<(), CentralCommandError> {
     let mut client = build_person_client(
-        &arguments.fleet.target,
+        target,
         std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
     )
     .await?;
@@ -141,11 +142,12 @@ const fn workspace_state_label(state: OrganizationWorkspaceState) -> &'static st
 
 #[cfg(target_os = "macos")]
 pub(super) async fn create(
+    target: &Path,
     arguments: &WorkspaceCreateArguments,
     stdout: &mut (impl Write + Send),
 ) -> Result<WorkspaceCreateExit, CentralCommandError> {
     let mut client = build_person_client(
-        &arguments.fleet.target,
+        target,
         std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
     )
     .await?;
@@ -221,6 +223,7 @@ pub(super) async fn login(
 
 #[cfg(not(target_os = "macos"))]
 pub(super) async fn run(
+    _target: &Path,
     _arguments: &WorkspacesListArguments,
     _interactive: bool,
     _stdout: &mut (impl Write + Send),
@@ -234,6 +237,7 @@ pub(super) async fn run(
 
 #[cfg(not(target_os = "macos"))]
 pub(super) async fn create(
+    _target: &Path,
     _arguments: &WorkspaceCreateArguments,
     _stdout: &mut (impl Write + Send),
 ) -> Result<WorkspaceCreateExit, CentralCommandError> {
