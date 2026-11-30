@@ -254,15 +254,15 @@ fn caller(reason: MessageCallerRefusal) -> Wording {
     match reason {
         MessageCallerRefusal::CallerRequired => Wording::new(
             "Caller required: no calling session was reported",
-            "Report your harness session ID as callerSessionId.",
+            "Set SWITCHBOARD_SESSION_ID (or one of CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID), pass callerSessionId, and verify with `agent-collaboration whoami`.",
         ),
         MessageCallerRefusal::UnknownSession => Wording::new(
             "Unknown caller: this Mac has no session with that ID",
-            "Report your current harness session ID as callerSessionId.",
+            "Check SWITCHBOARD_SESSION_ID or CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID with `agent-collaboration whoami` and report a live or stored session ID on this Mac.",
         ),
         MessageCallerRefusal::AmbiguousSession => Wording::new(
             "Ambiguous caller: more than one session on this Mac has that ID",
-            "Call from a session whose ID is unique on this Mac.",
+            "Set SWITCHBOARD_SESSION_ID to a session ID unique on this Mac and verify with `agent-collaboration whoami`.",
         ),
         MessageCallerRefusal::CouldNotTell => Wording::new(
             "Caller not admitted: the Router could not tell which session is calling",

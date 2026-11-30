@@ -13,7 +13,7 @@ use collaboration_client::{
 };
 
 use crate::{
-    current_session_identity::read_harness_session_identity,
+    current_session_identity::read_caller_session_identity,
     endpoint_commands::{report_failure, resolve_directory},
 };
 
@@ -48,7 +48,7 @@ where
     Call: FnOnce(CollaborationClient, Input) -> Answer,
     Answer: Future<Output = Result<LinkToolOutput, ClientError>>,
 {
-    let caller = match read_harness_session_identity()
+    let caller = match read_caller_session_identity()
         .map_err(|error| error.to_string())
         .and_then(|identity| {
             identity

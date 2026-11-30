@@ -12,11 +12,15 @@ use collaboration_client::{
 };
 
 use crate::{
-    current_session_identity::read_harness_session_identity, endpoint_commands::resolve_directory,
+    current_session_identity::read_caller_session_identity, endpoint_commands::resolve_directory,
 };
 
 #[derive(Parser)]
-#[command(name = "agent-collaboration message")]
+#[command(
+    name = "agent-collaboration message",
+    bin_name = "agent-collaboration message",
+    arg_required_else_help = true
+)]
 struct MessageArguments {
     #[command(subcommand)]
     operation: MessageCommand,
@@ -28,8 +32,11 @@ struct MessageArguments {
 
 #[derive(Subcommand)]
 enum MessageCommand {
+    /// Send a direct message to another session.
     Send(SendArguments),
+    /// Check delivery status for a sent message request.
     Status(StatusArguments),
+    /// Read messages delivered to this session.
     Inbox(InboxArguments),
 }
 
@@ -64,7 +71,7 @@ enum PreparedMessageCommand {
 impl MessageCommand {
     fn prepare(self) -> Result<PreparedMessageCommand, MessageToolRefusal> {
         let caller = || -> Result<SessionId, MessageToolRefusal> {
-            read_harness_session_identity()
+            read_caller_session_identity()
                 .map_err(|error| match error {
                     crate::current_session_identity::CurrentSessionIdentityError::Missing => {
                         MessageToolRefusal::Caller(MessageCallerRefusal::CallerRequired)
@@ -111,12 +118,17 @@ impl MessageCommand {
     }
 }
 
-/// Whether the CLI arguments name a Fleet message command.
+/// Whether the CLI arguments name a Fleet message command or `message` help.
 pub fn is_message_command(arguments: &[OsString]) -> bool {
     arguments.first().is_some_and(|group| group == "message")
-        && arguments
-            .get(1)
-            .is_some_and(|verb| verb == "send" || verb == "status" || verb == "inbox")
+        && arguments.get(1).is_none_or(|verb| {
+            verb == "--help"
+                || verb == "-h"
+                || verb == "help"
+                || verb == "send"
+                || verb == "status"
+                || verb == "inbox"
+        })
 }
 
 /// Runs a Fleet message command through the collaboration API socket.

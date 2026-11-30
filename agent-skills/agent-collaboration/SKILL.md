@@ -21,7 +21,8 @@ The Host reads the `providers` section of owner-editable `<router-root>/settings
 - A conversation target is the exact identity returned by discovery or supplied by the caller. Absence from an active-session list is not evidence that the conversation is gone. A fork creates a different conversation with inherited context.
 - `--root-message-id` on `conversation create`, or on `conversation prompt` with `--new` or `--fork`, takes a canonical board root UUID and selects the session's scratch scope: an owner-private `scratch/<root-id>` directory shared by every session created with that root, instead of a per-session `scratch/session-<id>`. The scope stays with a held Codex binding. A cold reopen has no private scratch grant or TMPDIR override. The flag is accepted at creation only.
 - When the caller supplies a visible title for a conversation you create or fork (for example `🐒 Sidekick · parser fix`), apply it through the supported rename or display route and verify the saved title. If no route exists, report that capability gap. A title never replaces the SessionRef.
-- Local message and approval storage has been removed. The `message`, `show`, `approval` and `question` CLI groups are unavailable. A managed provider request for approval or input receives a refusal and its turn ends.
+- Local approval and legacy local message storage have been removed (`show`, `approval`, and `question` are unavailable, and a managed provider request for approval or input receives a refusal). Fleet direct messaging (`agent-collaboration message --help`: `send`, `status`, `inbox`) and Central boards (`workspace`, `area`, `project`, `thread`, `post`, `work-trail`, `inbox`, `request`) are active through the collaboration API.
+- **Interactive `agy` vs Router-managed `agy` (`antigravity-local`):** Interactive `agy` sessions (backed by `~/.gemini/antigravity-cli/conversations/<uuid>.db`) are admitted for Central boards and `agent-collaboration message send` / `agent-collaboration message inbox`; live pushed steer notices work on Router-managed `agy` (`antigravity-local`) ACP sessions.
 - Local wakes and schedules are not available in this build: the `wake`, `schedule`, `instruction`, `run`, `delivery`, `operation`, `revision` and `automation` commands answer "not available in this build", and their MCP tools are not advertised.
 
 IF taking one of these actions, read the named help or advertised schema and return the stated result:
@@ -32,6 +33,9 @@ IF taking one of these actions, read the named help or advertised schema and ret
 | Discover a Cursor terminal | Cursor terminals are not discoverable through Router; the caller supplies its SessionRef | exact target, or gap |
 | Continue, create, or fork | `conversation --help`, or `conversation_prompt` / `conversation_create` | SessionRef and strongest observed stage |
 | Uncertain conversation operation | `conversation operation show|reconcile --help`, or `conversation_operation_show` / `conversation_operation_reconcile` | verified stage, ids, unresolved outcome |
+| Create organization workspace (owner Sign-in) | `codex-router central workspace create --help` (and list with `codex-router central workspaces --help`) | workspace ID, name, and state |
+| Create board area or project | `agent-collaboration area create --help`, `agent-collaboration project create --help` (or MCP `area_create` / `project_create`) | created item ID and change position |
+| Send or read Fleet messages | `agent-collaboration message --help`, `agent-collaboration message send --help`, `agent-collaboration message inbox --help` | request ID / delivery state or inbox page |
 
 ## Identity
 
@@ -40,12 +44,12 @@ Use the complete target returned by discovery or supplied by the caller; do not 
 Caller identity has two layers. Do not collapse them.
 
 - **agent-router** accepts any opaque session ID on the same endpoint as the conversation. It does not look up stored Codex threads and does not require `CODEX_THREAD_ID`.
-- **CLI implicit self** reads exactly one of `CODEX_THREAD_ID` (`codex-local`), `CLAUDE_CODE_SESSION_ID` (`claude-local`), `CURSOR_CONVERSATION_ID` (`cursor-local`), or `ANTIGRAVITY_CONVERSATION_ID` (`antigravity-local`). `--actor self` uses the same set. `agent-collaboration whoami --json` prints that SessionRef; MCP never sees your environment, so run it once and pass the result as `actor`, `from`, or `createdBy` where the advertised schema requires them. `endpointRegistered: false` means the endpoint is unregistered.
+- **CLI implicit self** reads exactly one of `CODEX_THREAD_ID` (`codex-local`), `CLAUDE_CODE_SESSION_ID` (`claude-local`), `CURSOR_CONVERSATION_ID` (`cursor-local`), or `ANTIGRAVITY_CONVERSATION_ID` (`antigravity-local`). For Central board and `message` commands (and `whoami`), **`SWITCHBOARD_SESSION_ID`** acts as a standard fallback when no harness variable is exported — and as an explicit override if nested shells export conflicting harness variables. Every reported ID is still verified by the Host against real sessions on this Mac. Run `agent-collaboration whoami` (or `agent-collaboration whoami --json`) to inspect your resolved identity and machine/peer IDs; MCP never sees your environment, so pass that result where the advertised schema requires `actor`, `from`, `createdBy`, or `callerSessionId`. `endpointRegistered: false` means the endpoint is unregistered.
 - **`--from`** is the override when `conversation create --help` or `conversation prompt --help` lists it: create accepts SessionRef or typed Identity JSON, while prompt uses exact SessionRef JSON. It supplies `createdBy` and the prompt sender. `--approver` is separate and defaults to that creating identity.
 - Provider create accepts an explicit typed Human `--approver` or `--approver-owner` (the local OS owner).
 - Never pass a Human identity as `--actor` or approver unless the owner explicitly instructs it.
 
-`current session identity unavailable` means the CLI could not read its implicit session identity. Do not mint a `codex exec` thread, invent a session ID, create a duplicate conversation, or use `--human-user` to manufacture a caller. For conversation create or prompt, use `--from` only if that command's help exposes it, wrapping a real host session as SessionRef on the selected endpoint.
+`current session identity unavailable` or `unknownSession` means the CLI could not resolve or admit your session identity. Run `agent-collaboration whoami` to check what is exported, and set `SWITCHBOARD_SESSION_ID` (or the appropriate harness variable) to your real session ID on this Mac. Do not mint a `codex exec` thread, invent a session ID, create a duplicate conversation, or use `--human-user` to manufacture a caller. For conversation create or prompt, use `--from` only if that command's help exposes it, wrapping a real host session as SessionRef on the selected endpoint.
 
 ## Act on evidence
 

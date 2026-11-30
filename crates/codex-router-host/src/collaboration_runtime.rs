@@ -31,6 +31,7 @@ pub struct CollaborationRuntimeInputs {
 pub(crate) struct HostCollaborationInputs {
     pub collaboration_runtime: CollaborationRuntimeInputs,
     pub message_roots: Option<HostMessageStartup>,
+    pub antigravity_conversations_directory: Option<PathBuf>,
     pub router_proxy_endpoint: SocketAddr,
     pub remote_access: Option<crate::RemoteAccess>,
     pub provider_operation_retention_days: Option<std::num::NonZeroU32>,

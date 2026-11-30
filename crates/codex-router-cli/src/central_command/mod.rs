@@ -65,7 +65,7 @@ pub(crate) async fn run_central_command(
             workspace_directory::login(&arguments.target, stdout).await?;
         }
         CentralCommand::Workspaces(arguments) => {
-            workspace_directory::run(&arguments.target, interactive, stdout).await?;
+            workspace_directory::run(&arguments, interactive, stdout).await?;
         }
         CentralCommand::Workspace(arguments::WorkspaceCommand::Create(arguments)) => {
             let status = workspace_directory::create(&arguments, stdout).await?;

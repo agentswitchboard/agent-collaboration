@@ -90,8 +90,9 @@ fn retired_command_groups_answer_not_available_in_json_and_never_reach_the_picke
 fn retired_command_groups_and_their_help_refuse_in_plain_output() {
     let service = tempfile::tempdir().expect("empty service directory");
     for [group, leaf] in RETIRED_GROUP_COMMANDS {
-        // A link group.s `--help` is its carried commands. help; its retired leaves still refuse.
-        let group_help = (!LINK_GROUPS.contains(&group)).then_some([group, "--help"]);
+        // Link groups and `message` print their carried commands' help; retired leaves still refuse.
+        let group_help =
+            (!LINK_GROUPS.contains(&group) && group != "message").then_some([group, "--help"]);
         for arguments in std::iter::once([group, leaf]).chain(group_help) {
             let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
                 .args(arguments)
@@ -247,11 +248,11 @@ const LINK_GROUP_COMMANDS: [(&str, &[&str]); 8] = [
         "thread",
         &["show", "list", "resolve", "leave", "post", "create", "join"],
     ),
-    ("project", &["show"]),
+    ("project", &["show", "create"]),
     ("post", &["show", "list", "search"]),
     ("work-trail", &["show", "add"]),
     ("workspace", &["list"]),
-    ("area", &["list"]),
+    ("area", &["list", "create"]),
     ("inbox", &["fetch", "acknowledge"]),
     ("request", &["status"]),
 ];
@@ -270,7 +271,10 @@ fn a_link_group_s_help_and_the_bare_group_list_its_carried_commands() {
     };
     assert_eq!(LINK_GROUP_COMMANDS.map(|(group, _)| group), LINK_GROUPS);
 
-    for (group, commands) in LINK_GROUP_COMMANDS {
+    for (group, commands) in LINK_GROUP_COMMANDS
+        .into_iter()
+        .chain([("message", &["send", "status", "inbox"][..])])
+    {
         let help = run(&[group, "--help"]);
         let bare = run(&[group]);
 

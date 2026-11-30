@@ -1,6 +1,7 @@
 //! Existing local session sources viewed through the custody inventory port.
 
 use crate::ExternalProviderSupervisor;
+pub use crate::recipient_antigravity_inventory::AntigravityCliSessionInventory;
 pub use crate::recipient_codex_inventory::CodexSessionInventory;
 pub use crate::recipient_terminal_inventory::ClaudeTerminalSessionInventory;
 use collaboration_protocol::ProviderKind;
@@ -43,9 +44,8 @@ impl ManagedProviderSessionInventory {
                 };
                 let source = match provider {
                     ProviderKind::ClaudeCode => SessionInventorySource::ManagedClaude,
-                    ProviderKind::Cursor | ProviderKind::Antigravity => {
-                        SessionInventorySource::Independent
-                    }
+                    ProviderKind::Antigravity => SessionInventorySource::ManagedAntigravity,
+                    ProviderKind::Cursor => SessionInventorySource::Independent,
                 };
                 Ok((endpoint, source))
             })

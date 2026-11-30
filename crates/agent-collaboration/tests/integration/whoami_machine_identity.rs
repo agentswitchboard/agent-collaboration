@@ -50,6 +50,30 @@ async fn whoami_displays_service_id_and_machine_label_in_text_and_json() {
     assert_eq!(json["result"]["record"]["machineLabel"], "Sunbook-Pro-M4");
     assert_eq!(json["result"]["record"]["peerId"], peer.as_str());
 
+    let switchboard_json = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
+        .args(["whoami", "--json", "--service-directory"])
+        .arg(root.path())
+        .env("SWITCHBOARD_SESSION_ID", "interactive-agy-session")
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .output()
+        .await
+        .expect("SWITCHBOARD_SESSION_ID whoami process");
+    assert!(switchboard_json.status.success(), "{switchboard_json:?}");
+    let record: Value = serde_json::from_slice(&switchboard_json.stdout).expect("JSON whoami");
+    assert_eq!(
+        record["result"]["record"]["source"],
+        "SWITCHBOARD_SESSION_ID"
+    );
+    assert_eq!(
+        record["result"]["record"]["sessionId"],
+        "interactive-agy-session"
+    );
+    assert!(record["result"]["record"]["session"].is_null());
+    assert_eq!(record["result"]["record"]["endpointRegistered"], false);
+
     served.stop().await.expect("collaboration API stops");
 }
 
@@ -151,7 +175,8 @@ async fn run_whoami(
         .env("CODEX_THREAD_ID", "whoami-machine-proof")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CURSOR_CONVERSATION_ID")
-        .env_remove("ANTIGRAVITY_CONVERSATION_ID");
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("SWITCHBOARD_SESSION_ID");
     if machine_output {
         command.arg("--json");
     }

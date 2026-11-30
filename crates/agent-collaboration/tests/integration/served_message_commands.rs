@@ -105,6 +105,7 @@ async fn command(directory: &Path, caller: &str, arguments: &[&str]) -> std::pro
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CURSOR_CONVERSATION_ID")
         .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("SWITCHBOARD_SESSION_ID")
         .output()
         .await
         .unwrap()
@@ -209,5 +210,67 @@ async fn cli_send_and_status_use_the_harness_report_on_the_served_unix_socket() 
     )
     .await;
     assert!(!old_form.status.success(), "{old_form:?}");
+
+    // SWITCHBOARD_SESSION_ID works as fallback when no harness env var is set,
+    // and as an explicit override when multiple harness env vars collide.
+    let fallback_inbox = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
+        .args([
+            "message",
+            "inbox",
+            "--limit",
+            "5",
+            "--json",
+            "--service-directory",
+        ])
+        .arg(directory.path())
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env("SWITCHBOARD_SESSION_ID", "message-fixture-caller")
+        .output()
+        .await
+        .unwrap();
+    assert!(fallback_inbox.status.success(), "{fallback_inbox:?}");
+
+    let override_inbox = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
+        .args([
+            "message",
+            "inbox",
+            "--limit",
+            "5",
+            "--json",
+            "--service-directory",
+        ])
+        .arg(directory.path())
+        .env("CODEX_THREAD_ID", "nested-codex")
+        .env("CLAUDE_CODE_SESSION_ID", "nested-claude")
+        .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env("SWITCHBOARD_SESSION_ID", "message-fixture-caller")
+        .output()
+        .await
+        .unwrap();
+    assert!(override_inbox.status.success(), "{override_inbox:?}");
+
+    // Unknown SWITCHBOARD_SESSION_ID is still verified and refused with recovery guidance.
+    let unknown_plain = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
+        .args(["message", "inbox", "--limit", "5", "--service-directory"])
+        .arg(directory.path())
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env("SWITCHBOARD_SESSION_ID", "invented-session-id")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(unknown_plain.status.code(), Some(3));
+    let unknown_text = String::from_utf8_lossy(&unknown_plain.stdout);
+    assert!(
+        unknown_text.contains("SWITCHBOARD_SESSION_ID")
+            && unknown_text.contains("agent-collaboration whoami"),
+        "expected actionable unknownSession text, got: {unknown_text}"
+    );
     api.stop().await.unwrap();
 }

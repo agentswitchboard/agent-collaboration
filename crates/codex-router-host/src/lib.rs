@@ -122,6 +122,7 @@ pub type ProviderSteeringOutcome = acp_client_runtime::ProviderSteeringOutcome<
     collaboration_protocol::OperationId,
     external_provider_approval_context::ExternalProviderApprovalContext,
 >;
+mod recipient_antigravity_inventory;
 mod recipient_codex_inventory;
 pub mod recipient_session_inventory;
 mod recipient_terminal_inventory;

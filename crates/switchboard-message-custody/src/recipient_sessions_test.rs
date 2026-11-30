@@ -161,6 +161,10 @@ async fn real_directory_drives_durable_refusals_and_deferred_lookup_distinctly()
                 duplicates: 0,
                 incomplete: false,
             }),
+            antigravity_cli: Arc::new(SpecimenSource {
+                duplicates: 0,
+                incomplete: false,
+            }),
         },
     ));
     let arrival = clock.utc_now();
@@ -278,6 +282,7 @@ async fn two_proved_claims_finish_without_a_source_held_before_or_after_them() {
             codex,
             managed_providers: Arc::new(FixedObservation(1)),
             claude_terminal,
+            antigravity_cli: Arc::new(FixedObservation(0)),
         });
         let clock = ManualClock::starting_at(SyncTime::from_unix_millis(0)).unwrap();
         let target = "target".parse().unwrap();
@@ -300,6 +305,7 @@ async fn budget_defers_with_one_or_zero_claims_when_a_source_is_still_pending() 
             codex: Arc::new(HeldInventory),
             managed_providers: Arc::new(FixedObservation(count)),
             claude_terminal: Arc::new(FixedObservation(0)),
+            antigravity_cli: Arc::new(FixedObservation(0)),
         });
         let clock = ManualClock::starting_at(SyncTime::from_unix_millis(0)).unwrap();
         let target = "target".parse().unwrap();
@@ -323,6 +329,7 @@ async fn an_unavailable_authority_makes_zero_and_one_claim_inconclusive() {
             codex: Arc::new(FixedObservation(other_claims)),
             managed_providers: Arc::new(FixedObservation(0)),
             claude_terminal: Arc::new(UnavailableSessionInventory),
+            antigravity_cli: Arc::new(FixedObservation(0)),
         });
         assert_eq!(
             directory
@@ -343,6 +350,7 @@ async fn custody_keeps_two_proved_claims_when_answer_and_deadline_are_ready_toge
         codex: Arc::new(HeldInventory),
         managed_providers: Arc::new(FixedObservation(1)),
         claude_terminal: gated.clone(),
+        antigravity_cli: Arc::new(FixedObservation(0)),
     });
     let machine: MachineId = "019f0000-0000-7000-8000-000000000011".parse().unwrap();
     let message_id = "019f0000-0000-7000-8000-000000000095";
@@ -458,6 +466,7 @@ async fn terminal_twins_wait_for_managed_presence_or_absence() {
                 count: 2,
                 release: None,
             }),
+            antigravity_cli: Arc::new(FixedObservation(0)),
         });
         let target = "target".parse().unwrap();
         let mut lookup = directory.query_recipient_session(&target);
@@ -465,5 +474,36 @@ async fn terminal_twins_wait_for_managed_presence_or_absence() {
         assert!(lookup.as_mut().poll(&mut cx).is_pending());
         managed.release.as_ref().unwrap().notify_one();
         assert_eq!(lookup.await, expected);
+    }
+}
+
+#[test]
+fn antigravity_managed_and_cli_sources_deduplicate_without_hiding_distinct_claims() {
+    use RecipientSessionAnswer::{AmbiguousSession, CouldNotTell, KnownOnce, UnknownSession};
+    use SessionInventoryAnswer::{AtLeast, Complete};
+    use SessionInventorySource::{AntigravityCli, Independent, ManagedAntigravity};
+
+    for (managed, cli, independent, expected) in [
+        (Complete(1), Complete(1), Complete(0), KnownOnce),
+        (Complete(1), Complete(0), Complete(0), KnownOnce),
+        (Complete(0), Complete(1), Complete(0), KnownOnce),
+        (Complete(0), Complete(0), Complete(0), UnknownSession),
+        (Complete(1), Complete(1), Complete(1), AmbiguousSession),
+        (Complete(0), Complete(1), Complete(1), AmbiguousSession),
+        (AtLeast(0), Complete(1), Complete(0), CouldNotTell),
+        (AtLeast(0), Complete(1), Complete(1), AmbiguousSession),
+        (Complete(1), AtLeast(0), Complete(0), CouldNotTell),
+    ] {
+        let parts = [
+            (ManagedAntigravity, managed),
+            (AntigravityCli, cli),
+            (Independent, independent),
+        ];
+        assert_eq!(resolve_recipient_parts(parts), expected, "{parts:?}");
+        assert_eq!(
+            resolve_recipient_parts(parts.into_iter().rev()),
+            expected,
+            "{parts:?}"
+        );
     }
 }

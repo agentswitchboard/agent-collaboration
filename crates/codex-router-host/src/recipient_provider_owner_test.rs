@@ -145,6 +145,7 @@ async fn managed_loading_owner_counts_with_or_without_a_saved_record() {
         codex: Arc::new(FixedInventory(1)),
         managed_providers: Arc::new(inventory),
         claude_terminal: Arc::new(FixedInventory(0)),
+        antigravity_cli: Arc::new(FixedInventory(0)),
     });
     let store_guard = store.lock().await;
     let deadline = clock.monotonic_now().after(Duration::from_secs(30));

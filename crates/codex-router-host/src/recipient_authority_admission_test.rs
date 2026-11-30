@@ -74,6 +74,9 @@ impl HostAdmission {
                 codex: codex.clone(),
                 managed_providers: managed.clone(),
                 claude_terminal: terminal.clone(),
+                antigravity_cli: Arc::new(AntigravityCliSessionInventory::new(
+                    root.join("antigravity-conversations"),
+                )),
             },
         )
         .await;

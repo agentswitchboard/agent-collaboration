@@ -124,7 +124,9 @@ impl std::fmt::Display for MessageToolRefusal {
             Self::InvalidAddress => ADDRESS_FORMAT,
             Self::InvalidBody => "Provide a valid nonempty message body.",
             Self::InvalidRequestId => "Use a canonical UUIDv7 request id.",
-            Self::InvalidCaller => "Provide your exact harness session id.",
+            Self::InvalidCaller => {
+                "Provide a valid session id: set SWITCHBOARD_SESSION_ID (or one of CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID) and verify with `agent-collaboration whoami`."
+            }
             Self::InvalidArguments => "Use the arguments listed for this message tool.",
             Self::InvalidInboxLimit => "Use an inbox limit between 1 and 100.",
             Self::InboxUnavailable => "This Mac could not read or update its inbox.",
@@ -134,12 +136,14 @@ impl std::fmt::Display for MessageToolRefusal {
             Self::TransportUnavailable => "The Router's message tool reply is unavailable.",
             Self::NoMessageLink => "This Router has no message link.",
             Self::Caller(reason) => match reason {
-                MessageCallerRefusal::CallerRequired => "Report your current harness session id.",
+                MessageCallerRefusal::CallerRequired => {
+                    "Report your current session id: set SWITCHBOARD_SESSION_ID (or one of CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID) and verify with `agent-collaboration whoami`."
+                }
                 MessageCallerRefusal::UnknownSession => {
-                    "No session on this Mac matches the reported id."
+                    "No session on this Mac matches the reported id. Check SWITCHBOARD_SESSION_ID or CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID with `agent-collaboration whoami`."
                 }
                 MessageCallerRefusal::AmbiguousSession => {
-                    "Two sessions on this Mac match the reported id."
+                    "Two sessions on this Mac match the reported id. Set SWITCHBOARD_SESSION_ID to a unique session id on this Mac and verify with `agent-collaboration whoami`."
                 }
                 MessageCallerRefusal::CouldNotTell => {
                     "This Mac could not verify that the reported session exists."

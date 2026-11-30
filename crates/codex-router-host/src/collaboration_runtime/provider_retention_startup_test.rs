@@ -81,6 +81,7 @@ async fn started_host_retention_wakes_on_its_supervisor_and_store() {
         CollaborationRuntime::start_for_host_with_router_proxy_endpoint(
             crate::HostCollaborationInputs {
                 message_roots: None,
+                antigravity_conversations_directory: Some(root.join("antigravity-conversations")),
                 collaboration_runtime: CollaborationRuntimeInputs {
                     directory: root.clone(),
                     codex_home: root.join("fixture-codex"),
