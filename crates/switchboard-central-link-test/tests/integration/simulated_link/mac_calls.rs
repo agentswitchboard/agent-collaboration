@@ -423,6 +423,18 @@ fn owed_ending_reoffered_after_cut_under_fresh_correlation_with_single_effect() 
         assert_eq!(second_req_id, request_id_str);
         recorded_effects.insert(second_req_id);
 
+        // Arm Central's deterministic settlement pause point before sending the reply.
+        let owner = link
+            .central
+            .host
+            .central(&link.central.organization_id)
+            .await
+            .unwrap();
+        let mut answer_applied = owner
+            .runtime()
+            .pause_points()
+            .hold_central(fleet_runtime::PausePoint::ApprovalEndingAnswerApplied);
+
         // Handler answers idempotently on the replacement connection.
         second_offer
             .answer
@@ -432,7 +444,9 @@ fn owed_ending_reoffered_after_cut_under_fresh_correlation_with_single_effect() 
             ))
             .unwrap();
 
-        // Issue an ordinary exchange as a barrier ensuring Central has processed the reply and settled the row.
+        // Wait deterministically until Central has applied and committed the holder's answer.
+        answer_applied.until_held().await;
+        answer_applied.release();
         ordinary_status_exchange(&link, "01890f2e-7b4c-7cc0-98c4-0000000000d9").await;
 
         let second_correlations: Vec<_> = link
