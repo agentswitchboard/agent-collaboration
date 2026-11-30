@@ -17,6 +17,9 @@ use switchboard_workspace_ports::workspace_list_tools::{
 use switchboard_workspace_ports::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
 };
+use switchboard_workspace_ports::workspace_write_tools::{
+    AreaCreateArguments, ProjectCreateArguments,
+};
 
 use super::{ClientError, CollaborationClient};
 use crate::api_connection::{DEFAULT_CALL_TIMEOUT, ToolAnswer, rejection_from_tool_failure};
@@ -153,6 +156,22 @@ impl CollaborationClient {
         arguments: AreaListArguments,
     ) -> Result<LinkToolOutput, ClientError> {
         self.link_call("area_list", &arguments).await
+    }
+
+    /// Creates one area in Central at once; a refusal arrives as the same typed output.
+    pub async fn area_create(
+        &self,
+        arguments: AreaCreateArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("area_create", &arguments).await
+    }
+
+    /// Creates one project in Central at once; a refusal arrives as the same typed output.
+    pub async fn project_create(
+        &self,
+        arguments: ProjectCreateArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("project_create", &arguments).await
     }
 
     /// Reads what became of one of the caller's own writes; a refusal arrives as the same

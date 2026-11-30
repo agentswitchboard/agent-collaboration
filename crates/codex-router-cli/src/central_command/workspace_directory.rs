@@ -1,11 +1,36 @@
 use std::{io::Write, path::Path};
 
-use super::CentralCommandError;
+use central_person_link_client::{
+    PersonLinkClient,
+    workspaces::{
+        CreateOrganizationWorkspaceRefusal, CreateOrganizationWorkspaceResult,
+        OrganizationWorkspaceState,
+    },
+};
+
+use super::{CentralCommandError, arguments::WorkspaceCreateArguments};
 #[cfg(not(target_os = "macos"))]
 use central_person_link_client::FleetCredentialError;
 
 #[cfg(target_os = "macos")]
 use super::person_connection::build_person_client;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum WorkspaceCreateExit {
+    #[error("Central workspace creation completed")]
+    Created,
+    #[error("Central refused workspace creation")]
+    Refused,
+}
+
+impl WorkspaceCreateExit {
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::Created => 0,
+            Self::Refused => 3,
+        }
+    }
+}
 
 #[cfg(target_os = "macos")]
 pub(super) async fn login(
@@ -60,6 +85,76 @@ pub(super) async fn run(
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(super) async fn create(
+    arguments: &WorkspaceCreateArguments,
+    stdout: &mut (impl Write + Send),
+) -> Result<WorkspaceCreateExit, CentralCommandError> {
+    let mut client = build_person_client(
+        &arguments.fleet.target,
+        std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
+    )
+    .await?;
+    create_with_client(arguments, &mut client, stdout).await
+}
+
+pub(super) async fn create_with_client(
+    arguments: &WorkspaceCreateArguments,
+    client: &mut PersonLinkClient,
+    stdout: &mut impl Write,
+) -> Result<WorkspaceCreateExit, CentralCommandError> {
+    let result = client
+        .create_workspace(arguments.name.clone(), arguments.description.clone())
+        .await?;
+    let status = match &result {
+        CreateOrganizationWorkspaceResult::Created { .. } => WorkspaceCreateExit::Created,
+        CreateOrganizationWorkspaceResult::Refused { .. } => WorkspaceCreateExit::Refused,
+    };
+    if arguments.json {
+        serde_json::to_writer(&mut *stdout, &result)?;
+        writeln!(stdout)?;
+    } else {
+        match &result {
+            CreateOrganizationWorkspaceResult::Created { workspace } => {
+                let state = match workspace.state {
+                    OrganizationWorkspaceState::Active => "active",
+                    OrganizationWorkspaceState::Archiving => "archiving",
+                    OrganizationWorkspaceState::Archived => "archived",
+                };
+                writeln!(stdout, "Created workspace: {}", workspace.name.as_str())?;
+                writeln!(stdout, "Workspace ID: {}", workspace.workspace_id)?;
+                writeln!(stdout, "State: {state}")?;
+                if !workspace.description.as_str().is_empty() {
+                    writeln!(stdout, "Description: {}", workspace.description.as_str())?;
+                }
+            }
+            CreateOrganizationWorkspaceResult::Refused { reason } => {
+                writeln!(stdout, "{}", workspace_refusal_text(*reason))?;
+            }
+        }
+    }
+    stdout.flush()?;
+    Ok(status)
+}
+
+fn workspace_refusal_text(reason: CreateOrganizationWorkspaceRefusal) -> String {
+    match reason {
+        CreateOrganizationWorkspaceRefusal::NotPermitted {} => {
+            "Central refused workspace creation: not permitted.".to_owned()
+        }
+        CreateOrganizationWorkspaceRefusal::SecondFactorRequired { within_seconds } => format!(
+            "Central refused workspace creation: recent second-factor sign-in required (within {within_seconds} seconds)."
+        ),
+        CreateOrganizationWorkspaceRefusal::NameInUse {} => {
+            "Central refused workspace creation: workspace name is already in use.".to_owned()
+        }
+        CreateOrganizationWorkspaceRefusal::Conflict {} => {
+            "Central refused workspace creation: operation ID conflicts with a previous request."
+                .to_owned()
+        }
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 pub(super) async fn login(
     _target: &Path,
@@ -84,3 +179,19 @@ pub(super) async fn run(
     .into()))
     .await
 }
+
+#[cfg(not(target_os = "macos"))]
+pub(super) async fn create(
+    _arguments: &WorkspaceCreateArguments,
+    _stdout: &mut (impl Write + Send),
+) -> Result<WorkspaceCreateExit, CentralCommandError> {
+    std::future::ready(Err(central_person_link_client::PersonLinkError::from(
+        FleetCredentialError::UnsupportedPlatform,
+    )
+    .into()))
+    .await
+}
+
+#[cfg(test)]
+#[path = "workspace_directory_test.rs"]
+mod tests;

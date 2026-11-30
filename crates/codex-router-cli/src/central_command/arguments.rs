@@ -1,5 +1,9 @@
-use central_person_link_client::approvals::{
-    Answer, ApprovalListFilter, ApprovalRequestId, OfferedOptionId, RequestId, SessionCallDecision,
+use central_person_link_client::{
+    approvals::{
+        Answer, ApprovalListFilter, ApprovalRequestId, OfferedOptionId, RequestId,
+        SessionCallDecision,
+    },
+    workspaces::{WorkspaceCreateDescription, WorkspaceCreateName},
 };
 use clap::{Args, Parser, Subcommand};
 use std::{
@@ -12,6 +16,7 @@ pub(crate) enum CentralCommand {
     Serve(ServeArguments),
     Login(FleetTargetArguments),
     Workspaces(FleetTargetArguments),
+    Workspace(WorkspaceCommand),
     Approvals(ApprovalCommand),
     Help(String),
 }
@@ -24,6 +29,7 @@ impl CentralCommand {
                 CentralAction::Serve(args) => Self::Serve(args),
                 CentralAction::Login(args) => Self::Login(args),
                 CentralAction::Workspaces(args) => Self::Workspaces(args),
+                CentralAction::Workspace { action } => Self::Workspace(action.into_command()),
                 CentralAction::Approvals { action } => Self::Approvals(action.into_command()?),
             }),
             Err(error)
@@ -52,6 +58,11 @@ enum CentralAction {
     Login(FleetTargetArguments),
     /// List the organization’s workspaces through Sign-in.
     Workspaces(FleetTargetArguments),
+    /// Manage organization workspaces through Sign-in.
+    Workspace {
+        #[command(subcommand)]
+        action: WorkspaceAction,
+    },
     /// List, read or answer approval requests as a signed-in person.
     Approvals {
         #[command(subcommand)]
@@ -70,6 +81,48 @@ pub(crate) struct FleetTargetArguments {
     /// Existing JSON target used by the Node owner CLI's Fleet commands.
     #[arg(long, value_name = "FILE")]
     pub target: PathBuf,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum WorkspaceCommand {
+    Create(WorkspaceCreateArguments),
+}
+
+#[derive(Args, Clone, Debug, Eq, PartialEq)]
+pub(crate) struct WorkspaceCreateArguments {
+    #[command(flatten)]
+    pub fleet: FleetTargetArguments,
+    /// Trimmed workspace name (1 to 256 UTF-8 bytes).
+    #[arg(long, value_name = "NAME", value_parser = parse_workspace_name)]
+    pub name: WorkspaceCreateName,
+    /// Optional workspace description (up to 2048 UTF-8 bytes).
+    #[arg(long, value_name = "DESC", value_parser = parse_workspace_description, default_value = "")]
+    pub description: WorkspaceCreateDescription,
+    /// Print one JSON result document.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Subcommand)]
+enum WorkspaceAction {
+    /// Create an organization workspace through Sign-in.
+    Create(WorkspaceCreateArguments),
+}
+
+impl WorkspaceAction {
+    fn into_command(self) -> WorkspaceCommand {
+        match self {
+            Self::Create(arguments) => WorkspaceCommand::Create(arguments),
+        }
+    }
+}
+
+fn parse_workspace_name(value: &str) -> Result<WorkspaceCreateName, String> {
+    WorkspaceCreateName::try_from(value.to_owned()).map_err(|error| error.to_string())
+}
+
+fn parse_workspace_description(value: &str) -> Result<WorkspaceCreateDescription, String> {
+    WorkspaceCreateDescription::try_from(value.to_owned()).map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -9,6 +9,7 @@ pub use approvals::ApprovalExit;
 pub(crate) use arguments::CentralCommand;
 use collaboration_central_tokio::TokioWorkspaceServer;
 use std::{io::Write, sync::Arc};
+pub use workspace_directory::WorkspaceCreateExit;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CentralCommandError {
@@ -38,10 +39,12 @@ pub enum CentralCommandError {
     ApprovalNotSent(#[from] central_person_link_client::approvals::ApprovalNotSent),
     #[error("Decision was not sent: {0}")]
     DecisionPreparation(#[source] Box<CentralCommandError>),
-    #[error("could not render a Central approval reply")]
+    #[error("could not render a Central reply as JSON")]
     ApprovalJson(#[from] serde_json::Error),
     #[error("{0}")]
     ApprovalOutcome(ApprovalExit),
+    #[error("{0}")]
+    WorkspaceOutcome(WorkspaceCreateExit),
 }
 
 impl CentralCommandError {
@@ -63,6 +66,12 @@ pub(crate) async fn run_central_command(
         }
         CentralCommand::Workspaces(arguments) => {
             workspace_directory::run(&arguments.target, interactive, stdout).await?;
+        }
+        CentralCommand::Workspace(arguments::WorkspaceCommand::Create(arguments)) => {
+            let status = workspace_directory::create(&arguments, stdout).await?;
+            if status != WorkspaceCreateExit::Created {
+                return Err(CentralCommandError::WorkspaceOutcome(status));
+            }
         }
         CentralCommand::Approvals(command) => {
             let clock = Arc::new(router_clock::SystemRuntimeClock::new());

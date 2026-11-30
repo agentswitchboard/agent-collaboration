@@ -13,7 +13,8 @@ use axum::{
     serve::Listener,
 };
 use central_link_protocol::{
-    CentralCall, CorrelationId, person_link_rpc::ListOrganizationWorkspaces,
+    CentralCall, CorrelationId,
+    person_link_rpc::{CreateOrganizationWorkspace, ListOrganizationWorkspaces},
 };
 use router_clock::RuntimeClock;
 use serde::Deserialize;
@@ -111,6 +112,13 @@ pub struct ObservedRead {
     pub request: ListOrganizationWorkspaces,
 }
 
+#[derive(Clone, Debug)]
+pub struct ObservedWorkspaceCreate {
+    pub socket: usize,
+    pub correlation: CorrelationId,
+    pub request: CreateOrganizationWorkspace,
+}
+
 pub struct ObservedApprovalCall {
     pub socket: usize,
     pub correlation: CorrelationId,
@@ -126,6 +134,7 @@ pub struct SignInEvidence {
     pub refused_upgrades: Vec<u16>,
     pub closes: Vec<u16>,
     pub reads: Vec<ObservedRead>,
+    pub workspace_creates: Vec<ObservedWorkspaceCreate>,
     pub approval_calls: Vec<ObservedApprovalCall>,
     pub dropped_decisions: usize,
     refresh_expected: String,
@@ -290,6 +299,7 @@ impl TestSignIn {
                 refused_upgrades: Vec::new(),
                 closes: Vec::new(),
                 reads: Vec::new(),
+                workspace_creates: Vec::new(),
                 approval_calls: Vec::new(),
                 dropped_decisions: 0,
                 refresh_expected,

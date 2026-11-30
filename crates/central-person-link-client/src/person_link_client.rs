@@ -7,9 +7,10 @@ use approval_request_protocol::{
 use central_link_protocol::{
     CorrelationId, LinkCallRefusal,
     person_link_rpc::{
-        DecidePersonApproval, ListOrganizationWorkspaces, ListPersonApprovals,
-        OrganizationWorkspace, PERSON_WORKSPACE_PAGE_LIMIT, PersonWorkspacePageLimit,
-        ReadPersonApproval,
+        CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult, DecidePersonApproval,
+        ListOrganizationWorkspaces, ListPersonApprovals, OrganizationWorkspace,
+        PERSON_WORKSPACE_PAGE_LIMIT, PersonWorkspacePageLimit, ReadPersonApproval,
+        WorkspaceCreateDescription, WorkspaceCreateName,
     },
 };
 use fleet_rpc::Envelope;
@@ -153,6 +154,28 @@ impl PersonLinkClient {
                 None => return Ok(rows),
             }
         }
+    }
+
+    pub async fn create_workspace(
+        &mut self,
+        name: WorkspaceCreateName,
+        description: WorkspaceCreateDescription,
+    ) -> Result<CreateOrganizationWorkspaceResult, PersonLinkError> {
+        let operation_id =
+            RequestId::try_from(clock_uuid(self.clock.now().unix_millis()).to_string())
+                .map_err(|_| PersonLinkError::RequestId)?;
+        let reply = self
+            .call(PersonCall::CreateWorkspace(CreateOrganizationWorkspace {
+                operation_id,
+                name,
+                description,
+            }))
+            .await
+            .map_err(CallFailure::read_error)?;
+        let PersonReply::WorkspaceCreated(result) = reply else {
+            return Err(PersonLinkError::Protocol);
+        };
+        Ok(result)
     }
 
     pub async fn list_approvals(

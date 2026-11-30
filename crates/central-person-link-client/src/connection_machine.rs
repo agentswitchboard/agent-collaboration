@@ -4,9 +4,11 @@ use approval_request_protocol::{ApprovalDecideReply, ApprovalListReply, Approval
 use central_link_protocol::{
     CentralCall, CentralCallReply, CentralLinkRpc, CorrelationId, TypedCallResult,
     person_link_rpc::{
-        DecidePersonApproval, DecidePersonApprovalRpc, ListOrganizationWorkspaces,
-        ListOrganizationWorkspacesRpc, ListPersonApprovals, ListPersonApprovalsRpc,
-        OrganizationWorkspacePage, ReadPersonApproval, ReadPersonApprovalRpc,
+        CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult,
+        CreateOrganizationWorkspaceRpc, DecidePersonApproval, DecidePersonApprovalRpc,
+        ListOrganizationWorkspaces, ListOrganizationWorkspacesRpc, ListPersonApprovals,
+        ListPersonApprovalsRpc, OrganizationWorkspacePage, ReadPersonApproval,
+        ReadPersonApprovalRpc,
     },
 };
 use fleet_identity_protocol::OrganizationId;
@@ -22,6 +24,7 @@ pub(crate) type AddressedPersonCall = Envelope<OrganizationId, PersonCall>;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum PersonCall {
     ListWorkspaces(ListOrganizationWorkspaces),
+    CreateWorkspace(CreateOrganizationWorkspace),
     ListApprovals(ListPersonApprovals),
     ReadApproval(ReadPersonApproval),
     DecideApproval(DecidePersonApproval),
@@ -30,6 +33,7 @@ pub(crate) enum PersonCall {
 #[derive(Debug)]
 pub(crate) enum PersonReply {
     Workspaces(OrganizationWorkspacePage),
+    WorkspaceCreated(CreateOrganizationWorkspaceResult),
     Approvals(ApprovalListReply),
     Approval(Box<ApprovalReadReply>),
     Decision(ApprovalDecideReply),
@@ -40,6 +44,9 @@ impl PersonCall {
         match self {
             Self::ListWorkspaces(body) => {
                 ListOrganizationWorkspacesRpc::request(Envelope { target, body })
+            }
+            Self::CreateWorkspace(body) => {
+                CreateOrganizationWorkspaceRpc::request(Envelope { target, body })
             }
             Self::ListApprovals(body) => ListPersonApprovalsRpc::request(Envelope { target, body }),
             Self::ReadApproval(body) => ReadPersonApprovalRpc::request(Envelope { target, body }),
@@ -58,6 +65,10 @@ impl PersonCall {
             Self::ListWorkspaces(_) => {
                 take_organization_reply::<ListOrganizationWorkspacesRpc>(target, reply)
                     .map(PersonReply::Workspaces)
+            }
+            Self::CreateWorkspace(_) => {
+                take_organization_reply::<CreateOrganizationWorkspaceRpc>(target, reply)
+                    .map(PersonReply::WorkspaceCreated)
             }
             Self::ListApprovals(_) => {
                 take_organization_reply::<ListPersonApprovalsRpc>(target, reply)

@@ -13,6 +13,9 @@ use switchboard_workspace_ports::workspace_list_tools::{
 use switchboard_workspace_ports::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments, WorkspaceId,
 };
+use switchboard_workspace_ports::workspace_write_tools::{
+    AreaCreateArguments, ProjectCreateArguments,
+};
 
 /// A read names its workspace and carries no write ID.
 fn workspace_read(workspace_id: WorkspaceId, operation: WorkspaceOperation) -> WorkspaceRequest {
@@ -211,6 +214,38 @@ pub(super) fn area_list_request(input: AreaListArguments) -> WorkspaceRequest {
             },
             cursor: input.cursor,
             limit: input.limit,
+        },
+    )
+}
+
+/// `area_create`: one CreateArea, applied at once.
+pub(super) fn area_create_request(
+    input: AreaCreateArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::CreateArea {
+            name: input.name,
+            description: input.description.into(),
+        },
+    )
+}
+
+/// `project_create`: one CreateProject in an area, applied at once.
+pub(super) fn project_create_request(
+    input: ProjectCreateArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::CreateProject {
+            area_id: input.area_id,
+            title: input.title,
+            description: input.description.into(),
+            lead: input.lead,
         },
     )
 }

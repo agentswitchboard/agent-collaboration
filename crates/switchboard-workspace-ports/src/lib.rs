@@ -8,3 +8,4 @@ pub mod thread_write_tools;
 pub mod work_trail_write_tools;
 pub mod workspace_list_tools;
 pub mod workspace_tools;
+pub mod workspace_write_tools;

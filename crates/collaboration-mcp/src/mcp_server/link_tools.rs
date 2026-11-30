@@ -36,6 +36,10 @@ use switchboard_workspace_ports::workspace_tools::{
     POST_SHOW_DESCRIPTION, PROJECT_SHOW_DESCRIPTION, PostShowArguments, ProjectShowArguments,
     THREAD_SHOW_DESCRIPTION, ThreadShowArguments,
 };
+use switchboard_workspace_ports::workspace_write_tools::{
+    AREA_CREATE_DESCRIPTION, AreaCreateArguments, PROJECT_CREATE_DESCRIPTION,
+    ProjectCreateArguments,
+};
 
 use super::{
     CallToolResult, CollaborationMcpServer, McpToolOutput, Parameters, tool, tool_router,
@@ -195,6 +199,24 @@ impl CollaborationMcpServer {
     ) -> CallToolResult {
         let tools = self.application.link_tools();
         answer(input, |input| tools.list_areas(input)).await
+    }
+
+    #[tool(name = "area_create", description = AREA_CREATE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn area_create(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<AreaCreateArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.create_area(input)).await
+    }
+
+    #[tool(name = "project_create", description = PROJECT_CREATE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn project_create(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ProjectCreateArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.create_project(input)).await
     }
 
     #[tool(name = "request_status", description = REQUEST_STATUS_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]

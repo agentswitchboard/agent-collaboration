@@ -16,6 +16,7 @@ pub const POST_SHOW_DESCRIPTION: &str =
 pub const WORKSPACE_CLI_HELP: &str = concat!(
     "  thread show --workspace-id UUID THREAD_ID [--json]\n",
     "  project show --workspace-id UUID PROJECT_ID [--json]\n",
+    "  project create --workspace-id UUID --area-id UUID --title TEXT --description TEXT [--lead JSON] [--request-id UUID] [--json]\n",
     "  post show --workspace-id UUID POST_ID [--json]\n",
     "  thread list --workspace-id UUID [--area-id UUID] [--followed-only] [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
     "  post list --workspace-id UUID [--area-id UUID|--thread-id UUID] [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
@@ -28,6 +29,7 @@ pub const WORKSPACE_CLI_HELP: &str = concat!(
     "  thread create --workspace-id UUID --area-id UUID --title TEXT --body TEXT [--addressee JSON]... [--request-id UUID] [--json]\n",
     "  thread join --workspace-id UUID THREAD_ID [--role participant|observer] [--request-id UUID] [--json]\n",
     "  area list --workspace-id UUID [--include-archived] [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
+    "  area create --workspace-id UUID --name TEXT --description TEXT [--request-id UUID] [--json]\n",
     "  request status REQUEST_ID --workspace-id UUID [--json]\n",
     "  inbox fetch --workspace-id UUID [--thread-id UUID] [--after N] --limit N [--json]\n",
     "  inbox acknowledge --workspace-id UUID [--thread-id UUID] --through N [--request-id UUID] [--json]\n",
