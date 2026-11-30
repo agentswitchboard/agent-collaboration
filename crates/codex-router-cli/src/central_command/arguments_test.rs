@@ -98,14 +98,30 @@ fn workspace_create_parses_target_name_optional_description_and_json_while_keepi
     );
 
     assert_eq!(
-        parse(&["workspaces", "--target", "fleet.json", "--json", "--watch"]).unwrap(),
+        parse(&["workspaces", "--target", "fleet.json", "--json"]).unwrap(),
         CentralCommand::Workspaces(WorkspacesListArguments {
             fleet: FleetTargetArguments {
                 target: "fleet.json".into(),
             },
             json: true,
+            watch: false,
+        })
+    );
+
+    assert_eq!(
+        parse(&["workspaces", "--target", "fleet.json", "--watch"]).unwrap(),
+        CentralCommand::Workspaces(WorkspacesListArguments {
+            fleet: FleetTargetArguments {
+                target: "fleet.json".into(),
+            },
+            json: false,
             watch: true,
         })
+    );
+
+    assert!(
+        parse(&["workspaces", "--target", "fleet.json", "--json", "--watch"]).is_err(),
+        "workspaces must reject --json combined with --watch"
     );
 
     assert_eq!(

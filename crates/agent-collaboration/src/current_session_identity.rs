@@ -71,6 +71,30 @@ pub(crate) enum CurrentSessionIdentityError {
     NotUnicode { variable: &'static str },
 }
 
+impl CurrentSessionIdentityError {
+    /// Formatting for harness-bound commands (`conversation create/prompt/settings`) that require
+    /// an endpoint-bound `SessionRef` and therefore do not read `SWITCHBOARD_SESSION_ID`.
+    pub(crate) fn harness_only_message(&self) -> String {
+        let supported = SESSION_HARNESSES
+            .iter()
+            .map(|harness| harness.environment_variable)
+            .collect::<Vec<_>>()
+            .join(", ");
+        match self {
+            Self::Missing => format!(
+                "current session identity unavailable: set exactly one of {supported} or pass --from with an explicit SessionRef"
+            ),
+            Self::Ambiguous { variables } => format!(
+                "current session identity is ambiguous: {} are set together; pass --from with an explicit SessionRef",
+                variables.join(" and ")
+            ),
+            Self::NotUnicode { variable } => format!(
+                "{variable} must contain a non-empty session ID without NUL or invalid Unicode"
+            ),
+        }
+    }
+}
+
 impl std::fmt::Display for CurrentSessionIdentityError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let supported = SESSION_HARNESSES
@@ -113,7 +137,9 @@ pub(crate) fn read_caller_session_identity()
 pub(crate) fn resolve_caller_session_identity(
     read_variable: impl Fn(&str) -> Option<OsString>,
 ) -> Result<CallerSessionIdentity, CurrentSessionIdentityError> {
-    if let Some(value) = read_variable(FALLBACK_SESSION_ID_ENV).filter(|value| !value.is_empty()) {
+    if let Some(value) = read_variable(FALLBACK_SESSION_ID_ENV)
+        .filter(|value| !value.is_empty() && value.to_str().is_none_or(|s| !s.trim().is_empty()))
+    {
         let session_id =
             value
                 .into_string()
@@ -301,17 +327,67 @@ mod tests {
         );
         assert_eq!(single_override.session_id, "override-session");
 
-        // Empty SWITCHBOARD_SESSION_ID counts as absent and falls back to harness auto-detection.
-        let empty_override = resolve_caller_session_identity(environment(&[
-            (FALLBACK_SESSION_ID_ENV, ""),
-            ("ANTIGRAVITY_CONVERSATION_ID", "agy-2"),
-        ]))
-        .expect("empty SWITCHBOARD_SESSION_ID ignored");
+        // Empty or whitespace-only SWITCHBOARD_SESSION_ID counts as absent and falls back to harness auto-detection.
+        for blank in ["", "   ", "\t\n"] {
+            let blank_override = resolve_caller_session_identity(environment(&[
+                (FALLBACK_SESSION_ID_ENV, blank),
+                ("ANTIGRAVITY_CONVERSATION_ID", "agy-2"),
+            ]))
+            .expect("blank SWITCHBOARD_SESSION_ID ignored");
+            assert_eq!(
+                blank_override.source.environment_variable(),
+                "ANTIGRAVITY_CONVERSATION_ID"
+            );
+            assert_eq!(blank_override.session_id, "agy-2");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_switchboard_session_id_still_reports_not_unicode() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = OsString::from_vec(vec![0xff, 0xfe]);
+        let result = resolve_caller_session_identity(|name| {
+            (name == FALLBACK_SESSION_ID_ENV).then(|| bad.clone())
+        });
         assert_eq!(
-            empty_override.source.environment_variable(),
-            "ANTIGRAVITY_CONVERSATION_ID"
+            result,
+            Err(CurrentSessionIdentityError::NotUnicode {
+                variable: FALLBACK_SESSION_ID_ENV,
+            })
         );
-        assert_eq!(empty_override.session_id, "agy-2");
+    }
+
+    #[test]
+    fn harness_only_errors_never_recommend_switchboard_session_id() {
+        let missing = CurrentSessionIdentityError::Missing.harness_only_message();
+        assert!(
+            !missing.contains("SWITCHBOARD_SESSION_ID"),
+            "harness-only missing error must not mention SWITCHBOARD_SESSION_ID: {missing}"
+        );
+        for required in [
+            "CODEX_THREAD_ID",
+            "CLAUDE_CODE_SESSION_ID",
+            "CURSOR_CONVERSATION_ID",
+            "ANTIGRAVITY_CONVERSATION_ID",
+            "--from",
+            "SessionRef",
+        ] {
+            assert!(
+                missing.contains(required),
+                "harness-only missing error omits {required}: {missing}"
+            );
+        }
+
+        let ambiguous = CurrentSessionIdentityError::Ambiguous {
+            variables: vec!["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"],
+        }
+        .harness_only_message();
+        assert!(
+            !ambiguous.contains("SWITCHBOARD_SESSION_ID"),
+            "harness-only ambiguous error must not mention SWITCHBOARD_SESSION_ID: {ambiguous}"
+        );
+        assert!(ambiguous.contains("--from") && ambiguous.contains("SessionRef"));
     }
 
     #[test]

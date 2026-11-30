@@ -88,7 +88,7 @@ pub(crate) struct WorkspacesListArguments {
     #[command(flatten)]
     pub fleet: FleetTargetArguments,
     /// Print one JSON document listing the organization's workspaces.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "watch")]
     pub json: bool,
     /// Stay open and refresh the list on Return until Ctrl-D.
     #[arg(long)]

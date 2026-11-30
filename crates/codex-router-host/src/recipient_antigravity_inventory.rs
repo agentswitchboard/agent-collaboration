@@ -35,7 +35,7 @@ impl AntigravityCliSessionInventory {
             return SessionInventoryAnswer::Complete(0);
         }
         let path = self.conversations_directory.join(format!("{canonical}.db"));
-        match tokio::fs::metadata(&path).await {
+        match tokio::fs::symlink_metadata(&path).await {
             Ok(metadata) => SessionInventoryAnswer::Complete(usize::from(metadata.is_file())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 SessionInventoryAnswer::Complete(0)
@@ -67,9 +67,12 @@ impl SessionInventory for AntigravityCliSessionInventory {
 }
 
 pub(crate) fn default_antigravity_conversations_directory() -> io::Result<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
-        io::Error::other("HOME is required for Antigravity CLI session discovery")
-    })?;
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            io::Error::other("HOME is required for Antigravity CLI session discovery")
+        })?;
     Ok(home.join(".gemini/antigravity-cli/conversations"))
 }
 

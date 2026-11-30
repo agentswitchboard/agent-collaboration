@@ -124,7 +124,9 @@ impl std::fmt::Display for MessageToolRefusal {
             Self::InvalidAddress => ADDRESS_FORMAT,
             Self::InvalidBody => "Provide a valid nonempty message body.",
             Self::InvalidRequestId => "Use a canonical UUIDv7 request id.",
-            Self::InvalidCaller => "Provide your exact harness session id.",
+            Self::InvalidCaller => {
+                "Provide a valid session id: set SWITCHBOARD_SESSION_ID (or one of CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID) and verify with `agent-collaboration whoami`."
+            }
             Self::InvalidArguments => "Use the arguments listed for this message tool.",
             Self::InvalidInboxLimit => "Use an inbox limit between 1 and 100.",
             Self::InboxUnavailable => "This Mac could not read or update its inbox.",

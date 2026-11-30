@@ -620,7 +620,7 @@ fn resolve_current_session_ref(
         });
     }
     read_harness()
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.harness_only_message())?
         .session_ref(service_id)
 }
 

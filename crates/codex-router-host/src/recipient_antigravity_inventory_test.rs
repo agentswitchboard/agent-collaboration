@@ -231,3 +231,59 @@ async fn broken_conversations_path_cannot_assert_absence_for_valid_uuid() {
         SessionInventoryAnswer::Complete(0)
     );
 }
+
+#[tokio::test]
+async fn interactive_agy_uuid_v4_is_admitted_and_symlinked_db_is_rejected() {
+    const AGY_UUID_V4: &str = "b106a39a-133a-4627-8219-29af98041dcc";
+    const SYMLINK_UUID_V4: &str = "2c2b2f5a-5d6e-4a7b-9c8d-0e1f2a3b4c5d";
+
+    let root = tempfile::tempdir().unwrap();
+    let conversations = root.path().join("conversations");
+    std::fs::create_dir(&conversations).unwrap();
+    let real_file = conversations.join(format!("{AGY_UUID_V4}.db"));
+    std::fs::write(&real_file, b"").unwrap();
+
+    #[cfg(unix)]
+    {
+        let external = root.path().join("external.db");
+        std::fs::write(&external, b"").unwrap();
+        std::os::unix::fs::symlink(
+            &external,
+            conversations.join(format!("{SYMLINK_UUID_V4}.db")),
+        )
+        .unwrap();
+    }
+
+    let agy = Arc::new(AntigravityCliSessionInventory::new(conversations));
+    let directory = CombinedRecipientSessionDirectory::new(RecipientSessionSources {
+        codex: Arc::new(EmptyInventory),
+        managed_providers: Arc::new(EmptyInventory),
+        claude_terminal: Arc::new(EmptyInventory),
+        antigravity_cli: agy.clone(),
+    });
+
+    assert_eq!(
+        agy.lookup_session(&session_id(AGY_UUID_V4)).await,
+        SessionInventoryAnswer::Complete(1)
+    );
+    assert_eq!(
+        directory
+            .query_recipient_session(&session_id(AGY_UUID_V4))
+            .await,
+        RecipientSessionAnswer::KnownOnce
+    );
+
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            agy.lookup_session(&session_id(SYMLINK_UUID_V4)).await,
+            SessionInventoryAnswer::Complete(0)
+        );
+        assert_eq!(
+            directory
+                .query_recipient_session(&session_id(SYMLINK_UUID_V4))
+                .await,
+            RecipientSessionAnswer::UnknownSession
+        );
+    }
+}
