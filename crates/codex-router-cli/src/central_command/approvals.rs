@@ -55,6 +55,7 @@ impl ApprovalExit {
 
 pub(super) async fn run(
     command: ApprovalCommand,
+    resolved_target: &Path,
     client: &mut PersonLinkClient,
     clock: &dyn RuntimeClock,
     stdout: &mut impl Write,
@@ -91,7 +92,7 @@ pub(super) async fn run(
             ApprovalExit::Success
         }
         ApprovalCommand::Decide(arguments) => {
-            decide(arguments, client, clock, stdout, stderr).await?
+            decide(arguments, resolved_target, client, clock, stdout, stderr).await?
         }
     };
     stdout.flush()?;
@@ -100,6 +101,7 @@ pub(super) async fn run(
 
 async fn decide(
     arguments: ApprovalDecisionArguments,
+    resolved_target: &Path,
     client: &mut PersonLinkClient,
     clock: &dyn RuntimeClock,
     stdout: &mut impl Write,
@@ -145,7 +147,7 @@ async fn decide(
             operation_id,
             cause,
         } => {
-            let retry_command = retry_command(&arguments, &operation_id);
+            let retry_command = retry_command(&arguments, resolved_target, &operation_id);
             if arguments.output.json {
                 write_json(
                     stdout,
@@ -208,8 +210,12 @@ fn refusal_text(reason: LinkCallRefusal) -> String {
     }
 }
 
-fn retry_command(arguments: &ApprovalDecisionArguments, operation_id: &RequestId) -> String {
-    let target = quote_target(&arguments.output.fleet.target);
+fn retry_command(
+    arguments: &ApprovalDecisionArguments,
+    resolved_target: &Path,
+    operation_id: &RequestId,
+) -> String {
+    let target = quote_target(resolved_target);
     let choice = match &arguments.decision {
         ApprovalChoice::Option(option_id) => format!("--option {}", option_id.get()),
         ApprovalChoice::Allow => "--allow".to_owned(),

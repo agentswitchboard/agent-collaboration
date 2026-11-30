@@ -1,5 +1,5 @@
 //! Interactive enrollment arguments and the device-approval journey.
-use std::{ffi::OsString, future::Future, io::Write};
+use std::{ffi::OsString, future::Future, io::Write, path::PathBuf};
 
 use clap::Parser;
 use switchboard_machine_core_store::{
@@ -14,9 +14,9 @@ use switchboard_machine_enrollment_store::EnrollmentStoreCloseError;
 
 use crate::enrollment_status::ENROLLED_TEXT;
 
-pub(crate) const ENROLL_HELP: &str = "Usage: codex-router enroll --organization <uuid> --sign-in <https-origin>\n\
+pub(crate) const ENROLL_HELP: &str = "Usage: codex-router enroll --organization <uuid> --sign-in <https-origin> [--router-root <path>]\n\
 Enroll this Mac in a Switchboard organization.\n";
-pub(crate) const STATUS_HELP: &str = "Usage: codex-router enrollment status\n\
+pub(crate) const STATUS_HELP: &str = "Usage: codex-router enrollment status [--router-root <path>]\n\
 Show the Router's link status and the enrollment stored on this Mac. Works with the Host running or stopped.\n";
 
 /// The enroll command parses these values from the person's arguments.
@@ -24,6 +24,13 @@ Show the Router's link status and the enrollment stored on this Mac. Works with 
 pub struct EnrollArguments {
     pub organization_id: OrganizationId,
     pub sign_in: SignInDeployment,
+    pub router_root: Option<PathBuf>,
+}
+
+/// The enrollment status command parses these values from the person's arguments.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct EnrollmentStatusArguments {
+    pub router_root: Option<PathBuf>,
 }
 
 #[derive(Parser)]
@@ -36,6 +43,18 @@ struct EnrollOptions {
     organization: String,
     #[arg(long)]
     sign_in: String,
+    #[arg(long, value_name = "PATH")]
+    router_root: Option<PathBuf>,
+}
+
+#[derive(Parser)]
+#[command(
+    name = "status",
+    about = "Show the Router's link status and stored enrollment"
+)]
+struct EnrollmentStatusOptions {
+    #[arg(long, value_name = "PATH")]
+    router_root: Option<PathBuf>,
 }
 
 /// The composition root supplies the Mac identity and store to the enroll command.
@@ -48,7 +67,9 @@ pub struct EnrollBindings<'input, Store> {
 /// The command emits these action-oriented messages without carrying raw arguments or replies.
 #[derive(Debug, thiserror::Error)]
 pub enum EnrollCommandError {
-    #[error("Use enroll --organization <organization-uuid> --sign-in <https-origin>.")]
+    #[error(
+        "Use enroll --organization <organization-uuid> --sign-in <https-origin> [--router-root <path>]."
+    )]
     Arguments,
     #[error("Copy the organization id from sign-in and pass it to --organization.")]
     Organization,
@@ -60,7 +81,7 @@ pub enum EnrollCommandError {
     Output,
     #[error("{}", describe_ending(*.0))]
     Enrollment(EnrollmentFailure),
-    #[error("Use codex-router enrollment status.")]
+    #[error("Use codex-router enrollment status [--router-root <path>].")]
     StatusArguments,
     #[error("{0}")]
     DebugRoot(&'static str),
@@ -103,6 +124,21 @@ impl EnrollArguments {
         Ok(Self {
             organization_id,
             sign_in,
+            router_root: options.router_root,
+        })
+    }
+}
+
+impl EnrollmentStatusArguments {
+    pub fn parse(
+        arguments: impl IntoIterator<Item = OsString>,
+    ) -> Result<Self, EnrollCommandError> {
+        let options = EnrollmentStatusOptions::try_parse_from(
+            std::iter::once(OsString::from("status")).chain(arguments),
+        )
+        .map_err(|_| EnrollCommandError::StatusArguments)?;
+        Ok(Self {
+            router_root: options.router_root,
         })
     }
 }

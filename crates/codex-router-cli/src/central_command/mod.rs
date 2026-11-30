@@ -41,6 +41,17 @@ pub enum CentralCommandError {
     DecisionPreparation(#[source] Box<CentralCommandError>),
     #[error("could not render a Central reply as JSON")]
     ApprovalJson(#[from] serde_json::Error),
+    #[error(
+        "no Central target file found; pass --target <FILE> or save a target at {} (also checked {})",
+        preferred.display(),
+        fallback.display()
+    )]
+    MissingDefaultTarget {
+        preferred: std::path::PathBuf,
+        fallback: std::path::PathBuf,
+    },
+    #[error("could not resolve default Central target: {0}")]
+    TargetResolution(String),
     #[error("{0}")]
     ApprovalOutcome(ApprovalExit),
     #[error("{0}")]
@@ -62,31 +73,47 @@ pub(crate) async fn run_central_command(
     match command {
         CentralCommand::Help(help) => stdout.write_all(help.as_bytes())?,
         CentralCommand::Login(arguments) => {
-            workspace_directory::login(&arguments.target, stdout).await?;
+            let target = arguments.resolve_target()?;
+            workspace_directory::login(&target, stdout).await?;
         }
         CentralCommand::Workspaces(arguments) => {
-            workspace_directory::run(&arguments, interactive, stdout).await?;
+            let target = arguments.fleet.resolve_target()?;
+            workspace_directory::run(&target, &arguments, interactive, stdout).await?;
         }
         CentralCommand::Workspace(arguments::WorkspaceCommand::Create(arguments)) => {
-            let status = workspace_directory::create(&arguments, stdout).await?;
+            let target = arguments.fleet.resolve_target()?;
+            let status = workspace_directory::create(&target, &arguments, stdout).await?;
             if status != WorkspaceCreateExit::Created {
                 return Err(CentralCommandError::WorkspaceOutcome(status));
             }
         }
         CentralCommand::Approvals(command) => {
+            let target = command.fleet().resolve_target().map_err(|error| {
+                if matches!(command, arguments::ApprovalCommand::Decide(_)) {
+                    CentralCommandError::before_decide(error)
+                } else {
+                    error
+                }
+            })?;
             let clock = Arc::new(router_clock::SystemRuntimeClock::new());
-            let mut client =
-                person_connection::build_person_client(command.target(), clock.clone())
-                    .await
-                    .map_err(|error| {
-                        if matches!(command, arguments::ApprovalCommand::Decide(_)) {
-                            CentralCommandError::before_decide(error)
-                        } else {
-                            error
-                        }
-                    })?;
-            let status =
-                approvals::run(command, &mut client, clock.as_ref(), stdout, stderr).await?;
+            let mut client = person_connection::build_person_client(&target, clock.clone())
+                .await
+                .map_err(|error| {
+                    if matches!(command, arguments::ApprovalCommand::Decide(_)) {
+                        CentralCommandError::before_decide(error)
+                    } else {
+                        error
+                    }
+                })?;
+            let status = approvals::run(
+                command,
+                &target,
+                &mut client,
+                clock.as_ref(),
+                stdout,
+                stderr,
+            )
+            .await?;
             if status != ApprovalExit::Success {
                 return Err(CentralCommandError::ApprovalOutcome(status));
             }

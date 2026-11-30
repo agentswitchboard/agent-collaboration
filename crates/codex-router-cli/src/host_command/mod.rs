@@ -28,6 +28,7 @@ mod port_configuration_tests;
 mod process_exit_observer;
 mod provider_launch_configuration;
 pub(crate) mod replacement_outcome;
+mod start_flag_validation;
 #[cfg(test)]
 mod stop_tests;
 #[cfg(test)]
@@ -78,6 +79,25 @@ pub(crate) enum HostAction {
     },
 }
 
+impl HostAction {
+    const fn display_name(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Restart => "restart",
+            Self::Stop => "stop",
+            Self::Router {
+                action: RouterAction::Restart,
+            } => "router restart",
+            Self::AppServer {
+                action: AppServerAction::Restart,
+            } => "app-server restart",
+            Self::AppServer {
+                action: AppServerAction::Update,
+            } => "app-server update",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Subcommand)]
 pub(crate) enum AppServerAction {
     /// Restart managed Codex without updating it or replacing the Host.
@@ -115,7 +135,11 @@ impl HostCommand {
     pub(crate) fn parse(arguments: Vec<OsString>) -> Result<Self, String> {
         let mut argv = vec![OsString::from("host")];
         argv.extend(arguments);
-        let parsed = ClapHostCommand::try_parse_from(argv).map_err(|error| error.to_string())?;
+        let parsed = ClapHostCommand::try_parse_from(&argv)
+            .map_err(start_flag_validation::format_host_parse_error)?;
+        if let Some(action) = parsed.action {
+            start_flag_validation::reject_start_only_flags_for_action(action, &parsed)?;
+        }
         let owner_human_id = parsed
             .owner_human_id
             .map(message_board::HumanId::try_from)
@@ -176,7 +200,7 @@ impl HostCommand {
 #[derive(Debug, Parser)]
 #[command(name = "host", disable_help_subcommand = true)]
 struct ClapHostCommand {
-    #[arg(long, global = true)]
+    #[arg(long)]
     owner_human_id: Option<String>,
     #[command(subcommand)]
     action: Option<HostAction>,
@@ -184,41 +208,29 @@ struct ClapHostCommand {
     router_root: Option<PathBuf>,
     #[arg(
         long,
-        global = true,
         help = "Provider port (debug default: 18787; installed default: 19741)"
     )]
     port: Option<u16>,
-    #[arg(long, global = true, value_parser = parse_loopback_mcp_bind)]
+    #[arg(long, value_parser = parse_loopback_mcp_bind)]
     mcp_bind: Option<SocketAddr>,
-    #[arg(long, global = true, value_enum)]
+    #[arg(long, value_enum)]
     remote_access: Option<RemoteAccessMode>,
-    #[arg(long, global = true, requires = "remote_access")]
+    #[arg(long, requires = "remote_access")]
     tailscale_https_port: Option<std::num::NonZeroU16>,
-    #[arg(long, global = true)]
+    #[arg(long)]
     provider_operation_retention_days: Option<std::num::NonZeroU32>,
-    #[arg(long, global = true)]
+    #[arg(long)]
     claude_acp_executable: Option<PathBuf>,
-    #[arg(
-        long,
-        global = true,
-        allow_hyphen_values = true,
-        requires = "claude_acp_executable"
-    )]
+    #[arg(long, allow_hyphen_values = true, requires = "claude_acp_executable")]
     claude_acp_arguments: Vec<String>,
-    #[arg(long, global = true)]
+    #[arg(long)]
     cursor_acp_executable: Option<PathBuf>,
-    #[arg(
-        long,
-        global = true,
-        allow_hyphen_values = true,
-        requires = "cursor_acp_executable"
-    )]
+    #[arg(long, allow_hyphen_values = true, requires = "cursor_acp_executable")]
     cursor_acp_arguments: Vec<String>,
-    #[arg(long, global = true)]
+    #[arg(long)]
     antigravity_acp_executable: Option<PathBuf>,
     #[arg(
         long,
-        global = true,
         allow_hyphen_values = true,
         requires = "antigravity_acp_executable"
     )]

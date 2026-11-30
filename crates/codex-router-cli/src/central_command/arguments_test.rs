@@ -11,7 +11,8 @@ fn parse(arguments: &[&str]) -> Result<CentralCommand, super::super::CentralComm
 fn approval_list_filters_and_read_share_the_target_and_json_arguments() {
     let output = ApprovalOutput {
         fleet: FleetTargetArguments {
-            target: "fleet.json".into(),
+            target: Some("fleet.json".into()),
+            router_root: None,
         },
         json: true,
     };
@@ -86,12 +87,14 @@ fn approval_decide_accepts_exactly_one_typed_answer() {
 
 #[test]
 fn workspace_create_parses_target_name_optional_description_and_json_while_keeping_workspaces() {
+    let fleet = || FleetTargetArguments {
+        target: Some("fleet.json".into()),
+        router_root: None,
+    };
     assert_eq!(
         parse(&["workspaces", "--target", "fleet.json"]).unwrap(),
         CentralCommand::Workspaces(WorkspacesListArguments {
-            fleet: FleetTargetArguments {
-                target: "fleet.json".into(),
-            },
+            fleet: fleet(),
             json: false,
             watch: false,
         })
@@ -100,9 +103,7 @@ fn workspace_create_parses_target_name_optional_description_and_json_while_keepi
     assert_eq!(
         parse(&["workspaces", "--target", "fleet.json", "--json"]).unwrap(),
         CentralCommand::Workspaces(WorkspacesListArguments {
-            fleet: FleetTargetArguments {
-                target: "fleet.json".into(),
-            },
+            fleet: fleet(),
             json: true,
             watch: false,
         })
@@ -111,9 +112,7 @@ fn workspace_create_parses_target_name_optional_description_and_json_while_keepi
     assert_eq!(
         parse(&["workspaces", "--target", "fleet.json", "--watch"]).unwrap(),
         CentralCommand::Workspaces(WorkspacesListArguments {
-            fleet: FleetTargetArguments {
-                target: "fleet.json".into(),
-            },
+            fleet: fleet(),
             json: false,
             watch: true,
         })
@@ -135,9 +134,7 @@ fn workspace_create_parses_target_name_optional_description_and_json_while_keepi
         ])
         .unwrap(),
         CentralCommand::Workspace(WorkspaceCommand::Create(WorkspaceCreateArguments {
-            fleet: FleetTargetArguments {
-                target: "fleet.json".into(),
-            },
+            fleet: fleet(),
             name: WorkspaceCreateName::try_from("Engineering".to_owned()).unwrap(),
             description: WorkspaceCreateDescription::try_from(String::new()).unwrap(),
             json: false,
@@ -158,9 +155,7 @@ fn workspace_create_parses_target_name_optional_description_and_json_while_keepi
         ])
         .unwrap(),
         CentralCommand::Workspace(WorkspaceCommand::Create(WorkspaceCreateArguments {
-            fleet: FleetTargetArguments {
-                target: "fleet.json".into(),
-            },
+            fleet: fleet(),
             name: WorkspaceCreateName::try_from("Engineering".to_owned()).unwrap(),
             description: WorkspaceCreateDescription::try_from(
                 "Core engineering workspace".to_owned()
@@ -205,4 +200,116 @@ fn workspace_create_parses_target_name_optional_description_and_json_while_keepi
             "accepted invalid workspace create arguments {invalid:?}"
         );
     }
+}
+
+#[test]
+fn central_commands_allow_omitting_target_and_accept_router_root() {
+    assert_eq!(
+        parse(&["login", "--router-root", "/tmp/router-root"]).unwrap(),
+        CentralCommand::Login(FleetTargetArguments {
+            target: None,
+            router_root: Some(PathBuf::from("/tmp/router-root")),
+        })
+    );
+    assert_eq!(
+        parse(&["workspaces"]).unwrap(),
+        CentralCommand::Workspaces(WorkspacesListArguments {
+            fleet: FleetTargetArguments {
+                target: None,
+                router_root: None,
+            },
+            json: false,
+            watch: false,
+        })
+    );
+    assert_eq!(
+        parse(&[
+            "workspace",
+            "create",
+            "--router-root",
+            "/tmp/router-root",
+            "--name",
+            "Engineering",
+        ])
+        .unwrap(),
+        CentralCommand::Workspace(WorkspaceCommand::Create(WorkspaceCreateArguments {
+            fleet: FleetTargetArguments {
+                target: None,
+                router_root: Some(PathBuf::from("/tmp/router-root")),
+            },
+            name: WorkspaceCreateName::try_from("Engineering".to_owned()).unwrap(),
+            description: WorkspaceCreateDescription::try_from(String::new()).unwrap(),
+            json: false,
+        }))
+    );
+    assert_eq!(
+        parse(&["approvals", "list", "--router-root", "/tmp/router-root"]).unwrap(),
+        CentralCommand::Approvals(ApprovalCommand::List {
+            output: ApprovalOutput {
+                fleet: FleetTargetArguments {
+                    target: None,
+                    router_root: Some(PathBuf::from("/tmp/router-root")),
+                },
+                json: false,
+            },
+            filter: ApprovalListFilter::Waiting,
+        })
+    );
+}
+
+#[test]
+fn fleet_target_resolution_prefers_explicit_then_central_target_then_prod_fallback() {
+    let root = tempfile::tempdir().expect("temp router root");
+    let explicit = root.path().join("explicit-target.json");
+    let preferred = root.path().join(DEFAULT_CENTRAL_TARGET_FILE);
+    let fallback = root.path().join(FALLBACK_CENTRAL_TARGET_FILE);
+
+    // 1. Missing default target returns actionable error naming --target <FILE> and central-target.json.
+    let missing_error = FleetTargetArguments {
+        target: None,
+        router_root: Some(root.path().to_path_buf()),
+    }
+    .resolve_target()
+    .expect_err("missing target should fail");
+    let missing_text = missing_error.to_string();
+    assert!(missing_text.contains("--target <FILE>"), "{missing_text}");
+    assert!(
+        missing_text.contains(&preferred.display().to_string()),
+        "{missing_text}"
+    );
+
+    // 2. Fallback to prod-central-target.json when only it exists.
+    std::fs::write(&fallback, "{}").expect("write prod fallback target");
+    assert_eq!(
+        FleetTargetArguments {
+            target: None,
+            router_root: Some(root.path().to_path_buf()),
+        }
+        .resolve_target()
+        .expect("fallback target resolves"),
+        fallback
+    );
+
+    // 3. Prefer central-target.json over prod-central-target.json when both exist.
+    std::fs::write(&preferred, "{}").expect("write preferred target");
+    assert_eq!(
+        FleetTargetArguments {
+            target: None,
+            router_root: Some(root.path().to_path_buf()),
+        }
+        .resolve_target()
+        .expect("preferred target resolves"),
+        preferred
+    );
+
+    // 4. Explicit --target wins over saved defaults in router root.
+    assert_eq!(
+        FleetTargetArguments {
+            target: Some(explicit.clone()),
+            router_root: Some(root.path().to_path_buf()),
+        }
+        .resolve_target()
+        .expect("explicit target resolves"),
+        explicit
+    );
 }

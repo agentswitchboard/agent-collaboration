@@ -201,6 +201,7 @@ async fn capture(fixture: &Fixture, client: &mut PersonLinkClient, action: &[&st
     let mut stderr = Vec::new();
     let status = run(
         command(action).unwrap(),
+        Path::new(TARGET),
         client,
         fixture.central.clock.as_ref(),
         &mut stdout,
@@ -439,6 +440,7 @@ async fn generated_operation_is_flushed_before_a_lost_reply_and_recovers_over_th
     let observe = stderr.clone();
     let run_decide = run(
         command(&["decide", offers.held.as_str(), "--allow", "--json"]).unwrap(),
+        Path::new(TARGET),
         &mut client,
         fixture.central.clock.as_ref(),
         &mut stdout,
