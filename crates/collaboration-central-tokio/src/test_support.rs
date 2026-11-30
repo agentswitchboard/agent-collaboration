@@ -2,7 +2,9 @@
 use crate::{OrganizationSignInLink, TokioWorkspaceHost, WorkspaceLink};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use collaboration_central_conformance::{ConformanceResult as Result, signin_fixtures as signed};
-use collaboration_central_core::SignInTrustSettings;
+pub use collaboration_central_core::{
+    FixtureApprovalAnswer, FixtureApprovalDecision, SignInTrustSettings,
+};
 use fleet_contracts::ProvisionOrganization;
 use fleet_contracts::{DeviceLoginDecision, MachineTokenDecision};
 use fleet_identity_protocol::{EnrollmentId, OrganizationId};

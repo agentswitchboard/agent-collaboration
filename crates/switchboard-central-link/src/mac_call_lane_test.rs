@@ -388,3 +388,40 @@ fn closing_connection_discards_untaken_calls_and_rejects_late_answers() {
         Err(MacCallAnswerError::ConnectionClosed)
     );
 }
+
+#[tokio::test]
+async fn close_permanently_wakes_parked_and_newly_enabled_next_call_waiters() {
+    use std::{future::Future, task::Poll};
+
+    // Case 1: parked task awaiting next_call() wakes and returns None on close_permanently()
+    let intake = Arc::new(MacCallIntake::default());
+    let handle = MacCallHandle::new(handled_endings(), intake.clone());
+    let waiter = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.next_call().await }
+    });
+    tokio::task::yield_now().await;
+    intake.close_permanently();
+    assert!(waiter.await.unwrap().is_none());
+
+    // Case 2: polled once into the pending state, then closed before the next poll
+    let intake2 = Arc::new(MacCallIntake::default());
+    let handle2 = MacCallHandle::new(handled_endings(), intake2.clone());
+    let wakes = Arc::new(CountingWaker(AtomicUsize::new(0)));
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut next = Box::pin(handle2.next_call());
+    assert!(matches!(next.as_mut().poll(&mut cx), Poll::Pending));
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+
+    intake2.close_permanently();
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    assert!(matches!(next.as_mut().poll(&mut cx), Poll::Ready(None)));
+
+    // Case 3: already permanently closed before next_call() is polled
+    let mut already_closed = Box::pin(handle2.next_call());
+    assert!(matches!(
+        already_closed.as_mut().poll(&mut cx),
+        Poll::Ready(None)
+    ));
+}

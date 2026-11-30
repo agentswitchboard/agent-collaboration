@@ -146,6 +146,10 @@ impl MacCallIntake {
     async fn next_call(&self) -> Option<IncomingMacCall> {
         loop {
             let notified = self.changed.notified();
+            tokio::pin!(notified);
+            // Register this waiter before inspecting state so `notify_waiters()`
+            // in `close_permanently()` can never race ahead and drop the wakeup.
+            notified.as_mut().enable();
             {
                 let mut state = self.lock();
                 if let Some(open) = state.open.as_mut()
