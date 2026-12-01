@@ -44,7 +44,7 @@ async fn answer_work(fixture: &mut WorkSocket, correlation_id: CorrelationId) {
         correlation_id,
         result: Box::new(TypedCallResult::Answered { reply: serde_json::from_value(json!({
             "call":"endFleetSession", "envelope": {
-                "target":"019f0000-0000-7000-8000-000000000001", "body":{"result":"noSuchStart"}
+                "target":"019f0000-0000-7000-8000-000000000001", "body":{"result":"noSuchSession"}
             }
         })).unwrap() }),
     })).await;

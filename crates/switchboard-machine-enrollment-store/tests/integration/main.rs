@@ -19,7 +19,7 @@ use switchboard_machine_enrollment::{
 };
 use switchboard_machine_enrollment_store::{
     MachineEnrollmentStore,
-    test_support::{KeychainAccess, KeychainAccessError},
+    test_support::{KeychainAccess, KeychainAccessError, KeychainDataKeyCustody},
 };
 
 mod enrollment_preflight;
@@ -60,12 +60,14 @@ impl Fixture {
             .await
             .unwrap();
         core.close().await.unwrap();
-        let store = MachineEnrollmentStore::open_with_test_keychain(
+        let store = MachineEnrollmentStore::open(
             &database,
-            directory.path().join("secrets"),
+            KeychainDataKeyCustody::with_keychain(
+                directory.path().join("secrets"),
+                Arc::new(FixtureKeychain),
+            ),
             machine.clone(),
             clock.clone(),
-            Arc::new(FixtureKeychain),
         )
         .await
         .unwrap();

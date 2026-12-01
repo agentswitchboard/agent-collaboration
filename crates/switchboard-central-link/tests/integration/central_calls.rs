@@ -6,7 +6,7 @@ use central_link_protocol::{
     LinkFrame, MacWorkCall, MacWorkRpc, MachineLinkCloseCode, TokenRenewalResult, TypedCallResult,
     approval_rpc::RegisterRunReply,
     decode_text, encode_text,
-    session_lifecycle_rpc::{CreateFleetSessionRpc, EndFleetSessionRpc},
+    session_lifecycle_rpc::{EndFleetSessionRpc, RegisterFleetSessionRpc},
 };
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use router_clock::RuntimeClock;
@@ -26,6 +26,20 @@ use super::{
 
 const ORGANIZATION: &str = "019f0000-0000-7000-8000-000000000001";
 const OTHER: &str = "019f0000-0000-7000-8000-000000000002";
+const THIRD: &str = "019f0000-0000-7000-8000-000000000003";
+const SETTLED_AT: &str = "2030-01-01T00:00:00.000Z";
+
+/// A settlement of a session other than the one `end_call` names: a reply
+/// that cannot answer that request.
+fn end_reply_for_another_session() -> CentralCallReply {
+    serde_json::from_value(json!({
+        "call":"endFleetSession", "envelope":{"target":ORGANIZATION,"body":{
+            "result":"settled","centralSessionId":THIRD,
+            "settlement":{"state":"ended","cause":{"kind":"givenUp"},"time":SETTLED_AT}
+        }}
+    }))
+    .unwrap()
+}
 
 fn end_call() -> MacWorkCall {
     EndFleetSessionRpc::work_request(
@@ -142,12 +156,12 @@ async fn work_waits_for_registration_and_three_kinds_of_wrong_reply_leave_it_pen
     assert!(result.as_mut().now_or_never().is_none());
 
     let wrong_kind = serde_json::from_value(json!({
-        "call":"createFleetSession","envelope":{"target":ORGANIZATION,"body":{"result":"superseded"}}
+        "call":"registerFleetSession","envelope":{"target":ORGANIZATION,"body":{"result":"alreadyRegistered"}}
     })).unwrap();
     for reply in [
         wrong_kind,
-        end_reply(OTHER, "noSuchStart"),
-        end_reply(ORGANIZATION, "notYoursToEnd"),
+        end_reply(OTHER, "noSuchSession"),
+        end_reply_for_another_session(),
     ] {
         sent_reply(
             &mut socket,
@@ -174,7 +188,7 @@ async fn work_waits_for_registration_and_three_kinds_of_wrong_reply_leave_it_pen
         &mut socket,
         OTHER.parse().unwrap(),
         TypedCallResult::Answered {
-            reply: end_reply(ORGANIZATION, "noSuchStart"),
+            reply: end_reply(ORGANIZATION, "noSuchSession"),
         },
     )
     .await;
@@ -185,7 +199,7 @@ async fn work_waits_for_registration_and_three_kinds_of_wrong_reply_leave_it_pen
         &mut socket,
         correlation,
         TypedCallResult::Answered {
-            reply: end_reply(ORGANIZATION, "noSuchStart"),
+            reply: end_reply(ORGANIZATION, "noSuchSession"),
         },
     )
     .await;
@@ -212,7 +226,7 @@ async fn written_calls_end_at_equality_and_do_not_replay_after_reconnect() {
         &mut socket,
         old,
         TypedCallResult::Answered {
-            reply: end_reply(ORGANIZATION, "notYoursToEnd"),
+            reply: end_reply_for_another_session(),
         },
     )
     .await;
@@ -245,7 +259,7 @@ async fn written_calls_end_at_equality_and_do_not_replay_after_reconnect() {
 }
 
 #[tokio::test]
-async fn an_invalid_create_with_a_secret_leaves_the_call_waiting_and_logs_no_secret() {
+async fn an_invalid_register_with_a_secret_leaves_the_call_waiting_and_logs_no_secret() {
     use super::credential_diagnostics::{REPLY_SECRET_MARKER, capture_trace, work_invalid_replies};
 
     let diagnostics = capture_trace();
@@ -258,17 +272,20 @@ async fn an_invalid_create_with_a_secret_leaves_the_call_waiting_and_logs_no_sec
         .wait_for(Option::is_some)
         .await
         .unwrap();
-    let create = || {
-        CreateFleetSessionRpc::work_request(
-        serde_json::from_value(json!(ORGANIZATION)).unwrap(),
-        serde_json::from_value(json!({
-            "operationId": OTHER, "attempt": 1, "agentProgram":"codex", "sessionKind":{"kind":"ordinary"},
-            "creator":{"kind":"session","sessionId":OTHER,"presented":{"kind":"nothing"}},
-        })).unwrap(),
-    )
+    // A creator presenting nothing can only be answered NoSecret.
+    let register = || {
+        RegisterFleetSessionRpc::work_request(
+            serde_json::from_value(json!(ORGANIZATION)).unwrap(),
+            serde_json::from_value(json!({
+                "agentSessionId":"agent-session", "workspaceId": THIRD, "agentProgram":"codex",
+                "sessionKind":{"kind":"ordinary"}, "mode":{"kind":"initial"},
+                "creator":{"kind":"session","sessionId":OTHER,"presented":{"kind":"nothing"}},
+            }))
+            .unwrap(),
+        )
     };
-    let answered = accepted(work.submit(create(), tick(1)));
-    let expiring = accepted(work.submit(create(), tick(2)));
+    let answered = accepted(work.submit(register(), tick(1)));
+    let expiring = accepted(work.submit(register(), tick(2)));
     let answered_result = answered.resolve();
     let expiring_result = expiring.resolve();
     tokio::pin!(answered_result, expiring_result);
@@ -279,14 +296,22 @@ async fn an_invalid_create_with_a_secret_leaves_the_call_waiting_and_logs_no_sec
             request,
         }) = decode_text(&text(&mut socket).await, FrameDirection::ToCentral).unwrap()
         else {
-            panic!("expected a Create call");
+            panic!("expected a Register call");
         };
-        assert!(matches!(*request, CentralCall::CreateFleetSession(_)));
-        sent_reply(&mut socket, correlation_id.clone(), TypedCallResult::Answered { reply: serde_json::from_value(json!({
-            "call":"createFleetSession", "envelope":{"target":ORGANIZATION,"body":{
-                "result":"reserved","sessionId":OTHER,"secret":REPLY_SECRET_MARKER,"reservedUntil":"2030-01-01T00:00:20.000Z"
-            }}
-        })).unwrap() }).await;
+        assert!(matches!(*request, CentralCall::RegisterFleetSession(_)));
+        sent_reply(
+            &mut socket,
+            correlation_id.clone(),
+            TypedCallResult::Answered {
+                reply: serde_json::from_value(json!({
+                    "call":"registerFleetSession", "envelope":{"target":ORGANIZATION,"body":{
+                        "result":"registered","centralSessionId":OTHER,"secret":REPLY_SECRET_MARKER
+                    }}
+                }))
+                .unwrap(),
+            },
+        )
+        .await;
         numbers.push(correlation_id);
     }
     observed_reads(&mut socket).await;
@@ -298,7 +323,7 @@ async fn an_invalid_create_with_a_secret_leaves_the_call_waiting_and_logs_no_sec
         panic!("expected two distinct work replies")
     };
     sent_reply(&mut socket, answered_id.clone(), TypedCallResult::Answered { reply: serde_json::from_value(json!({
-        "call":"createFleetSession", "envelope":{"target":ORGANIZATION,"body":{"result":"noSecret"}}
+        "call":"registerFleetSession", "envelope":{"target":ORGANIZATION,"body":{"result":"noSecret"}}
     })).unwrap() }).await;
     assert!(matches!(answered_result.await, CallSettlement::Answered(_)));
     fixture.clock.advance(Duration::from_secs(2)).unwrap();
@@ -310,7 +335,7 @@ async fn an_invalid_create_with_a_secret_leaves_the_call_waiting_and_logs_no_sec
 }
 
 #[tokio::test]
-async fn operator_no_secret_and_operation_id_new_ended_replies_settle_nothing() {
+async fn operator_no_secret_and_a_new_settlement_with_another_cause_settle_nothing() {
     let _diagnostics = super::credential_diagnostics::capture_trace();
     let fixture = Fixture::new().await;
     let lane = &fixture.inbox_events.lane;
@@ -322,41 +347,40 @@ async fn operator_no_secret_and_operation_id_new_ended_replies_settle_nothing() 
         .await
         .unwrap();
 
-    let operator_create = || {
-        CreateFleetSessionRpc::work_request(
+    let operator_register = || {
+        RegisterFleetSessionRpc::work_request(
             serde_json::from_value(json!(ORGANIZATION)).unwrap(),
             serde_json::from_value(json!({
-                "operationId":OTHER,"attempt":1,"agentProgram":"codex",
+                "agentSessionId":"agent-session","workspaceId":THIRD,"agentProgram":"codex",
                 "sessionKind":{"kind":"ordinary"},"creator":{"kind":"routerOperator"},
+                "mode":{"kind":"initial"},
             }))
             .unwrap(),
         )
     };
-    let end_by_operation = || {
+    let end_by_address = || {
         EndFleetSessionRpc::work_request(
             serde_json::from_value(json!(ORGANIZATION)).unwrap(),
             serde_json::from_value(json!({
-                "target":{"kind":"operationId","operationId":OTHER,
-                    "contentsDigest":"SZwBM9eK4U9QL0d9-wgv_SVQcRUyZXc3HzhJojc6a7c"},
+                "target":{"kind":"address","agentSessionId":"agent-session"},
                 "cause":{"kind":"givenUp"},
             }))
             .unwrap(),
         )
     };
-    let settlement =
-        json!({"state":"ended","cause":{"kind":"givenUp"},"time":"2030-01-01T00:00:00.000Z"});
+    let other_cause = json!({"state":"ended","cause":{"kind":"endedForGood"},"time":SETTLED_AT});
     let cases: [(fn() -> MacWorkCall, _, _, _); 2] = [
         (
-            operator_create,
-            "createFleetSession",
+            operator_register,
+            "registerFleetSession",
             json!({"result":"noSecret"}),
-            json!({"result":"superseded"}),
+            json!({"result":"alreadyRegistered"}),
         ),
         (
-            end_by_operation,
+            end_by_address,
             "endFleetSession",
-            json!({"result":"settled","settlement":settlement}),
-            json!({"result":"alreadySettled","settlement":settlement}),
+            json!({"result":"settled","centralSessionId":OTHER,"settlement":other_cause}),
+            json!({"result":"alreadySettled","centralSessionId":OTHER,"settlement":other_cause}),
         ),
     ];
     let mut original_deadlines = Vec::new();
@@ -491,7 +515,7 @@ async fn due_renewal_precedes_queued_work_and_extends_the_same_socket() {
         &mut socket,
         work_correlation,
         TypedCallResult::Answered {
-            reply: end_reply(ORGANIZATION, "noSuchStart"),
+            reply: end_reply(ORGANIZATION, "noSuchSession"),
         },
     )
     .await;
@@ -513,7 +537,7 @@ async fn due_renewal_precedes_queued_work_and_extends_the_same_socket() {
         &mut socket,
         work_correlation,
         TypedCallResult::Answered {
-            reply: end_reply(ORGANIZATION, "noSuchStart"),
+            reply: end_reply(ORGANIZATION, "noSuchSession"),
         },
     )
     .await;

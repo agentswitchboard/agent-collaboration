@@ -63,7 +63,7 @@ where
             | ApprovalChainSession::Ended { scope, parent } => (scope, parent),
         };
         if approval_session(scope) != *session {
-            return Err(corrupt("actor_sessions.approval_chain_scope"));
+            return Err(corrupt("actor_machine_sessions.approval_chain_scope"));
         }
         let Some(parent) = parent else {
             return Ok(None);
@@ -110,9 +110,7 @@ fn approval_session(scope: ScopedSession) -> ApprovalSession {
 
 fn approval_chain_failure(failure: ApprovalChainFailure) -> StoreFailure {
     match failure {
-        ApprovalChainFailure::Missing | ApprovalChainFailure::Unbound => {
-            corrupt("actor_sessions.approval_chain_session")
-        }
+        ApprovalChainFailure::Missing => corrupt("actor_machine_sessions.approval_chain_session"),
         ApprovalChainFailure::Store(failure) => failure,
     }
 }

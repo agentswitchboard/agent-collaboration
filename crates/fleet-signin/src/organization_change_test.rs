@@ -1,4 +1,6 @@
 use super::*;
+use central_storage::Statement;
+use fleet_runtime_ports::CentralStore;
 
 fn record(kind: OrganizationChangeKind) -> OrganizationChangeRecord {
     let target = "018f1111-2222-7000-8000-000000000002";
@@ -101,6 +103,44 @@ fn malformed_allowance_cells_are_reported_by_the_checked_row_decoder() {
         malformed[column] = invalid;
         assert_eq!(decode(&outcome, &malformed), Err(corrupt(field, "")));
     }
+}
+
+fn allowance_rows(statement: GuardedStatement) -> ReadOutcome {
+    let mut outcome = rows(&record(OrganizationChangeKind::WorkspaceCreated));
+    outcome.rows = vec![statement.statement.args];
+    outcome
+}
+
+#[test]
+fn a_receipt_and_a_change_keep_their_own_kinds_through_the_row_codec() {
+    // Arrange
+    let change = MachineAllowanceChange {
+        id: Uuid::parse_str("018f1111-2222-7000-8000-000000000011").unwrap(),
+        request_id: "personLink:018f1111-2222-7000-8000-000000000003:machineAllowanceUnchanged"
+            .to_owned()
+            .try_into()
+            .unwrap(),
+        origin: OrganizationChangeOrigin::Automatic {},
+        machine_id: "018f1111-2222-7000-8000-000000000012".parse().unwrap(),
+        workspace_id: "018f1111-2222-7000-8000-000000000013".parse().unwrap(),
+        state: MachineAllowanceState::Withdrawn,
+        created_at_millis: UnixMillis::try_from(1_800_000_000_000).unwrap(),
+    };
+
+    // Act
+    let receipt = allowance_rows(insert_machine_allowance_receipt(&change).unwrap());
+    let changed = allowance_rows(insert_machine_allowance_change(&change).unwrap());
+
+    // Assert
+    assert_eq!(receipt.rows[0][2], text(MACHINE_ALLOWANCE_UNCHANGED_KIND));
+    assert_eq!(
+        decode(&receipt, &receipt.rows[0]).unwrap(),
+        StoredOrganizationChange::MachineAllowanceUnchanged(change.clone())
+    );
+    assert_eq!(
+        decode(&changed, &changed.rows[0]).unwrap(),
+        StoredOrganizationChange::MachineAllowanceChanged(change)
+    );
 }
 
 struct ReadOnlyRows(ReadOutcome);

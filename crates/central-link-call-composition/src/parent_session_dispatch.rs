@@ -6,6 +6,7 @@ use approval_request_protocol::{
     ListApprovalsForSessionReply, ListApprovalsForSessionRequest, PassOnApprovalReply,
     PassOnApprovalRequest, ReadApprovalForSessionReply, ReadApprovalForSessionRequest,
 };
+use central_engine_model::{Context, EngineTime};
 use central_link_protocol::{
     CentralCallReply, CentralLinkRpc, LinkCallRefusal, TypedCallResult,
     approval_rpc::{
@@ -26,7 +27,7 @@ use fleet_approvals::{
 use fleet_identity_protocol::{PresentedSessionSecret, SessionSecret};
 use fleet_lent_transaction::CentralTransaction;
 use fleet_rpc::Envelope;
-use fleet_runtime_ports::{Clock, IdSource};
+use fleet_runtime_ports::{Clock, IdSource, workspace_decode_error::corrupt};
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
@@ -226,8 +227,17 @@ where
         let proof = PresentedSessionSecret::Secret {
             secret: call.secret,
         };
+        let authenticated_at = EngineTime::from_timestamp_millis(sampled.unix_millis())
+            .ok_or_else(|| corrupt("actor_machine_sessions.authenticated_at"))?;
+        let mut session_ids = ApprovalApplyingIds(ids.as_ref());
+        let mut session_context = Context {
+            now: authenticated_at,
+            ids: &mut session_ids,
+        };
+        // The first admitted call confirms the session's secret in this
+        // transaction (F9).
         let Some(admitted) = SessionService::in_transaction(loan)
-            .authenticate_live_session(&machine, &call.session, &proof)
+            .authenticate_live_session(&machine, &call.session, &proof, &mut session_context)
             .await?
         else {
             return Ok(ParentPendingApply::Refused(

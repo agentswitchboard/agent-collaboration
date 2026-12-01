@@ -119,6 +119,14 @@ pub enum PersonLinkError {
     WorkspaceCursor,
     #[error("Central returned a person approval cursor that did not advance")]
     ApprovalCursor,
+    #[error("Central returned a machine page cursor that did not advance")]
+    MachineCursor,
+    /// The allowance change was sent and its answer never arrived. Another
+    /// command mints a new operation ID, so it is a new change, not a replay.
+    #[error(
+        "the workspace allowance change reached Central but its answer was lost, so it may have been applied. Run codex-router central machines to see the machine's workspaces before changing it again"
+    )]
+    AllowanceAnswerLost,
     #[error("the person call reached its deadline")]
     Deadline,
     #[error("could not allocate a workspace request ID")]

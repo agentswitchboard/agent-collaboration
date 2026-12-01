@@ -5,7 +5,7 @@ use std::{ffi::OsStr, io, path::Path, sync::Arc};
 use router_clock::{RuntimeClock, SystemRuntimeClock};
 use switchboard_machine_enrollment::MachineId;
 use switchboard_machine_enrollment_store::{
-    MachineEnrollmentStore, read_machine_enrollment_status,
+    KeychainDataKeyCustody, MachineEnrollmentStore, read_machine_enrollment_status,
 };
 
 use crate::{
@@ -33,7 +33,7 @@ pub(crate) async fn enroll_from_process(
     let client = create_sign_in_client(&arguments.sign_in, Arc::clone(&clock))?;
     let store = MachineEnrollmentStore::open(
         &root.database_path()?,
-        root.secret_root(),
+        KeychainDataKeyCustody::production(root.secret_root()),
         machine_id.clone(),
         clock,
     )

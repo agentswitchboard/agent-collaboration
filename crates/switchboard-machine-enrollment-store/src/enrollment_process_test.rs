@@ -4,7 +4,7 @@ use std::{
     process::Stdio,
 };
 
-use codex_router_secret_store::keychain_data_key::{KeychainAccess, KeychainAccessError};
+use codex_router_secret_store::data_key_custody::{KeychainAccess, KeychainAccessError};
 use router_clock::ManualClock;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},

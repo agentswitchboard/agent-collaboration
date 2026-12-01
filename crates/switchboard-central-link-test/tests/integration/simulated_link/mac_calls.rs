@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
 
 use central_link_client::{
     CorrelatedStatusReply, LinkLaneDisposition, MacCallAnswerError, ReadyLinkLane,
@@ -301,7 +301,7 @@ fn call_mac_correlations_for_port(link: &SimulatedLink, port: u16) -> Vec<Correl
 }
 
 #[test]
-fn owed_ending_reoffered_after_cut_under_fresh_correlation_with_single_effect() {
+fn owed_ending_reoffered_after_cut_and_settled_once() {
     run_link_case_with_handled_calls(handled_endings(), |mut link| async move {
         let first_run = wait_registered_run(&link).await;
         let request_id_str = "01890f2e-7b4c-7cc0-98c4-0000000000d1";
@@ -361,11 +361,15 @@ fn owed_ending_reoffered_after_cut_under_fresh_correlation_with_single_effect() 
             .await
             .unwrap();
 
-        // Independent handler effect witness: tracks both entry count and deduplicated effect records.
+        // This test proves the transport and Central side: the same request_id is re-offered under
+        // a fresh correlation_id on the replacement socket, Central keeps the ending owed across the
+        // cut, and settles it to received_by_holder once the handler answers. The counter below is
+        // test-side bookkeeping of the offers this handler saw, not a deduplication witness; the
+        // real Mac handler's deduplication is proof owed by its consumer deliverables,
+        // wakes/DEL-02 and approvals/DEL-08.
         let mut handler_entries = 0usize;
-        let mut recorded_effects: BTreeSet<String> = BTreeSet::new();
 
-        // First offer arrives on socket 1: handler applies its effect once and holds the answer across the cut.
+        // First offer arrives on socket 1; the handler holds its answer across the cut.
         let mut first_offer = mac_calls.next_call().await.unwrap();
         let MacCall::DeliverEnding(first_env) = *first_offer.request else {
             panic!("expected owed DeliverEnding from real Central");
@@ -376,7 +380,6 @@ fn owed_ending_reoffered_after_cut_under_fresh_correlation_with_single_effect() 
             .unwrap()
             .to_owned();
         assert_eq!(first_req_id, request_id_str);
-        recorded_effects.insert(first_req_id);
 
         let first_call = link
             .network
@@ -420,8 +423,8 @@ fn owed_ending_reoffered_after_cut_under_fresh_correlation_with_single_effect() 
             .as_str()
             .unwrap()
             .to_owned();
+        // Both offers name the same owed request.
         assert_eq!(second_req_id, request_id_str);
-        recorded_effects.insert(second_req_id);
 
         // Arm Central's deterministic settlement pause point before sending the reply.
         let owner = link
@@ -472,11 +475,6 @@ fn owed_ending_reoffered_after_cut_under_fresh_correlation_with_single_effect() 
             "recovered ending on replacement socket must carry a fresh correlation ID"
         );
         assert_eq!(handler_entries, 2);
-        assert_eq!(
-            recorded_effects.len(),
-            1,
-            "independent effect witness must show exactly one effect across replay"
-        );
         assert_eq!(
             read_approval_states(&link, request_id_str).await,
             vec![

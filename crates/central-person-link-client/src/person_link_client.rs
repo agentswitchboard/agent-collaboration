@@ -30,6 +30,8 @@ use crate::{
     person_socket::{PersonSocket, encode_call, receive_event, send_call, upgrade},
 };
 
+mod machine_calls;
+
 const CALL_BUDGET: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Eq, PartialEq)]
@@ -265,6 +267,14 @@ impl PersonLinkClient {
     }
 
     async fn call(&mut self, body: PersonCall) -> Result<PersonReply, CallFailure> {
+        self.call_with_progress(body)
+            .await
+            .map(|answered| answered.reply)
+    }
+
+    /// The reply together with how many times the call was written: a reply
+    /// to a replay answers only that replay, not the attempt before it.
+    async fn call_with_progress(&mut self, body: PersonCall) -> Result<Answered, CallFailure> {
         let deadline = self.clock.monotonic_now().after(CALL_BUDGET);
         let call = Envelope {
             target: self.target.organization().clone(),
@@ -321,6 +331,10 @@ impl PersonLinkClient {
                     }
                     self.state = Some(state);
                     return answer
+                        .map(|reply| Answered {
+                            reply,
+                            write_progress,
+                        })
                         .map_err(|error| CallFailure::from_progress(error, write_progress));
                 }
             };
@@ -449,11 +463,17 @@ impl PersonLinkClient {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum WriteProgress {
     Unwritten,
     FirstAttempt,
     Replay,
+}
+
+/// A reply and the write history of the call it answers.
+struct Answered {
+    reply: PersonReply,
+    write_progress: WriteProgress,
 }
 
 impl WriteProgress {

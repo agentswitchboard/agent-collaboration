@@ -3,6 +3,7 @@ use central_person_link_client::{
         Answer, ApprovalListFilter, ApprovalRequestId, OfferedOptionId, RequestId,
         SessionCallDecision,
     },
+    machines::{MachineAllowanceState, MachineId, OrganizationMachineStateFilter, WorkspaceId},
     workspaces::{WorkspaceCreateDescription, WorkspaceCreateName},
 };
 use clap::{Args, Parser, Subcommand};
@@ -14,9 +15,11 @@ use std::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CentralCommand {
     Serve(ServeArguments),
-    Login(FleetTargetArguments),
+    Login(LoginArguments),
     Workspaces(WorkspacesListArguments),
     Workspace(WorkspaceCommand),
+    Machines(MachinesListArguments),
+    Machine(MachineAllowanceArguments),
     Approvals(ApprovalCommand),
     Help(String),
 }
@@ -30,6 +33,8 @@ impl CentralCommand {
                 CentralAction::Login(args) => Self::Login(args),
                 CentralAction::Workspaces(args) => Self::Workspaces(args),
                 CentralAction::Workspace { action } => Self::Workspace(action.into_command()),
+                CentralAction::Machines(args) => Self::Machines(args),
+                CentralAction::Machine { action } => Self::Machine(action.into_arguments()),
                 CentralAction::Approvals { action } => Self::Approvals(action.into_command()?),
             }),
             Err(error)
@@ -55,13 +60,20 @@ enum CentralAction {
     /// Launch the machine link listener and the private sign-in listener.
     Serve(ServeArguments),
     /// Sign in to Central as a person.
-    Login(FleetTargetArguments),
+    Login(LoginArguments),
     /// List the organization’s workspaces through Sign-in.
     Workspaces(WorkspacesListArguments),
     /// Manage organization workspaces through Sign-in.
     Workspace {
         #[command(subcommand)]
         action: WorkspaceAction,
+    },
+    /// List the organization's enrolled machines and the workspaces each may use.
+    Machines(MachinesListArguments),
+    /// Allow a machine into a workspace or take that away.
+    Machine {
+        #[command(subcommand)]
+        action: MachineAction,
     },
     /// List, read or answer approval requests as a signed-in person.
     Approvals {
@@ -119,6 +131,15 @@ pub(super) fn resolve_default_target_in_root(
 }
 
 #[derive(Args, Clone, Debug, Eq, PartialEq)]
+pub(crate) struct LoginArguments {
+    #[command(flatten)]
+    pub fleet: FleetTargetArguments,
+    /// Print the sign-in address without automatically opening a browser.
+    #[arg(long)]
+    pub no_browser: bool,
+}
+
+#[derive(Args, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct WorkspacesListArguments {
     #[command(flatten)]
     pub fleet: FleetTargetArguments,
@@ -170,6 +191,84 @@ fn parse_workspace_name(value: &str) -> Result<WorkspaceCreateName, String> {
 
 fn parse_workspace_description(value: &str) -> Result<WorkspaceCreateDescription, String> {
     WorkspaceCreateDescription::try_from(value.to_owned()).map_err(|error| error.to_string())
+}
+
+#[derive(Args, Clone, Debug, Eq, PartialEq)]
+pub(crate) struct MachinesListArguments {
+    #[command(flatten)]
+    pub fleet: FleetTargetArguments,
+    /// Which machines to list: active, revoked or all.
+    #[arg(long, value_name = "STATE", value_parser = parse_machine_state, default_value = "all")]
+    pub state: OrganizationMachineStateFilter,
+    /// Print one JSON document listing the machines.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// One machine's allowance for one workspace, moved to `state`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct MachineAllowanceArguments {
+    pub target: MachineWorkspaceArguments,
+    pub state: MachineAllowanceState,
+}
+
+#[derive(Args, Clone, Debug, Eq, PartialEq)]
+pub(crate) struct MachineWorkspaceArguments {
+    #[command(flatten)]
+    pub fleet: FleetTargetArguments,
+    /// The enrolled machine.
+    #[arg(long, value_name = "MACHINE_ID", value_parser = parse_machine_id)]
+    pub machine_id: MachineId,
+    /// The organization workspace.
+    #[arg(long, value_name = "WORKSPACE_ID", value_parser = parse_workspace_id)]
+    pub workspace_id: WorkspaceId,
+    /// Print one JSON result document.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Subcommand)]
+enum MachineAction {
+    /// Allow the machine to use the workspace.
+    AllowWorkspace(MachineWorkspaceArguments),
+    /// Take the workspace away from the machine.
+    RevokeWorkspace(MachineWorkspaceArguments),
+}
+
+impl MachineAction {
+    fn into_arguments(self) -> MachineAllowanceArguments {
+        match self {
+            Self::AllowWorkspace(target) => MachineAllowanceArguments {
+                target,
+                state: MachineAllowanceState::Active,
+            },
+            Self::RevokeWorkspace(target) => MachineAllowanceArguments {
+                target,
+                state: MachineAllowanceState::Withdrawn,
+            },
+        }
+    }
+}
+
+fn parse_machine_state(value: &str) -> Result<OrganizationMachineStateFilter, String> {
+    match value {
+        "active" => Ok(OrganizationMachineStateFilter::Active),
+        "revoked" => Ok(OrganizationMachineStateFilter::Revoked),
+        "all" => Ok(OrganizationMachineStateFilter::All),
+        _ => Err("use active, revoked or all".to_owned()),
+    }
+}
+
+fn parse_machine_id(value: &str) -> Result<MachineId, String> {
+    value
+        .parse()
+        .map_err(|_| "use a UUIDv7 machine ID".to_owned())
+}
+
+fn parse_workspace_id(value: &str) -> Result<WorkspaceId, String> {
+    value
+        .parse()
+        .map_err(|_| "use a UUIDv7 workspace ID".to_owned())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

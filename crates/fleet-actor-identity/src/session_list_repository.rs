@@ -1,6 +1,9 @@
-//! Checked read statements for address lookup and bounded session listing.
+//! Checked read statements for address lookup, bounded session listing and
+//! ended-since pages.
 use central_storage::StoreFailure;
+use fleet_identity_protocol::{EndedSessionCause, SessionTime};
 use fleet_lent_transaction::CentralTransaction;
+use fleet_runtime_ports::workspace_decode_error::corrupt;
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, query_as::query_as, types::Type,
@@ -9,7 +12,7 @@ use workspace_ids::{CentralSessionId, MachineId, SessionId};
 
 use super::{SessionRepository, decode_optional, store_error};
 use crate::SessionState;
-use crate::session_row::StoredSessionRow;
+use crate::session_row::{StoredSessionRow, decode_time, parse};
 
 macro_rules! read_many {
     ($row:ident, $file:literal $(, $input:expr)* $(,)?) => {{
@@ -17,6 +20,44 @@ macro_rules! read_many {
         let _ = sqlx::query_file_as!($row, $file $(, $input)*);
         query_as::<_, $row>(include_str!(concat!("../", $file)))$(.bind($input))*
     }};
+}
+
+/// One stored ending of a machine's session, as an ended-since page lists it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct StoredEnding {
+    pub(crate) session_id: CentralSessionId,
+    pub(crate) agent_session_id: SessionId,
+    pub(crate) cause: EndedSessionCause,
+    pub(crate) at: central_engine_model::EngineTime,
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct StoredEndingRow {
+    central_session_id: String,
+    agent_session_id: String,
+    settled_cause: Option<String>,
+    settled_at: Option<String>,
+}
+
+impl StoredEndingRow {
+    fn decode(self) -> Result<StoredEnding, StoreFailure> {
+        let (Some(cause), Some(at)) = (self.settled_cause, self.settled_at) else {
+            return Err(corrupt("actor_machine_sessions.settled_at"));
+        };
+        let cause = match cause.as_str() {
+            "ended_for_good" => EndedSessionCause::EndedForGood {},
+            "given_up" => EndedSessionCause::GivenUp {},
+            "revoked" => EndedSessionCause::Revoked {},
+            "machine_revoked" => EndedSessionCause::MachineRevoked {},
+            _ => return Err(corrupt("actor_machine_sessions.settled_cause")),
+        };
+        Ok(StoredEnding {
+            session_id: parse(&self.central_session_id, "central_session_id")?,
+            agent_session_id: parse(&self.agent_session_id, "agent_session_id")?,
+            cause,
+            at: decode_time(at)?,
+        })
+    }
 }
 
 impl<Transaction: CentralTransaction> SessionRepository<'_, Transaction>
@@ -36,34 +77,30 @@ where
     pub(crate) async fn by_address(
         &mut self,
         machine: &MachineId,
-        harness: &SessionId,
+        agent_session: &SessionId,
     ) -> Result<SessionState, StoreFailure> {
-        #[cfg(all(test, not(target_arch = "wasm32")))]
-        let _ = sqlx::query_file_as!(
-            StoredSessionRow,
-            "src/queries/session_by_address.sql",
-            machine.as_str(),
-            harness.as_str()
-        );
         decode_optional(
-            query_as::<_, StoredSessionRow>(include_str!("queries/session_by_address.sql"))
-                .bind(machine.as_str().to_owned())
-                .bind(harness.as_str().to_owned())
-                .fetch_optional(self.tx.executor())
-                .await,
+            read_many!(
+                StoredSessionRow,
+                "src/queries/session_by_address.sql",
+                machine.as_str().to_owned(),
+                agent_session.as_str().to_owned()
+            )
+            .fetch_optional(self.tx.executor())
+            .await,
         )
     }
 
     pub(crate) async fn list_org_first(
         &mut self,
-        bound_since: &str,
+        registered_since: &str,
         limit: i64,
     ) -> Result<Vec<SessionState>, StoreFailure> {
         decode_rows(
             read_many!(
                 StoredSessionRow,
                 "src/queries/list_org_sessions_first.sql",
-                bound_since.to_owned(),
+                registered_since.to_owned(),
                 limit
             )
             .fetch_all(self.tx.executor())
@@ -73,8 +110,8 @@ where
 
     pub(crate) async fn list_org_after(
         &mut self,
-        bound_since: &str,
-        cursor_bound_at: &str,
+        registered_since: &str,
+        cursor_registered_at: &str,
         cursor_session_id: &CentralSessionId,
         limit: i64,
     ) -> Result<Vec<SessionState>, StoreFailure> {
@@ -82,8 +119,8 @@ where
             read_many!(
                 StoredSessionRow,
                 "src/queries/list_org_sessions_after.sql",
-                bound_since.to_owned(),
-                cursor_bound_at.to_owned(),
+                registered_since.to_owned(),
+                cursor_registered_at.to_owned(),
                 cursor_session_id.as_str().to_owned(),
                 limit
             )
@@ -95,7 +132,7 @@ where
     pub(crate) async fn list_machine_first(
         &mut self,
         machine: &MachineId,
-        bound_since: &str,
+        registered_since: &str,
         limit: i64,
     ) -> Result<Vec<SessionState>, StoreFailure> {
         decode_rows(
@@ -103,7 +140,7 @@ where
                 StoredSessionRow,
                 "src/queries/list_machine_sessions_first.sql",
                 machine.as_str().to_owned(),
-                bound_since.to_owned(),
+                registered_since.to_owned(),
                 limit
             )
             .fetch_all(self.tx.executor())
@@ -114,8 +151,8 @@ where
     pub(crate) async fn list_machine_after(
         &mut self,
         machine: &MachineId,
-        bound_since: &str,
-        cursor_bound_at: &str,
+        registered_since: &str,
+        cursor_registered_at: &str,
         cursor_session_id: &CentralSessionId,
         limit: i64,
     ) -> Result<Vec<SessionState>, StoreFailure> {
@@ -124,14 +161,54 @@ where
                 StoredSessionRow,
                 "src/queries/list_machine_sessions_after.sql",
                 machine.as_str().to_owned(),
-                bound_since.to_owned(),
-                cursor_bound_at.to_owned(),
+                registered_since.to_owned(),
+                cursor_registered_at.to_owned(),
                 cursor_session_id.as_str().to_owned(),
                 limit
             )
             .fetch_all(self.tx.executor())
             .await,
         )
+    }
+
+    /// Stored endings of the machine's sessions in `(settled time, central
+    /// id)` order, from `since` or after `(since, after)`.
+    pub(crate) async fn ended_since(
+        &mut self,
+        machine: &MachineId,
+        since: &SessionTime,
+        after: Option<&CentralSessionId>,
+        limit: i64,
+    ) -> Result<Vec<StoredEnding>, StoreFailure> {
+        let rows = match after {
+            None => {
+                read_many!(
+                    StoredEndingRow,
+                    "src/queries/list_ended_since_first.sql",
+                    machine.as_str().to_owned(),
+                    since.as_str().to_owned(),
+                    limit
+                )
+                .fetch_all(self.tx.executor())
+                .await
+            }
+            Some(after) => {
+                read_many!(
+                    StoredEndingRow,
+                    "src/queries/list_ended_since_after.sql",
+                    machine.as_str().to_owned(),
+                    since.as_str().to_owned(),
+                    after.as_str().to_owned(),
+                    limit
+                )
+                .fetch_all(self.tx.executor())
+                .await
+            }
+        };
+        rows.map_err(store_error)?
+            .into_iter()
+            .map(StoredEndingRow::decode)
+            .collect()
     }
 }
 

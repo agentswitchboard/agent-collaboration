@@ -1,262 +1,143 @@
-// Exercises the central session service in a SQLite Durable Object and reopens it
-// after each applying request. The driver supplies clock, IDs and secrets.
+// Exercises the central session service's register, creator, workspace,
+// rollback and row-ceiling rules in a SQLite Durable Object, reopening it after
+// each applying request. Endings and ended-since pages are in
+// workerd-session-endings.test.ts.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { z } from "zod";
+import {
+  authenticateCommand,
+  bindSessionCentral,
+  command,
+  creator,
+  crashRecovery,
+  endCause,
+  endCommand,
+  endedAt,
+  enrollmentId,
+  fixtureSecret,
+  fixtureTime,
+  machineId,
+  measuredRows,
+  presentedSecret,
+  refusedStoreCommand,
+  register,
+  registerCommand,
+  registeredSchema,
+  sessionId,
+  type JsonValue,
+  type SessionResponse,
+} from "./workerd-session-cases.ts";
 import { WorkerdStorage, centralTestBundle } from "./workerd-storage.ts";
-
-const fixtureTime = Date.parse("2026-11-22T10:00:00.000Z");
-const fixtureDeadline = "2026-11-22T10:10:00.000Z";
-const sessionId = (number: number): string =>
-  `019ac1c0-0000-7000-8000-${number.toString(16).padStart(12, "0")}`;
-const fixtureSecret = (seed: number): string => Buffer.alloc(32, seed).toString("base64url");
-const machineId = sessionId(1);
-const enrollmentId = sessionId(2);
-const harnessId = sessionId(30);
-const otherHarnessId = sessionId(31);
-const ordinary = { kind: "ordinary" };
-const operator = { kind: "routerOperator" };
-const endCause = { kind: "endedForGood" };
-
-const jsonSchema = z.json();
-type JsonValue = z.infer<typeof jsonSchema>;
-
-const responseSchema = z.strictObject({
-  reply: jsonSchema,
-  reads: z.array(
-    z.strictObject({ statement: z.enum(["address", "other"]), rowsRead: z.int().nonnegative() }),
-  ),
-});
-const reservationSchema = z.strictObject({
-  result: z.literal("reserved"),
-  sessionId: z.uuidv7(),
-  secret: z.string(),
-  reservedUntil: z.string(),
-});
-
-type SessionResponse = z.infer<typeof responseSchema>;
-
-function createRequest(
-  operation: number,
-  attempt = 1,
-  creator: JsonValue = operator,
-  sessionKind: JsonValue = ordinary,
-): JsonValue {
-  return {
-    operationId: sessionId(operation),
-    attempt,
-    creator,
-    agentProgram: "codex",
-    sessionKind,
-  };
-}
-
-function createCommand(request: JsonValue, candidate: number, secretSeed: number): JsonValue {
-  return { kind: "create", request, candidateId: sessionId(candidate), secretSeed };
-}
-
-function bindCommand(session: string, harnessSessionId: string, secret: string): JsonValue {
-  return { kind: "bind", request: { sessionId: session, harnessSessionId, secret } };
-}
-
-function endCommand(target: JsonValue): JsonValue {
-  return { kind: "end", request: { target, cause: endCause } };
-}
-
-function creator(session: string, presented: JsonValue): JsonValue {
-  return { kind: "session", sessionId: session, presented };
-}
-
-function presentedSecret(secret: string): JsonValue {
-  return { kind: "secret", secret };
-}
 
 let central: WorkerdStorage;
 
 before(async () => {
   central = await WorkerdStorage.start(centralTestBundle());
+  bindSessionCentral(central);
 });
 
 after(async () => {
   await central?.close();
 });
 
-interface CaseOptions {
-  readonly now?: number;
-  readonly enrollment?: string;
-  readonly reopen?: boolean;
-  readonly organization?: string;
-}
-
-async function fetchCase(
-  object: string,
-  operation: "sessions" | "crash",
-  body: JsonValue,
-): Promise<Response> {
-  return fetch(`${central.origin}/test-support/storage/${object}/${operation}`, {
-    method: "POST",
-    headers: { "x-case-migrator": JSON.stringify("sessions") },
-    body: JSON.stringify(body),
-  });
-}
-
-async function command(
-  object: string,
-  input: JsonValue,
-  options: CaseOptions = {},
-): Promise<SessionResponse> {
-  const scopedObject = [options.organization ?? sessionId(700), object].join(".");
-  const response = await fetchCase(scopedObject, "sessions", {
-    machineId,
-    enrollmentId: options.enrollment ?? enrollmentId,
-    nowMs: options.now ?? fixtureTime,
-    command: input,
-  });
-  assert.equal(response.status, 200, await response.clone().text());
-  if (options.reopen ?? true) {
-    const crash = await fetchCase(scopedObject, "crash", null);
-    assert.equal(crash.ok, false);
-    await crash.text();
-  }
-  return responseSchema.parse(await response.json());
-}
-
-async function refusedStoreCommand(
-  object: string,
-  input: JsonValue,
-  failurePattern: RegExp,
-  options: Pick<CaseOptions, "now" | "enrollment" | "organization"> = {},
-): Promise<void> {
-  const scopedObject = [options.organization ?? sessionId(700), object].join(".");
-  const response = await fetchCase(scopedObject, "sessions", {
-    machineId,
-    enrollmentId: options.enrollment ?? enrollmentId,
-    nowMs: options.now ?? fixtureTime,
-    command: input,
-  });
-  assert.equal(response.status, 409, await response.clone().text());
-  const { failure } = z.strictObject({ failure: z.string() }).parse(await response.json());
-  assert.match(failure, failurePattern);
-  const crash = await fetchCase(scopedObject, "crash", null);
-  assert.equal(crash.ok, false);
-  await crash.text();
-}
-
-test("Workerd reopens retries, activates once, and retains the address after End", async () => {
-  const object = "session-retries";
+test("Workerd registers an address once, rotates only an unused secret, and ends it once", async () => {
+  const object = "session-register";
   await command(object, { kind: "seed", unrelatedSessions: 0 });
-
-  const initial = createRequest(10, 2);
-  await command(object, createCommand(initial, 100, 1));
-  assert.deepEqual((await command(object, createCommand(initial, 101, 2))).reply, {
-    result: "superseded",
-  });
-  assert.deepEqual((await command(object, createCommand(createRequest(10), 102, 3))).reply, {
-    result: "superseded",
-  });
-
-  const rotated = reservationSchema.parse(
-    (await command(object, createCommand(createRequest(10, 3), 103, 4), { now: fixtureTime + 1 }))
-      .reply,
-  );
-  assert.deepEqual(rotated, {
-    result: "reserved",
-    sessionId: sessionId(100),
-    secret: fixtureSecret(4),
-    reservedUntil: fixtureDeadline,
-  });
-
   assert.deepEqual(
-    (await command(object, bindCommand(rotated.sessionId, harnessId, fixtureSecret(1)))).reply,
-    { result: "wrongSecret" },
-  );
-  const bind = bindCommand(rotated.sessionId, harnessId, rotated.secret);
-  assert.equal(
-    z.object({ result: z.string() }).parse((await command(object, bind)).reply).result,
-    "active",
-  );
-  assert.deepEqual(
-    (await command(object, bindCommand(rotated.sessionId, otherHarnessId, rotated.secret))).reply,
-    { result: "alreadyBoundToDifferentId" },
+    (await command(object, endCommand({ kind: "address", agentSessionId: "never-seen" }))).reply,
+    { result: "noSuchSession" },
   );
 
-  const target = { kind: "centralId", sessionId: rotated.sessionId };
-  const end = (await command(object, endCommand(target), { now: fixtureTime + 2 })).reply;
-  assert.deepEqual(end, {
+  const first = await register(object, registerCommand("agent-a", 100, 1));
+  assert.deepEqual(first, {
+    result: "registered",
+    centralSessionId: sessionId(100),
+    secret: fixtureSecret(1),
+  });
+  assert.deepEqual((await command(object, registerCommand("agent-a", 101, 2))).reply, {
+    result: "alreadyRegistered",
+  });
+
+  const recovery = registerCommand("agent-a", 102, 3, { mode: crashRecovery });
+  assert.deepEqual(await register(object, recovery, { now: fixtureTime + 1 }), {
+    result: "registered",
+    centralSessionId: sessionId(100),
+    secret: fixtureSecret(3),
+  });
+  const authenticate = (secret: string): Promise<SessionResponse> =>
+    command(object, authenticateCommand(first.centralSessionId, secret));
+  assert.deepEqual((await authenticate(fixtureSecret(1))).reply, { admitted: false });
+  assert.deepEqual((await authenticate(fixtureSecret(3))).reply, { admitted: true });
+  assert.deepEqual(
+    (await command(object, registerCommand("agent-a", 103, 4, { mode: crashRecovery }))).reply,
+    { result: "alreadyRegistered" },
+  );
+  assert.deepEqual((await authenticate(fixtureSecret(3))).reply, { admitted: true });
+
+  const settled = {
+    centralSessionId: first.centralSessionId,
+    settlement: { state: "ended", cause: endCause, time: endedAt(2) },
+  };
+  const byAddress = endCommand({ kind: "address", agentSessionId: "agent-a" });
+  assert.deepEqual((await command(object, byAddress, { now: fixtureTime + 2 })).reply, {
     result: "settled",
-    settlement: {
-      state: "ended",
-      cause: endCause,
-      time: "2026-11-22T10:00:00.002Z",
-    },
+    ...settled,
   });
-  assert.deepEqual((await command(object, endCommand(target), { now: fixtureTime + 9 })).reply, {
+  const byId = endCommand({ kind: "centralId", sessionId: first.centralSessionId });
+  assert.deepEqual((await command(object, byId, { now: fixtureTime + 9 })).reply, {
     result: "alreadySettled",
-    settlement: z.object({ settlement: z.json() }).parse(end).settlement,
+    ...settled,
   });
-
-  assert.deepEqual(
-    (await command(object, bindCommand(rotated.sessionId, harnessId, fixtureSecret(99)))).reply,
-    end,
-  );
-
-  const later = reservationSchema.parse(
-    (await command(object, createCommand(createRequest(11), 104, 5))).reply,
-  );
-  assert.deepEqual(
-    (await command(object, bindCommand(later.sessionId, harnessId, later.secret))).reply,
-    { result: "addressTaken" },
-  );
+  assert.deepEqual((await command(object, registerCommand("agent-a", 104, 5))).reply, {
+    result: "addressEnded",
+  });
+  assert.deepEqual((await authenticate(fixtureSecret(3))).reply, { admitted: false });
+  const since = { kind: "endedSince", request: { since: endedAt(0) } };
+  assert.deepEqual((await command(object, since)).reply, {
+    sessions: [{ agentSessionId: "agent-a", ...settled }],
+    next: null,
+  });
 });
 
-test("Workerd orders creator authentication before replay and binds a delegate to that creator", async () => {
+test("Workerd orders creator authentication first and keeps a delegate in its parent's workspace", async () => {
   const object = "session-creator";
   await command(object, { kind: "seed", unrelatedSessions: 0 });
 
-  const parent = reservationSchema.parse(
-    (await command(object, createCommand(createRequest(10), 100, 1))).reply,
-  );
-  await command(object, bindCommand(parent.sessionId, harnessId, parent.secret));
-  const parentCreator = creator(parent.sessionId, presentedSecret(parent.secret));
-
-  const child = { kind: "delegate", parent: parent.sessionId };
+  const parent = await register(object, registerCommand("parent", 100, 1));
+  const parentCreator = creator(parent.centralSessionId, presentedSecret(parent.secret));
+  const child = { kind: "delegate", parent: parent.centralSessionId };
   const mismatched = { kind: "delegate", parent: sessionId(888) };
   assert.deepEqual(
-    (await command(object, createCommand(createRequest(11, 1, parentCreator, mismatched), 101, 2)))
-      .reply,
+    (
+      await command(
+        object,
+        registerCommand("child", 101, 2, { creator: parentCreator, sessionKind: mismatched }),
+      )
+    ).reply,
     { result: "refused", reason: { kind: "parentNotValid" } },
   );
-  const childRequest = createRequest(11, 1, parentCreator, child);
-  const delegate = reservationSchema.parse(
-    (await command(object, createCommand(childRequest, 101, 2))).reply,
-  );
-  await command(object, bindCommand(delegate.sessionId, otherHarnessId, delegate.secret));
+  const childRequest = registerCommand("child", 101, 2, {
+    creator: parentCreator,
+    sessionKind: child,
+  });
+  const delegate = await register(object, childRequest);
+  const parentFacts = { sessionId: parent.centralSessionId, machineId, enrollmentId };
   assert.deepEqual(
-    (await command(object, { kind: "facts", sessionId: delegate.sessionId })).reply,
-    {
-      state: "live",
-      parent: { sessionId: parent.sessionId, machineId, enrollmentId },
-    },
+    (await command(object, { kind: "facts", sessionId: delegate.centralSessionId })).reply,
+    { state: "live", parent: parentFacts },
   );
 
-  const storeOrganization = sessionId(700);
   const routeRequest = {
     kind: "approvalFacts",
-    sessionId: delegate.sessionId,
-    requestedOrganization: storeOrganization,
+    sessionId: delegate.centralSessionId,
+    requestedOrganization: sessionId(700),
   };
-  assert.deepEqual((await command(object, routeRequest)).reply, {
-    live: true,
-    route: { kind: "delegate", parent: { sessionId: parent.sessionId, machineId, enrollmentId } },
-  });
+  const delegateRoute = { live: true, route: { kind: "delegate", parent: parentFacts } };
+  assert.deepEqual((await command(object, routeRequest)).reply, delegateRoute);
   assert.deepEqual(
-    await command(object, {
-      ...routeRequest,
-      requestedOrganization: sessionId(701),
-    }),
+    await command(object, { ...routeRequest, requestedOrganization: sessionId(701) }),
     { reply: { live: false, route: null }, reads: [] },
   );
-
   const foreignOrganization = sessionId(701);
   await command(
     object,
@@ -268,80 +149,106 @@ test("Workerd orders creator authentication before replay and binds a delegate t
     reads: [],
   });
 
-  const usingNothing = createRequest(11, 1, creator(parent.sessionId, { kind: "nothing" }), child);
-  assert.deepEqual((await command(object, createCommand(usingNothing, 102, 3))).reply, {
+  const withCreator = (presented: JsonValue): JsonValue =>
+    registerCommand("child-2", 102, 3, {
+      creator: creator(parent.centralSessionId, presented),
+      sessionKind: child,
+    });
+  assert.deepEqual((await command(object, withCreator({ kind: "nothing" }))).reply, {
     result: "noSecret",
   });
-  const usingWrong = createRequest(
-    11,
-    1,
-    creator(parent.sessionId, presentedSecret(fixtureSecret(255))),
-    child,
-  );
-  assert.deepEqual((await command(object, createCommand(usingWrong, 102, 3))).reply, {
-    result: "wrongSecret",
-  });
-  await command(object, endCommand({ kind: "centralId", sessionId: parent.sessionId }));
   assert.deepEqual(
-    (await command(object, { ...routeRequest, sessionId: parent.sessionId })).reply,
+    (await command(object, withCreator(presentedSecret(fixtureSecret(255))))).reply,
+    { result: "wrongSecret" },
+  );
+  assert.deepEqual(
+    (
+      await command(
+        object,
+        registerCommand("grandchild", 102, 3, {
+          creator: creator(delegate.centralSessionId, presentedSecret(delegate.secret)),
+        }),
+      )
+    ).reply,
+    { result: "refused", reason: { kind: "creatorNotAllowed" } },
+  );
+  await command(object, endCommand({ kind: "centralId", sessionId: parent.centralSessionId }));
+  assert.deepEqual(
+    (await command(object, { ...routeRequest, sessionId: parent.centralSessionId })).reply,
     { live: false, route: null },
   );
-  assert.deepEqual((await command(object, routeRequest)).reply, {
-    live: true,
-    route: { kind: "delegate", parent: { sessionId: parent.sessionId, machineId, enrollmentId } },
-  });
-
-  assert.deepEqual((await command(object, createCommand(childRequest, 102, 3))).reply, {
+  assert.deepEqual((await command(object, routeRequest)).reply, delegateRoute);
+  assert.deepEqual((await command(object, withCreator(presentedSecret(parent.secret)))).reply, {
     result: "sessionEnded",
   });
   assert.deepEqual(
-    (
-      await command(object, createCommand(createRequest(12), 102, 3), {
-        enrollment: sessionId(999),
-      })
-    ).reply,
+    (await command(object, registerCommand("other", 103, 4), { enrollment: sessionId(999) })).reply,
     { result: "revoked" },
   );
-  await command(object, { kind: "corruptState", sessionId: parent.sessionId });
+  await command(object, { kind: "corruptState", sessionId: parent.centralSessionId });
   await refusedStoreCommand(object, routeRequest, /session_state/);
 });
 
-test("Workerd checks End by operation contents and rolls back failures at each insert boundary", async () => {
+test("Workerd checks the machine's workspace allowance on register and on every authentication", async () => {
+  const object = "session-workspace";
+  await command(object, { kind: "seed", unrelatedSessions: 0 });
+  const refusal = (kind: string): JsonValue => ({ result: "refused", reason: { kind } });
+  assert.deepEqual(
+    (await command(object, registerCommand("none", 100, 1, { workspaceId: null }))).reply,
+    refusal("workspaceRequired"),
+  );
+  assert.deepEqual(
+    (await command(object, registerCommand("unknown", 100, 1, { workspaceId: sessionId(0x8f1) })))
+      .reply,
+    refusal("workspaceNotFound"),
+  );
+  const live = await register(object, registerCommand("live", 100, 1));
+  assert.deepEqual(
+    (await command(object, authenticateCommand(live.centralSessionId, live.secret))).reply,
+    { admitted: true },
+  );
+
+  await command(object, { kind: "withdrawWorkspace" });
+  assert.deepEqual(
+    (await command(object, authenticateCommand(live.centralSessionId, live.secret))).reply,
+    { admitted: false },
+  );
+  assert.deepEqual(
+    (await command(object, registerCommand("after-withdrawal", 101, 2))).reply,
+    refusal("workspaceNotAllowed"),
+  );
+  assert.deepEqual(
+    (await command(object, { kind: "countActor", sessionId: sessionId(101) }, { reopen: false }))
+      .reply,
+    { count: 0 },
+  );
+});
+
+test("Workerd rolls back a register that fails at each insert boundary", async () => {
   const object = "session-rollback";
   await command(object, { kind: "seed", unrelatedSessions: 0 });
 
-  const initial = createRequest(10);
-  const candidate = 100;
   await command(object, { kind: "failSessionInsert" });
   await refusedStoreCommand(
     object,
-    createCommand(initial, candidate, 1),
+    registerCommand("parent", 100, 1),
     /^the store is unavailable$/,
   );
   assert.deepEqual(
-    (await command(object, { kind: "countActor", sessionId: sessionId(candidate) })).reply,
+    (await command(object, { kind: "countActor", sessionId: sessionId(100) })).reply,
     {
       count: 0,
     },
   );
 
   await command(object, { kind: "clearFailures" });
-  const parent = reservationSchema.parse(
-    (await command(object, createCommand(initial, candidate, 1))).reply,
-  );
-  await command(object, bindCommand(parent.sessionId, harnessId, parent.secret));
-  const childRequest = createRequest(
-    11,
-    1,
-    creator(parent.sessionId, presentedSecret(parent.secret)),
-    { kind: "delegate", parent: parent.sessionId },
-  );
+  const parent = await register(object, registerCommand("parent", 100, 1));
+  const childRequest = registerCommand("child", 101, 2, {
+    creator: creator(parent.centralSessionId, presentedSecret(parent.secret)),
+    sessionKind: { kind: "delegate", parent: parent.centralSessionId },
+  });
   await command(object, { kind: "failDelegateInsert" });
-  await refusedStoreCommand(
-    object,
-    createCommand(childRequest, 101, 2),
-    /^the store is unavailable$/,
-  );
+  await refusedStoreCommand(object, childRequest, /^the store is unavailable$/);
   assert.deepEqual(
     (await command(object, { kind: "countActor", sessionId: sessionId(101) })).reply,
     {
@@ -349,160 +256,52 @@ test("Workerd checks End by operation contents and rolls back failures at each i
     },
   );
   await command(object, { kind: "clearFailures" });
-  reservationSchema.parse((await command(object, createCommand(childRequest, 101, 2))).reply);
-
-  const operationTarget = { kind: "operationId", operationId: sessionId(11) };
-  assert.deepEqual(
-    (await command(object, endCommand({ ...operationTarget, contentsDigest: fixtureSecret(255) })))
-      .reply,
-    { result: "notYoursToEnd" },
-  );
-  const { digest } = z
-    .strictObject({ digest: z.string() })
-    .parse((await command(object, { kind: "digest", request: childRequest })).reply);
-  assert.deepEqual(
-    (await command(object, endCommand({ ...operationTarget, contentsDigest: digest }))).reply,
-    {
-      result: "settled",
-      settlement: {
-        state: "abandoned",
-        cause: { kind: "givenUp" },
-        time: "2026-11-22T10:00:00.000Z",
-      },
-    },
-  );
+  await register(object, childRequest);
 });
 
 test("Workerd fails a typed read when a stored session state is unknown", async () => {
   const object = "session-corrupt-state";
   await command(object, { kind: "seed", unrelatedSessions: 0 });
-  const reserved = reservationSchema.parse(
-    (await command(object, createCommand(createRequest(10), 100, 1))).reply,
-  );
-  await command(object, { kind: "corruptState", sessionId: reserved.sessionId });
+  const registered = await register(object, registerCommand("agent", 100, 1));
+  await command(object, { kind: "corruptState", sessionId: registered.centralSessionId });
   await refusedStoreCommand(
     object,
-    { kind: "facts", sessionId: reserved.sessionId },
+    { kind: "facts", sessionId: registered.centralSessionId },
     /session_state/,
   );
 });
-
-test("Workerd settles idle-ended sessions at the stored time and can retry a failed settlement", async () => {
-  const object = "session-terminal-idle";
-  await command(object, { kind: "seed", unrelatedSessions: 0 });
-  const reserved = reservationSchema.parse(
-    (await command(object, createCommand(createRequest(10), 100, 1))).reply,
-  );
-  const activated = reservationSchema.parse(
-    (await command(object, createCommand(createRequest(11), 101, 2))).reply,
-  );
-  await command(object, bindCommand(activated.sessionId, harnessId, activated.secret));
-  const replacementId = sessionId(90);
-  await command(
-    object,
-    { kind: "replaceIdleEnrollment", replacementId },
-    {
-      now: fixtureTime + 600_000,
-    },
-  );
-
-  const oldLinkRead = await command(object, { kind: "facts", sessionId: activated.sessionId });
-  assert.deepEqual(oldLinkRead.reply, { state: "unavailable" });
-  assert.ok(measuredRows(oldLinkRead) <= 3);
-  const bind = bindCommand(reserved.sessionId, otherHarnessId, fixtureSecret(254));
-  assert.deepEqual((await command(object, bind)).reply, { result: "revoked" });
-  await command(object, { kind: "failSessionUpdate" });
-  await refusedStoreCommand(object, bind, /^the store is unavailable$/, {
-    enrollment: replacementId,
-    now: fixtureTime + 600_001,
-  });
-  await command(object, { kind: "clearFailures" });
-
-  const afterClockRollback = { enrollment: replacementId, now: fixtureTime + 599_999 };
-  assert.deepEqual((await command(object, bind, afterClockRollback)).reply, {
-    result: "settled",
-    settlement: { state: "abandoned", cause: { kind: "timeRanOut" }, time: fixtureDeadline },
-  });
-  assert.deepEqual(
-    (await command(object, createCommand(createRequest(11, 2), 102, 3), afterClockRollback)).reply,
-    {
-      result: "settled",
-      settlement: { state: "ended", cause: { kind: "machineRevoked" }, time: fixtureDeadline },
-    },
-  );
-});
-
-test("Workerd settles an expired reservation before checking the Bind secret", async () => {
-  const object = "session-bind-at-deadline";
-  await command(object, { kind: "seed", unrelatedSessions: 0 });
-  const reserved = reservationSchema.parse(
-    (await command(object, createCommand(createRequest(10), 100, 1))).reply,
-  );
-  const first = await command(
-    object,
-    bindCommand(reserved.sessionId, harnessId, fixtureSecret(2)),
-    { now: fixtureTime + 600_000 },
-  );
-  assert.deepEqual(first.reply, {
-    result: "settled",
-    settlement: { state: "abandoned", cause: { kind: "timeRanOut" }, time: fixtureDeadline },
-  });
-  assert.deepEqual(
-    (
-      await command(object, bindCommand(reserved.sessionId, harnessId, reserved.secret), {
-        now: fixtureTime + 599_999,
-      })
-    ).reply,
-    first.reply,
-  );
-});
-
-function measuredRows(response: SessionResponse, addressOnly = false): number {
-  const observations = addressOnly
-    ? response.reads.filter(({ statement }) => statement === "address")
-    : response.reads;
-  assert.ok(observations.length > 0);
-  return observations.reduce((total, observation) => total + observation.rowsRead, 0);
-}
 
 for (const size of [20, 10_000]) {
   test(`Workerd row ceilings with ${size} actor sessions`, async (context) => {
     const object = `session-budget-${size}`;
     await command(object, { kind: "seed", unrelatedSessions: size - 2 });
-    const first = reservationSchema.parse(
-      (await command(object, createCommand(createRequest(10), 100, 1))).reply,
-    );
-    const addressMiss = measuredRows(
-      await command(object, bindCommand(first.sessionId, harnessId, first.secret)),
-      true,
-    );
-    const delegateCreate = createRequest(
-      11,
-      1,
-      creator(first.sessionId, presentedSecret(first.secret)),
-      {
-        kind: "delegate",
-        parent: first.sessionId,
-      },
-    );
-    const second = reservationSchema.parse(
-      (await command(object, createCommand(delegateCreate, 101, 2))).reply,
-    );
+    const firstRegister = await command(object, registerCommand("budget-first", 100, 1));
+    const first = registeredSchema.parse(firstRegister.reply);
+    const addressMiss = measuredRows(firstRegister, true);
     const addressFound = measuredRows(
-      await command(object, bindCommand(second.sessionId, harnessId, second.secret)),
+      await command(object, registerCommand("budget-first", 101, 2)),
       true,
     );
-    await command(object, bindCommand(second.sessionId, otherHarnessId, second.secret));
-    const liveDelegate = await command(object, { kind: "facts", sessionId: second.sessionId });
+    const second = await register(
+      object,
+      registerCommand("budget-delegate", 101, 2, {
+        creator: creator(first.centralSessionId, presentedSecret(first.secret)),
+        sessionKind: { kind: "delegate", parent: first.centralSessionId },
+      }),
+    );
+    const liveDelegate = await command(object, {
+      kind: "facts",
+      sessionId: second.centralSessionId,
+    });
     assert.deepEqual(liveDelegate.reply, {
       state: "live",
-      parent: { sessionId: first.sessionId, machineId, enrollmentId },
+      parent: { sessionId: first.centralSessionId, machineId, enrollmentId },
     });
     const delegateReads = measuredRows(liveDelegate);
-    const live = await command(object, { kind: "facts", sessionId: first.sessionId });
+    const live = await command(object, { kind: "facts", sessionId: first.centralSessionId });
     assert.deepEqual(live.reply, { state: "live" });
-    await command(object, endCommand({ kind: "centralId", sessionId: first.sessionId }));
-    const ended = await command(object, { kind: "facts", sessionId: first.sessionId });
+    await command(object, endCommand({ kind: "centralId", sessionId: first.centralSessionId }));
+    const ended = await command(object, { kind: "facts", sessionId: first.centralSessionId });
     const missing = await command(object, { kind: "facts", sessionId: sessionId(999) });
     assert.deepEqual(ended.reply, { state: "unavailable" });
     assert.deepEqual(missing.reply, { state: "unavailable" });
@@ -512,7 +311,10 @@ for (const size of [20, 10_000]) {
       { kind: "replaceIdleEnrollment", replacementId: sessionId(90) },
       { now: fixtureTime + 2 },
     );
-    const endedDelegate = await command(object, { kind: "facts", sessionId: second.sessionId });
+    const endedDelegate = await command(object, {
+      kind: "facts",
+      sessionId: second.centralSessionId,
+    });
     assert.deepEqual(endedDelegate.reply, { state: "unavailable" });
     assert.ok(measuredRows(endedDelegate) <= 3, JSON.stringify(endedDelegate.reads));
     context.diagnostic("ended-enrollment delegate admission = " + measuredRows(endedDelegate));
@@ -522,8 +324,9 @@ for (const size of [20, 10_000]) {
       `address found/missing = ${addressFound}/${addressMiss}; admission live/ended/missing = ${admission.join("/")}`,
     );
     context.diagnostic(`live delegate admission = ${delegateReads}`);
-    assert.ok(delegateReads <= 5, JSON.stringify(liveDelegate.reads));
-    assert.ok(addressFound <= 2 && addressMiss <= 1);
+    // A live delegate also reads its parent's and its own workspace allowance (R48).
+    assert.ok(delegateReads <= 7, JSON.stringify(liveDelegate.reads));
+    assert.ok(addressFound <= 1 && addressMiss <= 1);
     assert.ok(
       admission[0] <= 5 && admission[1] <= 3 && admission[2] <= 1,
       JSON.stringify({ live: live.reads, ended: ended.reads, missing: missing.reads }),

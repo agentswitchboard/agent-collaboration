@@ -1,4 +1,8 @@
+pub use super::session_requests::{answered_register, delegate, presented, register, registered};
 use super::statement_observer::{ObservedRead, ObservedReads, StatementObserver};
+
+#[path = "fixture_transaction_calls.rs"]
+mod transaction_calls;
 use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
@@ -6,26 +10,32 @@ use std::{
 
 use central_engine_model::{Context, EngineTime, IdSource};
 use fleet_actor_identity::{
-    AuthenticatedSession, BoundSessionRecord, ListSessionsPage, ListSessionsRequest,
-    RevokeSessionReply, RevokeSessionTarget, SessionAvailability, SessionCallOutcome,
-    SessionListError, SessionLookupScope, SessionSecretSource, SessionService, SessionServiceError,
+    AuthenticatedSession, ListSessionsPage, ListSessionsRequest, RegisteredSessionRecord,
+    RevokeSessionReply, RevokeSessionTarget, SessionCallOutcome, SessionListError,
+    SessionLookupScope, SessionSecretSource, SessionService, SessionServiceError,
 };
 use fleet_contracts::{ClientId, MachineConnectionAttachment};
 use fleet_identity_protocol::{
-    BindFleetSession, BindFleetSessionReply, CreateFleetSession, CreateFleetSessionReply,
-    CreateSessionKind, EndFleetSession, EndFleetSessionReply, EnrollmentId, HarnessKind,
-    OrganizationId, PresentedSessionSecret, SessionCreator, SessionSecret, UnixSeconds,
+    EndFleetSession, EndFleetSessionReply, EndedSessionsPage, EndedSessionsSince, EnrollmentId,
+    OrganizationId, PresentedSessionSecret, RegisterFleetSession, RegisterFleetSessionReply,
+    SessionSecret, UnixSeconds,
 };
 use fleet_lent_transaction::{CentralTransaction, OrganizationTransaction};
 use fleet_machine_login::link_authority::{ValidatedMachineConnection, restore_fixture_link};
 use fleet_store_sqlx::SqliteObjectStore;
 use sqlx::{Connection, Sqlite, SqliteConnection, sqlite::SqliteConnectOptions};
-use workspace_ids::{CentralSessionId, MachineId, SessionRef};
+use workspace_ids::{CentralSessionId, MachineId, SessionRef, WorkspaceId};
 
 pub const FIXED_TIME: &str = "2026-11-22T10:00:00.000Z";
+/// The workspace every fixture machine may use from the start.
+pub const WORKSPACE: u16 = 800;
 
 pub fn id(number: u16) -> String {
     format!("019ac1c0-0000-7000-8000-00000000{number:04x}")
+}
+
+pub fn workspace(number: u16) -> WorkspaceId {
+    id(number).parse().unwrap()
 }
 
 pub struct HeldIds(u16);
@@ -84,16 +94,16 @@ impl CentralTransaction for SqliteTransaction<'_> {
 }
 
 pub enum Operation {
-    Create(CreateFleetSession),
-    Bind(BindFleetSession),
+    Register(RegisterFleetSession),
     End(EndFleetSession),
+    EndedSince(EndedSessionsSince),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Receipt {
-    Create(SessionCallOutcome<CreateFleetSessionReply>),
-    Bind(SessionCallOutcome<BindFleetSessionReply>),
+    Register(SessionCallOutcome<RegisterFleetSessionReply>),
     End(SessionCallOutcome<EndFleetSessionReply>),
+    EndedSince(SessionCallOutcome<EndedSessionsPage>),
 }
 
 pub struct SessionStoreFixture {
@@ -104,6 +114,10 @@ pub struct SessionStoreFixture {
     ids: HeldIds,
     secrets: HeldSecrets,
     reads: std::sync::Arc<ObservedReads>,
+    /// The next id for a row the fixture seeds directly.
+    seeded_rows: std::sync::atomic::AtomicU16,
+    /// The encoded size an ended-since page may take.
+    page_budget: usize,
 }
 
 impl SessionStoreFixture {
@@ -125,15 +139,8 @@ impl SessionStoreFixture {
             machine_id: id(1).parse().unwrap(),
             enrollment_id: EnrollmentId::try_from(id(2)).unwrap(),
         };
-        sqlx::query("INSERT INTO login_machines (machine_id,label,state,enrollment_generation,created_at,updated_at) VALUES (?,'Test machine','enrolled',1,?,?)")
-            .bind(caller.machine_id.as_str()).bind(FIXED_TIME).bind(FIXED_TIME)
-            .execute(&mut connection).await.unwrap();
-        sqlx::query("INSERT INTO login_machine_approvals (approval_id,request_id,machine_id,label,allowed_workspaces,state,approved_by_person_id,permission_checked,base_generation,code_expires_at,machine_client_id,last_grant_at,created_at,updated_at) VALUES (?,?,?,'Test machine','[]','enrolled',?,'machine:enroll',0,?,?,?, ?,?)")
-            .bind(caller.enrollment_id.as_str()).bind(id(3)).bind(caller.machine_id.as_str())
-            .bind(id(4)).bind(FIXED_TIME).bind(caller.enrollment_id.as_str()).bind(FIXED_TIME)
-            .bind(FIXED_TIME).bind(FIXED_TIME).execute(&mut connection).await.unwrap();
         connection.close().await.unwrap();
-        Self {
+        let fixture = Self {
             _root: root,
             path,
             organization,
@@ -144,7 +151,15 @@ impl SessionStoreFixture {
                 seed: 0,
                 available: true,
             },
-        }
+            seeded_rows: std::sync::atomic::AtomicU16::new(3_000),
+            page_budget: usize::MAX,
+        };
+        let machine = fixture.caller.machine_id.clone();
+        let enrollment = fixture.caller.enrollment_id.clone();
+        fixture.add_machine(&machine, &enrollment, 3).await;
+        fixture.add_workspace(WORKSPACE, "active").await;
+        fixture.allow(&machine, WORKSPACE).await;
+        fixture
     }
 
     async fn open_path(path: &Path) -> SqliteConnection {
@@ -162,6 +177,11 @@ impl SessionStoreFixture {
         self.secrets.available = false;
     }
 
+    /// Later ended-since pages fit `bytes` of encoded JSON.
+    pub fn limit_page_bytes(&mut self, bytes: usize) {
+        self.page_budget = bytes;
+    }
+
     pub fn dispatched_reads(&self) -> Vec<ObservedRead> {
         std::mem::take(&mut *self.reads.lock().unwrap())
     }
@@ -172,6 +192,55 @@ impl SessionStoreFixture {
 
     pub async fn open(&self) -> SqliteConnection {
         Self::open_path(&self.path).await
+    }
+
+    pub async fn execute(&self, sql: &'static str, binds: &[&str]) {
+        let mut connection = self.open().await;
+        let mut query = sqlx::query(sql);
+        for bind in binds {
+            query = query.bind(*bind);
+        }
+        query.execute(&mut connection).await.unwrap();
+        connection.close().await.unwrap();
+    }
+
+    pub async fn add_workspace(&self, number: u16, state: &str) {
+        self.execute(
+            "INSERT INTO directory_workspaces (workspace_id,name,state,created_at,updated_at) VALUES (?,?,?,?,?)",
+            &[&id(number), &format!("Workspace {number}"), state, FIXED_TIME, FIXED_TIME],
+        )
+        .await;
+    }
+
+    /// The machine may use the workspace now.
+    pub async fn allow(&self, machine: &MachineId, number: u16) {
+        let allowance = id(self
+            .seeded_rows
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        self.execute(
+            "INSERT INTO login_machine_allowances (allowance_id,machine_id,workspace_id,state,change_request_id,change_origin,created_at,updated_at) VALUES (?,?,?,'active','fixture','person',?,?) ON CONFLICT (machine_id,workspace_id) DO UPDATE SET state='active'",
+            &[&allowance, machine.as_str(), &id(number), FIXED_TIME, FIXED_TIME],
+        )
+        .await;
+    }
+
+    /// A person took the workspace away from the machine (D85).
+    pub async fn withdraw(&self, machine: &MachineId, number: u16) {
+        self.execute(
+            "UPDATE login_machine_allowances SET state='withdrawn' WHERE machine_id=? AND workspace_id=?",
+            &[machine.as_str(), &id(number)],
+        )
+        .await;
+    }
+
+    /// The two workspaces work together, or no longer do (D97).
+    pub async fn collaborate(&self, one: u16, other: u16, state: &str) {
+        let (lower, higher) = (id(one.min(other)), id(one.max(other)));
+        self.execute(
+            "INSERT INTO workspace_collaborations (collaboration_id,workspace_a_id,workspace_b_id,state,created_at,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT (workspace_a_id,workspace_b_id) DO UPDATE SET state=excluded.state",
+            &[&id(one + other + 2_000), &lower, &higher, state, FIXED_TIME, FIXED_TIME],
+        )
+        .await;
     }
 
     pub async fn apply(
@@ -250,9 +319,11 @@ impl SessionStoreFixture {
                 };
                 let Ok(admitted) = admitted else {
                     return Ok(ControlFlow::Continue(match operation {
-                        Operation::Create(_) => Receipt::Create(SessionCallOutcome::Revoked),
-                        Operation::Bind(_) => Receipt::Bind(SessionCallOutcome::Revoked),
+                        Operation::Register(_) => Receipt::Register(SessionCallOutcome::Revoked),
                         Operation::End(_) => Receipt::End(SessionCallOutcome::Revoked),
+                        Operation::EndedSince(_) => {
+                            Receipt::EndedSince(SessionCallOutcome::Revoked)
+                        }
                     }));
                 };
                 let mut service = SessionService::in_transaction(&mut lent);
@@ -261,18 +332,18 @@ impl SessionStoreFixture {
                     ids: &mut self.ids,
                 };
                 let result = match operation {
-                    Operation::Create(request) => service
-                        .create(&admitted, request, &mut context, &mut self.secrets)
+                    Operation::Register(request) => service
+                        .register(&admitted, request, &mut context, &mut self.secrets)
                         .await
-                        .map(Receipt::Create),
-                    Operation::Bind(request) => service
-                        .bind(&admitted, request, &mut context)
-                        .await
-                        .map(Receipt::Bind),
+                        .map(Receipt::Register),
                     Operation::End(request) => service
                         .end(&admitted, request, &mut context)
                         .await
                         .map(Receipt::End),
+                    Operation::EndedSince(request) => service
+                        .ended_sessions_since(&admitted, request, self.page_budget)
+                        .await
+                        .map(Receipt::EndedSince),
                 };
                 Ok(match result {
                     Ok(receipt) => ControlFlow::Continue(receipt),
@@ -287,58 +358,14 @@ impl SessionStoreFixture {
         }
     }
 
-    pub async fn facts(&self, session_id: &workspace_ids::CentralSessionId) -> SessionAvailability {
-        let store = self.open_tokio_store().await;
-        let result = store
-            .run_transaction(async |connection| {
-                let mut lent = SqliteTransaction {
-                    connection,
-                    organization: &self.organization,
-                    reads: self.reads.clone(),
-                };
-                let facts = SessionService::in_transaction(&mut lent)
-                    .session_facts(&self.caller, session_id)
-                    .await?;
-                Ok(ControlFlow::<std::convert::Infallible, _>::Continue(facts))
-            })
-            .await;
-        store.close().await;
-        match result.unwrap() {
-            ControlFlow::Continue(facts) => facts,
-            ControlFlow::Break(never) => match never {},
-        }
-    }
-
-    pub async fn checked_facts(
-        &self,
-        session_id: &workspace_ids::CentralSessionId,
-    ) -> Result<(bool, SessionAvailability), central_storage::StoreFailure> {
-        let store = self.open_tokio_store().await;
-        let result = store
-            .run_transaction(async |connection| {
-                let mut lent = SqliteTransaction {
-                    connection,
-                    organization: &self.organization,
-                    reads: self.reads.clone(),
-                };
-                let mut service = SessionService::in_transaction(&mut lent);
-                let live = service.session_is_live(&self.caller, session_id).await?;
-                let facts = service.session_facts(&self.caller, session_id).await?;
-                Ok(ControlFlow::<std::convert::Infallible, _>::Continue((
-                    live, facts,
-                )))
-            })
-            .await;
-        store.close().await;
-        let ControlFlow::Continue(facts) = result?;
-        Ok(facts)
-    }
-
+    /// One authenticated call in its own transaction, which commits the first
+    /// confirmation of the secret.
     pub async fn authenticate(
-        &self,
+        &mut self,
         connection: &ValidatedMachineConnection,
-        session_id: &workspace_ids::CentralSessionId,
+        session_id: &CentralSessionId,
         presented: &PresentedSessionSecret,
+        at: i64,
     ) -> Option<AuthenticatedSession> {
         let store = self.open_tokio_store().await;
         let result = store
@@ -348,8 +375,12 @@ impl SessionStoreFixture {
                     organization: &self.organization,
                     reads: self.reads.clone(),
                 };
+                let mut context = Context {
+                    now: time(at),
+                    ids: &mut self.ids,
+                };
                 let admitted = SessionService::in_transaction(&mut lent)
-                    .authenticate_live_session(connection, session_id, presented)
+                    .authenticate_live_session(connection, session_id, presented, &mut context)
                     .await?;
                 Ok(ControlFlow::<std::convert::Infallible, _>::Continue(
                     admitted,
@@ -380,6 +411,16 @@ impl SessionStoreFixture {
         count
     }
 
+    pub async fn text(&self, sql: &'static str) -> String {
+        let mut connection = self.open().await;
+        let value = sqlx::query_scalar(sql)
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        connection.close().await.unwrap();
+        value
+    }
+
     pub fn organization_id(&self) -> &OrganizationId {
         &self.organization
     }
@@ -391,10 +432,10 @@ impl SessionStoreFixture {
         request_seed: u16,
     ) {
         let mut connection = self.open().await;
-        sqlx::query("INSERT INTO login_machines (machine_id,label,state,enrollment_generation,created_at,updated_at) VALUES (?,'Extra machine','enrolled',1,?,?)")
+        sqlx::query("INSERT INTO login_machines (machine_id,label,state,enrollment_generation,created_at,updated_at) VALUES (?,'Fixture machine','enrolled',1,?,?)")
             .bind(machine_id.as_str()).bind(FIXED_TIME).bind(FIXED_TIME)
             .execute(&mut connection).await.unwrap();
-        sqlx::query("INSERT INTO login_machine_approvals (approval_id,request_id,machine_id,label,allowed_workspaces,state,approved_by_person_id,permission_checked,base_generation,code_expires_at,machine_client_id,last_grant_at,created_at,updated_at) VALUES (?,?,?,'Extra machine','[]','enrolled',?,'machine:enroll',0,?,?,?,?,?)")
+        sqlx::query("INSERT INTO login_machine_approvals (approval_id,request_id,machine_id,label,allowed_workspaces,state,approved_by_person_id,permission_checked,base_generation,code_expires_at,machine_client_id,last_grant_at,created_at,updated_at) VALUES (?,?,?,'Fixture machine','[]','enrolled',?,'machine:enroll',0,?,?,?,?,?)")
             .bind(enrollment_id.as_str()).bind(id(request_seed)).bind(machine_id.as_str())
             .bind(id(4)).bind(FIXED_TIME).bind(enrollment_id.as_str()).bind(FIXED_TIME)
             .bind(FIXED_TIME).bind(FIXED_TIME).execute(&mut connection).await.unwrap();
@@ -439,8 +480,7 @@ impl SessionStoreFixture {
         &self,
         organization_id: &OrganizationId,
         session_id: &CentralSessionId,
-        at: i64,
-    ) -> Result<Option<BoundSessionRecord>, central_storage::StoreFailure> {
+    ) -> Result<Option<RegisteredSessionRecord>, central_storage::StoreFailure> {
         let store = self.open_tokio_store().await;
         let result = store
             .run_transaction(async |connection| {
@@ -450,7 +490,7 @@ impl SessionStoreFixture {
                     reads: self.reads.clone(),
                 };
                 let record = SessionService::in_transaction(&mut lent)
-                    .lookup_bound_session_by_id(organization_id, session_id, time(at))
+                    .lookup_registered_session_by_id(organization_id, session_id)
                     .await?;
                 Ok(ControlFlow::<std::convert::Infallible, _>::Continue(record))
             })
@@ -464,8 +504,7 @@ impl SessionStoreFixture {
         &self,
         organization_id: &OrganizationId,
         address: &SessionRef,
-        at: i64,
-    ) -> Result<Option<BoundSessionRecord>, central_storage::StoreFailure> {
+    ) -> Result<Option<RegisteredSessionRecord>, central_storage::StoreFailure> {
         let store = self.open_tokio_store().await;
         let result = store
             .run_transaction(async |connection| {
@@ -475,7 +514,7 @@ impl SessionStoreFixture {
                     reads: self.reads.clone(),
                 };
                 let record = SessionService::in_transaction(&mut lent)
-                    .lookup_bound_session_by_address(organization_id, address, time(at))
+                    .lookup_registered_session_by_address(organization_id, address)
                     .await?;
                 Ok(ControlFlow::<std::convert::Infallible, _>::Continue(record))
             })
@@ -514,26 +553,4 @@ impl SessionStoreFixture {
             ControlFlow::Break(error) => Err(error),
         }
     }
-}
-
-pub fn create(operation: u16, attempt: u64) -> CreateFleetSession {
-    CreateFleetSession {
-        operation_id: id(operation).parse().unwrap(),
-        attempt: attempt.try_into().unwrap(),
-        creator: SessionCreator::RouterOperator {},
-        agent_program: HarnessKind::Codex,
-        session_kind: CreateSessionKind::Ordinary {},
-    }
-}
-
-pub fn reservation(receipt: Receipt) -> (workspace_ids::CentralSessionId, SessionSecret) {
-    let Receipt::Create(SessionCallOutcome::Answered(CreateFleetSessionReply::Reserved {
-        session_id,
-        secret,
-        ..
-    })) = receipt
-    else {
-        panic!("expected a reservation, got {receipt:?}");
-    };
-    (session_id, secret)
 }

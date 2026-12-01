@@ -3,8 +3,9 @@
 use crate::enrollment_row_codec::{StoredApprovalRow, StoredMachineRow};
 use crate::{
     enrollment_row_codec::{
-        StoredAllowanceRow, StoredApprovalHistory, StoredAuthorityApprovalRow,
-        StoredAuthorityMachineRow, StoredWorkspacePresence, enrollment, machine, only_row,
+        StoredActiveAllowanceCount, StoredAllowanceRow, StoredApprovalHistory,
+        StoredAuthorityApprovalRow, StoredAuthorityMachineRow, StoredWorkspacePresence, enrollment,
+        machine, only_row,
     },
     policy::{
         AllowanceInputs, AuthorityApproval, AuthorityMachine, EnrollmentAuthority, EnrollmentFacts,
@@ -258,6 +259,10 @@ pub(crate) async fn facts(
     facts.superseded_client = superseded_client;
     if let Some(machine_id) = &query.machine_id {
         load_approval_allowances(host, &mut facts, machine_id, &query.workspaces).await?;
+        facts.active_allowances = Some(match &facts.machine {
+            Some(_) => read_active_allowance_count(host, machine_id).await?,
+            None => 0,
+        });
     }
     Ok(facts)
 }
@@ -366,6 +371,26 @@ pub(crate) async fn load_terminal_allowances(
     Ok(())
 }
 
+/// The workspace's directory state, or `None` when this organization has no such workspace.
+pub(crate) async fn read_workspace_state(
+    host: &impl CentralStore,
+    workspace: &WorkspaceId,
+) -> Result<Option<message_board::WorkspaceState>, StoreFailure> {
+    let rows = host
+        .read(checked_read!(
+            StoredWorkspacePresence,
+            "src/queries/read_workspace_presence.sql",
+            workspace.as_str()
+        ))
+        .await?;
+    Ok(only_row(
+        &rows,
+        |rows, row| StoredWorkspacePresence::from_store(rows, row)?.decode(),
+        "directory_workspaces.workspace_id",
+    )?
+    .map(|(_, state)| state))
+}
+
 pub(crate) async fn read_allowance(
     host: &impl CentralStore,
     machine: &MachineId,
@@ -384,6 +409,24 @@ pub(crate) async fn read_allowance(
         |rows, row| StoredAllowanceRow::from_store(rows, row)?.decode(),
         "login_machine_allowances.workspace_id",
     )
+}
+
+/// How many workspaces the machine may use now.
+pub(crate) async fn read_active_allowance_count(
+    host: &impl CentralStore,
+    machine: &MachineId,
+) -> Result<usize, StoreFailure> {
+    let field = "login_machine_allowances.active_count";
+    let rows = host
+        .read(checked_read!(
+            StoredActiveAllowanceCount,
+            "src/queries/read_active_allowance_count.sql",
+            machine.as_str()
+        ))
+        .await?;
+    let count = only_row(&rows, StoredActiveAllowanceCount::from_store, field)?
+        .ok_or_else(|| corrupt(field))?;
+    usize::try_from(count.active_allowances).map_err(|_| corrupt(field))
 }
 
 pub(crate) async fn read_active_allowances(

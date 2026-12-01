@@ -1,6 +1,7 @@
 //! Apply signed person-link authority to the owning organization's live floors.
 
 mod change_record_projection;
+mod machine_management;
 mod machine_revocation;
 
 use crate::{
@@ -15,11 +16,12 @@ use central_link_protocol::{
     person_link_rpc::{
         CreateOrganizationWorkspace, CreateOrganizationWorkspaceRefusal,
         CreateOrganizationWorkspaceResult, CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc,
-        ListOrganizationWorkspaces, ListOrganizationWorkspacesRpc, ListPersonApprovalsRpc,
-        LookupOrganizationWorkspace, LookupOrganizationWorkspaceResult,
+        ListOrganizationMachinesRpc, ListOrganizationWorkspaces, ListOrganizationWorkspacesRpc,
+        ListPersonApprovalsRpc, LookupOrganizationWorkspace, LookupOrganizationWorkspaceResult,
         LookupOrganizationWorkspaceRpc, OrganizationReadRefusal, OrganizationWorkspace,
         OrganizationWorkspacePage, OrganizationWorkspaceState, ReadOrganizationChangeRecordsRpc,
         ReadPersonApprovalRpc, RevokeOrganizationMachineEnrollmentRpc,
+        SetMachineWorkspaceAllowanceRpc,
     },
 };
 use central_person_link::{PersonFrame, PersonSocketAttachment, dispatch};
@@ -278,26 +280,45 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     .await;
                 drop(turn);
                 let _ = self.after_event().await;
-                let result = match answer {
-                    Ok(answer) => TypedCallResult::Answered {
-                        reply: RevokeOrganizationMachineEnrollmentRpc::reply(Envelope {
-                            target: request.target,
-                            body: answer,
-                        }),
-                    },
-                    // The revocation committed but its alarm did not publish, or its
-                    // answer was lost: `CentralFault` would claim a rollback. The
-                    // person gets no answer and a retry reads the stored outcome.
-                    Err(
-                        error
-                        @ (StoreFailure::AnswerLost | StoreFailure::AlarmUnpublishable { .. }),
-                    ) => return Err(error),
-                    Err(_) => TypedCallResult::Refused {
-                        reason: LinkCallRefusal::CentralFault,
-                    },
-                };
-                person_call_reply(correlation, result)
+                committed_write_reply::<RevokeOrganizationMachineEnrollmentRpc>(
+                    correlation,
+                    request.target,
+                    answer,
+                )?
             }
+            PersonFrame::SetMachineWorkspaceAllowance {
+                correlation,
+                request,
+            } => {
+                let now = self.execution.now()?;
+                if !connection.is_current(now.timestamp_millis()) {
+                    return Ok(PersonLinkReply::Reconnect);
+                }
+                let answer = self
+                    .set_machine_workspace_allowance_on_person_link(
+                        connection,
+                        request.body,
+                        now,
+                        &organization,
+                        &person,
+                    )
+                    .await;
+                drop(turn);
+                let _ = self.after_event().await;
+                committed_write_reply::<SetMachineWorkspaceAllowanceRpc>(
+                    correlation,
+                    request.target,
+                    answer,
+                )?
+            }
+            PersonFrame::ListMachines {
+                correlation,
+                request,
+            } => organization_read_reply::<ListOrganizationMachinesRpc>(
+                correlation,
+                request.target,
+                self.read_machine_page_on_person_link(request.body).await,
+            ),
             PersonFrame::ListWorkspaces {
                 correlation,
                 request,
@@ -474,6 +495,26 @@ fn organization_read_reply<Rpc: CentralLinkRpc>(
         },
     };
     person_call_reply(correlation_id, result)
+}
+
+/// A write that may have committed before its answer was lost, or before its
+/// alarm published, gets no answer: `CentralFault` would claim a rollback, and a
+/// retry with the same operation reads the stored outcome.
+fn committed_write_reply<Rpc: CentralLinkRpc>(
+    correlation_id: CorrelationId,
+    target: Rpc::Target,
+    answer: Result<Rpc::Reply, StoreFailure>,
+) -> Result<PersonLinkReply, StoreFailure> {
+    match answer {
+        Err(error @ (StoreFailure::AnswerLost | StoreFailure::AlarmUnpublishable { .. })) => {
+            Err(error)
+        }
+        answer => Ok(organization_read_reply::<Rpc>(
+            correlation_id,
+            target,
+            answer,
+        )),
+    }
 }
 
 fn person_call_reply(

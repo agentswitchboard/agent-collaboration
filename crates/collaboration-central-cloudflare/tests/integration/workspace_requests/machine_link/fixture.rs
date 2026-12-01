@@ -8,7 +8,10 @@ use central_storage::{
     StatementBatch,
 };
 use collaboration_central_conformance::fixture_link_reader::read_fixture_frame;
-use collaboration_central_conformance::{ConformanceResult as Result, signin_fixtures as signed};
+use collaboration_central_conformance::{
+    ConformanceResult as Result, session_link_scenarios::session_workspace_batch,
+    signin_fixtures as signed,
+};
 use fleet_contracts::{
     DecideDeviceLogin, DecideMachineToken, DeviceLoginDecision, MachineTokenDecision,
 };
@@ -53,7 +56,23 @@ impl Fixture {
         Self::open(true, false).await
     }
 
+    /// The production dispatcher, with the machine allowed to use
+    /// the conformance session workspace, so its sessions can register (R48).
     pub async fn with_production_dispatcher() -> Result<Self> {
+        let fixture = Self::open(false, false).await?;
+        let seeded = fixture
+            .runtime()
+            .run_batch(session_workspace_batch(MACHINE_ID))
+            .await?;
+        if !matches!(seeded, BatchOutcome::Applied { .. }) {
+            return Err("the session workspace was not seeded".into());
+        }
+        Ok(fixture)
+    }
+
+    /// The production dispatcher with an empty workspace directory, for tests
+    /// that seed the machine's exact workspaces themselves.
+    pub async fn with_production_dispatcher_and_empty_directory() -> Result<Self> {
         Self::open(false, false).await
     }
 

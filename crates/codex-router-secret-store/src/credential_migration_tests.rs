@@ -20,15 +20,15 @@ use crate::credential_migration::migrate_pooled_credentials_at_startup;
 use crate::credential_migration::migrate_with_exclusive_lock;
 use crate::credential_store_lock::CredentialStoreLock;
 use crate::credential_store_lock::CredentialStoreLockMode;
+use crate::data_key_custody::KeychainAccess;
+use crate::data_key_custody::KeychainAccessError;
+use crate::data_key_custody::PooledCredentialDataKey;
+use crate::data_key_custody::ROUTER_KEYCHAIN_SERVICE;
 use crate::encrypted_credential_store::EncryptedCredentialStore;
 use crate::encrypted_credential_store::EncryptedCredentialStoreStatus;
 use crate::encrypted_credential_store::decrypt_envelope;
 use crate::encrypted_credential_store::encrypt_envelope;
 use crate::file_backend::FileSecretStore;
-use crate::keychain_data_key::KeychainAccess;
-use crate::keychain_data_key::KeychainAccessError;
-use crate::keychain_data_key::PooledCredentialDataKey;
-use crate::keychain_data_key::ROUTER_KEYCHAIN_SERVICE;
 use crate::model::SecretKey;
 use crate::test_support::FileWriteTrace;
 use crate::test_support::FileWriteTraceEvent;
@@ -377,7 +377,7 @@ fn invalid_stored_data_key_still_opens_a_key_unavailable_store() {
     let directory = TempDir::new().expect("temporary root");
     let file_store = FileSecretStore::open(directory.path()).expect("file store");
     let keychain = MemoryKeychainAccess::new();
-    crate::keychain_data_key::load_or_create_pooled_credential_data_key(&file_store, &keychain)
+    crate::data_key_custody::load_or_create_pooled_credential_data_key(&file_store, &keychain)
         .expect("initial test key");
     let keychain_item = keychain
         .items
@@ -671,8 +671,8 @@ fn concurrent_login_and_renewal_writes_finish_before_exclusive_migration() {
 #[ignore = "requires the opt-in unsandboxed temporary-Keychain test command"]
 fn temporary_keychain_migrates_and_reopens_encrypted_credentials() {
     use crate::credential_migration::migrate_pooled_credentials_at_startup;
-    use crate::keychain_data_key::temporary_keychain_tests::TemporaryKeychainAccess;
-    use crate::keychain_data_key::temporary_keychain_tests::acquire_temporary_keychain_test_lock;
+    use crate::data_key_custody::temporary_keychain_tests::TemporaryKeychainAccess;
+    use crate::data_key_custody::temporary_keychain_tests::acquire_temporary_keychain_test_lock;
 
     assert!(matches!(
         std::env::var("CODEX_ROUTER_KEYCHAIN_TESTS").as_deref(),

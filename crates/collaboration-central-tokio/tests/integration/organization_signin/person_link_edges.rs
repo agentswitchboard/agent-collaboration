@@ -7,9 +7,9 @@ use central_storage::{
     StatementBatch,
 };
 use collaboration_central_conformance::signin_fixtures::person_link::{
-    AdmissionRefusalCase, HeldCentralTurn, LinkRoute, PersonLinkDeadline, PersonLinkEdgeHost,
-    WorkspaceListRefusalCase, check_client_route_allowlist,
-    check_held_create_serializes_floor_revision, check_link_request_gate,
+    AdmissionRefusalCase, HeldCentralTurn, LinkRoute, MachineManagementCase, PersonLinkDeadline,
+    PersonLinkEdgeHost, WorkspaceListRefusalCase, check_client_route_allowlist,
+    check_held_create_serializes_floor_revision, check_link_request_gate, check_machine_management,
     check_person_link_admission_refusal, check_person_link_deadline_edge, check_person_link_replay,
     check_workspace_list_refusal, client_link_bearer, dial, install_floors, upgrade_request,
 };
@@ -100,7 +100,7 @@ impl PersonLinkEdgeHost for NativeEdgeHost {
             .collect()
     }
 
-    async fn execute(&self, sql: &'static str, args: &[&str]) -> Result {
+    async fn execute_changing(&self, sql: &'static str, args: &[&str], rows: u64) -> Result {
         let outcome = self
             .inner
             .runtime(A)
@@ -113,13 +113,15 @@ impl PersonLinkEdgeHost for NativeEdgeHost {
                         sql,
                         args: args.iter().map(text).collect(),
                     },
-                    expect: RowExpectation::Exactly(1),
+                    expect: RowExpectation::Exactly(rows),
                 }],
                 alarm: AlarmUpdate::Unchanged,
             })
             .await?;
         if !matches!(outcome, BatchOutcome::Applied { .. }) {
-            return Err(format!("fixture statement did not change one row: {outcome:?}").into());
+            return Err(
+                format!("fixture statement did not change {rows} rows: {outcome:?}").into(),
+            );
         }
         Ok(())
     }
@@ -209,6 +211,75 @@ macro_rules! deadline_case {
 deadline_case!(native_person_token_expiry_exact_millisecond, Token);
 deadline_case!(native_person_session_deadline_exact_millisecond, Session);
 deadline_case!(native_person_snapshot_deadline_exact_millisecond, Snapshot);
+
+macro_rules! machine_management_case {
+    ($name:ident, $case:ident) => {
+        #[tokio::test]
+        async fn $name() -> Result {
+            with_host(async |host| {
+                check_machine_management(host, MachineManagementCase::$case).await
+            })
+            .await
+        }
+    };
+}
+
+machine_management_case!(
+    native_person_lists_machine_pages_filters_and_allowances,
+    ListsPagesAndFilters
+);
+machine_management_case!(
+    native_person_machine_list_refuses_without_view_permission,
+    ListRefusedWithoutView
+);
+machine_management_case!(
+    native_person_allows_withdraws_and_reallows_a_machine_workspace_once_each,
+    AllowWithdrawReallow
+);
+machine_management_case!(
+    native_person_allowance_refuses_without_permission,
+    RefusedWithoutPermission
+);
+machine_management_case!(
+    native_person_allowance_refuses_without_second_factor,
+    RefusedWithoutSecondFactor
+);
+machine_management_case!(
+    native_person_allowance_refuses_a_revoked_machine,
+    RefusedForRevokedMachine
+);
+machine_management_case!(
+    native_person_allowance_refuses_an_unknown_machine,
+    RefusedForUnknownMachine
+);
+machine_management_case!(
+    native_person_allowance_refuses_an_unknown_workspace,
+    RefusedForUnknownWorkspace
+);
+machine_management_case!(
+    native_person_allowance_unchanged_operation_replays_after_another_change,
+    UnchangedOperationReplaysAfterAnotherChange
+);
+machine_management_case!(
+    native_person_allowance_replay_after_a_rename_shows_the_live_name,
+    ReplayAfterRenameShowsTheLiveName
+);
+machine_management_case!(
+    native_person_allowance_refuses_one_more_at_the_limit,
+    RefusedAtTheAllowanceLimit
+);
+machine_management_case!(
+    native_person_allowance_refuses_an_inactive_workspace,
+    RefusedForInactiveWorkspace
+);
+machine_management_case!(
+    native_person_withdrawal_refuses_without_withdraw_permission,
+    WithdrawRefusedWithoutPermission
+);
+machine_management_case!(
+    native_person_allowance_reply_faults_before_commit,
+    UnreadableReplyFaultsBeforeCommit
+);
 
 #[tokio::test]
 async fn native_person_list_refuses_without_view_permission() -> Result {

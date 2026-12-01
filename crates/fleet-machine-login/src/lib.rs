@@ -8,12 +8,19 @@ mod enrollment_writes;
 pub mod link_authority;
 pub mod link_transitions;
 mod machine_login_service;
+mod organization_machine_reads;
 pub mod policy;
 pub mod receipt_authority;
 
 pub use machine_login_service::{
-    MachineLoginPlan, MachineLoginService, PreparedEnrollmentRevocation,
+    MachineLoginPlan, MachineLoginService, PersonWorkspaceAllowance, PreparedEnrollmentRevocation,
+};
+pub use organization_machine_reads::{
+    MachineListFilter, MachineWorkspaceAllowanceRecord, OrganizationMachineRecord,
+    OrganizationMachineRecordPage,
 };
 
 mod session_enrollment_reads;
 pub use session_enrollment_reads::{SessionEnrollmentStatus, read_session_enrollment};
+mod session_workspace_reads;
+pub use session_workspace_reads::{SessionWorkspaceStanding, read_session_workspace_standing};

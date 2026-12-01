@@ -14,33 +14,18 @@ const fn edge(
     }
 }
 
+/// Every edge the session machine can take. An end or revoke of an active
+/// session of an ended enrollment stores the ending it read; a register of
+/// one changes nothing.
 pub(crate) const TRANSITIONS: &[Transition] = &[
-    edge("missing", "create", "missing", false),
-    edge("missing", "create", "reserved", false),
-    edge("missing", "bind", "missing", false),
+    edge("missing", "register", "active", false),
     edge("missing", "end", "missing", false),
     edge("missing", "revoke", "missing", false),
-    edge("reserved", "create", "reserved", false),
-    edge("reserved", "create", "abandoned", true),
-    edge("reserved", "bind", "reserved", false),
-    edge("reserved", "bind", "active", false),
-    edge("reserved", "bind", "abandoned", true),
-    edge("reserved", "end", "reserved", false),
-    edge("reserved", "end", "abandoned", true),
-    edge("reserved", "revoke", "abandoned", true),
-    edge("active", "create", "active", false),
-    edge("active", "create", "ended", true),
-    edge("active", "bind", "active", false),
-    edge("active", "bind", "ended", true),
-    edge("active", "end", "active", false),
+    edge("active", "register", "active", false),
+    edge("active", "confirm_secret", "active", false),
     edge("active", "end", "ended", true),
     edge("active", "revoke", "ended", true),
-    edge("abandoned", "create", "abandoned", true),
-    edge("abandoned", "bind", "abandoned", true),
-    edge("abandoned", "end", "abandoned", true),
-    edge("abandoned", "revoke", "abandoned", true),
-    edge("ended", "create", "ended", true),
-    edge("ended", "bind", "ended", true),
+    edge("ended", "register", "ended", true),
     edge("ended", "end", "ended", true),
     edge("ended", "revoke", "ended", true),
 ];

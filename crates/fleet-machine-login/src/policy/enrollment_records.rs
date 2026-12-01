@@ -263,6 +263,8 @@ pub(crate) struct StoredAllowance {
     pub(crate) id: Uuid,
     pub(crate) workspace_id: WorkspaceId,
     pub(crate) state: StoredAllowanceState,
+    /// When the pair last changed state; an unchanged person request reports it.
+    pub(crate) updated_at_ms: i64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -301,6 +303,10 @@ pub struct EnrollmentFacts {
     /// organization, being archived, or archived.
     pub unavailable_workspaces: Vec<WorkspaceId>,
     pub(crate) allowances: AllowanceInputs,
+    /// How many workspaces the named machine may use now: `Some(0)` for a
+    /// machine with no row. `None` when the query named no machine, so a
+    /// decision that would activate a pair cannot run without the count.
+    pub(crate) active_allowances: Option<usize>,
 }
 
 impl EnrollmentFacts {
@@ -327,6 +333,7 @@ impl EnrollmentFacts {
             superseded_client: None,
             unavailable_workspaces: Vec::new(),
             allowances: AllowanceInputs::Unused,
+            active_allowances: None,
         })
     }
 }
@@ -340,6 +347,18 @@ pub enum EnrollmentChange {
     RecordAllowance {
         record: MachineAllowanceChange,
         effect: AllowanceEffect,
+    },
+    /// A person's request found the selected pair already in the requested
+    /// state. Only the operation's receipt is written, guarded on the pair
+    /// exactly as it was observed, so the operation id answers this result from
+    /// now on. The receipt is not an audited change.
+    RecordUnchangedAllowance(MachineAllowanceChange),
+    /// Holds room for `activations` more active allowances on the machine:
+    /// the commit fails unless the active count plus `activations` stays
+    /// within `MAX_ACTIVE_ALLOWANCES_PER_MACHINE`. Precedes the activations.
+    GuardAllowanceRoom {
+        machine_id: MachineId,
+        activations: usize,
     },
 }
 #[derive(Clone, Debug, Eq, PartialEq)]

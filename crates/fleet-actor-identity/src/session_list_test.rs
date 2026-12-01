@@ -1,44 +1,38 @@
 use central_engine_model::EngineTime;
 use fleet_identity_protocol::{
-    AbandonedSessionCause, CreateSessionAttempt, CreateSessionDigest, CreateSessionKind,
-    EndedSessionCause, EnrollmentId, HarnessKind, SessionSecret,
+    EndedSessionCause, EnrollmentId, HarnessKind, SessionKind, SessionSecret,
 };
-use workspace_ids::{CentralSessionId, MachineId, SessionId, SessionOperationId, SessionRef};
+use workspace_ids::{CentralSessionId, MachineId, SessionRef};
 
 use super::*;
 use crate::{
-    BoundSession, RecordedSessionCreator, ReservedSession, SessionReservation, SessionSecretHash,
-    SessionState,
+    RecordedSessionCreator, RegisteredSession, RegisteredSessionState, SecretBindingState,
+    SessionLaunch, SessionSecretHash, SessionState,
 };
 
 fn when(millis: i64) -> EngineTime {
     EngineTime::from_timestamp_millis(millis).unwrap()
 }
 
-fn sample_reserved() -> ReservedSession {
+fn sample_session() -> RegisteredSession {
     let secret = SessionSecret::from_bytes(&[7_u8; 32]);
-    ReservedSession {
-        reservation: SessionReservation {
+    RegisteredSession {
+        launch: SessionLaunch {
             session_id: "019ac1b0-0000-7000-8000-000000000002".parse().unwrap(),
             machine_id: "019ac1b0-0000-7000-8000-000000000003".parse().unwrap(),
             enrollment_id: EnrollmentId::try_from(
                 "019ac1b0-0000-7000-8000-000000000004".to_owned(),
             )
             .unwrap(),
-            operation_id: "019ac1b0-0000-7000-8000-000000000001"
-                .parse::<SessionOperationId>()
-                .unwrap(),
-            contents_digest: CreateSessionDigest::try_from(
-                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
-            )
-            .unwrap(),
+            agent_session_id: "agent-session".parse().unwrap(),
+            workspace_id: "019ac1b0-0000-7000-8000-000000000005".parse().unwrap(),
             creator: RecordedSessionCreator::Operator,
             agent_program: HarnessKind::Codex,
-            kind: CreateSessionKind::Ordinary {},
-            reserved_until: when(600_000),
+            kind: SessionKind::Ordinary {},
         },
-        attempt: CreateSessionAttempt::try_from(1).unwrap(),
         secret_hash: SessionSecretHash::from_secret(&secret).unwrap(),
+        binding: SecretBindingState::Unconfirmed,
+        registered_at: when(5),
     }
 }
 
@@ -67,53 +61,38 @@ fn page_size_enforces_bounds_in_constructor_and_serde() {
 }
 
 #[test]
-fn bound_session_projection_never_exposes_reserved_abandoned_or_missing() {
-    let reserved = sample_reserved();
+fn a_registered_session_projects_its_address_workspace_and_state_and_a_missing_one_none() {
+    let session = sample_session();
     assert_eq!(
-        BoundSessionRecord::from_effective_state(SessionState::Missing),
-        None
-    );
-    assert_eq!(
-        BoundSessionRecord::from_effective_state(SessionState::Reserved(reserved.clone())),
-        None
-    );
-    assert_eq!(
-        BoundSessionRecord::from_effective_state(SessionState::Abandoned {
-            reserved: reserved.clone(),
-            cause: AbandonedSessionCause::Revoked {},
-            at: when(10),
-        }),
+        RegisteredSessionRecord::from_effective_state(SessionState::Missing),
         None
     );
 
-    let harness_id: SessionId = "bound-harness".parse().unwrap();
-    let bound = BoundSession {
-        reserved,
-        harness_session_id: harness_id.clone(),
-        bound_at: when(5),
-    };
-    let active = BoundSessionRecord::from_effective_state(SessionState::Active(bound.clone()))
-        .expect("active session projects to a public record");
-    assert_eq!(active.state, crate::BoundSessionState::Active {});
+    let active =
+        RegisteredSessionRecord::from_effective_state(SessionState::Active(session.clone()))
+            .expect("an active session projects to a public record");
+    assert_eq!(active.state, RegisteredSessionState::Active {});
     assert_eq!(
         active.address,
         SessionRef {
             machine_id: "019ac1b0-0000-7000-8000-000000000003"
                 .parse::<MachineId>()
                 .unwrap(),
-            session_id: harness_id,
+            session_id: "agent-session".parse().unwrap(),
         }
     );
+    assert_eq!(active.workspace_id, session.launch.workspace_id);
+    assert_eq!(active.registered_at, when(5));
 
-    let ended = BoundSessionRecord::from_effective_state(SessionState::Ended {
-        bound,
+    let ended = RegisteredSessionRecord::from_effective_state(SessionState::Ended {
+        session,
         cause: EndedSessionCause::Revoked {},
         at: when(12),
     })
-    .expect("ended session stays readable as a public record");
+    .expect("an ended session stays readable as a public record");
     assert_eq!(
         ended.state,
-        crate::BoundSessionState::Ended {
+        RegisteredSessionState::Ended {
             cause: EndedSessionCause::Revoked {},
             at: when(12),
         }

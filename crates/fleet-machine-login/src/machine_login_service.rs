@@ -1,20 +1,35 @@
 //! Prepare machine-login effects under the caller's existing organization turn.
 use crate::{
     enrollment_reads, enrollment_writes,
+    organization_machine_reads::{
+        MachineListFilter, OrganizationMachineRecordPage, read_organization_machine_page,
+    },
     policy::{
-        self, Decided, DecisionTime, EnrollmentChange, EnrollmentFacts, EnrollmentQuery,
-        StoredAllowanceState, StoredEnrollmentState,
+        self, AllowanceInputs, Decided, DecisionTime, EnrollmentChange, EnrollmentFacts,
+        EnrollmentQuery, StoredAllowanceState, StoredEnrollmentState, WorkspaceAllowanceAnswer,
+        WorkspaceAllowanceFacts, WorkspaceAllowanceRequest,
     },
 };
 use central_storage::{GuardedStatement, StoreFailure};
 use fleet_contracts::{
     AdmittedRevoke, DecideDeviceLogin, DecideMachineToken, DeviceLoginDecision, EndedMachineClient,
-    EnrollmentInvalidation, EnrollmentRevocationReason, MachineTokenDecision,
+    EnrollmentInvalidation, EnrollmentRevocationReason, MachineTokenDecision, PersonId,
     mail_link::MachineLinkCloseCode,
 };
 use fleet_identity_protocol::{EnrollmentId, OrganizationId};
 use fleet_runtime_ports::{CentralStore, IdSource, workspace_decode_error::corrupt};
-use workspace_ids::{MachineId, WorkspaceId};
+use fleet_signin::organization_change::{MachineAllowanceState, read_operation_changes};
+use workspace_ids::{MachineId, RequestId, WorkspaceId};
+
+/// A person's request to move one machine's pair for one workspace to `state`.
+pub struct PersonWorkspaceAllowance {
+    /// The caller's UUIDv7 operation id; a repeat replays its first answer.
+    pub operation: RequestId,
+    pub person: PersonId,
+    pub machine_id: MachineId,
+    pub workspace_id: message_board::WorkspaceId,
+    pub state: MachineAllowanceState,
+}
 
 pub struct MachineLoginService<'turn, Host> {
     pub(crate) store: &'turn Host,
@@ -180,6 +195,69 @@ impl<'turn, Host: CentralStore> MachineLoginService<'turn, Host> {
                 ))
             }
         }
+    }
+
+    /// Reads what one person's allowance change needs and decides it. A
+    /// `Refused` or replayed answer carries no statements; a request that
+    /// leaves the pair as it was writes only its receipt.
+    pub async fn prepare_workspace_allowance(
+        &self,
+        request: &PersonWorkspaceAllowance,
+        time: DecisionTime,
+    ) -> Result<MachineLoginPlan<WorkspaceAllowanceAnswer>, StoreFailure> {
+        let operation = format!("personLink:{}", request.operation.as_str());
+        // The caller holds the organization turn, so nothing records under this
+        // operation id between this read and the commit.
+        let recorded = read_operation_changes(self.store, &operation).await?;
+        let mut enrollment = self
+            .read_facts(&EnrollmentQuery {
+                machine_id: Some(request.machine_id.clone()),
+                ..EnrollmentQuery::default()
+            })
+            .await?;
+        let pair = match &enrollment.machine {
+            Some(_) => {
+                enrollment_reads::read_allowance(
+                    self.store,
+                    &request.machine_id,
+                    &request.workspace_id,
+                )
+                .await?
+            }
+            None => None,
+        };
+        // Only this pair is observed, so only this pair is guarded.
+        enrollment.allowances =
+            AllowanceInputs::Selected([(request.workspace_id.clone(), pair)].into());
+        let workspace =
+            enrollment_reads::read_workspace_state(self.store, &request.workspace_id).await?;
+        let decided = policy::decide_workspace_allowance(
+            &WorkspaceAllowanceRequest {
+                operation: &operation,
+                person: &request.person,
+                machine_id: &request.machine_id,
+                workspace_id: &request.workspace_id,
+                state: request.state,
+            },
+            &WorkspaceAllowanceFacts {
+                enrollment: &enrollment,
+                workspace,
+                recorded: &recorded,
+            },
+            time,
+            self.ids,
+        )?;
+        prepare_plan(&enrollment, decided, time)
+    }
+
+    /// One page of machines that completed at least one enrollment.
+    pub async fn organization_machines(
+        &self,
+        after: Option<&MachineId>,
+        limit: u16,
+        filter: MachineListFilter,
+    ) -> Result<OrganizationMachineRecordPage, StoreFailure> {
+        read_organization_machine_page(self.store, after, limit, filter).await
     }
 
     async fn read_facts(&self, query: &EnrollmentQuery) -> Result<EnrollmentFacts, StoreFailure> {

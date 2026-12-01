@@ -6,7 +6,9 @@
 )]
 use std::{path::Path, sync::Arc};
 
-pub use codex_router_secret_store::keychain_data_key::{KeychainAccess, KeychainAccessError};
+pub use codex_router_secret_store::data_key_custody::{
+    KeychainAccess, KeychainAccessError, KeychainDataKeyCustody,
+};
 use router_clock::RuntimeClock;
 use switchboard_machine_core_store::MACHINE_LOCAL_DATABASE;
 use switchboard_machine_enrollment::{
@@ -39,12 +41,11 @@ pub async fn open_fixture_store(
     machine_id: MachineId,
     clock: Arc<dyn RuntimeClock + Send + Sync>,
 ) -> MachineEnrollmentStore {
-    MachineEnrollmentStore::open_with_test_keychain(
+    MachineEnrollmentStore::open(
         &root.join(MACHINE_LOCAL_DATABASE),
-        root.join("secrets"),
+        KeychainDataKeyCustody::with_keychain(root.join("secrets"), Arc::new(FixtureKeychain)),
         machine_id,
         clock,
-        Arc::new(FixtureKeychain),
     )
     .await
     .expect("fixture enrollment store opens")

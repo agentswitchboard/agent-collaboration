@@ -522,12 +522,14 @@ async fn open_enrollment(
     machine: &MachineId,
     clock: Arc<dyn RuntimeClock>,
 ) -> MachineEnrollmentStore {
-    let store = MachineEnrollmentStore::open_with_test_keychain(
+    let store = MachineEnrollmentStore::open(
         &root.join(MACHINE_LOCAL_DATABASE),
-        root.join("secrets"),
+        switchboard_machine_enrollment_store::KeychainDataKeyCustody::with_keychain(
+            root.join("secrets"),
+            Arc::new(FixtureKeychain),
+        ),
         machine.clone(),
         clock,
-        Arc::new(FixtureKeychain),
     )
     .await
     .expect("fixture enrollment store");

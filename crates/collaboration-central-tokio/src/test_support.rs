@@ -1,7 +1,9 @@
 //! Local Tokio machine-link integration fixtures.
 use crate::{OrganizationSignInLink, TokioWorkspaceHost, WorkspaceLink};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use collaboration_central_conformance::{ConformanceResult as Result, signin_fixtures as signed};
+use collaboration_central_conformance::{
+    ConformanceResult as Result, session_link_scenarios, signin_fixtures as signed,
+};
 pub use collaboration_central_core::{
     FixtureApprovalAnswer, FixtureApprovalDecision, SignInTrustSettings,
 };
@@ -41,8 +43,28 @@ pub async fn start_machine_link_fixture(clock: Arc<ManualClock>) -> Result<Machi
     open_machine_link_fixture(clock, true).await
 }
 
-/// Start the real link with its default production dispatch table.
+/// Start the real link with its default production dispatch table. The
+/// machine may use [`session_link_scenarios::SESSION_WORKSPACE`], so its
+/// sessions can register (R48).
 pub async fn start_session_link_fixture(clock: Arc<ManualClock>) -> Result<MachineLinkFixture> {
+    let fixture = open_machine_link_fixture(clock, false).await?;
+    fixture
+        .host
+        .central(&fixture.organization_id)
+        .await?
+        .runtime()
+        .statement_host()
+        .run_batch(session_link_scenarios::session_workspace_batch(
+            MACHINE_LINK_FIXTURE_MACHINE,
+        ))
+        .await?;
+    Ok(fixture)
+}
+
+/// Start the real link with its default production dispatch table and an
+/// empty workspace directory, for tests that seed the machine's exact
+/// workspaces themselves.
+pub async fn start_production_link_fixture(clock: Arc<ManualClock>) -> Result<MachineLinkFixture> {
     open_machine_link_fixture(clock, false).await
 }
 

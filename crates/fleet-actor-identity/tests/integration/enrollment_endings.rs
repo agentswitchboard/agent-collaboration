@@ -1,13 +1,13 @@
 use central_storage::StoreFailure;
 use fleet_actor_identity::{SessionAvailability, SessionCallOutcome, SessionServiceError};
 use fleet_identity_protocol::{
-    AbandonedSessionCause, BindFleetSession, BindFleetSessionReply, CreateFleetSessionReply,
-    EndedSessionCause, EnrollmentId, SessionSettlement,
+    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSession, EndedSessionCause,
+    EndedSessionsPage, EndedSessionsSince, EnrollmentId, RouterEndCause, SessionSettlement,
 };
 use sqlx::Connection;
 
 use super::fixtures::{
-    FIXED_TIME, Operation, Receipt, SessionStoreFixture, create, id, reservation,
+    FIXED_TIME, Operation, Receipt, SessionStoreFixture, id, register, registered,
 };
 
 pub(super) async fn replace_enrollment(
@@ -38,116 +38,213 @@ pub(super) async fn replace_enrollment(
     store.caller.enrollment_id = new_enrollment;
 }
 
+fn end_by_address(agent: &str) -> Operation {
+    Operation::End(EndFleetSession {
+        target: EndSessionTarget::Address {
+            agent_session_id: agent.parse().unwrap(),
+        },
+        cause: RouterEndCause::GivenUp {},
+    })
+}
+
 #[tokio::test]
-async fn all_terminal_enrollment_endings_settle_bound_sessions_at_the_stored_time() {
+async fn every_terminal_enrollment_ending_settles_its_sessions_at_the_stored_time() {
     let ended_at = "2026-11-22T10:00:02.000Z";
     for cause in ["superseded", "owner", "idle"] {
+        // Arrange
         let mut store = SessionStoreFixture::new().await;
-        let (session_id, secret) = reservation(
+        let (session_id, _) = registered(
             store
-                .apply(Operation::Create(create(5, 1)), 0)
+                .apply(Operation::Register(register("session-address")), 0)
                 .await
                 .unwrap(),
         );
-        let bind = BindFleetSession {
-            session_id: session_id.clone(),
-            harness_session_id: "session-address".parse().unwrap(),
-            secret,
-        };
-        store.apply(Operation::Bind(bind.clone()), 1).await.unwrap();
         let old_enrollment = store.caller.enrollment_id.clone();
         let old_connection = store.capture_connection(1).await;
         replace_enrollment(&mut store, cause, ended_at).await;
 
+        // Act
         let current = store.caller.enrollment_id.clone();
         store.caller.enrollment_id = old_enrollment;
-        assert_eq!(
-            store.facts(&session_id).await,
-            SessionAvailability::Unavailable
-        );
-        assert_eq!(
-            store
-                .apply_with_connection(Operation::Bind(bind.clone()), 2_001, Some(&old_connection))
-                .await
-                .unwrap(),
-            Receipt::Bind(SessionCallOutcome::Revoked)
-        );
-        store.caller.enrollment_id = current;
-        let Receipt::Create(SessionCallOutcome::Answered(CreateFleetSessionReply::Settled {
-            settlement: SessionSettlement::Ended { cause, time },
-        })) = store
-            .apply(Operation::Create(create(5, 2)), 2_001)
+        let old_facts = store.facts(&session_id).await;
+        let old_register = store
+            .apply_with_connection(
+                Operation::Register(register("another")),
+                2_001,
+                Some(&old_connection),
+            )
             .await
-            .unwrap()
-        else {
-            panic!("a same-machine replay on a new enrollment must settle the old session")
-        };
-        assert_eq!(cause, EndedSessionCause::MachineRevoked {});
-        assert_eq!(time.as_str(), ended_at);
+            .unwrap();
+        store.caller.enrollment_id = current;
+        let ended = store
+            .apply(end_by_address("session-address"), 2_001)
+            .await
+            .unwrap();
+        let repeat = store
+            .apply(end_by_address("session-address"), 1_000)
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(old_facts, SessionAvailability::Unavailable);
+        assert_eq!(old_register, Receipt::Register(SessionCallOutcome::Revoked));
+        let settled = Receipt::End(SessionCallOutcome::Answered(
+            EndFleetSessionReply::AlreadySettled {
+                central_session_id: session_id.clone(),
+                settlement: SessionSettlement::Ended {
+                    cause: EndedSessionCause::MachineRevoked {},
+                    time: ended_at.to_owned().try_into().unwrap(),
+                },
+            },
+        ));
+        assert_eq!(ended, settled, "{cause}");
         assert_eq!(
-            store.apply(Operation::Bind(bind), 1_000).await.unwrap(),
-            Receipt::Bind(SessionCallOutcome::Answered(
-                BindFleetSessionReply::Settled {
-                    settlement: SessionSettlement::Ended { cause, time },
-                }
-            ))
+            repeat, settled,
+            "an earlier clock repeats the stored ending"
         );
         assert_eq!(
             store
-                .count("SELECT COUNT(*) FROM actor_sessions WHERE session_state='ended'")
+                .count("SELECT COUNT(*) FROM actor_machine_sessions WHERE session_state='ended' AND settled_cause='machine_revoked'")
                 .await,
             1
         );
     }
 }
 
+/// R15: the transaction that ends an enrollment stores its sessions' endings,
+/// so an ended-since page lists them at once, before any End, at the same
+/// time a point read gives, and never before a session's registration.
 #[tokio::test]
-async fn settlement_uses_deadline_on_a_tie_and_does_not_escape_a_failed_write() {
-    let deadline = "2026-11-22T10:10:00.000Z";
+async fn an_ended_enrollment_lists_its_sessions_ended_without_any_end() {
+    // Arrange: the enrollment ends at +2 s, by a clock that has moved back
+    // behind the second session's registration at +5 s.
     let mut store = SessionStoreFixture::new().await;
-    let (session_id, secret) = reservation(
+    let (early, _) = registered(
         store
-            .apply(Operation::Create(create(5, 1)), 0)
+            .apply(Operation::Register(register("early")), 0)
             .await
             .unwrap(),
     );
-    replace_enrollment(&mut store, "idle", deadline).await;
-    let bind = BindFleetSession {
-        session_id,
-        harness_session_id: "left-unbound".parse().unwrap(),
-        secret,
-    };
-    let mut connection = store.open().await;
-    sqlx::query("CREATE TRIGGER refuse_settlement BEFORE UPDATE ON actor_sessions BEGIN SELECT RAISE(ABORT, 'fixture'); END")
-        .execute(&mut connection).await.unwrap();
-    assert!(matches!(
-        store.apply(Operation::Bind(bind.clone()), 600_001).await,
-        Err(SessionServiceError::Store(StoreFailure::Unavailable))
-    ));
-    assert_eq!(
+    let (late, _) = registered(
         store
-            .count("SELECT COUNT(*) FROM actor_sessions WHERE session_state='reserved'")
-            .await,
-        1
+            .apply(Operation::Register(register("late")), 5_000)
+            .await
+            .unwrap(),
     );
-    sqlx::query("DROP TRIGGER refuse_settlement")
-        .execute(&mut connection)
+    let ended_enrollment = store.caller.enrollment_id.clone();
+    replace_enrollment(&mut store, "owner", "2026-11-22T10:00:02.000Z").await;
+
+    // Act
+    store
+        .settle_ended_enrollment(&ended_enrollment)
         .await
         .unwrap();
-    connection.close().await.unwrap();
+    let page = store
+        .apply(
+            Operation::EndedSince(EndedSessionsSince {
+                since: FIXED_TIME.to_owned().try_into().unwrap(),
+                after: None,
+                limit: 100.try_into().unwrap(),
+            }),
+            6_000,
+        )
+        .await
+        .unwrap();
+    let point_read = store.apply(end_by_address("late"), 7_000).await.unwrap();
+    store
+        .settle_ended_enrollment(&ended_enrollment)
+        .await
+        .unwrap();
 
-    let Receipt::Bind(SessionCallOutcome::Answered(BindFleetSessionReply::Settled {
-        settlement: SessionSettlement::Abandoned { cause, time },
-    })) = store.apply(Operation::Bind(bind), 599_999).await.unwrap()
-    else {
-        panic!("a stored ending tied with the deadline settles even after clock rollback")
+    // Assert
+    let revoked_at = |time: &str| SessionSettlement::Ended {
+        cause: EndedSessionCause::MachineRevoked {},
+        time: time.to_owned().try_into().unwrap(),
     };
-    assert_eq!(cause, AbandonedSessionCause::TimeRanOut {});
-    assert_eq!(time.as_str(), deadline);
+    assert_eq!(
+        page,
+        Receipt::EndedSince(SessionCallOutcome::Answered(EndedSessionsPage {
+            sessions: vec![
+                EndedSession {
+                    central_session_id: early,
+                    agent_session_id: "early".parse().unwrap(),
+                    settlement: revoked_at("2026-11-22T10:00:02.000Z"),
+                },
+                EndedSession {
+                    central_session_id: late.clone(),
+                    agent_session_id: "late".parse().unwrap(),
+                    settlement: revoked_at("2026-11-22T10:00:05.000Z"),
+                },
+            ],
+            next: None,
+        }))
+    );
+    assert_eq!(
+        point_read,
+        Receipt::End(SessionCallOutcome::Answered(
+            EndFleetSessionReply::AlreadySettled {
+                central_session_id: late,
+                settlement: revoked_at("2026-11-22T10:00:05.000Z"),
+            }
+        ))
+    );
     assert_eq!(
         store
-            .count("SELECT COUNT(*) FROM actor_sessions WHERE session_state='abandoned'")
+            .count("SELECT COUNT(*) FROM actor_machine_sessions WHERE session_state='ended' AND settled_cause='machine_revoked'")
             .await,
-        1
+        2
     );
+}
+
+#[tokio::test]
+async fn settling_an_enrollment_that_has_not_ended_is_corrupt() {
+    // Arrange
+    let store = SessionStoreFixture::new().await;
+
+    // Act
+    let refused = store
+        .settle_ended_enrollment(&store.caller.enrollment_id)
+        .await;
+
+    // Assert
+    assert!(matches!(refused, Err(StoreFailure::Corrupt { .. })));
+}
+
+#[tokio::test]
+async fn a_failed_settlement_write_does_not_escape_its_transaction() {
+    // Arrange
+    let mut store = SessionStoreFixture::new().await;
+    registered(
+        store
+            .apply(Operation::Register(register("agent-a")), 0)
+            .await
+            .unwrap(),
+    );
+    store
+        .execute(
+            "CREATE TRIGGER refuse_settlement BEFORE UPDATE ON actor_machine_sessions BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+            &[],
+        )
+        .await;
+
+    // Act
+    let failed = store.apply(end_by_address("agent-a"), 1).await;
+    let still_active = store
+        .count("SELECT COUNT(*) FROM actor_machine_sessions WHERE session_state='active'")
+        .await;
+    store.execute("DROP TRIGGER refuse_settlement", &[]).await;
+    let settled = store.apply(end_by_address("agent-a"), 2).await.unwrap();
+
+    // Assert
+    assert!(matches!(
+        failed,
+        Err(SessionServiceError::Store(StoreFailure::Unavailable))
+    ));
+    assert_eq!(still_active, 1);
+    assert!(matches!(
+        settled,
+        Receipt::End(SessionCallOutcome::Answered(
+            EndFleetSessionReply::Settled { .. }
+        ))
+    ));
 }

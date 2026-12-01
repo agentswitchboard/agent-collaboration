@@ -1,2 +1,2 @@
-INSERT INTO actor_delegates (actor_id, parent_actor_id, created_at, updated_at)
+INSERT INTO actor_delegates (delegate_session_id, parent_session_id, created_at, updated_at)
 VALUES (?, ?, ?, ?)

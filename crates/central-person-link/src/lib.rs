@@ -74,8 +74,9 @@ use central_link_protocol::{
     ProtocolError, ReplyPayload, RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal,
     TokenRenewalResult, TypedCallResult, decode_text,
     person_link_rpc::{
-        CreateOrganizationWorkspace, ListOrganizationWorkspaces, LookupOrganizationWorkspace,
-        ReadOrganizationChangeRecords, RevokeOrganizationMachineEnrollment,
+        CreateOrganizationWorkspace, ListOrganizationMachines, ListOrganizationWorkspaces,
+        LookupOrganizationWorkspace, ReadOrganizationChangeRecords,
+        RevokeOrganizationMachineEnrollment, SetMachineWorkspaceAllowance,
     },
 };
 use fleet_rpc::Envelope;
@@ -104,6 +105,14 @@ pub enum PersonFrame {
     RevokeMachineEnrollment {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, RevokeOrganizationMachineEnrollment>,
+    },
+    ListMachines {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, ListOrganizationMachines>,
+    },
+    SetMachineWorkspaceAllowance {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, SetMachineWorkspaceAllowance>,
     },
     Approval {
         correlation: CorrelationId,
@@ -185,6 +194,27 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     request,
                 }
             }
+            // Like the workspace list: another organization, or a person who may
+            // not view this one, is refused as a wrong target before any read.
+            CentralCall::ListOrganizationMachines(request)
+                if &request.target == connection.organization()
+                    && connection.permits(FleetPermission::ViewOrganization) =>
+            {
+                PersonFrame::ListMachines {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
+            // Permission and second factor are decided with the floors, so the
+            // person gets a typed refusal.
+            CentralCall::SetMachineWorkspaceAllowance(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::SetMachineWorkspaceAllowance {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
             CentralCall::ListPersonApprovals(request) => approval(
                 connection,
                 correlation_id,
@@ -217,6 +247,8 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::LookupOrganizationWorkspace(_)
             | CentralCall::ReadOrganizationChangeRecords(_)
             | CentralCall::RevokeOrganizationMachineEnrollment(_)
+            | CentralCall::ListOrganizationMachines(_)
+            | CentralCall::SetMachineWorkspaceAllowance(_)
             | CentralCall::RegisterRun(_)
             | CentralCall::Raise(_)
             | CentralCall::Stop(_)
@@ -224,9 +256,9 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::ReadApprovalForSession(_)
             | CentralCall::DecideApprovalAsSession(_)
             | CentralCall::PassOnApproval(_)
-            | CentralCall::CreateFleetSession(_)
-            | CentralCall::BindFleetSession(_)
-            | CentralCall::EndFleetSession(_) => {
+            | CentralCall::RegisterFleetSession(_)
+            | CentralCall::EndFleetSession(_)
+            | CentralCall::EndedSessionsSince(_) => {
                 refusal(correlation_id, LinkCallRefusal::WrongTarget)
             }
         },

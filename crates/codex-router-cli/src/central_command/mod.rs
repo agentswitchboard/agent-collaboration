@@ -1,6 +1,9 @@
 mod approvals;
 mod arguments;
+mod machines;
 mod person_connection;
+#[cfg(test)]
+mod real_central_fixture_test;
 mod root_lock;
 mod serve_configuration;
 mod workspace_directory;
@@ -8,6 +11,7 @@ mod workspace_directory;
 pub use approvals::ApprovalExit;
 pub(crate) use arguments::CentralCommand;
 use collaboration_central_tokio::TokioWorkspaceServer;
+pub use machines::MachineAllowanceExit;
 use std::{io::Write, sync::Arc};
 pub use workspace_directory::WorkspaceCreateExit;
 
@@ -56,6 +60,8 @@ pub enum CentralCommandError {
     ApprovalOutcome(ApprovalExit),
     #[error("{0}")]
     WorkspaceOutcome(WorkspaceCreateExit),
+    #[error("{0}")]
+    MachineAllowanceOutcome(MachineAllowanceExit),
 }
 
 impl CentralCommandError {
@@ -73,8 +79,8 @@ pub(crate) async fn run_central_command(
     match command {
         CentralCommand::Help(help) => stdout.write_all(help.as_bytes())?,
         CentralCommand::Login(arguments) => {
-            let target = arguments.resolve_target()?;
-            workspace_directory::login(&target, stdout).await?;
+            let target = arguments.fleet.resolve_target()?;
+            workspace_directory::login(&target, &arguments, stdout).await?;
         }
         CentralCommand::Workspaces(arguments) => {
             let target = arguments.fleet.resolve_target()?;
@@ -85,6 +91,21 @@ pub(crate) async fn run_central_command(
             let status = workspace_directory::create(&target, &arguments, stdout).await?;
             if status != WorkspaceCreateExit::Created {
                 return Err(CentralCommandError::WorkspaceOutcome(status));
+            }
+        }
+        CentralCommand::Machines(arguments) => {
+            let target = arguments.fleet.resolve_target()?;
+            let clock = Arc::new(router_clock::SystemRuntimeClock::new());
+            let mut client = person_connection::build_person_client(&target, clock).await?;
+            machines::list(&arguments, &mut client, stdout).await?;
+        }
+        CentralCommand::Machine(arguments) => {
+            let target = arguments.target.fleet.resolve_target()?;
+            let clock = Arc::new(router_clock::SystemRuntimeClock::new());
+            let mut client = person_connection::build_person_client(&target, clock).await?;
+            let status = machines::set_allowance(&arguments, &mut client, stdout).await?;
+            if status != MachineAllowanceExit::Applied {
+                return Err(CentralCommandError::MachineAllowanceOutcome(status));
             }
         }
         CentralCommand::Approvals(command) => {

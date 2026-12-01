@@ -1,42 +1,41 @@
-//! Route one session lifecycle call to its owning organization.
+//! Route one session lifecycle call to its owning organization (D57).
 
 use fleet_identity_protocol::{
-    BindFleetSession, BindFleetSessionReply, CheckedCreateReply, CreateFleetSession,
-    CreateFleetSessionReply, CreateReplyContext, EndFleetSession, EndFleetSessionReply,
-    EndReplyContext, EndSessionOutcome, OrganizationId, SessionReplyMismatch,
+    CheckedRegisterReply, EndFleetSession, EndFleetSessionReply, EndReplyContext,
+    EndSessionOutcome, EndedSessionsPage, EndedSessionsSince, OrganizationId, RegisterFleetSession,
+    RegisterFleetSessionReply, RegisterReplyContext, SessionReplyMismatch,
 };
 use fleet_rpc::{CorrelatedRpc, IndependentReplyRpc, Rpc};
 
 /// Use the correlated exchange and dispatch to check caller-dependent replies.
 ///
 /// ```compile_fail,E0277
-/// use central_link_protocol::session_lifecycle_rpc::CreateFleetSessionRpc;
+/// use central_link_protocol::session_lifecycle_rpc::RegisterFleetSessionRpc;
 /// use fleet_rpc::IndependentReplyRpc;
 /// fn accepts_independent_reply<Call: IndependentReplyRpc>() {}
-/// accepts_independent_reply::<CreateFleetSessionRpc>();
+/// accepts_independent_reply::<RegisterFleetSessionRpc>();
 /// ```
-/// After a lost Create answer, retry the same operation ID and contents at a
-/// higher attempt. While reserved, it rotates the secret for the same session.
-/// An equal or lower reserved attempt returns Superseded without a write.
-/// After Bind, Create returns Active.
+/// A Router sends one `Initial` register per launched session and never
+/// retries an uncertain one: it ends that address instead. After a restart a
+/// still-launched session is registered again with `CrashRecovery`.
 ///
 /// An AuthorityLapsed call refusal is advisory. The typed link close and the
 /// next sign-in refresh determine the enrollment's ending and cause.
-pub struct CreateFleetSessionRpc;
+pub struct RegisterFleetSessionRpc;
 
-impl Rpc for CreateFleetSessionRpc {
+impl Rpc for RegisterFleetSessionRpc {
     type Target = OrganizationId;
-    type Request = CreateFleetSession;
-    type Reply = CreateFleetSessionReply;
+    type Request = RegisterFleetSession;
+    type Reply = RegisterFleetSessionReply;
 }
 
-impl CorrelatedRpc for CreateFleetSessionRpc {
-    type ReplyContext = CreateReplyContext;
-    type CheckedReply = CheckedCreateReply;
+impl CorrelatedRpc for RegisterFleetSessionRpc {
+    type ReplyContext = RegisterReplyContext;
+    type CheckedReply = CheckedRegisterReply;
     type InvalidReply = SessionReplyMismatch;
 
     fn reply_context(request: &Self::Request) -> Self::ReplyContext {
-        CreateReplyContext::from_request(request)
+        RegisterReplyContext::from_request(request)
     }
 
     fn check_reply(
@@ -51,20 +50,6 @@ impl CorrelatedRpc for CreateFleetSessionRpc {
     }
 }
 
-/// Repeat Bind against the same session and harness address. The current
-/// session state determines the reply.
-///
-/// An AuthorityLapsed call refusal is advisory. The typed link close and the
-/// next sign-in refresh determine the enrollment's ending and cause.
-pub struct BindFleetSessionRpc;
-
-impl Rpc for BindFleetSessionRpc {
-    type Target = OrganizationId;
-    type Request = BindFleetSession;
-    type Reply = BindFleetSessionReply;
-}
-impl IndependentReplyRpc for BindFleetSessionRpc {}
-
 /// Use the correlated exchange and dispatch to check target-dependent replies.
 ///
 /// ```compile_fail,E0277
@@ -75,6 +60,7 @@ impl IndependentReplyRpc for BindFleetSessionRpc {}
 /// ```
 /// Repeat End with the same target. The current session state determines the
 /// reply, including the retained settlement for an already ended session.
+/// An end for an address central never registered writes nothing.
 ///
 /// An AuthorityLapsed call refusal is advisory. The typed link close and the
 /// next sign-in refresh determine the enrollment's ending and cause.
@@ -106,3 +92,20 @@ impl CorrelatedRpc for EndFleetSessionRpc {
         checked.into_wire()
     }
 }
+
+/// Which of this machine's sessions central has ended since a time. A read:
+/// repeating it changes nothing. A page holds at most the asked limit and
+/// whatever fits [`ENDED_SESSIONS_PAGE_BYTES`], continuing with `next`.
+pub struct EndedSessionsSinceRpc;
+
+/// The encoded size an ended-sessions page may take: the link's outbound
+/// frame budget, less room for the reply frame around the page.
+pub const ENDED_SESSIONS_PAGE_BYTES: usize = crate::LINK_MAX_EGRESS_TEXT_BYTES - 4096;
+
+impl Rpc for EndedSessionsSinceRpc {
+    type Target = OrganizationId;
+    type Request = EndedSessionsSince;
+    type Reply = EndedSessionsPage;
+}
+
+impl IndependentReplyRpc for EndedSessionsSinceRpc {}

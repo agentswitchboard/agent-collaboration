@@ -7,11 +7,12 @@ use crate::{
         ReadApprovalForSessionRpc, RegisterRunRpc, StopApprovalRpc,
     },
     person_link_rpc::{
-        CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc, ListOrganizationWorkspacesRpc,
-        ListPersonApprovalsRpc, LookupOrganizationWorkspaceRpc, ReadOrganizationChangeRecordsRpc,
-        ReadPersonApprovalRpc, RevokeOrganizationMachineEnrollmentRpc,
+        CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc, ListOrganizationMachinesRpc,
+        ListOrganizationWorkspacesRpc, ListPersonApprovalsRpc, LookupOrganizationWorkspaceRpc,
+        ReadOrganizationChangeRecordsRpc, ReadPersonApprovalRpc,
+        RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc,
     },
-    session_lifecycle_rpc::{BindFleetSessionRpc, CreateFleetSessionRpc, EndFleetSessionRpc},
+    session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
 };
 use fleet_rpc::{Envelope, Rpc};
 use serde::{
@@ -269,6 +270,8 @@ register_calls! {
     "lookupOrganizationWorkspace" => LookupOrganizationWorkspace(LookupOrganizationWorkspaceRpc),
     "readOrganizationChangeRecords" => ReadOrganizationChangeRecords(ReadOrganizationChangeRecordsRpc),
     "revokeOrganizationMachineEnrollment" => RevokeOrganizationMachineEnrollment(RevokeOrganizationMachineEnrollmentRpc),
+    "listOrganizationMachines" => ListOrganizationMachines(ListOrganizationMachinesRpc),
+    "setMachineWorkspaceAllowance" => SetMachineWorkspaceAllowance(SetMachineWorkspaceAllowanceRpc),
     "listPersonApprovals" => ListPersonApprovals(ListPersonApprovalsRpc),
     "readPersonApproval" => ReadPersonApproval(ReadPersonApprovalRpc),
     "decidePersonApproval" => DecidePersonApproval(DecidePersonApprovalRpc),
@@ -279,9 +282,9 @@ register_calls! {
     "readApprovalForSession" => ReadApprovalForSession(ReadApprovalForSessionRpc),
     "decideApprovalAsSession" => DecideApprovalAsSession(DecideApprovalAsSessionRpc),
     "passOnApproval" => PassOnApproval(PassOnApprovalForSessionRpc),
-    "createFleetSession" => CreateFleetSession(CreateFleetSessionRpc),
-    "bindFleetSession" => BindFleetSession(BindFleetSessionRpc),
+    "registerFleetSession" => RegisterFleetSession(RegisterFleetSessionRpc),
     "endFleetSession" => EndFleetSession(EndFleetSessionRpc),
+    "endedSessionsSince" => EndedSessionsSince(EndedSessionsSinceRpc),
 }
 
 register_calls! {

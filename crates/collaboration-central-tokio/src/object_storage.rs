@@ -51,7 +51,7 @@ pub struct ObjectStorage {
     // A database commit and its retained alarm are one ordered object write.
     batch_order: Mutex<()>,
     #[cfg(feature = "test-support")]
-    fail_reserved_session_reply: std::sync::atomic::AtomicBool,
+    fail_registered_session_reply: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-support")]
     fail_session_loan: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-support")]
@@ -108,7 +108,7 @@ impl ObjectStorage {
             store: OnceCell::new(),
             batch_order: Mutex::new(()),
             #[cfg(feature = "test-support")]
-            fail_reserved_session_reply: Default::default(),
+            fail_registered_session_reply: Default::default(),
             #[cfg(feature = "test-support")]
             fail_session_loan: Default::default(),
             #[cfg(feature = "test-support")]

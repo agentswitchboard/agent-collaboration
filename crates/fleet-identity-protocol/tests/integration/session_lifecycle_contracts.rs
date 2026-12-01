@@ -1,53 +1,54 @@
 //! Literal protocol cases are checked against exhaustive Rust matches.
 
 use fleet_identity_protocol::{
-    AbandonedSessionCause, BindFleetSession, BindFleetSessionReply, CreateFleetSession,
-    CreateFleetSessionReply, CreateSessionKind, CreateSessionRefusal, EndFleetSession,
-    EndFleetSessionReply, EndSessionTarget, EndedSessionCause, HarnessKind, NewAbandonmentCause,
-    NewEndSettlement, PresentedSessionSecret, RouterEndCause, SessionCreator, SessionSettlement,
+    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSessionCause, EndedSessionsPage,
+    EndedSessionsSince, HarnessKind, PresentedSessionSecret, RegisterFleetSession,
+    RegisterFleetSessionReply, RegisterMode, RegisterSessionRefusal, RouterEndCause,
+    SessionCreator, SessionKind, SessionSettlement,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 const SESSION: &str = "019a3dce-2000-7000-8000-000000000001";
-const OPERATION: &str = "019a3dce-2000-7000-8000-000000000002";
-const MACHINE: &str = "019a3dce-2000-7000-8000-000000000003";
+const WORKSPACE: &str = "019a3dce-2000-7000-8000-000000000002";
 const SECRET: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const TIME: &str = "2026-11-22T20:01:02.003Z";
-const DIGEST: &str = "SZwBM9eK4U9QL0d9-wgv_SVQcRUyZXc3HzhJojc6a7c";
+const AGENT_SESSION: &str = "harness/thread";
+
+fn register(creator: Value, session_kind: Value, workspace: Value, mode: &str) -> Value {
+    json!({
+        "agentSessionId": AGENT_SESSION, "workspaceId": workspace, "agentProgram": "codex",
+        "sessionKind": session_kind, "creator": creator, "mode": {"kind": mode},
+    })
+}
 
 #[test]
-fn create_requests_cover_both_kinds_and_every_creator_and_presentation() {
-    for (agent_program, creator, session_kind, expected) in [
+fn register_requests_cover_both_kinds_modes_creators_and_workspace_choices() {
+    for (creator, session_kind, workspace, mode, expected) in [
         (
-            "codex",
             json!({"kind":"routerOperator"}),
             json!({"kind":"ordinary"}),
-            ("codex", "routerOperator", "ordinary"),
+            json!(WORKSPACE),
+            "initial",
+            ("routerOperator", "ordinary", true, "initial"),
         ),
         (
-            "claude",
             json!({"kind":"session","sessionId":SESSION,"presented":{"kind":"secret","secret":SECRET}}),
             json!({"kind":"delegate","parent":SESSION}),
-            ("claude", "session/secret", "delegate"),
+            Value::Null,
+            "crashRecovery",
+            ("session/secret", "delegate", false, "crashRecovery"),
         ),
         (
-            "cursor",
             json!({"kind":"session","sessionId":SESSION,"presented":{"kind":"nothing"}}),
             json!({"kind":"ordinary"}),
-            ("cursor", "session/nothing", "ordinary"),
+            json!(WORKSPACE),
+            "initial",
+            ("session/nothing", "ordinary", true, "initial"),
         ),
     ] {
-        let wire = json!({
-            "operationId": OPERATION, "attempt": 1, "creator": creator,
-            "agentProgram": agent_program, "sessionKind": session_kind,
-        });
-        let request: CreateFleetSession = assert_case(wire);
-        let program = match request.agent_program {
-            HarnessKind::Codex => "codex",
-            HarnessKind::Claude => "claude",
-            HarnessKind::Cursor => "cursor",
-        };
+        let request: RegisterFleetSession =
+            assert_case(register(creator, session_kind, workspace, mode));
         let creator = match request.creator {
             SessionCreator::RouterOperator {} => "routerOperator",
             SessionCreator::Session {
@@ -65,28 +66,56 @@ fn create_requests_cover_both_kinds_and_every_creator_and_presentation() {
             }
         };
         let kind = match request.session_kind {
-            CreateSessionKind::Ordinary {} => "ordinary",
-            CreateSessionKind::Delegate { parent } => {
+            SessionKind::Ordinary {} => "ordinary",
+            SessionKind::Delegate { parent } => {
                 assert_eq!(parent.as_str(), SESSION);
                 "delegate"
             }
         };
-        assert_eq!((program, creator, kind), expected);
-        assert_eq!(request.operation_id.as_str(), OPERATION);
-        assert_eq!(request.attempt.get(), 1);
+        let mode = match request.mode {
+            RegisterMode::Initial {} => "initial",
+            RegisterMode::CrashRecovery {} => "crashRecovery",
+        };
+        if let Some(workspace) = &request.workspace_id {
+            assert_eq!(workspace.as_str(), WORKSPACE);
+        }
+        assert_eq!(request.agent_session_id.as_str(), AGENT_SESSION);
+        assert!(matches!(request.agent_program, HarnessKind::Codex));
+        assert_eq!(
+            (creator, kind, request.workspace_id.is_some(), mode),
+            expected
+        );
     }
 }
 
 #[test]
-fn create_agent_program_accepts_only_its_three_string_spellings() {
-    let request = json!({
-        "operationId": OPERATION, "attempt": 1, "creator": {"kind":"routerOperator"},
-        "agentProgram": "codex", "sessionKind": {"kind":"ordinary"},
-    });
+fn register_reads_an_omitted_or_null_workspace_as_none() {
+    let null = register(
+        json!({"kind":"routerOperator"}),
+        json!({"kind":"ordinary"}),
+        Value::Null,
+        "initial",
+    );
+    let mut omitted = null.clone();
+    omitted.as_object_mut().unwrap().remove("workspaceId");
+    for request in [null, omitted] {
+        let decoded: RegisterFleetSession = serde_json::from_value(request).unwrap();
+        assert_eq!(decoded.workspace_id, None);
+    }
+}
+
+#[test]
+fn register_agent_program_accepts_only_its_three_string_spellings() {
+    let request = register(
+        json!({"kind":"routerOperator"}),
+        json!({"kind":"ordinary"}),
+        json!(WORKSPACE),
+        "initial",
+    );
     for spelling in ["codex", "claude", "cursor"] {
         let mut positive = request.clone();
         positive["agentProgram"] = json!(spelling);
-        assert_case::<CreateFleetSession>(positive);
+        assert_case::<RegisterFleetSession>(positive);
     }
     for malformed in [
         json!({"codex":null}),
@@ -96,127 +125,82 @@ fn create_agent_program_accepts_only_its_three_string_spellings() {
     ] {
         let mut negative = request.clone();
         negative["agentProgram"] = malformed;
-        assert_rejected::<CreateFleetSession>(&negative);
-        assert!(serde_json::from_value::<CreateFleetSession>(negative).is_err());
-    }
-    let mut missing = request;
-    missing.as_object_mut().unwrap().remove("agentProgram");
-    assert_rejected::<CreateFleetSession>(&missing);
-}
-
-#[test]
-fn create_replies_have_every_reservation_admission_and_final_case() {
-    for (wire, tag) in [
-        (
-            json!({"result":"reserved","sessionId":SESSION,"secret":SECRET,"reservedUntil":TIME}),
-            "reserved",
-        ),
-        (json!({"result":"superseded"}), "superseded"),
-        (
-            json!({"result":"active","sessionId":SESSION,"address":address()}),
-            "active",
-        ),
-        (
-            json!({"result":"settled","settlement":settlement("abandoned", "givenUp")}),
-            "settled",
-        ),
-        (
-            json!({"result":"refused","reason":{"kind":"creatorNotAllowed"}}),
-            "refused/creatorNotAllowed",
-        ),
-        (
-            json!({"result":"refused","reason":{"kind":"parentNotValid"}}),
-            "refused/parentNotValid",
-        ),
-        (json!({"result":"conflict"}), "conflict"),
-        (json!({"result":"noSecret"}), "noSecret"),
-        (json!({"result":"noSuchSession"}), "noSuchSession"),
-        (json!({"result":"sessionEnded"}), "sessionEnded"),
-        (json!({"result":"wrongSecret"}), "wrongSecret"),
-    ] {
-        let actual = match assert_case(wire) {
-            CreateFleetSessionReply::Reserved {
-                session_id,
-                secret,
-                reserved_until,
-            } => {
-                assert_eq!(session_id.as_str(), SESSION);
-                assert_eq!(secret.expose_secret(), SECRET);
-                assert_eq!(reserved_until.as_str(), TIME);
-                "reserved"
-            }
-            CreateFleetSessionReply::Superseded {} => "superseded",
-            CreateFleetSessionReply::Active {
-                session_id,
-                address,
-            } => {
-                assert_eq!(session_id.as_str(), SESSION);
-                assert_eq!(address.machine_id.as_str(), MACHINE);
-                assert_eq!(address.session_id.as_str(), "harness/thread");
-                "active"
-            }
-            CreateFleetSessionReply::Settled { settlement } => {
-                assert_eq!(settlement_case(settlement), ("abandoned", "givenUp"));
-                "settled"
-            }
-            CreateFleetSessionReply::Refused { reason } => match reason {
-                CreateSessionRefusal::CreatorNotAllowed {} => "refused/creatorNotAllowed",
-                CreateSessionRefusal::ParentNotValid {} => "refused/parentNotValid",
-            },
-            CreateFleetSessionReply::Conflict {} => "conflict",
-            CreateFleetSessionReply::NoSecret {} => "noSecret",
-            CreateFleetSessionReply::NoSuchSession {} => "noSuchSession",
-            CreateFleetSessionReply::SessionEnded {} => "sessionEnded",
-            CreateFleetSessionReply::WrongSecret {} => "wrongSecret",
-        };
-        assert_eq!(actual, tag);
+        assert_rejected::<RegisterFleetSession>(&negative);
     }
 }
 
 #[test]
-fn bind_request_and_all_six_replies_are_closed() {
-    let request: BindFleetSession = assert_case(json!({
-        "sessionId": SESSION, "harnessSessionId": "harness/thread", "secret": SECRET,
+fn register_replies_have_every_creator_admission_and_final_case() {
+    let refusals = [
+        "workspaceRequired",
+        "workspaceNotFound",
+        "workspaceNotActive",
+        "workspaceNotAllowed",
+        "workspaceCollaborationRequired",
+        "creatorNotAllowed",
+        "parentNotValid",
+    ];
+    let mut cases = vec![
+        (
+            json!({"result":"registered","centralSessionId":SESSION,"secret":SECRET}),
+            "registered".to_owned(),
+        ),
+        (
+            json!({"result":"alreadyRegistered"}),
+            "alreadyRegistered".to_owned(),
+        ),
+        (json!({"result":"addressEnded"}), "addressEnded".to_owned()),
+        (json!({"result":"noSecret"}), "noSecret".to_owned()),
+        (
+            json!({"result":"noSuchSession"}),
+            "noSuchSession".to_owned(),
+        ),
+        (json!({"result":"sessionEnded"}), "sessionEnded".to_owned()),
+        (json!({"result":"wrongSecret"}), "wrongSecret".to_owned()),
+    ];
+    cases.extend(refusals.map(|reason| {
+        (
+            json!({"result":"refused","reason":{"kind":reason}}),
+            format!("refused/{reason}"),
+        )
     }));
-    assert_eq!(request.session_id.as_str(), SESSION);
-    assert_eq!(request.harness_session_id.as_str(), "harness/thread");
-    assert_eq!(request.secret.expose_secret(), SECRET);
-
-    for (wire, tag) in [
-        (json!({"result":"active","address":address()}), "active"),
-        (json!({"result":"wrongSecret"}), "wrongSecret"),
-        (
-            json!({"result":"alreadyBoundToDifferentId"}),
-            "alreadyBoundToDifferentId",
-        ),
-        (json!({"result":"addressTaken"}), "addressTaken"),
-        (
-            json!({"result":"settled","settlement":settlement("abandoned", "timeRanOut")}),
-            "settled",
-        ),
-        (json!({"result":"noSuchStart"}), "noSuchStart"),
-    ] {
+    for (wire, tag) in cases {
         let actual = match assert_case(wire) {
-            BindFleetSessionReply::Active { address } => {
-                assert_eq!(address.machine_id.as_str(), MACHINE);
-                assert_eq!(address.session_id.as_str(), "harness/thread");
-                "active"
+            RegisterFleetSessionReply::Registered {
+                central_session_id,
+                secret,
+            } => {
+                assert_eq!(central_session_id.as_str(), SESSION);
+                assert_eq!(secret.expose_secret(), SECRET);
+                "registered".to_owned()
             }
-            BindFleetSessionReply::WrongSecret {} => "wrongSecret",
-            BindFleetSessionReply::AlreadyBoundToDifferentId {} => "alreadyBoundToDifferentId",
-            BindFleetSessionReply::AddressTaken {} => "addressTaken",
-            BindFleetSessionReply::Settled { settlement } => {
-                assert_eq!(settlement_case(settlement), ("abandoned", "timeRanOut"));
-                "settled"
-            }
-            BindFleetSessionReply::NoSuchStart {} => "noSuchStart",
+            RegisterFleetSessionReply::AlreadyRegistered {} => "alreadyRegistered".to_owned(),
+            RegisterFleetSessionReply::AddressEnded {} => "addressEnded".to_owned(),
+            RegisterFleetSessionReply::Refused { reason } => format!(
+                "refused/{}",
+                match reason {
+                    RegisterSessionRefusal::WorkspaceRequired {} => "workspaceRequired",
+                    RegisterSessionRefusal::WorkspaceNotFound {} => "workspaceNotFound",
+                    RegisterSessionRefusal::WorkspaceNotActive {} => "workspaceNotActive",
+                    RegisterSessionRefusal::WorkspaceNotAllowed {} => "workspaceNotAllowed",
+                    RegisterSessionRefusal::WorkspaceCollaborationRequired {} => {
+                        "workspaceCollaborationRequired"
+                    }
+                    RegisterSessionRefusal::CreatorNotAllowed {} => "creatorNotAllowed",
+                    RegisterSessionRefusal::ParentNotValid {} => "parentNotValid",
+                }
+            ),
+            RegisterFleetSessionReply::NoSecret {} => "noSecret".to_owned(),
+            RegisterFleetSessionReply::NoSuchSession {} => "noSuchSession".to_owned(),
+            RegisterFleetSessionReply::SessionEnded {} => "sessionEnded".to_owned(),
+            RegisterFleetSessionReply::WrongSecret {} => "wrongSecret".to_owned(),
         };
         assert_eq!(actual, tag);
     }
 }
 
 #[test]
-fn end_requests_and_all_four_replies_are_closed() {
+fn end_requests_by_central_id_or_address_and_all_three_replies_are_closed() {
     for (target, cause, expected) in [
         (
             json!({"kind":"centralId","sessionId":SESSION}),
@@ -224,9 +208,9 @@ fn end_requests_and_all_four_replies_are_closed() {
             ("centralId", "endedForGood"),
         ),
         (
-            json!({"kind":"operationId","operationId":OPERATION,"contentsDigest":DIGEST}),
+            json!({"kind":"address","agentSessionId":AGENT_SESSION}),
             "givenUp",
-            ("operationId", "givenUp"),
+            ("address", "givenUp"),
         ),
     ] {
         let request: EndFleetSession = assert_case(json!({"target":target,"cause":{"kind":cause}}));
@@ -235,13 +219,9 @@ fn end_requests_and_all_four_replies_are_closed() {
                 assert_eq!(session_id.as_str(), SESSION);
                 "centralId"
             }
-            EndSessionTarget::OperationId {
-                operation_id,
-                contents_digest,
-            } => {
-                assert_eq!(operation_id.as_str(), OPERATION);
-                assert_eq!(contents_digest.as_str(), DIGEST);
-                "operationId"
+            EndSessionTarget::Address { agent_session_id } => {
+                assert_eq!(agent_session_id.as_str(), AGENT_SESSION);
+                "address"
             }
         };
         let cause = match request.cause {
@@ -253,142 +233,98 @@ fn end_requests_and_all_four_replies_are_closed() {
 
     for (wire, tag) in [
         (
-            json!({"result":"settled","settlement":settlement("ended", "givenUp")}),
+            json!({"result":"settled","centralSessionId":SESSION,"settlement":settlement("givenUp")}),
             "settled",
         ),
         (
-            json!({"result":"alreadySettled","settlement":settlement("ended", "endedForGood")}),
+            json!({"result":"alreadySettled","centralSessionId":SESSION,"settlement":settlement("revoked")}),
             "alreadySettled",
         ),
-        (json!({"result":"noSuchStart"}), "noSuchStart"),
-        (json!({"result":"notYoursToEnd"}), "notYoursToEnd"),
+        (json!({"result":"noSuchSession"}), "noSuchSession"),
     ] {
         let actual = match assert_case(wire) {
-            EndFleetSessionReply::Settled { settlement } => {
-                assert_eq!(new_settlement_case(settlement), ("ended", "givenUp"));
+            EndFleetSessionReply::Settled {
+                central_session_id,
+                settlement,
+            } => {
+                assert_eq!(central_session_id.as_str(), SESSION);
+                assert_eq!(settlement_cause(settlement), "givenUp");
                 "settled"
             }
-            EndFleetSessionReply::AlreadySettled { settlement } => {
-                assert_eq!(settlement_case(settlement), ("ended", "endedForGood"));
+            EndFleetSessionReply::AlreadySettled {
+                central_session_id,
+                settlement,
+            } => {
+                assert_eq!(central_session_id.as_str(), SESSION);
+                assert_eq!(settlement_cause(settlement), "revoked");
                 "alreadySettled"
             }
-            EndFleetSessionReply::NoSuchStart {} => "noSuchStart",
-            EndFleetSessionReply::NotYoursToEnd {} => "notYoursToEnd",
+            EndFleetSessionReply::NoSuchSession {} => "noSuchSession",
         };
         assert_eq!(actual, tag);
     }
 }
 
 #[test]
-fn fresh_end_and_already_settled_have_different_cause_sets() {
-    for (state, cause) in [
-        ("abandoned", "givenUp"),
-        ("ended", "givenUp"),
-        ("ended", "endedForGood"),
-    ] {
-        let wire = json!({"result":"settled","settlement":settlement(state, cause)});
-        let EndFleetSessionReply::Settled { settlement } = assert_case(wire) else {
-            panic!("expected a fresh End settlement")
-        };
-        assert_eq!(new_settlement_case(settlement), (state, cause));
+fn a_settlement_is_only_ended_and_a_router_names_only_its_own_two_causes() {
+    for cause in ["endedForGood", "givenUp", "revoked", "machineRevoked"] {
+        assert_eq!(settlement_cause(assert_case(settlement(cause))), cause);
     }
-    for (state, cause) in [
-        ("abandoned", "revoked"),
-        ("abandoned", "machineRevoked"),
-        ("abandoned", "timeRanOut"),
-        ("ended", "revoked"),
-        ("ended", "machineRevoked"),
-    ] {
-        assert_rejected::<EndFleetSessionReply>(
-            &json!({"result":"settled","settlement":settlement(state, cause)}),
-        );
-        let wire = json!({"result":"alreadySettled","settlement":settlement(state, cause)});
-        let EndFleetSessionReply::AlreadySettled { settlement } = assert_case(wire) else {
-            panic!("expected a stored settlement")
-        };
-        assert_eq!(settlement_case(settlement), (state, cause));
-    }
-}
-
-fn new_settlement_case(settlement: NewEndSettlement) -> (&'static str, &'static str) {
-    match settlement {
-        NewEndSettlement::Abandoned {
-            cause: NewAbandonmentCause::GivenUp {},
-            time,
-        } => {
-            assert_eq!(time.as_str(), TIME);
-            ("abandoned", "givenUp")
-        }
-        NewEndSettlement::Ended { cause, time } => {
-            assert_eq!(time.as_str(), TIME);
-            let cause = match cause {
-                RouterEndCause::GivenUp {} => "givenUp",
-                RouterEndCause::EndedForGood {} => "endedForGood",
-            };
-            ("ended", cause)
-        }
-    }
-}
-
-#[test]
-fn each_settlement_state_has_exactly_its_own_causes() {
-    for (state, cause) in [
-        ("abandoned", "givenUp"),
-        ("abandoned", "revoked"),
-        ("abandoned", "machineRevoked"),
-        ("abandoned", "timeRanOut"),
-        ("ended", "endedForGood"),
-        ("ended", "givenUp"),
-        ("ended", "revoked"),
-        ("ended", "machineRevoked"),
-    ] {
-        assert_eq!(
-            settlement_case(assert_case(settlement(state, cause))),
-            (state, cause)
-        );
-    }
-
+    assert_rejected::<SessionSettlement>(&settlement("timeRanOut"));
+    assert_rejected::<SessionSettlement>(
+        &json!({"state":"abandoned","cause":{"kind":"givenUp"},"time":TIME}),
+    );
     for cause in ["revoked", "machineRevoked", "timeRanOut"] {
         assert_rejected::<EndFleetSession>(&json!({
             "target": {"kind":"centralId", "sessionId": SESSION},
             "cause": {"kind": cause},
         }));
     }
-    assert_rejected::<SessionSettlement>(&settlement("ended", "timeRanOut"));
-    assert_rejected::<SessionSettlement>(&settlement("abandoned", "endedForGood"));
 }
 
-fn settlement_case(settlement: SessionSettlement) -> (&'static str, &'static str) {
-    match settlement {
-        SessionSettlement::Abandoned { cause, time } => {
-            assert_eq!(time.as_str(), TIME);
-            let cause = match cause {
-                AbandonedSessionCause::GivenUp {} => "givenUp",
-                AbandonedSessionCause::Revoked {} => "revoked",
-                AbandonedSessionCause::MachineRevoked {} => "machineRevoked",
-                AbandonedSessionCause::TimeRanOut {} => "timeRanOut",
-            };
-            ("abandoned", cause)
-        }
-        SessionSettlement::Ended { cause, time } => {
-            assert_eq!(time.as_str(), TIME);
-            let cause = match cause {
-                EndedSessionCause::EndedForGood {} => "endedForGood",
-                EndedSessionCause::GivenUp {} => "givenUp",
-                EndedSessionCause::Revoked {} => "revoked",
-                EndedSessionCause::MachineRevoked {} => "machineRevoked",
-            };
-            ("ended", cause)
-        }
+#[test]
+fn ended_since_defaults_its_cursor_and_limit_and_bounds_the_limit() {
+    let first: EndedSessionsSince = serde_json::from_value(json!({"since": TIME})).unwrap();
+    assert_eq!(first.after, None);
+    assert_eq!(first.limit.get(), 100);
+    let next: EndedSessionsSince = assert_case(json!({"since":TIME,"after":SESSION,"limit":1}));
+    assert_eq!(
+        next.after.map(|after| after.as_str().to_owned()).as_deref(),
+        Some(SESSION)
+    );
+    for limit in [0, 101] {
+        assert_rejected::<EndedSessionsSince>(&json!({"since":TIME,"limit":limit}));
+    }
+    assert_rejected::<EndedSessionsSince>(&json!({"since":TIME,"extra":true}));
+
+    let last: EndedSessionsPage = assert_case(json!({
+        "sessions": [{"centralSessionId":SESSION,"agentSessionId":AGENT_SESSION,
+            "settlement":settlement("endedForGood")}],
+        "next": null,
+    }));
+    assert_eq!(last.sessions.len(), 1);
+    assert_eq!(last.next, None);
+    let more = json!({"sessions": [], "next": {"since": TIME, "after": SESSION}});
+    let page: EndedSessionsPage = serde_json::from_value(more.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&page).unwrap(), more);
+    for cursor in [json!({"since": TIME}), json!({"after": SESSION})] {
+        assert_rejected::<EndedSessionsPage>(&json!({"sessions": [], "next": cursor}));
     }
 }
 
-fn address() -> Value {
-    json!({"machineId": MACHINE, "sessionId":"harness/thread"})
+fn settlement_cause(settlement: SessionSettlement) -> &'static str {
+    let SessionSettlement::Ended { cause, time } = settlement;
+    assert_eq!(time.as_str(), TIME);
+    match cause {
+        EndedSessionCause::EndedForGood {} => "endedForGood",
+        EndedSessionCause::GivenUp {} => "givenUp",
+        EndedSessionCause::Revoked {} => "revoked",
+        EndedSessionCause::MachineRevoked {} => "machineRevoked",
+    }
 }
 
-fn settlement(state: &str, cause: &str) -> Value {
-    json!({"state":state,"cause":{"kind":cause},"time":TIME})
+fn settlement(cause: &str) -> Value {
+    json!({"state":"ended","cause":{"kind":cause},"time":TIME})
 }
 
 fn assert_case<T: DeserializeOwned + Serialize>(wire: Value) -> T {
@@ -450,6 +386,11 @@ fn visit_record_negatives<T: DeserializeOwned>(root: &Value, pointer: &str) {
     permute(&mut positional, 0, &mut check_array);
 
     for field in fields.keys() {
+        // `after` and `limit` of an ended-since question and a register's
+        // `workspaceId` may be left out.
+        if matches!(field.as_str(), "after" | "limit" | "workspaceId") {
+            continue;
+        }
         let mut missing = fields.clone();
         missing.remove(field);
         reject_replacement(Value::Object(missing));
@@ -467,43 +408,4 @@ fn permute(values: &mut [Value], index: usize, visit: &mut impl FnMut(&[Value]))
             values.swap(index, choice);
         }
     }
-}
-
-#[test]
-fn create_canonical_contents_and_sha256_url_match_fixed_vectors() {
-    let operator: CreateFleetSession = serde_json::from_value(json!({
-        "operationId": OPERATION, "attempt": 1, "creator": {"kind":"routerOperator"},
-        "agentProgram":"codex", "sessionKind":{"kind":"ordinary"},
-    }))
-    .unwrap();
-    assert_eq!(
-        operator.canonical_contents().unwrap(),
-        br#"{"agentProgram":"codex","creatorActorId":null,"creatorKind":"routerOperator","kind":"ordinary","parentActorId":null}"#,
-    );
-    assert_eq!(operator.contents_digest().unwrap().as_str(), DIGEST);
-
-    let delegate = json!({
-        "operationId": OPERATION, "attempt": 1,
-        "creator": {"kind":"session","sessionId":SESSION,"presented":{"kind":"secret","secret":SECRET}},
-        "agentProgram":"claude", "sessionKind":{"kind":"delegate","parent":SESSION},
-    });
-    let original: CreateFleetSession = serde_json::from_value(delegate.clone()).unwrap();
-    assert_eq!(
-        original.canonical_contents().unwrap(),
-        br#"{"agentProgram":"claude","creatorActorId":"019a3dce-2000-7000-8000-000000000001","creatorKind":"session","kind":"delegate","parentActorId":"019a3dce-2000-7000-8000-000000000001"}"#,
-    );
-    assert_eq!(
-        original.contents_digest().unwrap().as_str(),
-        "WkCh-wOhVKr75qE4biFMyL8hcPP9-_Pja7paizIC-N8"
-    );
-
-    let mut repeat = delegate;
-    repeat["attempt"] = json!(2);
-    repeat["creator"]["presented"] = json!({"kind":"nothing"});
-    repeat["operationId"] = json!(MACHINE);
-    let retried: CreateFleetSession = serde_json::from_value(repeat).unwrap();
-    assert_eq!(
-        retried.contents_digest().unwrap(),
-        original.contents_digest().unwrap()
-    );
 }

@@ -23,7 +23,7 @@ mod workspace_directory;
 mod workspace_rpc;
 
 pub use central_link_protocol::session_lifecycle_rpc::{
-    BindFleetSessionRpc, CreateFleetSessionRpc, EndFleetSessionRpc,
+    EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc,
 };
 pub use central_observation::CentralObservation;
 pub use client_id::ClientId;

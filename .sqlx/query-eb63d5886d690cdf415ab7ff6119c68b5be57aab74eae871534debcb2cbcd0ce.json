@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE login_machines\nSET updated_at = updated_at\nWHERE machine_id = ?1\n  AND (\n      SELECT COUNT(*) FROM login_machine_allowances\n      WHERE machine_id = ?1 AND state = 'active'\n  ) < ?2\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "eb63d5886d690cdf415ab7ff6119c68b5be57aab74eae871534debcb2cbcd0ce"
+}

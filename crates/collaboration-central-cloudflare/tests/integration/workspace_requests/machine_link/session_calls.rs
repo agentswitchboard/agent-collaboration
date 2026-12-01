@@ -1,3 +1,4 @@
+//! Central's production session calls on the real workerd link (D57, V1, V3).
 use super::fixture::{ConnectedLink, Fixture, MACHINE_ID, OTHER_ORGANIZATION};
 use super::receipt_frames::{EnrollmentAtApply, stored_ending_batch};
 use central_link_protocol::{LinkCallRefusal, MachineLinkCloseCode};
@@ -6,11 +7,18 @@ use collaboration_central_conformance::fixture_link_reader::read_fixture_frame;
 use collaboration_central_conformance::{
     ConformanceResult as Result,
     session_link_scenarios::{
-        SessionLifecycleStage, create_bind_end, expect_create_refusal, expect_lapsed_session_call,
-        prepare_session_call, refuse_lapsed_session_call, refuse_wrong_session_target,
-        send_session_call, session_identity_records, session_mutation_records, session_records,
+        SessionLifecycleStage, end_an_unseen_address, expect_lapsed_session_call,
+        expect_register_refusal, prepare_session_call, refuse_lapsed_session_call,
+        refuse_wrong_session_target, register_end_and_ended_since, send_session_call,
+        session_identity_records, session_mutation_records, session_records,
     },
 };
+
+const STAGES: [SessionLifecycleStage; 3] = [
+    SessionLifecycleStage::Register,
+    SessionLifecycleStage::End,
+    SessionLifecycleStage::EndedSince,
+];
 
 #[tokio::test]
 async fn production_link_routes_session_lifecycle_to_workerd_organization_store() -> Result<()> {
@@ -20,15 +28,16 @@ async fn production_link_routes_session_lifecycle_to_workerd_organization_store(
         let organization_store = fixture.runtime();
         refuse_wrong_session_target(&mut link.socket, &OTHER_ORGANIZATION.to_owned().try_into()?)
             .await?;
+        end_an_unseen_address(&mut link.socket, &fixture.organization).await?;
         if !organization_store
             .read(session_records())
             .await?
             .rows
             .is_empty()
         {
-            return Err("a refused call wrote a session".into());
+            return Err("a refused call or an unseen end wrote a session".into());
         }
-        let session = create_bind_end(&mut link.socket, &fixture.organization).await?;
+        let session = register_end_and_ended_since(&mut link.socket, &fixture.organization).await?;
         let rows = organization_store.read(session_records()).await?.rows;
         let expected = vec![vec![
             SqlValue::Text(session),
@@ -45,14 +54,93 @@ async fn production_link_routes_session_lifecycle_to_workerd_organization_store(
     observed
 }
 
+/// R15 through the real enrollment ending on workerd: the replacement's first
+/// grant supersedes the original and stores its sessions ended in the same
+/// transaction, so the successor's link lists them at once, with no End sent.
+#[tokio::test]
+async fn a_superseded_enrollments_sessions_are_listed_ended_without_any_end_on_workerd()
+-> Result<()> {
+    use super::fixture::{ORGANIZATION, approve_machine, grant, receive};
+    use central_link_protocol::DataFrame;
+    use collaboration_central_conformance::{
+        session_link_scenarios::{expect_listed_machine_revoked, register_session},
+        signin_fixtures as signed,
+    };
+    use fleet_contracts::MachineTokenDecision;
+    use reqwest_websocket::RequestBuilderExt;
+
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed: Result<()> = async {
+        let mut link = ConnectedLink::open(&fixture).await?;
+        let (session, _) = register_session(
+            &mut link.socket,
+            &fixture.organization,
+            "superseded-session",
+        )
+        .await?;
+        let successor = approve_machine(
+            &fixture.host,
+            &fixture.client,
+            MACHINE_ID,
+            "019f0000-0000-7000-8000-00000000cf21",
+            signed::NOW_SECONDS,
+        )
+        .await?;
+        let MachineTokenDecision::Grant {
+            superseded: Some(ended),
+            grant_expires_at,
+            ..
+        } = grant(&fixture.host, &fixture.client, &successor).await?
+        else {
+            return Err("the replacement's grant did not supersede the original".into());
+        };
+        if ended.enrollment_id != fixture.enrollment {
+            return Err("the grant superseded another enrollment".into());
+        }
+        let rows = fixture.runtime().read(session_records()).await?.rows;
+        let stored = vec![vec![
+            SqlValue::Text(session.as_str().to_owned()),
+            SqlValue::Text("ended".into()),
+            SqlValue::Text("superseded-session".into()),
+        ]];
+        if rows != stored {
+            return Err(format!("the superseding grant did not end the session: {rows:?}").into());
+        }
+        let bearer = signed::machine_token(
+            ORGANIZATION,
+            MACHINE_ID,
+            successor.as_str(),
+            signed::NOW_SECONDS,
+            grant_expires_at.0,
+        )?;
+        let mut successor_socket = fixture
+            .client
+            .get(fixture.link_url(ORGANIZATION))
+            .bearer_auth(bearer)
+            .upgrade()
+            .send()
+            .await?
+            .into_websocket()
+            .await?;
+        if !matches!(
+            receive(&mut successor_socket).await?,
+            DataFrame::Welcome { .. }
+        ) {
+            return Err("the successor's link was not welcomed".into());
+        }
+        expect_listed_machine_revoked(&mut successor_socket, &fixture.organization, &session)
+            .await?;
+        Ok(())
+    }
+    .await;
+    fixture.close().await?;
+    observed
+}
+
 #[tokio::test]
 async fn production_link_refuses_all_session_calls_on_workerds_retained_revoked_socket()
 -> Result<()> {
-    for stage in [
-        SessionLifecycleStage::Create,
-        SessionLifecycleStage::Bind,
-        SessionLifecycleStage::End,
-    ] {
+    for stage in STAGES {
         let fixture = Fixture::with_production_dispatcher().await?;
         let observed = check_revoked_socket(&fixture, stage).await;
         fixture.close().await?;
@@ -91,11 +179,7 @@ async fn check_revoked_socket(fixture: &Fixture, stage: SessionLifecycleStage) -
 #[tokio::test]
 async fn rechecks_session_authority_after_outer_restore_on_workerd() -> Result<()> {
     for cause in [MachineLinkCloseCode::Expired, MachineLinkCloseCode::Revoked] {
-        for stage in [
-            SessionLifecycleStage::Create,
-            SessionLifecycleStage::Bind,
-            SessionLifecycleStage::End,
-        ] {
+        for stage in STAGES {
             let fixture = Fixture::with_production_dispatcher().await?;
             let observed: Result<()> = async {
                 let mut link = ConnectedLink::open(&fixture).await?;
@@ -144,7 +228,7 @@ async fn rechecks_session_authority_after_outer_restore_on_workerd() -> Result<(
 }
 
 #[tokio::test]
-async fn workerd_central_fault_rolls_back_create_and_keeps_the_link_open() -> Result<()> {
+async fn workerd_central_fault_rolls_back_register_and_keeps_the_link_open() -> Result<()> {
     let fixture = Fixture::with_production_dispatcher().await?;
     let observed: Result<()> = async {
         let mut link = ConnectedLink::open(&fixture).await?;
@@ -152,12 +236,12 @@ async fn workerd_central_fault_rolls_back_create_and_keeps_the_link_open() -> Re
         let sessions = store.read(session_mutation_records()).await?;
         let identities = store.read(session_identity_records()).await?;
         if !store
-            .control::<bool>("fail-reserved-session-reply", &true)
+            .control::<bool>("fail-registered-session-reply", &true)
             .await?
         {
             return Err("could not arm the post-write reply fault".into());
         }
-        expect_create_refusal(
+        expect_register_refusal(
             &mut link.socket,
             &fixture.organization,
             LinkCallRefusal::CentralFault,
@@ -168,7 +252,7 @@ async fn workerd_central_fault_rolls_back_create_and_keeps_the_link_open() -> Re
         {
             return Err("CentralFault left session or actor rows behind".into());
         }
-        create_bind_end(&mut link.socket, &fixture.organization).await?;
+        register_end_and_ended_since(&mut link.socket, &fixture.organization).await?;
         link.close().await
     }
     .await;

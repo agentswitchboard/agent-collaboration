@@ -320,9 +320,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         #[cfg(feature = "test-support")]
         if matches!(
             &request,
-            CentralCall::CreateFleetSession(_)
-                | CentralCall::BindFleetSession(_)
+            CentralCall::RegisterFleetSession(_)
                 | CentralCall::EndFleetSession(_)
+                | CentralCall::EndedSessionsSince(_)
         ) {
             self.execution
                 .pause_points()

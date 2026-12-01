@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT s.central_session_id,s.agent_session_id,s.settled_cause,s.settled_at FROM actor_machine_sessions s WHERE s.machine_id=? AND s.session_state='ended' AND (s.settled_at, s.central_session_id) > (?, ?) ORDER BY s.settled_at, s.central_session_id LIMIT ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "central_session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "central_session_id"
+          }
+        }
+      },
+      {
+        "name": "agent_session_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "agent_session_id"
+          }
+        }
+      },
+      {
+        "name": "settled_cause",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "settled_cause"
+          }
+        }
+      },
+      {
+        "name": "settled_at",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "settled_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "fbac99c3f9bfd21838ba856509fb534513b6d80311a86d511e02e5acea8becef"
+}

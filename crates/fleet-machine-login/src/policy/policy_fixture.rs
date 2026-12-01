@@ -64,6 +64,8 @@ pub(super) fn empty_facts() -> EnrollmentFacts {
         ),
         superseded_client: None,
         unavailable_workspaces: Vec::new(),
+        // No machine row yet, so no active allowances.
+        active_allowances: Some(0),
     }
 }
 pub(super) fn approval() -> DecideDeviceLogin {
@@ -226,11 +228,14 @@ pub(super) fn project<T>(facts: &EnrollmentFacts, plan: &Decided<T>) -> Enrollme
                             id,
                             workspace_id,
                             state,
+                            updated_at_ms: record.created_at_millis.0,
                         },
                     );
                 }
             }
-            EnrollmentChange::Record(_) => {}
+            EnrollmentChange::Record(_)
+            | EnrollmentChange::RecordUnchangedAllowance(_)
+            | EnrollmentChange::GuardAllowanceRoom { .. } => {}
         }
     }
     next.current = CurrentEnrollment::checked(next.machine.as_ref(), active).unwrap();
@@ -242,8 +247,12 @@ pub(super) fn allowance(suffix: u64, state: StoredAllowanceState) -> StoredAllow
         id: Uuid::parse_str(&id(suffix + 100)).unwrap(),
         workspace_id: workspace(suffix),
         state,
+        updated_at_ms: ALLOWANCE_UPDATED_AT_MS,
     }
 }
+
+/// The stored time every fixture allowance last changed state at.
+pub(super) const ALLOWANCE_UPDATED_AT_MS: i64 = 1_700_000_000_000;
 
 pub(super) fn active_workspaces(facts: &EnrollmentFacts) -> Vec<WorkspaceId> {
     let AllowanceInputs::Ending(pairs) = &facts.allowances else {
