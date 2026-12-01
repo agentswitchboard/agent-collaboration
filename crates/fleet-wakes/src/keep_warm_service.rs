@@ -6,7 +6,7 @@ use crate::keep_warm::{
     KeepWarmSubject, resolve_keep_warm,
 };
 use crate::keep_warm_store::KeepWarmRepository;
-use central_engine_model::Context;
+use central_engine_model::{Context, supported_time};
 use central_storage::StoreFailure;
 use fleet_identity_protocol::HarnessKind;
 use fleet_lent_transaction::OrganizationTransaction;
@@ -70,6 +70,8 @@ pub enum KeepWarmServiceError {
     /// The injected id source did not mint a UUIDv7.
     InvalidIdentifier,
     InvalidPageSize,
+    /// The injected clock reads outside the range Central can store and schedule.
+    TimeOutOfRange,
 }
 
 impl From<StoreFailure> for KeepWarmServiceError {
@@ -111,13 +113,18 @@ where
         context: &mut Context<'_>,
     ) -> Result<KeepWarmOverride, KeepWarmServiceError> {
         self.require_own_scope(&change.scope)?;
+        if !supported_time(context.now) {
+            return Err(KeepWarmServiceError::TimeOutOfRange);
+        }
         if let Some(prior) = self.repository.find(&change.scope, &change.harness).await? {
+            // A wall clock that steps back never moves the row's history backward.
+            let updated_at = context.now.max(prior.updated_at).max(prior.created_at);
             self.repository
-                .replace_policy(&prior, change.policy, context.now)
+                .replace_policy(&prior, change.policy, updated_at)
                 .await?;
             return Ok(KeepWarmOverride {
                 policy: change.policy,
-                updated_at: context.now,
+                updated_at,
                 ..prior
             });
         }

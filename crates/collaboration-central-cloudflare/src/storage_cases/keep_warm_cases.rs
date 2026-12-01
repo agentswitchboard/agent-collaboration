@@ -302,6 +302,7 @@ async fn apply_command(
             Ok(json!({ "result": "invalidIdentifier" }))
         }
         Err(KeepWarmServiceError::InvalidPageSize) => Ok(json!({ "result": "invalidPageSize" })),
+        Err(KeepWarmServiceError::TimeOutOfRange) => Ok(json!({ "result": "timeOutOfRange" })),
         Err(failure @ KeepWarmServiceError::Store(_)) => Err(KeepWarmCaseError::Service(failure)),
     }
 }

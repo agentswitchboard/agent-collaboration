@@ -48,6 +48,11 @@ impl StoredKeepWarmRow {
             ),
             _ => return Err(cadence()),
         };
+        let created_at = time(&self.created_at, "keep_warm_overrides.created_at")?;
+        let updated_at = time(&self.updated_at, "keep_warm_overrides.updated_at")?;
+        if updated_at < created_at {
+            return Err(corrupt("keep_warm_overrides.updated_at"));
+        }
         Ok(KeepWarmOverride {
             override_id: self
                 .override_id
@@ -56,8 +61,8 @@ impl StoredKeepWarmRow {
             scope,
             harness: decode_harness(&self.harness_kind)?,
             policy,
-            created_at: time(&self.created_at, "keep_warm_overrides.created_at")?,
-            updated_at: time(&self.updated_at, "keep_warm_overrides.updated_at")?,
+            created_at,
+            updated_at,
         })
     }
 }
@@ -70,8 +75,14 @@ fn cadence() -> StoreFailure {
     corrupt("keep_warm_overrides.every_minutes")
 }
 
+/// A stored time is valid only in Central's supported range and in the one
+/// canonical text it was written in, so the update guard compares like with like.
 fn time(stored: &str, column: &str) -> Result<EngineTime, StoreFailure> {
-    stored.parse().map_err(|_| corrupt(column))
+    let parsed: EngineTime = stored.parse().map_err(|_| corrupt(column))?;
+    if !central_engine_model::supported_time(parsed) || format_utc_millis(parsed) != stored {
+        return Err(corrupt(column));
+    }
+    Ok(parsed)
 }
 
 pub(crate) fn scope_kind_tag(scope: &KeepWarmScope) -> &'static str {
@@ -189,23 +200,28 @@ where
         require_one(inserted)
     }
 
-    /// Replaces the policy of the row exactly as it was read; a row changed
-    /// since then affects nothing and fails the transaction.
+    /// Replaces the policy of the row exactly as it was read: its policy and
+    /// its update time. A row changed since then, even within the same
+    /// millisecond, affects nothing and fails the transaction.
     pub(crate) async fn replace_policy(
         &mut self,
         prior: &KeepWarmOverride,
         policy: KeepWarmPolicy,
-        now: EngineTime,
+        updated_at: EngineTime,
     ) -> Result<(), StoreFailure> {
         let (enabled, every_minutes, for_hours) = policy_columns(policy);
+        let (prior_enabled, prior_every_minutes, prior_for_hours) = policy_columns(prior.policy);
         let updated = change_rows!(
             self.tx,
             "src/queries/update_keep_warm_override.sql",
             enabled,
             every_minutes,
             for_hours,
-            format_utc_millis(now),
+            format_utc_millis(updated_at),
             prior.override_id.as_str().to_owned(),
+            prior_enabled,
+            prior_every_minutes,
+            prior_for_hours,
             format_utc_millis(prior.updated_at)
         );
         require_one(updated)

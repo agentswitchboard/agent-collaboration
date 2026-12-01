@@ -5,6 +5,9 @@ use central_engine_test_support::sqlite::{database, key};
 use fleet_identity_protocol::OrganizationId;
 use sqlx::{Sqlite, SqliteConnection};
 
+#[path = "keep_warm_chronology_test.rs"]
+mod chronology;
+
 /// The organization's transaction over one SQLite connection.
 struct Lent<'a> {
     connection: &'a mut SqliteConnection,

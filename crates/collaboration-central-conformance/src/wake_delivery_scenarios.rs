@@ -179,6 +179,117 @@ pub async fn undelivered_wake_expires_after_24_hours(
     Ok(())
 }
 
+/// A receipt Central applies after the wake's deadline, before its expiry alarm runs.
+#[derive(Clone, Copy, Debug)]
+pub enum LateWakeReceipt {
+    /// Delivered, with the Mac reporting its real arrival a second before the deadline.
+    DeliveredArrivingBeforeDeadline,
+    /// Delivered, with the Mac reporting arrival at the deadline.
+    DeliveredArrivingAtDeadline,
+    Refused,
+}
+
+impl LateWakeReceipt {
+    fn kind(self, deadline_seconds: i64) -> Result<ReceiptKind> {
+        Ok(match self {
+            Self::DeliveredArrivingBeforeDeadline => ReceiptKind::Delivered {
+                arrived_at: utc(deadline_seconds - 1)?,
+            },
+            Self::DeliveredArrivingAtDeadline => ReceiptKind::Delivered {
+                arrived_at: utc(deadline_seconds)?,
+            },
+            Self::Refused => WakeReceipt::Refused.kind(utc(deadline_seconds)?),
+        })
+    }
+}
+
+/// Central's clock alone ends the 24-hour window. A receipt it applies after
+/// the deadline expires the wake in the same transaction, even when the expiry
+/// alarm has not run and whatever arrival time the Mac reports.
+pub async fn late_wake_receipt_expires_the_wake_before_its_alarm(
+    fixture: &impl ApprovalLinkFixture,
+    receipt: LateWakeReceipt,
+) -> Result<()> {
+    let (session, wake_id, message_id, deadline) = fire_offline_wake(fixture, 0x7a31).await?;
+    // The Mac reconnects a second before the deadline and is offered the wake.
+    fixture.set_wall_seconds(deadline - 1).await?;
+    let mut late = fixture.connect_without_capabilities().await?;
+    assert_eq!(
+        offered_wake(&mut late, &session, &wake_id).await?,
+        message_id
+    );
+
+    // It answers only after the deadline. Only the wall clock moves, so the
+    // expiry alarm stays pending until the receipt arrives.
+    fixture.set_wall_seconds(deadline + 1).await?;
+    assert_eq!(
+        stored_mail(fixture, &message_id).await?,
+        queued_row()?,
+        "the expiry alarm must still be pending when the late receipt arrives"
+    );
+    let first = settle(&mut late, &message_id, receipt.kind(deadline)?, 0x7a34).await?;
+    assert_eq!(first, ReceiptResult::AlreadySettled);
+    let expired = [text("cancelled"), text(EXPIRED_24_HOURS), count(0)?];
+    assert_eq!(stored_mail(fixture, &message_id).await?, expired);
+    let replayed = settle(&mut late, &message_id, receipt.kind(deadline)?, 0x7a35).await?;
+    assert_eq!(replayed, ReceiptResult::AlreadySettled);
+    assert_eq!(stored_mail(fixture, &message_id).await?, expired);
+    late.close(CloseCode::Normal, None).await?;
+
+    // Nothing is offered after the deadline: the heartbeat answers first.
+    let mut reconnected = fixture.connect_without_capabilities().await?;
+    heartbeat(&mut reconnected).await?;
+    reconnected.close(CloseCode::Normal, None).await?;
+    Ok(())
+}
+
+/// A receipt Central applies one millisecond before the deadline still settles the wake.
+pub async fn wake_receipt_before_its_deadline_is_recorded(
+    fixture: &impl ApprovalLinkFixture,
+) -> Result<()> {
+    let (session, wake_id, message_id, deadline) = fire_offline_wake(fixture, 0x7a41).await?;
+    fixture.set_wall_millis(deadline * 1000 - 1).await?;
+
+    let mut reconnected = fixture.connect_without_capabilities().await?;
+    assert_eq!(
+        offered_wake(&mut reconnected, &session, &wake_id).await?,
+        message_id
+    );
+    let arrived_at = utc(deadline - 1)?;
+    let result = settle(
+        &mut reconnected,
+        &message_id,
+        WakeReceipt::Delivered.kind(arrived_at),
+        0x7a44,
+    )
+    .await?;
+    assert_eq!(result, ReceiptResult::Recorded);
+    assert_eq!(
+        stored_mail(fixture, &message_id).await?,
+        WakeReceipt::Delivered.settled_row()?
+    );
+    heartbeat(&mut reconnected).await?;
+    reconnected.close(CloseCode::Normal, None).await?;
+    Ok(())
+}
+
+/// Sets and fires a wake while its Mac is offline. Returns the queued wake mail and its deadline in seconds.
+async fn fire_offline_wake(
+    fixture: &impl ApprovalLinkFixture,
+    key: u32,
+) -> Result<(SessionRef, WakeId, MessageId, i64)> {
+    let session = target_session(fixture)?;
+    let mut setup = fixture.connect_without_capabilities().await?;
+    register_mail_session(&mut setup, &session, key).await?;
+    let (wake_id, due) = set_wake(&mut setup, &session, key + 1, fixture.now_seconds()).await?;
+    setup.close(CloseCode::Normal, None).await?;
+    fire(fixture, due).await?;
+    let message_id = fired_wake_message(fixture, &wake_id).await?;
+    assert_eq!(stored_mail(fixture, &message_id).await?, queued_row()?);
+    let deadline = delivery_deadline(fixture, &message_id).await?;
+    Ok((session, wake_id, message_id, deadline))
+}
+
 fn target_session(fixture: &impl ApprovalLinkFixture) -> Result<SessionRef> {
     Ok(SessionRef {
         machine_id: fixture.target()?.machine_id,

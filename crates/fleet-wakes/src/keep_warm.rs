@@ -122,7 +122,7 @@ impl KeepWarmScope {
     }
 }
 
-/// An override's own id: a UUIDv7 minted when the override is first set.
+/// An override's own id: an RFC 4122 UUIDv7 minted when the override is first set.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeepWarmOverrideId(String);
 
@@ -137,7 +137,7 @@ impl TryFrom<uuid::Uuid> for KeepWarmOverrideId {
     type Error = KeepWarmIdRefusal;
 
     fn try_from(id: uuid::Uuid) -> Result<Self, Self::Error> {
-        if id.get_version_num() == 7 {
+        if id.get_version_num() == 7 && id.get_variant() == uuid::Variant::RFC4122 {
             Ok(Self(id.to_string()))
         } else {
             Err(KeepWarmIdRefusal)

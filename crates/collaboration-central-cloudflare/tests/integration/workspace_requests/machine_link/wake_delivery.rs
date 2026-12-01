@@ -3,8 +3,10 @@ use super::fixture::Fixture;
 use collaboration_central_conformance::{
     ConformanceResult as Result,
     wake_delivery_scenarios::{
-        WakeReceipt, fired_wake_is_offered_live_and_settles,
-        fired_wake_waits_for_a_reconnect_within_24_hours, undelivered_wake_expires_after_24_hours,
+        LateWakeReceipt, WakeReceipt, fired_wake_is_offered_live_and_settles,
+        fired_wake_waits_for_a_reconnect_within_24_hours,
+        late_wake_receipt_expires_the_wake_before_its_alarm,
+        undelivered_wake_expires_after_24_hours, wake_receipt_before_its_deadline_is_recorded,
     },
 };
 
@@ -37,4 +39,41 @@ async fn workerd_offers_a_queued_wake_when_the_mac_reconnects() -> Result<()> {
 #[tokio::test]
 async fn workerd_expires_an_undelivered_wake_after_24_hours() -> Result<()> {
     run(async |fixture| undelivered_wake_expires_after_24_hours(fixture).await).await
+}
+
+#[tokio::test]
+async fn workerd_expires_a_wake_whose_delivered_receipt_claims_an_earlier_arrival() -> Result<()> {
+    run(async |fixture| {
+        late_wake_receipt_expires_the_wake_before_its_alarm(
+            fixture,
+            LateWakeReceipt::DeliveredArrivingBeforeDeadline,
+        )
+        .await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn workerd_expires_a_wake_whose_delivered_receipt_arrives_at_the_deadline() -> Result<()> {
+    run(async |fixture| {
+        late_wake_receipt_expires_the_wake_before_its_alarm(
+            fixture,
+            LateWakeReceipt::DeliveredArrivingAtDeadline,
+        )
+        .await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn workerd_expires_a_wake_whose_refused_receipt_arrives_late() -> Result<()> {
+    run(async |fixture| {
+        late_wake_receipt_expires_the_wake_before_its_alarm(fixture, LateWakeReceipt::Refused).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn workerd_records_a_wake_receipt_just_before_its_deadline() -> Result<()> {
+    run(async |fixture| wake_receipt_before_its_deadline_is_recorded(fixture).await).await
 }

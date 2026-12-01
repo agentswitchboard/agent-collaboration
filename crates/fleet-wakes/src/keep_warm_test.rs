@@ -268,3 +268,28 @@ fn an_override_id_is_a_canonical_uuid_v7() {
     );
     assert!("not-an-id".parse::<KeepWarmOverrideId>().is_err());
 }
+
+#[test]
+fn an_override_id_needs_the_rfc_4122_variant_from_text_and_from_a_minted_uuid() {
+    for variant in ['8', '9', 'a', 'b'] {
+        let text = format!("019f0000-0000-7000-{variant}000-000000000042");
+        let minted = uuid::Uuid::parse_str(&text).unwrap();
+        assert!(text.parse::<KeepWarmOverrideId>().is_ok(), "{text}");
+        assert!(KeepWarmOverrideId::try_from(minted).is_ok(), "{text}");
+    }
+    // NCS (0-7), Microsoft (c-d) and future (e-f) variant nibbles.
+    for variant in ['0', '7', 'c', 'e'] {
+        let text = format!("019f0000-0000-7000-{variant}000-000000000042");
+        let minted = uuid::Uuid::parse_str(&text).unwrap();
+        assert_eq!(
+            text.parse::<KeepWarmOverrideId>(),
+            Err(KeepWarmIdRefusal),
+            "{text}"
+        );
+        assert_eq!(
+            KeepWarmOverrideId::try_from(minted),
+            Err(KeepWarmIdRefusal),
+            "{text}"
+        );
+    }
+}

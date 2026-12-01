@@ -22,7 +22,91 @@ fn system_receipt_files_fit_the_owning_schema() -> Result<(), Box<dyn std::error
         None::<String>,
         now
     );
+    let _ = system_expiry_query!(
+        check_system_update,
+        message,
+        target,
+        kind,
+        format_utc_millis(now),
+        now
+    );
     Ok(())
+}
+
+fn queued_with_deadline(deadline: Option<&str>) -> StoredSystemState {
+    StoredSystemState {
+        state: "queued".to_owned(),
+        failure_reason: None,
+        delivery_window_ends_at: deadline.map(str::to_owned),
+    }
+}
+
+#[hegel::test(test_cases = 200)]
+fn central_now_alone_closes_the_window_of_every_windowed_kind(case: hegel::TestCase) {
+    use SystemReceiptKind::{DeliveryOutcome, Notice, Wake};
+    use hegel::generators as gs;
+
+    let deadline_ms = case.draw(
+        gs::integers::<i64>()
+            .min_value(0)
+            .max_value(4_102_444_800_000),
+    );
+    let offset_ms = case.draw(
+        gs::integers::<i64>()
+            .min_value(-86_400_000)
+            .max_value(86_400_000),
+    );
+    let deadline = Timestamp::from_timestamp_millis(deadline_ms).unwrap_or_default();
+    let now = Timestamp::from_timestamp_millis(deadline_ms + offset_ms).unwrap_or_default();
+    let stored_deadline = format_utc_millis(deadline);
+    let row = queued_with_deadline(Some(&stored_deadline));
+    for kind in [Notice, DeliveryOutcome, Wake] {
+        let expected = if now >= deadline {
+            ReceiptWindow::Closed {
+                stored_deadline: stored_deadline.clone(),
+            }
+        } else {
+            ReceiptWindow::Open
+        };
+        assert_eq!(row.receipt_window(kind, now).ok(), Some(expected));
+    }
+}
+
+#[test]
+fn the_window_needs_a_canonical_stored_deadline_and_automation_has_none() {
+    use SystemReceiptKind::{Automation, DeliveryOutcome, Notice, Wake};
+
+    let now: Timestamp = "2030-01-02T00:00:00Z".parse().unwrap();
+    for kind in [Notice, DeliveryOutcome, Wake] {
+        for invalid in [
+            None,
+            Some("not a time"),
+            Some("2030-01-02T00:00:00Z"),
+            Some("2030-01-02T00:00:00.000+00:00"),
+        ] {
+            assert!(
+                queued_with_deadline(invalid)
+                    .receipt_window(kind, now)
+                    .is_err(),
+                "{invalid:?} must be corrupt"
+            );
+        }
+        assert_eq!(
+            queued_with_deadline(Some(&format_utc_millis(now)))
+                .receipt_window(kind, now)
+                .unwrap(),
+            ReceiptWindow::Closed {
+                stored_deadline: format_utc_millis(now)
+            },
+            "the window is closed at its deadline"
+        );
+    }
+    assert_eq!(
+        queued_with_deadline(None)
+            .receipt_window(Automation, now)
+            .unwrap(),
+        ReceiptWindow::Open
+    );
 }
 
 #[test]
@@ -33,6 +117,7 @@ fn stored_system_settlement_checks_refusal_and_cancelled_shapes() {
         StoredSystemState {
             state: state.to_owned(),
             failure_reason: reason.map(str::to_owned),
+            delivery_window_ends_at: None,
         }
         .decode_settlement(kind)
     };

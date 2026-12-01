@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE mail_messages SET state='cancelled', failure_reason=?, updated_at=?\nWHERE message_id=? AND target_machine_id=? AND message_kind=? AND state='queued'\n  AND failure_reason IS NULL AND delivery_window_ends_at=?\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "283bf11c6dafeb8afd15473829c9bb7e65e00fca3f73b85094df077d25f82490"
+}
