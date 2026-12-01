@@ -3840,6 +3840,26 @@
           "testTarget": "lib",
           "testSelector": "machine_event_engine::checked_attempts::tests::row_count::an_attempt_write_reporting_another_row_count_is_corrupt",
           "expectedFailureSignal": "an attempt write that reported another row count was accepted"
+        },
+        {
+          "site": "only a recording transition writes a failure",
+          "file": "crates/fleet-engine/src/machine_event_engine/checked_attempts.rs",
+          "find": "    let FailureTransition::Record(record) = after_failure(\n        prior,\n        class,\n        now,\n        RetirementThreshold::DEFAULT,\n        ids.new_id(),\n    )\n    .map_err(|_| corrupt(\"engine_work_attempts.failure_update\"))?\n    else {\n        return Ok(None);\n    };",
+          "replace": "    let record = match after_failure(\n        prior,\n        class,\n        now,\n        RetirementThreshold::DEFAULT,\n        ids.new_id(),\n    )\n    .map_err(|_| corrupt(\"engine_work_attempts.failure_update\"))?\n    {\n        FailureTransition::Record(record) => record,\n        FailureTransition::Unchanged => match prior {\n            Some(prior) => prior.clone(),\n            None => return Ok(None),\n        },\n    };",
+          "package": "fleet-engine",
+          "testTarget": "lib",
+          "testSelector": "machine_event_engine::checked_attempts::tests::decision::a_failure_the_policy_leaves_unchanged_records_nothing",
+          "expectedFailureSignal": "a failure the attempt policy left unchanged was recorded"
+        },
+        {
+          "site": "the due item is refreshed when the attempt projects one",
+          "file": "crates/fleet-engine/src/machine_event_engine/checked_attempts.rs",
+          "find": "    if let Some(change) = crate::due_change_for_attempt(subject) {",
+          "replace": "    if let Some(change) = crate::due_change_for_attempt(subject).filter(|_| false) {",
+          "package": "fleet-engine",
+          "testTarget": "lib",
+          "testSelector": "machine_event_engine::checked_attempts::tests::decision::recording_an_attempt_refreshes_the_due_item_it_projects",
+          "expectedFailureSignal": "an attempt recorded for a due item left its due time unrefreshed"
         }
       ]
     },
