@@ -57,3 +57,47 @@ async fn a_parent_call_whose_attachment_lapsed_is_refused_as_lapsed() {
         "a parent call whose attachment lapsed was applied: {lapsed:?}"
     );
 }
+
+#[tokio::test]
+async fn a_parent_call_whose_session_proof_is_not_accepted_is_refused() {
+    // Arrange: a live attachment, naming a session the store does not hold.
+    let store = CompositionStore::open().await;
+    let machine = store.machine().await;
+    let mut loan = store.loan().await;
+    let call = ParentApprovalCall {
+        target: ApprovalServiceTarget {
+            organization_id: organization(),
+        },
+        session: "019ac19f-aa00-7000-8000-00000000a1a1".parse().unwrap(),
+        secret: SessionSecret::from_bytes(&[8; 32]),
+        operation: ParentApprovalOperation::List(ListApprovalsForSessionRequest { cursor: None }),
+    };
+
+    // Act
+    let refused = within_commit(|scope| {
+        Box::pin(async move {
+            apply_parent(
+                &mut loan,
+                scope,
+                machine,
+                call,
+                Arc::new(FixedClock(ATTACHMENT_EXPIRES_MS - 1)),
+                Arc::new(CountingIds::default()),
+            )
+            .await
+            .map(|applied| {
+                matches!(
+                    applied,
+                    ParentPendingApply::Refused(LinkCallRefusal::SessionProofNotAccepted)
+                )
+            })
+        })
+    })
+    .await;
+
+    // Assert
+    assert!(
+        matches!(refused, Ok(true)),
+        "a parent call whose session proof was not accepted was answered: {refused:?}"
+    );
+}

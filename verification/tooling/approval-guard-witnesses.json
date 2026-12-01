@@ -4084,6 +4084,16 @@
           "testTarget": "lib",
           "testSelector": "parent_session_dispatch::tests::a_parent_call_whose_attachment_lapsed_is_refused_as_lapsed",
           "expectedFailureSignal": "a parent call whose attachment lapsed was applied"
+        },
+        {
+          "site": "live-session admission refusal",
+          "file": "crates/central-link-call-composition/src/parent_session_dispatch.rs",
+          "find": "        else {\n            return Ok(ParentPendingApply::Refused(\n                LinkCallRefusal::SessionProofNotAccepted,\n            ));\n        };",
+          "replace": "        else {\n            return Ok(ParentPendingApply::PersonRequired);\n        };",
+          "package": "central-link-call-composition",
+          "testTarget": "lib",
+          "testSelector": "parent_session_dispatch::tests::a_parent_call_whose_session_proof_is_not_accepted_is_refused",
+          "expectedFailureSignal": "a parent call whose session proof was not accepted was answered"
         }
       ]
     },
