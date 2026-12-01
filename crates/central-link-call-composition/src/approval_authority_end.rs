@@ -128,7 +128,7 @@ where
         let body = request.into_body();
         let correlation = EndFleetSessionRpc::reply_context(&body);
         let now = EngineTime::from_timestamp_millis(sampled.unix_millis())
-            .ok_or_else(|| corrupt("actor_sessions.applying_at"))?;
+            .ok_or_else(|| corrupt("actor_machine_sessions.applying_at"))?;
         let mut session_ids = ApprovalApplyingIds(ids.as_ref());
         let mut context = Context {
             now,
@@ -142,14 +142,13 @@ where
                 SessionServiceError::SecretUnavailable
                 | SessionServiceError::TimeOutOfRange
                 | SessionServiceError::InvalidSessionId
-                | SessionServiceError::InvalidCreateContents
-                | SessionServiceError::Machine(_) => corrupt("actor_sessions.end"),
+                | SessionServiceError::Machine(_) => corrupt("actor_machine_sessions.end"),
             })?;
         let SessionCallOutcome::Answered(end) = end else {
             return Ok(PendingSessionEnd::Refused(LinkCallRefusal::CentralFault));
         };
         let checked = EndFleetSessionRpc::check_reply(correlation, end.reply)
-            .map_err(|_| corrupt("actor_sessions.end_reply"))?;
+            .map_err(|_| corrupt("actor_machine_sessions.end_reply"))?;
         let clock = ApprovalApplyingClock(
             crate::approval_applying_time::observe_applying_time(loan, sampled).await?,
         );

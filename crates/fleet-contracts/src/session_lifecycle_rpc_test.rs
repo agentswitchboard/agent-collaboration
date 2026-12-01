@@ -1,7 +1,7 @@
-use crate::{BindFleetSessionRpc, CreateFleetSessionRpc, EndFleetSessionRpc};
+use crate::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc};
 use fleet_identity_protocol::{
-    BindFleetSession, BindFleetSessionReply, CreateFleetSession, CreateFleetSessionReply,
-    EndFleetSession, EndFleetSessionReply, OrganizationId,
+    EndFleetSession, EndFleetSessionReply, EndedSessionsPage, EndedSessionsSince, OrganizationId,
+    RegisterFleetSession, RegisterFleetSessionReply,
 };
 use fleet_rpc::{Envelope, Rpc};
 use serde::{Serialize, de::DeserializeOwned};
@@ -15,35 +15,38 @@ where
 
 #[test]
 fn every_session_lifecycle_call_has_its_own_organization_rpc() {
-    require_organization_rpc::<CreateFleetSessionRpc, CreateFleetSession, CreateFleetSessionReply>(
-    );
-    require_organization_rpc::<BindFleetSessionRpc, BindFleetSession, BindFleetSessionReply>();
+    require_organization_rpc::<
+        RegisterFleetSessionRpc,
+        RegisterFleetSession,
+        RegisterFleetSessionReply,
+    >();
     require_organization_rpc::<EndFleetSessionRpc, EndFleetSession, EndFleetSessionReply>();
+    require_organization_rpc::<EndedSessionsSinceRpc, EndedSessionsSince, EndedSessionsPage>();
 }
 
 #[test]
 fn every_session_request_and_reply_uses_a_named_organization_envelope() {
     let session = "019a3dce-2000-7000-8000-000000000001";
-    let operation = "019a3dce-2000-7000-8000-000000000002";
-    let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let workspace = "019a3dce-2000-7000-8000-000000000002";
 
-    check_rpc::<CreateFleetSessionRpc>(
+    check_rpc::<RegisterFleetSessionRpc>(
         json!({
-            "operationId": operation,
-            "attempt": 1,
-            "creator": {"kind":"routerOperator"},
+            "agentSessionId": "harness/thread",
+            "workspaceId": workspace,
             "agentProgram": "codex",
             "sessionKind": {"kind":"ordinary"},
+            "creator": {"kind":"routerOperator"},
+            "mode": {"kind":"initial"},
         }),
-        json!({"result": "superseded"}),
-    );
-    check_rpc::<BindFleetSessionRpc>(
-        json!({"sessionId":session,"harnessSessionId":"harness/thread","secret":secret}),
-        json!({"result": "wrongSecret"}),
+        json!({"result": "alreadyRegistered"}),
     );
     check_rpc::<EndFleetSessionRpc>(
         json!({"target":{"kind":"centralId","sessionId":session},"cause":{"kind":"givenUp"}}),
-        json!({"result": "noSuchStart"}),
+        json!({"result": "noSuchSession"}),
+    );
+    check_rpc::<EndedSessionsSinceRpc>(
+        json!({"since":"2026-11-22T20:01:02.003Z","after":session,"limit":10}),
+        json!({"sessions": [], "next": null}),
     );
 }
 

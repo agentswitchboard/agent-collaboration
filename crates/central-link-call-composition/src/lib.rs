@@ -38,6 +38,6 @@ pub use organization_loan::{
 };
 
 #[cfg(feature = "test-support")]
-pub use apply_failure::inject_reserved_reply_fault;
+pub use apply_failure::inject_registered_reply_fault;
 
 pub use fleet_approvals::CommittedApprovalNotice;

@@ -4,7 +4,7 @@ use central_link_protocol::{
     LinkCallRefusal, TypedCallResult, session_lifecycle_rpc::EndFleetSessionRpc,
 };
 use central_storage::{SqlValue, Statement};
-use fleet_identity_protocol::{EndFleetSessionReply, NewEndSettlement};
+use fleet_identity_protocol::EndFleetSessionReply;
 
 use super::{ApprovalLinkFixture, Chain, ParentSetup, Result, heartbeat, text};
 use crate::{
@@ -49,12 +49,7 @@ pub async fn session_end_and_approval_rollback(fixture: &impl ApprovalLinkFixtur
         .await?,
         &target.organization_id,
     )?;
-    assert!(matches!(
-        retried,
-        EndFleetSessionReply::Settled {
-            settlement: NewEndSettlement::Ended { .. }
-        }
-    ));
+    assert!(matches!(retried, EndFleetSessionReply::Settled { .. }));
     let (_, ending) = next_ending(&mut setup.socket, target).await?;
     assert_eq!(ending.request_id(), setup.approval.request_id());
     assert_eq!(
@@ -149,7 +144,7 @@ async fn session_snapshot(
     approval: &Raise,
 ) -> Result<Vec<Vec<SqlValue>>> {
     let result = fixture.read(Statement {
-        sql: "SELECT s.session_state,s.settled_at,s.updated_at,a.record_state,a.ending_json,a.delivery_state,a.updated_at,(SELECT COUNT(*) FROM engine_due_entries d WHERE d.work_kind='approval_request' AND d.subject_key=a.approval_row_id) AS pending_due FROM actor_sessions s,approval_requests a WHERE s.actor_id=? AND a.request_id=?",
+        sql: "SELECT s.session_state,s.settled_at,s.updated_at,a.record_state,a.ending_json,a.delivery_state,a.updated_at,(SELECT COUNT(*) FROM engine_due_entries d WHERE d.work_kind='approval_request' AND d.subject_key=a.approval_row_id) AS pending_due FROM actor_machine_sessions s,approval_requests a WHERE s.central_session_id=? AND a.request_id=?",
         args: vec![text(session), text(approval.request_id().as_str())],
     }).await?;
     if result.rows.len() != 1 {

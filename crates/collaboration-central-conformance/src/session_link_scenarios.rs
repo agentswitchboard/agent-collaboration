@@ -1,16 +1,16 @@
-//! Shared socket scenarios for Central's production session-call dispatcher.
+//! Shared socket scenarios for Central's production session calls (D57).
 use crate::ConformanceResult as Result;
 use crate::fixture_link_reader::read_fixture_frame;
 use central_link_protocol::{
     CentralCallReply, CentralLinkRpc, CorrelationId, DataFrame, FrameDirection, LinkCallRefusal,
     LinkFrame, MachineLinkCloseCode, TypedCallResult, decode_text, encode_text,
-    session_lifecycle_rpc::{BindFleetSessionRpc, CreateFleetSessionRpc, EndFleetSessionRpc},
+    session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
 };
-use central_storage::Statement;
+use central_storage::{GuardedStatement, RowExpectation, SqlValue, Statement, StatementBatch};
 use fleet_identity_protocol::{
-    BindFleetSession, BindFleetSessionReply, CreateFleetSession, CreateFleetSessionReply,
-    CreateSessionKind, EndFleetSession, EndFleetSessionReply, EndSessionTarget, NewEndSettlement,
-    OrganizationId, RouterEndCause, SessionCreator, SessionSecret,
+    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSessionCause, EndedSessionsSince,
+    OrganizationId, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, RouterEndCause,
+    SessionCreator, SessionKind, SessionSecret, SessionSettlement,
 };
 use fleet_rpc::Envelope;
 use futures_util::SinkExt;
@@ -18,12 +18,66 @@ use reqwest_websocket::{Message, WebSocket};
 use workspace_ids::CentralSessionId;
 
 const CORRELATION: &str = "019f0000-0000-7000-8000-000000005301";
-const OPERATION: &str = "019f0000-0000-7000-8000-000000005302";
-const HARNESS: &str = "typed-session-test";
+const AGENT_SESSION: &str = "typed-session-test";
+
+/// The workspace a session fixture's machine may use, so its sessions can
+/// register (R48). Hosts insert it with [`session_workspace_batch`] once the
+/// machine is enrolled.
+pub const SESSION_WORKSPACE: &str = "019f0000-0000-7000-8000-00000000c5f0";
+const SESSION_WORKSPACE_SEEDED_AT: &str = "2030-03-17T17:46:40.000Z";
+
+/// The directory row of [`SESSION_WORKSPACE`] and the enrolled `machine_id`'s
+/// active allowance to use it.
+pub fn session_workspace_batch(machine_id: &str) -> StatementBatch {
+    let text = |value: &str| SqlValue::Text(value.to_owned());
+    StatementBatch {
+        statements: vec![
+            GuardedStatement {
+                statement: Statement {
+                    sql: "INSERT INTO directory_workspaces (workspace_id,name,state,created_at,updated_at) VALUES (?,'Fixture session workspace','active',?,?)",
+                    args: vec![
+                        text(SESSION_WORKSPACE),
+                        text(SESSION_WORKSPACE_SEEDED_AT),
+                        text(SESSION_WORKSPACE_SEEDED_AT),
+                    ],
+                },
+                expect: RowExpectation::Exactly(1),
+            },
+            session_workspace_allowance(machine_id),
+        ],
+        alarm: central_storage::AlarmUpdate::Unchanged,
+    }
+}
+
+/// Another enrolled machine may use [`SESSION_WORKSPACE`] too, once
+/// [`session_workspace_batch`] has created it.
+pub fn session_workspace_allowance_batch(machine_id: &str) -> StatementBatch {
+    StatementBatch {
+        statements: vec![session_workspace_allowance(machine_id)],
+        alarm: central_storage::AlarmUpdate::Unchanged,
+    }
+}
+
+/// The allowance id is derived from the machine, as the shared allowance
+/// fixture derives it, so each machine's row is distinct and repeatable.
+fn session_workspace_allowance(machine_id: &str) -> GuardedStatement {
+    let text = |value: &str| SqlValue::Text(value.to_owned());
+    GuardedStatement {
+        statement: Statement {
+            sql: "INSERT INTO login_machine_allowances (allowance_id,machine_id,workspace_id,state,change_request_id,change_origin,created_at,updated_at) VALUES (substr(?1,25,8)||'-'||substr(?1,33,4)||'-7000-8000-'||substr(?2,25,12),?1,?2,'active','verification-seed','automatic',?3,?3) ON CONFLICT (machine_id,workspace_id) DO UPDATE SET state='active'",
+            args: vec![
+                text(machine_id),
+                text(SESSION_WORKSPACE),
+                text(SESSION_WORKSPACE_SEEDED_AT),
+            ],
+        },
+        expect: RowExpectation::Exactly(1),
+    }
+}
 
 pub fn session_records() -> Statement {
     Statement {
-        sql: "SELECT actor_id, session_state, harness_session_id FROM actor_sessions ORDER BY actor_id",
+        sql: "SELECT central_session_id, session_state, agent_session_id FROM actor_machine_sessions ORDER BY central_session_id",
         args: vec![],
     }
 }
@@ -31,89 +85,132 @@ pub fn session_records() -> Statement {
 /// Full persisted fields let refusal tests detect writes that leave the state tag alone.
 pub fn session_mutation_records() -> Statement {
     Statement {
-        sql: "SELECT * FROM actor_sessions ORDER BY actor_id",
+        sql: "SELECT * FROM actor_machine_sessions ORDER BY central_session_id",
         args: vec![],
     }
 }
 
-/// Every stage uses the value returned by the preceding call from the owning store.
-pub async fn create_bind_end(
+pub fn session_identity_records() -> Statement {
+    Statement {
+        sql: "SELECT * FROM actor_identities ORDER BY actor_id",
+        args: vec![],
+    }
+}
+
+/// Register, end by address, repeat the end, and ask what ended: every stage
+/// reads the value the preceding call returned from the owning store.
+pub async fn register_end_and_ended_since(
     socket: &mut WebSocket,
     organization: &OrganizationId,
 ) -> Result<String> {
-    let (session_id, secret) = reserve(socket, organization).await?;
-    bind(socket, organization, session_id.clone(), secret).await?;
-    let actual = call::<EndFleetSessionRpc>(socket, organization, end(session_id.clone())).await?;
+    let (session_id, _) = register_session(socket, organization, AGENT_SESSION).await?;
+    let again =
+        call::<RegisterFleetSessionRpc>(socket, organization, register(AGENT_SESSION)?).await?;
+    if answer::<RegisterFleetSessionRpc>(again, organization)?
+        != (RegisterFleetSessionReply::AlreadyRegistered {})
+    {
+        return Err("a second Initial register of the address was not refused".into());
+    }
+    let ended =
+        call::<EndFleetSessionRpc>(socket, organization, end_address(AGENT_SESSION)?).await?;
+    let EndFleetSessionReply::Settled {
+        central_session_id,
+        settlement:
+            SessionSettlement::Ended {
+                cause: EndedSessionCause::EndedForGood {},
+                time,
+            },
+    } = answer::<EndFleetSessionRpc>(ended, organization)?
+    else {
+        return Err("End did not settle the registered session with its cause".into());
+    };
+    if central_session_id != session_id {
+        return Err("End by address settled another session".into());
+    }
+    let repeat = call::<EndFleetSessionRpc>(socket, organization, end(session_id.clone())).await?;
     if !matches!(
-        answer::<EndFleetSessionRpc>(actual, organization)?,
-        EndFleetSessionReply::Settled {
-            settlement: NewEndSettlement::Ended {
-                cause: RouterEndCause::EndedForGood {},
-                ..
-            }
-        }
+        answer::<EndFleetSessionRpc>(repeat, organization)?,
+        EndFleetSessionReply::AlreadySettled { settlement: SessionSettlement::Ended { time: ref again, .. }, .. }
+            if again == &time
     ) {
-        return Err("End did not settle the active session with its requested cause".into());
+        return Err("a repeated End did not return the stored settlement".into());
+    }
+    let page = call::<EndedSessionsSinceRpc>(
+        socket,
+        organization,
+        EndedSessionsSince {
+            since: time,
+            after: None,
+            limit: Default::default(),
+        },
+    )
+    .await?;
+    let page = answer::<EndedSessionsSinceRpc>(page, organization)?;
+    if page.next.is_some()
+        || !matches!(page.sessions.as_slice(), [ended]
+            if ended.central_session_id == session_id
+                && ended.agent_session_id.as_str() == AGENT_SESSION)
+    {
+        return Err("ended-since did not list exactly the ended session".into());
     }
     Ok(session_id.as_str().to_owned())
 }
 
-async fn reserve(
+/// An end for an address central never registered writes nothing (D103 B).
+pub async fn end_an_unseen_address(
     socket: &mut WebSocket,
     organization: &OrganizationId,
-) -> Result<(CentralSessionId, SessionSecret)> {
-    let created = call::<CreateFleetSessionRpc>(socket, organization, create()?).await?;
-    let CreateFleetSessionReply::Reserved {
-        session_id, secret, ..
-    } = answer::<CreateFleetSessionRpc>(created, organization)?
-    else {
-        return Err("Create did not reserve a session".into());
-    };
-    Ok((session_id, secret))
-}
-
-async fn bind(
-    socket: &mut WebSocket,
-    organization: &OrganizationId,
-    session_id: CentralSessionId,
-    secret: SessionSecret,
 ) -> Result<()> {
-    let actual = call::<BindFleetSessionRpc>(
-        socket,
-        organization,
-        BindFleetSession {
-            session_id,
-            harness_session_id: HARNESS.parse()?,
-            secret,
-        },
-    )
-    .await?;
-    let BindFleetSessionReply::Active { address } =
-        answer::<BindFleetSessionRpc>(actual, organization)?
-    else {
-        return Err("Bind did not activate the reserved session".into());
-    };
-    if address.session_id.as_str() != HARNESS {
-        return Err("Bind returned a different harness address".into());
+    let ended =
+        call::<EndFleetSessionRpc>(socket, organization, end_address("never-seen")?).await?;
+    if answer::<EndFleetSessionRpc>(ended, organization)?
+        != (EndFleetSessionReply::NoSuchSession {})
+    {
+        return Err("End of an unseen address did not answer NoSuchSession".into());
     }
     Ok(())
+}
+
+pub async fn register_session(
+    socket: &mut WebSocket,
+    organization: &OrganizationId,
+    agent_session: &str,
+) -> Result<(CentralSessionId, SessionSecret)> {
+    let registered =
+        call::<RegisterFleetSessionRpc>(socket, organization, register(agent_session)?).await?;
+    let RegisterFleetSessionReply::Registered {
+        central_session_id,
+        secret,
+    } = answer::<RegisterFleetSessionRpc>(registered, organization)?
+    else {
+        return Err("Register did not register the session".into());
+    };
+    Ok((central_session_id, secret))
 }
 
 pub async fn refuse_wrong_session_target(
     socket: &mut WebSocket,
     wrong_target: &OrganizationId,
 ) -> Result<()> {
-    let wrong = call::<CreateFleetSessionRpc>(socket, wrong_target, create()?).await?;
+    let wrong =
+        call::<RegisterFleetSessionRpc>(socket, wrong_target, register(AGENT_SESSION)?).await?;
     expect_refusal(wrong, LinkCallRefusal::WrongTarget)
 }
 
 pub enum SessionLinkCall {
-    Create,
-    Bind(BindFleetSession),
+    Register,
     End(EndFleetSession),
+    EndedSince,
 }
 
-/// Prepare calls that could change the organization store if a revoked socket
+#[derive(Clone, Copy)]
+pub enum SessionLifecycleStage {
+    Register,
+    End,
+    EndedSince,
+}
+
+/// Prepare calls that could reach the organization store if a revoked socket
 /// were allowed to reach the service.
 pub async fn prepare_session_call(
     socket: &mut WebSocket,
@@ -121,28 +218,13 @@ pub async fn prepare_session_call(
     operation: SessionLifecycleStage,
 ) -> Result<SessionLinkCall> {
     match operation {
-        SessionLifecycleStage::Create => Ok(SessionLinkCall::Create),
-        SessionLifecycleStage::Bind => {
-            let (session_id, secret) = reserve(socket, organization).await?;
-            Ok(SessionLinkCall::Bind(BindFleetSession {
-                session_id,
-                harness_session_id: HARNESS.parse()?,
-                secret,
-            }))
-        }
+        SessionLifecycleStage::Register => Ok(SessionLinkCall::Register),
         SessionLifecycleStage::End => {
-            let (session_id, secret) = reserve(socket, organization).await?;
-            bind(socket, organization, session_id.clone(), secret).await?;
+            let (session_id, _) = register_session(socket, organization, AGENT_SESSION).await?;
             Ok(SessionLinkCall::End(end(session_id)))
         }
+        SessionLifecycleStage::EndedSince => Ok(SessionLinkCall::EndedSince),
     }
-}
-
-#[derive(Clone, Copy)]
-pub enum SessionLifecycleStage {
-    Create,
-    Bind,
-    End,
 }
 
 pub async fn refuse_lapsed_session_call(
@@ -160,14 +242,24 @@ pub async fn send_session_call(
     lifecycle_call: SessionLinkCall,
 ) -> Result<CorrelationId> {
     match lifecycle_call {
-        SessionLinkCall::Create => {
-            send_call::<CreateFleetSessionRpc>(socket, organization, create()?).await
-        }
-        SessionLinkCall::Bind(body) => {
-            send_call::<BindFleetSessionRpc>(socket, organization, body).await
+        SessionLinkCall::Register => {
+            send_call::<RegisterFleetSessionRpc>(socket, organization, register(AGENT_SESSION)?)
+                .await
         }
         SessionLinkCall::End(body) => {
             send_call::<EndFleetSessionRpc>(socket, organization, body).await
+        }
+        SessionLinkCall::EndedSince => {
+            send_call::<EndedSessionsSinceRpc>(
+                socket,
+                organization,
+                EndedSessionsSince {
+                    since: "2030-03-17T17:46:40.000Z".to_owned().try_into()?,
+                    after: None,
+                    limit: Default::default(),
+                },
+            )
+            .await
         }
     }
 }
@@ -189,31 +281,26 @@ pub async fn expect_lapsed_session_call(
     Ok(())
 }
 
-pub async fn expect_create_refusal(
+pub async fn expect_register_refusal(
     socket: &mut WebSocket,
     organization: &OrganizationId,
     reason: LinkCallRefusal,
 ) -> Result<()> {
     expect_refusal(
-        call::<CreateFleetSessionRpc>(socket, organization, create()?).await?,
+        call::<RegisterFleetSessionRpc>(socket, organization, register(AGENT_SESSION)?).await?,
         reason,
     )
 }
 
-pub fn session_identity_records() -> Statement {
-    Statement {
-        sql: "SELECT * FROM actor_identities ORDER BY actor_id",
-        args: vec![],
-    }
-}
-
-fn create() -> Result<CreateFleetSession> {
-    Ok(CreateFleetSession {
-        operation_id: OPERATION.parse()?,
-        attempt: 1_u64.try_into()?,
-        creator: SessionCreator::RouterOperator {},
+/// The operator's Initial register of an ordinary session in [`SESSION_WORKSPACE`].
+pub fn register(agent_session: &str) -> Result<RegisterFleetSession> {
+    Ok(RegisterFleetSession {
+        agent_session_id: agent_session.parse()?,
+        workspace_id: Some(SESSION_WORKSPACE.parse()?),
         agent_program: fleet_identity_protocol::HarnessKind::Codex,
-        session_kind: CreateSessionKind::Ordinary {},
+        session_kind: SessionKind::Ordinary {},
+        creator: SessionCreator::RouterOperator {},
+        mode: RegisterMode::Initial {},
     })
 }
 
@@ -222,6 +309,15 @@ pub(crate) fn end(session_id: CentralSessionId) -> EndFleetSession {
         target: EndSessionTarget::CentralId { session_id },
         cause: RouterEndCause::EndedForGood {},
     }
+}
+
+fn end_address(agent_session: &str) -> Result<EndFleetSession> {
+    Ok(EndFleetSession {
+        target: EndSessionTarget::Address {
+            agent_session_id: agent_session.parse()?,
+        },
+        cause: RouterEndCause::EndedForGood {},
+    })
 }
 
 pub(crate) async fn call<R: CentralLinkRpc<Target = OrganizationId>>(

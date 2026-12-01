@@ -4,17 +4,15 @@ use central_link_call_composition::{
     OrganizationLinkDispatcher, OrganizationSessionTransactions, SessionApplyFailure,
     SessionWiringFault,
 };
-use central_link_protocol::{CentralLinkRpc, session_lifecycle_rpc::CreateFleetSessionRpc};
+use central_link_protocol::{CentralLinkRpc, session_lifecycle_rpc::RegisterFleetSessionRpc};
 use central_storage::{CorruptReason, StoreFailure};
 use collaboration_central_conformance::{
     ConformanceResult as Result,
-    session_link_scenarios::{session_identity_records, session_mutation_records},
+    session_link_scenarios::{self, session_identity_records, session_mutation_records},
     signin_fixtures as signed,
 };
 use collaboration_central_core::{CentralLinkDispatcher, recheck_lent_link_authority};
-use fleet_identity_protocol::{
-    CreateFleetSession, CreateSessionKind, HarnessKind, OrganizationId, SessionCreator,
-};
+use fleet_identity_protocol::OrganizationId;
 use fleet_runtime::ClockIds;
 use fleet_runtime_ports::{Clock, SyncTime};
 use router_clock::ManualClock;
@@ -132,15 +130,9 @@ async fn reject_foreign_executor(fixture: &MachineLinkFixture) -> Result<()> {
         Arc::new(ClockIds::new(clock)),
         fill_session_secret,
     );
-    let call = CreateFleetSessionRpc::request(fleet_rpc::Envelope {
+    let call = RegisterFleetSessionRpc::request(fleet_rpc::Envelope {
         target: admitted_organization,
-        body: CreateFleetSession {
-            operation_id: "019f0000-0000-7000-8000-0000000053b1".parse()?,
-            attempt: 1_u64.try_into()?,
-            creator: SessionCreator::RouterOperator {},
-            agent_program: HarnessKind::Codex,
-            session_kind: CreateSessionKind::Ordinary {},
-        },
+        body: session_link_scenarios::register("foreign-store-session")?,
     });
     let result = dispatcher
         .dispatch(

@@ -1,8 +1,8 @@
 //! Keep the manually chosen public wire roots and the generated types in sync.
 
 use fleet_identity_protocol::{
-    BindFleetSession, BindFleetSessionReply, CreateFleetSession, CreateFleetSessionReply,
-    EndFleetSession, EndFleetSessionReply,
+    EndFleetSession, EndFleetSessionReply, EndedSessionsPage, EndedSessionsSince,
+    RegisterFleetSession, RegisterFleetSessionReply,
 };
 use specta::Types;
 use std::{fs, path::Path};
@@ -10,12 +10,12 @@ use std::{fs, path::Path};
 #[test]
 fn session_lifecycle_types_match_generated_typescript() {
     let roots = Types::default()
-        .register::<CreateFleetSession>()
-        .register::<CreateFleetSessionReply>()
-        .register::<BindFleetSession>()
-        .register::<BindFleetSessionReply>()
+        .register::<RegisterFleetSession>()
+        .register::<RegisterFleetSessionReply>()
         .register::<EndFleetSession>()
-        .register::<EndFleetSessionReply>();
+        .register::<EndFleetSessionReply>()
+        .register::<EndedSessionsSince>()
+        .register::<EndedSessionsPage>();
     let exported = specta_typescript::Typescript::default()
         .export(&roots, specta_serde::PhasesFormat)
         .expect("export session lifecycle wire types");

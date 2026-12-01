@@ -5,7 +5,9 @@ use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
     StatementBatch,
 };
-use collaboration_central_conformance::{ConformanceResult as Result, signin_fixtures as signed};
+use collaboration_central_conformance::{
+    ConformanceResult as Result, session_link_scenarios, signin_fixtures as signed,
+};
 use router_clock::RuntimeClock;
 use serde_json::json;
 use workspace_ids::WorkspaceId;
@@ -93,6 +95,23 @@ impl MachineLinkFixture {
         {
             BatchOutcome::Applied { .. } => Ok(()),
             other => Err(format!("the workspace allowance was not applied: {other:?}").into()),
+        }
+    }
+
+    /// Lets another enrolled `machine_id` register sessions in the session
+    /// workspace a [`super::start_session_link_fixture`] created (R48).
+    pub async fn allow_session_workspace(&self, machine_id: &str) -> Result<()> {
+        let runtime = self.host.central(&self.organization_id).await?;
+        match runtime
+            .runtime()
+            .statement_host()
+            .run_batch(session_link_scenarios::session_workspace_allowance_batch(
+                machine_id,
+            ))
+            .await?
+        {
+            BatchOutcome::Applied { .. } => Ok(()),
+            other => Err(format!("the session workspace was not allowed: {other:?}").into()),
         }
     }
 }

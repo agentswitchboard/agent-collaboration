@@ -18,8 +18,8 @@ impl ObjectStorage {
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
-    pub fn fail_next_reserved_session_reply(&self) {
-        self.fail_reserved_session_reply
+    pub fn fail_next_registered_session_reply(&self) {
+        self.fail_registered_session_reply
             .store(true, std::sync::atomic::Ordering::Release);
     }
 }
@@ -60,8 +60,8 @@ impl OrganizationSessionTransactions for NativeSessionTransactions {
                     Err(failure) => Err(failure.into()),
                 };
                 #[cfg(feature = "test-support")]
-                let result = central_link_call_composition::inject_reserved_reply_fault(
-                    &self.storage.fail_reserved_session_reply,
+                let result = central_link_call_composition::inject_registered_reply_fault(
+                    &self.storage.fail_registered_session_reply,
                     result,
                 );
                 Ok(result.map_or_else(ControlFlow::Break, ControlFlow::Continue))

@@ -1,167 +1,184 @@
 //! Check the parts of a session reply that the originating request determines.
+//! A reply that fails its check is not an answer to that request.
 
 use crate::{
-    CreateFleetSession, CreateFleetSessionReply, CreateSessionKind, CreateSessionRefusal,
-    EndFleetSession, EndFleetSessionReply, EndSessionTarget, NewAbandonmentCause, NewEndSettlement,
-    PresentedSessionSecret, RouterEndCause, SessionCreator, SessionSettlement, SessionTime,
+    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSessionCause,
+    PresentedSessionSecret, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode,
+    RegisterSessionRefusal, SessionCreator, SessionKind, SessionSettlement,
 };
+use workspace_ids::CentralSessionId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SessionReplyMismatch {
-    #[error("only a session creator can receive a session admission refusal")]
-    RefusalForOperator,
+    #[error("only a session creator can receive a creator answer")]
+    CreatorAnswerForOperator,
     #[error("NoSecret must correspond to a session creator presenting Nothing")]
     SecretPresentation,
-    #[error("only a delegate create can receive ParentNotValid")]
+    #[error("only a delegate register can receive ParentNotValid")]
     ParentForOrdinarySession,
-    #[error("only an operation-id End can receive NotYoursToEnd")]
-    NotYoursForCentralId,
-    #[error("an operation-id End can only newly settle as Abandoned/GivenUp")]
-    EndedByOperationId,
-    #[error("the new Ended settlement must use the request's cause")]
+    #[error("only an ordinary register naming no workspace can receive WorkspaceRequired")]
+    WorkspaceRequiredUnexpected,
+    #[error("only a delegate naming its own workspace can need a collaboration")]
+    CollaborationUnexpected,
+    #[error("the end answer names a different central session than the request")]
+    EndedOtherSession,
+    #[error("the new settlement must carry the request's cause")]
     EndedCause,
 }
 
-/// A Create reply checked against its caller and kind.
+/// A Register reply checked against its creator, kind and workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckedCreateReply(CreateFleetSessionReply);
+pub struct CheckedRegisterReply(RegisterFleetSessionReply);
 
-impl CheckedCreateReply {
+impl CheckedRegisterReply {
     #[must_use]
-    pub fn into_wire(self) -> CreateFleetSessionReply {
+    pub fn into_wire(self) -> RegisterFleetSessionReply {
         self.0
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-enum CreateCaller {
+enum RegisterCaller {
     Operator,
     SessionWithSecret,
     SessionWithoutSecret,
 }
 
-/// The facts needed to check a response, without retaining the credential.
+/// The facts needed to check a register answer, without keeping the secret.
 #[derive(Debug, Clone, Copy)]
-pub struct CreateReplyContext {
-    caller: CreateCaller,
+pub struct RegisterReplyContext {
+    caller: RegisterCaller,
     delegate: bool,
+    names_workspace: bool,
+    mode: RegisterModeKind,
 }
 
-impl CreateReplyContext {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegisterModeKind {
+    Initial,
+    CrashRecovery,
+}
+
+impl RegisterReplyContext {
     #[must_use]
-    pub fn from_request(request: &CreateFleetSession) -> Self {
+    pub fn from_request(request: &RegisterFleetSession) -> Self {
         let caller = match &request.creator {
-            SessionCreator::RouterOperator {} => CreateCaller::Operator,
+            SessionCreator::RouterOperator {} => RegisterCaller::Operator,
             SessionCreator::Session { presented, .. } => match presented {
-                PresentedSessionSecret::Secret { .. } => CreateCaller::SessionWithSecret,
-                PresentedSessionSecret::Nothing {} => CreateCaller::SessionWithoutSecret,
+                PresentedSessionSecret::Secret { .. } => RegisterCaller::SessionWithSecret,
+                PresentedSessionSecret::Nothing {} => RegisterCaller::SessionWithoutSecret,
             },
         };
         Self {
             caller,
-            delegate: matches!(request.session_kind, CreateSessionKind::Delegate { .. }),
+            delegate: matches!(request.session_kind, SessionKind::Delegate { .. }),
+            names_workspace: request.workspace_id.is_some(),
+            mode: match request.mode {
+                RegisterMode::Initial {} => RegisterModeKind::Initial,
+                RegisterMode::CrashRecovery {} => RegisterModeKind::CrashRecovery,
+            },
         }
+    }
+
+    /// Whether the request was a crash-recovery register.
+    #[must_use]
+    pub fn recovers_after_crash(self) -> bool {
+        self.mode == RegisterModeKind::CrashRecovery
     }
 
     pub fn check(
         self,
-        reply: CreateFleetSessionReply,
-    ) -> Result<CheckedCreateReply, SessionReplyMismatch> {
-        let no_secret = matches!(reply, CreateFleetSessionReply::NoSecret {});
-        if no_secret != matches!(self.caller, CreateCaller::SessionWithoutSecret) {
+        reply: RegisterFleetSessionReply,
+    ) -> Result<CheckedRegisterReply, SessionReplyMismatch> {
+        use RegisterFleetSessionReply as Reply;
+        let no_secret = matches!(reply, Reply::NoSecret {});
+        if no_secret != matches!(self.caller, RegisterCaller::SessionWithoutSecret) {
             return Err(SessionReplyMismatch::SecretPresentation);
         }
         match &reply {
-            CreateFleetSessionReply::NoSuchSession {}
-            | CreateFleetSessionReply::SessionEnded {}
-            | CreateFleetSessionReply::WrongSecret {}
-                if matches!(self.caller, CreateCaller::Operator) =>
+            Reply::NoSuchSession {} | Reply::SessionEnded {} | Reply::WrongSecret {}
+                if matches!(self.caller, RegisterCaller::Operator) =>
             {
-                Err(SessionReplyMismatch::RefusalForOperator)
+                Err(SessionReplyMismatch::CreatorAnswerForOperator)
             }
-            CreateFleetSessionReply::Refused {
-                reason: CreateSessionRefusal::ParentNotValid {},
+            Reply::Refused {
+                reason: RegisterSessionRefusal::ParentNotValid {},
             } if !self.delegate => Err(SessionReplyMismatch::ParentForOrdinarySession),
-            CreateFleetSessionReply::Reserved { .. }
-            | CreateFleetSessionReply::Superseded {}
-            | CreateFleetSessionReply::Active { .. }
-            | CreateFleetSessionReply::Settled { .. }
-            | CreateFleetSessionReply::Refused { .. }
-            | CreateFleetSessionReply::Conflict {}
-            | CreateFleetSessionReply::NoSecret {}
-            | CreateFleetSessionReply::NoSuchSession {}
-            | CreateFleetSessionReply::SessionEnded {}
-            | CreateFleetSessionReply::WrongSecret {} => Ok(CheckedCreateReply(reply)),
+            Reply::Refused {
+                reason: RegisterSessionRefusal::WorkspaceRequired {},
+            } if self.delegate || self.names_workspace => {
+                Err(SessionReplyMismatch::WorkspaceRequiredUnexpected)
+            }
+            Reply::Refused {
+                reason: RegisterSessionRefusal::WorkspaceCollaborationRequired {},
+            } if !self.delegate || !self.names_workspace => {
+                Err(SessionReplyMismatch::CollaborationUnexpected)
+            }
+            Reply::Registered { .. }
+            | Reply::AlreadyRegistered {}
+            | Reply::Refused { .. }
+            | Reply::NoSecret {}
+            | Reply::NoSuchSession {}
+            | Reply::SessionEnded {}
+            | Reply::WrongSecret {} => Ok(CheckedRegisterReply(reply)),
         }
     }
 }
 
-/// The verified outcome of End, with cases specific to the request target.
+/// The verified outcome of an End.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndSessionOutcome {
-    ByCentralId(CentralIdEndOutcome),
-    ByOperationId(OperationIdEndOutcome),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CentralIdEndOutcome {
-    Settled(NewEndSettlement),
-    AlreadySettled(SessionSettlement),
-    NoSuchStart,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OperationIdEndOutcome {
-    Abandoned { time: SessionTime },
-    AlreadySettled(SessionSettlement),
-    NoSuchStart,
-    NotYoursToEnd,
+    /// This end settled the session with the request's cause.
+    Settled {
+        central_session_id: CentralSessionId,
+        settlement: SessionSettlement,
+    },
+    AlreadySettled {
+        central_session_id: CentralSessionId,
+        settlement: SessionSettlement,
+    },
+    /// Central holds no session for the target.
+    NoSuchSession,
 }
 
 impl EndSessionOutcome {
     #[must_use]
     pub fn into_wire(self) -> EndFleetSessionReply {
         match self {
-            Self::ByCentralId(outcome) => match outcome {
-                CentralIdEndOutcome::Settled(settlement) => {
-                    EndFleetSessionReply::Settled { settlement }
-                }
-                CentralIdEndOutcome::AlreadySettled(settlement) => {
-                    EndFleetSessionReply::AlreadySettled { settlement }
-                }
-                CentralIdEndOutcome::NoSuchStart => EndFleetSessionReply::NoSuchStart {},
+            Self::Settled {
+                central_session_id,
+                settlement,
+            } => EndFleetSessionReply::Settled {
+                central_session_id,
+                settlement,
             },
-            Self::ByOperationId(outcome) => match outcome {
-                OperationIdEndOutcome::Abandoned { time } => EndFleetSessionReply::Settled {
-                    settlement: NewEndSettlement::Abandoned {
-                        cause: NewAbandonmentCause::GivenUp {},
-                        time,
-                    },
-                },
-                OperationIdEndOutcome::AlreadySettled(settlement) => {
-                    EndFleetSessionReply::AlreadySettled { settlement }
-                }
-                OperationIdEndOutcome::NoSuchStart => EndFleetSessionReply::NoSuchStart {},
-                OperationIdEndOutcome::NotYoursToEnd => EndFleetSessionReply::NotYoursToEnd {},
+            Self::AlreadySettled {
+                central_session_id,
+                settlement,
+            } => EndFleetSessionReply::AlreadySettled {
+                central_session_id,
+                settlement,
             },
+            Self::NoSuchSession => EndFleetSessionReply::NoSuchSession {},
         }
     }
 }
 
 #[derive(Debug, Clone)]
-pub enum EndReplyContext {
-    CentralId { cause: RouterEndCause },
-    OperationId,
+pub struct EndReplyContext {
+    named: Option<CentralSessionId>,
+    cause: EndedSessionCause,
 }
 
 impl EndReplyContext {
     #[must_use]
     pub fn from_request(request: &EndFleetSession) -> Self {
-        match request.target {
-            EndSessionTarget::CentralId { .. } => Self::CentralId {
-                cause: request.cause.clone(),
+        Self {
+            named: match &request.target {
+                EndSessionTarget::CentralId { session_id } => Some(session_id.clone()),
+                EndSessionTarget::Address { .. } => None,
             },
-            EndSessionTarget::OperationId { .. } => Self::OperationId,
+            cause: request.cause.clone().into(),
         }
     }
 
@@ -169,53 +186,39 @@ impl EndReplyContext {
         self,
         reply: EndFleetSessionReply,
     ) -> Result<EndSessionOutcome, SessionReplyMismatch> {
-        match self {
-            Self::CentralId { cause } => {
-                check_central_id_end(cause, reply).map(EndSessionOutcome::ByCentralId)
+        let named_other = |answered: &CentralSessionId| {
+            self.named.as_ref().is_some_and(|named| named != answered)
+        };
+        match reply {
+            EndFleetSessionReply::Settled {
+                central_session_id,
+                settlement,
+            } => {
+                if named_other(&central_session_id) {
+                    return Err(SessionReplyMismatch::EndedOtherSession);
+                }
+                let SessionSettlement::Ended { cause, .. } = &settlement;
+                if cause != &self.cause {
+                    return Err(SessionReplyMismatch::EndedCause);
+                }
+                Ok(EndSessionOutcome::Settled {
+                    central_session_id,
+                    settlement,
+                })
             }
-            Self::OperationId => {
-                check_operation_id_end(reply).map(EndSessionOutcome::ByOperationId)
+            EndFleetSessionReply::AlreadySettled {
+                central_session_id,
+                settlement,
+            } => {
+                if named_other(&central_session_id) {
+                    return Err(SessionReplyMismatch::EndedOtherSession);
+                }
+                Ok(EndSessionOutcome::AlreadySettled {
+                    central_session_id,
+                    settlement,
+                })
             }
+            EndFleetSessionReply::NoSuchSession {} => Ok(EndSessionOutcome::NoSuchSession),
         }
-    }
-}
-
-fn check_central_id_end(
-    request_cause: RouterEndCause,
-    reply: EndFleetSessionReply,
-) -> Result<CentralIdEndOutcome, SessionReplyMismatch> {
-    match reply {
-        EndFleetSessionReply::Settled { settlement } => {
-            if let NewEndSettlement::Ended { cause, .. } = &settlement
-                && cause != &request_cause
-            {
-                return Err(SessionReplyMismatch::EndedCause);
-            }
-            Ok(CentralIdEndOutcome::Settled(settlement))
-        }
-        EndFleetSessionReply::AlreadySettled { settlement } => {
-            Ok(CentralIdEndOutcome::AlreadySettled(settlement))
-        }
-        EndFleetSessionReply::NoSuchStart {} => Ok(CentralIdEndOutcome::NoSuchStart),
-        EndFleetSessionReply::NotYoursToEnd {} => Err(SessionReplyMismatch::NotYoursForCentralId),
-    }
-}
-
-fn check_operation_id_end(
-    reply: EndFleetSessionReply,
-) -> Result<OperationIdEndOutcome, SessionReplyMismatch> {
-    match reply {
-        EndFleetSessionReply::Settled { settlement } => match settlement {
-            NewEndSettlement::Abandoned {
-                cause: NewAbandonmentCause::GivenUp {},
-                time,
-            } => Ok(OperationIdEndOutcome::Abandoned { time }),
-            NewEndSettlement::Ended { .. } => Err(SessionReplyMismatch::EndedByOperationId),
-        },
-        EndFleetSessionReply::AlreadySettled { settlement } => {
-            Ok(OperationIdEndOutcome::AlreadySettled(settlement))
-        }
-        EndFleetSessionReply::NoSuchStart {} => Ok(OperationIdEndOutcome::NoSuchStart),
-        EndFleetSessionReply::NotYoursToEnd {} => Ok(OperationIdEndOutcome::NotYoursToEnd),
     }
 }

@@ -301,19 +301,12 @@ fn registered_service_call_and_reply_frames_keep_closed_concrete_schemas() {
         (
             FrameDirection::ToCentral,
             "callCentral",
-            "createFleetSession",
+            "registerFleetSession",
             &session_service,
-            json!({"operationId":CORRELATION,"attempt":1,"creator":{"kind":"routerOperator"},
-                   "agentProgram":"codex","sessionKind":{"kind":"ordinary"}}),
-            json!({"result":"superseded"}),
-        ),
-        (
-            FrameDirection::ToCentral,
-            "callCentral",
-            "bindFleetSession",
-            &session_service,
-            json!({"sessionId":MACHINE,"harnessSessionId":"harness-session","secret":digest}),
-            json!({"result":"noSuchStart"}),
+            json!({"agentSessionId":"agent-session","workspaceId":null,
+                   "creator":{"kind":"routerOperator"},"agentProgram":"codex",
+                   "sessionKind":{"kind":"ordinary"},"mode":{"kind":"initial"}}),
+            json!({"result":"refused","reason":{"kind":"workspaceRequired"}}),
         ),
         (
             FrameDirection::ToCentral,
@@ -321,7 +314,15 @@ fn registered_service_call_and_reply_frames_keep_closed_concrete_schemas() {
             "endFleetSession",
             &session_service,
             json!({"target":{"kind":"centralId","sessionId":MACHINE},"cause":{"kind":"givenUp"}}),
-            json!({"result":"noSuchStart"}),
+            json!({"result":"noSuchSession"}),
+        ),
+        (
+            FrameDirection::ToCentral,
+            "callCentral",
+            "endedSessionsSince",
+            &session_service,
+            json!({"since":"2030-03-17T17:46:40.000Z","after":MACHINE,"limit":100}),
+            json!({"sessions":[],"next":null}),
         ),
         (
             FrameDirection::ToRouter,
@@ -393,14 +394,16 @@ fn assert_rejects_open_envelope(
 fn the_link_registers_session_and_approval_calls_in_their_respective_directions() {
     use crate::{
         CentralLinkRpc, MacLinkRpc,
-        session_lifecycle_rpc::{BindFleetSessionRpc, CreateFleetSessionRpc, EndFleetSessionRpc},
+        session_lifecycle_rpc::{
+            EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc,
+        },
     };
     fn to_central<Call: CentralLinkRpc>() {}
     fn to_mac<Call: MacLinkRpc>() {}
 
-    to_central::<CreateFleetSessionRpc>();
-    to_central::<BindFleetSessionRpc>();
+    to_central::<RegisterFleetSessionRpc>();
     to_central::<EndFleetSessionRpc>();
+    to_central::<EndedSessionsSinceRpc>();
     to_central::<RegisterRunRpc>();
     to_central::<RaiseApprovalRpc>();
     to_central::<StopApprovalRpc>();

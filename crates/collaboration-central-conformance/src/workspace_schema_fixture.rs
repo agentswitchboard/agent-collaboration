@@ -6,8 +6,8 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "access_actor_identities",
     "actor_delegates",
     "actor_identities",
+    "actor_machine_sessions",
     "actor_persons",
-    "actor_sessions",
     "admin_used_requests",
     "approval_applying_time",
     "approval_erased_requests",
@@ -32,6 +32,7 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "signin_change_records",
     "signin_organization_identity",
     "signin_person_authorization_floors",
+    "workspace_collaborations",
 ];
 
 /// The owning-host fixtures install the due-engine probe migration as well.
@@ -76,7 +77,7 @@ SELECT tables.name, indexes.name, indexes.origin, CAST(indexes.partial AS TEXT),
 FROM sqlite_schema tables, pragma_index_list(tables.name) indexes
 WHERE tables.type = 'table'
   AND tables.name IN (
-      'actor_persons', 'actor_sessions', 'approval_request_destinations',
+      'actor_machine_sessions', 'actor_persons', 'approval_request_destinations',
       'engine_due_entries', 'login_machine_allowances'
   )
   AND indexes."unique" = 1 AND indexes.origin <> 'pk'
@@ -85,19 +86,13 @@ ORDER BY tables.name, indexes.name"#;
 pub fn central_business_uniqueness() -> Vec<Vec<central_storage::SqlValue>> {
     use central_storage::SqlValue;
     [
+        (
+            "actor_machine_sessions",
+            "actor_machine_sessions_address",
+            "machine_id,agent_session_id",
+            false,
+        ),
         ("actor_persons", "actor_persons_person", "person_id", false),
-        (
-            "actor_sessions",
-            "actor_sessions_machine_harness",
-            "machine_id,harness_session_id",
-            false,
-        ),
-        (
-            "actor_sessions",
-            "actor_sessions_machine_operation",
-            "machine_id,create_operation_id",
-            false,
-        ),
         (
             "approval_request_destinations",
             "approval_destinations_one_people",

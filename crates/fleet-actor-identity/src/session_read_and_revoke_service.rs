@@ -13,10 +13,10 @@ use sqlx_core::{
 };
 use workspace_ids::{CentralSessionId, MachineId, SessionRef};
 
-use super::{SessionCallOutcome, SessionService, SessionServiceError};
+use super::{SessionCallOutcome, SessionService, SessionServiceError, ended_at};
 use crate::session_list::DEFAULT_SESSION_LIST_WINDOW_MILLIS;
 use crate::{
-    BoundSessionRecord, ListSessionsPage, ListSessionsRequest, RevokeSessionReply,
+    ListSessionsPage, ListSessionsRequest, RegisteredSessionRecord, RevokeSessionReply,
     RevokeSessionTarget, SessionEvent, SessionListCursor, SessionListError, SessionListMode,
     SessionListScope, SessionReceipt, SessionState,
 };
@@ -36,7 +36,8 @@ where
         + for<'r> Decode<'r, Transaction::Database>,
     for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
 {
-    /// Owner revocation of one session inside the organization, by central ID or bound address (R7).
+    /// Owner revocation of one session inside the organization, by central ID
+    /// or address (R7).
     pub async fn revoke(
         &mut self,
         organization_id: &OrganizationId,
@@ -56,59 +57,41 @@ where
                     .await?
             }
         };
-        let enrollment_ended_at = match &prior {
-            SessionState::Reserved(reserved) => {
-                self.enrollment_ended_at(
-                    &reserved.reservation.machine_id,
-                    &reserved.reservation.enrollment_id,
-                )
-                .await?
-            }
-            SessionState::Active(bound) => {
-                self.enrollment_ended_at(
-                    &bound.reserved.reservation.machine_id,
-                    &bound.reserved.reservation.enrollment_id,
-                )
-                .await?
-            }
-            SessionState::Missing | SessionState::Abandoned { .. } | SessionState::Ended { .. } => {
-                None
-            }
-        };
+        let enrollment_ended_at = self.enrollment_end_of(&prior).await?;
         let receipt = self
             .apply(prior, SessionEvent::Revoke, enrollment_ended_at, context)
             .await?;
         match receipt {
             SessionReceipt::Revoke(reply) => Ok(SessionCallOutcome::Answered(reply)),
-            SessionReceipt::Create(_) | SessionReceipt::Bind(_) | SessionReceipt::End(_) => {
-                Err(corrupt("actor_sessions.revoke_receipt").into())
+            SessionReceipt::Register(_)
+            | SessionReceipt::SecretConfirmed
+            | SessionReceipt::End(_) => {
+                Err(corrupt("actor_machine_sessions.revoke_receipt").into())
             }
         }
     }
 
-    /// Look up a bound session by central ID inside the organization (R4, R14, R16).
-    /// Returns both Active and Ended sessions; Reserved and Abandoned return None.
-    pub async fn lookup_bound_session_by_id(
+    /// Look up a registered session by central ID inside the organization
+    /// (R4, R14), active or ended.
+    pub async fn lookup_registered_session_by_id(
         &mut self,
         organization_id: &OrganizationId,
         session_id: &CentralSessionId,
-        now: EngineTime,
-    ) -> Result<Option<BoundSessionRecord>, StoreFailure> {
+    ) -> Result<Option<RegisteredSessionRecord>, StoreFailure> {
         if self.repository.tx.organization_id() != organization_id {
             return Ok(None);
         }
         let stored = self.repository.for_approval_chain(session_id).await?;
-        self.project_bound_session(stored, now).await
+        self.project_registered_session(stored).await
     }
 
-    /// Look up a bound session by its immutable address inside the organization (R4, R14, R16).
-    /// Returns both Active and Ended sessions; Reserved and Abandoned return None.
-    pub async fn lookup_bound_session_by_address(
+    /// Look up a registered session by its immutable address inside the
+    /// organization (R4, R14), active or ended.
+    pub async fn lookup_registered_session_by_address(
         &mut self,
         organization_id: &OrganizationId,
         address: &SessionRef,
-        now: EngineTime,
-    ) -> Result<Option<BoundSessionRecord>, StoreFailure> {
+    ) -> Result<Option<RegisteredSessionRecord>, StoreFailure> {
         if self.repository.tx.organization_id() != organization_id {
             return Ok(None);
         }
@@ -116,10 +99,10 @@ where
             .repository
             .by_address(&address.machine_id, &address.session_id)
             .await?;
-        self.project_bound_session(stored, now).await
+        self.project_registered_session(stored).await
     }
 
-    /// List bound sessions in newest-bound-first order with cursor pagination (R8, R14, R16).
+    /// List registered sessions newest first with cursor pagination (R8, R14).
     pub async fn list_sessions(
         &mut self,
         organization_id: &OrganizationId,
@@ -132,25 +115,25 @@ where
         if !supported_time(now) {
             return Err(SessionListError::TimeOutOfRange);
         }
-        let (window_anchored_at, cursor_bound_at, cursor_session_id) = match &request.cursor {
+        let (window_anchored_at, cursor_registered_at, cursor_session_id) = match &request.cursor {
             Some(cursor) => {
                 if cursor.scope != request.scope || cursor.mode != request.mode {
                     return Err(SessionListError::CursorMismatch);
                 }
                 if !supported_time(cursor.window_anchored_at)
-                    || !supported_time(cursor.last_bound_at)
+                    || !supported_time(cursor.last_registered_at)
                 {
                     return Err(SessionListError::InvalidCursor);
                 }
                 (
                     cursor.window_anchored_at,
-                    Some(format_utc_millis(cursor.last_bound_at)),
+                    Some(format_utc_millis(cursor.last_registered_at)),
                     Some(cursor.last_session_id.clone()),
                 )
             }
             None => (now, None, None),
         };
-        let bound_since = match request.mode {
+        let registered_since = match request.mode {
             SessionListMode::All => String::new(),
             SessionListMode::LastThirtyDays => {
                 let cutoff = window_anchored_at
@@ -164,36 +147,41 @@ where
         };
         let page_len = usize::from(request.page_size.get());
         let fetch_limit = i64::from(request.page_size.get()) + 1;
-        let mut stored_rows = match (&request.scope, cursor_bound_at, cursor_session_id) {
+        let mut stored_rows = match (&request.scope, cursor_registered_at, cursor_session_id) {
             (SessionListScope::Organization {}, None, None) => {
                 self.repository
-                    .list_org_first(&bound_since, fetch_limit)
+                    .list_org_first(&registered_since, fetch_limit)
                     .await?
             }
             (
                 SessionListScope::Organization {},
-                Some(ref last_bound_at),
+                Some(ref last_registered_at),
                 Some(ref last_session_id),
             ) => {
                 self.repository
-                    .list_org_after(&bound_since, last_bound_at, last_session_id, fetch_limit)
+                    .list_org_after(
+                        &registered_since,
+                        last_registered_at,
+                        last_session_id,
+                        fetch_limit,
+                    )
                     .await?
             }
             (SessionListScope::Machine { machine_id }, None, None) => {
                 self.repository
-                    .list_machine_first(machine_id, &bound_since, fetch_limit)
+                    .list_machine_first(machine_id, &registered_since, fetch_limit)
                     .await?
             }
             (
                 SessionListScope::Machine { machine_id },
-                Some(ref last_bound_at),
+                Some(ref last_registered_at),
                 Some(ref last_session_id),
             ) => {
                 self.repository
                     .list_machine_after(
                         machine_id,
-                        &bound_since,
-                        last_bound_at,
+                        &registered_since,
+                        last_registered_at,
                         last_session_id,
                         fetch_limit,
                     )
@@ -209,9 +197,9 @@ where
         let mut sessions = Vec::with_capacity(stored_rows.len());
         for state in stored_rows {
             let enrollment_ended_at = match &state {
-                SessionState::Active(bound) => {
-                    let machine_id = &bound.reserved.reservation.machine_id;
-                    let enrollment_id = &bound.reserved.reservation.enrollment_id;
+                SessionState::Active(session) => {
+                    let machine_id = &session.launch.machine_id;
+                    let enrollment_id = &session.launch.enrollment_id;
                     let key = (
                         machine_id.as_str().to_owned(),
                         enrollment_id.as_str().to_owned(),
@@ -225,15 +213,13 @@ where
                     }
                 }
                 SessionState::Ended { .. } => None,
-                SessionState::Missing
-                | SessionState::Reserved(_)
-                | SessionState::Abandoned { .. } => {
-                    return Err(corrupt("actor_sessions.bound_at").into());
+                SessionState::Missing => {
+                    return Err(corrupt("actor_machine_sessions.registered_at").into());
                 }
             };
-            let effective = state.read_at(now, enrollment_ended_at);
-            let record = BoundSessionRecord::from_effective_state(effective)
-                .ok_or_else(|| corrupt("actor_sessions.bound_at"))?;
+            let record =
+                RegisteredSessionRecord::from_effective_state(state.read_at(enrollment_ended_at))
+                    .ok_or_else(|| corrupt("actor_machine_sessions.registered_at"))?;
             sessions.push(record);
         }
 
@@ -243,7 +229,7 @@ where
                     scope: request.scope,
                     mode: request.mode,
                     window_anchored_at,
-                    last_bound_at: last.bound_at,
+                    last_registered_at: last.registered_at,
                     last_session_id: last.session_id.clone(),
                 })
             })
@@ -255,27 +241,27 @@ where
         })
     }
 
-    async fn project_bound_session(
+    async fn project_registered_session(
         &mut self,
         stored: SessionState,
-        now: EngineTime,
-    ) -> Result<Option<BoundSessionRecord>, StoreFailure> {
-        let enrollment_ended_at = match &stored {
-            SessionState::Active(bound) => {
-                self.enrollment_ended_at(
-                    &bound.reserved.reservation.machine_id,
-                    &bound.reserved.reservation.enrollment_id,
-                )
-                .await?
-            }
-            SessionState::Ended { .. } => None,
-            SessionState::Missing | SessionState::Reserved(_) | SessionState::Abandoned { .. } => {
-                return Ok(None);
-            }
-        };
-        Ok(BoundSessionRecord::from_effective_state(
-            stored.read_at(now, enrollment_ended_at),
+    ) -> Result<Option<RegisteredSessionRecord>, StoreFailure> {
+        let enrollment_ended_at = self.enrollment_end_of(&stored).await?;
+        Ok(RegisteredSessionRecord::from_effective_state(
+            stored.read_at(enrollment_ended_at),
         ))
+    }
+
+    async fn enrollment_end_of(
+        &mut self,
+        state: &SessionState,
+    ) -> Result<Option<EngineTime>, StoreFailure> {
+        match state {
+            SessionState::Active(session) => {
+                self.enrollment_ended_at(&session.launch.machine_id, &session.launch.enrollment_id)
+                    .await
+            }
+            SessionState::Missing | SessionState::Ended { .. } => Ok(None),
+        }
     }
 
     async fn enrollment_ended_at(
@@ -285,13 +271,10 @@ where
     ) -> Result<Option<EngineTime>, StoreFailure> {
         match read_session_enrollment(self.repository.tx, machine_id, enrollment_id).await? {
             SessionEnrollmentStatus::Current => Ok(None),
-            SessionEnrollmentStatus::Ended { at_millis } => {
-                EngineTime::from_timestamp_millis(at_millis)
-                    .filter(|time| supported_time(*time))
-                    .map(Some)
-                    .ok_or_else(|| corrupt("actor_sessions.enrollment_end"))
+            SessionEnrollmentStatus::Ended { at_millis } => ended_at(at_millis).map(Some),
+            SessionEnrollmentStatus::Unavailable => {
+                Err(corrupt("actor_machine_sessions.enrollment_id"))
             }
-            SessionEnrollmentStatus::Unavailable => Err(corrupt("actor_sessions.enrollment_id")),
         }
     }
 }

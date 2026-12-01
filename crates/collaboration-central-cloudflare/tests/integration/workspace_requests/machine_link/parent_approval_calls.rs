@@ -289,6 +289,16 @@ impl CompetingApprovalFixture for Fixture {
         assert!(
             matches!(receive_frame(&mut socket).await?, central_link_protocol::LinkFrame::Data(central_link_protocol::DataFrame::Welcome { machine_id, .. }) if machine_id.as_str() == MACHINE)
         );
+        // The competing machine registers its own sessions (R48).
+        let allowed = self
+            .runtime()
+            .run_batch(
+                collaboration_central_conformance::session_link_scenarios::session_workspace_allowance_batch(MACHINE),
+            )
+            .await?;
+        if !matches!(allowed, central_storage::BatchOutcome::Applied { .. }) {
+            return Err("the competing machine was not allowed the session workspace".into());
+        }
         collaboration_central_conformance::approval_link_scenarios::announce_mac_calls(
             &mut socket,
             vec![central_link_protocol::MacCallKind::ApprovalNotice],

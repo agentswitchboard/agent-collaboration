@@ -131,6 +131,10 @@ pub(super) async fn start_mac(
         "019f0000-0000-7000-8000-00000000cd15".parse().unwrap(),
     )
     .await;
+    central
+        .allow_session_workspace(machine.as_str())
+        .await
+        .unwrap();
     let organization = central.organization_id.as_str().parse().unwrap();
     write_fixture_enrollment(&store, machine.clone(), organization, enrollment_id).await;
     let (events, _observed_events) = mpsc::unbounded_channel();

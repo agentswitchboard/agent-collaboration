@@ -31,9 +31,8 @@ pub enum SessionWiringFault {
 
 #[derive(Debug)]
 pub enum SessionApplyFault {
-    ReservationTimeOutOfRange,
+    SessionTimeOutOfRange,
     InvalidSessionId,
-    InvalidCreateContents,
     SessionMachine(TransitionError<SessionMachineRefusal>),
     ApplyingClockOutOfRange,
     CheckedReply(SessionReplyMismatch),
@@ -76,13 +75,10 @@ impl From<SessionServiceError> for SessionApplyFailure {
             SessionServiceError::Store(failure) => Self::Store(failure),
             SessionServiceError::SecretUnavailable => Self::EntropyUnavailable,
             SessionServiceError::TimeOutOfRange => {
-                Self::Terminal(SessionApplyFault::ReservationTimeOutOfRange)
+                Self::Terminal(SessionApplyFault::SessionTimeOutOfRange)
             }
             SessionServiceError::InvalidSessionId => {
                 Self::Terminal(SessionApplyFault::InvalidSessionId)
-            }
-            SessionServiceError::InvalidCreateContents => {
-                Self::Terminal(SessionApplyFault::InvalidCreateContents)
             }
             SessionServiceError::Machine(failure) => {
                 Self::Terminal(SessionApplyFault::SessionMachine(failure))
@@ -91,20 +87,21 @@ impl From<SessionServiceError> for SessionApplyFailure {
     }
 }
 
-/// Test-only: Reserved is emitted by Create only after the session write.
+/// Test-only: Registered is answered by Register only after the session
+/// write, so failing it here rolls that write back.
 #[cfg(feature = "test-support")]
-pub fn inject_reserved_reply_fault(
+pub fn inject_registered_reply_fault(
     armed: &std::sync::atomic::AtomicBool,
     result: SessionApplyResult,
 ) -> SessionApplyResult {
-    use fleet_identity_protocol::CreateFleetSessionReply;
+    use fleet_identity_protocol::RegisterFleetSessionReply;
     use std::sync::atomic::Ordering;
     if matches!(&result,
-        Ok(SessionApplySuccess::Answered(CentralCallReply::CreateFleetSession(envelope)))
-        if matches!(envelope.body, CreateFleetSessionReply::Reserved { .. })
+        Ok(SessionApplySuccess::Answered(CentralCallReply::RegisterFleetSession(envelope)))
+        if matches!(envelope.body, RegisterFleetSessionReply::Registered { .. })
     ) && armed.swap(false, Ordering::AcqRel)
     {
-        return Err(SessionReplyMismatch::RefusalForOperator.into());
+        return Err(SessionReplyMismatch::CreatorAnswerForOperator.into());
     }
     result
 }

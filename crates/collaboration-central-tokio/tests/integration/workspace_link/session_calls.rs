@@ -1,3 +1,4 @@
+//! Central's production session calls on the real Tokio link (D57, V1, V3).
 use super::fixture::{Fixture, INSTALLATION, OTHER_ORG, signed_clock};
 use super::receipt_frames::{EnrollmentAtApply, stored_ending_batch};
 use super::typed_calls::connect;
@@ -7,12 +8,19 @@ use collaboration_central_conformance::fixture_link_reader::read_fixture_frame;
 use collaboration_central_conformance::{
     ConformanceResult as Result,
     session_link_scenarios::{
-        SessionLifecycleStage, create_bind_end, expect_create_refusal, expect_lapsed_session_call,
-        prepare_session_call, refuse_lapsed_session_call, refuse_wrong_session_target,
-        send_session_call, session_identity_records, session_mutation_records, session_records,
+        SessionLifecycleStage, SessionLinkCall, end_an_unseen_address, expect_lapsed_session_call,
+        expect_register_refusal, prepare_session_call, refuse_lapsed_session_call,
+        refuse_wrong_session_target, register_end_and_ended_since, send_session_call,
+        session_identity_records, session_mutation_records, session_records,
     },
 };
 use collaboration_central_tokio::test_support::start_session_link_fixture;
+
+const STAGES: [SessionLifecycleStage; 3] = [
+    SessionLifecycleStage::Register,
+    SessionLifecycleStage::End,
+    SessionLifecycleStage::EndedSince,
+];
 
 #[tokio::test]
 async fn production_link_routes_session_lifecycle_to_tokio_organization_store() -> Result<()> {
@@ -22,15 +30,16 @@ async fn production_link_routes_session_lifecycle_to_tokio_organization_store() 
         let owner = fixture.host.central(&fixture.organization_id).await?;
         let organization_store = owner.runtime().statement_host();
         refuse_wrong_session_target(&mut socket, &OTHER_ORG.to_owned().try_into()?).await?;
+        end_an_unseen_address(&mut socket, &fixture.organization_id).await?;
         if !organization_store
             .read(session_records())
             .await?
             .rows
             .is_empty()
         {
-            return Err("a refused call wrote a session".into());
+            return Err("a refused call or an unseen end wrote a session".into());
         }
-        let session = create_bind_end(&mut socket, &fixture.organization_id).await?;
+        let session = register_end_and_ended_since(&mut socket, &fixture.organization_id).await?;
         let rows = organization_store.read(session_records()).await?.rows;
         let expected = vec![vec![
             SqlValue::Text(session),
@@ -50,11 +59,7 @@ async fn production_link_routes_session_lifecycle_to_tokio_organization_store() 
 #[tokio::test]
 async fn production_link_refuses_all_session_calls_on_tokios_retained_revoked_socket() -> Result<()>
 {
-    for stage in [
-        SessionLifecycleStage::Create,
-        SessionLifecycleStage::Bind,
-        SessionLifecycleStage::End,
-    ] {
+    for stage in STAGES {
         let fixture = start_session_link_fixture(signed_clock()?).await?;
         let observed = check_revoked_socket(&fixture, stage).await;
         fixture.close().await?;
@@ -101,11 +106,7 @@ async fn rechecks_session_authority_after_outer_restore_on_tokio() -> Result<()>
     use fleet_runtime::PausePoint;
 
     for cause in [MachineLinkCloseCode::Expired, MachineLinkCloseCode::Revoked] {
-        for stage in [
-            SessionLifecycleStage::Create,
-            SessionLifecycleStage::Bind,
-            SessionLifecycleStage::End,
-        ] {
+        for stage in STAGES {
             let fixture = start_session_link_fixture(signed_clock()?).await?;
             let observed: Result<()> = async {
                 let mut socket = connect(&fixture).await?;
@@ -144,7 +145,7 @@ async fn rechecks_session_authority_after_outer_restore_on_tokio() -> Result<()>
 }
 
 #[tokio::test]
-async fn tokio_central_fault_rolls_back_create_and_keeps_the_link_open() -> Result<()> {
+async fn tokio_central_fault_rolls_back_register_and_keeps_the_link_open() -> Result<()> {
     let fixture = start_session_link_fixture(signed_clock()?).await?;
     let observed: Result<()> = async {
         let mut socket = connect(&fixture).await?;
@@ -152,8 +153,8 @@ async fn tokio_central_fault_rolls_back_create_and_keeps_the_link_open() -> Resu
         let store = owner.runtime().statement_host();
         let sessions = store.read(session_mutation_records()).await?;
         let identities = store.read(session_identity_records()).await?;
-        store.fail_next_reserved_session_reply();
-        expect_create_refusal(
+        store.fail_next_registered_session_reply();
+        expect_register_refusal(
             &mut socket,
             &fixture.organization_id,
             LinkCallRefusal::CentralFault,
@@ -164,7 +165,7 @@ async fn tokio_central_fault_rolls_back_create_and_keeps_the_link_open() -> Resu
         {
             return Err("CentralFault left session or actor rows behind".into());
         }
-        create_bind_end(&mut socket, &fixture.organization_id).await?;
+        register_end_and_ended_since(&mut socket, &fixture.organization_id).await?;
         Ok(())
     }
     .await;
@@ -180,8 +181,8 @@ async fn tokio_wrong_target_refuses_before_the_failing_lender() -> Result<()> {
         let mut socket = connect(&fixture).await?;
         let owner = fixture.host.central(&fixture.organization_id).await?;
         owner.runtime().statement_host().fail_next_session_loan();
-        expect_create_refusal(&mut socket, &OTHER_ORG.to_owned().try_into()?, LinkCallRefusal::WrongTarget).await?;
-        send_session_call(&mut socket, &fixture.organization_id, collaboration_central_conformance::session_link_scenarios::SessionLinkCall::Create).await?;
+        expect_register_refusal(&mut socket, &OTHER_ORG.to_owned().try_into()?, LinkCallRefusal::WrongTarget).await?;
+        send_session_call(&mut socket, &fixture.organization_id, SessionLinkCall::Register).await?;
         if !matches!(read_fixture_frame(&mut socket, "session calls link frame").await?, Some(Ok(Message::Close { code, .. })) if u16::from(code) == 1011) {
             return Err("matching target did not reach the still-armed transaction fault".into());
         }

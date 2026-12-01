@@ -11,7 +11,7 @@ use crate::{
         DecideApprovalAsSessionRpc, ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc,
         RaiseApprovalRpc, ReadApprovalForSessionRpc, StopApprovalRpc,
     },
-    session_lifecycle_rpc::{BindFleetSessionRpc, CreateFleetSessionRpc, EndFleetSessionRpc},
+    session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
 };
 
 mod sealed {
@@ -114,9 +114,9 @@ mac_work_calls! {
     ReadApprovalForSession(ReadApprovalForSessionRpc, IndependentCheck),
     DecideApprovalAsSession(DecideApprovalAsSessionRpc, IndependentCheck),
     PassOnApproval(PassOnApprovalForSessionRpc, IndependentCheck),
-    CreateFleetSession(CreateFleetSessionRpc, CorrelatedCheck),
-    BindFleetSession(BindFleetSessionRpc, IndependentCheck),
+    RegisterFleetSession(RegisterFleetSessionRpc, CorrelatedCheck),
     EndFleetSession(EndFleetSessionRpc, CorrelatedCheck),
+    EndedSessionsSince(EndedSessionsSinceRpc, IndependentCheck),
 }
 
 impl MacReplyExpectation {
@@ -138,14 +138,14 @@ impl MacReplyExpectation {
             CentralCall::PassOnApproval(request) => {
                 Check::PassOnApproval(IndependentCheck::from_request(request))
             }
-            CentralCall::CreateFleetSession(request) => {
-                Check::CreateFleetSession(CorrelatedCheck::from_request(request))
-            }
-            CentralCall::BindFleetSession(request) => {
-                Check::BindFleetSession(IndependentCheck::from_request(request))
+            CentralCall::RegisterFleetSession(request) => {
+                Check::RegisterFleetSession(CorrelatedCheck::from_request(request))
             }
             CentralCall::EndFleetSession(request) => {
                 Check::EndFleetSession(CorrelatedCheck::from_request(request))
+            }
+            CentralCall::EndedSessionsSince(request) => {
+                Check::EndedSessionsSince(IndependentCheck::from_request(request))
             }
             CentralCall::RegisterRun(_) => return Err(NonMacWorkCall::Registration),
             CentralCall::ListOrganizationWorkspaces(_)

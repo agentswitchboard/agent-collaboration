@@ -1,4 +1,4 @@
-// Exercises owner revocation, bound-session lookup, paged listing, and V2 10k-actor
+// Exercises owner revocation, registered-session lookup, paged listing, and V2 10k-actor
 // query ceilings (including dropped-index controls) on Durable Object SQLite.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
@@ -15,6 +15,7 @@ const otherMachineId = sessionId(20);
 const otherEnrollmentId = sessionId(21);
 const orgId = sessionId(700);
 const foreignOrgId = sessionId(701);
+const fixtureWorkspace = sessionId(0x8f0);
 
 const jsonSchema = z.json();
 type JsonValue = z.infer<typeof jsonSchema>;
@@ -25,11 +26,10 @@ const responseSchema = z.strictObject({
     z.strictObject({ statement: z.enum(["address", "other"]), rowsRead: z.int().nonnegative() }),
   ),
 });
-const reservationSchema = z.strictObject({
-  result: z.literal("reserved"),
-  sessionId: z.uuidv7(),
+const registeredSchema = z.strictObject({
+  result: z.literal("registered"),
+  centralSessionId: z.uuidv7(),
   secret: z.string(),
-  reservedUntil: z.string(),
 });
 const listPageSchema = z.strictObject({
   result: z.literal("ok"),
@@ -38,17 +38,19 @@ const listPageSchema = z.strictObject({
       sessionId: z.uuidv7(),
       address: z.strictObject({ machineId: z.string(), sessionId: z.string() }),
       enrollmentId: z.string(),
+      workspaceId: z.uuidv7(),
       agentProgram: z.string(),
       kind: jsonSchema,
       creator: jsonSchema,
       state: jsonSchema,
-      boundAt: z.string(),
+      registeredAt: z.string(),
     }),
   ),
   nextCursor: jsonSchema.nullable(),
 });
 
 type SessionResponse = z.infer<typeof responseSchema>;
+type Registered = z.infer<typeof registeredSchema>;
 type ListPage = z.infer<typeof listPageSchema>;
 
 let central: WorkerdStorage;
@@ -102,29 +104,35 @@ async function command(
   return responseSchema.parse(await response.json());
 }
 
-function createCommand(
-  operation: number,
+function registerCommand(
+  agentSessionId: string,
   candidate: number,
   secretSeed: number,
   creator: JsonValue = { kind: "routerOperator" },
   sessionKind: JsonValue = { kind: "ordinary" },
 ): JsonValue {
+  const delegate = z.object({ kind: z.string() }).parse(sessionKind).kind === "delegate";
   return {
-    kind: "create",
+    kind: "register",
     request: {
-      operationId: sessionId(operation),
-      attempt: 1,
+      agentSessionId,
+      workspaceId: delegate ? null : fixtureWorkspace,
       creator,
       agentProgram: "codex",
       sessionKind,
+      mode: { kind: "initial" },
     },
     candidateId: sessionId(candidate),
     secretSeed,
   };
 }
 
-function bindCommand(session: string, harnessSessionId: string, secret: string): JsonValue {
-  return { kind: "bind", request: { sessionId: session, harnessSessionId, secret } };
+async function register(
+  object: string,
+  input: JsonValue,
+  options: CaseOptions = {},
+): Promise<Registered> {
+  return registeredSchema.parse((await command(object, input, options)).reply);
 }
 
 function listCommand(
@@ -154,8 +162,8 @@ async function revokeByTarget(
   return command(object, { kind: "revoke", requestedOrganization, target }, { now });
 }
 
-test("Workerd owner revoke settles Reserved to Abandoned and rejects foreign org", async () => {
-  const object = "session-owner-revoke-reserved";
+test("Workerd owner revoke settles an active session once and rejects a foreign org", async () => {
+  const object = "session-owner-revoke-by-id";
   await command(object, { kind: "seed", unrelatedSessions: 0 });
 
   const wrongOrg = await revokeByTarget(
@@ -165,85 +173,54 @@ test("Workerd owner revoke settles Reserved to Abandoned and rejects foreign org
     foreignOrgId,
   );
   assert.deepEqual(wrongOrg, { reply: { result: "revoked" }, reads: [] });
-
-  const reserved = reservationSchema.parse(
-    (await command(object, createCommand(10, 100, 1))).reply,
+  assert.deepEqual(
+    (await revokeByTarget(object, { kind: "centralId", sessionId: sessionId(999) }, fixtureTime))
+      .reply,
+    { result: "noSuchSession" },
   );
+
+  const registered = await register(object, registerCommand("do-revoke-id", 100, 1));
   const lookupBefore = await command(object, {
     kind: "lookupById",
     requestedOrganization: orgId,
-    sessionId: reserved.sessionId,
+    sessionId: registered.centralSessionId,
   });
-  assert.equal(lookupBefore.reply, null);
+  assert.deepEqual(z.object({ state: jsonSchema }).parse(lookupBefore.reply).state, {
+    state: "active",
+  });
 
-  const settled = await revokeByTarget(
-    object,
-    { kind: "centralId", sessionId: reserved.sessionId },
-    fixtureTime + 5,
-  );
+  const target = { kind: "centralId", sessionId: registered.centralSessionId };
+  const settled = await revokeByTarget(object, target, fixtureTime + 5);
   const expectedSettlement = {
-    state: "abandoned",
+    state: "ended",
     cause: { kind: "revoked" },
     time: "2026-11-22T10:00:00.005Z",
   };
   assert.deepEqual(settled.reply, {
     result: "settled",
-    sessionId: reserved.sessionId,
+    sessionId: registered.centralSessionId,
     machineId,
     settlement: expectedSettlement,
   });
-
-  const repeated = await revokeByTarget(
-    object,
-    { kind: "centralId", sessionId: reserved.sessionId },
-    fixtureTime + 9,
-  );
+  const repeated = await revokeByTarget(object, target, fixtureTime + 9);
   assert.deepEqual(repeated.reply, { result: "alreadySettled", settlement: expectedSettlement });
-
-  const expired = reservationSchema.parse(
-    (await command(object, createCommand(12, 102, 3), { now: fixtureTime + 100 })).reply,
-  );
-  const expiredReply = (
-    await revokeByTarget(
-      object,
-      { kind: "centralId", sessionId: expired.sessionId },
-      fixtureTime + 600_100,
-    )
-  ).reply;
-  assert.deepEqual(expiredReply, {
-    result: "alreadySettled",
-    settlement: {
-      state: "abandoned",
-      cause: { kind: "timeRanOut" },
-      time: "2026-11-22T10:10:00.100Z",
-    },
-  });
-  const afterRollback = (
-    await revokeByTarget(
-      object,
-      { kind: "centralId", sessionId: expired.sessionId },
-      fixtureTime + 500_000,
-    )
-  ).reply;
-  assert.deepEqual(afterRollback, expiredReply);
+  const afterRollback = await revokeByTarget(object, target, fixtureTime + 1);
+  assert.deepEqual(afterRollback.reply, repeated.reply);
 });
 
-test("Workerd owner revoke by bound address retains R4/R14 lookup records", async () => {
+test("Workerd owner revoke by address retains R4/R14 lookup records", async () => {
   const object = "session-owner-revoke-active";
   await command(object, { kind: "seed", unrelatedSessions: 0 });
 
-  const active = reservationSchema.parse(
-    (await command(object, createCommand(11, 101, 2), { now: fixtureTime + 10 })).reply,
-  );
   const address = { machineId, sessionId: "do-revoke-addr" };
-  await command(object, bindCommand(active.sessionId, address.sessionId, active.secret), {
+  const active = await register(object, registerCommand(address.sessionId, 101, 2), {
     now: fixtureTime + 20,
   });
 
   const revoked = await revokeByTarget(object, { kind: "address", address }, fixtureTime + 30);
   assert.deepEqual(revoked.reply, {
     result: "settled",
-    sessionId: active.sessionId,
+    sessionId: active.centralSessionId,
     machineId,
     settlement: {
       state: "ended",
@@ -256,7 +233,7 @@ test("Workerd owner revoke by bound address retains R4/R14 lookup records", asyn
     await command(object, {
       kind: "lookupById",
       requestedOrganization: orgId,
-      sessionId: active.sessionId,
+      sessionId: active.centralSessionId,
     })
   ).reply;
   const byAddress = (
@@ -264,14 +241,15 @@ test("Workerd owner revoke by bound address retains R4/R14 lookup records", asyn
   ).reply;
   assert.deepEqual(byId, byAddress);
   assert.deepEqual(byId, {
-    sessionId: active.sessionId,
+    sessionId: active.centralSessionId,
     address,
     enrollmentId,
+    workspaceId: fixtureWorkspace,
     agentProgram: "codex",
     kind: { kind: "ordinary" },
     creator: { kind: "operator" },
     state: { state: "ended", cause: { kind: "revoked" }, at: "2026-11-22T10:00:00.030Z" },
-    boundAt: "2026-11-22T10:00:00.020Z",
+    registeredAt: "2026-11-22T10:00:00.020Z",
   });
 
   const crossOrg = await command(object, {
@@ -288,8 +266,6 @@ interface WalkFixture {
   readonly parentId: string;
   readonly machineBSessionId: string;
   readonly preWalkIds: ReadonlySet<string>;
-  readonly concurrentLow: { readonly sessionId: string; readonly secret: string };
-  readonly concurrentHigh: { readonly sessionId: string; readonly secret: string };
 }
 
 async function seedWalkFixture(object: string): Promise<WalkFixture> {
@@ -304,81 +280,53 @@ async function seedWalkFixture(object: string): Promise<WalkFixture> {
   await command(object, {
     kind: "seedOldSession",
     sessionId: oldId,
-    operationId: sessionId(51),
-    harnessSessionId: "do-old-31d",
-    boundAt: "2026-10-22T09:59:59.000Z",
-    reservedUntil: "2026-10-22T10:10:00.000Z",
+    agentSessionId: "do-old-31d",
+    registeredAt: "2026-10-22T09:59:59.000Z",
   });
 
-  const concurrentLow = reservationSchema.parse(
-    (await command(object, createCommand(60, 100, 1))).reply,
-  );
   const preWalkIds = new Set<string>();
-  let parent: { sessionId: string; secret: string } | undefined;
+  let parent: Registered | undefined;
   for (let index = 0; index < 4; index += 1) {
-    const res = reservationSchema.parse(
-      (await command(object, createCommand(70 + index, 101 + index, 2 + index))).reply,
+    const registered = await register(
+      object,
+      registerCommand(`do-tie-${index}`, 101 + index, 2 + index),
+      { now: fixtureTime + 100 },
     );
-    await command(object, bindCommand(res.sessionId, `do-tie-${index}`, res.secret), {
-      now: fixtureTime + 100,
-    });
-    if (index === 0) parent = res;
-    preWalkIds.add(res.sessionId);
+    if (index === 0) parent = registered;
+    preWalkIds.add(registered.centralSessionId);
   }
   assert.ok(parent !== undefined);
-  const concurrentHigh = reservationSchema.parse(
-    (await command(object, createCommand(61, 106, 9))).reply,
-  );
-  await command(object, createCommand(62, 107, 10));
 
-  const delegate = reservationSchema.parse(
-    (
-      await command(
-        object,
-        createCommand(
-          80,
-          108,
-          11,
-          {
-            kind: "session",
-            sessionId: parent.sessionId,
-            presented: { kind: "secret", secret: parent.secret },
-          },
-          { kind: "delegate", parent: parent.sessionId },
-        ),
-        { now: fixtureTime + 150 },
-      )
-    ).reply,
+  const delegate = await register(
+    object,
+    registerCommand(
+      "do-delegate",
+      108,
+      11,
+      {
+        kind: "session",
+        sessionId: parent.centralSessionId,
+        presented: { kind: "secret", secret: parent.secret },
+      },
+      { kind: "delegate", parent: parent.centralSessionId },
+    ),
+    { now: fixtureTime + 150 },
   );
-  await command(object, bindCommand(delegate.sessionId, "do-delegate", delegate.secret), {
-    now: fixtureTime + 200,
-  });
-  preWalkIds.add(delegate.sessionId);
+  preWalkIds.add(delegate.centralSessionId);
 
-  const machineB = reservationSchema.parse(
-    (
-      await command(object, createCommand(90, 109, 12), {
-        machine: otherMachineId,
-        enrollment: otherEnrollmentId,
-        now: fixtureTime + 110,
-      })
-    ).reply,
-  );
-  await command(object, bindCommand(machineB.sessionId, "do-machine-b", machineB.secret), {
+  const machineB = await register(object, registerCommand("do-machine-b", 109, 12), {
     machine: otherMachineId,
     enrollment: otherEnrollmentId,
-    now: fixtureTime + 150,
+    now: fixtureTime + 110,
   });
-  preWalkIds.add(machineB.sessionId);
+  preWalkIds.add(machineB.centralSessionId);
 
   return {
     oldId,
-    delegateId: delegate.sessionId,
-    parentId: parent.sessionId,
-    machineBSessionId: machineB.sessionId,
+    delegateId: delegate.centralSessionId,
+    parentId: parent.centralSessionId,
+    machineBSessionId: machineB.centralSessionId,
     preWalkIds,
-    concurrentLow,
-    concurrentHigh,
   };
 }
 
@@ -399,7 +347,7 @@ async function finishListWalk(object: string, initial: ListPage): Promise<string
   return seen;
 }
 
-test("Workerd list_sessions enforces 30d window, ties, concurrent binds, cursor checks, and revocation", async () => {
+test("Workerd list_sessions enforces 30d window, ties, concurrent registers, cursor checks, and revocation", async () => {
   const object = "session-list-walk";
   const seeded = await seedWalkFixture(object);
 
@@ -414,6 +362,7 @@ test("Workerd list_sessions enforces 30d window, ties, concurrent binds, cursor 
   assert.ok(firstRow !== undefined && secondRow !== undefined && page1.nextCursor !== null);
   assert.equal(firstRow.sessionId, seeded.delegateId);
   assert.deepEqual(firstRow.kind, { kind: "delegate", parent: seeded.parentId });
+  assert.equal(firstRow.workspaceId, fixtureWorkspace);
   assert.equal(secondRow.sessionId, seeded.machineBSessionId);
 
   const mismatch = await command(
@@ -423,16 +372,9 @@ test("Workerd list_sessions enforces 30d window, ties, concurrent binds, cursor 
   );
   assert.deepEqual(mismatch, { reply: { result: "cursorMismatch" }, reads: [] });
 
-  await command(
-    object,
-    bindCommand(seeded.concurrentLow.sessionId, "do-conc-low", seeded.concurrentLow.secret),
-    { now: fixtureTime + 100 },
-  );
-  await command(
-    object,
-    bindCommand(seeded.concurrentHigh.sessionId, "do-conc-high", seeded.concurrentHigh.secret),
-    { now: fixtureTime + 100 },
-  );
+  // Sessions registered while the walk is under way never repeat a row.
+  await register(object, registerCommand("do-conc-low", 100, 1), { now: fixtureTime + 100 });
+  await register(object, registerCommand("do-conc-high", 106, 9), { now: fixtureTime + 300 });
 
   const seen = await finishListWalk(object, page1);
   assert.equal(seen.length, new Set(seen).size, "walk must never duplicate sessions");

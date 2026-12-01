@@ -15,7 +15,7 @@ use collaboration_central_conformance::{
     },
 };
 use collaboration_central_tokio::test_support::{
-    MACHINE_LINK_FIXTURE_MACHINE, start_session_link_fixture,
+    MACHINE_LINK_FIXTURE_MACHINE, start_production_link_fixture,
 };
 
 /// A call case, or a store fault armed under the production link dispatch.
@@ -37,7 +37,7 @@ impl RevokeScenario {
 async fn check_revoke(scenario: RevokeScenario) -> ConformanceResult<()> {
     let fixture = match scenario {
         RevokeScenario::Call(_) => start_fixture().await?,
-        RevokeScenario::StoreFault(_) => start_session_link_fixture(signed_clock()?).await?,
+        RevokeScenario::StoreFault(_) => start_production_link_fixture(signed_clock()?).await?,
     };
     let readback = || Statement {
         sql: REVOCATION_READBACK,

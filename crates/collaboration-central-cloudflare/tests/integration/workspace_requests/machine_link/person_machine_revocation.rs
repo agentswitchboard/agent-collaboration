@@ -15,7 +15,7 @@ use collaboration_central_conformance::{
 };
 
 async fn check_revoke(case: RevokeCallCase) -> ConformanceResult<()> {
-    let fixture = Fixture::with_production_dispatcher().await?;
+    let fixture = Fixture::with_production_dispatcher_and_empty_directory().await?;
     let readback = || Statement {
         sql: REVOCATION_READBACK,
         args: vec![

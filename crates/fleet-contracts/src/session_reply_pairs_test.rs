@@ -1,7 +1,6 @@
-use crate::{CreateFleetSessionRpc, EndFleetSessionRpc};
+use crate::{EndFleetSessionRpc, RegisterFleetSessionRpc};
 use fleet_identity_protocol::{
-    CentralIdEndOutcome, EndSessionOutcome, EndedSessionCause, NewEndSettlement,
-    OperationIdEndOutcome, OrganizationId, RouterEndCause, SessionReplyMismatch, SessionSettlement,
+    EndSessionOutcome, EndedSessionCause, OrganizationId, SessionReplyMismatch, SessionSettlement,
 };
 use fleet_rpc::{
     CallFailure, CorrelatedDispatchError, CorrelatedRpc, Envelope, RpcClient, Transport,
@@ -15,13 +14,17 @@ use std::{
 
 const ORGANIZATION: &str = "019a3dce-2000-7000-8000-000000000010";
 const SESSION: &str = "019a3dce-2000-7000-8000-000000000011";
-const OPERATION: &str = "019a3dce-2000-7000-8000-000000000012";
-const DIGEST: &str = "SZwBM9eK4U9QL0d9-wgv_SVQcRUyZXc3HzhJojc6a7c";
+const OTHER_SESSION: &str = "019a3dce-2000-7000-8000-000000000012";
+const WORKSPACE: &str = "019a3dce-2000-7000-8000-000000000013";
 const SECRET: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const TIME: &str = "2026-11-22T20:01:02.003Z";
 
+fn refused(reason: &str) -> Value {
+    json!({"result":"refused","reason":{"kind":reason}})
+}
+
 #[test]
-fn create_checks_caller_and_kind_before_emitting_or_returning_a_reply() {
+fn register_checks_creator_kind_and_workspace_before_emitting_or_returning_a_reply() {
     let operator = json!({"kind":"routerOperator"});
     let with_secret = json!({
         "kind":"session", "sessionId":SESSION, "presented":{"kind":"secret","secret":SECRET},
@@ -31,175 +34,228 @@ fn create_checks_caller_and_kind_before_emitting_or_returning_a_reply() {
     });
     let ordinary = json!({"kind":"ordinary"});
     let delegate = json!({"kind":"delegate","parent":SESSION});
+    let named = json!(WORKSPACE);
+    let unnamed = Value::Null;
     let no_secret = json!({"result":"noSecret"});
-    let parent_invalid = json!({"result":"refused","reason":{"kind":"parentNotValid"}});
-    let superseded = json!({"result":"superseded"});
+    let already = json!({"result":"alreadyRegistered"});
+    use SessionReplyMismatch as Mismatch;
 
-    for (creator, kind, reply, expected) in [
-        (&operator, &ordinary, &superseded, None),
-        (&with_secret, &ordinary, &superseded, None),
-        (&without_secret, &ordinary, &no_secret, None),
-        (&without_secret, &delegate, &no_secret, None),
+    for (creator, kind, workspace, reply, expected) in [
+        (&operator, &ordinary, &named, already.clone(), None),
+        (&with_secret, &ordinary, &named, already.clone(), None),
+        (&without_secret, &ordinary, &named, no_secret.clone(), None),
         (
             &without_secret,
             &delegate,
-            &parent_invalid,
-            Some(SessionReplyMismatch::SecretPresentation),
+            &unnamed,
+            no_secret.clone(),
+            None,
+        ),
+        (
+            &without_secret,
+            &delegate,
+            &unnamed,
+            refused("parentNotValid"),
+            Some(Mismatch::SecretPresentation),
         ),
         (
             &without_secret,
             &ordinary,
-            &superseded,
-            Some(SessionReplyMismatch::SecretPresentation),
+            &named,
+            already,
+            Some(Mismatch::SecretPresentation),
         ),
         (
             &operator,
             &ordinary,
-            &no_secret,
-            Some(SessionReplyMismatch::SecretPresentation),
+            &named,
+            no_secret,
+            Some(Mismatch::SecretPresentation),
         ),
         (
             &with_secret,
             &ordinary,
-            &no_secret,
-            Some(SessionReplyMismatch::SecretPresentation),
+            &named,
+            refused("parentNotValid"),
+            Some(Mismatch::ParentForOrdinarySession),
         ),
         (
             &with_secret,
-            &ordinary,
-            &parent_invalid,
-            Some(SessionReplyMismatch::ParentForOrdinarySession),
+            &delegate,
+            &unnamed,
+            refused("parentNotValid"),
+            None,
         ),
         (
             &operator,
             &ordinary,
-            &parent_invalid,
-            Some(SessionReplyMismatch::ParentForOrdinarySession),
+            &unnamed,
+            refused("workspaceRequired"),
+            None,
         ),
-        (&with_secret, &delegate, &parent_invalid, None),
+        (
+            &operator,
+            &ordinary,
+            &named,
+            refused("workspaceRequired"),
+            Some(Mismatch::WorkspaceRequiredUnexpected),
+        ),
+        (
+            &with_secret,
+            &delegate,
+            &unnamed,
+            refused("workspaceRequired"),
+            Some(Mismatch::WorkspaceRequiredUnexpected),
+        ),
+        (
+            &with_secret,
+            &delegate,
+            &named,
+            refused("workspaceCollaborationRequired"),
+            None,
+        ),
+        (
+            &with_secret,
+            &delegate,
+            &unnamed,
+            refused("workspaceCollaborationRequired"),
+            Some(Mismatch::CollaborationUnexpected),
+        ),
+        (
+            &operator,
+            &ordinary,
+            &named,
+            refused("workspaceCollaborationRequired"),
+            Some(Mismatch::CollaborationUnexpected),
+        ),
     ] {
-        check_pair::<CreateFleetSessionRpc>(create(creator, kind), reply, expected);
+        check_pair::<RegisterFleetSessionRpc>(register(creator, kind, workspace), &reply, expected);
     }
 
     for refusal in ["noSuchSession", "sessionEnded", "wrongSecret"] {
         let reply = json!({"result":refusal});
-        check_pair::<CreateFleetSessionRpc>(
-            create(&operator, &ordinary),
+        check_pair::<RegisterFleetSessionRpc>(
+            register(&operator, &ordinary, &named),
             &reply,
-            Some(SessionReplyMismatch::RefusalForOperator),
+            Some(Mismatch::CreatorAnswerForOperator),
         );
-        check_pair::<CreateFleetSessionRpc>(
-            create(&without_secret, &ordinary),
+        check_pair::<RegisterFleetSessionRpc>(
+            register(&without_secret, &ordinary, &named),
             &reply,
-            Some(SessionReplyMismatch::SecretPresentation),
+            Some(Mismatch::SecretPresentation),
         );
-        check_pair::<CreateFleetSessionRpc>(create(&with_secret, &ordinary), &reply, None);
+        check_pair::<RegisterFleetSessionRpc>(
+            register(&with_secret, &ordinary, &named),
+            &reply,
+            None,
+        );
     }
 }
 
 #[test]
-fn end_checks_target_and_cause_before_emitting_or_returning_a_reply() {
+fn end_checks_the_named_session_and_the_new_cause_before_emitting_or_returning_a_reply() {
     let central_id = json!({"kind":"centralId","sessionId":SESSION});
-    let operation_id =
-        json!({"kind":"operationId","operationId":OPERATION,"contentsDigest":DIGEST});
-    let central_delete = end(&central_id, "endedForGood");
+    let address = json!({"kind":"address","agentSessionId":"harness/thread"});
+    let central_done = end(&central_id, "endedForGood");
     let central_give_up = end(&central_id, "givenUp");
-    let operation_give_up = end(&operation_id, "givenUp");
-    let freshly_ended = settlement("settled", "ended", "endedForGood");
-    let freshly_given_up = settlement("settled", "ended", "givenUp");
-    let freshly_abandoned = settlement("settled", "abandoned", "givenUp");
-    let already_ended = settlement("alreadySettled", "ended", "revoked");
-    let not_yours = json!({"result":"notYoursToEnd"});
-    let absent = json!({"result":"noSuchStart"});
+    let address_give_up = end(&address, "givenUp");
+    let freshly_done = settlement("settled", SESSION, "endedForGood");
+    let freshly_given_up = settlement("settled", SESSION, "givenUp");
+    let other_given_up = settlement("settled", OTHER_SESSION, "givenUp");
+    let already_revoked = settlement("alreadySettled", SESSION, "revoked");
+    let other_already = settlement("alreadySettled", OTHER_SESSION, "revoked");
+    let absent = json!({"result":"noSuchSession"});
 
     for (request, reply, expected) in [
-        (&central_delete, &freshly_ended, None),
+        (&central_done, &freshly_done, None),
         (&central_give_up, &freshly_given_up, None),
         (
-            &central_delete,
+            &central_done,
             &freshly_given_up,
             Some(SessionReplyMismatch::EndedCause),
         ),
         (
             &central_give_up,
-            &freshly_ended,
+            &freshly_done,
             Some(SessionReplyMismatch::EndedCause),
         ),
-        (&central_delete, &freshly_abandoned, None),
-        (&central_delete, &already_ended, None),
-        (&operation_give_up, &freshly_abandoned, None),
         (
-            &operation_give_up,
-            &freshly_ended,
-            Some(SessionReplyMismatch::EndedByOperationId),
+            &central_give_up,
+            &other_given_up,
+            Some(SessionReplyMismatch::EndedOtherSession),
         ),
         (
-            &operation_give_up,
-            &freshly_given_up,
-            Some(SessionReplyMismatch::EndedByOperationId),
+            &central_done,
+            &other_already,
+            Some(SessionReplyMismatch::EndedOtherSession),
         ),
-        (&operation_give_up, &already_ended, None),
+        (&central_done, &already_revoked, None),
+        (&address_give_up, &other_given_up, None),
+        (&address_give_up, &other_already, None),
         (
-            &central_delete,
-            &not_yours,
-            Some(SessionReplyMismatch::NotYoursForCentralId),
+            &address_give_up,
+            &freshly_done,
+            Some(SessionReplyMismatch::EndedCause),
         ),
-        (&operation_give_up, &not_yours, None),
-        (&central_delete, &absent, None),
-        (&operation_give_up, &absent, None),
+        (&central_done, &absent, None),
+        (&address_give_up, &absent, None),
     ] {
         check_pair::<EndFleetSessionRpc>(request.clone(), reply, expected);
     }
 }
 
 #[test]
-fn the_checked_end_reply_exposes_the_target_specific_outcome() {
+fn the_checked_end_reply_exposes_the_settled_session_and_its_settlement() {
     let central = end(
         &json!({"kind":"centralId","sessionId":SESSION}),
         "endedForGood",
     );
-    let operation = end(
-        &json!({"kind":"operationId","operationId":OPERATION,"contentsDigest":DIGEST}),
+    let address = end(
+        &json!({"kind":"address","agentSessionId":"harness/thread"}),
         "givenUp",
     );
     let organization = serde_json::from_value(json!(ORGANIZATION)).unwrap();
     let central_client = RpcClient::<EndFleetSessionRpc, _>::new(
         organization,
-        WireAnswer(settlement("settled", "ended", "endedForGood")),
+        WireAnswer(settlement("settled", SESSION, "endedForGood")),
     );
-    let Poll::Ready(Ok(EndSessionOutcome::ByCentralId(CentralIdEndOutcome::Settled(
-        NewEndSettlement::Ended {
-            cause: RouterEndCause::EndedForGood {},
-            time,
-        },
-    )))) = poll_once(central_client.exchange_correlated(serde_json::from_value(central).unwrap()))
+    let Poll::Ready(Ok(EndSessionOutcome::Settled {
+        central_session_id,
+        settlement:
+            SessionSettlement::Ended {
+                cause: EndedSessionCause::EndedForGood {},
+                time,
+            },
+    })) = poll_once(central_client.exchange_correlated(serde_json::from_value(central).unwrap()))
     else {
         panic!("expected the central-id settlement and its cause")
     };
+    assert_eq!(central_session_id.as_str(), SESSION);
     assert_eq!(time.as_str(), TIME);
 
     let organization = serde_json::from_value(json!(ORGANIZATION)).unwrap();
-    let operation_client = RpcClient::<EndFleetSessionRpc, _>::new(
+    let address_client = RpcClient::<EndFleetSessionRpc, _>::new(
         organization,
-        WireAnswer(settlement("alreadySettled", "ended", "revoked")),
+        WireAnswer(settlement("alreadySettled", OTHER_SESSION, "revoked")),
     );
-    let Poll::Ready(Ok(EndSessionOutcome::ByOperationId(OperationIdEndOutcome::AlreadySettled(
-        SessionSettlement::Ended {
-            cause: EndedSessionCause::Revoked {},
-            time,
-        },
-    )))) =
-        poll_once(operation_client.exchange_correlated(serde_json::from_value(operation).unwrap()))
+    let Poll::Ready(Ok(EndSessionOutcome::AlreadySettled {
+        central_session_id,
+        settlement:
+            SessionSettlement::Ended {
+                cause: EndedSessionCause::Revoked {},
+                ..
+            },
+    })) = poll_once(address_client.exchange_correlated(serde_json::from_value(address).unwrap()))
     else {
-        panic!("expected the stored Ended settlement on the operation-id path")
+        panic!("expected the stored settlement on the address path")
     };
-    assert_eq!(time.as_str(), TIME);
+    assert_eq!(central_session_id.as_str(), OTHER_SESSION);
 }
 
-fn create(creator: &Value, kind: &Value) -> Value {
+fn register(creator: &Value, kind: &Value, workspace: &Value) -> Value {
     json!({
-        "operationId":OPERATION, "attempt":1, "creator":creator, "agentProgram":"codex",
-        "sessionKind":kind,
+        "agentSessionId":"harness/thread", "workspaceId":workspace, "agentProgram":"codex",
+        "sessionKind":kind, "creator":creator, "mode":{"kind":"initial"},
     })
 }
 
@@ -207,8 +263,9 @@ fn end(target: &Value, cause: &str) -> Value {
     json!({"target":target,"cause":{"kind":cause}})
 }
 
-fn settlement(result: &str, state: &str, cause: &str) -> Value {
-    json!({"result":result,"settlement":{"state":state,"cause":{"kind":cause},"time":TIME}})
+fn settlement(result: &str, session: &str, cause: &str) -> Value {
+    json!({"result":result,"centralSessionId":session,
+        "settlement":{"state":"ended","cause":{"kind":cause},"time":TIME}})
 }
 
 fn poll_once<Output>(future: impl Future<Output = Output>) -> Poll<Output> {

@@ -14,8 +14,8 @@ use fleet_approvals::{
 };
 use fleet_contracts::{ClientId, MachineConnectionAttachment};
 use fleet_identity_protocol::{
-    BindFleetSession, CreateFleetSession, EndFleetSession, EnrollmentId, OrganizationId,
-    SessionSecret, UnixSeconds,
+    EndFleetSession, EndedSessionsSince, EnrollmentId, OrganizationId, PresentedSessionSecret,
+    RegisterFleetSession, SessionSecret, UnixSeconds,
 };
 use fleet_lent_transaction::OrganizationTransaction;
 use fleet_machine_login::link_authority::{ValidatedMachineConnection, restore_fixture_link};
@@ -28,7 +28,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use worker::{Response, Result, Storage};
-use workspace_ids::{CentralSessionId, MachineId, SessionRef};
+use workspace_ids::{CentralSessionId, MachineId, SessionId, SessionRef};
 
 use crate::statement_store::WorkerExecutorLender;
 
@@ -36,8 +36,10 @@ use crate::statement_store::WorkerExecutorLender;
 mod session_list_cases;
 
 const FIXED_TIME: &str = "2026-11-22T10:00:00.000Z";
+/// The one workspace every fixture machine may use.
+const FIXTURE_WORKSPACE: &str = "019ac1c0-0000-7000-8000-0000000008f0";
 const ADDRESS_QUERY: &str =
-    include_str!("../../../fleet-actor-identity/src/queries/session_at_address.sql");
+    include_str!("../../../fleet-actor-identity/src/queries/session_by_address.sql");
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -62,16 +64,21 @@ enum SessionCommand {
     ReplaceIdleEnrollment {
         replacement_id: EnrollmentId,
     },
-    Create {
-        request: CreateFleetSession,
+    WithdrawWorkspace,
+    Register {
+        request: RegisterFleetSession,
         candidate_id: uuid::Uuid,
         secret_seed: u8,
     },
-    Bind {
-        request: BindFleetSession,
-    },
     End {
         request: EndFleetSession,
+    },
+    EndedSince {
+        request: EndedSessionsSince,
+    },
+    Authenticate {
+        session_id: CentralSessionId,
+        presented: PresentedSessionSecret,
     },
     Facts {
         session_id: CentralSessionId,
@@ -79,9 +86,6 @@ enum SessionCommand {
     ApprovalFacts {
         session_id: CentralSessionId,
         requested_organization: OrganizationId,
-    },
-    Digest {
-        request: CreateFleetSession,
     },
     CountActor {
         session_id: CentralSessionId,
@@ -116,10 +120,8 @@ enum SessionCommand {
     },
     SeedOldSession {
         session_id: CentralSessionId,
-        operation_id: String,
-        harness_session_id: String,
-        bound_at: String,
-        reserved_until: String,
+        agent_session_id: SessionId,
+        registered_at: String,
     },
     SeedListBudget {
         other_machine_id: MachineId,
@@ -217,7 +219,7 @@ async fn apply_command(
     if let SessionCommand::Seed { unrelated_sessions } = input.command {
         query("INSERT INTO signin_organization_identity (id,organization_statement,created_at,updated_at) VALUES (?,'session-storage-fixture',0,0)")
             .bind(organization.as_str()).execute(transaction).await?;
-        seed(transaction, &caller, unrelated_sessions).await?;
+        session_list_cases::seed(transaction, &caller, unrelated_sessions).await?;
         return Ok(json!({ "seeded": unrelated_sessions }));
     }
     if let SessionCommand::ApprovalFacts {
@@ -241,10 +243,22 @@ async fn apply_command(
         SessionCommand::Seed { .. } => Err(SessionCaseError::InvalidFixture),
         SessionCommand::ReplaceIdleEnrollment { replacement_id } => {
             let ended_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
-            replace_idle_enrollment(transaction, &caller, &replacement_id, &ended_at).await?;
+            session_list_cases::replace_idle_enrollment(
+                transaction,
+                &caller,
+                &replacement_id,
+                &ended_at,
+            )
+            .await?;
             Ok(json!({ "replaced": true }))
         }
-        SessionCommand::Create {
+        SessionCommand::WithdrawWorkspace => {
+            query("UPDATE login_machine_allowances SET state='withdrawn' WHERE machine_id=? AND workspace_id=?")
+                .bind(caller.machine_id.as_str()).bind(FIXTURE_WORKSPACE)
+                .execute(transaction).await?;
+            Ok(json!({ "withdrawn": true }))
+        }
+        SessionCommand::Register {
             request,
             candidate_id,
             secret_seed,
@@ -255,7 +269,7 @@ async fn apply_command(
                 return Ok(json!({ "result": "revoked" }));
             };
             let reply = SessionService::in_transaction(&mut lender)
-                .create(
+                .register(
                     &admitted,
                     request,
                     &mut context,
@@ -263,16 +277,6 @@ async fn apply_command(
                 )
                 .await?;
             Ok(call_reply(reply))
-        }
-        SessionCommand::Bind { request } => {
-            let Some(admitted) = admit_fixture(&mut lender, &caller, now).await? else {
-                return Ok(json!({ "result": "revoked" }));
-            };
-            Ok(call_reply(
-                SessionService::in_transaction(&mut lender)
-                    .bind(&admitted, request, &mut context)
-                    .await?,
-            ))
         }
         SessionCommand::End { request } => {
             let Some(admitted) = admit_fixture(&mut lender, &caller, now).await? else {
@@ -283,6 +287,29 @@ async fn apply_command(
                     .end(&admitted, request, &mut context)
                     .await?,
             ))
+        }
+        SessionCommand::EndedSince { request } => {
+            let Some(admitted) = admit_fixture(&mut lender, &caller, now).await? else {
+                return Ok(json!({ "result": "revoked" }));
+            };
+            Ok(call_reply(
+                SessionService::in_transaction(&mut lender)
+                    .ended_sessions_since(&admitted, request)
+                    .await?,
+            ))
+        }
+        SessionCommand::Authenticate {
+            session_id,
+            presented,
+        } => {
+            let Some(admitted) = admit_fixture(&mut lender, &caller, now).await? else {
+                return Ok(json!({ "result": "revoked" }));
+            };
+            let authenticated = SessionService::in_transaction(&mut lender)
+                .authenticate_live_session(&admitted, &session_id, &presented, &mut context)
+                .await
+                .map_err(SessionServiceError::from)?;
+            Ok(json!({ "admitted": authenticated.is_some() }))
         }
         SessionCommand::Facts { session_id } => {
             let availability = SessionService::in_transaction(&mut lender)
@@ -327,12 +354,6 @@ async fn apply_command(
                 .map_err(SessionServiceError::from)?;
             Ok(approval_facts_reply(live, route))
         }
-        SessionCommand::Digest { request } => {
-            let digest = request
-                .contents_digest()
-                .map_err(|_| SessionCaseError::InvalidFixture)?;
-            Ok(json!({ "digest": digest }))
-        }
         SessionCommand::CountActor { session_id } => {
             let count: i64 =
                 query_scalar("SELECT COUNT(*) FROM actor_identities WHERE actor_id = ?")
@@ -342,14 +363,14 @@ async fn apply_command(
             Ok(json!({ "count": count }))
         }
         SessionCommand::CorruptState { session_id } => {
-            query("UPDATE actor_sessions SET session_state = 'unrecognized' WHERE actor_id = ?")
+            query("UPDATE actor_machine_sessions SET session_state = 'unrecognized' WHERE central_session_id = ?")
                 .bind(session_id.as_str())
                 .execute(transaction)
                 .await?;
             Ok(json!({ "corrupted": true }))
         }
         SessionCommand::FailSessionInsert => {
-            query("CREATE TRIGGER fixture_reject_session_insert BEFORE INSERT ON actor_sessions BEGIN SELECT RAISE(ABORT, 'injected between actor and session inserts'); END")
+            query("CREATE TRIGGER fixture_reject_session_insert BEFORE INSERT ON actor_machine_sessions BEGIN SELECT RAISE(ABORT, 'injected between actor and session inserts'); END")
                 .execute(transaction).await?;
             Ok(json!({ "armed": true }))
         }
@@ -359,20 +380,18 @@ async fn apply_command(
             Ok(json!({ "armed": true }))
         }
         SessionCommand::FailSessionUpdate => {
-            query("CREATE TRIGGER fixture_reject_session_update BEFORE UPDATE ON actor_sessions BEGIN SELECT RAISE(ABORT, 'injected before session update'); END")
+            query("CREATE TRIGGER fixture_reject_session_update BEFORE UPDATE ON actor_machine_sessions BEGIN SELECT RAISE(ABORT, 'injected before session update'); END")
                 .execute(transaction).await?;
             Ok(json!({ "armed": true }))
         }
         SessionCommand::ClearFailures => {
-            query("DROP TRIGGER IF EXISTS fixture_reject_session_insert")
-                .execute(transaction)
-                .await?;
-            query("DROP TRIGGER IF EXISTS fixture_reject_delegate_insert")
-                .execute(transaction)
-                .await?;
-            query("DROP TRIGGER IF EXISTS fixture_reject_session_update")
-                .execute(transaction)
-                .await?;
+            for trigger in [
+                "DROP TRIGGER IF EXISTS fixture_reject_session_insert",
+                "DROP TRIGGER IF EXISTS fixture_reject_delegate_insert",
+                "DROP TRIGGER IF EXISTS fixture_reject_session_update",
+            ] {
+                query(trigger).execute(transaction).await?;
+            }
             Ok(json!({ "cleared": true }))
         }
         SessionCommand::Revoke {
@@ -388,20 +407,20 @@ async fn apply_command(
             session_id,
         } => {
             let record = SessionService::in_transaction(&mut lender)
-                .lookup_bound_session_by_id(&requested_organization, &session_id, now)
+                .lookup_registered_session_by_id(&requested_organization, &session_id)
                 .await
                 .map_err(SessionServiceError::from)?;
-            Ok(record.map_or(Value::Null, session_list_cases::bound_session_json))
+            Ok(record.map_or(Value::Null, session_list_cases::registered_session_json))
         }
         SessionCommand::LookupByAddress {
             requested_organization,
             address,
         } => {
             let record = SessionService::in_transaction(&mut lender)
-                .lookup_bound_session_by_address(&requested_organization, &address, now)
+                .lookup_registered_session_by_address(&requested_organization, &address)
                 .await
                 .map_err(SessionServiceError::from)?;
-            Ok(record.map_or(Value::Null, session_list_cases::bound_session_json))
+            Ok(record.map_or(Value::Null, session_list_cases::registered_session_json))
         }
         SessionCommand::ListSessions {
             requested_organization,
@@ -423,19 +442,15 @@ async fn apply_command(
         }
         SessionCommand::SeedOldSession {
             session_id,
-            operation_id,
-            harness_session_id,
-            bound_at,
-            reserved_until,
+            agent_session_id,
+            registered_at,
         } => {
             session_list_cases::seed_old_session(
                 transaction,
                 &caller,
                 &session_id,
-                &operation_id,
-                &harness_session_id,
-                &bound_at,
-                &reserved_until,
+                &agent_session_id,
+                &registered_at,
             )
             .await?;
             Ok(json!({ "seededOld": true }))
@@ -503,51 +518,4 @@ fn call_reply<Reply: Serialize>(outcome: SessionCallOutcome<Reply>) -> Value {
         SessionCallOutcome::Answered(reply) => json!(reply),
         SessionCallOutcome::Revoked => json!({ "result": "revoked" }),
     }
-}
-
-async fn seed(
-    transaction: &DoTransaction,
-    caller: &SessionLookupScope,
-    unrelated_sessions: i64,
-) -> std::result::Result<(), SessionCaseError> {
-    query("INSERT INTO login_machines (machine_id,label,state,enrollment_generation,created_at,updated_at) VALUES (?,'Test machine','enrolled',1,?,?)")
-        .bind(caller.machine_id.as_str()).bind(FIXED_TIME).bind(FIXED_TIME)
-        .execute(transaction).await?;
-    query("INSERT INTO login_machine_approvals (approval_id,request_id,machine_id,label,allowed_workspaces,state,approved_by_person_id,permission_checked,base_generation,code_expires_at,machine_client_id,last_grant_at,created_at,updated_at) VALUES (?,'019ac1c0-0000-7000-8000-000000000003',?,'Test machine','[]','enrolled','019ac1c0-0000-7000-8000-000000000004','machine:enroll',0,?,?,?,?,?)")
-        .bind(caller.enrollment_id.as_str()).bind(caller.machine_id.as_str())
-        .bind(FIXED_TIME).bind(caller.enrollment_id.as_str()).bind(FIXED_TIME)
-        .bind(FIXED_TIME).bind(FIXED_TIME).execute(transaction).await?;
-    if !(0..=10_000).contains(&unrelated_sessions) {
-        return Err(SessionCaseError::InvalidFixture);
-    }
-    if unrelated_sessions > 0 {
-        query("WITH RECURSIVE fixture_seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM fixture_seq WHERE n < ?) INSERT INTO actor_identities (actor_id,actor_kind,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),'session',?,? FROM fixture_seq")
-            .bind(unrelated_sessions).bind(FIXED_TIME).bind(FIXED_TIME).execute(transaction).await?;
-        query("WITH RECURSIVE fixture_seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM fixture_seq WHERE n < ?) INSERT INTO actor_sessions (actor_id,machine_id,enrollment_id,harness_session_id,create_operation_id,create_contents_digest,create_attempt,agent_program,session_kind,creator_kind,secret_hash,session_state,reserved_until,bound_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?,?,printf('unrelated-%d', n),printf('019cc1c0-0000-7000-8000-%012x', n),'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',1,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','active',?,?,?,? FROM fixture_seq")
-            .bind(unrelated_sessions).bind(caller.machine_id.as_str()).bind(caller.enrollment_id.as_str())
-            .bind("2026-11-22T10:10:00.000Z").bind(FIXED_TIME).bind(FIXED_TIME).bind(FIXED_TIME)
-            .execute(transaction).await?;
-    }
-    Ok(())
-}
-
-async fn replace_idle_enrollment(
-    transaction: &DoTransaction,
-    caller: &SessionLookupScope,
-    replacement_id: &EnrollmentId,
-    ended_at: &str,
-) -> std::result::Result<(), SessionCaseError> {
-    query("UPDATE login_machine_approvals SET state='ended',end_reason='idle',last_grant_at=NULL,ended_at=?,updated_at=? WHERE approval_id=?")
-        .bind(ended_at).bind(ended_at).bind(caller.enrollment_id.as_str())
-        .execute(transaction).await?;
-    query("UPDATE login_machines SET enrollment_generation=3,updated_at=? WHERE machine_id=?")
-        .bind(ended_at)
-        .bind(caller.machine_id.as_str())
-        .execute(transaction)
-        .await?;
-    query("INSERT INTO login_machine_approvals (approval_id,request_id,machine_id,label,allowed_workspaces,state,approved_by_person_id,permission_checked,base_generation,code_expires_at,machine_client_id,last_grant_at,created_at,updated_at) VALUES (?,'019ac1c0-0000-7000-8000-000000000096',?,'Test machine','[]','enrolled','019ac1c0-0000-7000-8000-000000000004','machine:enroll',2,?,?,?,?,?)")
-        .bind(replacement_id.as_str()).bind(caller.machine_id.as_str())
-        .bind(FIXED_TIME).bind(replacement_id.as_str()).bind(FIXED_TIME)
-        .bind(ended_at).bind(ended_at).execute(transaction).await?;
-    Ok(())
 }

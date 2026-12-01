@@ -1,500 +1,461 @@
+//! Register, end and ended-since on real SQLite storage (D57, D95, D103 B).
 use central_storage::{CorruptReason, StoreFailure};
-use fleet_actor_identity::{
-    LiveSessionFacts, SessionAvailability, SessionCallOutcome, SessionServiceError,
-};
+use fleet_actor_identity::{SessionCallOutcome, SessionServiceError};
 use fleet_identity_protocol::{
-    BindFleetSession, BindFleetSessionReply, CreateFleetSessionReply, CreateSessionKind,
-    CreateSessionRefusal, EndFleetSession, EndFleetSessionReply, EndSessionTarget, EnrollmentId,
-    NewAbandonmentCause, NewEndSettlement, PresentedSessionSecret, RouterEndCause, SessionCreator,
+    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSessionCause,
+    EndedSessionsCursor, EndedSessionsSince, EnrollmentId, PresentedSessionSecret,
+    RegisterFleetSessionReply, RegisterMode, RouterEndCause, SessionSettlement,
+};
+use workspace_ids::CentralSessionId;
+
+use super::fixtures::{
+    Operation, Receipt, SessionStoreFixture, answered_register, id, presented, register,
+    registered, secret, workspace,
 };
 
-use super::fixtures::{Operation, Receipt, SessionStoreFixture, create, id, reservation, secret};
+fn end_by_address(agent_session: &str) -> Operation {
+    Operation::End(EndFleetSession {
+        target: EndSessionTarget::Address {
+            agent_session_id: agent_session.parse().unwrap(),
+        },
+        cause: RouterEndCause::EndedForGood {},
+    })
+}
+
+fn end_by_id(session_id: &CentralSessionId) -> Operation {
+    Operation::End(EndFleetSession {
+        target: EndSessionTarget::CentralId {
+            session_id: session_id.clone(),
+        },
+        cause: RouterEndCause::GivenUp {},
+    })
+}
+
+fn ended_since(since: &str, after: Option<&CentralSessionId>, limit: u8) -> Operation {
+    Operation::EndedSince(EndedSessionsSince {
+        since: since.to_owned().try_into().unwrap(),
+        after: after.cloned(),
+        limit: limit.try_into().unwrap(),
+    })
+}
+
+fn crash_recovery(agent_session: &str) -> Operation {
+    let mut request = register(agent_session);
+    request.mode = RegisterMode::CrashRecovery {};
+    Operation::Register(request)
+}
+
+async fn sessions_stored(store: &SessionStoreFixture) -> i64 {
+    store
+        .count("SELECT COUNT(*) FROM actor_machine_sessions")
+        .await
+}
 
 #[tokio::test]
-async fn repeated_create_and_bind_reopen_one_immutable_identity() {
+async fn one_register_per_address_then_end_by_address_repeats_the_same_settlement() {
+    // Arrange
     let mut store = SessionStoreFixture::new().await;
-    let first = create(5, 1);
-    let (session_id, old_secret) = reservation(
-        store
-            .apply(Operation::Create(first.clone()), 0)
-            .await
-            .unwrap(),
-    );
-    assert_eq!(
-        store.facts(&session_id).await,
-        SessionAvailability::Unavailable
-    );
-    assert_eq!(
-        store
-            .apply(Operation::Create(first.clone()), 1)
-            .await
-            .unwrap(),
-        Receipt::Create(SessionCallOutcome::Answered(
-            CreateFleetSessionReply::Superseded {}
-        ))
-    );
 
-    let (same_id, current_secret) = reservation(
+    // Act
+    let (session_id, _) = registered(
         store
-            .apply(Operation::Create(create(5, 3)), 2)
+            .apply(Operation::Register(register("agent-a")), 0)
             .await
             .unwrap(),
     );
-    assert_eq!(same_id, session_id);
-    assert_ne!(old_secret, current_secret);
+    let second = store
+        .apply(Operation::Register(register("agent-a")), 1)
+        .await
+        .unwrap();
+    let ended = store.apply(end_by_address("agent-a"), 2).await.unwrap();
+    let repeated = store.apply(end_by_id(&session_id), 9).await.unwrap();
+    let late = store
+        .apply(Operation::Register(register("agent-a")), 10)
+        .await
+        .unwrap();
+
+    // Assert
     assert_eq!(
-        store
-            .apply(Operation::Create(create(5, 2)), 3)
-            .await
-            .unwrap(),
-        Receipt::Create(SessionCallOutcome::Answered(
-            CreateFleetSessionReply::Superseded {}
-        ))
+        second,
+        answered_register(RegisterFleetSessionReply::AlreadyRegistered {})
     );
-    let bind = |harness: &str, presented| {
-        Operation::Bind(BindFleetSession {
-            session_id: session_id.clone(),
-            harness_session_id: harness.parse().unwrap(),
-            secret: presented,
-        })
+    let settlement = SessionSettlement::Ended {
+        cause: EndedSessionCause::EndedForGood {},
+        time: "2026-11-22T10:00:00.002Z".to_owned().try_into().unwrap(),
     };
     assert_eq!(
-        store
-            .apply(bind("shared-address", old_secret), 4)
-            .await
-            .unwrap(),
-        Receipt::Bind(SessionCallOutcome::Answered(
-            BindFleetSessionReply::WrongSecret {}
+        ended,
+        Receipt::End(SessionCallOutcome::Answered(
+            EndFleetSessionReply::Settled {
+                central_session_id: session_id.clone(),
+                settlement: settlement.clone(),
+            }
         ))
     );
-    let active = store
-        .apply(bind("shared-address", current_secret.clone()), 5)
+    assert_eq!(
+        repeated,
+        Receipt::End(SessionCallOutcome::Answered(
+            EndFleetSessionReply::AlreadySettled {
+                central_session_id: session_id,
+                settlement,
+            }
+        ))
+    );
+    assert_eq!(
+        late,
+        answered_register(RegisterFleetSessionReply::AlreadyRegistered {})
+    );
+    assert_eq!(sessions_stored(&store).await, 1);
+    assert_eq!(
+        store
+            .text("SELECT secret_binding_state FROM actor_machine_sessions")
+            .await,
+        "unconfirmed"
+    );
+}
+
+#[tokio::test]
+async fn an_end_for_an_address_central_never_registered_writes_nothing() {
+    // Arrange
+    let mut store = SessionStoreFixture::new().await;
+    let actors_before = store.count("SELECT COUNT(*) FROM actor_identities").await;
+
+    // Act
+    let unseen = store
+        .apply(end_by_address("never-registered"), 0)
         .await
         .unwrap();
-    assert!(matches!(
-        active,
-        Receipt::Bind(SessionCallOutcome::Answered(
-            BindFleetSessionReply::Active { .. }
-        ))
-    ));
-    assert_eq!(
-        store
-            .apply(bind("shared-address", current_secret.clone()), 700_000)
-            .await
-            .unwrap(),
-        active
-    );
-    assert_eq!(
-        store
-            .apply(bind("different-address", current_secret.clone()), 700_001)
-            .await
-            .unwrap(),
-        Receipt::Bind(SessionCallOutcome::Answered(
-            BindFleetSessionReply::AlreadyBoundToDifferentId {}
-        ))
-    );
-    let opened = store
-        .apply(Operation::Create(first), 700_002)
+    let unseen_id = store
+        .apply(end_by_id(&id(999).parse().unwrap()), 0)
         .await
         .unwrap();
-    assert!(
-        matches!(opened, Receipt::Create(SessionCallOutcome::Answered(CreateFleetSessionReply::Active { session_id: id, .. })) if id == session_id)
-    );
-    assert_eq!(
-        store.facts(&session_id).await,
-        SessionAvailability::Live(LiveSessionFacts::Owner)
-    );
+    let later = store
+        .apply(Operation::Register(register("never-registered")), 1)
+        .await
+        .unwrap();
+
+    // Assert: no tombstone is kept, so a later register registers (D103 B).
+    for answer in [unseen, unseen_id] {
+        assert_eq!(
+            answer,
+            Receipt::End(SessionCallOutcome::Answered(
+                EndFleetSessionReply::NoSuchSession {}
+            ))
+        );
+    }
     assert_eq!(
         store.count("SELECT COUNT(*) FROM actor_identities").await,
-        1
+        actors_before + 1
     );
-    assert_eq!(store.count("SELECT COUNT(*) FROM actor_sessions").await, 1);
-    let mut connection = store.open().await;
-    let saved: String = sqlx::query_scalar("SELECT secret_hash FROM actor_sessions")
-        .fetch_one(&mut connection)
-        .await
-        .unwrap();
-    assert_ne!(saved, current_secret.expose_secret());
+    registered(later);
 }
 
 #[tokio::test]
-async fn end_by_operation_requires_the_same_reservation_and_bound_addresses_are_never_released() {
+async fn ended_since_walks_this_machines_endings_in_settled_order_across_pages() {
+    // Arrange: three endings, two at one instant, and one live session.
     let mut store = SessionStoreFixture::new().await;
-    let first = create(5, 1);
-    let wrong = create(6, 1);
-    let (session_id, first_secret) = reservation(
-        store
-            .apply(Operation::Create(first.clone()), 0)
-            .await
-            .unwrap(),
-    );
-    let bind = Operation::Bind(BindFleetSession {
-        session_id: session_id.clone(),
-        harness_session_id: "last-address".parse().unwrap(),
-        secret: first_secret,
-    });
-    store.apply(bind, 1).await.unwrap();
-    let by_operation = |body: &fleet_identity_protocol::CreateFleetSession| {
-        Operation::End(EndFleetSession {
-            target: EndSessionTarget::OperationId {
-                operation_id: first.operation_id.clone(),
-                contents_digest: body.contents_digest().unwrap(),
-            },
-            cause: RouterEndCause::GivenUp {},
-        })
-    };
-    assert_eq!(
-        store.apply(by_operation(&first), 2).await.unwrap(),
-        Receipt::End(SessionCallOutcome::Answered(
-            EndFleetSessionReply::NotYoursToEnd {}
-        ))
-    );
-    let by_id = Operation::End(EndFleetSession {
-        target: EndSessionTarget::CentralId { session_id },
-        cause: RouterEndCause::EndedForGood {},
-    });
-    assert!(matches!(
-        store.apply(by_id, 3).await.unwrap(),
-        Receipt::End(SessionCallOutcome::Answered(
-            EndFleetSessionReply::Settled {
-                settlement: NewEndSettlement::Ended { .. }
-            }
-        ))
-    ));
-    let mut different_body = first.clone();
-    different_body.agent_program = fleet_identity_protocol::HarnessKind::Claude;
-    assert_eq!(
-        store.apply(by_operation(&different_body), 4).await.unwrap(),
-        Receipt::End(SessionCallOutcome::Answered(
-            EndFleetSessionReply::NotYoursToEnd {}
-        ))
-    );
-
-    let (other_session, other_secret) = reservation(
-        store
-            .apply(Operation::Create(wrong.clone()), 5)
-            .await
-            .unwrap(),
-    );
-    assert_eq!(
-        store
-            .apply(
-                Operation::Bind(BindFleetSession {
-                    session_id: other_session.clone(),
-                    harness_session_id: "last-address".parse().unwrap(),
-                    secret: other_secret,
-                }),
-                6
+    let mut ids = Vec::new();
+    for (agent, at) in [("first", 0), ("second", 0), ("third", 0), ("live", 0)] {
+        ids.push(
+            registered(
+                store
+                    .apply(Operation::Register(register(agent)), at)
+                    .await
+                    .unwrap(),
             )
-            .await
-            .unwrap(),
-        Receipt::Bind(SessionCallOutcome::Answered(
-            BindFleetSessionReply::AddressTaken {}
-        ))
-    );
-    let target = EndSessionTarget::OperationId {
-        operation_id: wrong.operation_id.clone(),
-        contents_digest: wrong.contents_digest().unwrap(),
+            .0,
+        );
+    }
+    store.apply(end_by_address("third"), 5).await.unwrap();
+    store.apply(end_by_address("first"), 7).await.unwrap();
+    store.apply(end_by_address("second"), 7).await.unwrap();
+
+    // Act
+    let first_page = store
+        .apply(ended_since("2026-11-22T10:00:00.000Z", None, 2), 9)
+        .await
+        .unwrap();
+    let Receipt::EndedSince(SessionCallOutcome::Answered(first_page)) = first_page else {
+        panic!("expected a page, got {first_page:?}");
     };
-    let end = EndFleetSession {
-        target,
-        cause: RouterEndCause::GivenUp {},
+    let EndedSessionsCursor { since, after } = first_page.next.clone().unwrap();
+    let second_page = store
+        .apply(ended_since(since.as_str(), Some(&after), 2), 9)
+        .await
+        .unwrap();
+    let later = store
+        .apply(ended_since("2026-11-22T10:00:00.008Z", None, 100), 9)
+        .await
+        .unwrap();
+
+    // Assert
+    let Receipt::EndedSince(SessionCallOutcome::Answered(second_page)) = second_page else {
+        panic!("expected a page");
     };
-    assert!(matches!(
-        store.apply(Operation::End(end.clone()), 7).await.unwrap(),
-        Receipt::End(SessionCallOutcome::Answered(
-            EndFleetSessionReply::Settled {
-                settlement: NewEndSettlement::Abandoned {
-                    cause: NewAbandonmentCause::GivenUp {},
-                    ..
-                },
-            }
-        ))
-    ));
-    assert!(matches!(
-        store.apply(Operation::End(end), 8).await.unwrap(),
-        Receipt::End(SessionCallOutcome::Answered(
-            EndFleetSessionReply::AlreadySettled { .. }
-        ))
-    ));
-    assert_eq!(
-        store.facts(&other_session).await,
-        SessionAvailability::Unavailable
-    );
+    let walked: Vec<_> = first_page
+        .sessions
+        .iter()
+        .chain(&second_page.sessions)
+        .map(|ended| ended.agent_session_id.as_str().to_owned())
+        .collect();
+    let (lower, higher) = if ids[0] < ids[1] {
+        ("first", "second")
+    } else {
+        ("second", "first")
+    };
+    assert_eq!(walked, ["third", lower, higher]);
+    assert_eq!(second_page.next, None);
+    let Receipt::EndedSince(SessionCallOutcome::Answered(later)) = later else {
+        panic!("expected a page");
+    };
+    assert!(later.sessions.is_empty());
 }
 
 #[tokio::test]
-async fn authenticated_creator_is_checked_before_replay_and_only_that_session_can_be_the_parent() {
+async fn another_machine_reaches_none_of_this_machines_sessions() {
+    // Arrange
     let mut store = SessionStoreFixture::new().await;
-    let (parent, parent_secret) = reservation(
+    let (session_id, _) = registered(
         store
-            .apply(Operation::Create(create(5, 1)), 0)
+            .apply(Operation::Register(register("shared-name")), 0)
             .await
             .unwrap(),
     );
+    store.apply(end_by_address("shared-name"), 1).await.unwrap();
+    let mine = store.caller.machine_id.clone();
+    let other_machine = id(40).parse().unwrap();
+    let other_enrollment = EnrollmentId::try_from(id(41)).unwrap();
     store
-        .apply(
-            Operation::Bind(BindFleetSession {
-                session_id: parent.clone(),
-                harness_session_id: "parent".parse().unwrap(),
-                secret: parent_secret.clone(),
-            }),
-            1,
-        )
+        .add_machine(&other_machine, &other_enrollment, 42)
+        .await;
+    store.caller.machine_id = other_machine;
+    store.caller.enrollment_id = other_enrollment;
+
+    // Act
+    let end = store.apply(end_by_id(&session_id), 2).await.unwrap();
+    let since = store
+        .apply(ended_since("2026-11-22T10:00:00.000Z", None, 100), 2)
         .await
         .unwrap();
-    let make_child = |presented, parent_id| {
-        let mut child = create(6, 1);
-        child.creator = SessionCreator::Session {
-            session_id: parent.clone(),
-            presented,
+
+    // Assert
+    assert_eq!(
+        end,
+        Receipt::End(SessionCallOutcome::Answered(
+            EndFleetSessionReply::NoSuchSession {}
+        ))
+    );
+    let Receipt::EndedSince(SessionCallOutcome::Answered(page)) = since else {
+        panic!("expected a page");
+    };
+    assert!(page.sessions.is_empty());
+    store.caller.machine_id = mine;
+}
+
+#[tokio::test]
+async fn crash_recovery_rotates_an_unused_secret_of_the_same_launch_once() {
+    // Arrange
+    let mut store = SessionStoreFixture::new().await;
+    let (session_id, first_secret) = registered(
+        store
+            .apply(Operation::Register(register("agent-a")), 0)
+            .await
+            .unwrap(),
+    );
+    let link = store.capture_connection(1).await;
+
+    // Act
+    let (rotated_id, rotated_secret) =
+        registered(store.apply(crash_recovery("agent-a"), 1).await.unwrap());
+    let mut other_workspace = register("agent-a");
+    other_workspace.mode = RegisterMode::CrashRecovery {};
+    store.add_workspace(801, "active").await;
+    let machine = store.caller.machine_id.clone();
+    store.allow(&machine, 801).await;
+    other_workspace.workspace_id = Some(workspace(801));
+    let mismatched = store
+        .apply(Operation::Register(other_workspace), 2)
+        .await
+        .unwrap();
+    let old_refused = store
+        .authenticate(&link, &session_id, &presented(&first_secret), 3)
+        .await;
+    let new_admitted = store
+        .authenticate(&link, &session_id, &presented(&rotated_secret), 4)
+        .await;
+    let after_use = store.apply(crash_recovery("agent-a"), 5).await.unwrap();
+
+    // Assert
+    assert_eq!(rotated_id, session_id);
+    assert_ne!(rotated_secret, first_secret);
+    assert_eq!(
+        mismatched,
+        answered_register(RegisterFleetSessionReply::AlreadyRegistered {})
+    );
+    assert!(old_refused.is_none());
+    assert!(new_admitted.is_some());
+    assert_eq!(
+        after_use,
+        answered_register(RegisterFleetSessionReply::AlreadyRegistered {})
+    );
+    assert_eq!(
+        store
+            .text("SELECT secret_binding_state FROM actor_machine_sessions")
+            .await,
+        "confirmed"
+    );
+    assert!(
+        store
+            .authenticate(&link, &session_id, &presented(&rotated_secret), 6)
+            .await
+            .is_some()
+    );
+}
+
+/// F9: whichever of a first authenticated call and a crash-recovery register
+/// commits first, the two never both succeed with different secrets.
+#[tokio::test]
+async fn a_first_authentication_and_a_crash_recovery_never_both_win() {
+    for authentication_first in [true, false] {
+        // Arrange
+        let mut store = SessionStoreFixture::new().await;
+        let (session_id, issued) = registered(
+            store
+                .apply(Operation::Register(register("agent-a")), 0)
+                .await
+                .unwrap(),
+        );
+        let link = store.capture_connection(1).await;
+
+        // Act
+        let (admitted, recovered) = if authentication_first {
+            let admitted = store
+                .authenticate(&link, &session_id, &presented(&issued), 1)
+                .await;
+            (
+                admitted,
+                store.apply(crash_recovery("agent-a"), 2).await.unwrap(),
+            )
+        } else {
+            let recovered = store.apply(crash_recovery("agent-a"), 1).await.unwrap();
+            let admitted = store
+                .authenticate(&link, &session_id, &presented(&issued), 2)
+                .await;
+            (admitted, recovered)
         };
-        child.session_kind = CreateSessionKind::Delegate { parent: parent_id };
-        Operation::Create(child)
-    };
-    let proof = PresentedSessionSecret::Secret {
-        secret: parent_secret.clone(),
-    };
-    assert_eq!(
-        store
-            .apply(
-                make_child(PresentedSessionSecret::Nothing {}, parent.clone()),
-                2
-            )
-            .await
-            .unwrap(),
-        Receipt::Create(SessionCallOutcome::Answered(
-            CreateFleetSessionReply::NoSecret {}
-        ))
-    );
-    assert_eq!(
-        store
-            .apply(
-                make_child(
-                    PresentedSessionSecret::Secret {
-                        secret: secret(201)
-                    },
-                    parent.clone()
-                ),
-                2
-            )
-            .await
-            .unwrap(),
-        Receipt::Create(SessionCallOutcome::Answered(
-            CreateFleetSessionReply::WrongSecret {}
-        ))
-    );
-    assert_eq!(
-        store
-            .apply(make_child(proof.clone(), id(200).parse().unwrap()), 2)
-            .await
-            .unwrap(),
-        Receipt::Create(SessionCallOutcome::Answered(
-            CreateFleetSessionReply::Refused {
-                reason: CreateSessionRefusal::ParentNotValid {}
-            }
-        ))
-    );
-    let (child, child_secret) = reservation(
-        store
-            .apply(make_child(proof.clone(), parent.clone()), 3)
-            .await
-            .unwrap(),
-    );
-    store
-        .apply(
-            Operation::Bind(BindFleetSession {
-                session_id: child.clone(),
-                harness_session_id: "child".parse().unwrap(),
-                secret: child_secret.clone(),
-            }),
-            4,
-        )
-        .await
-        .unwrap();
-    let SessionAvailability::Live(LiveSessionFacts::Delegate { parent: facts }) =
-        store.facts(&child).await
-    else {
-        panic!("the bound delegate must expose its recorded parent");
-    };
-    assert_eq!(facts.session_id, parent);
-    assert_eq!(facts.machine_id, store.caller.machine_id);
-    assert_eq!(facts.enrollment_id, store.caller.enrollment_id);
-    let organization = id(700).try_into().unwrap();
-    let another_organization: fleet_identity_protocol::OrganizationId = id(701).try_into().unwrap();
-    let mut foreign_store =
-        SessionStoreFixture::for_organization(another_organization.clone()).await;
-    let first_connection = store.capture_connection(4).await;
-    assert_eq!(
-        foreign_store
-            .apply_with_connection(
-                Operation::Create(create(478, 1)),
-                4,
-                Some(&first_connection)
-            )
-            .await
-            .unwrap(),
-        Receipt::Create(SessionCallOutcome::Revoked)
-    );
-    assert!(foreign_store.dispatched_reads().is_empty());
-    let presented = PresentedSessionSecret::Secret {
-        secret: child_secret,
-    };
-    assert!(
-        foreign_store
-            .authenticate(&first_connection, &child, &presented)
-            .await
-            .is_none()
-    );
-    assert!(foreign_store.dispatched_reads().is_empty());
-    assert_eq!(
-        foreign_store.checked_facts(&child).await.unwrap(),
-        (false, SessionAvailability::Unavailable),
-    );
-    let parent_route = SessionAvailability::Live(LiveSessionFacts::Delegate { parent: facts });
-    assert_eq!(
-        store.checked_facts(&parent).await.unwrap(),
-        (true, SessionAvailability::Live(LiveSessionFacts::Owner))
-    );
-    assert_eq!(
-        store.checked_facts(&child).await.unwrap(),
-        (true, parent_route.clone())
-    );
-    assert!(
-        store
-            .authenticate(
-                &first_connection,
-                &child,
-                &PresentedSessionSecret::Nothing {}
-            )
-            .await
-            .is_none()
-    );
-    let wrong = PresentedSessionSecret::Secret { secret: secret(70) };
-    assert!(
-        store
-            .authenticate(&first_connection, &child, &wrong)
-            .await
-            .is_none()
-    );
-    let admitted = store
-        .authenticate(&first_connection, &child, &presented)
-        .await
-        .unwrap();
-    assert_eq!(admitted.organization_id(), &organization);
-    assert_eq!(
-        admitted.scoped_session().machine_id,
-        store.caller.machine_id
-    );
-    assert_eq!(
-        admitted.scoped_session().enrollment_id,
-        store.caller.enrollment_id
-    );
-    assert_eq!(admitted.scoped_session().session_id, child);
 
-    store
-        .apply(
-            Operation::End(EndFleetSession {
-                target: EndSessionTarget::CentralId {
-                    session_id: parent.clone(),
-                },
-                cause: RouterEndCause::EndedForGood {},
-            }),
-            5,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        store.checked_facts(&parent).await.unwrap(),
-        (false, SessionAvailability::Unavailable)
-    );
-    assert_eq!(
-        store.checked_facts(&child).await.unwrap(),
-        (true, parent_route)
-    );
-    assert_eq!(
+        // Assert
+        let rotated = matches!(
+            recovered,
+            Receipt::Register(SessionCallOutcome::Answered(
+                RegisterFleetSessionReply::Registered { .. }
+            ))
+        );
+        assert!(
+            admitted.is_some() != rotated,
+            "authentication first: {authentication_first}; admitted {}, rotated {rotated}",
+            admitted.is_some()
+        );
+        assert_eq!(admitted.is_some(), authentication_first);
+    }
+}
+
+#[tokio::test]
+async fn a_call_presenting_nothing_or_a_wrong_secret_confirms_nothing() {
+    // Arrange
+    let mut store = SessionStoreFixture::new().await;
+    let (session_id, _) = registered(
         store
-            .apply(make_child(proof, parent.clone()), 6)
+            .apply(Operation::Register(register("agent-a")), 0)
             .await
             .unwrap(),
-        Receipt::Create(SessionCallOutcome::Answered(
-            CreateFleetSessionReply::SessionEnded {}
-        ))
     );
-    let mut connection = store.open().await;
-    sqlx::query("UPDATE actor_sessions SET session_state='unrecognized' WHERE actor_id=?")
-        .bind(parent.as_str())
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    assert!(matches!(
-        store.checked_facts(&child).await,
-        Err(central_storage::StoreFailure::Corrupt {
-            reason: central_storage::CorruptReason::UnknownKind { column },
-        }) if column == "session_state"
-    ));
+    let link = store.capture_connection(1).await;
+
+    // Act
+    let nothing = store
+        .authenticate(&link, &session_id, &PresentedSessionSecret::Nothing {}, 1)
+        .await;
+    let wrong = store
+        .authenticate(&link, &session_id, &presented(&secret(99)), 2)
+        .await;
+
+    // Assert
+    assert!(nothing.is_none() && wrong.is_none());
+    assert_eq!(
+        store
+            .text("SELECT secret_binding_state FROM actor_machine_sessions")
+            .await,
+        "unconfirmed"
+    );
+    registered(store.apply(crash_recovery("agent-a"), 3).await.unwrap());
 }
 
 #[tokio::test]
 async fn noncurrent_enrollment_and_corrupt_rows_fail_closed() {
+    // Arrange
     let mut store = SessionStoreFixture::new().await;
-    let (_, _) = reservation(
+    registered(
         store
-            .apply(Operation::Create(create(5, 1)), 0)
+            .apply(Operation::Register(register("agent-a")), 0)
             .await
             .unwrap(),
     );
-    let old = store.caller.enrollment_id.clone();
+    let current = store.caller.enrollment_id.clone();
     store.caller.enrollment_id = EnrollmentId::try_from(id(97)).unwrap();
-    assert_eq!(
-        store
-            .apply(Operation::Create(create(5, 2)), 1)
-            .await
-            .unwrap(),
-        Receipt::Create(SessionCallOutcome::Revoked)
-    );
-    store.caller.enrollment_id = old;
-    let mut connection = store.open().await;
-    sqlx::query("UPDATE actor_sessions SET session_state='future_state'")
-        .execute(&mut connection)
+
+    // Act
+    let revoked = store
+        .apply(Operation::Register(register("agent-b")), 1)
         .await
         .unwrap();
-    let result = store.apply(Operation::Create(create(5, 2)), 2).await;
+    store.caller.enrollment_id = current;
+    store
+        .execute(
+            "UPDATE actor_machine_sessions SET session_state='future_state'",
+            &[],
+        )
+        .await;
+    let corrupt = store.apply(end_by_address("agent-a"), 2).await;
+
+    // Assert
+    assert_eq!(revoked, Receipt::Register(SessionCallOutcome::Revoked));
     assert!(
-        matches!(result, Err(SessionServiceError::Store(StoreFailure::Corrupt {
+        matches!(corrupt, Err(SessionServiceError::Store(StoreFailure::Corrupt {
         reason: CorruptReason::UnknownKind { column },
     })) if column == "session_state")
     );
 }
 
 #[tokio::test]
-async fn failure_after_actor_insert_rolls_back_before_retry() {
+async fn failure_after_the_actor_insert_rolls_the_whole_register_back() {
+    // Arrange
     let mut store = SessionStoreFixture::new().await;
-    let mut connection = store.open().await;
-    sqlx::raw_sql("CREATE TRIGGER fail_reserve BEFORE INSERT ON actor_sessions BEGIN SELECT RAISE(ABORT, 'fixture'); END;")
-        .execute(&mut connection).await.unwrap();
-    assert!(matches!(
-        store.apply(Operation::Create(create(5, 1)), 0).await,
-        Err(SessionServiceError::Store(StoreFailure::Unavailable))
-    ));
-    assert_eq!(
-        store.count("SELECT COUNT(*) FROM actor_identities").await,
-        0
-    );
-    assert_eq!(store.count("SELECT COUNT(*) FROM actor_sessions").await, 0);
-    sqlx::raw_sql("DROP TRIGGER fail_reserve;")
-        .execute(&mut connection)
+    let actors_before = store.count("SELECT COUNT(*) FROM actor_identities").await;
+    store
+        .execute(
+            "CREATE TRIGGER fail_register BEFORE INSERT ON actor_machine_sessions BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+            &[],
+        )
+        .await;
+
+    // Act
+    let failed = store
+        .apply(Operation::Register(register("agent-a")), 0)
+        .await;
+    let actors_after_failure = store.count("SELECT COUNT(*) FROM actor_identities").await;
+    store.execute("DROP TRIGGER fail_register", &[]).await;
+    let retried = store
+        .apply(Operation::Register(register("agent-a")), 1)
         .await
         .unwrap();
-    reservation(
-        store
-            .apply(Operation::Create(create(5, 2)), 1)
-            .await
-            .unwrap(),
-    );
-    assert_eq!(
-        store.count("SELECT COUNT(*) FROM actor_identities").await,
-        1
-    );
-    assert_eq!(store.count("SELECT COUNT(*) FROM actor_sessions").await, 1);
+
+    // Assert
+    assert!(matches!(
+        failed,
+        Err(SessionServiceError::Store(StoreFailure::Unavailable))
+    ));
+    assert_eq!(actors_after_failure, actors_before);
+    registered(retried);
+    assert_eq!(sessions_stored(&store).await, 1);
 }

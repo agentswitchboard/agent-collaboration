@@ -1,20 +1,19 @@
 //! Apply the session machine's row changes on a single lent transaction.
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+//! Every write is guarded on the state it was decided from, so a write that
+//! finds the row changed affects nothing and fails the transaction.
 use central_engine_model::EngineTime;
 use central_storage::StoreFailure;
-use fleet_identity_protocol::{CreateSessionKind, EnrollmentId};
+use fleet_identity_protocol::{EnrollmentId, SessionKind};
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, query::query, query_as::query_as, types::Type,
 };
-use workspace_ids::{CentralSessionId, MachineId, SessionId, SessionOperationId};
+use workspace_ids::{CentralSessionId, MachineId};
 
-use crate::session_row::{
-    AddressRow, StoredSessionRow, abandonment_name, end_name, parse, program_name,
-};
-use crate::{RecordedSessionCreator, ReservedSession, SessionState};
+use crate::session_row::{StoredSessionRow, end_name, program_name};
+use crate::{RecordedSessionCreator, RegisteredSession, SecretBindingState, SessionState};
 
 pub(crate) struct SessionRepository<'a, Transaction> {
     pub(crate) tx: &'a mut Transaction,
@@ -94,23 +93,6 @@ where
         )
     }
 
-    pub(crate) async fn by_operation(
-        &mut self,
-        machine: &MachineId,
-        operation: &SessionOperationId,
-    ) -> Result<SessionState, StoreFailure> {
-        decode_optional(
-            read_one!(
-                StoredSessionRow,
-                "src/queries/session_by_operation.sql",
-                machine.as_str().to_owned(),
-                operation.as_str().to_owned()
-            )
-            .fetch_optional(self.tx.executor())
-            .await,
-        )
-    }
-
     pub(crate) async fn in_enrollment(
         &mut self,
         machine: &MachineId,
@@ -128,23 +110,6 @@ where
             .fetch_optional(self.tx.executor())
             .await,
         )
-    }
-
-    pub(crate) async fn at_address(
-        &mut self,
-        machine: &MachineId,
-        harness: &SessionId,
-    ) -> Result<Option<CentralSessionId>, StoreFailure> {
-        let row = read_one!(
-            AddressRow,
-            "src/queries/session_at_address.sql",
-            machine.as_str().to_owned(),
-            harness.as_str().to_owned()
-        )
-        .fetch_optional(self.tx.executor())
-        .await
-        .map_err(store_error)?;
-        row.map(|row| parse(&row.actor_id, "actor_id")).transpose()
     }
 
     pub(crate) async fn ordinary_parent(
@@ -167,17 +132,18 @@ where
             .await,
         )?;
         match state {
-            SessionState::Active(bound) | SessionState::Ended { bound, .. }
-                if matches!(
-                    bound.reserved.reservation.kind,
-                    CreateSessionKind::Ordinary {}
-                ) =>
+            SessionState::Active(session) | SessionState::Ended { session, .. }
+                if matches!(session.launch.kind, SessionKind::Ordinary {}) =>
             {
-                let parent = bound.reserved.reservation;
-                Ok(Some((parent.machine_id, parent.enrollment_id)))
+                Ok(Some((
+                    session.launch.machine_id,
+                    session.launch.enrollment_id,
+                )))
             }
             SessionState::Missing => Ok(None),
-            _ => Err(corrupt("actor_delegates.parent_actor_id")),
+            SessionState::Active(_) | SessionState::Ended { .. } => {
+                Err(corrupt("actor_delegates.parent_session_id"))
+            }
         }
     }
 
@@ -187,133 +153,115 @@ where
         next: &SessionState,
         now: EngineTime,
     ) -> Result<(), StoreFailure> {
-        use SessionState::{Abandoned, Active, Ended, Missing, Reserved};
+        use SessionState::{Active, Ended, Missing};
         if prior == next {
             return Ok(());
         }
         let updated_at = format_utc_millis(now);
         match (prior, next) {
-            (Missing, Reserved(reserved)) => self.insert_reservation(reserved, updated_at).await,
-            (Reserved(previous), Reserved(next)) => {
-                let next_attempt = checked_attempt(next)?;
-                let previous_attempt = checked_attempt(previous)?;
-                let secret_hash = URL_SAFE_NO_PAD.encode(next.secret_hash.0);
-                let actor_id = next.reservation.session_id.as_str().to_owned();
+            (Missing, Active(session)) => self.insert_session(session, updated_at).await,
+            (Active(before), Active(after)) => self.rewrite_secret(before, after, updated_at).await,
+            (Active(_), Ended { session, cause, at }) => {
                 change_one!(
                     self.tx,
-                    "src/queries/rotate_reservation_secret.sql",
-                    next_attempt,
-                    secret_hash,
+                    "src/queries/record_session_settlement.sql",
+                    end_name(cause).to_owned(),
+                    format_utc_millis(*at),
                     updated_at,
-                    actor_id,
-                    next_attempt
-                )
-                .and_then(|()| {
-                    if previous_attempt < next_attempt {
-                        Ok(())
-                    } else {
-                        Err(corrupt("actor_sessions.create_attempt"))
-                    }
-                })
-            }
-            (Reserved(_), Active(bound)) => {
-                let harness_id = bound.harness_session_id.as_str().to_owned();
-                let bound_at = format_utc_millis(bound.bound_at);
-                let actor_id = bound.reserved.reservation.session_id.as_str().to_owned();
-                change_one!(
-                    self.tx,
-                    "src/queries/bind_session_address.sql",
-                    harness_id,
-                    bound_at,
-                    updated_at,
-                    actor_id
+                    session.launch.session_id.as_str().to_owned()
                 )
             }
-            (
-                Reserved(_),
-                Abandoned {
-                    reserved,
-                    cause,
-                    at,
-                },
-            ) => {
-                self.record_settlement(
-                    &reserved.reservation.session_id,
-                    "reserved",
-                    "abandoned",
-                    abandonment_name(cause),
-                    *at,
-                    updated_at,
-                )
-                .await
+            (Missing | Active(_) | Ended { .. }, Missing | Active(_) | Ended { .. }) => {
+                Err(corrupt("actor_machine_sessions.transition"))
             }
-            (Active(_), Ended { bound, cause, at }) => {
-                self.record_settlement(
-                    &bound.reserved.reservation.session_id,
-                    "active",
-                    "ended",
-                    end_name(cause),
-                    *at,
-                    updated_at,
-                )
-                .await
-            }
-            (
-                Missing | Reserved(_) | Active(_) | Abandoned { .. } | Ended { .. },
-                Missing | Reserved(_) | Active(_) | Abandoned { .. } | Ended { .. },
-            ) => Err(corrupt("actor_sessions.transition")),
         }
     }
 
-    async fn insert_reservation(
+    /// A crash-recovery rotation or a first confirmation, each a compare and
+    /// set on the secret and binding it was decided from (D95, F9).
+    async fn rewrite_secret(
         &mut self,
-        reserved: &ReservedSession,
+        before: &RegisteredSession,
+        after: &RegisteredSession,
+        updated_at: String,
+    ) -> Result<(), StoreFailure> {
+        if before.launch != after.launch || before.registered_at != after.registered_at {
+            return Err(corrupt("actor_machine_sessions.launch"));
+        }
+        let session_id = before.launch.session_id.as_str().to_owned();
+        let observed_hash = before.secret_hash.stored();
+        match (before.binding, after.binding) {
+            (SecretBindingState::Unconfirmed, SecretBindingState::Unconfirmed)
+                if before.secret_hash != after.secret_hash =>
+            {
+                change_one!(
+                    self.tx,
+                    "src/queries/rotate_session_secret.sql",
+                    after.secret_hash.stored(),
+                    updated_at,
+                    session_id,
+                    observed_hash
+                )
+            }
+            (SecretBindingState::Unconfirmed, SecretBindingState::Confirmed)
+                if before.secret_hash == after.secret_hash =>
+            {
+                change_one!(
+                    self.tx,
+                    "src/queries/confirm_session_secret.sql",
+                    updated_at,
+                    session_id,
+                    observed_hash
+                )
+            }
+            _ => Err(corrupt("actor_machine_sessions.secret_binding_state")),
+        }
+    }
+
+    async fn insert_session(
+        &mut self,
+        session: &RegisteredSession,
         now: String,
     ) -> Result<(), StoreFailure> {
-        let reservation = &reserved.reservation;
-        let actor_id = reservation.session_id.as_str().to_owned();
-        let machine = reservation.machine_id.as_str().to_owned();
-        let enrollment = reservation.enrollment_id.as_str().to_owned();
-        let operation = reservation.operation_id.as_str().to_owned();
-        let digest = reservation.contents_digest.as_str().to_owned();
-        let attempt = checked_attempt(reserved)?;
-        let program = program_name(&reservation.agent_program).to_owned();
-        let (kind, parent) = match &reservation.kind {
-            CreateSessionKind::Ordinary {} => ("ordinary".to_owned(), None),
-            CreateSessionKind::Delegate { parent } => {
+        if session.binding != SecretBindingState::Unconfirmed {
+            return Err(corrupt("actor_machine_sessions.secret_binding_state"));
+        }
+        let launch = &session.launch;
+        let session_id = launch.session_id.as_str().to_owned();
+        let (kind, parent) = match &launch.kind {
+            SessionKind::Ordinary {} => ("ordinary".to_owned(), None),
+            SessionKind::Delegate { parent } => {
                 ("delegate".to_owned(), Some(parent.as_str().to_owned()))
             }
         };
-        let (creator_kind, creator) = match &reservation.creator {
+        let (creator_kind, creator) = match &launch.creator {
             RecordedSessionCreator::Operator => ("operator".to_owned(), None),
             RecordedSessionCreator::Session(creator) => {
                 ("session".to_owned(), Some(creator.as_str().to_owned()))
             }
         };
-        let secret_hash = URL_SAFE_NO_PAD.encode(reserved.secret_hash.0);
-        let reserved_until = format_utc_millis(reservation.reserved_until);
         change_one!(
             self.tx,
             "src/queries/insert_session_actor.sql",
-            actor_id.clone(),
+            session_id.clone(),
             now.clone(),
             now.clone()
         )?;
+        // A new session's binding is the query's literal 'unconfirmed'.
         change_one!(
             self.tx,
-            "src/queries/insert_reserved_session.sql",
-            actor_id.clone(),
-            machine,
-            enrollment,
-            operation,
-            digest,
-            attempt,
-            program,
+            "src/queries/insert_machine_session.sql",
+            session_id.clone(),
+            launch.machine_id.as_str().to_owned(),
+            launch.enrollment_id.as_str().to_owned(),
+            launch.agent_session_id.as_str().to_owned(),
+            launch.workspace_id.as_str().to_owned(),
+            program_name(&launch.agent_program).to_owned(),
             kind,
             creator_kind,
             creator,
-            secret_hash,
-            reserved_until,
+            session.secret_hash.stored(),
+            format_utc_millis(session.registered_at),
             now.clone(),
             now.clone()
         )?;
@@ -321,7 +269,7 @@ where
             change_one!(
                 self.tx,
                 "src/queries/insert_delegate.sql",
-                actor_id,
+                session_id,
                 parent,
                 now.clone(),
                 now
@@ -329,32 +277,6 @@ where
         }
         Ok(())
     }
-
-    async fn record_settlement(
-        &mut self,
-        session: &CentralSessionId,
-        previous_state: &str,
-        final_state: &str,
-        cause: &str,
-        fact_at: EngineTime,
-        updated_at: String,
-    ) -> Result<(), StoreFailure> {
-        let settled_at = format_utc_millis(fact_at);
-        change_one!(
-            self.tx,
-            "src/queries/record_session_settlement.sql",
-            final_state.to_owned(),
-            cause.to_owned(),
-            settled_at,
-            updated_at,
-            session.as_str().to_owned(),
-            previous_state.to_owned()
-        )
-    }
-}
-
-fn checked_attempt(reserved: &ReservedSession) -> Result<i64, StoreFailure> {
-    i64::try_from(reserved.attempt.get()).map_err(|_| corrupt("actor_sessions.create_attempt"))
 }
 
 fn decode_optional(
@@ -375,3 +297,8 @@ fn store_error(error: sqlx_core::error::Error) -> StoreFailure {
 
 #[path = "session_list_repository.rs"]
 mod session_list_repository;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "session_repository_test.rs"]
+mod tests;

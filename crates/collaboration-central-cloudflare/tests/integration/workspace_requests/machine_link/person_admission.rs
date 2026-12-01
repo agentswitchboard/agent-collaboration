@@ -15,7 +15,7 @@ use collaboration_central_conformance::{
 #[tokio::test]
 async fn workerd_person_upgrade_and_lifetime_rejects_machine_only_carrier() -> ConformanceResult<()>
 {
-    let fixture = Fixture::with_production_dispatcher().await?;
+    let fixture = Fixture::with_production_dispatcher_and_empty_directory().await?;
     let result = async {
         let machine_url = fixture.link_url(ORGANIZATION);
         let person_url = person_link_url(fixture.host.public_origin());
@@ -50,7 +50,7 @@ async fn workerd_person_upgrade_and_lifetime_rejects_machine_only_carrier() -> C
 
 #[tokio::test]
 async fn workerd_person_workspace_call_rejects_machine_only_carrier() -> ConformanceResult<()> {
-    let fixture = Fixture::with_production_dispatcher().await?;
+    let fixture = Fixture::with_production_dispatcher_and_empty_directory().await?;
     let result = async {
         let machine_url = fixture.link_url(ORGANIZATION);
         let person_url = person_link_url(fixture.host.public_origin());
@@ -82,7 +82,7 @@ async fn workerd_person_workspace_call_rejects_machine_only_carrier() -> Conform
 }
 
 async fn check_read_case(case: OrganizationReadCase) -> ConformanceResult<()> {
-    let fixture = Fixture::with_production_dispatcher().await?;
+    let fixture = Fixture::with_production_dispatcher_and_empty_directory().await?;
     let result = async {
         let machine_url = fixture.link_url(ORGANIZATION);
         let person_url = person_link_url(fixture.host.public_origin());
@@ -142,7 +142,7 @@ async fn workerd_person_reads_reject_machine_or_cross_organization_dispatch_buil
 #[tokio::test]
 async fn workerd_person_link_and_private_websockets_404_rejects_leftover_upgrade_route()
 -> ConformanceResult<()> {
-    let fixture = Fixture::with_production_dispatcher().await?;
+    let fixture = Fixture::with_production_dispatcher_and_empty_directory().await?;
     let result = async {
         let public = fixture.host.public_origin().to_owned();
         let private = fixture.host.signin_origin();
@@ -281,7 +281,7 @@ async fn check_empty_person_upgrade_response(
 }
 
 async fn check_create(case: CreateCallCase) -> ConformanceResult<()> {
-    let fixture = Fixture::with_production_dispatcher().await?;
+    let fixture = Fixture::with_production_dispatcher_and_empty_directory().await?;
     let result = async {
         let machine_url = fixture.link_url(ORGANIZATION);
         let person_url = person_link_url(fixture.host.public_origin());
