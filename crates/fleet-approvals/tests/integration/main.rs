@@ -41,6 +41,8 @@ mod approval_store_review_cases;
 #[cfg(test)]
 mod approval_store_stop_markers;
 #[cfg(test)]
+mod guard_witness_reducer;
+#[cfg(test)]
 mod native_session_approval_fixture;
 #[cfg(test)]
 mod unproven_call_lifecycle;

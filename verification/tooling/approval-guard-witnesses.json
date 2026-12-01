@@ -1,0 +1,2791 @@
+{
+  "guardMap": "docs/initiatives/2026-11-central-and-mac/projects/2026-11-approvals/evidence/2026-11-27-central-approval-guard-map.md",
+  "guards": [
+    {
+      "id": "G01",
+      "title": "scope organization",
+      "removals": [
+        {
+          "site": "holder fence organization",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "        if &scope.organization_id != self.transaction.organization_id() {\n            return Ok(Err(RunRefusal::RunNotRegistered {}));\n        }\n        if let Some(refusal) = self.enrollment_refusal(&scope.enrollment_scope()).await? {",
+          "replace": "        if let Some(refusal) = self.enrollment_refusal(&scope.enrollment_scope()).await? {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_guards::a_holder_from_another_organization_is_refused_before_writing",
+          "expectedFailureSignal": "left: Receipt"
+        }
+      ]
+    },
+    {
+      "id": "G02",
+      "title": "enrollment standing",
+      "removals": [
+        {
+          "site": "ended enrollment refusal",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "            ApprovalEnrollmentStanding::Ended => Some(RunRefusal::EnrollmentEnded {}),",
+          "replace": "            ApprovalEnrollmentStanding::Ended => None,",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_guards::holder_admission_refuses_wrong_or_ended_scope_before_request_and_session_lookup",
+          "expectedFailureSignal": "approval_store_guards.rs:178:5"
+        },
+        {
+          "site": "unavailable enrollment refusal",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "            ApprovalEnrollmentStanding::Unavailable => Some(RunRefusal::RunNotRegistered {}),",
+          "replace": "            ApprovalEnrollmentStanding::Unavailable => None,",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_guards::a_registered_run_with_unavailable_enrollment_is_refused_before_writing",
+          "expectedFailureSignal": "approval_store_guards.rs:56:5"
+        }
+      ]
+    },
+    {
+      "id": "G03",
+      "title": "claimed holder binding",
+      "removals": [
+        {
+          "site": "raise binding",
+          "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
+          "find": "            Self::Raise(raise) => raise.router_run() == &scope.run.router_run,",
+          "replace": "            Self::Raise(raise) => true,",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_guards::holder_admission_refuses_wrong_or_ended_scope_before_request_and_session_lookup",
+          "expectedFailureSignal": "approval_store_guards.rs:167:5"
+        },
+        {
+          "site": "stop binding",
+          "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
+          "find": "            Self::Stop(stop) => stop_binding(stop).1 == &scope.run.router_run,",
+          "replace": "            Self::Stop(stop) => true,",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_guards::a_stop_naming_a_different_run_is_refused_before_writing",
+          "expectedFailureSignal": "approval_store_guards.rs:91:5"
+        },
+        {
+          "site": "fence binding refusal",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "        if !binding_matches {\n            return Ok(Err(RunRefusal::RunRetired {}));\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_guards::a_stop_naming_a_different_run_is_refused_before_writing",
+          "expectedFailureSignal": "approval_store_guards.rs:91:5"
+        }
+      ]
+    },
+    {
+      "id": "G04",
+      "title": "exact registered run",
+      "removals": [
+        {
+          "site": "registered run scope",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "existing.filter(|existing| &existing.scope == scope)",
+          "replace": "existing.filter(|_existing| true)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_guards::holder_admission_refuses_wrong_or_ended_scope_before_request_and_session_lookup",
+          "expectedFailureSignal": "approval_store_guards.rs:153:5"
+        }
+      ]
+    },
+    {
+      "id": "G05",
+      "title": "run still active",
+      "removals": [
+        {
+          "site": "retired run refusal",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "        if existing.retired_at.is_some() {\n            return Ok(Err(RunRefusal::RunRetired {}));\n        }\n        Ok(Ok(()))",
+          "replace": "        Ok(Ok(()))",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_atomicity::first_raise_forward_decide_delivery_and_run_replacement_roll_back_at_every_write",
+          "expectedFailureSignal": "approval_store_atomicity.rs:130:5"
+        }
+      ]
+    },
+    {
+      "id": "G06",
+      "title": "matching retained holder",
+      "removals": [
+        {
+          "site": "holder scope comparison",
+          "file": "crates/fleet-approvals/src/approval_lookup.rs",
+          "find": "        if &scope != holder {\n            return Ok(None);\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_cases::reopened_store_preserves_the_first_receipt_and_fences_other_holders_and_contents",
+          "expectedFailureSignal": "approval_store_cases.rs:90:54"
+        },
+        {
+          "site": "holder read other holder",
+          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
+          "find": "    let Some(lookup) = ApprovalLookup::for_holder(&outcome, cells, scope)? else {",
+          "replace": "    let Some(lookup) = Some(ApprovalLookup::from_row(&outcome, cells)?) else {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_cases::reopened_store_preserves_the_first_receipt_and_fences_other_holders_and_contents",
+          "expectedFailureSignal": "approval_store_cases.rs:90:54"
+        }
+      ]
+    },
+    {
+      "id": "G07",
+      "title": "erased marker owner and request",
+      "removals": [
+        {
+          "site": "erased request id",
+          "file": "crates/fleet-approvals/src/approval_retention.rs",
+          "find": "    if stored_request != *request_id {\n        return Err(corrupt(\"approval_erased_requests.request_id\"));\n    }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_retention_boundary::an_erased_marker_with_a_different_request_id_is_corrupt",
+          "expectedFailureSignal": "approval_retention_boundary.rs:114:5"
+        },
+        {
+          "site": "erased marker owner",
+          "file": "crates/fleet-approvals/src/approval_retention.rs",
+          "find": "    if run != scope.run.router_run\n        || stored.machine_id.stored_text()? != scope.run.enrollment.machine_id.as_str()\n        || stored.enrollment_id.stored_text()? != scope.run.enrollment.enrollment_id.as_str()\n    {",
+          "replace": "    if false\n    {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_retention_boundary::an_erased_marker_with_a_different_run_belongs_to_another_holder",
+          "expectedFailureSignal": "approval_retention_boundary.rs:131:5"
+        }
+      ]
+    },
+    {
+      "id": "G08",
+      "title": "unexpired detail",
+      "removals": [
+        {
+          "site": "cutoff observation",
+          "file": "crates/fleet-approvals/src/approval_lookup.rs",
+          "find": "        if let Some(cutoff) = self.cutoff\n            && now >= cutoff\n        {",
+          "replace": "        if let Some(cutoff) = self.cutoff\n            && false\n        {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_erasure_cleanup::passing_the_cutoff_rolls_back_the_floor_without_erasing_the_request",
+          "expectedFailureSignal": "write 1 must return the injected store failure"
+        }
+      ]
+    },
+    {
+      "id": "G09",
+      "title": "admitted detail row identity",
+      "removals": [
+        {
+          "site": "admitted row identity",
+          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
+          "find": "    if record.scope != scope\n        || !record\n            .state\n            .key()\n            .is_some_and(|key| key.request_id == request_id)\n    {\n        return Err(corrupt(\"approval_requests.admitted_row\"));\n    }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G10",
+      "title": "raise key and digest",
+      "removals": [
+        {
+          "site": "raise key refusal",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "    if !matches_key(&key, raise.request_id(), raise.router_run())\n        || state.key().is_some_and(|saved| saved != &key)\n    {\n        return reply(state, ApprovalReceipt::Raise(RaiseReply::ContentsDiffer {}));\n    }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_raise_for_another_request_or_run_is_refused_without_saving",
+          "expectedFailureSignal": "a raise for another key was saved under the applied key"
+        },
+        {
+          "site": "matches_key",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_admission.rs",
+          "find": "    &key.request_id == request_id && &key.run.router_run == run",
+          "replace": "    true",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_raise_for_another_request_or_run_is_refused_without_saving",
+          "expectedFailureSignal": "a raise for another key was saved under the applied key"
+        },
+        {
+          "site": "raise digest",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "            if saved.contents_digest != raise_digest(&raise)? {\n                return reply(state, ApprovalReceipt::Raise(RaiseReply::ContentsDiffer {}));\n            }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "lifecycle::an_equal_raise_replays_the_first_window_and_changed_contents_leave_the_row_alone",
+          "expectedFailureSignal": "lifecycle.rs:385:5"
+        }
+      ]
+    },
+    {
+      "id": "G11",
+      "title": "first raise versus replay",
+      "removals": [
+        {
+          "site": "first raise only",
+          "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
+          "find": "let (routing, admission) = if record.is_none() {",
+          "replace": "let (routing, admission) = if true {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_cases::reopened_store_preserves_the_first_receipt_and_fences_other_holders_and_contents",
+          "expectedFailureSignal": "approval_store_cases.rs:120:5"
+        }
+      ]
+    },
+    {
+      "id": "G12",
+      "title": "provider session route and life",
+      "removals": [
+        {
+          "site": "missing route",
+          "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
+          "find": "                let Some(route) = route else {",
+          "replace": "                let Some(route) = route.or(Some(ApprovalRouting::Owner)) else {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "requester liveness",
+          "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
+          "find": "                if !self\n                    .sessions\n                    .session_is_live(self.transaction, &requester)\n                    .await?\n                {\n                    return Ok(unavailable_requester());\n                }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_cases::public_raise_installs_the_recorded_parent_and_unknown_session_writes_nothing",
+          "expectedFailureSignal": "approval_store_cases.rs:187:5"
+        },
+        {
+          "site": "initial route liveness",
+          "file": "crates/fleet-approvals/src/actor_approval_session_facts.rs",
+          "find": "        if !self.session_is_live(transaction, requester).await? {\n            return Ok(None);\n        }\n        Ok(Some(",
+          "replace": "        Ok(Some(",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G13",
+      "title": "unproven or provider route admission",
+      "removals": [
+        {
+          "site": "unproven owner-only route",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "                (Raise::UnprovenCall { .. }, ProviderSessionAvailability::SessionFree)\n                    if routing == ApprovalRouting::Owner => {}",
+          "replace": "                (Raise::UnprovenCall { .. }, ProviderSessionAvailability::SessionFree)\n                    if true => {}",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::an_unproven_call_routed_to_a_parent_is_an_invalid_initial_route",
+          "expectedFailureSignal": "an unproven call routed to a parent was admitted"
+        },
+        {
+          "site": "provider session ended",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "                    ProviderSessionAvailability::NotAvailable,\n                ) => {\n                    return reply(state, ApprovalReceipt::Raise(RaiseReply::SessionEnded {}));\n                }",
+          "replace": "                    ProviderSessionAvailability::NotAvailable,\n                ) => {}",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_guards::an_ended_parent_remains_destination_but_cannot_act",
+          "expectedFailureSignal": "approval_store_guards.rs:205:5"
+        },
+        {
+          "site": "invalid route refusal",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "                ) => {\n                    return Err(TransitionError::Domain(\n                        ApprovalRefusal::InvalidInitialRoute,\n                    ));\n                }\n            }\n            if admission.outstanding",
+          "replace": "                ) => {}\n            }\n            if admission.outstanding",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_raise_whose_family_disagrees_with_its_session_availability_is_an_invalid_route",
+          "expectedFailureSignal": "a raise family that disagrees with session availability"
+        }
+      ]
+    },
+    {
+      "id": "G14",
+      "title": "requester cannot be its own parent",
+      "removals": [
+        {
+          "site": "store self-parent",
+          "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
+          "find": "                if let ApprovalRouting::Delegate { admitted_parent } = &route\n                    && admitted_parent.session_id == requester.session_id\n                {\n                    return Err(ApprovalApplyFailure::Lifecycle(\n                        ApprovalRefusal::InvalidInitialRoute,\n                    ));\n                }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "reducer self-parent",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "            if let Some(parent) = saved.destinations.current_session()\n                && saved.raise.requesting_session() == Some(&parent.session_id)\n            {\n                return Err(TransitionError::Domain(\n                    ApprovalRefusal::InvalidInitialRoute,\n                ));\n            }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "review::delegate_starts_with_only_its_exact_parent_and_only_first_raise_notifies",
+          "expectedFailureSignal": "review.rs:25:9"
+        }
+      ]
+    },
+    {
+      "id": "G15",
+      "title": "outstanding bound and selected population",
+      "removals": [
+        {
+          "site": "reducer bound",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "            if admission.outstanding >= MAX_OUTSTANDING_PER_RUN {\n                return reply(\n                    state,\n                    ApprovalReceipt::Raise(RaiseReply::TooManyOutstanding {}),\n                );\n            }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "scope::capacity_counts_waiting_plus_unpaid_and_never_rejects_an_exact_replay",
+          "expectedFailureSignal": "scope.rs:134:5"
+        },
+        {
+          "site": "outstanding count SQL",
+          "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_count.sql",
+          "find": "      AND router_run_id = ?4 AND record_state = 'waiting'\n    UNION ALL\n    SELECT 1 FROM approval_requests\n    WHERE organization_id = ?1 AND machine_id = ?2 AND enrollment_id = ?3\n      AND router_run_id = ?4 AND record_state = 'ended' AND delivery_state = 'owed'\n      AND (ended_at IS NULL OR (?5 IS NOT NULL AND ended_at > ?5))",
+          "replace": "      AND router_run_id = ?4 AND (record_state = 'waiting' OR 1)\n    UNION ALL\n    SELECT 1 FROM approval_requests\n    WHERE organization_id = ?1 AND machine_id = ?2 AND enrollment_id = ?3\n      AND router_run_id = ?4 AND ((record_state = 'ended' AND delivery_state = 'owed') OR 1)\n      AND ((ended_at IS NULL OR (?5 IS NOT NULL AND ended_at > ?5)) OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_atomicity::retirement_at_capacity_commits_the_fence_endings_and_retention_due_work_together",
+          "expectedFailureSignal": "approval_store_atomicity.rs:144:9"
+        },
+        {
+          "site": "decoded count bound",
+          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
+          "find": "        .filter(|count| *count <= MAX_OUTSTANDING_PER_RUN)\n        .ok_or_else(|| corrupt(\"approval_requests.outstanding\"))",
+          "replace": "        .filter(|_count| true)\n        .ok_or_else(|| corrupt(\"approval_requests.outstanding\"))",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "outstanding scan limit",
+          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
+          "find": "    portable_integer(limit + 1, \"approval_requests.outstanding_limit\")",
+          "replace": "    portable_integer(limit - 1, \"approval_requests.outstanding_limit\")",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_atomicity::retirement_at_capacity_commits_the_fence_endings_and_retention_due_work_together",
+          "expectedFailureSignal": "approval_store_atomicity.rs:151:5"
+        }
+      ]
+    },
+    {
+      "id": "G16",
+      "title": "supported clock and deadline",
+      "removals": [
+        {
+          "site": "applying time range",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "            if !supported_time(now) {\n                return Err(TransitionError::Domain(\n                    ApprovalRefusal::ApplyingTimeOutOfRange,\n                ));\n            }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "review::a_first_save_rejects_out_of_range_time_without_affecting_the_next_raise",
+          "expectedFailureSignal": "review.rs:230:5"
+        },
+        {
+          "site": "deadline range",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "                .filter(|window| supported_time(window.deadline()))",
+          "replace": "                .filter(|_window| true)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "review::a_first_save_rejects_out_of_range_time_without_affecting_the_next_raise",
+          "expectedFailureSignal": "review.rs:244:5"
+        }
+      ]
+    },
+    {
+      "id": "G17",
+      "title": "replayed raise deadline",
+      "removals": [
+        {
+          "site": "replay deadline",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "            if matches!(state, ApprovalState::Waiting { .. }) && now >= saved.window.deadline() {",
+          "replace": "            if matches!(state, ApprovalState::Waiting { .. }) && false {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_raise_stop::a_due_raise_replay_rolls_back_the_timeout_until_its_receipt_commits",
+          "expectedFailureSignal": "write 1 must return the injected store failure"
+        }
+      ]
+    },
+    {
+      "id": "G18",
+      "title": "stopped marker digest and family",
+      "removals": [
+        {
+          "site": "marker raise digest",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "            let result = if contents_digest == &digest && stop_cause_matches_raise(*cause, &raise) {",
+          "replace": "            let result = if true && stop_cause_matches_raise(*cause, &raise) {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop",
+          "expectedFailureSignal": "lifecycle.rs:185:5"
+        },
+        {
+          "site": "marker raise family",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "            let result = if contents_digest == &digest && stop_cause_matches_raise(*cause, &raise) {",
+          "replace": "            let result = if contents_digest == &digest && true {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "unproven_call_lifecycle::local_refusal_markers_reject_the_other_family_even_at_the_same_digest",
+          "expectedFailureSignal": "unproven_call_lifecycle.rs:413:9"
+        },
+        {
+          "site": "raise family function",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_admission.rs",
+          "find": "    is_parked_stop_cause(cause) == parked",
+          "replace": "    true",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "unproven_call_lifecycle::local_refusal_markers_reject_the_other_family_even_at_the_same_digest",
+          "expectedFailureSignal": "unproven_call_lifecycle.rs:413:9"
+        },
+        {
+          "site": "marker cause function",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_admission.rs",
+          "find": "    is_parked_stop_cause(stored) == is_parked_stop_cause(incoming)",
+          "replace": "    true",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "unproven_call_lifecycle::stop_markers_replay_only_inside_their_original_stop_family",
+          "expectedFailureSignal": "unproven_call_lifecycle.rs:212:9"
+        }
+      ]
+    },
+    {
+      "id": "G19",
+      "title": "stop key",
+      "removals": [
+        {
+          "site": "stop key refusal",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "    if !matches_key(&key, request_id, run) || state.key().is_some_and(|saved| saved != &key) {\n        return reply(state, ApprovalReceipt::Stop(StopReply::NotVisible {}));\n    }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_stop_for_another_request_or_run_is_not_visible_and_leaves_no_marker",
+          "expectedFailureSignal": "a stop for another key left a stop marker under the applied key"
+        },
+        {
+          "site": "matches_key",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_admission.rs",
+          "find": "    &key.request_id == request_id && &key.run.router_run == run",
+          "replace": "    true",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_stop_for_another_request_or_run_is_not_visible_and_leaves_no_marker",
+          "expectedFailureSignal": "a stop for another key left a stop marker under the applied key"
+        }
+      ]
+    },
+    {
+      "id": "G20",
+      "title": "unseen stop state",
+      "removals": [
+        {
+          "site": "unseen stop marker",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "        ApprovalState::Unraised => Ok((\n            ApprovalState::StoppedBeforeRaise {\n                key,\n                contents_digest: digest.clone(),\n                cause,\n            },\n",
+          "replace": "        ApprovalState::Unraised => Ok((\n            ApprovalState::Unraised,\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop",
+          "expectedFailureSignal": "lifecycle.rs:181:5"
+        }
+      ]
+    },
+    {
+      "id": "G21",
+      "title": "stopped marker replay",
+      "removals": [
+        {
+          "site": "marker stop digest",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "        } if contents_digest == digest && stop_marker_matches_cause(*stored_cause, cause) => reply(",
+          "replace": "        } if true && stop_marker_matches_cause(*stored_cause, cause) => reply(",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop",
+          "expectedFailureSignal": "lifecycle.rs:181:5"
+        },
+        {
+          "site": "marker stop family",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "        } if contents_digest == digest && stop_marker_matches_cause(*stored_cause, cause) => reply(",
+          "replace": "        } if contents_digest == digest && true => reply(",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "unproven_call_lifecycle::stop_markers_replay_only_inside_their_original_stop_family",
+          "expectedFailureSignal": "unproven_call_lifecycle.rs:212:9"
+        }
+      ]
+    },
+    {
+      "id": "G22",
+      "title": "waiting stop digest family and clock",
+      "removals": [
+        {
+          "site": "waiting stop digest",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "        ApprovalState::Waiting { saved }\n            if &saved.contents_digest == digest\n                && stop_cause_matches_raise(cause, &saved.raise) =>",
+          "replace": "        ApprovalState::Waiting { saved }\n            if true\n                && stop_cause_matches_raise(cause, &saved.raise) =>",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_stop_with_other_contents_neither_ends_a_waiting_request_nor_closes_an_owed_ending",
+          "expectedFailureSignal": "is a reply: Domain(InvalidRetainedEnding)"
+        },
+        {
+          "site": "waiting stop family",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "        ApprovalState::Waiting { saved }\n            if &saved.contents_digest == digest\n                && stop_cause_matches_raise(cause, &saved.raise) =>",
+          "replace": "        ApprovalState::Waiting { saved }\n            if &saved.contents_digest == digest\n                && true =>",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_provider_stop_cannot_end_a_waiting_unproven_call_with_the_same_digest",
+          "expectedFailureSignal": "is a reply: Domain(InvalidRetainedEnding)"
+        },
+        {
+          "site": "waiting stop deadline",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "            let (ending, change) = if now >= saved.window.deadline() {",
+          "replace": "            let (ending, change) = if false {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop",
+          "expectedFailureSignal": "lifecycle.rs:209:5"
+        }
+      ]
+    },
+    {
+      "id": "G23",
+      "title": "ended stop digest family and owed",
+      "removals": [
+        {
+          "site": "ended stop digest",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "        ApprovalState::Ended { saved, closed }\n            if &saved.contents_digest == digest\n                && stop_cause_matches_raise(cause, &saved.raise) =>",
+          "replace": "        ApprovalState::Ended { saved, closed }\n            if true\n                && stop_cause_matches_raise(cause, &saved.raise) =>",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_stop_with_other_contents_neither_ends_a_waiting_request_nor_closes_an_owed_ending",
+          "expectedFailureSignal": "a stop with other contents closed an owed ending"
+        },
+        {
+          "site": "ended stop family",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "        ApprovalState::Ended { saved, closed }\n            if &saved.contents_digest == digest\n                && stop_cause_matches_raise(cause, &saved.raise) =>",
+          "replace": "        ApprovalState::Ended { saved, closed }\n            if &saved.contents_digest == digest\n                && true =>",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_provider_stop_cannot_close_an_owed_unproven_call_ending_with_the_same_digest",
+          "expectedFailureSignal": "a provider-family stop closed an owed unproven-call ending"
+        },
+        {
+          "site": "owed stop closes delivery",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "            if closed.delivery == (Delivery::Owed {}) {",
+          "replace": "            if false {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "delivery::a_standing_stop_closes_only_unpaid_delivery_and_keeps_the_original_ending",
+          "expectedFailureSignal": "delivery.rs:176:9"
+        }
+      ]
+    },
+    {
+      "id": "G24",
+      "title": "delivery ending key digest equality",
+      "removals": [
+        {
+          "site": "saved key",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
+          "find": "    if &saved.key != key\n        || offered.request_id() != &key.request_id\n        || offered.contents_digest() != &saved.contents_digest\n        || offered != &closed.ending\n    {",
+          "replace": "    if false\n        || offered.request_id() != &key.request_id\n        || offered.contents_digest() != &saved.contents_digest\n        || offered != &closed.ending\n    {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_delivery_reply_under_another_run_key_does_not_settle_the_ending",
+          "expectedFailureSignal": "a delivery reply under another run's key settled the ending"
+        },
+        {
+          "site": "offered request id",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
+          "find": "    if &saved.key != key\n        || offered.request_id() != &key.request_id\n        || offered.contents_digest() != &saved.contents_digest\n        || offered != &closed.ending\n    {",
+          "replace": "    if &saved.key != key\n        || false\n        || offered.contents_digest() != &saved.contents_digest\n        || offered != &closed.ending\n    {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "offered digest",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
+          "find": "    if &saved.key != key\n        || offered.request_id() != &key.request_id\n        || offered.contents_digest() != &saved.contents_digest\n        || offered != &closed.ending\n    {",
+          "replace": "    if &saved.key != key\n        || offered.request_id() != &key.request_id\n        || false\n        || offered != &closed.ending\n    {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "offered ending",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
+          "find": "    if &saved.key != key\n        || offered.request_id() != &key.request_id\n        || offered.contents_digest() != &saved.contents_digest\n        || offered != &closed.ending\n    {",
+          "replace": "    if &saved.key != key\n        || offered.request_id() != &key.request_id\n        || offered.contents_digest() != &saved.contents_digest\n        || false\n    {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "delivery::holder_delivery_settles_only_on_exact_received_or_authoritative_not_held",
+          "expectedFailureSignal": "delivery.rs:79:9"
+        }
+      ]
+    },
+    {
+      "id": "G25",
+      "title": "delivery must change",
+      "removals": [
+        {
+          "site": "reducer unchanged delivery",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
+          "find": "    if delivery == closed.delivery {",
+          "replace": "    if false {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "store unchanged state",
+          "file": "crates/fleet-approvals/src/approval_store_writes.rs",
+          "find": "    if prior == next {\n        return Ok(Vec::new());\n    }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_stop_markers::stop_after_raise_persists_the_typed_local_refusal_and_replays_it",
+          "expectedFailureSignal": "approval_store_stop_markers.rs:127:9"
+        }
+      ]
+    },
+    {
+      "id": "G26",
+      "title": "received delivery states",
+      "removals": [
+        {
+          "site": "received becomes received by holder",
+          "file": "crates/approval-request-protocol/src/holder_requests.rs",
+          "find": "                Delivery::ReceivedByHolder {},\n            ) => Delivery::ReceivedByHolder {},\n            (Self::NotHeld {}",
+          "replace": "                Delivery::ReceivedByHolder {},\n            ) => current,\n            (Self::NotHeld {}",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "delivery::holder_delivery_settles_only_on_exact_received_or_authoritative_not_held",
+          "expectedFailureSignal": "delivery.rs:113:5"
+        }
+      ]
+    },
+    {
+      "id": "G27",
+      "title": "not held delivery states",
+      "removals": [
+        {
+          "site": "not held closes delivery",
+          "file": "crates/approval-request-protocol/src/holder_requests.rs",
+          "find": "            (Self::NotHeld {}, Delivery::Owed {} | Delivery::ClosedWithoutReceipt {})\n            | (\n                Self::StopOwed {} | Self::HolderNotReady {} | Self::EndingDiffers {},\n                Delivery::ClosedWithoutReceipt {},\n            ) => Delivery::ClosedWithoutReceipt {},",
+          "replace": "            (Self::NotHeld {}, Delivery::Owed {} | Delivery::ClosedWithoutReceipt {})\n            | (\n                Self::StopOwed {} | Self::HolderNotReady {} | Self::EndingDiffers {},\n                Delivery::ClosedWithoutReceipt {},\n            ) => current,",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "delivery::holder_delivery_settles_only_on_exact_received_or_authoritative_not_held",
+          "expectedFailureSignal": "delivery.rs:95:5"
+        }
+      ]
+    },
+    {
+      "id": "G28",
+      "title": "stop owed not ready and differs states",
+      "removals": [
+        {
+          "site": "owed stays owed",
+          "file": "crates/approval-request-protocol/src/holder_requests.rs",
+          "find": "                Self::StopOwed {} | Self::HolderNotReady {} | Self::EndingDiffers {},\n                Delivery::Owed {},\n            ) => Delivery::Owed {},",
+          "replace": "                Self::StopOwed {} | Self::HolderNotReady {} | Self::EndingDiffers {},\n                Delivery::Owed {},\n            ) => Delivery::ClosedWithoutReceipt {},",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "delivery::holder_delivery_settles_only_on_exact_received_or_authoritative_not_held",
+          "expectedFailureSignal": "delivery.rs:87:9"
+        }
+      ]
+    },
+    {
+      "id": "G29",
+      "title": "recovery holder and selected rows",
+      "removals": [
+        {
+          "site": "recovery fence",
+          "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
+          "find": "        if let Err(refusal) = self.check_holder_fence(scope, true).await? {\n            return Ok(ApprovalTransitionOutput::with_reply(Err(refusal)));\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "recovered row scope",
+          "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
+          "find": "            if record.scope != *scope {\n                return Err(corrupt(\"approval_requests.recover_holder\").into());\n            }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "due waiting",
+          "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
+          "find": "                ApprovalState::Waiting { saved } => at >= saved.window.deadline(),",
+          "replace": "                ApprovalState::Waiting { saved } => true,",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "owed ending",
+          "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
+          "find": "                ApprovalState::Ended { closed, .. } => {\n                    closed.delivery == (approval_request_protocol::Delivery::Owed {})\n                }\n                ApprovalState::Unraised | ApprovalState::StoppedBeforeRaise { .. } => false,",
+          "replace": "                ApprovalState::Ended { closed, .. } => {\n                    true\n                }\n                ApprovalState::Unraised | ApprovalState::StoppedBeforeRaise { .. } => false,",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "recoverable rows SQL",
+          "file": "crates/fleet-approvals/src/queries/read_recoverable_approval_rows.sql",
+          "find": "  AND ((record_state = 'waiting' AND deadline_ms <= ?5)\n       OR (record_state = 'ended' AND delivery_state = 'owed'\n           AND (ended_at IS NULL OR (?6 IS NOT NULL AND ended_at > ?6))))",
+          "replace": "  AND ((record_state = 'waiting' AND (deadline_ms <= ?5 OR 1))\n       OR (record_state = 'ended' AND (delivery_state = 'owed' OR 1)\n           AND ((ended_at IS NULL OR (?6 IS NOT NULL AND ended_at > ?6)) OR 1)))",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G30",
+      "title": "owed or due reoffer",
+      "removals": [
+        {
+          "site": "reoffer owed",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
+          "find": "        ApprovalState::Ended { saved, closed } if closed.delivery == (Delivery::Owed {}) => {",
+          "replace": "        ApprovalState::Ended { saved, closed } if true => {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "delivery::holder_delivery_settles_only_on_exact_received_or_authoritative_not_held",
+          "expectedFailureSignal": "delivery.rs:99:5"
+        },
+        {
+          "site": "reoffer due waiting",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
+          "find": "        ApprovalState::Waiting { saved } if now >= saved.window.deadline() => {",
+          "replace": "        ApprovalState::Waiting { saved } if true => {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_reoffer_before_the_deadline_leaves_a_waiting_request_alone",
+          "expectedFailureSignal": "a reoffer before the deadline ended a waiting request"
+        }
+      ]
+    },
+    {
+      "id": "G31",
+      "title": "person organization",
+      "removals": [
+        {
+          "site": "person decision organization",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "        if admission.organization() != self.transaction.organization_id()\n            || admission.organization() != &request.organization\n        {\n            return Err(corrupt(\"approval_store.person_organization\").into());\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G32",
+      "title": "people destination lookup",
+      "removals": [
+        {
+          "site": "people request lookup SQL",
+          "file": "crates/fleet-approvals/src/queries/read_people_approval_request.sql",
+          "find": "FROM approval_request_destinations AS destination INDEXED BY approval_destinations_people_lookup\nCROSS JOIN approval_requests AS requests ON requests.approval_row_id = destination.approval_row_id\nWHERE destination.organization_id = ?1\n  AND destination.request_id = ?2\n  AND destination.destination_kind = 'people'",
+          "replace": "FROM approval_request_destinations AS destination\nCROSS JOIN approval_requests AS requests ON requests.approval_row_id = destination.approval_row_id\nWHERE destination.organization_id = ?1\n  AND destination.request_id = ?2\n  AND (destination.destination_kind = 'people' OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_review_cases::missing_healthy_and_malformed_hidden_targets_are_indistinguishable",
+          "expectedFailureSignal": "approval_store_review_cases.rs:264:9"
+        }
+      ]
+    },
+    {
+      "id": "G33",
+      "title": "person retained caller digest and answer",
+      "removals": [
+        {
+          "site": "retained caller and digest",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "            let reply = if actor.as_ref() == Some(&stored.caller) && digest == stored.content_digest\n",
+          "replace": "            let reply = if true\n",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "organization_signin::person_approval_routes::socket_decide_rejects_changed_answer_under_same_operation_id",
+          "expectedFailureSignal": "expected a person approval answer, got Refused { reason: \\\"centralFault\\\" }"
+        },
+        {
+          "site": "retained saved answer and person",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "            if decision.answer != request.answer\n                || !matches!(&decision.by, DecidedBy::Person { person_id } if person_id == person)\n            {\n                return Err(invalid_retained_decision());\n            }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "retained saved ending operation",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "            if closed.decided_operation_id.as_ref() != Some(&request.operation_id)\n                || !retained_answer_matches(&record.state, &decision.answer, &decision.by)\n            {\n                return Err(invalid_retained_decision());\n            }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "retained ended reply",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "            if ended_reply(closed) != reply {\n                return Err(invalid_retained_decision());\n            }\n",
+          "replace": "",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "organization_signin::person_approval_routes::socket_replay_refuses_a_changed_ending_time",
+          "expectedFailureSignal": "expected no decision reply, got Answer("
+        }
+      ]
+    },
+    {
+      "id": "G34",
+      "title": "person retry exact",
+      "removals": [
+        {
+          "site": "retry organization",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "        if self.transaction.organization_id() != &request.organization {\n            return Ok(None);\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "retry caller and digest",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "        if actor.as_ref() != Some(&stored.caller) || retry.intent_digest() != stored.content_digest\n        {\n            return Ok(None);\n        }\n",
+          "replace": "",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "organization_signin::person_approval_routes::socket_decide_after_permission_loss_only_replays_the_committed_answer",
+          "expectedFailureSignal": "left: Refused { reason: \"centralFault\" }"
+        }
+      ]
+    },
+    {
+      "id": "G35",
+      "title": "person ended or due",
+      "removals": [
+        {
+          "site": "person due deadline",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "            ApprovalState::Waiting { saved } if at >= saved.window.deadline() => {\n                let expired = self",
+          "replace": "            ApprovalState::Waiting { saved } if false => {\n                let expired = self",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_person::a_late_person_decision_rolls_back_its_timeout_and_retained_reply",
+          "expectedFailureSignal": "write 4 must return the injected store failure"
+        }
+      ]
+    },
+    {
+      "id": "G36",
+      "title": "person answer admitted",
+      "removals": [
+        {
+          "site": "person answer validation",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "        if let Err(reason) = destination.decide(request.answer.clone()) {\n            return Ok(ApprovalTransitionOutput::with_reply(invalid_reply(reason)));\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_person::an_invalid_person_answer_rolls_back_its_result_without_ending_the_request",
+          "expectedFailureSignal": "write 1 must return the injected store failure"
+        }
+      ]
+    },
+    {
+      "id": "G37",
+      "title": "fresh person log outcome",
+      "removals": [
+        {
+          "site": "fresh decision log writes",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "                for write in writes {\n                    self.execute_guarded_write(write).await?;\n                }\n",
+          "replace": "                let _ = writes;\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_person::a_person_decision_restores_the_pruned_log_row_when_the_transaction_rolls_back",
+          "expectedFailureSignal": "write 5 must return the injected store failure"
+        }
+      ]
+    },
+    {
+      "id": "G38",
+      "title": "person actor lookup or mint",
+      "removals": [
+        {
+          "site": "actor organization",
+          "file": "crates/fleet-actor-identity/src/person_actor_repository.rs",
+          "find": "        if self.transaction.organization_id() != admission.organization() {\n            return Err(StoreFailure::Unavailable);\n        }\n        if let Some(actor) = self.lookup(admission.person()).await? {",
+          "replace": "        if let Some(actor) = self.lookup(admission.person()).await? {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "lookup before mint",
+          "file": "crates/fleet-actor-identity/src/person_actor_repository.rs",
+          "find": "        if let Some(actor) = self.lookup(admission.person()).await? {\n            return Ok(actor);\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_person::a_late_person_decision_rolls_back_its_timeout_and_retained_reply",
+          "expectedFailureSignal": "left: 3"
+        }
+      ]
+    },
+    {
+      "id": "G39",
+      "title": "session lookup scope",
+      "removals": [
+        {
+          "site": "parent request lookup SQL",
+          "file": "crates/fleet-approvals/src/queries/read_parent_approval_request.sql",
+          "find": "FROM approval_request_destinations AS destination INDEXED BY approval_destinations_session_reads\nCROSS JOIN approval_requests AS requests\nWHERE destination.organization_id = ?1\n  AND destination.request_id = ?2\n  AND destination.destination_kind = 'parent_session'\n  AND destination.session_machine_id = ?3\n  AND destination.session_enrollment_id = ?4\n  AND destination.session_id = ?5",
+          "replace": "FROM approval_request_destinations AS destination\nCROSS JOIN approval_requests AS requests\nWHERE destination.organization_id = ?1\n  AND destination.request_id = ?2\n  AND (destination.destination_kind = 'parent_session' OR 1)\n  AND (destination.session_machine_id = ?3 OR 1)\n  AND (destination.session_enrollment_id = ?4 OR 1)\n  AND (destination.session_id = ?5 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_session::a_pass_on_replay_rolls_back_expiring_its_waiting_request",
+          "expectedFailureSignal": "called `Result::unwrap()` on an `Err` value: Store(Corrupt { reason: BadValue { column: \"approval_store.unique_lookup\" } })"
+        }
+      ]
+    },
+    {
+      "id": "G40",
+      "title": "session cannot decide unproven",
+      "removals": [
+        {
+          "site": "unproven answer needs person",
+          "file": "crates/fleet-approvals/src/approval_store_parent_decisions.rs",
+          "find": "        if matches!(request.value, Answer::UnprovenCall { .. }) {\n            return Ok(SessionDecisionApply::PersonRequired);\n        }\n",
+          "replace": "",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::parent_approval_calls::decide_held_requires_person",
+          "expectedFailureSignal": "left: Invalid { reason: WrongKind }"
+        },
+        {
+          "site": "waiting request needs person",
+          "file": "crates/fleet-approvals/src/approval_store_parent_decisions.rs",
+          "find": "        if let ApprovalState::Waiting { saved } = &record.state\n            && at < saved.window.deadline()\n            && requires_person(&saved.raise.offer_view(), &input.value)\n        {\n            return Ok(SessionDecisionApply::PersonRequired);\n        }\n",
+          "replace": "",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::parent_approval_calls::decide_requires_person",
+          "expectedFailureSignal": "unexpected C2 refusal CentralFault"
+        }
+      ]
+    },
+    {
+      "id": "G41",
+      "title": "recipient key and membership",
+      "removals": [
+        {
+          "site": "visible key",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
+          "find": "    if &retained.key != key || !is_destination(retained, actor) {",
+          "replace": "    if false || !is_destination(retained, actor) {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "visible membership",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
+          "find": "    if &retained.key != key || !is_destination(retained, actor) {",
+          "replace": "    if &retained.key != key || false {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "lifecycle::a_forwarded_request_preserves_session_answer_limits_and_permits_person_answers",
+          "expectedFailureSignal": "called `Result::unwrap()` on an `Err` value: Domain(InvalidRetainedEnding)"
+        },
+        {
+          "site": "decide request id",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
+          "find": "visible(state, key, &actor).filter(|_| request.request_id == key.request_id)",
+          "replace": "visible(state, key, &actor).filter(|_| true)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "lifecycle::an_ended_row_projects_its_standing_decision_to_the_current_audience",
+          "expectedFailureSignal": "left: Decide(SavedDecision { answer: Approval { option_id: OfferedOptionId(2) }, by: Person { person_id: PersonId(\"019ac19f-aa00-7000-8000-00000000000b\") } })"
+        }
+      ]
+    },
+    {
+      "id": "G42",
+      "title": "session decision replay caller digest and standing",
+      "removals": [
+        {
+          "site": "replay caller and digest",
+          "file": "crates/fleet-approvals/src/approval_decision_log.rs",
+          "find": "        if stored.caller != self.caller || stored.content_digest != self.digest {\n            return Ok(Some(ApprovalDecisionReply::OperationConflict {}));\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_session::a_conflicting_session_decision_rolls_back_expiring_the_selected_request",
+          "expectedFailureSignal": "write 1 must return the injected store failure"
+        },
+        {
+          "site": "replay saved decision",
+          "file": "crates/fleet-approvals/src/approval_decision_log.rs",
+          "find": "                if &by != recipient\n                    || answer != request.value\n                    || !retained_answer_matches(state, &answer, &by)\n                {\n                    return Err(invalid_retained_answer());\n                }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_decision_log_cases::a_tampered_retained_answer_cannot_release_a_different_giver",
+          "expectedFailureSignal": "assertion failed: matches!(replay,"
+        },
+        {
+          "site": "replay standing ending",
+          "file": "crates/fleet-approvals/src/approval_decision_log.rs",
+          "find": "                if observed != ending\n                    || matches!(closed.ending.clone().into_ending(), Ending::TimedOut {})\n                {\n                    return Err(invalid_retained_answer());\n                }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "replay too late state",
+          "file": "crates/fleet-approvals/src/approval_decision_log.rs",
+          "find": "                if !matches!(state, ApprovalState::Ended { closed, .. }\n                        if matches!(closed.ending.clone().into_ending(), Ending::TimedOut {}))\n                {\n                    return Err(invalid_retained_answer());\n                }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G43",
+      "title": "decision state clock and valid answer",
+      "removals": [
+        {
+          "site": "decide timed out ending",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
+          "find": "        ApprovalState::Ended { closed, .. }\n            if matches!(closed.ending.clone().into_ending(), Ending::TimedOut {}) =>",
+          "replace": "        ApprovalState::Ended { closed, .. }\n            if false =>",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_cases::a_page_times_out_only_its_rows_and_held_alarms_cannot_restore_waiting",
+          "expectedFailureSignal": "left: Standing { ending: EndingView(ProviderApproval { ending: Standing { ending: TimedOut } }) }"
+        },
+        {
+          "site": "decide deadline",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
+          "find": "        ApprovalState::Waiting { .. } if now >= saved.window.deadline() => {\n            let (next, effects) = finish(",
+          "replace": "        ApprovalState::Waiting { .. } if false => {\n            let (next, effects) = finish(",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_session::a_fresh_late_session_decision_rolls_back_its_timeout_and_reply",
+          "expectedFailureSignal": "left: SavedDecision { decision: ApprovalDecision { answer: Approval { option_id: OfferedOptionId(1) }, by: Session { session: CentralSessionId(\"019ac19f-aa00-7000-8000-0000000f4240\") } } }"
+        }
+      ]
+    },
+    {
+      "id": "G44",
+      "title": "decision replay due",
+      "removals": [
+        {
+          "site": "replay expires due request",
+          "file": "crates/fleet-approvals/src/approval_store_destination_commands.rs",
+          "find": "            if let crate::ApprovalState::Waiting { saved } = &record.state\n                && at >= saved.window.deadline()\n",
+          "replace": "            if let crate::ApprovalState::Waiting { saved } = &record.state\n                && false\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_session::a_conflicting_session_decision_rolls_back_expiring_the_selected_request",
+          "expectedFailureSignal": "write 1 must return the injected store failure"
+        }
+      ]
+    },
+    {
+      "id": "G45",
+      "title": "session ledger retained outcomes",
+      "removals": [
+        {
+          "site": "unretainable replies refused",
+          "file": "crates/fleet-approvals/src/approval_decision_log.rs",
+          "find": "            ApprovalDecisionReply::NotVisible {} | ApprovalDecisionReply::OperationConflict {} => {\n                return Err(invalid_retained_answer());\n            }",
+          "replace": "            ApprovalDecisionReply::NotVisible {} | ApprovalDecisionReply::OperationConflict {} => {\n                RetainedDecisionAnswer::Invalid {}\n            }",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G46",
+      "title": "forward log replay caller digest standing",
+      "removals": [
+        {
+          "site": "pass-on replay caller and digest",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "find": "            let answer = if stored.caller != caller || stored.content_digest != digest {",
+          "replace": "            let answer = if false {",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::parent_approval_calls::pass_operation_conflict",
+          "expectedFailureSignal": "unexpected C2 refusal CentralFault"
+        },
+        {
+          "site": "pass-on retained answer matches",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "find": "                if !retained_pass_on_matches(&retained, &record.state, &session) {\n                    return Err(corrupt(\"runtime_request_log.pass_on_answer\").into());\n                }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G47",
+      "title": "forward current parent and deadline",
+      "removals": [
+        {
+          "site": "pass-on deadline",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "find": "            ApprovalState::Waiting { .. } if at >= saved.window.deadline() => {",
+          "replace": "            ApprovalState::Waiting { .. } if false => {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_session::a_fresh_late_pass_on_rolls_back_its_timeout_and_reply",
+          "expectedFailureSignal": "left: PassedOn { to: People }"
+        },
+        {
+          "site": "pass-on current parent",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "find": "            ApprovalState::Waiting { .. }\n                if saved.destinations.current_session() == Some(&session) =>",
+          "replace": "            ApprovalState::Waiting { .. }\n                if true =>",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::parent_approval_calls::ended_next_parent_retains_the_pass",
+          "expectedFailureSignal": "left: PassedOn { to: Session"
+        },
+        {
+          "site": "pass-on unproven ending",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "find": "                    Ending::UnprovenCallDecided { .. } => {\n                        return Err(corrupt(\"approval_requests.pass_on_ending\").into());\n                    }",
+          "replace": "                    Ending::UnprovenCallDecided { .. } => {\n                        PassOnApprovalReply::TooLate {}\n                    }",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G48",
+      "title": "forward no repeated destination",
+      "removals": [
+        {
+          "site": "forward from current",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_values.rs",
+          "find": "        if current != from {\n            return None;\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "forward no repeat",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_values.rs",
+          "find": "            ApprovalRouteDestination::Session(session)\n                if !previous\n                    .iter()\n                    .any(|scope| scope.session_id == session.session_id) =>",
+          "replace": "            ApprovalRouteDestination::Session(session)\n                if true =>",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "pass-on once per parent",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
+          "find": "        ApprovalState::Waiting { .. } if !forwarded => {",
+          "replace": "        ApprovalState::Waiting { .. } if true => {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_atomicity::first_raise_forward_decide_delivery_and_run_replacement_roll_back_at_every_write",
+          "expectedFailureSignal": "called `Result::unwrap()` on an `Err` value: Lifecycle(InvalidInitialRoute)"
+        },
+        {
+          "site": "pass-on to requester",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
+          "find": "            if let ApprovalRouteDestination::Session(next) = to\n                && saved.raise.requesting_session() == Some(&next.session_id)\n            {\n                return Err(TransitionError::Domain(\n                    ApprovalRefusal::InvalidInitialRoute,\n                ));\n            }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G49",
+      "title": "forward lookup exact actor and recorded parent",
+      "removals": [
+        {
+          "site": "chain origin scope",
+          "file": "crates/fleet-approvals/src/actor_approval_session_facts.rs",
+          "find": "        if approval_session(scope) != *session {\n            return Err(corrupt(\"actor_sessions.approval_chain_scope\"));\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G50",
+      "title": "forward replay expiry",
+      "removals": [
+        {
+          "site": "pass-on replay expiry",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "find": "        if let ApprovalState::Waiting { saved } = &record.state\n            && at >= saved.window.deadline()\n",
+          "replace": "        if let ApprovalState::Waiting { saved } = &record.state\n            && false\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_session::a_pass_on_replay_rolls_back_expiring_its_waiting_request",
+          "expectedFailureSignal": "write 1 must return the injected store failure"
+        }
+      ]
+    },
+    {
+      "id": "G51",
+      "title": "live application authority",
+      "removals": [
+        {
+          "site": "holder authority recheck",
+          "file": "crates/central-link-call-composition/src/approval_dispatch.rs",
+          "find": "        if let Some(cause) = lapse {\n            return Ok(PendingHolderApply::AuthorityLapsed(cause));\n        }\n",
+          "replace": "",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G52",
+      "title": "indexed alarm due occurrence",
+      "removals": [
+        {
+          "site": "due occurrence early",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "        if now < occurrence {\n            return Ok(false);\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "due occurrence SQL",
+          "file": "crates/fleet-approvals/src/queries/read_approval_due_occurrence.sql",
+          "find": "WHERE subject_key = ?1 AND work_kind = 'approval_request' AND entry_role = 'item'\n  AND occurrence_ms = ?2",
+          "replace": "WHERE subject_key = ?1 AND (work_kind = 'approval_request' OR 1) AND (entry_role = 'item' OR 1)\n  AND (occurrence_ms = ?2 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "deadline current check",
+          "file": "crates/central-link-call-composition/src/approval_deadline.rs",
+          "find": "        {\n            return Ok(PendingDeadline::Stale);\n        }\n        match observe_checked_attempt(transaction, &deadline.subject, now).await? {",
+          "replace": "        {\n        }\n        match observe_checked_attempt(transaction, &deadline.subject, now).await? {",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "deadline deferred attempt",
+          "file": "crates/central-link-call-composition/src/approval_deadline.rs",
+          "find": "            CheckedAttempt::Deferred => return Ok(PendingDeadline::Stale),",
+          "replace": "            CheckedAttempt::Deferred => {}",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G53",
+      "title": "waiting exact deadline and clock",
+      "removals": [
+        {
+          "site": "alarm exact deadline",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "            if saved.window.deadline() == deadline && now >= deadline =>",
+          "replace": "            if true && now >= deadline =>",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "lifecycle::a_rollback_cannot_override_deadline_and_alarm_tokens_are_exact",
+          "expectedFailureSignal": "assertion failed: run_event(&mut book, alarm(HOUR - 1), HOUR).is_empty()"
+        },
+        {
+          "site": "alarm clock",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "            if saved.window.deadline() == deadline && now >= deadline =>",
+          "replace": "            if saved.window.deadline() == deadline && true =>",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "lifecycle::a_rollback_cannot_override_deadline_and_alarm_tokens_are_exact",
+          "expectedFailureSignal": "assertion failed: run_event(&mut book, alarm(HOUR), HOUR - 1).is_empty()"
+        }
+      ]
+    },
+    {
+      "id": "G54",
+      "title": "read visibility and deadline",
+      "removals": [
+        {
+          "site": "read deadline",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
+          "find": "    if matches!(state, ApprovalState::Waiting { .. }) && now >= saved.window.deadline() {",
+          "replace": "    if false {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_person::a_people_page_rolls_back_every_timeout_together",
+          "expectedFailureSignal": "write 1 must return the injected store failure"
+        }
+      ]
+    },
+    {
+      "id": "G55",
+      "title": "page admitted set and bound",
+      "removals": [
+        {
+          "site": "expired page cutoff",
+          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
+          "find": "    {\n        return Err(corrupt(\"approval_requests.expired_page\"));\n    }",
+          "replace": "    {\n    }",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "visible page limit",
+          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
+          "find": "    if result.rows.len() > limit {\n        return Err(corrupt(\"approval_requests.selection_limit\"));\n    }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "visible page past cutoff",
+          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
+          "find": "            ApprovalVisibility::PastCutoff(_) => {\n                return Err(corrupt(\"approval_requests.visible_page\"));\n            }",
+          "replace": "            ApprovalVisibility::PastCutoff(_) => {}",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "session page truncation",
+          "file": "crates/fleet-approvals/src/approval_store_parent_reads.rs",
+          "find": "        records.truncate(SESSION_APPROVAL_PAGE_SIZE);\n",
+          "replace": "",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::approval_erasure_cases::tokio_session_page_and_durable_cutoff",
+          "expectedFailureSignal": "left: 101"
+        },
+        {
+          "site": "people page organization",
+          "file": "crates/fleet-approvals/src/approval_store_destination_commands.rs",
+          "find": "        if organization != self.transaction.organization_id() {\n            return Ok(ApprovalTransitionOutput::with_reply(ApprovalReadPage {\n                requests: Vec::new(),\n                next_after: None,\n            }));\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "people page truncation",
+          "file": "crates/fleet-approvals/src/approval_store_destination_commands.rs",
+          "find": "        let next_after = if records.len() > page_size {",
+          "replace": "        let next_after = if false {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_cases::a_page_times_out_only_its_rows_and_held_alarms_cannot_restore_waiting",
+          "expectedFailureSignal": "left: 3"
+        }
+      ]
+    },
+    {
+      "id": "G56",
+      "title": "first read exact before deadline",
+      "removals": [
+        {
+          "site": "first read before deadline",
+          "file": "crates/fleet-approvals/src/approval_store_parent_reads.rs",
+          "find": "            if matches!(&record.state, ApprovalState::Waiting { saved } if at < saved.window.deadline())\n                && record.session_destinations",
+          "replace": "            if true\n                && record.session_destinations",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::approval_erasure_cases::tokio_approval_erasure_hides_replays_and_releases_owed_capacity",
+          "expectedFailureSignal": "unexpected C2 refusal CentralFault"
+        },
+        {
+          "site": "first read unread destination",
+          "file": "crates/fleet-approvals/src/approval_store_parent_reads.rs",
+          "find": "                    destination.session == session && destination.first_read_at.is_none()",
+          "replace": "                    destination.session == session && true",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_session::the_first_session_read_rolls_back_settling_its_notice",
+          "expectedFailureSignal": "called `Result::unwrap()` on an `Err` value: GuardChanged"
+        },
+        {
+          "site": "first read cardinality",
+          "file": "crates/fleet-approvals/src/approval_store_parent_reads.rs",
+          "find": "                if self.transaction.execute_approval_statement(read).await? != 1 {\n                    return Err(ApprovalApplyFailure::GuardChanged);\n                }\n",
+          "replace": "                let _ = self.transaction.execute_approval_statement(read).await?;\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "mark read SQL",
+          "file": "crates/fleet-approvals/src/queries/mark_approval_destination_read.sql",
+          "find": "WHERE approval_row_id = ?2 AND organization_id = ?3 AND destination_kind = 'parent_session'\n    AND session_machine_id = ?4 AND session_enrollment_id = ?5 AND session_id = ?6\n    AND first_read_at IS NULL",
+          "replace": "WHERE approval_row_id = ?2 AND organization_id = ?3 AND (destination_kind = 'parent_session' OR 1)\n    AND (session_machine_id = ?4 OR 1) AND (session_enrollment_id = ?5 OR 1) AND (session_id = ?6 OR 1)\n    AND (first_read_at IS NULL OR 1)",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::parent_approval_calls::a_replacement_receives_pass_notice_before_origin_replies",
+          "expectedFailureSignal": "unexpected C2 refusal CentralFault"
+        }
+      ]
+    },
+    {
+      "id": "G57",
+      "title": "notice destination and matching active row",
+      "removals": [
+        {
+          "site": "notice effect destination",
+          "file": "crates/fleet-approvals/src/approval_applying_store.rs",
+          "find": "                    if retained.key != key\n                        || retained.destinations.current_session() != Some(&session)\n                    {\n                        return Err(corrupt(\"approval_requests.notice\").into());\n                    }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "notice organization",
+          "file": "crates/fleet-approvals/src/approval_store_notice_recovery.rs",
+          "find": "        if self.transaction.organization_id() != organization {\n            return Err(corrupt(\"approval_request_destinations.notice_scope\").into());\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "notice machine scope",
+          "file": "crates/fleet-approvals/src/approval_store_notice_recovery.rs",
+          "find": "                .filter(|member| {\n                    &member.session.enrollment.machine_id == machine.machine_id()\n                        && &member.session.enrollment.enrollment_id == machine.enrollment_id()\n                })\n",
+          "replace": "                .filter(|_member| true)\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "notices SQL",
+          "file": "crates/fleet-approvals/src/queries/read_approval_notices.sql",
+          "find": "WHERE destination.organization_id = ?1 AND requests.organization_id = ?1\n  AND destination.destination_kind = 'parent_session' AND destination.session_machine_id = ?2\n  AND destination.session_enrollment_id = ?3\n  AND requests.record_state = 'waiting'",
+          "replace": "WHERE destination.organization_id = ?1 AND requests.organization_id = ?1\n  AND (destination.destination_kind = 'parent_session' OR 1) AND (destination.session_machine_id = ?2 OR 1)\n  AND (destination.session_enrollment_id = ?3 OR 1)\n  AND (requests.record_state = 'waiting' OR 1)",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_dispatch_rollback::production_link_approval_floors_roll_back_with_each_operation",
+          "expectedFailureSignal": "assertion failed: host.trace().await?.is_empty()"
+        }
+      ]
+    },
+    {
+      "id": "G58",
+      "title": "notice before deadline versus expire once",
+      "removals": [
+        {
+          "site": "notice only when unread",
+          "file": "crates/fleet-approvals/src/approval_store_notice_recovery.rs",
+          "find": "            if let ApprovalState::Waiting { saved } = record.state\n                && member.first_read_at.is_none()\n",
+          "replace": "            if let ApprovalState::Waiting { saved } = record.state\n                && true\n",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::approval_capability_calls::tokio_full_mac_call_ledger_recovers_after_a_committed_read",
+          "expectedFailureSignal": "ExpectedFrameMissing(\"application frame\")"
+        },
+        {
+          "site": "notice before deadline",
+          "file": "crates/fleet-approvals/src/approval_store_notice_recovery.rs",
+          "find": "                if at < deadline {\n                    self.notice_offers.push(",
+          "replace": "                if true {\n                    self.notice_offers.push(",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_session::notice_recovery_rolls_back_a_timeout_without_delivering_the_old_notice",
+          "expectedFailureSignal": "write 1 must return the injected store failure"
+        },
+        {
+          "site": "expire once per page",
+          "file": "crates/fleet-approvals/src/approval_store_notice_recovery.rs",
+          "find": "                } else if expired.insert(row_id.clone()) {",
+          "replace": "                } else if expired.insert(row_id.clone()) || true {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G59",
+      "title": "new registration and retired replay",
+      "removals": [
+        {
+          "site": "register organization",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "        if &scope.organization_id != self.transaction.organization_id() {\n            return Ok(ApprovalTransitionOutput::with_reply(\n                RegisterRunReply::RunNotRegistered {},\n            ));\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "register enrollment standing",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "        if let Some(refusal) = self.enrollment_refusal(&enrollment).await? {\n            return Ok(ApprovalTransitionOutput::with_reply(register_refusal(\n                refusal,\n            )));\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "existing run scope",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "            let reply = if &existing.scope != scope {",
+          "replace": "            let reply = if false {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "existing run retired",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "            } else if existing.retired_at.is_some() {",
+          "replace": "            } else if false {",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::approval_erasure_cases::tokio_approval_cutoff_and_marker_on_the_real_link",
+          "expectedFailureSignal": "left: Registered"
+        }
+      ]
+    },
+    {
+      "id": "G60",
+      "title": "last registration order and predecessor",
+      "removals": [
+        {
+          "site": "next registration order",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "            .map_or(0, |run| run.registration_order)",
+          "replace": "            .map_or(0, |_run| 0)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "retire only active predecessor",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "        if let Some(prior) = prior.filter(|prior| prior.retired_at.is_none()) {",
+          "replace": "        if let Some(prior) = prior.filter(|_prior| true) {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "last run SQL",
+          "file": "crates/fleet-approvals/src/queries/read_last_approval_run.sql",
+          "find": "WHERE organization_id = ?1 AND machine_id = ?2 AND enrollment_id = ?3\nORDER BY registration_order DESC",
+          "replace": "WHERE organization_id = ?1 AND (machine_id = ?2 OR 1) AND (enrollment_id = ?3 OR 1)\nORDER BY registration_order DESC",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_retention_boundary::an_erased_marker_for_another_live_holder_is_not_visible",
+          "expectedFailureSignal": "left: 5"
+        }
+      ]
+    },
+    {
+      "id": "G61",
+      "title": "retirement outstanding selection",
+      "removals": [
+        {
+          "site": "retirement output check",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "            if !applied.ending_offers.is_empty() || applied.reply.is_some() {\n                return Err(corrupt(\"approval_store.retirement_output\").into());\n            }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "outstanding rows state filter",
+          "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_rows.sql",
+          "find": "  AND (record_state = 'waiting' OR (record_state = 'ended' AND delivery_state = 'owed'\n       AND (ended_at IS NULL OR (?5 IS NOT NULL AND ended_at > ?5))))",
+          "replace": "  AND ((record_state = 'waiting' OR (record_state = 'ended' AND delivery_state = 'owed'\n       AND (ended_at IS NULL OR (?5 IS NOT NULL AND ended_at > ?5)))) OR 1)",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::approval_erasure_cases::tokio_approval_erasure_batches_and_retired_markers",
+          "expectedFailureSignal": "expected service answer, got CentralFault"
+        },
+        {
+          "site": "outstanding rows run filter",
+          "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_rows.sql",
+          "find": "  AND router_run_id = ?4\n",
+          "replace": "  AND (router_run_id = ?4 OR 1)\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G62",
+      "title": "end session organization and no longer live",
+      "removals": [
+        {
+          "site": "end session organization",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "        if organization != self.transaction.organization_id() {\n            return Ok(ApprovalTransitionOutput::with_reply(()));\n        }\n        if self\n            .sessions\n            .session_is_live(self.transaction, session)",
+          "replace": "        if self\n            .sessions\n            .session_is_live(self.transaction, session)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "end session still live",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "        if self\n            .sessions\n            .session_is_live(self.transaction, session)\n            .await?\n        {\n            return Ok(ApprovalTransitionOutput::with_reply(()));\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_atomicity::session_end_enrollment_end_alarm_and_waiting_stop_roll_back_after_each_write",
+          "expectedFailureSignal": "assertion failed: premature_session_end.0.unwrap().ending_offers.is_empty()"
+        },
+        {
+          "site": "waiting session rows holder filter",
+          "file": "crates/fleet-approvals/src/queries/read_waiting_approval_session_rows.sql",
+          "find": "  AND holder_session_id = ?4 AND record_state = 'waiting'",
+          "replace": "  AND (holder_session_id = ?4 OR 1) AND record_state = 'waiting'",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_atomicity::session_end_enrollment_end_alarm_and_waiting_stop_roll_back_after_each_write",
+          "expectedFailureSignal": "left: 6"
+        },
+        {
+          "site": "waiting session rows state filter",
+          "file": "crates/fleet-approvals/src/queries/read_waiting_approval_session_rows.sql",
+          "find": "  AND holder_session_id = ?4 AND record_state = 'waiting'",
+          "replace": "  AND holder_session_id = ?4 AND (record_state = 'waiting' OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G63",
+      "title": "end enrollment standing and last run",
+      "removals": [
+        {
+          "site": "end enrollment organization",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "        if &enrollment.organization_id != self.transaction.organization_id() {\n            return Ok(ApprovalTransitionOutput::with_reply(()));\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "end enrollment standing",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "        if self\n            .transaction\n            .approval_enrollment_standing(enrollment)\n            .await?\n            != ApprovalEnrollmentStanding::Ended\n        {\n            return Ok(ApprovalTransitionOutput::with_reply(()));\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_atomicity::session_end_enrollment_end_alarm_and_waiting_stop_roll_back_after_each_write",
+          "expectedFailureSignal": "assertion failed: premature_enrollment_end.1.sql_writes.is_empty()"
+        },
+        {
+          "site": "last run not yet retired",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "            if last.retired_at.is_none() {\n                self.retire_current_run(&last.scope, ApprovalEvent::EnrollmentEnded, at)",
+          "replace": "            if true {\n                self.retire_current_run(&last.scope, ApprovalEvent::EnrollmentEnded, at)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "cleanup not yet stamped",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "            if last.enrollment_cleanup_at.is_none() {",
+          "replace": "            if true {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G64",
+      "title": "authority ending state and precedence",
+      "removals": [
+        {
+          "site": "provider session needs requesting session",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "        (ApprovalState::Waiting { saved }, AuthorityEnd::ProviderSession)\n            if saved.raise.requesting_session().is_some() =>",
+          "replace": "        (ApprovalState::Waiting { saved }, AuthorityEnd::ProviderSession)\n            if true =>",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "authority end closes only owed delivery",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "        (ApprovalState::Ended { saved, closed }, AuthorityEnd::Run | AuthorityEnd::Enrollment)\n            if closed.delivery == (Delivery::Owed {}) =>",
+          "replace": "        (ApprovalState::Ended { saved, closed }, AuthorityEnd::Run | AuthorityEnd::Enrollment)\n            if true =>",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "deadline wins over authority end",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "    if now >= saved.window.deadline() {\n        Ending::TimedOut {}\n    } else {\n        before_deadline\n    }",
+          "replace": "    if false {\n        Ending::TimedOut {}\n    } else {\n        before_deadline\n    }",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "scope::ending_one_session_settles_its_whole_batch_and_rejects_an_unavailable_first_raise",
+          "expectedFailureSignal": "left: Cancelled { reason: SessionEnded }"
+        }
+      ]
+    },
+    {
+      "id": "G65",
+      "title": "ended cutoff exact and ordinal due",
+      "removals": [
+        {
+          "site": "erase occurrence equals cutoff",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "        if occurrence != cutoff || at < cutoff {",
+          "replace": "        if false || at < cutoff {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "erase not before cutoff",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "        if occurrence != cutoff || at < cutoff {",
+          "replace": "        if occurrence != cutoff || false {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "stored erase_after_ms matches ending",
+          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
+          "find": "            if !matches!(row.erase_after_ms.raw(), SqlValue::Integer(indexed) if indexed.get() == cutoff)\n            {\n                return Err(corrupt(\"approval_requests.erase_after_ms\"));\n            }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "unended row has no erase_after_ms",
+          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
+          "find": "        \"waiting\" | \"stopped_before_raise\"\n            if !matches!(row.erase_after_ms.raw(), SqlValue::Null) =>",
+          "replace": "        \"waiting\" | \"stopped_before_raise\"\n            if false =>",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "cutoff is a supported time",
+          "file": "crates/fleet-approvals/src/approval_retention.rs",
+          "find": "    CentralTime::from_timestamp_millis(cutoff)\n        .filter(|time| supported_time(*time))\n        .ok_or_else(|| corrupt(\"approval_requests.erase_after_ms\"))",
+          "replace": "    CentralTime::from_timestamp_millis(cutoff)\n        .filter(|_| true)\n        .ok_or_else(|| corrupt(\"approval_requests.erase_after_ms\"))",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G66",
+      "title": "erasure marker only for matching active run",
+      "removals": [
+        {
+          "site": "erased request run scope",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "            if run.scope != command.scope {\n                return Err(corrupt(\"approval_requests.router_run_id\").into());\n            }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "marker only for active run",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "            if run.retired_at.is_none() {\n                let marker = checked_engine_statement!(",
+          "replace": "            if true {\n                let marker = checked_engine_statement!(",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G67",
+      "title": "retired markers exist before scheduling",
+      "removals": [
+        {
+          "site": "schedule only when markers remain",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "        if self.retired_markers_remain(run).await? {\n            self.schedule_retired_markers(run, at, Some(approval_grid_mark(at)?), at)",
+          "replace": "        if true {\n            self.schedule_retired_markers(run, at, Some(approval_grid_mark(at)?), at)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_erasure_cleanup::enrollment_cleanup_rolls_back_deleting_the_last_run",
+          "expectedFailureSignal": "assertion failed: fixture.due_rows(time(LAST_ALARM_GRID_UNIX_MILLIS), 1).await.is_empty()"
+        }
+      ]
+    },
+    {
+      "id": "G68",
+      "title": "retired marker occurrence and batch bound",
+      "removals": [
+        {
+          "site": "retired run organization",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "                        owner.scope.organization_id == *self.transaction.organization_id()\n                            && owner.retired_at == Some(occurrence)",
+          "replace": "                        true\n                            && owner.retired_at == Some(occurrence)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "retired run occurrence",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "                        owner.scope.organization_id == *self.transaction.organization_id()\n                            && owner.retired_at == Some(occurrence)",
+          "replace": "                        owner.scope.organization_id == *self.transaction.organization_id()\n                            && true",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "reschedule while markers remain",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "        if self.retired_markers_remain(run).await? {\n            self.schedule_retired_markers(run, occurrence, Some(later_mark(at)?), at)",
+          "replace": "        if false {\n            self.schedule_retired_markers(run, occurrence, Some(later_mark(at)?), at)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_erasure_cleanup::retiring_marker_cleanup_rolls_back_a_full_page_and_its_next_due_time",
+          "expectedFailureSignal": "no due item for retired-run:"
+        },
+        {
+          "site": "marker deletion batch bound",
+          "file": "crates/fleet-approvals/src/queries/delete_retired_run_markers.sql",
+          "find": "ORDER BY approval_row_id LIMIT ?2",
+          "replace": "ORDER BY approval_row_id LIMIT (-1 + 0 * ?2)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_erasure_cleanup::retiring_marker_cleanup_rolls_back_a_full_page_and_its_next_due_time",
+          "expectedFailureSignal": "left: 0"
+        }
+      ]
+    },
+    {
+      "id": "G69",
+      "title": "enrollment cleanup occurrence and ended standing",
+      "removals": [
+        {
+          "site": "cleanup anchor organization",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "                        owner.scope.organization_id == *self.transaction.organization_id()\n                            && owner.enrollment_cleanup_at == Some(occurrence)",
+          "replace": "                        true\n                            && owner.enrollment_cleanup_at == Some(occurrence)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "cleanup anchor occurrence",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "                        owner.scope.organization_id == *self.transaction.organization_id()\n                            && owner.enrollment_cleanup_at == Some(occurrence)",
+          "replace": "                        owner.scope.organization_id == *self.transaction.organization_id()\n                            && true",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "enrollment still ended",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "                    .approval_enrollment_standing(&record.scope.enrollment_scope())\n                    .await?\n                    == ApprovalEnrollmentStanding::Ended",
+          "replace": "                    .approval_enrollment_standing(&record.scope.enrollment_scope())\n                    .await?\n                    == ApprovalEnrollmentStanding::Ended\n                    || true",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G70",
+      "title": "enrollment cleanup park or drain",
+      "removals": [
+        {
+          "site": "park while markers remain",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "        if self.enrollment_has_markers(anchor).await? {\n            // The final marker page republishes this subject. Until then it owns no lane slot.",
+          "replace": "        if false {\n            // The final marker page republishes this subject. Until then it owns no lane slot.",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_erasure_cleanup::the_last_marker_page_rolls_back_waking_parked_enrollment_cleanup",
+          "expectedFailureSignal": "called `Result::unwrap()` on an `Err` value: GuardChanged"
+        },
+        {
+          "site": "reschedule while old runs remain",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "        if !self\n            .transaction\n            .read_approval_statement(remaining)",
+          "replace": "        if false\n            && !self\n            .transaction\n            .read_approval_statement(remaining)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_erasure_cleanup::enrollment_cleanup_rolls_back_deleting_a_full_page_and_rescheduling_the_rest",
+          "expectedFailureSignal": "left: [\"019ac19f-aa00-7000-8000-00000000b03f\"]"
+        },
+        {
+          "site": "old run deletion batch bound",
+          "file": "crates/fleet-approvals/src/queries/delete_approval_enrollment_runs.sql",
+          "find": "    ORDER BY registration_order LIMIT ?4",
+          "replace": "    ORDER BY registration_order LIMIT (-1 + 0 * ?4)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_erasure_cleanup::enrollment_cleanup_rolls_back_deleting_a_full_page_and_rescheduling_the_rest",
+          "expectedFailureSignal": "left: []"
+        }
+      ]
+    },
+    {
+      "id": "G71",
+      "title": "parked enrollment only wakes after markers gone",
+      "removals": [
+        {
+          "site": "one parked row or no wake",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "        let [cells] = result.rows.as_slice() else {\n            return Ok(());\n        };\n        if self.enrollment_has_markers(owner).await? {",
+          "replace": "        let cells = &result.rows[0];\n        if self.enrollment_has_markers(owner).await? {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "markers gone before wake",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "        if self.enrollment_has_markers(owner).await? {\n            return Ok(());\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G72",
+      "title": "cleanup schedule exists or remove",
+      "removals": [
+        {
+          "site": "absent due removes the item",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "        let Some(due) = due else {\n            return self.remove_approval_due(key, at).await;\n        };",
+          "replace": "        let due = due.unwrap_or(occurrence);",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_erasure_cleanup::enrollment_cleanup_rolls_back_parking_while_retired_markers_remain",
+          "expectedFailureSignal": "assertion failed: !fixture.due_rows(time(LAST_ALARM_GRID_UNIX_MILLIS),"
+        }
+      ]
+    },
+    {
+      "id": "G73",
+      "title": "logical time floor supported monotonic",
+      "removals": [
+        {
+          "site": "sample is a supported time",
+          "file": "crates/fleet-approvals/src/approval_time_statement.rs",
+          "find": "        let at = EngineTime::from_timestamp_millis(sampled.unix_millis())\n            .filter(|time| supported_time(*time))",
+          "replace": "        let at = EngineTime::from_timestamp_millis(sampled.unix_millis())\n            .filter(|_| true)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "floor never moves back",
+          "file": "crates/fleet-approvals/src/approval_time_statement.rs",
+          "find": "            && previous >= at\n",
+          "replace": "            && false\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_delivery_recovery::the_approval_time_writer_rolls_back_an_advance_and_keeps_the_prior_floor",
+          "expectedFailureSignal": "left: 150"
+        },
+        {
+          "site": "advance writes at most one row",
+          "file": "crates/fleet-approvals/src/approval_time_statement.rs",
+          "find": "            && transaction.execute_approval_statement(statement).await? > 1\n",
+          "replace": "            && transaction.execute_approval_statement(statement).await? > 1\n            && false\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "SQL advance only forward",
+          "file": "crates/fleet-approvals/src/queries/advance_approval_applying_time.sql",
+          "find": "WHERE approval_applying_time.observed_ms < excluded.observed_ms",
+          "replace": "WHERE (approval_applying_time.observed_ms < excluded.observed_ms OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G74",
+      "title": "cutoff observation persists minimum",
+      "removals": [
+        {
+          "site": "past cutoff persists the floor",
+          "file": "crates/fleet-approvals/src/approval_lookup.rs",
+          "find": "            ApprovalApplyingTime::read(\n                transaction,\n                SyncTime::from_unix_millis(cutoff.timestamp_millis()),\n            )\n            .await?\n            .persist(transaction)\n            .await?;\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_erasure_cleanup::passing_the_cutoff_rolls_back_the_floor_without_erasing_the_request",
+          "expectedFailureSignal": "write 1 must return the injected store failure"
+        },
+        {
+          "site": "observed owed cutoff is past",
+          "file": "crates/fleet-approvals/src/approval_lookup.rs",
+          "find": "            if matches!(\n                ApprovalLookup::from_row(&result, row)?\n                    .observe(transaction, at)\n                    .await?,\n                ApprovalVisibility::BeforeCutoff(_)\n            ) {\n                return Err(corrupt(\"approval_requests.owed_cutoff\"));\n            }",
+          "replace": "            let _ = ApprovalLookup::from_row(&result, row)?\n                .observe(transaction, at)\n                .await?;",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G75",
+      "title": "person logical time only if settled",
+      "removals": [
+        {
+          "site": "persist only when settled",
+          "file": "crates/fleet-approvals/src/approval_store_person_application.rs",
+          "find": "    if settled_approval {\n        time.persist(transaction).await?;\n    }",
+          "replace": "    if true {\n        time.persist(transaction).await?;\n    }",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_person::an_invalid_person_answer_rolls_back_its_result_without_ending_the_request",
+          "expectedFailureSignal": "left: 4"
+        }
+      ]
+    },
+    {
+      "id": "G76",
+      "title": "session logical time publication",
+      "removals": [
+        {
+          "site": "unchanged read publishes no time",
+          "file": "crates/central-link-call-composition/src/parent_session_dispatch.rs",
+          "find": "                    SessionReadApply::Unchanged(reply) => {\n                        publish_time = false;\n",
+          "replace": "                    SessionReadApply::Unchanged(reply) => {\n",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::parent_approval_calls::read_after_lost_reply_preserves_first_read_and_remains_listed",
+          "expectedFailureSignal": "left: [[Text(\"2030-03-17T17:46:40.000Z\"), Text(\"2030-03-17T17:46:40.000Z\"), Text(\"waiting\"), Integer(SafeInteger(1900003600000)), Integer(SafeInteger(1900000001000))]]"
+        }
+      ]
+    },
+    {
+      "id": "G77",
+      "title": "guarded cardinality",
+      "removals": [
+        {
+          "site": "state writes expect one row",
+          "file": "crates/fleet-approvals/src/approval_store_writes.rs",
+          "find": "fn expect_one(statement: Statement) -> GuardedStatement {\n    GuardedStatement {\n        statement,\n        expect: RowExpectation::Exactly(1),",
+          "replace": "fn expect_one(statement: Statement) -> GuardedStatement {\n    GuardedStatement {\n        statement,\n        expect: RowExpectation::Any,",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "guarded write admits row count",
+          "file": "crates/fleet-approvals/src/approval_applying_store.rs",
+          "find": "        if !write.expect.admits(rows_changed) {\n            return Err(ApprovalApplyFailure::GuardChanged);\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G78",
+      "title": "transition must exist and state must change",
+      "removals": [
+        {
+          "site": "mint a row only on change",
+          "file": "crates/fleet-approvals/src/approval_applying_store.rs",
+          "find": "        let new_row_id = if prior != &next && row_id.is_none() {",
+          "replace": "        let new_row_id = if row_id.is_none() {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "unchanged state plans no write",
+          "file": "crates/fleet-approvals/src/approval_store_writes.rs",
+          "find": "    if prior == next {\n        return Ok(Vec::new());\n    }\n    match (prior, next) {",
+          "replace": "    match (prior, next) {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_person::a_cli_socket_reads_an_approval_through_the_client_type_policy",
+          "expectedFailureSignal": "the CLI read must apply: Store(Unavailable)"
+        }
+      ]
+    },
+    {
+      "id": "G79",
+      "title": "ending holder and due key consistency",
+      "removals": [
+        {
+          "site": "offered ending belongs to holder",
+          "file": "crates/fleet-approvals/src/approval_applying_store.rs",
+          "find": "                    if holder != scope.run {\n                        return Err(corrupt(\"approval_requests.ending_holder\").into());\n                    }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "registered due key is the next key",
+          "file": "crates/fleet-approvals/src/approval_applying_store.rs",
+          "find": "                    if next.key() != Some(&key) {\n                        return Err(corrupt(\"approval_requests.due_key\").into());\n                    }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "cleared due key is the prior key",
+          "file": "crates/fleet-approvals/src/approval_applying_store.rs",
+          "find": "                    if prior.key() != Some(&key) {\n                        return Err(corrupt(\"approval_requests.due_key\").into());\n                    }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G80",
+      "title": "SQL first ending comparison",
+      "removals": [
+        {
+          "site": "finish waiting compare-and-set",
+          "file": "crates/fleet-approvals/src/queries/finish_waiting_approval.sql",
+          "find": "WHERE approval_row_id = ?7 AND organization_id = ?8 AND contents_digest = ?9\n  AND record_state = 'waiting' AND waiting_status = ?10 AND deadline_ms = ?11",
+          "replace": "WHERE approval_row_id = ?7 AND organization_id = ?8 AND (contents_digest = ?9\n  AND record_state = 'waiting' AND waiting_status = ?10 AND deadline_ms = ?11 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G81",
+      "title": "SQL forward comparison",
+      "removals": [
+        {
+          "site": "forward waiting compare-and-set",
+          "file": "crates/fleet-approvals/src/queries/forward_waiting_approval.sql",
+          "find": "WHERE approval_row_id = ?2 AND organization_id = ?3 AND contents_digest = ?4\n  AND record_state = 'waiting' AND waiting_status = ?6 AND deadline_ms = ?5",
+          "replace": "WHERE approval_row_id = ?2 AND organization_id = ?3 AND (contents_digest = ?4\n  AND record_state = 'waiting' AND waiting_status = ?6 AND deadline_ms = ?5 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G82",
+      "title": "SQL delivery comparison",
+      "removals": [
+        {
+          "site": "delivery compare-and-set",
+          "file": "crates/fleet-approvals/src/queries/update_approval_delivery.sql",
+          "find": "WHERE approval_row_id = ?3 AND organization_id = ?4 AND contents_digest = ?5\n  AND record_state = 'ended' AND ending_json = ?6 AND delivery_state = ?7",
+          "replace": "WHERE approval_row_id = ?3 AND organization_id = ?4 AND (contents_digest = ?5\n  AND record_state = 'ended' AND ending_json = ?6 AND delivery_state = ?7 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G83",
+      "title": "SQL retire comparison",
+      "removals": [
+        {
+          "site": "retire only an active run",
+          "file": "crates/fleet-approvals/src/queries/retire_approval_run.sql",
+          "find": "AND retired_at IS NULL",
+          "replace": "AND (retired_at IS NULL OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G84",
+      "title": "SQL erasure comparison",
+      "removals": [
+        {
+          "site": "erase only the ended row at its cutoff",
+          "file": "crates/fleet-approvals/src/queries/delete_erased_approval_request.sql",
+          "find": "  AND record_state = 'ended' AND erase_after_ms = ?3",
+          "replace": "  AND (record_state = 'ended' AND erase_after_ms = ?3 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G85",
+      "title": "SQL enrollment cleanup comparisons",
+      "removals": [
+        {
+          "site": "stamp cleanup once on a retired run",
+          "file": "crates/fleet-approvals/src/queries/set_approval_enrollment_cleanup.sql",
+          "find": "AND retired_at IS NOT NULL\n    AND enrollment_cleanup_ms IS NULL",
+          "replace": "AND (retired_at IS NOT NULL\n    AND enrollment_cleanup_ms IS NULL OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "cleanup due names its occurrence",
+          "file": "crates/fleet-approvals/src/queries/set_enrollment_cleanup_due.sql",
+          "find": "AND enrollment_cleanup_ms = ?3",
+          "replace": "AND (enrollment_cleanup_ms = ?3 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "old run deletion spares the anchor",
+          "file": "crates/fleet-approvals/src/queries/delete_approval_enrollment_runs.sql",
+          "find": "      AND router_run_id <> ?3 AND retired_at IS NOT NULL",
+          "replace": "      AND (router_run_id <> ?3 OR 1) AND retired_at IS NOT NULL",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_erasure_cleanup::enrollment_cleanup_rolls_back_deleting_the_last_run",
+          "expectedFailureSignal": "write 3 must return the injected store failure"
+        },
+        {
+          "site": "old run deletion needs retired runs without markers",
+          "file": "crates/fleet-approvals/src/queries/delete_approval_enrollment_runs.sql",
+          "find": "      AND router_run_id <> ?3 AND retired_at IS NOT NULL\n      AND NOT EXISTS (\n          SELECT 1 FROM approval_erased_requests AS marker\n          WHERE marker.router_run_id = run.router_run_id\n      )",
+          "replace": "      AND router_run_id <> ?3 AND (retired_at IS NOT NULL\n      AND NOT EXISTS (\n          SELECT 1 FROM approval_erased_requests AS marker\n          WHERE marker.router_run_id = run.router_run_id\n      ) OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "last run deletion needs its occurrence and no markers",
+          "file": "crates/fleet-approvals/src/queries/delete_last_approval_enrollment_run.sql",
+          "find": "AND enrollment_cleanup_ms = ?3\n  AND NOT EXISTS (\n      SELECT 1 FROM approval_erased_requests WHERE router_run_id = ?1\n  )",
+          "replace": "AND (enrollment_cleanup_ms = ?3\n  AND NOT EXISTS (\n      SELECT 1 FROM approval_erased_requests WHERE router_run_id = ?1\n  ) OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G86",
+      "title": "SQL retired marker schedule comparison",
+      "removals": [
+        {
+          "site": "marker due only on a retired run",
+          "file": "crates/fleet-approvals/src/queries/set_retired_marker_due.sql",
+          "find": "AND retired_at IS NOT NULL",
+          "replace": "AND (retired_at IS NOT NULL OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G87",
+      "title": "SQL retained operation tag",
+      "removals": [
+        {
+          "site": "tag only an untagged operation",
+          "file": "crates/fleet-approvals/src/queries/tag_approval_operation_result.sql",
+          "find": "AND approval_row_id IS NULL",
+          "replace": "AND (approval_row_id IS NULL OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "tag expects exactly one row",
+          "file": "crates/fleet-approvals/src/approval_decision_log.rs",
+          "find": "            row_id = row_id.as_str().to_owned(),\n        ),\n        expect: RowExpectation::Exactly(1),",
+          "replace": "            row_id = row_id.as_str().to_owned(),\n        ),\n        expect: RowExpectation::Any,",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G88",
+      "title": "SQL uniqueness for run request and destinations",
+      "removals": [
+        {
+          "site": "unique run registration order",
+          "file": "crates/fleet-storage-schema/migrations/central/0010_approval_requests.sql",
+          "find": "CREATE UNIQUE INDEX approval_router_runs_registration_order",
+          "replace": "CREATE INDEX approval_router_runs_registration_order",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "one active run per enrollment",
+          "file": "crates/fleet-storage-schema/migrations/central/0010_approval_requests.sql",
+          "find": "CREATE UNIQUE INDEX approval_router_runs_active_scope",
+          "replace": "CREATE INDEX approval_router_runs_active_scope",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "unique request per organization",
+          "file": "crates/fleet-storage-schema/migrations/central/0010_approval_requests.sql",
+          "find": "CREATE UNIQUE INDEX approval_requests_organization_request",
+          "replace": "CREATE INDEX approval_requests_organization_request",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "unique destination position",
+          "file": "crates/fleet-storage-schema/migrations/central/0014_approval_destination_chain.sql",
+          "find": "CREATE UNIQUE INDEX approval_destinations_position",
+          "replace": "CREATE INDEX approval_destinations_position",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "unique session destination",
+          "file": "crates/fleet-storage-schema/migrations/central/0014_approval_destination_chain.sql",
+          "find": "CREATE UNIQUE INDEX approval_destinations_session",
+          "replace": "CREATE INDEX approval_destinations_session",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G89",
+      "title": "SQL erasure marker requires active run",
+      "removals": [
+        {
+          "site": "marker insert needs an active run",
+          "file": "crates/fleet-approvals/src/queries/insert_erased_approval.sql",
+          "find": "AND retired_at IS NULL",
+          "replace": "AND (retired_at IS NULL OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G90",
+      "title": "due storage lane and cardinality",
+      "removals": [
+        {
+          "site": "publish expects one row",
+          "file": "crates/fleet-engine/src/due_table_planner.rs",
+          "find": "                } else {\n                    RowExpectation::Exactly(1)\n                },",
+          "replace": "                } else {\n                    any\n                },",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "item is on the grid lane with a subject",
+          "file": "crates/fleet-engine/src/due_table_planner.rs",
+          "find": "    if key.kind.lane() != DueLane::OnGrid || key.subject.0.is_empty() {\n        return Err(corrupt(\"engine_due_entries.subject_key\"));\n    }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "SQL publish only after insert",
+          "file": "crates/fleet-engine/src/queries/publish_due_item.sql",
+          "find": "WHERE ?7 = 0 OR changes() = 1",
+          "replace": "WHERE (?7 = 0 OR changes() = 1 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G91",
+      "title": "due accounting admitted failure",
+      "removals": [
+        {
+          "site": "failure update writes one row",
+          "file": "crates/fleet-engine/src/machine_event_engine/checked_attempts.rs",
+          "find": "    if T::rows_affected(result) != 1 {\n        return Err(corrupt(\"engine_work_attempts.failure_update\"));\n    }\n",
+          "replace": "",
+          "package": "fleet-engine",
+          "testTarget": "lib",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G92",
+      "title": "SQL page cursor and cutoff",
+      "removals": [
+        {
+          "site": "session page cursor",
+          "file": "crates/fleet-approvals/src/queries/read_session_approval_page.sql",
+          "find": "  AND (?5 IS NULL OR requests.request_id < ?5)",
+          "replace": "  AND ((?5 IS NULL OR requests.request_id < ?5) OR 1)",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::approval_erasure_cases::tokio_session_page_and_durable_cutoff",
+          "expectedFailureSignal": "left: 100"
+        },
+        {
+          "site": "session page cutoff",
+          "file": "crates/fleet-approvals/src/queries/read_session_approval_page.sql",
+          "find": "  AND CASE WHEN ?7 = 1\n      THEN requests.record_state = 'ended' AND requests.ended_at IS NOT NULL\n           AND (?6 IS NULL OR requests.ended_at <= ?6)\n      ELSE requests.record_state <> 'ended' OR requests.ended_at IS NULL\n           OR (?6 IS NOT NULL AND requests.ended_at > ?6)\n  END",
+          "replace": "  AND (CASE WHEN ?7 = 1\n      THEN requests.record_state = 'ended' AND requests.ended_at IS NOT NULL\n           AND (?6 IS NULL OR requests.ended_at <= ?6)\n      ELSE requests.record_state <> 'ended' OR requests.ended_at IS NULL\n           OR (?6 IS NOT NULL AND requests.ended_at > ?6)\n  END OR 1)",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::approval_erasure_cases::tokio_session_page_uses_the_ending_when_stored_cutoff_is_corrupt",
+          "expectedFailureSignal": "unexpected C2 refusal CentralFault"
+        }
+      ]
+    },
+    {
+      "id": "G93",
+      "title": "SQL parked and blocking marker selection",
+      "removals": [
+        {
+          "site": "parked enrollment selection",
+          "file": "crates/fleet-approvals/src/queries/read_parked_enrollment_cleanup.sql",
+          "find": "  AND enrollment_cleanup_ms IS NOT NULL AND enrollment_cleanup_due_ms IS NULL",
+          "replace": "  AND (enrollment_cleanup_ms IS NOT NULL AND enrollment_cleanup_due_ms IS NULL OR 1)",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::approval_erasure_cases::tokio_approval_erasure_batches_and_retired_markers",
+          "expectedFailureSignal": "left: [[Integer(SafeInteger(58))]]"
+        },
+        {
+          "site": "blocking marker belongs to the run",
+          "file": "crates/fleet-approvals/src/queries/read_blocking_enrollment_marker.sql",
+          "find": "JOIN approval_erased_requests AS marker ON marker.router_run_id = run.router_run_id",
+          "replace": "JOIN approval_erased_requests AS marker ON (marker.router_run_id = run.router_run_id OR 1)",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::approval_erasure_cases::tokio_tied_cleanup_work_yields_the_approval_lane",
+          "expectedFailureSignal": "left: [[Integer(SafeInteger(1))]]"
+        }
+      ]
+    },
+    {
+      "id": "G94",
+      "title": "stored logical stop no-op",
+      "removals": [
+        {
+          "site": "reply keeps the state",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_effects.rs",
+          "find": "    Ok((state.clone(), vec![ApprovalEffect::Reply(receipt)]))",
+          "replace": "    Ok((ApprovalState::Unraised, vec![ApprovalEffect::Reply(receipt)]))",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_person::a_cli_socket_reads_an_approval_through_the_client_type_policy",
+          "expectedFailureSignal": "the CLI read must apply: Store(Corrupt { reason: BadValue { column: \"approval_requests.transition\" } })"
+        }
+      ]
+    },
+    {
+      "id": "G95",
+      "title": "parent live authentication",
+      "removals": [
+        {
+          "site": "parent call authority lapse",
+          "file": "crates/central-link-call-composition/src/parent_session_dispatch.rs",
+          "find": "        if let Some(cause) = lapse {\n            return Ok(ParentPendingApply::Refused(\n                LinkCallRefusal::AuthorityLapsed { cause },\n            ));\n        }\n",
+          "replace": "",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        }
+      ]
+    },
+    {
+      "id": "G96",
+      "title": "People page organization filter cursor and cutoff",
+      "removals": [
+        {
+          "site": "list organization",
+          "file": "crates/fleet-approvals/src/approval_store_person_commands.rs",
+          "find": "        if admission.organization() != self.transaction.organization_id() {\n            return Ok(self.stage_reply(\n                address,\n                ApprovalTransitionOutput::with_reply(ApprovalListReply::Page {\n                    items: Vec::new(),\n                    next: None,\n                }),\n            ));\n        }\n",
+          "replace": "",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "waiting filter",
+          "file": "crates/fleet-approvals/src/approval_store_person_commands.rs",
+          "find": "                ApprovalListFilter::Waiting => {\n                    matches!(summary.state, ApprovalSummaryState::Waiting {})\n                }",
+          "replace": "                ApprovalListFilter::Waiting => true,",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "organization_signin::person_approval_routes::socket_list_excludes_expired_waiting_requests",
+          "expectedFailureSignal": "approval response mismatch"
+        },
+        {
+          "site": "request page cursor SQL",
+          "file": "crates/fleet-approvals/src/queries/read_person_approval_request_page.sql",
+          "find": "  AND (?2 = '' OR requests.request_id < ?2)",
+          "replace": "  AND ((?2 = '' OR requests.request_id < ?2) OR 1)",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "organization_signin::person_approval_routes::socket_list_pages_at_the_requested_cursor",
+          "expectedFailureSignal": "approval response mismatch"
+        },
+        {
+          "site": "request page waiting SQL",
+          "file": "crates/fleet-approvals/src/queries/read_person_approval_request_page.sql",
+          "find": "  AND (?3 = 1 OR requests.record_state = 'waiting')",
+          "replace": "  AND ((?3 = 1 OR requests.record_state = 'waiting') OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "request page cutoff SQL",
+          "file": "crates/fleet-approvals/src/queries/read_person_approval_request_page.sql",
+          "find": "  AND CASE WHEN ?5 = 1\n      THEN requests.record_state = 'ended' AND requests.ended_at IS NOT NULL\n           AND (?4 IS NULL OR requests.ended_at <= ?4)\n      ELSE requests.record_state <> 'ended' OR requests.ended_at IS NULL\n           OR (?4 IS NOT NULL AND requests.ended_at > ?4)\n  END",
+          "replace": "  AND (CASE WHEN ?5 = 1\n      THEN requests.record_state = 'ended' AND requests.ended_at IS NOT NULL\n           AND (?4 IS NULL OR requests.ended_at <= ?4)\n      ELSE requests.record_state <> 'ended' OR requests.ended_at IS NULL\n           OR (?4 IS NOT NULL AND requests.ended_at > ?4)\n  END OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_person::a_people_page_rolls_back_every_timeout_together",
+          "expectedFailureSignal": "write 1 must return the injected store failure"
+        },
+        {
+          "site": "request page People destination SQL",
+          "file": "crates/fleet-approvals/src/queries/read_person_approval_request_page.sql",
+          "find": "  AND EXISTS (\n      SELECT 1 FROM approval_request_destinations AS destination\n      WHERE destination.approval_row_id = requests.approval_row_id\n        AND destination.organization_id = requests.organization_id\n        AND destination.destination_kind = 'people'\n  )",
+          "replace": "  AND (EXISTS (\n      SELECT 1 FROM approval_request_destinations AS destination\n      WHERE destination.approval_row_id = requests.approval_row_id\n        AND destination.organization_id = requests.organization_id\n        AND destination.destination_kind = 'people'\n  ) OR 1)",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "organization_signin::person_approval_routes::socket_list_pages_at_the_requested_cursor",
+          "expectedFailureSignal": "expected a person approval answer, got Refused { reason: \\\"centralFault\\\" }"
+        },
+        {
+          "site": "People page cursor SQL",
+          "file": "crates/fleet-approvals/src/queries/read_person_approval_page.sql",
+          "find": "  AND destination.approval_row_id > ?2 AND requests.organization_id = ?1",
+          "replace": "  AND (destination.approval_row_id > ?2 OR 1) AND requests.organization_id = ?1",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "DISCOVER",
+          "expectedFailureSignal": "DISCOVER"
+        },
+        {
+          "site": "People page cutoff SQL",
+          "file": "crates/fleet-approvals/src/queries/read_person_approval_page.sql",
+          "find": "  AND CASE WHEN ?4 = 1\n      THEN requests.record_state = 'ended' AND requests.ended_at IS NOT NULL\n           AND (?3 IS NULL OR requests.ended_at <= ?3)\n      ELSE requests.record_state <> 'ended' OR requests.ended_at IS NULL\n           OR (?3 IS NOT NULL AND requests.ended_at > ?3)\n  END",
+          "replace": "  AND (CASE WHEN ?4 = 1\n      THEN requests.record_state = 'ended' AND requests.ended_at IS NOT NULL\n           AND (?3 IS NULL OR requests.ended_at <= ?3)\n      ELSE requests.record_state <> 'ended' OR requests.ended_at IS NULL\n           OR (?3 IS NOT NULL AND requests.ended_at > ?3)\n  END OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_cases::a_page_times_out_only_its_rows_and_held_alarms_cannot_restore_waiting",
+          "expectedFailureSignal": "called `Result::unwrap()` on an `Err` value: Store(Corrupt { reason: BadValue { column: \"approval_requests.expired_page\" } })"
+        }
+      ]
+    }
+  ]
+}
