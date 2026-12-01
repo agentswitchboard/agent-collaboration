@@ -82,10 +82,9 @@ impl McpEndpointSelectors {
     }
 }
 
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceManifest {
-    #[serde(deserialize_with = "read_version")]
     #[schemars(range(min = 4, max = 4))]
     pub version: u8,
     pub service_id: UuidIdentity,
@@ -103,15 +102,58 @@ pub struct ServiceManifest {
     pub router_proxy_endpoint: Option<SocketAddr>,
 }
 
-fn read_version<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
-    let version = u8::deserialize(deserializer)?;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ServiceManifestV4 {
+    #[serde(deserialize_with = "read_version")]
+    version: u8,
+    service_id: UuidIdentity,
+    service_epoch: UuidIdentity,
+    machine_label: MachineLabel,
+    service_version: NonEmptyText,
+    api: ApiSelector,
+    mcp: McpEndpointSelectors,
+    #[serde(default)]
+    native_schema_digest: Option<SchemaDigest>,
+    #[serde(default)]
+    router_proxy_endpoint: Option<SocketAddr>,
+}
+
+impl<'de> Deserialize<'de> for ServiceManifest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        if let Some(version_value) = raw.as_object().and_then(|object| object.get("version")) {
+            let version = u8::deserialize(version_value).map_err(serde::de::Error::custom)?;
+            validate_version(version).map_err(serde::de::Error::custom)?;
+        }
+        let manifest = ServiceManifestV4::deserialize(raw).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            version: manifest.version,
+            service_id: manifest.service_id,
+            service_epoch: manifest.service_epoch,
+            machine_label: manifest.machine_label,
+            service_version: manifest.service_version,
+            api: manifest.api,
+            mcp: manifest.mcp,
+            native_schema_digest: manifest.native_schema_digest,
+            router_proxy_endpoint: manifest.router_proxy_endpoint,
+        })
+    }
+}
+
+fn validate_version(version: u8) -> Result<u8, &'static str> {
     if version == SINGLE_ENDPOINT_MANIFEST_VERSION {
-        return Err(serde::de::Error::custom(SINGLE_ENDPOINT_MANIFEST_REFUSAL));
+        return Err(SINGLE_ENDPOINT_MANIFEST_REFUSAL);
     }
     if version != SERVICE_MANIFEST_VERSION {
-        return Err(serde::de::Error::custom("unsupported manifest version"));
+        return Err("unsupported manifest version");
     }
     Ok(version)
+}
+
+fn read_version<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    let version = u8::deserialize(deserializer)?;
+    validate_version(version).map_err(serde::de::Error::custom)
 }
 
 #[cfg(test)]
@@ -186,6 +228,40 @@ mod tests {
         // Assert
         assert!(error.contains(SINGLE_ENDPOINT_MANIFEST_REFUSAL), "{error}");
         assert!(error.contains("restart the Router"), "{error}");
+    }
+
+    #[test]
+    fn a_version_three_raw_json_manifest_is_refused_regardless_of_key_order() {
+        // Arrange
+        let version_first = r#"{
+            "version": 3,
+            "serviceId": "00000000-0000-4000-8000-000000000001",
+            "serviceEpoch": "00000000-0000-4000-8000-000000000002",
+            "machineLabel": "test-machine",
+            "serviceVersion": "0.1.40",
+            "api": {"transport": "streamableHttpUnix", "path": "control.sock"},
+            "mcp": {"transport": "streamableHttp", "url": "http://127.0.0.1:8788/mcp"}
+        }"#;
+        let mcp_before_version = r#"{
+            "api": {"transport": "streamableHttpUnix", "path": "control.sock"},
+            "mcp": {"transport": "streamableHttp", "url": "http://127.0.0.1:8788/mcp"},
+            "serviceId": "00000000-0000-4000-8000-000000000001",
+            "serviceEpoch": "00000000-0000-4000-8000-000000000002",
+            "machineLabel": "test-machine",
+            "serviceVersion": "0.1.40",
+            "version": 3
+        }"#;
+
+        for raw in [version_first, mcp_before_version] {
+            // Act
+            let error = serde_json::from_str::<ServiceManifest>(raw)
+                .expect_err("version three raw JSON is refused")
+                .to_string();
+
+            // Assert
+            assert!(error.contains(SINGLE_ENDPOINT_MANIFEST_REFUSAL), "{error}");
+            assert!(error.contains("restart the Router"), "{error}");
+        }
     }
 
     #[test]

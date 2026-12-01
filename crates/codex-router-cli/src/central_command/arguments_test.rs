@@ -206,9 +206,32 @@ fn workspace_create_parses_target_name_optional_description_and_json_while_keepi
 fn central_commands_allow_omitting_target_and_accept_router_root() {
     assert_eq!(
         parse(&["login", "--router-root", "/tmp/router-root"]).unwrap(),
-        CentralCommand::Login(FleetTargetArguments {
-            target: None,
-            router_root: Some(PathBuf::from("/tmp/router-root")),
+        CentralCommand::Login(LoginArguments {
+            fleet: FleetTargetArguments {
+                target: None,
+                router_root: Some(PathBuf::from("/tmp/router-root")),
+            },
+            no_browser: false,
+        })
+    );
+    assert_eq!(
+        parse(&["login", "--target", "fleet.json", "--no-browser"]).unwrap(),
+        CentralCommand::Login(LoginArguments {
+            fleet: FleetTargetArguments {
+                target: Some(PathBuf::from("fleet.json")),
+                router_root: None,
+            },
+            no_browser: true,
+        })
+    );
+    assert_eq!(
+        parse(&["login", "--no-browser"]).unwrap(),
+        CentralCommand::Login(LoginArguments {
+            fleet: FleetTargetArguments {
+                target: None,
+                router_root: None,
+            },
+            no_browser: true,
         })
     );
     assert_eq!(
