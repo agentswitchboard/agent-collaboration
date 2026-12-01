@@ -3,7 +3,8 @@ use crate::{
     enrollment_row_values as values,
     policy::{
         AllowanceEffect, AllowanceInputs, EnrollmentChange, EnrollmentFacts, IDLE_EXPIRY_SECONDS,
-        MachineRow, MachineState, StoredAllowanceState, StoredEnrollment, StoredEnrollmentState,
+        MAX_ACTIVE_ALLOWANCES_PER_MACHINE, MachineRow, MachineState, StoredAllowanceState,
+        StoredEnrollment, StoredEnrollmentState,
     },
 };
 use central_storage::{GuardedStatement, SafeInteger, SqlValue, StoreFailure};
@@ -120,15 +121,20 @@ pub fn statements(
                     fleet_signin::organization_change::insert_machine_allowance_receipt(record)?,
                 );
             }
-            EnrollmentChange::GuardActiveAllowanceLimit { machine_id, limit } => {
-                let limit = i64::try_from(*limit)
-                    .map_err(|_| corrupt("login_machine_allowances.active_limit"))?;
+            EnrollmentChange::GuardAllowanceRoom {
+                machine_id,
+                activations,
+            } => {
+                // `count + activations <= MAX` is `count < MAX + 1 - activations`.
+                let field = "login_machine_allowances.active_limit";
+                let bound = (MAX_ACTIVE_ALLOWANCES_PER_MACHINE + 1)
+                    .checked_sub(*activations)
+                    .filter(|_| *activations > 0)
+                    .ok_or_else(|| corrupt(field))?;
+                let bound = i64::try_from(bound).map_err(|_| corrupt(field))?;
                 statements.push(checked_statement!(
                     "src/queries/guard_active_allowance_limit.sql",
-                    [
-                        text(machine_id.as_str()),
-                        integer(limit, "login_machine_allowances.active_limit")?,
-                    ]
+                    [text(machine_id.as_str()), integer(bound, field)?]
                 ));
             }
         }

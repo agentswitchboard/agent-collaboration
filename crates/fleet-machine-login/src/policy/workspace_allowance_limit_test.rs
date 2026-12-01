@@ -3,7 +3,7 @@
 use super::tests::{decide_counted, enrolled_facts, single_change, unchanged_receipt};
 use super::*;
 use crate::policy::policy_fixture::{NOW_MS, allowance};
-use crate::policy::{AllowanceEffect, StoredAllowanceState};
+use crate::policy::{AllowanceEffect, MAX_ACTIVE_ALLOWANCES_PER_MACHINE, StoredAllowanceState};
 
 #[test]
 fn a_machine_at_the_allowance_limit_is_refused_one_more_but_may_keep_or_drop_one() {

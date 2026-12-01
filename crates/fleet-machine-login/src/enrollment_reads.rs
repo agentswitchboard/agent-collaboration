@@ -259,6 +259,10 @@ pub(crate) async fn facts(
     facts.superseded_client = superseded_client;
     if let Some(machine_id) = &query.machine_id {
         load_approval_allowances(host, &mut facts, machine_id, &query.workspaces).await?;
+        facts.active_allowances = Some(match &facts.machine {
+            Some(_) => read_active_allowance_count(host, machine_id).await?,
+            None => 0,
+        });
     }
     Ok(facts)
 }

@@ -215,18 +215,16 @@ impl<'turn, Host: CentralStore> MachineLoginService<'turn, Host> {
                 ..EnrollmentQuery::default()
             })
             .await?;
-        let (pair, active_allowances) = match &enrollment.machine {
-            Some(_) => (
+        let pair = match &enrollment.machine {
+            Some(_) => {
                 enrollment_reads::read_allowance(
                     self.store,
                     &request.machine_id,
                     &request.workspace_id,
                 )
-                .await?,
-                enrollment_reads::read_active_allowance_count(self.store, &request.machine_id)
-                    .await?,
-            ),
-            None => (None, 0),
+                .await?
+            }
+            None => None,
         };
         // Only this pair is observed, so only this pair is guarded.
         enrollment.allowances =
@@ -245,7 +243,6 @@ impl<'turn, Host: CentralStore> MachineLoginService<'turn, Host> {
                 enrollment: &enrollment,
                 workspace,
                 recorded: &recorded,
-                active_allowances,
             },
             time,
             self.ids,

@@ -4,7 +4,7 @@
 //! the workspace's directory state, the stored pair and any change already
 //! recorded under this operation, then commits the returned changes in one
 //! guarded batch with the person's authorization floors.
-use super::allowance_transitions::{AllowanceEvent, allowance_effect};
+use super::allowance_transitions::{AllowanceEvent, allowance_effect, has_allowance_room};
 use super::decision_support::{
     DecisionIds, DecisionTime, person_allowance_receipt_id, person_allowance_request_id,
 };
@@ -22,10 +22,6 @@ use fleet_signin::{
 };
 use message_board::{WorkspaceId, WorkspaceState};
 use workspace_ids::MachineId;
-
-/// The most workspaces one machine may use at once. A person's request that
-/// would allow one more is refused, so every machine fits one machine page.
-pub const MAX_ACTIVE_ALLOWANCES_PER_MACHINE: usize = 512;
 
 /// The permission a person must hold to move a pair to `state`.
 #[must_use]
@@ -48,8 +44,9 @@ pub struct WorkspaceAllowanceRequest<'request> {
 
 /// What the store already holds for one allowance request.
 pub struct WorkspaceAllowanceFacts<'facts> {
-    /// The machine, its current enrollment and the observed pair, as
-    /// `AllowanceInputs::Selected` naming only the requested workspace.
+    /// The machine, its current enrollment, its active allowance count and
+    /// the observed pair, as `AllowanceInputs::Selected` naming only the
+    /// requested workspace.
     pub enrollment: &'facts EnrollmentFacts,
     /// The workspace's directory state; `None` when the organization has no
     /// such workspace.
@@ -58,8 +55,6 @@ pub struct WorkspaceAllowanceFacts<'facts> {
     /// kind, for any machine or workspace. Two are enough to tell a replay
     /// from a conflict.
     pub recorded: &'facts [StoredOrganizationChange],
-    /// How many workspaces the machine may use now.
-    pub active_allowances: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -173,7 +168,7 @@ pub fn decide_workspace_allowance(
         effect,
         Some(AllowanceEffect::Insert | AllowanceEffect::Reactivate(_))
     );
-    if activates && facts.active_allowances >= MAX_ACTIVE_ALLOWANCES_PER_MACHINE {
+    if !has_allowance_room(facts.enrollment.active_allowances, usize::from(activates))? {
         return Ok(Decided::unchanged(Refused(Refusal::AllowanceLimitReached)));
     }
     let record_id = if effect.is_some() {
@@ -192,9 +187,9 @@ pub fn decide_workspace_allowance(
     let changes = match effect {
         // The guard repeats the limit check inside the commit.
         Some(effect) if activates => vec![
-            EnrollmentChange::GuardActiveAllowanceLimit {
+            EnrollmentChange::GuardAllowanceRoom {
                 machine_id: machine.machine_id.clone(),
-                limit: MAX_ACTIVE_ALLOWANCES_PER_MACHINE,
+                activations: 1,
             },
             EnrollmentChange::RecordAllowance { record, effect },
         ],

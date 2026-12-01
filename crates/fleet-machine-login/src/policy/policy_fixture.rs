@@ -64,6 +64,8 @@ pub(super) fn empty_facts() -> EnrollmentFacts {
         ),
         superseded_client: None,
         unavailable_workspaces: Vec::new(),
+        // No machine row yet, so no active allowances.
+        active_allowances: Some(0),
     }
 }
 pub(super) fn approval() -> DecideDeviceLogin {
@@ -233,7 +235,7 @@ pub(super) fn project<T>(facts: &EnrollmentFacts, plan: &Decided<T>) -> Enrollme
             }
             EnrollmentChange::Record(_)
             | EnrollmentChange::RecordUnchangedAllowance(_)
-            | EnrollmentChange::GuardActiveAllowanceLimit { .. } => {}
+            | EnrollmentChange::GuardAllowanceRoom { .. } => {}
         }
     }
     next.current = CurrentEnrollment::checked(next.machine.as_ref(), active).unwrap();

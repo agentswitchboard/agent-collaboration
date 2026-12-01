@@ -1,7 +1,7 @@
 //! What an allowance answer promises across repeats, and how many workspaces
 //! one machine may use, over the real person socket on both hosts.
 
-use super::super::{NOW_SECONDS, fresh_request_id};
+use super::super::{NOW_SECONDS, OWNER, fresh_request_id};
 use super::create_workspace::{create, expect_created};
 use super::edge_host::PersonLinkEdgeHost;
 use super::machine_management_fixture::{
@@ -109,7 +109,8 @@ pub(super) async fn check_renamed_workspace_replay(
 
 /// At the limit, one more allowance is refused and stores nothing; an
 /// allowance the machine already has is confirmed, a withdrawal is applied,
-/// and then the next allowance fits. The full machine still lists on one page.
+/// and then the next allowance fits. A new approval that would add one more is
+/// not permitted, and the full machine still lists on one page.
 pub(super) async fn check_allowance_limit(
     host: &impl PersonLinkEdgeHost,
     socket: &mut WebSocket,
@@ -215,6 +216,36 @@ pub(super) async fn check_allowance_limit(
             change(&allowed, &other, "active", ALLOW),
         ],
         "one record per applied operation",
+    )
+    .await?;
+    // A new approval naming the withdrawn workspace would make a 513th.
+    let (status, body) = host
+        .post(
+            "/internal/device-login-decisions",
+            &json!({"organizationId":organization,"approver":OWNER,
+                "permissionChecked":"machine:enroll","requestId":fresh_request_id(NOW_SECONDS)?,
+                "machineId":FIRST_MACHINE,"label":"Managed machine 01",
+                "allowedWorkspaces":[workspace, other],
+                "approverSecondFactorAt":NOW_SECONDS-60,"codeExpiresAt":NOW_SECONDS+600}),
+        )
+        .await?;
+    let decision: Value = serde_json::from_slice(&body)?;
+    if status != 200 || decision != json!({"result":"refused","reason":{"kind":"notPermitted"}}) {
+        return Err(format!("an approval past the limit was not refused: {decision}").into());
+    }
+    expect_rows(
+        host,
+        PAIR_COUNTS,
+        counts(ALLOWANCE_LIMIT + 1, ALLOWANCE_LIMIT),
+        "an approval past the limit",
+    )
+    .await?;
+    // Only the first enrollment's approval is stored.
+    expect_rows(
+        host,
+        "SELECT json_array(count(*)) FROM login_machine_approvals",
+        vec![json!([1])],
+        "an approval past the limit",
     )
     .await?;
     let page = call_reply(

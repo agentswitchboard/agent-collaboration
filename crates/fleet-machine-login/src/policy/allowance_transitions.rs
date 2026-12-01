@@ -1,6 +1,27 @@
 //! One allowance lifecycle per machine and workspace pair.
 use super::enrollment_records::{AllowanceEffect, StoredAllowance, StoredAllowanceState};
 use central_storage::StoreFailure;
+use fleet_runtime_ports::workspace_decode_error::corrupt;
+
+/// The most workspaces one machine may use at once. Every decision that
+/// activates pairs (an approval or a person's allowance) is refused when it
+/// would take the machine past it, so every machine fits one machine page.
+pub const MAX_ACTIVE_ALLOWANCES_PER_MACHINE: usize = 512;
+
+/// Whether a machine using `active` workspaces has room for `activations`
+/// more. A decision that activates nothing needs no count.
+pub(super) fn has_allowance_room(
+    active: Option<usize>,
+    activations: usize,
+) -> Result<bool, StoreFailure> {
+    if activations == 0 {
+        return Ok(true);
+    }
+    let active = active.ok_or_else(|| corrupt("login_machine_allowances.active_count"))?;
+    Ok(active
+        .checked_add(activations)
+        .is_some_and(|total| total <= MAX_ACTIVE_ALLOWANCES_PER_MACHINE))
+}
 use state_machine_core::{
     EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition, TransitionError,
 };

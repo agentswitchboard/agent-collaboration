@@ -63,11 +63,12 @@ pub(super) fn decide_counted(
         workspace_id: &workspace_id,
         state,
     };
+    let mut enrollment = enrollment.clone();
+    enrollment.active_allowances = Some(active_allowances);
     let facts = WorkspaceAllowanceFacts {
-        enrollment,
+        enrollment: &enrollment,
         workspace: workspace_state,
         recorded,
-        active_allowances,
     };
     decide_workspace_allowance(&request, &facts, time(NOW_MS), &CountingIds::new()).unwrap()
 }
@@ -91,14 +92,14 @@ pub(super) fn single_change(
 ) -> (&MachineAllowanceChange, AllowanceEffect) {
     let (record, effect) = match decided.changes.as_slice() {
         [
-            EnrollmentChange::GuardActiveAllowanceLimit {
+            EnrollmentChange::GuardAllowanceRoom {
                 machine_id: guarded,
-                limit,
+                activations,
             },
             EnrollmentChange::RecordAllowance { record, effect },
         ] => {
             assert_eq!(guarded, &machine_id());
-            assert_eq!(*limit, MAX_ACTIVE_ALLOWANCES_PER_MACHINE);
+            assert_eq!(*activations, 1);
             assert!(matches!(
                 effect,
                 AllowanceEffect::Insert | AllowanceEffect::Reactivate(_)
@@ -261,7 +262,6 @@ fn a_repeat_of_an_unchanged_operation_after_another_operation_flipped_the_pair_r
                 recorded: &[StoredOrganizationChange::MachineAllowanceUnchanged(
                     receipt.clone(),
                 )],
-                active_allowances: 1,
             },
             time(NOW_MS + 60_000),
             &CountingIds::new(),
@@ -447,7 +447,6 @@ fn an_operation_id_reused_for_another_workspace_machine_or_state_conflicts_and_w
             enrollment: &other_machine,
             workspace: Some(WorkspaceState::Active),
             recorded: &recorded,
-            active_allowances: 1,
         },
         time(NOW_MS),
         &CountingIds::new(),
