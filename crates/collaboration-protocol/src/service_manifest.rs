@@ -122,7 +122,12 @@ struct ServiceManifestV4 {
 impl<'de> Deserialize<'de> for ServiceManifest {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = serde_json::Value::deserialize(deserializer)?;
-        if let Some(version_value) = raw.as_object().and_then(|object| object.get("version")) {
+        let Some(object) = raw.as_object() else {
+            return Err(serde::de::Error::custom(
+                "invalid type: expected a service manifest object",
+            ));
+        };
+        if let Some(version_value) = object.get("version") {
             let version = u8::deserialize(version_value).map_err(serde::de::Error::custom)?;
             validate_version(version).map_err(serde::de::Error::custom)?;
         }
@@ -275,6 +280,43 @@ mod tests {
 
         // Assert
         assert!(parsed.is_err());
+    }
+
+    #[test]
+    fn non_object_missing_version_and_unknown_v4_fields_are_rejected() {
+        // Arrange
+        let mut missing_version = manifest(4, None);
+        missing_version
+            .as_object_mut()
+            .expect("manifest object")
+            .remove("version");
+        let mut unknown_field = manifest(4, None);
+        unknown_field["unexpectedField"] = json!("nope");
+
+        // Act
+        let non_object_error = serde_json::from_str::<ServiceManifest>("[]")
+            .expect_err("non-object JSON must be rejected")
+            .to_string();
+        let missing_error = serde_json::from_value::<ServiceManifest>(missing_version)
+            .expect_err("manifest without version must be rejected")
+            .to_string();
+        let unknown_error = serde_json::from_value::<ServiceManifest>(unknown_field)
+            .expect_err("v4 manifest with unknown field must be rejected")
+            .to_string();
+
+        // Assert
+        assert!(
+            non_object_error.contains("expected a service manifest object"),
+            "{non_object_error}"
+        );
+        assert!(
+            missing_error.contains("missing field `version`"),
+            "{missing_error}"
+        );
+        assert!(
+            unknown_error.contains("unknown field `unexpectedField`"),
+            "{unknown_error}"
+        );
     }
 
     #[test]
