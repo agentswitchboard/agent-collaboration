@@ -111,9 +111,54 @@ pub fn statements(
                     fleet_signin::organization_change::insert_machine_allowance_change(record)?,
                 );
             }
+            EnrollmentChange::RecordUnchangedAllowance(record) => {
+                if record.created_at_millis.0 != applying_ms {
+                    return Err(corrupt("signin_change_records.created_at"));
+                }
+                statements.push(guard_unchanged_pair(record, &facts.allowances)?);
+                statements.push(
+                    fleet_signin::organization_change::insert_machine_allowance_change(record)?,
+                );
+            }
         }
     }
     Ok(statements)
+}
+
+/// Holds the selected pair exactly as observed, present in its state or
+/// absent, for a receipt that records no pair change.
+fn guard_unchanged_pair(
+    record: &fleet_signin::organization_change::MachineAllowanceChange,
+    allowances: &AllowanceInputs,
+) -> Result<GuardedStatement, StoreFailure> {
+    let AllowanceInputs::Selected(selected) = allowances else {
+        return Err(corrupt("login_machine_allowances.selected"));
+    };
+    let observed = selected
+        .iter()
+        .find(|(workspace, _)| workspace.as_str() == record.workspace_id.as_str())
+        .map(|(_, pair)| pair)
+        .ok_or_else(|| corrupt("login_machine_allowances.selected"))?;
+    let machine = record.machine_id.as_str();
+    let workspace = record.workspace_id.as_str();
+    Ok(match observed {
+        Some(pair) => checked_statement!(
+            "src/queries/guard_held_machine_allowance.sql",
+            [
+                text(machine),
+                text(workspace),
+                text(pair.id),
+                text(match pair.state {
+                    StoredAllowanceState::Active => "active",
+                    StoredAllowanceState::Withdrawn => "withdrawn",
+                }),
+            ]
+        ),
+        None => checked_statement!(
+            "src/queries/guard_absent_machine_allowance.sql",
+            [text(machine), text(workspace)]
+        ),
+    })
 }
 
 fn integer(value: i64, field: &str) -> Result<SqlValue, StoreFailure> {

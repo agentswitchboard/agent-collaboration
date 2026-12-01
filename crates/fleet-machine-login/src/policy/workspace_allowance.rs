@@ -55,8 +55,10 @@ pub struct WorkspaceAllowanceFacts<'facts> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorkspaceAllowanceAnswer {
-    /// The pair is in `state` now. `updated_at_ms` is when it last changed,
-    /// or the applying time when nothing was ever recorded.
+    /// The operation left the pair in `state`. `updated_at_ms` is when the
+    /// operation's answer was recorded: the pair's change time when this
+    /// operation changed it, and the confirming time when the pair was already
+    /// in `state`. A repeat of the operation answers the same value.
     Applied {
         state: MachineAllowanceState,
         updated_at_ms: i64,
@@ -145,14 +147,6 @@ pub fn decide_workspace_allowance(
         MachineAllowanceState::Active => AllowanceEvent::PersonAllowedWorkspace,
         MachineAllowanceState::Withdrawn => AllowanceEvent::PersonWithdrewWorkspace,
     };
-    let Some(effect) = allowance_effect(observed, event)? else {
-        // Already in the requested state, or a withdrawal of a pair that was
-        // never allowed: nothing is written and the stored time stands.
-        return Ok(Decided::unchanged(Applied {
-            state: request.state,
-            updated_at_ms: observed.map_or(time.now_ms, |pair| pair.updated_at_ms),
-        }));
-    };
     let record = DecisionIds(ids).keyed_allowance_change(
         request_id,
         &origin,
@@ -161,12 +155,20 @@ pub fn decide_workspace_allowance(
         request.state,
         time,
     )?;
+    let change = match allowance_effect(observed, event)? {
+        Some(effect) => EnrollmentChange::RecordAllowance { record, effect },
+        // Already in the requested state, or a withdrawal of a pair that was
+        // never allowed. The pair stays as it is, but the operation id is
+        // still spent on this answer: a later change to the pair by another
+        // operation must not let a repeat of this one decide afresh.
+        None => EnrollmentChange::RecordUnchangedAllowance(record),
+    };
     Ok(Decided::writing(
         Applied {
             state: request.state,
             updated_at_ms: time.now_ms,
         },
-        vec![EnrollmentChange::RecordAllowance { record, effect }],
+        vec![change],
         time.now_ms,
     ))
 }

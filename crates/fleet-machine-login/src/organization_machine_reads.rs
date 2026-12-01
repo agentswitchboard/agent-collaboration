@@ -201,3 +201,8 @@ fn decode_machine(stored: StoredMachinePageRow) -> Result<OrganizationMachineRec
 #[cfg(test)]
 #[path = "organization_machine_reads_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "organization_machine_reads_store_test.rs"]
+mod store_tests;

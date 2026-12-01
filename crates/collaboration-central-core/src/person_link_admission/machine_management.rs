@@ -2,8 +2,9 @@
 
 use crate::WorkspaceRuntime;
 use central_link_protocol::person_link_rpc::{
-    ListOrganizationMachines, MachineAllowanceState, OrganizationMachine, OrganizationMachinePage,
-    OrganizationMachinePresence, OrganizationMachineState, OrganizationMachineStateFilter,
+    ListOrganizationMachines, MACHINE_PAGE_BODY_BUDGET_BYTES, MachineAllowanceState,
+    OrganizationMachine, OrganizationMachinePage, OrganizationMachinePresence,
+    OrganizationMachineState, OrganizationMachineStateFilter,
     OrganizationMachineWorkspaceAllowance, SetMachineWorkspaceAllowance,
     SetMachineWorkspaceAllowanceRefusal as Refusal, SetMachineWorkspaceAllowanceResult as Answer,
 };
@@ -39,14 +40,20 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .machine_login_service()
             .organization_machines(request.after.as_ref(), request.limit.into(), filter)
             .await?;
-        Ok(OrganizationMachinePage {
-            machines: page
-                .machines
-                .into_iter()
-                .map(project_machine)
-                .collect::<Result<_, _>>()?,
-            next: page.next,
-        })
+        let machines = page
+            .machines
+            .into_iter()
+            .map(project_machine)
+            .collect::<Result<_, _>>()?;
+        // The limit bounds machines, not their allowances: a page stops early
+        // when the next machine would take its reply past the link's frame.
+        // A machine too large for any page answers `CentralFault`.
+        OrganizationMachinePage::fill_within(
+            machines,
+            page.next.is_some(),
+            MACHINE_PAGE_BODY_BUDGET_BYTES,
+        )
+        .map_err(|_| StoreFailure::Unavailable)
     }
 
     /// The caller holds the central turn. The floor guards make the commit
@@ -106,6 +113,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             )
             .await?
             .into_applying();
+        // Every fallible read and check the reply needs happens before the
+        // commit. A failure after it would answer `CentralFault`, which tells
+        // the caller nothing was changed.
+        let reply = self
+            .project_allowance_answer(answer, request.workspace_id)
+            .await?;
         if !effects.is_empty() {
             let organization_id = connection.organization().as_str();
             let mut statements = vec![
@@ -117,6 +130,16 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .await?
                 .into_result()?;
         }
+        Ok(reply)
+    }
+
+    /// The wire answer for a decided allowance change, read under the same
+    /// turn as the decision and before its commit.
+    async fn project_allowance_answer(
+        &self,
+        answer: WorkspaceAllowanceAnswer,
+        workspace_id: workspace_ids::WorkspaceId,
+    ) -> Result<Answer, StoreFailure> {
         Ok(match answer {
             WorkspaceAllowanceAnswer::Applied {
                 state,
@@ -124,11 +147,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             } => Answer::Applied {
                 allowance: OrganizationMachineWorkspaceAllowance {
                     workspace_name: self
-                        .find_organization_workspace(&request.workspace_id)
+                        .find_organization_workspace(&workspace_id)
                         .await?
                         .map(|workspace| resource_name(String::from(workspace.name)))
                         .transpose()?,
-                    workspace_id: request.workspace_id,
+                    workspace_id,
                     state: match state {
                         StoredAllowanceState::Active => MachineAllowanceState::Active,
                         StoredAllowanceState::Withdrawn => MachineAllowanceState::Withdrawn,

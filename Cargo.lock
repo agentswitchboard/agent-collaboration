@@ -2830,6 +2830,8 @@ dependencies = [
  "fleet-lent-transaction",
  "fleet-runtime-ports",
  "fleet-signin",
+ "fleet-storage-schema",
+ "fleet-store-sqlx",
  "hegeltest",
  "message-board",
  "serde",

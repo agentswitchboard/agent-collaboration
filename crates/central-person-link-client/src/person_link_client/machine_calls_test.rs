@@ -4,8 +4,8 @@ use std::{
 };
 
 use central_link_protocol::{
-    CentralCall, CentralLinkRpc, DataFrame, FrameDirection, LinkFrame, TypedCallResult,
-    decode_text, encode_text,
+    CentralCall, CentralLinkRpc, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame,
+    TypedCallResult, decode_text, encode_text,
     person_link_rpc::{ListOrganizationMachinesRpc, OrganizationMachinePage},
 };
 use fleet_rpc::Envelope;
@@ -31,11 +31,10 @@ fn machine(id: &str) -> serde_json::Value {
         "allowedWorkspaces":[],"createdAtMillis":1,"updatedAtMillis":1})
 }
 
-/// A connected client whose socket answers each list call with the page
-/// `pages` gives for its `after` cursor, recording every request.
-fn scripted_client(
-    pages: impl Fn(Option<&str>) -> serde_json::Value + Send + 'static,
-    requests: Arc<Mutex<Vec<ListOrganizationMachines>>>,
+/// A connected client whose socket answers each written frame with the
+/// frames `on_write` returns.
+fn connected_client(
+    on_write: impl FnMut(&str) -> VecDeque<String> + Send + 'static,
 ) -> PersonLinkClient {
     let target = FleetTarget::from_json(
         &serde_json::to_vec(&json!({
@@ -54,36 +53,127 @@ fn scripted_client(
     let mut client = PersonLinkClient::new(target, FixtureCredential::new(), clock).unwrap();
     client.state = Some(ConnectionState::Connected(None));
     client.socket = Some(PersonSocket::FailedWrite {
-        on_write: Box::new(move |text| {
-            let LinkFrame::Data(DataFrame::CallCentral {
-                correlation_id,
-                request,
-            }) = decode_text(text, FrameDirection::ToCentral).unwrap()
-            else {
-                return VecDeque::new();
-            };
-            let CentralCall::ListOrganizationMachines(request) = *request else {
-                return VecDeque::new();
-            };
-            let after = request.body.after.as_ref().map(MachineId::as_str);
-            let page: OrganizationMachinePage = serde_json::from_value(pages(after)).unwrap();
-            requests.lock().unwrap().push(request.body.clone());
-            let reply = ListOrganizationMachinesRpc::reply(Envelope {
-                target: request.target,
-                body: page,
-            });
-            VecDeque::from([encode_text(
-                &LinkFrame::Data(DataFrame::CentralCallReply {
-                    correlation_id,
-                    result: Box::new(TypedCallResult::Answered { reply }),
-                }),
-                FrameDirection::ToRouter,
-            )
-            .unwrap()])
-        }),
+        on_write: Box::new(on_write),
         replies: VecDeque::new(),
     });
     client
+}
+
+/// A connected client whose socket answers each list call with the page
+/// `pages` gives for its `after` cursor, recording every request.
+fn scripted_client(
+    pages: impl Fn(Option<&str>) -> serde_json::Value + Send + 'static,
+    requests: Arc<Mutex<Vec<ListOrganizationMachines>>>,
+) -> PersonLinkClient {
+    connected_client(move |text| {
+        let LinkFrame::Data(DataFrame::CallCentral {
+            correlation_id,
+            request,
+        }) = decode_text(text, FrameDirection::ToCentral).unwrap()
+        else {
+            return VecDeque::new();
+        };
+        let CentralCall::ListOrganizationMachines(request) = *request else {
+            return VecDeque::new();
+        };
+        let after = request.body.after.as_ref().map(MachineId::as_str);
+        let page: OrganizationMachinePage = serde_json::from_value(pages(after)).unwrap();
+        requests.lock().unwrap().push(request.body.clone());
+        let reply = ListOrganizationMachinesRpc::reply(Envelope {
+            target: request.target,
+            body: page,
+        });
+        VecDeque::from([encode_text(
+            &LinkFrame::Data(DataFrame::CentralCallReply {
+                correlation_id,
+                result: Box::new(TypedCallResult::Answered { reply }),
+            }),
+            FrameDirection::ToRouter,
+        )
+        .unwrap()])
+    })
+}
+
+/// A connected client whose socket answers each allowance call with
+/// `refusal`, or with nothing at all, counting the calls written.
+fn allowance_client(
+    refusal: Option<LinkCallRefusal>,
+    written: Arc<Mutex<usize>>,
+) -> PersonLinkClient {
+    connected_client(move |text| {
+        let LinkFrame::Data(DataFrame::CallCentral {
+            correlation_id,
+            request,
+        }) = decode_text(text, FrameDirection::ToCentral).unwrap()
+        else {
+            return VecDeque::new();
+        };
+        let CentralCall::SetMachineWorkspaceAllowance(_) = *request else {
+            return VecDeque::new();
+        };
+        *written.lock().unwrap() += 1;
+        refusal
+            .map(|reason| {
+                encode_text(
+                    &LinkFrame::Data(DataFrame::CentralCallReply {
+                        correlation_id,
+                        result: Box::new(TypedCallResult::Refused { reason }),
+                    }),
+                    FrameDirection::ToRouter,
+                )
+                .unwrap()
+            })
+            .into_iter()
+            .collect()
+    })
+}
+
+async fn set_allowance(client: &mut PersonLinkClient) -> Result<(), PersonLinkError> {
+    client
+        .set_machine_workspace_allowance(
+            FIRST.parse().unwrap(),
+            "019f0000-0000-7000-8000-00000000c9f1".parse().unwrap(),
+            MachineAllowanceState::Withdrawn,
+        )
+        .await
+        .map(|_| ())
+}
+
+#[tokio::test]
+async fn an_allowance_change_sent_without_an_answer_is_reported_as_possibly_applied() {
+    // Arrange: the call is written and the socket closes with no answer.
+    let written = Arc::new(Mutex::new(0));
+    let mut client = allowance_client(None, written.clone());
+
+    // Act
+    let lost = set_allowance(&mut client).await;
+
+    // Assert: not a plain socket failure, which reads as "nothing happened".
+    assert!(*written.lock().unwrap() >= 1);
+    assert_eq!(lost, Err(PersonLinkError::AllowanceAnswerLost));
+    assert!(
+        lost.unwrap_err()
+            .to_string()
+            .contains("codex-router central machines"),
+        "the guidance names how to check before changing it again"
+    );
+}
+
+#[tokio::test]
+async fn an_allowance_change_central_refused_is_reported_as_that_refusal() {
+    // Arrange
+    let written = Arc::new(Mutex::new(0));
+    let mut client = allowance_client(Some(LinkCallRefusal::CentralFault), written.clone());
+
+    // Act
+    let refused = set_allowance(&mut client).await;
+
+    // Assert
+    assert_eq!(*written.lock().unwrap(), 1);
+    assert_eq!(
+        refused,
+        Err(PersonLinkError::CallRefused(LinkCallRefusal::CentralFault))
+    );
 }
 
 #[tokio::test]

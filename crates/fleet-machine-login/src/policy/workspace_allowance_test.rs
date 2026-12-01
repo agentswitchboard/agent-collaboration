@@ -131,25 +131,32 @@ fn changing_a_pair_writes_one_person_audited_change_at_the_applying_time() {
     }
 }
 
-#[test]
-fn a_pair_already_in_the_requested_state_writes_nothing_and_reports_its_stored_time() {
-    // Arrange
-    let cases = [
-        (
-            Some(StoredAllowanceState::Active),
-            MachineAllowanceState::Active,
-            ALLOWANCE_UPDATED_AT_MS,
-        ),
-        (
-            Some(StoredAllowanceState::Withdrawn),
-            MachineAllowanceState::Withdrawn,
-            ALLOWANCE_UPDATED_AT_MS,
-        ),
-        // Withdrawing a pair that was never allowed records nothing.
-        (None, MachineAllowanceState::Withdrawn, NOW_MS),
-    ];
+fn unchanged_receipt(decided: &Decided<WorkspaceAllowanceAnswer>) -> &MachineAllowanceChange {
+    let [EnrollmentChange::RecordUnchangedAllowance(record)] = decided.changes.as_slice() else {
+        panic!(
+            "expected one unchanged-pair receipt, got {:?}",
+            decided.changes
+        );
+    };
+    record
+}
 
-    for (observed, state, updated_at_ms) in cases {
+const UNCHANGED_PAIRS: [(Option<StoredAllowanceState>, MachineAllowanceState); 3] = [
+    (
+        Some(StoredAllowanceState::Active),
+        MachineAllowanceState::Active,
+    ),
+    (
+        Some(StoredAllowanceState::Withdrawn),
+        MachineAllowanceState::Withdrawn,
+    ),
+    // Withdrawing a pair that was never allowed.
+    (None, MachineAllowanceState::Withdrawn),
+];
+
+#[test]
+fn a_pair_already_in_the_requested_state_records_only_the_operations_receipt() {
+    for (observed, state) in UNCHANGED_PAIRS {
         // Act
         let decided = decide(
             &enrolled_facts(observed),
@@ -158,14 +165,69 @@ fn a_pair_already_in_the_requested_state_writes_nothing_and_reports_its_stored_t
             state,
         );
 
-        // Assert
+        // Assert: the answer is the confirming time, not the pair's older
+        // stored time, so a replay of the receipt answers the same value.
+        assert_ne!(ALLOWANCE_UPDATED_AT_MS, NOW_MS);
         assert_eq!(
-            decided,
-            Decided::unchanged(WorkspaceAllowanceAnswer::Applied {
+            decided.answer,
+            WorkspaceAllowanceAnswer::Applied {
                 state,
-                updated_at_ms
-            })
+                updated_at_ms: NOW_MS
+            }
         );
+        assert_eq!(decided.written_at_ms, Some(NOW_MS));
+        let record = unchanged_receipt(&decided);
+        assert_eq!(record.state, state);
+        assert_eq!(record.machine_id, machine_id());
+        assert_eq!(record.workspace_id.as_str(), workspace(50).as_str());
+        assert_eq!(record.origin, person_origin(state));
+        assert_eq!(record.created_at_millis.0, NOW_MS);
+        assert_eq!(
+            record.request_id,
+            ChangeRequestId::try_from(format!("{OPERATION}:machineAllowanceChanged")).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_repeat_of_an_unchanged_operation_after_another_operation_flipped_the_pair_replays_it() {
+    for (observed, state) in UNCHANGED_PAIRS {
+        // Arrange: operation A found the pair already in `state`.
+        let first = decide(
+            &enrolled_facts(observed),
+            Some(WorkspaceState::Active),
+            &[],
+            state,
+        );
+        let receipt = unchanged_receipt(&first).clone();
+        // Operation B then moved the pair to the other state.
+        let flipped = match state {
+            MachineAllowanceState::Active => StoredAllowanceState::Withdrawn,
+            MachineAllowanceState::Withdrawn => StoredAllowanceState::Active,
+        };
+        let workspace_id = workspace(50);
+
+        // Act: A is repeated later.
+        let replay = decide_workspace_allowance(
+            &WorkspaceAllowanceRequest {
+                operation: OPERATION,
+                person: &person(),
+                machine_id: &machine_id(),
+                workspace_id: &workspace_id,
+                state,
+            },
+            &WorkspaceAllowanceFacts {
+                enrollment: &enrolled_facts(Some(flipped)),
+                workspace: Some(WorkspaceState::Active),
+                recorded: &[StoredOrganizationChange::MachineAllowanceChanged(receipt)],
+            },
+            time(NOW_MS + 60_000),
+            &CountingIds::new(),
+        )
+        .unwrap();
+
+        // Assert: A answers its first result and leaves B's pair alone.
+        assert_eq!(replay, Decided::unchanged(first.answer));
     }
 }
 

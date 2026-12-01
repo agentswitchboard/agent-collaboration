@@ -109,6 +109,78 @@ pub struct OrganizationMachinePage {
     pub next: Option<MachineId>,
 }
 
+/// Room left in one link frame for the reply around a machine page: the
+/// frame kind, correlation id, call name and organization target.
+const MACHINE_PAGE_FRAME_HEADROOM_BYTES: usize = 4 * 1024;
+
+/// The most bytes one encoded machine page may take, so its reply frame stays
+/// within the link's egress limit.
+pub const MACHINE_PAGE_BODY_BUDGET_BYTES: usize =
+    crate::LINK_MAX_EGRESS_TEXT_BYTES - MACHINE_PAGE_FRAME_HEADROOM_BYTES;
+
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum MachinePageBudgetError {
+    /// One machine encodes to more than a whole page may carry.
+    #[error("machine {machine_id} alone encodes to {bytes} bytes, more than a page may carry")]
+    MachineTooLarge { machine_id: MachineId, bytes: usize },
+    /// The page could not be encoded, or not within the budget.
+    #[error("a machine page could not be encoded within its budget")]
+    Unencodable,
+}
+
+impl OrganizationMachinePage {
+    /// The longest prefix of `fetched`, in order, whose encoded page fits
+    /// `budget_bytes`. `more_fetched` says machines follow `fetched`. `next`
+    /// names the last machine included whenever any machine is left for a
+    /// later page, so paging always moves forward by at least one machine.
+    pub fn fill_within(
+        fetched: Vec<OrganizationMachine>,
+        more_fetched: bool,
+        budget_bytes: usize,
+    ) -> Result<Self, MachinePageBudgetError> {
+        // `{"machines":[` + `],"next":` + `}`, with `next` priced as a quoted
+        // machine id whether or not it is set.
+        const PAGE_FRAME_BYTES: usize = 13 + 9 + 1;
+        let mut used = PAGE_FRAME_BYTES;
+        let mut machines = Vec::with_capacity(fetched.len());
+        let mut fetched = fetched.into_iter().peekable();
+        while let Some(machine) = fetched.peek() {
+            let machine_bytes = encoded_len(machine)?;
+            let next_bytes = encoded_len(&machine.machine_id)?;
+            let separator = usize::from(!machines.is_empty());
+            let needed = machine_bytes + separator;
+            if used + needed + next_bytes > budget_bytes {
+                if machines.is_empty() {
+                    return Err(MachinePageBudgetError::MachineTooLarge {
+                        machine_id: machine.machine_id.clone(),
+                        bytes: machine_bytes,
+                    });
+                }
+                break;
+            }
+            used += needed;
+            machines.extend(fetched.next());
+        }
+        let left = fetched.peek().is_some() || more_fetched;
+        let next = if left {
+            machines.last().map(|machine| machine.machine_id.clone())
+        } else {
+            None
+        };
+        let page = Self { machines, next };
+        if encoded_len(&page)? > budget_bytes {
+            return Err(MachinePageBudgetError::Unencodable);
+        }
+        Ok(page)
+    }
+}
+
+fn encoded_len(value: &impl Serialize) -> Result<usize, MachinePageBudgetError> {
+    serde_json::to_vec(value)
+        .map(|encoded| encoded.len())
+        .map_err(|_| MachinePageBudgetError::Unencodable)
+}
+
 /// One machine that has completed at least one enrollment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -239,3 +311,7 @@ pub enum SetMachineWorkspaceAllowanceRefusal {
 #[cfg(test)]
 #[path = "machine_management_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "machine_page_budget_test.rs"]
+mod page_budget_tests;

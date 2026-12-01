@@ -343,6 +343,10 @@ pub enum EnrollmentChange {
         record: MachineAllowanceChange,
         effect: AllowanceEffect,
     },
+    /// A person's request found the selected pair already in the requested
+    /// state. Only the audit receipt is written, guarded on the pair exactly as
+    /// it was observed, so the operation id answers this result from now on.
+    RecordUnchangedAllowance(MachineAllowanceChange),
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Decided<T> {

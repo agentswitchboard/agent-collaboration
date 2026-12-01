@@ -8,14 +8,18 @@
 use super::super::{NOW_SECONDS, OWNER, fresh_request_id};
 use super::create_workspace::{create, expect_created};
 use super::edge_host::{PersonLinkEdgeHost, install_owner_floors};
+use super::machine_allowance_refusals::{
+    check_allow_refusal, check_inactive_workspace_refusal,
+    check_unreadable_reply_faults_before_commit, check_withdraw_refused_without_permission,
+};
 use super::machine_link_admission::{
     MachineLink,
     WorkspaceAdmission::{Admitted, NotAllowed},
 };
 use super::machine_management_fixture::{
-    ALLOW, FIRST_MACHINE, LIST_CALL, PERSON_ALLOWANCE_CHANGES, SECOND_MACHINE, SET_CALL,
-    STORED_PAIRS, WITHDRAW, WORKSPACE_NAME, allowance, applied, change, enroll, expect_list,
-    expect_rows, machine_view, manager, open, refused, set_call,
+    ALLOW, FIRST_MACHINE, LIST_CALL, PERSON_ALLOWANCE_CHANGES, SECOND_MACHINE, STORED_PAIRS,
+    WITHDRAW, WORKSPACE_NAME, allowance, applied, change, enroll, expect_list, expect_rows,
+    machine_view, manager, open, refused, set_call,
 };
 use super::machine_revocation::revoke;
 use super::organization_reads::{answered, call_reply, expect_call};
@@ -27,8 +31,6 @@ use serde_json::{Value, json};
 const RECORDS_CALL: &str = "readOrganizationChangeRecords";
 const OTHER_WORKSPACE_NAME: &str = "Machine management second workspace";
 const THIRD_MACHINE: &str = "019f0000-0000-7000-8000-00000000fa03";
-const UNKNOWN_MACHINE: &str = "019f0000-0000-7000-8000-00000000fa0f";
-const UNKNOWN_WORKSPACE: &str = "019f0000-0000-7000-8000-00000000fa1f";
 
 #[derive(Clone, Copy, Debug)]
 pub enum MachineManagementCase {
@@ -40,11 +42,22 @@ pub enum MachineManagementCase {
     /// Allow, replay, reuses of the operation id that conflict, withdraw and
     /// allow again, with the machine's own link admitted or refused after each.
     AllowWithdrawReallow,
+    /// An operation that found its pair already in the requested state still
+    /// spends its id: after another operation changes the pair, a repeat
+    /// answers the first result and leaves the newer change in place.
+    UnchangedOperationReplaysAfterAnotherChange,
     RefusedWithoutPermission,
     RefusedWithoutSecondFactor,
     RefusedForRevokedMachine,
     RefusedForUnknownMachine,
     RefusedForUnknownWorkspace,
+    /// A workspace being archived or archived refuses an allowance; a
+    /// withdrawal from it is still applied.
+    RefusedForInactiveWorkspace,
+    /// A person who may allow but not withdraw machines cannot withdraw one.
+    WithdrawRefusedWithoutPermission,
+    /// A reply that cannot be built faults before the change commits.
+    UnreadableReplyFaultsBeforeCommit,
 }
 
 pub async fn check_machine_management(
@@ -85,14 +98,115 @@ pub async fn check_machine_management(
         MachineManagementCase::AllowWithdrawReallow => {
             check_allow_withdraw_reallow(host, &mut socket, &workspace).await
         }
+        MachineManagementCase::UnchangedOperationReplaysAfterAnotherChange => {
+            check_unchanged_operation_replay(host, &mut socket, &workspace).await
+        }
         MachineManagementCase::RefusedWithoutPermission
         | MachineManagementCase::RefusedWithoutSecondFactor
         | MachineManagementCase::RefusedForRevokedMachine
         | MachineManagementCase::RefusedForUnknownMachine
         | MachineManagementCase::RefusedForUnknownWorkspace => {
-            check_refusal(host, &mut socket, &workspace, case).await
+            check_allow_refusal(host, &mut socket, &workspace, case).await
+        }
+        MachineManagementCase::RefusedForInactiveWorkspace => {
+            check_inactive_workspace_refusal(host, &mut socket, &workspace).await
+        }
+        MachineManagementCase::WithdrawRefusedWithoutPermission => {
+            check_withdraw_refused_without_permission(host, &workspace).await
+        }
+        MachineManagementCase::UnreadableReplyFaultsBeforeCommit => {
+            check_unreadable_reply_faults_before_commit(host, &mut socket, &workspace).await
         }
     }
+}
+
+/// For a pair that is absent, active, then withdrawn, operation A asks for
+/// the state the pair already holds and operation B moves it away. Repeating
+/// A answers A's first result, writes nothing and leaves B's pair in place;
+/// reusing A's id for the other state is a conflict.
+async fn check_unchanged_operation_replay(
+    host: &impl PersonLinkEdgeHost,
+    socket: &mut WebSocket,
+    workspace: &str,
+) -> Result<()> {
+    let organization = host.organization();
+    enroll(host, FIRST_MACHINE, &[]).await?;
+    let set = async |socket: &mut WebSocket,
+                     serial: u16,
+                     operation: &str,
+                     (state, _): (&str, &str),
+                     expected: Value| {
+        set_call(
+            socket,
+            serial,
+            organization,
+            json!({"operationId":operation,"machineId":FIRST_MACHINE,
+                "workspaceId":workspace,"state":state}),
+            expected,
+        )
+        .await
+    };
+    let (allow, withdraw) = (("active", ALLOW), ("withdrawn", WITHDRAW));
+    // The pair is absent, then active, then withdrawn when A runs; A asks for
+    // what it holds and B moves it away.
+    let rounds = [
+        (None, withdraw, allow),
+        (Some(allow), allow, withdraw),
+        (Some(withdraw), withdraw, allow),
+    ];
+    let mut recorded = Vec::new();
+    for (round, (held, unchanged, moved)) in (0_u16..).zip(rounds) {
+        let held_rows: Vec<Value> = held
+            .map(|(state, _)| json!([FIRST_MACHINE, workspace, state]))
+            .into_iter()
+            .collect();
+        expect_rows(host, STORED_PAIRS, held_rows.clone(), "before A").await?;
+        let serial = 2 + round * 10;
+        let [first, second] = [
+            fresh_request_id(NOW_SECONDS)?,
+            fresh_request_id(NOW_SECONDS)?,
+        ];
+        set(
+            socket,
+            serial,
+            &first,
+            unchanged,
+            applied(workspace, unchanged.0),
+        )
+        .await?;
+        recorded.push(change(&first, workspace, unchanged.0, unchanged.1));
+        expect_rows(host, STORED_PAIRS, held_rows, "A leaves the pair as it was").await?;
+        set(
+            socket,
+            serial + 1,
+            &second,
+            moved,
+            applied(workspace, moved.0),
+        )
+        .await?;
+        recorded.push(change(&second, workspace, moved.0, moved.1));
+        let after_second = vec![json!([FIRST_MACHINE, workspace, moved.0])];
+        expect_rows(host, STORED_PAIRS, after_second.clone(), "after B").await?;
+        // A again, then A's id reused for B's state.
+        set(
+            socket,
+            serial + 2,
+            &first,
+            unchanged,
+            applied(workspace, unchanged.0),
+        )
+        .await?;
+        set(socket, serial + 3, &first, moved, refused("conflict")).await?;
+        expect_rows(host, STORED_PAIRS, after_second, "after A is repeated").await?;
+        expect_rows(
+            host,
+            PERSON_ALLOWANCE_CHANGES,
+            recorded.clone(),
+            "one receipt per operation, unchanged pairs included",
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 async fn check_list_pages(
@@ -383,75 +497,4 @@ async fn expect_person_audit(
         return Err(format!("unexpected person allowance audit records: {changes:?}").into());
     }
     Ok(())
-}
-
-async fn check_refusal(
-    host: &impl PersonLinkEdgeHost,
-    socket: &mut WebSocket,
-    workspace: &str,
-    case: MachineManagementCase,
-) -> Result<()> {
-    let organization = host.organization();
-    let enrollment = enroll(host, FIRST_MACHINE, &[]).await?.enrollment;
-    let mut actor = manager(organization)?;
-    let (machine, target, reason) = match case {
-        MachineManagementCase::RefusedWithoutPermission => {
-            actor.permissions.retain(|permission| permission != ALLOW);
-            (FIRST_MACHINE, workspace, json!({"kind":"notPermitted"}))
-        }
-        MachineManagementCase::RefusedWithoutSecondFactor => {
-            actor.second_factor_at = None;
-            (
-                FIRST_MACHINE,
-                workspace,
-                json!({"kind":"secondFactorRequired","withinSeconds":900}),
-            )
-        }
-        MachineManagementCase::RefusedForRevokedMachine => {
-            let revoked = revoke(
-                socket,
-                organization,
-                &fresh_request_id(NOW_SECONDS)?,
-                &enrollment,
-                2,
-            )
-            .await?;
-            if revoked != (RevokeOrganizationMachineEnrollmentResult::Revoked {}) {
-                return Err(format!("the machine was not revoked: {revoked:?}").into());
-            }
-            (FIRST_MACHINE, workspace, json!({"kind":"machineRevoked"}))
-        }
-        MachineManagementCase::RefusedForUnknownMachine => (
-            UNKNOWN_MACHINE,
-            workspace,
-            json!({"kind":"machineNotFound"}),
-        ),
-        MachineManagementCase::RefusedForUnknownWorkspace => (
-            FIRST_MACHINE,
-            UNKNOWN_WORKSPACE,
-            json!({"kind":"workspaceNotFound"}),
-        ),
-        MachineManagementCase::ListsPagesAndFilters
-        | MachineManagementCase::ListRefusedWithoutView
-        | MachineManagementCase::AllowWithdrawReallow => {
-            return Err(format!("{case:?} is not a refusal case").into());
-        }
-    };
-    let mut caller = open(host, &actor).await?;
-    expect_call(
-        &mut caller,
-        1,
-        organization,
-        SET_CALL,
-        json!({"operationId":fresh_request_id(NOW_SECONDS)?,"machineId":machine,
-            "workspaceId":target,"state":"active"}),
-        answered(
-            organization,
-            SET_CALL,
-            json!({"result":"refused","reason":reason}),
-        ),
-    )
-    .await?;
-    expect_rows(host, PERSON_ALLOWANCE_CHANGES, vec![], "a refused change").await?;
-    expect_rows(host, STORED_PAIRS, vec![], "a refused change").await
 }

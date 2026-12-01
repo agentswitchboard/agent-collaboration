@@ -254,6 +254,22 @@ machine_management_case!(
     native_person_allowance_refuses_an_unknown_workspace,
     RefusedForUnknownWorkspace
 );
+machine_management_case!(
+    native_person_allowance_unchanged_operation_replays_after_another_change,
+    UnchangedOperationReplaysAfterAnotherChange
+);
+machine_management_case!(
+    native_person_allowance_refuses_an_inactive_workspace,
+    RefusedForInactiveWorkspace
+);
+machine_management_case!(
+    native_person_withdrawal_refuses_without_withdraw_permission,
+    WithdrawRefusedWithoutPermission
+);
+machine_management_case!(
+    native_person_allowance_reply_faults_before_commit,
+    UnreadableReplyFaultsBeforeCommit
+);
 
 #[tokio::test]
 async fn native_person_list_refuses_without_view_permission() -> Result {
