@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS active_allowances\nFROM login_machine_allowances\nWHERE machine_id = ?1 AND state = 'active'\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "active_allowances",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f86140a29f98c109afdb79e75305293af64ab2a9b65ee343626e65cfe98247cf"
+}

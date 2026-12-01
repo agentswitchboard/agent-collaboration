@@ -109,7 +109,15 @@ fn duplicate_allowed_workspaces_keep_the_snapshot_but_plan_one_allowance_and_rec
             workspace(50).as_str()
         )
     );
-    assert_eq!(plan.changes.len(), 3);
+    // Machine, approval, room for one activation, and its allowance.
+    assert_eq!(plan.changes.len(), 4);
+    assert_eq!(
+        plan.changes[2],
+        EnrollmentChange::GuardAllowanceRoom {
+            machine_id: request.machine_id,
+            activations: 1,
+        }
+    );
     assert_eq!(ids.minted(), 2);
 }
 

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE login_machines\nSET updated_at = updated_at\nWHERE machine_id = ?1\n  AND NOT EXISTS (\n      SELECT 1 FROM login_machine_allowances\n      WHERE machine_id = ?1 AND workspace_id = ?2\n  )\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "d916615fcac0183aafc69e47e73ea835dd76b9f1d0009eab928880c432f8cb5d"
+}
