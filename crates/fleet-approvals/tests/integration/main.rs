@@ -51,6 +51,8 @@ mod guard_witness_cleanup;
 #[cfg(test)]
 mod guard_witness_compare_and_set;
 #[cfg(test)]
+mod guard_witness_decision_log;
+#[cfg(test)]
 mod guard_witness_delivery;
 #[cfg(test)]
 mod guard_witness_delivery_table;

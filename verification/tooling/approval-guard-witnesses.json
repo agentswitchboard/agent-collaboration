@@ -1516,14 +1516,24 @@
           "expectedFailureSignal": "a decision under another run's key ended the request"
         },
         {
-          "site": "visible membership",
-          "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
-          "find": "    if &retained.key != key || !is_destination(retained, actor) {",
-          "replace": "    if &retained.key != key || false {",
+          "site": "a person sees only People destinations",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_admission.rs",
+          "find": "        ApprovalActor::Person(_) => {\n            matches!(saved.destinations, ApprovalDestinations::People { .. })\n        }",
+          "replace": "        ApprovalActor::Person(_) => {\n            true\n        }",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "lifecycle::a_forwarded_request_preserves_session_answer_limits_and_permits_person_answers",
-          "expectedFailureSignal": "called `Result::unwrap()` on an `Err` value: Domain(InvalidRetainedEnding)"
+          "testSelector": "review::delegate_starts_with_only_its_exact_parent_and_only_first_raise_notifies",
+          "expectedFailureSignal": "by: Person { person_id: PersonId(\"019ac19f-aa00-7000-8000-00000000000a\") } })"
+        },
+        {
+          "site": "a session sees only a chain it belongs to",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_admission.rs",
+          "find": "            .any(|member| member == session),",
+          "replace": "            .any(|_member| true),",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "review::delegate_starts_with_only_its_exact_parent_and_only_first_raise_notifies",
+          "expectedFailureSignal": "by: Session { session: CentralSessionId(\"019ac19f-aa00-7000-8000-000000002254\") } })"
         },
         {
           "site": "decide request id",
@@ -1542,34 +1552,90 @@
       "title": "session decision replay caller digest and standing",
       "removals": [
         {
-          "site": "replay caller and digest",
+          "site": "replay caller",
           "file": "crates/fleet-approvals/src/approval_decision_log.rs",
-          "find": "        if stored.caller != self.caller || stored.content_digest != self.digest {\n            return Ok(Some(ApprovalDecisionReply::OperationConflict {}));\n        }\n",
-          "replace": "",
+          "find": "        if stored.caller != self.caller || stored.content_digest != self.digest {",
+          "replace": "        if false || stored.content_digest != self.digest {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_cases::simultaneous_decisions_commit_once_and_the_accepted_binding_replays_after_reopen",
+          "expectedFailureSignal": "Store(Corrupt { reason: BadValue { column: \"runtime_request_log.answer\" } })"
+        },
+        {
+          "site": "replay digest",
+          "file": "crates/fleet-approvals/src/approval_decision_log.rs",
+          "find": "        if stored.caller != self.caller || stored.content_digest != self.digest {",
+          "replace": "        if stored.caller != self.caller || false {",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_atomicity_session::a_conflicting_session_decision_rolls_back_expiring_the_selected_request",
           "expectedFailureSignal": "write 1 must return the injected store failure"
         },
         {
-          "site": "replay saved decision",
+          "site": "replayed saved decision giver",
           "file": "crates/fleet-approvals/src/approval_decision_log.rs",
-          "find": "                if &by != recipient\n                    || answer != request.value\n                    || !retained_answer_matches(state, &answer, &by)\n                {\n                    return Err(invalid_retained_answer());\n                }\n",
-          "replace": "",
+          "find": "                if &by != recipient\n                    ||",
+          "replace": "                if false\n                    ||",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "approval_decision_log_cases::a_tampered_retained_answer_cannot_release_a_different_giver",
-          "expectedFailureSignal": "assertion failed: matches!(replay,"
+          "testSelector": "guard_witness_decision_log::a_retained_decision_by_another_giver_is_not_replayed_to_the_recipient",
+          "expectedFailureSignal": "a decision retained for another giver was replayed to the recipient"
         },
         {
-          "site": "replay standing ending",
+          "site": "replayed saved decision answer",
           "file": "crates/fleet-approvals/src/approval_decision_log.rs",
-          "find": "                if observed != ending\n                    || matches!(closed.ending.clone().into_ending(), Ending::TimedOut {})\n                {\n                    return Err(invalid_retained_answer());\n                }\n",
-          "replace": "",
+          "find": "                    || answer != request.value\n",
+          "replace": "                    || false\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_decision_log::a_retained_decision_for_another_answer_is_not_replayed",
+          "expectedFailureSignal": "a decision retained for another answer was replayed for this one"
+        },
+        {
+          "site": "replayed saved decision matches the ending",
+          "file": "crates/fleet-approvals/src/approval_decision_log.rs",
+          "find": "                    || !retained_answer_matches(state, &answer, &by)\n",
+          "replace": "                    || false\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_decision_log::a_retained_decision_that_disagrees_with_the_ending_is_not_replayed",
+          "expectedFailureSignal": "a retained decision was replayed although the ending records another decider"
+        },
+        {
+          "site": "replayed standing ending view",
+          "file": "crates/fleet-approvals/src/approval_decision_log.rs",
+          "find": "                if observed != ending\n                    ||",
+          "replace": "                if false\n                    ||",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_session::a_retained_standing_answer_that_no_longer_matches_the_ending_is_corrupt",
           "expectedFailureSignal": "a standing answer was replayed after the ending changed"
+        },
+        {
+          "kind": "sealed",
+          "site": "replayed standing is not a timeout",
+          "file": "crates/fleet-approvals/src/approval_decision_log.rs",
+          "find": "                    || matches!(closed.ending.clone().into_ending(), Ending::TimedOut {})\n",
+          "sealedBy": [
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
+              "find": "        ApprovalState::Ended { closed, .. }\n            if matches!(closed.ending.clone().into_ending(), Ending::TimedOut {}) =>\n        {\n            (state.clone(), Vec::new(), ApprovalDecisionReply::TooLate {})\n        }"
+            },
+            {
+              "file": "crates/fleet-approvals/src/queries/finish_waiting_approval.sql",
+              "find": "AND record_state = 'waiting'"
+            },
+            {
+              "file": "crates/fleet-approvals/src/queries/update_approval_delivery.sql",
+              "find": "SET delivery_state = ?1, updated_at = MAX(updated_at, ?2)"
+            },
+            {
+              "directory": "crates/fleet-approvals/src",
+              "pattern": "\"src/queries/finish_waiting_approval.sql\"",
+              "expectedCount": 1
+            }
+          ],
+          "rationale": "A Standing answer is retained only when a decision meets an ending that is not a timeout: the reducer answers TooLate, never Standing, for a timed-out ending. An ending is written once, by the one statement that ends a waiting row, and afterwards only its delivery changes, so the ending a retained Standing was computed from never becomes a timeout. Observing this check needs a forged row whose ending, compact ending, chronology and retained view were all rewritten together."
         },
         {
           "site": "replay too late state",
