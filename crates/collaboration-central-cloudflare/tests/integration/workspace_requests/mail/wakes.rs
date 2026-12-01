@@ -193,12 +193,14 @@ async fn actual_alarm_fires_simultaneous_wakes_once_and_excludes_cancelled() {
             central_storage::SqlValue::Integer(1.try_into().unwrap())
         ]]
     );
+    // Only the fired wakes' delivery expiry remains due: 24 hours after they
+    // fired on the five-minute mark (wakes/DEL-02).
     assert_eq!(
         runtime
             .control::<Option<i64>>("raw-alarm-time", &())
             .await
             .unwrap(),
-        None
+        Some((due + chrono::Duration::hours(24)).timestamp_millis())
     );
     fixture.host.close().await;
 }

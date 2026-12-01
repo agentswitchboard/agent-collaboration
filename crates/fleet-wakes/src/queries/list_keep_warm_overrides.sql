@@ -1,0 +1,1 @@
+SELECT override_id,scope_kind,scope_id,harness_kind,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_overrides WHERE ?1 IS NULL OR (scope_kind,scope_id,harness_kind)>(?1,?2,?3) ORDER BY scope_kind,scope_id,harness_kind LIMIT ?4

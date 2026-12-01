@@ -414,7 +414,9 @@ impl ValidatedDeliveryOffer {
             (DeliveryMessage::System(record), None)
                 if matches!(
                     record.body,
-                    MessageBody::Notice { .. } | MessageBody::DeliveryOutcome { .. }
+                    MessageBody::Notice { .. }
+                        | MessageBody::DeliveryOutcome { .. }
+                        | MessageBody::Wake { .. }
                 ) => {}
             _ => return Err(InvalidDeliveryOffer::WrongKindOrTime),
         }

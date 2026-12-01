@@ -1,27 +1,55 @@
 //! The canonical mailbox insert and its stored delivery terms.
+use central_engine_model::InstanceKey;
 use central_storage::{GuardedStatement, SqlValue, StoreFailure};
+use fleet_engine::{DueItemKey, DueKind, DueOwnerTiming, DueTableChange, plan_due_table_change};
 use fleet_runtime_ports::{
     guarded_statements::any, stored_values::format_utc_millis, workspace_decode_error::corrupt,
 };
-use workspace_model::central_mail as mail;
+use workspace_model::{Timestamp, central_mail as mail};
 
 fn encode_system_mail_json(value: &impl serde::Serialize) -> Result<String, StoreFailure> {
     serde_json::to_string(value).map_err(|_| corrupt("mail JSON"))
 }
 
-fn system_mail_delivery_window(
-    message: &mail::MessageRecord,
-) -> Result<Option<String>, StoreFailure> {
+/// When a Central system message stops being offered: notices, delivery
+/// outcomes and fired wakes expire 24 hours after they are queued.
+fn system_mail_deadline(message: &mail::MessageRecord) -> Result<Option<Timestamp>, StoreFailure> {
     match &message.body {
         mail::MessageBody::Direct { .. } => Err(corrupt("mail_messages.message_kind")),
-        mail::MessageBody::Notice { .. } | mail::MessageBody::DeliveryOutcome { .. } => {
+        mail::MessageBody::Notice { .. }
+        | mail::MessageBody::DeliveryOutcome { .. }
+        | mail::MessageBody::Wake { .. } => {
             crate::message_deadline::system_message_deadline(message.created_at)
-                .map(format_utc_millis)
                 .map(Some)
                 .ok_or_else(|| corrupt("mail_messages.delivery_window_ends_at"))
         }
-        mail::MessageBody::Wake { .. } | mail::MessageBody::Automation { .. } => Ok(None),
+        mail::MessageBody::Automation { .. } => Ok(None),
     }
+}
+
+fn system_mail_delivery_window(
+    message: &mail::MessageRecord,
+) -> Result<Option<String>, StoreFailure> {
+    Ok(system_mail_deadline(message)?.map(format_utc_millis))
+}
+
+/// Queues a Central system message with its 24-hour expiry in the caller's
+/// batch, so the message and the Engine's due entry for it commit together.
+pub fn plan_queued_system_message(
+    message: &mail::MessageRecord,
+) -> Result<Vec<GuardedStatement>, StoreFailure> {
+    let mut statements = vec![insert_message(message)?];
+    if let Some(deadline) = system_mail_deadline(message)? {
+        let key = DueItemKey {
+            kind: DueKind::SystemMessageExpiry,
+            subject: InstanceKey(message.message_id.to_string()),
+        };
+        statements.extend(plan_due_table_change(
+            &DueTableChange::PublishInsertedItem(DueOwnerTiming::at(key, deadline)?),
+            message.created_at,
+        )?);
+    }
+    Ok(statements)
 }
 
 // Both the guarded batch and the schema witness consume these exact typed binds.

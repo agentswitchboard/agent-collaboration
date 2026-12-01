@@ -223,6 +223,8 @@ const LAYER_POLICY: [(&str, &[&str]); 55] = [
             "fleet-runtime",
             "fleet-signin",
             "fleet-storage-schema",
+            // The test-support keep-warm storage cases drive its service (wakes/DEL-02).
+            "fleet-wakes",
             "fleet-workspace-service",
             "message-board",
             "sqlx-durable-object",

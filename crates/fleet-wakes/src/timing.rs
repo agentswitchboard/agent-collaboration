@@ -1,6 +1,14 @@
 //! Wake creation admission on Central's request clock sample.
-use central_engine_model::{on_five_minute_grid as on_grid, supported_time as supported};
+use central_engine_model::{
+    aligned_at_or_after, on_five_minute_grid as on_grid, supported_time as supported,
+};
 use fleet_timer_policy::lifetime_end;
+
+/// A fired wake is Central system mail, offered for 24 hours until the first
+/// five-minute mark at or after then. This must match fleet-mail's
+/// `system_message_deadline`, which fleet-wakes may not depend on.
+const FIRED_WAKE_DELIVERY_WINDOW_MILLIS: i64 = 24 * 60 * 60 * 1_000;
+const DELIVERY_DEADLINE_GRID_SECONDS: u32 = 5 * 60;
 use workspace_ids::SessionRef;
 use workspace_model::central_mail::{CentralMailRefusal, TimingRequirement};
 use workspace_model::{PostText, Timestamp};
@@ -79,7 +87,23 @@ fn validate_wake_due_time(
     if due_at > expiry {
         return Err(violation("dueAt", TimingRequirement::WithinSevenDays));
     }
+    // Reserve the fired wake's delivery deadline now, so firing on time can
+    // always store it.
+    if fired_delivery_deadline(due_at).is_none() {
+        return Err(out_of_range("dueAt"));
+    }
     Ok(())
+}
+
+/// The supported deadline of a wake fired at `fired_at`, if one exists.
+fn fired_delivery_deadline(fired_at: Timestamp) -> Option<Timestamp> {
+    let earliest = Timestamp::from_timestamp_millis(
+        fired_at
+            .timestamp_millis()
+            .checked_add(FIRED_WAKE_DELIVERY_WINDOW_MILLIS)?,
+    )?;
+    aligned_at_or_after(earliest, DELIVERY_DEADLINE_GRID_SECONDS)
+        .filter(|deadline| supported(*deadline))
 }
 
 #[cfg(test)]

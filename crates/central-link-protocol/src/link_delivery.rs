@@ -40,7 +40,9 @@ impl TimeLeft {
             (DeliveryMessage::System(record), None)
                 if matches!(
                     record.body,
-                    MessageBody::Notice { .. } | MessageBody::DeliveryOutcome { .. }
+                    MessageBody::Notice { .. }
+                        | MessageBody::DeliveryOutcome { .. }
+                        | MessageBody::Wake { .. }
                 ) =>
             {
                 Ok(())

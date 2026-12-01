@@ -11,7 +11,7 @@ WITH owner_rows(kind, subject_key, owner_time, uses_occurrence) AS (
     UNION ALL
     SELECT 'system_message_expiry', message_id, delivery_window_ends_at, 1
     FROM mail_messages
-    WHERE message_kind IN ('notice', 'deliveryOutcome') AND state = 'queued'
+    WHERE message_kind IN ('notice', 'deliveryOutcome', 'wake') AND state = 'queued'
         AND delivery_window_ends_at IS NOT NULL
 ),
 owner_millis AS (

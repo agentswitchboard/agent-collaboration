@@ -1,8 +1,7 @@
 //! Plan sourced notices for their applying batches.
-use crate::message_insert::insert_message;
+use crate::message_insert::plan_queued_system_message;
 use central_storage::{GuardedStatement, StoreFailure};
 use fleet_contracts::MailDeliveryReady;
-use fleet_engine::{DueItemKey, DueKind, DueOwnerTiming, DueTableChange, plan_due_table_change};
 
 use workspace_ids::{MessageId, SessionRef};
 use workspace_model::{
@@ -52,21 +51,7 @@ pub fn plan_sourced_notice(
         now,
         mint,
     )?;
-    let mut statements = vec![insert_message(&message)?];
-    let deadline = crate::message_deadline::system_message_deadline(message.created_at)
-        .ok_or_else(|| {
-            fleet_runtime_ports::workspace_decode_error::corrupt(
-                "mail_messages.delivery_window_ends_at",
-            )
-        })?;
-    let key = DueItemKey {
-        kind: DueKind::SystemMessageExpiry,
-        subject: central_engine_model::InstanceKey(message.message_id.to_string()),
-    };
-    statements.extend(plan_due_table_change(
-        &DueTableChange::PublishInsertedItem(DueOwnerTiming::at(key, deadline)?),
-        now,
-    )?);
+    let statements = plan_queued_system_message(&message)?;
     Ok((statements, (&message).into()))
 }
 

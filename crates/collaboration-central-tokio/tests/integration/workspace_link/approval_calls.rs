@@ -659,6 +659,9 @@ mod person_approval_races;
 #[path = "approval_capability_calls.rs"]
 mod approval_capability_calls;
 
+#[path = "wake_delivery.rs"]
+mod wake_delivery;
+
 #[tokio::test]
 async fn native_silent_approval_and_application_readers_name_the_missing_frame() -> Result<()> {
     use collaboration_central_conformance::{

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT state, failure_reason FROM mail_messages\nWHERE message_id=? AND target_machine_id=? AND message_kind=?\n",
+  "query": "SELECT state, failure_reason, delivery_window_ends_at FROM mail_messages\nWHERE message_id=? AND target_machine_id=? AND message_kind=?\n",
   "describe": {
     "columns": [
       {
@@ -24,6 +24,17 @@
             "name": "failure_reason"
           }
         }
+      },
+      {
+        "name": "delivery_window_ends_at",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "delivery_window_ends_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -31,8 +42,9 @@
     },
     "nullable": [
       false,
+      true,
       true
     ]
   },
-  "hash": "e68ad5a7688ac55a66e16b89af82aeb3e0ce0fb648d496145e44180048dcf160"
+  "hash": "76d9a1d45fa7f4328c3386c01da6138f83999b5a9266dca758221b3041a11cad"
 }

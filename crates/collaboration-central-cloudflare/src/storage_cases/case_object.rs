@@ -233,7 +233,7 @@ impl StorageCaseObject {
                     &statement_store::read(&self.connection, read.statement().into()).await,
                 )
             }
-            "sessions" if migrator == CaseMigrator::Sessions => {
+            "sessions" | "keep-warm" if migrator == CaseMigrator::Sessions => {
                 let Some(name) = request.headers().get("x-case-object")? else {
                     return Response::error("missing organization object", 400);
                 };
@@ -248,6 +248,14 @@ impl StorageCaseObject {
                 let organization =
                     fleet_identity_protocol::OrganizationId::try_from(organization.to_owned())
                         .map_err(case_error)?;
+                if operation == "keep-warm" {
+                    return super::keep_warm_cases::apply(
+                        self.state.storage(),
+                        organization,
+                        request.json().await?,
+                    )
+                    .await;
+                }
                 super::session_cases::apply(
                     self.state.storage(),
                     organization,

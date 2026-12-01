@@ -14,8 +14,13 @@ central-engine-model.workspace = true
 central-storage.workspace = true
 fleet-contracts.workspace = true
 fleet-engine.workspace = true
+fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }
+fleet-lent-transaction.workspace = true
 fleet-runtime-ports.workspace = true
 fleet-timer-policy.workspace = true
+sqlx-core.workspace = true
+sqlx = { version = "=0.9.0", default-features = false, features = ["derive"] }
+uuid.workspace = true
 workspace-ids.workspace = true
 workspace-model.workspace = true
 serde_json.workspace = true

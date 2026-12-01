@@ -33,7 +33,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     ) -> (bool, bool) {
         engine
             .run_due_machine_instance::<WakeTimer, _>(
-                &WakeStore::new(self, fleet_mail::insert_message),
+                &WakeStore::new(self, fleet_mail::plan_queued_system_message),
                 row,
                 "automation_wakes.due_at",
                 |occurrence| fleet_wakes::Event::Due { occurrence },

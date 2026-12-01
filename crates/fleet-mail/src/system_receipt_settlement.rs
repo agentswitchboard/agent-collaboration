@@ -23,6 +23,17 @@ use workspace_model::{
 struct StoredSystemState {
     state: String,
     failure_reason: Option<String>,
+    delivery_window_ends_at: Option<String>,
+}
+
+/// Whether Central's clock still lets a queued system message settle on a receipt.
+#[derive(Debug, Eq, PartialEq)]
+enum ReceiptWindow {
+    Open,
+    /// The stored deadline has passed. The text guards the expiry write.
+    Closed {
+        stored_deadline: String,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -52,6 +63,14 @@ impl SystemReceiptKind {
             Self::Automation => "automation",
         }
     }
+
+    /// Notices, delivery outcomes and fired wakes keep a 24-hour delivery window.
+    fn has_delivery_window(self) -> bool {
+        match self {
+            Self::Notice | Self::DeliveryOutcome | Self::Wake => true,
+            Self::Automation => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -63,24 +82,56 @@ enum SystemSettlement {
 }
 
 impl StoredSystemState {
-    fn decode_settlement(self, kind: SystemReceiptKind) -> Result<SystemSettlement, StoreFailure> {
-        match (self.state.as_str(), self.failure_reason) {
+    fn decode_settlement(&self, kind: SystemReceiptKind) -> Result<SystemSettlement, StoreFailure> {
+        match (self.state.as_str(), self.failure_reason.as_deref()) {
             ("queued", None) => Ok(SystemSettlement::Queued),
             ("delivered", None) => Ok(SystemSettlement::Delivered),
-            ("failed", Some(reason)) => serde_json::from_value(serde_json::Value::String(reason))
-                .map(SystemSettlement::Refused)
-                .map_err(|_| corrupt("mail_messages.failure_reason")),
+            ("failed", Some(reason)) => {
+                serde_json::from_value(serde_json::Value::String(reason.to_owned()))
+                    .map(SystemSettlement::Refused)
+                    .map_err(|_| corrupt("mail_messages.failure_reason"))
+            }
             ("cancelled", None) => Ok(SystemSettlement::Cancelled),
             ("cancelled", Some(reason))
                 if matches!(
                     kind,
-                    SystemReceiptKind::Notice | SystemReceiptKind::DeliveryOutcome
+                    SystemReceiptKind::Notice
+                        | SystemReceiptKind::DeliveryOutcome
+                        | SystemReceiptKind::Wake
                 ) && reason == EXPIRED_24_HOURS =>
             {
                 Ok(SystemSettlement::Cancelled)
             }
             _ => Err(corrupt("mail_messages.state")),
         }
+    }
+
+    /// Central's clock alone decides the window; the Mac's arrival time never extends it.
+    fn receipt_window(
+        &self,
+        kind: SystemReceiptKind,
+        now: Timestamp,
+    ) -> Result<ReceiptWindow, StoreFailure> {
+        if !kind.has_delivery_window() {
+            return Ok(ReceiptWindow::Open);
+        }
+        let invalid = || corrupt("mail_messages.delivery_window_ends_at");
+        let stored = self
+            .delivery_window_ends_at
+            .as_deref()
+            .ok_or_else(invalid)?;
+        let deadline = stored.parse::<Timestamp>().map_err(|_| invalid())?;
+        // Offer reads compare the stored text, so only its canonical form is valid.
+        if format_utc_millis(deadline) != stored {
+            return Err(invalid());
+        }
+        Ok(if now >= deadline {
+            ReceiptWindow::Closed {
+                stored_deadline: stored.to_owned(),
+            }
+        } else {
+            ReceiptWindow::Open
+        })
     }
 }
 
@@ -103,7 +154,21 @@ macro_rules! system_update_query {
             format_utc_millis($now),
             $message.to_string(),
             $target.to_string(),
-            $kind.to_owned()
+            $kind.to_owned(),
+            format_utc_millis($now)
+        )
+    };
+}
+macro_rules! system_expiry_query {
+    ($emit:ident,$message:expr,$target:expr,$kind:expr,$deadline:expr,$now:expr) => {
+        $emit!(
+            "src/queries/expire_system_receipt.sql",
+            EXPIRED_24_HOURS.to_owned(),
+            format_utc_millis($now),
+            $message.to_string(),
+            $target.to_string(),
+            $kind.to_owned(),
+            $deadline.to_owned()
         )
     };
 }
@@ -164,6 +229,23 @@ where
             query::<T::Database>(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $file)))$(.bind($arg))+
         };
     }
+    if let ReceiptWindow::Closed { stored_deadline } = stored.receipt_window(kind, now)? {
+        // The expiry alarm has not run yet. Settle the expiry here, in the
+        // receipt's committed transaction, so a late receipt cannot win.
+        let expired = system_expiry_query!(
+            bind_system_settlement_write,
+            message,
+            target,
+            kind.storage_tag(),
+            stored_deadline,
+            now
+        )
+        .execute(transaction.executor())
+        .await?;
+        require_one_affected_row::<T>(expired)?;
+        retire_system_expiry(transaction, message, now).await?;
+        return Ok(ApplyReceipt::Stop(ReceiptResult::AlreadySettled));
+    }
     let written = system_update_query!(
         bind_system_settlement_write,
         message,
@@ -176,6 +258,25 @@ where
     .execute(transaction.executor())
     .await?;
     require_one_affected_row::<T>(written)?;
+    retire_system_expiry(transaction, message, now).await?;
+    // System writers continue to rely on the post-event completion for publication.
+    Ok(ApplyReceipt::Applied {
+        ready: None,
+        retired_recipient: None,
+    })
+}
+
+async fn retire_system_expiry<T: CentralTransaction>(
+    transaction: &mut T,
+    message: &MessageId,
+    now: Timestamp,
+) -> Result<(), DirectApplyFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
     apply_due_table_change(
         transaction,
         &DueTableChange::RemoveItem(DueItemKey {
@@ -185,11 +286,7 @@ where
         now,
     )
     .await?;
-    // System writers continue to rely on the post-event completion for publication.
-    Ok(ApplyReceipt::Applied {
-        ready: None,
-        retired_recipient: None,
-    })
+    Ok(())
 }
 
 #[cfg(test)]

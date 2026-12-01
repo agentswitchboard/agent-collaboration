@@ -183,7 +183,11 @@ async fn provisioning_the_first_stamp_activates_a_pending_wake_without_manual_al
         )
         .await;
     f.clock.advance((due - f.clock.utc_now()).to_std()?).await?;
-    alarm.wait_for(|alarm| alarm.is_none()).await?;
+    // The fired wake's 24-hour delivery expiry (wakes/DEL-02) is the next alarm.
+    let expiry = runtime_primitives::SyncTime::from_unix_millis(
+        (due + chrono::Duration::hours(24)).timestamp_millis(),
+    );
+    alarm.wait_for(|alarm| *alarm == Some(expiry)).await?;
     assert_eq!(
         f.rows(
             A,

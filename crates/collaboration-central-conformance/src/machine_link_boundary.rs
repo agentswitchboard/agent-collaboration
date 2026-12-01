@@ -208,7 +208,7 @@ pub fn mail_fixture_correlation(key: u32) -> Result<CorrelationId> {
     Ok(format!("019f0000-0000-7000-8000-{key:012x}").parse()?)
 }
 
-async fn mail_call(
+pub(crate) async fn mail_call(
     socket: &mut WebSocket,
     sender: &workspace_ids::SessionRef,
     key: u32,
