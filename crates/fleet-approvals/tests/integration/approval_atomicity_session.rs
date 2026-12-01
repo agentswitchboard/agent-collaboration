@@ -77,7 +77,7 @@ async fn assert_session_rollback<Reply>(
     )
 }
 
-fn decision(request_id: &ApprovalRequestId) -> DecideApprovalAsSessionRequest {
+pub(super) fn decision(request_id: &ApprovalRequestId) -> DecideApprovalAsSessionRequest {
     DecideApprovalAsSessionRequest {
         request_id: request_id.clone(),
         operation_id: operation_id(101),
@@ -85,7 +85,7 @@ fn decision(request_id: &ApprovalRequestId) -> DecideApprovalAsSessionRequest {
     }
 }
 
-async fn decide(
+pub(super) async fn decide(
     store: &mut SessionApprovalStore<'_>,
     admitted: &AuthenticatedSession,
     input: DecideApprovalAsSessionRequest,

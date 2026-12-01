@@ -69,6 +69,8 @@ mod guard_witness_notices;
 #[cfg(test)]
 mod guard_witness_pages;
 #[cfg(test)]
+mod guard_witness_pass_on;
+#[cfg(test)]
 mod guard_witness_person;
 #[cfg(test)]
 mod guard_witness_reads;

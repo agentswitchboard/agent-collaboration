@@ -1696,14 +1696,24 @@
       "title": "session ledger retained outcomes",
       "removals": [
         {
-          "site": "unretainable replies refused",
+          "site": "a not-visible reply is never retained",
           "file": "crates/fleet-approvals/src/approval_decision_log.rs",
           "find": "            ApprovalDecisionReply::NotVisible {} | ApprovalDecisionReply::OperationConflict {} => {\n                return Err(invalid_retained_answer());\n            }",
-          "replace": "            ApprovalDecisionReply::NotVisible {} | ApprovalDecisionReply::OperationConflict {} => {\n                RetainedDecisionAnswer::Invalid {}\n            }",
+          "replace": "            ApprovalDecisionReply::NotVisible {} => RetainedDecisionAnswer::Invalid {},\n            ApprovalDecisionReply::OperationConflict {} => {\n                return Err(invalid_retained_answer());\n            }",
           "package": "fleet-approvals",
           "testTarget": "lib",
           "testSelector": "approval_store_reads::tests::decision_log::not_visible_and_conflicting_replies_are_never_retained",
-          "expectedFailureSignal": "reply was retained in the decision log"
+          "expectedFailureSignal": "a NotVisible reply was retained in the decision log"
+        },
+        {
+          "site": "a conflicting reply is never retained",
+          "file": "crates/fleet-approvals/src/approval_decision_log.rs",
+          "find": "            ApprovalDecisionReply::NotVisible {} | ApprovalDecisionReply::OperationConflict {} => {\n                return Err(invalid_retained_answer());\n            }",
+          "replace": "            ApprovalDecisionReply::OperationConflict {} => RetainedDecisionAnswer::Invalid {},\n            ApprovalDecisionReply::NotVisible {} => {\n                return Err(invalid_retained_answer());\n            }",
+          "package": "fleet-approvals",
+          "testTarget": "lib",
+          "testSelector": "approval_store_reads::tests::decision_log::not_visible_and_conflicting_replies_are_never_retained",
+          "expectedFailureSignal": "a OperationConflict reply was retained in the decision log"
         }
       ]
     },
@@ -1712,24 +1722,84 @@
       "title": "forward log replay caller digest standing",
       "removals": [
         {
-          "site": "pass-on replay caller and digest",
+          "site": "pass-on replay caller",
           "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
           "find": "            let answer = if stored.caller != caller || stored.content_digest != digest {",
-          "replace": "            let answer = if false {",
+          "replace": "            let answer = if false || stored.content_digest != digest {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_pass_on::a_pass_on_retained_by_another_caller_is_an_operation_conflict",
+          "expectedFailureSignal": "a pass-on retained by another caller was replayed to the parent"
+        },
+        {
+          "site": "pass-on replay digest",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "find": "            let answer = if stored.caller != caller || stored.content_digest != digest {",
+          "replace": "            let answer = if stored.caller != caller || false {",
           "package": "collaboration-central-tokio",
           "testTarget": "integration",
           "testSelector": "workspace_link::approval_calls::parent_approval_calls::pass_operation_conflict",
           "expectedFailureSignal": "unexpected C2 refusal CentralFault"
         },
         {
-          "site": "pass-on retained answer matches",
+          "site": "passed-on chain checks (previous parent, next session, People destinations)",
           "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
-          "find": "                if !retained_pass_on_matches(&retained, &record.state, &session) {\n                    return Err(corrupt(\"runtime_request_log.pass_on_answer\").into());\n                }\n",
-          "replace": "",
+          "find": "        PassOnApprovalReply::PassedOn { to } => {\n            let Some(saved) = state.retained() else {\n                return false;\n            };",
+          "replace": "        PassOnApprovalReply::PassedOn { to } => {\n            let _ = to;\n            let Some(_saved) = state.retained() else {\n                return false;\n            };\n            return true;\n            #[allow(unreachable_code)]\n            let saved = state.retained().unwrap();",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_pass_on::a_retained_pass_on_to_a_session_on_a_people_request_is_corrupt",
+          "expectedFailureSignal": "a pass-on retained to a session was replayed for a request passed on to People"
+        },
+        {
+          "site": "passed-on shape mismatch",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "find": "                | (ApprovalDestination::People {}, Some(_)) => false,",
+          "replace": "                | (ApprovalDestination::People {}, Some(_)) => true,",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_pass_on::a_retained_pass_on_to_a_session_on_a_people_request_is_corrupt",
+          "expectedFailureSignal": "a pass-on retained to a session was replayed for a request passed on to People"
+        },
+        {
+          "site": "already decided time",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "find": "if &closed.ended_at == at\n",
+          "replace": "if true\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_pass_on::a_retained_already_decided_pass_on_at_another_time_is_corrupt",
+          "expectedFailureSignal": "an already-decided pass-on was replayed at another decision time"
+        },
+        {
+          "site": "already decided giver",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "find": "Ending::Decided { by: observed, .. } if &observed == by))",
+          "replace": "Ending::Decided { by: _observed, .. } if true))",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_pass_on::a_retained_already_decided_pass_on_by_another_giver_is_corrupt",
+          "expectedFailureSignal": "an already-decided pass-on was replayed for another giver"
+        },
+        {
+          "site": "too late needs a cancelled or timed-out ending",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "find": "        PassOnApprovalReply::TooLate {} => matches!(state, ApprovalState::Ended { closed, .. }\n                if matches!(closed.ending.clone().into_ending(), Ending::Cancelled { .. } | Ending::TimedOut {})),",
+          "replace": "        PassOnApprovalReply::TooLate {} => true,",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_session::a_retained_pass_on_that_no_longer_matches_the_request_is_corrupt",
           "expectedFailureSignal": "a retained pass-on that no longer matches the request was replayed"
+        },
+        {
+          "site": "not-visible and conflicting replies never match",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "find": "        PassOnApprovalReply::NotVisible {} | PassOnApprovalReply::OperationConflict {} => false,",
+          "replace": "        PassOnApprovalReply::NotVisible {} | PassOnApprovalReply::OperationConflict {} => true,",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_pass_on::a_retained_not_visible_pass_on_is_corrupt",
+          "expectedFailureSignal": "a retained not-visible pass-on was replayed"
         }
       ]
     },
