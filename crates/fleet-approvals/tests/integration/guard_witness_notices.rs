@@ -121,6 +121,50 @@ async fn a_notice_destination_on_another_machine_is_not_recovered() {
 }
 
 #[tokio::test]
+async fn a_notice_destination_under_another_enrollment_is_not_recovered() {
+    // Arrange: an unread parent notice whose destination reads back under another enrollment.
+    let fixture = NativeSessionApprovalFixture::open().await;
+    fixture.raise(1).await;
+    let fault = ReadCellFault::text(
+        DESTINATIONS,
+        0,
+        "session_enrollment_id",
+        enrollment(0xa233, 0xa234).enrollment_id.as_str(),
+    );
+
+    // Act
+    let recovered = recover_with_fault(&fixture, fault).await;
+
+    // Assert
+    assert!(
+        notice_scope_is_corrupt(&recovered),
+        "a notice for a destination under another enrollment was recovered: {recovered:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_notice_naming_no_destination_of_its_request_is_not_recovered() {
+    // Arrange: the notice row names a destination row its request does not hold.
+    let fixture = NativeSessionApprovalFixture::open().await;
+    fixture.raise(1).await;
+    let fault = ReadCellFault::text(
+        NOTICES,
+        0,
+        "approval_destination_id",
+        "019ac19f-aa00-7000-8000-00000000a235",
+    );
+
+    // Act
+    let recovered = recover_with_fault(&fixture, fault).await;
+
+    // Assert
+    assert!(
+        notice_scope_is_corrupt(&recovered),
+        "a notice naming no destination of its request was recovered: {recovered:?}"
+    );
+}
+
+#[tokio::test]
 async fn notices_are_not_recovered_on_another_organizations_transaction() {
     // Arrange
     let fixture = NativeSessionApprovalFixture::open().await;

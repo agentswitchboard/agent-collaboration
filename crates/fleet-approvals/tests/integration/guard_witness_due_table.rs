@@ -46,6 +46,30 @@ fn a_due_item_without_a_subject_is_corrupt() {
 }
 
 #[test]
+fn a_due_item_on_the_legacy_lane_is_corrupt() {
+    // Arrange
+    let key = DueItemKey {
+        kind: DueKind::LegacyNoticeWindows,
+        subject: InstanceKey("guard-witness-legacy".to_owned()),
+    };
+
+    // Act
+    let planned =
+        plan_due_table_change(&DueTableChange::RemoveItem(key), time(0)).map(|writes| writes.len());
+
+    // Assert
+    assert!(
+        matches!(
+            &planned,
+            Err(StoreFailure::Corrupt {
+                reason: CorruptReason::BadValue { column },
+            }) if column == "engine_due_entries.subject_key"
+        ),
+        "a due item on the legacy lane was planned: {planned:?}"
+    );
+}
+
+#[test]
 fn publishing_a_due_item_must_change_exactly_one_row() {
     // Arrange
     let key = DueItemKey {

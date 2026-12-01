@@ -2268,14 +2268,34 @@
           "expectedFailureSignal": "notices were recovered on another organization's transaction"
         },
         {
-          "site": "notice machine scope",
+          "site": "notice member is the listed destination row",
           "file": "crates/fleet-approvals/src/approval_store_notice_recovery.rs",
-          "find": "                .filter(|member| {\n                    &member.session.enrollment.machine_id == machine.machine_id()\n                        && &member.session.enrollment.enrollment_id == machine.enrollment_id()\n                })\n",
-          "replace": "                .filter(|_member| true)\n",
+          "find": "                .find(|member| member.row_id == destination)\n",
+          "replace": "                .find(|_member| true)\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_notices::a_notice_naming_no_destination_of_its_request_is_not_recovered",
+          "expectedFailureSignal": "a notice naming no destination of its request was recovered"
+        },
+        {
+          "site": "notice member machine",
+          "file": "crates/fleet-approvals/src/approval_store_notice_recovery.rs",
+          "find": "                    &member.session.enrollment.machine_id == machine.machine_id()\n                        &&",
+          "replace": "                    true\n                        &&",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_notices::a_notice_destination_on_another_machine_is_not_recovered",
           "expectedFailureSignal": "a notice for a destination on another machine was recovered"
+        },
+        {
+          "site": "notice member enrollment",
+          "file": "crates/fleet-approvals/src/approval_store_notice_recovery.rs",
+          "find": "                        && &member.session.enrollment.enrollment_id == machine.enrollment_id()\n",
+          "replace": "                        && true\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_notices::a_notice_destination_under_another_enrollment_is_not_recovered",
+          "expectedFailureSignal": "a notice for a destination under another enrollment was recovered"
         },
         {
           "site": "notices destination organization",
@@ -3776,10 +3796,20 @@
           "expectedFailureSignal": "a due item publication accepts a write that changed no row or several"
         },
         {
-          "site": "item is on the grid lane with a subject",
+          "site": "item is on the grid lane",
           "file": "crates/fleet-engine/src/due_table_planner.rs",
-          "find": "    if key.kind.lane() != DueLane::OnGrid || key.subject.0.is_empty() {\n        return Err(corrupt(\"engine_due_entries.subject_key\"));\n    }\n",
-          "replace": "",
+          "find": "    if key.kind.lane() != DueLane::OnGrid || key.subject.0.is_empty() {",
+          "replace": "    if false || key.subject.0.is_empty() {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_due_table::a_due_item_on_the_legacy_lane_is_corrupt",
+          "expectedFailureSignal": "a due item on the legacy lane was planned"
+        },
+        {
+          "site": "item names a subject",
+          "file": "crates/fleet-engine/src/due_table_planner.rs",
+          "find": "    if key.kind.lane() != DueLane::OnGrid || key.subject.0.is_empty() {",
+          "replace": "    if key.kind.lane() != DueLane::OnGrid || false {",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_due_table::a_due_item_without_a_subject_is_corrupt",
