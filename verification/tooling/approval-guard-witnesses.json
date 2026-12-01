@@ -149,17 +149,37 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_retention_boundary::an_erased_marker_with_a_different_request_id_is_corrupt",
-          "expectedFailureSignal": "approval_retention_boundary.rs:114:5"
+          "expectedFailureSignal": "an erased marker naming another request was not refused as corrupt"
         },
         {
-          "site": "erased marker owner",
+          "site": "erased marker run",
           "file": "crates/fleet-approvals/src/approval_retention.rs",
-          "find": "    if run != scope.run.router_run\n        || stored.machine_id.stored_text()? != scope.run.enrollment.machine_id.as_str()\n        || stored.enrollment_id.stored_text()? != scope.run.enrollment.enrollment_id.as_str()\n    {",
-          "replace": "    if false\n    {",
+          "find": "    if run != scope.run.router_run\n        ||",
+          "replace": "    if false\n        ||",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_retention_boundary::an_erased_marker_with_a_different_run_belongs_to_another_holder",
-          "expectedFailureSignal": "approval_retention_boundary.rs:131:5"
+          "expectedFailureSignal": "an erased marker naming another run was read as this holder's ending"
+        },
+        {
+          "site": "erased marker machine",
+          "file": "crates/fleet-approvals/src/approval_retention.rs",
+          "find": "        || stored.machine_id.stored_text()? != scope.run.enrollment.machine_id.as_str()\n",
+          "replace": "        || false\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_retention_boundary::an_erased_marker_with_a_different_machine_belongs_to_another_holder",
+          "expectedFailureSignal": "an erased marker naming another machine was read as this holder's ending"
+        },
+        {
+          "site": "erased marker enrollment",
+          "file": "crates/fleet-approvals/src/approval_retention.rs",
+          "find": "        || stored.enrollment_id.stored_text()? != scope.run.enrollment.enrollment_id.as_str()\n",
+          "replace": "        || false\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_retention_boundary::an_erased_marker_with_a_different_enrollment_belongs_to_another_holder",
+          "expectedFailureSignal": "an erased marker naming another enrollment was read as this holder's ending"
         }
       ]
     },
@@ -184,10 +204,20 @@
       "title": "admitted detail row identity",
       "removals": [
         {
-          "site": "admitted row identity",
+          "site": "admitted row scope",
           "file": "crates/fleet-approvals/src/approval_store_reads.rs",
-          "find": "    if record.scope != scope\n        || !record\n            .state\n            .key()\n            .is_some_and(|key| key.request_id == request_id)\n    {\n        return Err(corrupt(\"approval_requests.admitted_row\"));\n    }\n",
-          "replace": "",
+          "find": "    if record.scope != scope\n        || !record",
+          "replace": "    if false\n        || !record",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reads::a_lookup_whose_row_reports_another_scope_is_corrupt",
+          "expectedFailureSignal": "a lookup whose row reports another scope was admitted"
+        },
+        {
+          "site": "admitted row request id",
+          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
+          "find": "            .is_some_and(|key| key.request_id == request_id)\n    {\n        return Err(corrupt(\"approval_requests.admitted_row\"));",
+          "replace": "            .is_some_and(|_key| true)\n    {\n        return Err(corrupt(\"approval_requests.admitted_row\"));",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_reads::a_lookup_naming_another_request_than_its_row_is_corrupt",

@@ -7,8 +7,8 @@ use central_storage::{CorruptReason, StoreFailure};
 use fleet_approvals::{ApprovalApplyFailure, ApprovalHolderAdmission, ApprovalHolderCommand};
 
 use super::{
-    approval_store_cases::{fixture_with_owner, raise_and_commit, snapshot},
-    fixtures::{key, provider, request_id},
+    approval_store_cases::{decide_input, fixture_with_owner, raise_and_commit, snapshot},
+    fixtures::{enrollment, key, person, provider, request_id},
     native_approval_store::ReadCellFault,
 };
 
@@ -56,6 +56,44 @@ async fn a_lookup_naming_another_request_than_its_row_is_corrupt() {
     assert!(
         corrupt_column(&reply, "approval_requests.admitted_row"),
         "a lookup naming another request than its row was admitted: {reply:?}"
+    );
+    assert!(evidence.sql_writes.is_empty());
+    assert_eq!(snapshot(&fixture).await, before);
+}
+
+#[tokio::test]
+async fn a_lookup_whose_row_reports_another_scope_is_corrupt() {
+    // Arrange: a waiting request, then a person's decision whose People lookup reports the
+    // request on another machine. Only the holder path hides another scope before this check.
+    let (fixture, holder, requester) = fixture_with_owner().await;
+    let request = provider(&key(&holder.run, 1), &requester, "Admitted row scope");
+    let (raised, _) = raise_and_commit(&fixture, &holder, &request).await;
+    assert!(matches!(raised, RaiseReply::Receipt { .. }));
+    let before = snapshot(&fixture).await;
+    let fault = ReadCellFault::text(
+        include_str!("../../src/queries/read_people_approval_request.sql"),
+        0,
+        "machine_id",
+        enrollment(0xb091, 0xb092).machine_id.to_string(),
+    );
+
+    // Act
+    let (reply, evidence) = fixture
+        .apply_with_read_fault(fault, async |store| {
+            store
+                .fixture_decide_approval(
+                    &holder.organization_id,
+                    person(11),
+                    decide_input(request.request_id(), 101, 1),
+                )
+                .await
+        })
+        .await;
+
+    // Assert
+    assert!(
+        corrupt_column(&reply, "approval_requests.admitted_row"),
+        "a lookup whose row reports another scope was admitted: {reply:?}"
     );
     assert!(evidence.sql_writes.is_empty());
     assert_eq!(snapshot(&fixture).await, before);

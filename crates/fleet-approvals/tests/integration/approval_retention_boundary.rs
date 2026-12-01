@@ -118,7 +118,7 @@ async fn an_erased_marker_with_a_different_request_id_is_corrupt() {
                 reason: CorruptReason::BadValue { ref column },
             })) if column == "approval_erased_requests.request_id"
         ),
-        "{reply:?}"
+        "an erased marker naming another request was not refused as corrupt: {reply:?}"
     );
 }
 
@@ -130,7 +130,8 @@ async fn an_erased_marker_with_a_different_run_belongs_to_another_holder() {
 
     assert_eq!(
         reply.unwrap(),
-        ApprovalHolderReply::Raised(RaiseReply::ContentsDiffer {})
+        ApprovalHolderReply::Raised(RaiseReply::ContentsDiffer {}),
+        "an erased marker naming another run was read as this holder's ending"
     );
 }
 
@@ -144,7 +145,8 @@ async fn an_erased_marker_with_a_different_machine_belongs_to_another_holder() {
 
     assert_eq!(
         reply.unwrap(),
-        ApprovalHolderReply::Raised(RaiseReply::ContentsDiffer {})
+        ApprovalHolderReply::Raised(RaiseReply::ContentsDiffer {}),
+        "an erased marker naming another machine was read as this holder's ending"
     );
 }
 
@@ -158,7 +160,8 @@ async fn an_erased_marker_with_a_different_enrollment_belongs_to_another_holder(
 
     assert_eq!(
         reply.unwrap(),
-        ApprovalHolderReply::Raised(RaiseReply::ContentsDiffer {})
+        ApprovalHolderReply::Raised(RaiseReply::ContentsDiffer {}),
+        "an erased marker naming another enrollment was read as this holder's ending"
     );
 }
 
