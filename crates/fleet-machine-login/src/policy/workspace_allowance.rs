@@ -1,0 +1,178 @@
+//! A person allows a machine to use one workspace, or takes that away.
+//!
+//! The decision is pure: the caller reads the machine, its current enrollment,
+//! the workspace's directory state, the stored pair and any change already
+//! recorded under this operation, then commits the returned changes in one
+//! guarded batch with the person's authorization floors.
+use super::allowance_transitions::{AllowanceEvent, allowance_effect};
+use super::decision_support::{DecisionIds, DecisionTime};
+use super::enrollment_records::{
+    AllowanceInputs, Decided, EnrollmentChange, EnrollmentFacts, MachineState,
+};
+use central_storage::StoreFailure;
+use fleet_contracts::PersonId;
+use fleet_runtime_ports::{IdSource, workspace_decode_error::corrupt};
+use fleet_signin::{
+    FleetPermission,
+    organization_change::{
+        MachineAllowanceChange, MachineAllowanceState, OrganizationChangeOrigin,
+    },
+};
+use message_board::{WorkspaceId, WorkspaceState};
+use workspace_ids::MachineId;
+
+/// The permission a person must hold to move a pair to `state`.
+#[must_use]
+pub const fn workspace_allowance_permission(state: MachineAllowanceState) -> &'static str {
+    match state {
+        MachineAllowanceState::Active => FleetPermission::AllowMachine.as_str(),
+        MachineAllowanceState::Withdrawn => FleetPermission::WithdrawMachine.as_str(),
+    }
+}
+
+/// One person's request to move a machine's pair for one workspace to `state`.
+pub struct WorkspaceAllowanceRequest<'request> {
+    /// The originating part of the audit record's request id.
+    pub operation: &'request str,
+    pub person: &'request PersonId,
+    pub machine_id: &'request MachineId,
+    pub workspace_id: &'request WorkspaceId,
+    pub state: MachineAllowanceState,
+}
+
+/// What the store already holds for one allowance request.
+pub struct WorkspaceAllowanceFacts<'facts> {
+    /// The machine, its current enrollment and the observed pair, as
+    /// `AllowanceInputs::Selected` naming only the requested workspace.
+    pub enrollment: &'facts EnrollmentFacts,
+    /// The workspace's directory state; `None` when the organization has no
+    /// such workspace.
+    pub workspace: Option<WorkspaceState>,
+    /// The allowance change already recorded under this operation's request id.
+    pub prior: Option<PriorAllowanceChange>,
+}
+
+/// A change already recorded under the request id this operation would use.
+pub enum PriorAllowanceChange {
+    Allowance(MachineAllowanceChange),
+    /// Another kind of change holds the id: this operation id is spent.
+    OtherKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkspaceAllowanceAnswer {
+    /// The pair is in `state` now. `updated_at_ms` is when it last changed,
+    /// or the applying time when nothing was ever recorded.
+    Applied {
+        state: MachineAllowanceState,
+        updated_at_ms: i64,
+    },
+    Refused(WorkspaceAllowanceRefusal),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkspaceAllowanceRefusal {
+    MachineNotFound,
+    /// The machine is revoked, or it never completed an enrollment.
+    MachineRevoked,
+    WorkspaceNotFound,
+    /// Only an active workspace can be allowed. A machine can still be
+    /// withdrawn from a workspace that is being archived or is archived.
+    WorkspaceNotActive,
+    /// This operation id already recorded a different change.
+    Conflict,
+}
+
+pub fn decide_workspace_allowance(
+    request: &WorkspaceAllowanceRequest<'_>,
+    facts: &WorkspaceAllowanceFacts<'_>,
+    time: DecisionTime,
+    ids: &dyn IdSource,
+) -> Result<Decided<WorkspaceAllowanceAnswer>, StoreFailure> {
+    use WorkspaceAllowanceAnswer::{Applied, Refused};
+    use WorkspaceAllowanceRefusal as Refusal;
+
+    let origin = OrganizationChangeOrigin::Person {
+        person_id: request.person.as_str().to_owned(),
+        permission_checked: workspace_allowance_permission(request.state).to_owned(),
+    };
+    // A repeat of this operation answers its first result without writing.
+    match &facts.prior {
+        Some(PriorAllowanceChange::Allowance(change))
+            if &change.machine_id == request.machine_id
+                && change.workspace_id.as_str() == request.workspace_id.as_str()
+                && change.state == request.state
+                && change.origin == origin =>
+        {
+            return Ok(Decided::unchanged(Applied {
+                state: change.state,
+                updated_at_ms: change.created_at_millis.0,
+            }));
+        }
+        Some(_) => return Ok(Decided::unchanged(Refused(Refusal::Conflict))),
+        None => {}
+    }
+    let Some(machine) = &facts.enrollment.machine else {
+        return Ok(Decided::unchanged(Refused(Refusal::MachineNotFound)));
+    };
+    if &machine.machine_id != request.machine_id {
+        return Err(corrupt("login_machines.machine_id"));
+    }
+    if machine.state == MachineState::Revoked || machine.generation.get() == 0 {
+        return Ok(Decided::unchanged(Refused(Refusal::MachineRevoked)));
+    }
+    // An enrolled machine's current enrollment was checked when the facts were
+    // read, so the observed machine row below guards a live enrollment.
+    match (facts.workspace, request.state) {
+        (None, _) => return Ok(Decided::unchanged(Refused(Refusal::WorkspaceNotFound))),
+        (
+            Some(WorkspaceState::Archiving | WorkspaceState::Archived),
+            MachineAllowanceState::Active,
+        ) => {
+            return Ok(Decided::unchanged(Refused(Refusal::WorkspaceNotActive)));
+        }
+        (Some(_), _) => {}
+    }
+    let AllowanceInputs::Selected(selected) = &facts.enrollment.allowances else {
+        return Err(corrupt("login_machine_allowances.selected"));
+    };
+    if selected.len() != 1 {
+        return Err(corrupt("login_machine_allowances.selected"));
+    }
+    let observed = selected
+        .get(request.workspace_id)
+        .ok_or_else(|| corrupt("login_machine_allowances.selected"))?
+        .as_ref();
+    let event = match request.state {
+        MachineAllowanceState::Active => AllowanceEvent::PersonAllowedWorkspace,
+        MachineAllowanceState::Withdrawn => AllowanceEvent::PersonWithdrewWorkspace,
+    };
+    let Some(effect) = allowance_effect(observed, event)? else {
+        // Already in the requested state, or a withdrawal of a pair that was
+        // never allowed: nothing is written and the stored time stands.
+        return Ok(Decided::unchanged(Applied {
+            state: request.state,
+            updated_at_ms: observed.map_or(time.now_ms, |pair| pair.updated_at_ms),
+        }));
+    };
+    let record = DecisionIds(ids).record_allowance_change(
+        request.operation,
+        &origin,
+        &machine.machine_id,
+        request.workspace_id,
+        request.state,
+        time,
+    )?;
+    Ok(Decided::writing(
+        Applied {
+            state: request.state,
+            updated_at_ms: time.now_ms,
+        },
+        vec![EnrollmentChange::RecordAllowance { record, effect }],
+        time.now_ms,
+    ))
+}
+
+#[cfg(test)]
+#[path = "workspace_allowance_test.rs"]
+mod tests;

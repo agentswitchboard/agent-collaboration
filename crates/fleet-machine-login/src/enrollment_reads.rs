@@ -366,6 +366,26 @@ pub(crate) async fn load_terminal_allowances(
     Ok(())
 }
 
+/// The workspace's directory state, or `None` when this organization has no such workspace.
+pub(crate) async fn read_workspace_state(
+    host: &impl CentralStore,
+    workspace: &WorkspaceId,
+) -> Result<Option<message_board::WorkspaceState>, StoreFailure> {
+    let rows = host
+        .read(checked_read!(
+            StoredWorkspacePresence,
+            "src/queries/read_workspace_presence.sql",
+            workspace.as_str()
+        ))
+        .await?;
+    Ok(only_row(
+        &rows,
+        |rows, row| StoredWorkspacePresence::from_store(rows, row)?.decode(),
+        "directory_workspaces.workspace_id",
+    )?
+    .map(|(_, state)| state))
+}
+
 pub(crate) async fn read_allowance(
     host: &impl CentralStore,
     machine: &MachineId,

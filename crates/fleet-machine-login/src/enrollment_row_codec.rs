@@ -108,6 +108,23 @@ projected_row!(StoredAllowanceRow {
     updated_at: Text,
 });
 
+projected_row!(StoredMachinePageRow {
+    machine_id: OptionalText,
+    label: Text,
+    state: Text,
+    enrollment_generation: Integer,
+    created_at: Text,
+    updated_at: Text,
+    enrollment_id: OptionalText,
+});
+
+projected_row!(StoredPageAllowanceRow {
+    machine_id: Text,
+    workspace_id: Text,
+    updated_at: Text,
+    workspace_name: OptionalText,
+});
+
 projected_row!(StoredApprovalHistory {
     has_enrollment: Integer
 });
@@ -354,6 +371,7 @@ impl StoredAllowanceRow {
             id,
             workspace_id,
             state,
+            updated_at_ms: updated_at,
         })
     }
 }

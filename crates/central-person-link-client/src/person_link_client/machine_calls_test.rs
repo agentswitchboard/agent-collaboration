@@ -1,0 +1,148 @@
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+
+use central_link_protocol::{
+    CentralCall, CentralLinkRpc, DataFrame, FrameDirection, LinkFrame, TypedCallResult,
+    decode_text, encode_text,
+    person_link_rpc::{ListOrganizationMachinesRpc, OrganizationMachinePage},
+};
+use fleet_rpc::Envelope;
+use router_clock::ManualClock;
+use serde_json::json;
+
+use super::*;
+use crate::{
+    FleetTarget,
+    connection_machine::ConnectionState,
+    person_socket::PersonSocket,
+    test_support::fixture_authority::{
+        ADMIN_AUDIENCE, CLIENT_ID, FixtureCredential, INITIAL_SECONDS, PUBLIC_ORIGIN,
+    },
+};
+
+const FIRST: &str = "019f0000-0000-7000-8000-00000000c901";
+const SECOND: &str = "019f0000-0000-7000-8000-00000000c902";
+
+fn machine(id: &str) -> serde_json::Value {
+    json!({"machineId":id,"enrollmentId":"019f0000-0000-7000-8000-00000000c9e1",
+        "enrollmentGeneration":1,"label":"Machine","state":"active","presence":{"kind":"unknown"},
+        "allowedWorkspaces":[],"createdAtMillis":1,"updatedAtMillis":1})
+}
+
+/// A connected client whose socket answers each list call with the page
+/// `pages` gives for its `after` cursor, recording every request.
+fn scripted_client(
+    pages: impl Fn(Option<&str>) -> serde_json::Value + Send + 'static,
+    requests: Arc<Mutex<Vec<ListOrganizationMachines>>>,
+) -> PersonLinkClient {
+    let target = FleetTarget::from_json(
+        &serde_json::to_vec(&json!({
+            "issuer":"https://issuer.example.invalid",
+            "organizationId":"019f0000-0000-7000-8000-00000000c801",
+            "centralAdminAudience":ADMIN_AUDIENCE,
+            "ownerFleetCliClientId":CLIENT_ID,
+            "centralPublicOrigin":PUBLIC_ORIGIN,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let clock = Arc::new(ManualClock::new(
+        chrono::DateTime::from_timestamp(INITIAL_SECONDS, 0).unwrap(),
+    ));
+    let mut client = PersonLinkClient::new(target, FixtureCredential::new(), clock).unwrap();
+    client.state = Some(ConnectionState::Connected(None));
+    client.socket = Some(PersonSocket::FailedWrite {
+        on_write: Box::new(move |text| {
+            let LinkFrame::Data(DataFrame::CallCentral {
+                correlation_id,
+                request,
+            }) = decode_text(text, FrameDirection::ToCentral).unwrap()
+            else {
+                return VecDeque::new();
+            };
+            let CentralCall::ListOrganizationMachines(request) = *request else {
+                return VecDeque::new();
+            };
+            let after = request.body.after.as_ref().map(MachineId::as_str);
+            let page: OrganizationMachinePage = serde_json::from_value(pages(after)).unwrap();
+            requests.lock().unwrap().push(request.body.clone());
+            let reply = ListOrganizationMachinesRpc::reply(Envelope {
+                target: request.target,
+                body: page,
+            });
+            VecDeque::from([encode_text(
+                &LinkFrame::Data(DataFrame::CentralCallReply {
+                    correlation_id,
+                    result: Box::new(TypedCallResult::Answered { reply }),
+                }),
+                FrameDirection::ToRouter,
+            )
+            .unwrap()])
+        }),
+        replies: VecDeque::new(),
+    });
+    client
+}
+
+#[tokio::test]
+async fn list_machines_follows_each_cursor_under_one_operation_and_filter() {
+    // Arrange
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let mut client = scripted_client(
+        |after| match after {
+            None => json!({"machines":[machine(FIRST)],"next":FIRST}),
+            Some(_) => json!({"machines":[machine(SECOND)],"next":null}),
+        },
+        requests.clone(),
+    );
+
+    // Act
+    let machines = client
+        .list_machines(OrganizationMachineStateFilter::Revoked)
+        .await
+        .unwrap();
+
+    // Assert
+    assert_eq!(
+        machines
+            .iter()
+            .map(|machine| machine.machine_id.as_str())
+            .collect::<Vec<_>>(),
+        [FIRST, SECOND]
+    );
+    let requests = requests.lock().unwrap();
+    let [first, second] = requests.as_slice() else {
+        panic!("expected two page requests, got {requests:?}");
+    };
+    assert_eq!(first.after, None);
+    assert_eq!(second.after.as_ref().map(MachineId::as_str), Some(FIRST));
+    assert_eq!(first.operation_id, second.operation_id);
+    assert!(
+        [first, second].iter().all(|request| {
+            request.state_filter == OrganizationMachineStateFilter::Revoked
+                && u16::from(request.limit) == PERSON_MACHINE_PAGE_LIMIT
+        }),
+        "{requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn list_machines_refuses_a_cursor_that_does_not_advance() {
+    // Arrange: the second page points back at the first cursor.
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let mut client = scripted_client(
+        |_| json!({"machines":[machine(FIRST)],"next":FIRST}),
+        requests.clone(),
+    );
+
+    // Act
+    let refused = client
+        .list_machines(OrganizationMachineStateFilter::All)
+        .await;
+
+    // Assert
+    assert_eq!(refused, Err(PersonLinkError::MachineCursor));
+    assert_eq!(requests.lock().unwrap().len(), 2);
+}

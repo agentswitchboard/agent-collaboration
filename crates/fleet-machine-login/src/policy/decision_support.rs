@@ -24,6 +24,18 @@ pub(crate) fn idle_limit_reached(time: DecisionTime, last_grant_at: UnixSeconds)
     time.seconds().0.saturating_sub(last_grant_at.0) >= IDLE_EXPIRY_SECONDS
 }
 
+/// The audit key of one allowance change: an operation that repeats reads its
+/// first record back under this same key.
+pub(crate) fn allowance_change_request_id(
+    originating: &str,
+    workspace_id: &message_board::WorkspaceId,
+) -> Result<ChangeRequestId, StoreFailure> {
+    ChangeRequestId::try_from(format!(
+        "{originating}:{MACHINE_ALLOWANCE_CHANGE_KIND}:{}",
+        workspace_id.as_str()
+    ))
+}
+
 pub(super) struct DecisionIds<'a>(pub &'a dyn IdSource);
 impl DecisionIds<'_> {
     pub(super) fn next(&self) -> Result<Uuid, StoreFailure> {
@@ -65,13 +77,9 @@ impl DecisionIds<'_> {
         state: MachineAllowanceState,
         time: DecisionTime,
     ) -> Result<MachineAllowanceChange, StoreFailure> {
-        let request_id = ChangeRequestId::try_from(format!(
-            "{originating}:{MACHINE_ALLOWANCE_CHANGE_KIND}:{}",
-            workspace_id.as_str()
-        ))?;
         Ok(MachineAllowanceChange {
             id: self.next()?,
-            request_id,
+            request_id: allowance_change_request_id(originating, workspace_id)?,
             origin: origin.clone(),
             machine_id: machine_id.clone(),
             workspace_id: workspace_id.as_str().parse().map_err(|_| {

@@ -30,6 +30,8 @@ use crate::{
     person_socket::{PersonSocket, encode_call, receive_event, send_call, upgrade},
 };
 
+mod machine_calls;
+
 const CALL_BUDGET: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Eq, PartialEq)]

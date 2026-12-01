@@ -40,6 +40,8 @@ pub use machine_revocation::{
     check_revocation_audit, check_revocation_readback, revocation_allowance_seed,
     revoke_on_person_link, revoke_with_chosen_operation_id,
 };
+mod machine_management;
+pub use machine_management::{MachineManagementCase, check_machine_management};
 mod revocation_journey;
 pub use revocation_journey::RevocationJourney;
 mod client_routes;

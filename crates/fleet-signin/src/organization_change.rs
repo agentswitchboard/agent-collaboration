@@ -533,6 +533,31 @@ pub async fn read_machine_supersession(
     }
 }
 
+/// The change recorded under one exact request id, if any. The request id is
+/// unique, so a repeat of an operation finds its first change in one read.
+pub async fn read_change_by_request(
+    host: &impl CentralStore,
+    request_id: &ChangeRequestId,
+) -> Result<Option<StoredOrganizationChange>, StoreFailure> {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    let _ = sqlx::query_file_as!(
+        StoredChangeRow,
+        "src/queries/read_change_by_request.sql",
+        request_id.as_str(),
+    );
+    let rows = host
+        .read(Statement {
+            sql: include_str!("queries/read_change_by_request.sql"),
+            args: vec![text(request_id.as_str())],
+        })
+        .await?;
+    match rows.rows.as_slice() {
+        [] => Ok(None),
+        [row] => decode(&rows, row).map(Some),
+        _ => Err(bad_value("signin_change_records.request_id")),
+    }
+}
+
 #[cfg(test)]
 #[path = "organization_change_test.rs"]
 mod tests;

@@ -263,6 +263,8 @@ pub(crate) struct StoredAllowance {
     pub(crate) id: Uuid,
     pub(crate) workspace_id: WorkspaceId,
     pub(crate) state: StoredAllowanceState,
+    /// When the pair last changed state; an unchanged person request reports it.
+    pub(crate) updated_at_ms: i64,
 }
 
 #[derive(Clone, Debug, Default)]

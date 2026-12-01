@@ -226,6 +226,7 @@ pub(super) fn project<T>(facts: &EnrollmentFacts, plan: &Decided<T>) -> Enrollme
                             id,
                             workspace_id,
                             state,
+                            updated_at_ms: record.created_at_millis.0,
                         },
                     );
                 }
@@ -242,8 +243,12 @@ pub(super) fn allowance(suffix: u64, state: StoredAllowanceState) -> StoredAllow
         id: Uuid::parse_str(&id(suffix + 100)).unwrap(),
         workspace_id: workspace(suffix),
         state,
+        updated_at_ms: ALLOWANCE_UPDATED_AT_MS,
     }
 }
+
+/// The stored time every fixture allowance last changed state at.
+pub(super) const ALLOWANCE_UPDATED_AT_MS: i64 = 1_700_000_000_000;
 
 pub(super) fn active_workspaces(facts: &EnrollmentFacts) -> Vec<WorkspaceId> {
     let AllowanceInputs::Ending(pairs) = &facts.allowances else {

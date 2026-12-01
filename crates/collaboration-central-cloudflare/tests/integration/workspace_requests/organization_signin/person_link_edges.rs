@@ -12,12 +12,13 @@ use collaboration_central_conformance::{
     signin_fixtures::{
         NOW_SECONDS, Person,
         person_link::{
-            AdmissionRefusalCase, HeldCentralTurn, PersonLinkDeadline, PersonLinkEdgeHost,
-            WorkspaceListRefusalCase, check_client_route_allowlist,
+            AdmissionRefusalCase, HeldCentralTurn, MachineManagementCase, PersonLinkDeadline,
+            PersonLinkEdgeHost, WorkspaceListRefusalCase, check_client_route_allowlist,
             check_held_create_serializes_floor_revision, check_link_request_gate,
-            check_person_link_admission_refusal, check_person_link_deadline_edge,
-            check_person_link_replay, check_workspace_list_refusal, dial, install_floors,
-            list_workspace_page, person_link_bearer,
+            check_machine_management, check_person_link_admission_refusal,
+            check_person_link_deadline_edge, check_person_link_replay,
+            check_workspace_list_refusal, dial, install_floors, list_workspace_page,
+            person_link_bearer,
         },
     },
 };
@@ -224,6 +225,51 @@ macro_rules! deadline_case {
 deadline_case!(workerd_person_token_expiry_exact_millisecond, Token);
 deadline_case!(workerd_person_session_deadline_exact_millisecond, Session);
 deadline_case!(workerd_person_snapshot_deadline_exact_millisecond, Snapshot);
+
+macro_rules! machine_management_case {
+    ($name:ident, $case:ident) => {
+        #[tokio::test]
+        async fn $name() -> Result<()> {
+            with_host(async |host| {
+                check_machine_management(host, MachineManagementCase::$case).await
+            })
+            .await
+        }
+    };
+}
+
+machine_management_case!(
+    workerd_person_lists_machine_pages_filters_and_allowances,
+    ListsPagesAndFilters
+);
+machine_management_case!(
+    workerd_person_machine_list_refuses_without_view_permission,
+    ListRefusedWithoutView
+);
+machine_management_case!(
+    workerd_person_allows_withdraws_and_reallows_a_machine_workspace_once_each,
+    AllowWithdrawReallow
+);
+machine_management_case!(
+    workerd_person_allowance_refuses_without_permission,
+    RefusedWithoutPermission
+);
+machine_management_case!(
+    workerd_person_allowance_refuses_without_second_factor,
+    RefusedWithoutSecondFactor
+);
+machine_management_case!(
+    workerd_person_allowance_refuses_a_revoked_machine,
+    RefusedForRevokedMachine
+);
+machine_management_case!(
+    workerd_person_allowance_refuses_an_unknown_machine,
+    RefusedForUnknownMachine
+);
+machine_management_case!(
+    workerd_person_allowance_refuses_an_unknown_workspace,
+    RefusedForUnknownWorkspace
+);
 
 #[tokio::test]
 async fn workerd_person_list_refuses_without_view_permission() -> Result<()> {

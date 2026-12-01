@@ -1,0 +1,93 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT machine.machine_id, machine.label, machine.state, machine.enrollment_generation,\n       machine.created_at, machine.updated_at,\n       COALESCE(\n           (SELECT current.approval_id FROM login_machine_approvals AS current\n            WHERE current.machine_id = machine.machine_id AND current.state = 'enrolled'),\n           (SELECT ended.approval_id FROM login_machine_approvals AS ended\n            WHERE ended.machine_id = machine.machine_id AND ended.machine_client_id IS NOT NULL\n            ORDER BY ended.approval_id DESC LIMIT 1)\n       ) AS enrollment_id\nFROM login_machines AS machine\nWHERE machine.enrollment_generation > 0\n  AND (?1 = 'all' OR machine.state = ?1)\n  AND machine.machine_id > ?2\nORDER BY machine.machine_id\nLIMIT ?3\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "machine_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machines",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "name": "label",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machines",
+            "name": "label"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machines",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "enrollment_generation",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "login_machines",
+            "name": "enrollment_generation"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machines",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machines",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "enrollment_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "41c57e865da38dfcfcc69b2dace924ac63f70255932465bed1f31f6bd6f3844f"
+}

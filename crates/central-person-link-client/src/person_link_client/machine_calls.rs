@@ -1,0 +1,89 @@
+//! The person link's machine calls: the whole machine list and one allowance change.
+use central_link_protocol::person_link_rpc::{
+    ListOrganizationMachines, MachineAllowanceState, OrganizationMachine,
+    OrganizationMachineStateFilter, PERSON_MACHINE_PAGE_LIMIT, PersonMachinePageLimit,
+    SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
+};
+use workspace_ids::{MachineId, RequestId, WorkspaceId};
+
+use super::{CallFailure, PersonLinkClient};
+use crate::{
+    PersonLinkError, clock_uuid,
+    connection_machine::{PersonCall, PersonReply},
+};
+
+impl PersonLinkClient {
+    /// Every machine matching `state_filter`, fetched page by page.
+    pub async fn list_machines(
+        &mut self,
+        state_filter: OrganizationMachineStateFilter,
+    ) -> Result<Vec<OrganizationMachine>, PersonLinkError> {
+        let limit = PersonMachinePageLimit::try_from(PERSON_MACHINE_PAGE_LIMIT)
+            .map_err(|_| PersonLinkError::MachineCursor)?;
+        let operation_id = self.mint_operation_id()?;
+        let mut after = None;
+        let mut machines = Vec::new();
+        loop {
+            let reply = self
+                .call(PersonCall::ListMachines(ListOrganizationMachines {
+                    operation_id: operation_id.clone(),
+                    after: after.clone(),
+                    limit,
+                    state_filter,
+                }))
+                .await
+                .map_err(CallFailure::read_error)?;
+            let PersonReply::Machines(page) = reply else {
+                return Err(PersonLinkError::Protocol);
+            };
+            machines.extend(page.machines);
+            match page.next {
+                Some(next)
+                    if after
+                        .as_ref()
+                        .is_none_or(|previous: &MachineId| &next > previous) =>
+                {
+                    after = Some(next);
+                }
+                Some(_) => return Err(PersonLinkError::MachineCursor),
+                None => return Ok(machines),
+            }
+        }
+    }
+
+    /// Moves one machine's allowance for one workspace to `state`. Setting a
+    /// state the pair already has answers `Applied` and changes nothing, so a
+    /// rerun after a lost answer is safe.
+    pub async fn set_machine_workspace_allowance(
+        &mut self,
+        machine_id: MachineId,
+        workspace_id: WorkspaceId,
+        state: MachineAllowanceState,
+    ) -> Result<SetMachineWorkspaceAllowanceResult, PersonLinkError> {
+        let operation_id = self.mint_operation_id()?;
+        let reply = self
+            .call(PersonCall::SetMachineWorkspaceAllowance(
+                SetMachineWorkspaceAllowance {
+                    operation_id,
+                    machine_id,
+                    workspace_id,
+                    state,
+                },
+            ))
+            .await
+            .map_err(CallFailure::read_error)?;
+        let PersonReply::MachineAllowance(result) = reply else {
+            return Err(PersonLinkError::Protocol);
+        };
+        Ok(result)
+    }
+
+    fn mint_operation_id(&self) -> Result<RequestId, PersonLinkError> {
+        RequestId::try_from(clock_uuid(self.clock.now().unix_millis()).to_string())
+            .map_err(|_| PersonLinkError::RequestId)
+    }
+}
+
+#[cfg(test)]
+#[path = "machine_calls_test.rs"]
+mod tests;

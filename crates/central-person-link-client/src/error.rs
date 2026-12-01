@@ -119,6 +119,8 @@ pub enum PersonLinkError {
     WorkspaceCursor,
     #[error("Central returned a person approval cursor that did not advance")]
     ApprovalCursor,
+    #[error("Central returned a machine page cursor that did not advance")]
+    MachineCursor,
     #[error("the person call reached its deadline")]
     Deadline,
     #[error("could not allocate a workspace request ID")]

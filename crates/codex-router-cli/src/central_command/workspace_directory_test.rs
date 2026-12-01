@@ -4,74 +4,15 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use central_person_link_client::{
-    test_support::{
-        fixture_authority::{FixturePerson, INITIAL_SECONDS},
-        fixture_signin::ApprovalSignIn,
-    },
-    workspaces::{CreateOrganizationWorkspaceRefusal, CreateOrganizationWorkspaceResult},
+use central_person_link_client::workspaces::{
+    CreateOrganizationWorkspaceRefusal, CreateOrganizationWorkspaceResult,
 };
-use collaboration_central_conformance::signin_fixtures::{
-    ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person, SESSION,
-    person_link::{LinkRoute, client_link_bearer},
-};
-use collaboration_central_tokio::test_support::{MachineLinkFixture, start_session_link_fixture};
-use router_clock::ManualClock;
-use serde_json::json;
 
 use super::*;
-use crate::central_command::{CentralCommand, arguments::WorkspaceCommand};
-
-const PERSON: FixturePerson = FixturePerson {
-    organization: ORGANIZATION,
-    person: OWNER,
-    subject: OWNER_SUBJECT,
-    policy: POLICY,
-    session: SESSION,
+use crate::central_command::{
+    CentralCommand, arguments::WorkspaceCommand,
+    real_central_fixture_test::RealCentralFixture as WorkspaceFixture,
 };
-
-struct WorkspaceFixture {
-    central: MachineLinkFixture,
-    signin: ApprovalSignIn,
-}
-
-impl WorkspaceFixture {
-    async fn start(configure: impl Fn(&mut Person) + Send + Sync + 'static) -> Self {
-        let clock = Arc::new(ManualClock::new(
-            chrono::DateTime::from_timestamp(INITIAL_SECONDS, 0).unwrap(),
-        ));
-        let central = start_session_link_fixture(clock.clone()).await.unwrap();
-        let runtime = central
-            .host
-            .central(&central.organization_id)
-            .await
-            .unwrap();
-        for floor in [
-            json!({"kind":"organization", "organizationId":ORGANIZATION, "revision":3,
-                "state":"active", "permissionPolicyDigest":POLICY}),
-            json!({"kind":"person", "organizationId":ORGANIZATION, "personId":OWNER,
-                "subjectId":OWNER_SUBJECT, "revision":4, "state":"active"}),
-        ] {
-            runtime
-                .deliver_authorization_revision(&serde_json::from_value(floor).unwrap())
-                .await
-                .unwrap();
-        }
-        let signin = ApprovalSignIn::start(clock, central.origin(), PERSON, move |now, _| {
-            let mut person = Person::owner(ORGANIZATION, now).unwrap();
-            person.second_factor_at = Some(now - 30);
-            configure(&mut person);
-            client_link_bearer(&person, LinkRoute::Cli, now, 300, 600).unwrap()
-        })
-        .await;
-        Self { central, signin }
-    }
-
-    async fn close(self) {
-        self.signin.close().await;
-        self.central.close().await.unwrap();
-    }
-}
 
 fn parse_workspaces(extra: &[&str]) -> WorkspacesListArguments {
     let args = ["workspaces", "--target", "fleet.json"]
@@ -100,7 +41,7 @@ fn parse_create(extra: &[&str]) -> WorkspaceCreateArguments {
 #[tokio::test]
 async fn workspace_create_renders_text_and_json_and_handles_refusals_on_real_central() {
     let fixture = WorkspaceFixture::start(|_| {}).await;
-    let mut client = fixture.signin.client();
+    let mut client = fixture.client();
 
     let mut stdout = Vec::new();
     let status = create_with_client(
@@ -176,7 +117,7 @@ async fn workspace_create_reports_second_factor_refusal_cleanly() {
         person.second_factor_at = None;
     })
     .await;
-    let mut client = fixture.signin.client();
+    let mut client = fixture.client();
 
     let mut stdout = Vec::new();
     let status = create_with_client(
@@ -200,7 +141,7 @@ async fn workspace_create_reports_second_factor_refusal_cleanly() {
 #[tokio::test]
 async fn workspaces_list_prints_id_name_state_and_json_on_real_central() {
     let fixture = WorkspaceFixture::start(|_| {}).await;
-    let mut client = fixture.signin.client();
+    let mut client = fixture.client();
 
     let mut create_out = Vec::new();
     let status = create_with_client(
