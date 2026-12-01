@@ -277,30 +277,21 @@ pub async fn approval_authority_refusals_leave_store_unchanged(
     let closed = [text("ended"), text("closed_without_receipt")];
     assert_eq!(read_request(fixture, &decided).await?, closed);
     // The retired run's late DeliverEnding answer changes nothing. A Received from the live run
-    // would move closed_without_receipt to received_by_holder, so the run fence must refuse it.
-    // The answer is applied outside the socket pump: observe for as long as a live answer takes.
+    // would move closed_without_receipt to received_by_holder. Central may already have closed
+    // the replaced carrier, so the send itself may fail; either way Central ends the carrier,
+    // and only then is the state read. The store's own run fence is proven directly in
+    // fleet-approvals' retired-run integration test.
     let before = snapshot(fixture).await?;
-    let sent = answer_ending(
+    let _ = answer_ending(
         &mut socket,
         target.clone(),
         late_correlation,
         DeliverEndingReply::Received {},
     )
-    .await
-    .is_ok();
-    assert!(
-        sent,
-        "the retired run's carrier must still accept the late answer frame"
-    );
-    for _ in 0..128 {
-        assert_eq!(
-            read_request(fixture, &decided).await?,
-            closed,
-            "a retired run's late ending answer settled the delivery (answer sent: {sent})"
-        );
-    }
+    .await;
+    expect_carrier_closed(&mut socket).await?;
+    assert_eq!(read_request(fixture, &decided).await?, closed);
     assert_eq!(snapshot(fixture).await?, before);
-    let _closed_by_central = socket.close(CloseCode::Normal, None).await;
     replacing.close(CloseCode::Normal, None).await?;
     let mut socket = fixture.connect().await?;
     let before = snapshot(fixture).await?;
@@ -371,4 +362,20 @@ pub async fn displaced_carrier_writes_nothing(
     heartbeat(&mut replacement).await?;
     assert_eq!(snapshot(fixture).await?, before);
     Ok(())
+}
+
+/// Frames Central may have queued on a replaced carrier before ending it.
+const QUEUED_FRAME_LIMIT: usize = 16;
+
+/// Central ends a replaced carrier: a close frame, the end of the stream or a
+/// transport error, after at most a few frames it had already queued. A
+/// carrier still open at the fixture read deadline fails the scenario.
+async fn expect_carrier_closed(socket: &mut WebSocket) -> Result<()> {
+    for _ in 0..QUEUED_FRAME_LIMIT {
+        match read_fixture_frame(socket, "the replaced carrier's close").await? {
+            None | Some(Err(_) | Ok(Message::Close { .. })) => return Ok(()),
+            Some(Ok(_)) => {}
+        }
+    }
+    Err("the replaced carrier kept delivering frames instead of closing".into())
 }

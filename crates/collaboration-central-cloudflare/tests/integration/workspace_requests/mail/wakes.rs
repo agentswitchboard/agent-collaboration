@@ -92,10 +92,12 @@ async fn actual_alarm_fires_simultaneous_wakes_once_and_excludes_cancelled() {
             .unwrap(),
         Some(due.timestamp_millis())
     );
-    // Wakes are discovered with the engine's 50-second look-ahead horizon (`DueCutoff::LookAheadHorizon`),
-    // so a batch may fire a wake up to 50 seconds early. One tick before that window opens nothing
+    // Wakes are discovered with the engine's look-ahead horizon (`DueCutoff::LookAheadHorizon`), so
+    // a batch may fire a wake up to that horizon early. One tick before that window opens nothing
     // fires: no wake message and no done wake.
-    let look_ahead_millis = 50_000;
+    let look_ahead_millis = central_engine_model::DueBatchPolicy::DEFAULT
+        .look_ahead
+        .num_milliseconds();
     fixture.clock.0.store(
         due.timestamp_millis() - look_ahead_millis - 1,
         Ordering::SeqCst,

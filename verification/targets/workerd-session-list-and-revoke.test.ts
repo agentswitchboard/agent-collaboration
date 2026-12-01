@@ -290,8 +290,33 @@ interface WalkFixture {
   readonly preWalkIds: ReadonlySet<string>;
   /** A Reserved session that is never bound; R8 says it is never listed. */
   readonly unboundId: string;
+  /** A reservation revoked before it was bound, settled Abandoned; R8 never lists it either. */
+  readonly abandonedId: string;
   readonly concurrentLow: { readonly sessionId: string; readonly secret: string };
   readonly concurrentHigh: { readonly sessionId: string; readonly secret: string };
+}
+
+/** Reserves a session and revokes it before it is bound, which settles it Abandoned. */
+async function seedAbandonedReservation(object: string): Promise<string> {
+  const abandoned = reservationSchema.parse(
+    (await command(object, createCommand(63, 110, 13))).reply,
+  );
+  const settled = await revokeByTarget(
+    object,
+    { kind: "centralId", sessionId: abandoned.sessionId },
+    fixtureTime + 120,
+  );
+  assert.deepEqual(settled.reply, {
+    result: "settled",
+    sessionId: abandoned.sessionId,
+    machineId,
+    settlement: {
+      state: "abandoned",
+      cause: { kind: "revoked" },
+      time: "2026-11-22T10:00:00.120Z",
+    },
+  });
+  return abandoned.sessionId;
 }
 
 async function seedWalkFixture(object: string): Promise<WalkFixture> {
@@ -334,6 +359,7 @@ async function seedWalkFixture(object: string): Promise<WalkFixture> {
   const unbound = reservationSchema.parse(
     (await command(object, createCommand(62, 107, 10))).reply,
   );
+  const abandonedId = await seedAbandonedReservation(object);
 
   const delegate = reservationSchema.parse(
     (
@@ -382,6 +408,7 @@ async function seedWalkFixture(object: string): Promise<WalkFixture> {
     machineBSessionId: machineB.sessionId,
     preWalkIds,
     unboundId: unbound.sessionId,
+    abandonedId,
     concurrentLow,
     concurrentHigh,
   };
@@ -446,6 +473,7 @@ test("Workerd list_sessions enforces 30d window, ties, concurrent binds, cursor 
   }
   assert.ok(!seen.includes(seeded.oldId), "31-day-old session must be excluded from default list");
   assert.ok(!seen.includes(seeded.unboundId), "an unbound session must never be listed (R8)");
+  assert.ok(!seen.includes(seeded.abandonedId), "an abandoned session must never be listed (R8)");
 
   const allPage = listPageSchema.parse(
     (
@@ -461,10 +489,15 @@ test("Workerd list_sessions enforces 30d window, ties, concurrent binds, cursor 
       `bound session ${boundId} missing from the all list`,
     );
   }
-  assert.ok(
-    allPage.sessions.every((row) => row.sessionId !== seeded.unboundId),
-    "an unbound session must never be listed by the all list (R8)",
-  );
+  for (const [neverListed, label] of [
+    [seeded.unboundId, "an unbound"],
+    [seeded.abandonedId, "an abandoned"],
+  ] as const) {
+    assert.ok(
+      allPage.sessions.every((row) => row.sessionId !== neverListed),
+      `${label} session must never be listed by the all list (R8)`,
+    );
+  }
 
   await command(
     object,
