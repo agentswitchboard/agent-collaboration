@@ -92,6 +92,26 @@ async fn actual_alarm_fires_simultaneous_wakes_once_and_excludes_cancelled() {
             .unwrap(),
         Some(due.timestamp_millis())
     );
+    // Wakes are discovered with the engine's look-ahead horizon (`DueCutoff::LookAheadHorizon`), so
+    // a batch may fire a wake up to that horizon early. One tick before that window opens nothing
+    // fires: no wake message and no done wake.
+    let look_ahead_millis = central_engine_model::DueBatchPolicy::DEFAULT
+        .look_ahead
+        .num_milliseconds();
+    fixture.clock.0.store(
+        due.timestamp_millis() - look_ahead_millis - 1,
+        Ordering::SeqCst,
+    );
+    assert_eq!(runtime.after_event().await.unwrap().wakes_fired, 0);
+    let before_due = runtime.statement_host().read(Statement { sql: "SELECT (SELECT COUNT(*) FROM mail_messages WHERE message_kind='wake'), (SELECT COUNT(*) FROM automation_wakes WHERE state='done')", args: vec![] }).await.unwrap();
+    assert_eq!(
+        before_due.rows,
+        vec![vec![
+            central_storage::SqlValue::Integer(0.try_into().unwrap()),
+            central_storage::SqlValue::Integer(0.try_into().unwrap())
+        ]],
+        "a wake fired before its look-ahead window opened"
+    );
     fixture
         .clock
         .0

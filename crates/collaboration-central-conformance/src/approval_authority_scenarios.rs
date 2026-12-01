@@ -241,7 +241,9 @@ pub async fn corrupt_approval_charges_only_its_own_attempt(
     Ok(())
 }
 
-use approval_request_protocol::RegisterRunRequest;
+use crate::approval_link_scenarios::answer_ending;
+use crate::approval_provider_scenarios::{ProviderAsk, create_bound, provider_raise};
+use approval_request_protocol::{DeliverEndingReply, RegisterRunRequest};
 use central_link_protocol::{LinkCallRefusal, MachineLinkCloseCode, approval_rpc::RegisterRunRpc};
 use reqwest_websocket::{CloseCode, Message, WebSocket};
 use std::future::Future;
@@ -255,15 +257,42 @@ pub async fn approval_authority_refusals_leave_store_unchanged(
         register_run(&mut socket, organization, &target.router_run).await?,
         RegisterRunReply::Registered {}
     );
-    // Replacing the socket and registering a distinct run retires the first.
-    socket.close(CloseCode::Normal, None).await?;
-    let mut socket = fixture.connect().await?;
+    // The first run is offered an owed ending it has not answered yet.
+    let (session, _) = create_bound(&mut socket, organization, 1, None).await?;
+    let decided = provider_raise(&target, &session, 3, ProviderAsk::Approval)?;
+    require_receipt(raise(&mut socket, organization, decided.clone()).await?)?;
+    fixture
+        .decide_provider_approval(decided.request_id())
+        .await?;
+    let (late_correlation, offered) = next_ending(&mut socket, &target).await?;
+    assert_eq!(offered.request_id(), decided.request_id());
+    // Replacing the socket and registering a distinct run retires the first, which closes its
+    // owed delivery.
+    let mut replacing = fixture.connect().await?;
     let replacement: RouterRunId = OTHER_RUN.parse()?;
     assert_eq!(
-        register_run(&mut socket, organization, &replacement).await?,
+        register_run(&mut replacing, organization, &replacement).await?,
         RegisterRunReply::Registered {}
     );
-    socket.close(CloseCode::Normal, None).await?;
+    let closed = [text("ended"), text("closed_without_receipt")];
+    assert_eq!(read_request(fixture, &decided).await?, closed);
+    // The retired run's late DeliverEnding answer changes nothing. A Received from the live run
+    // would move closed_without_receipt to received_by_holder. Central may already have closed
+    // the replaced carrier, so the send itself may fail; either way Central ends the carrier,
+    // and only then is the state read. The store's own run fence is proven directly in
+    // fleet-approvals' retired-run integration test.
+    let before = snapshot(fixture).await?;
+    let _ = answer_ending(
+        &mut socket,
+        target.clone(),
+        late_correlation,
+        DeliverEndingReply::Received {},
+    )
+    .await;
+    expect_carrier_closed(&mut socket).await?;
+    assert_eq!(read_request(fixture, &decided).await?, closed);
+    assert_eq!(snapshot(fixture).await?, before);
+    replacing.close(CloseCode::Normal, None).await?;
     let mut socket = fixture.connect().await?;
     let before = snapshot(fixture).await?;
     assert_eq!(
@@ -333,4 +362,20 @@ pub async fn displaced_carrier_writes_nothing(
     heartbeat(&mut replacement).await?;
     assert_eq!(snapshot(fixture).await?, before);
     Ok(())
+}
+
+/// Frames Central may have queued on a replaced carrier before ending it.
+const QUEUED_FRAME_LIMIT: usize = 16;
+
+/// Central ends a replaced carrier: a close frame, the end of the stream or a
+/// transport error, after at most a few frames it had already queued. A
+/// carrier still open at the fixture read deadline fails the scenario.
+async fn expect_carrier_closed(socket: &mut WebSocket) -> Result<()> {
+    for _ in 0..QUEUED_FRAME_LIMIT {
+        match read_fixture_frame(socket, "the replaced carrier's close").await? {
+            None | Some(Err(_) | Ok(Message::Close { .. })) => return Ok(()),
+            Some(Ok(_)) => {}
+        }
+    }
+    Err("the replaced carrier kept delivering frames instead of closing".into())
 }

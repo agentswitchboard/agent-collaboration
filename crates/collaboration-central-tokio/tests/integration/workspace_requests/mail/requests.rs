@@ -67,6 +67,12 @@ async fn direct_send_admits_an_enrolled_machine_without_a_session_actor() {
         timing: serde_json::from_str(r#"{"kind":"after","seconds":300}"#).unwrap(),
         text: "still requires a session".to_owned().try_into().unwrap(),
     };
+    let before = stored_wake_schedule_and_message_counts(&fixture).await;
+    assert_eq!(
+        before.get(..2),
+        Some([integer(0), integer(0)].as_slice()),
+        "no wake or schedule row may exist before the refused requests"
+    );
     for (request_id, operation) in [(909_003, wake), (909_004, schedule)] {
         assert_eq!(
             request(&fixture, &fixture.caller, request_id, operation).await,
@@ -74,8 +80,42 @@ async fn direct_send_admits_an_enrolled_machine_without_a_session_actor() {
                 target: unregistered.clone()
             }),
         );
+        // The refusal stores nothing: no wake, no schedule and no message row.
+        assert_eq!(
+            stored_wake_schedule_and_message_counts(&fixture).await,
+            before,
+            "request {request_id} was refused but changed the wake, schedule or message rows"
+        );
     }
     fixture.host.close().await;
+}
+
+fn integer(value: i64) -> central_storage::SqlValue {
+    central_storage::SqlValue::Integer(value.try_into().unwrap())
+}
+
+/// `automation_wakes`, `automation_schedules` and `mail_messages` row counts, in that order.
+async fn stored_wake_schedule_and_message_counts(
+    fixture: &Fixture,
+) -> Vec<central_storage::SqlValue> {
+    let mut rows = fixture
+        .host
+        .central(fixture.caller.organization_id())
+        .await
+        .unwrap()
+        .runtime()
+        .statement_host()
+        .read(Statement {
+            sql: "SELECT (SELECT COUNT(*) FROM automation_wakes), \
+                  (SELECT COUNT(*) FROM automation_schedules), \
+                  (SELECT COUNT(*) FROM mail_messages)",
+            args: vec![],
+        })
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(rows.len(), 1);
+    rows.remove(0)
 }
 
 #[tokio::test]
