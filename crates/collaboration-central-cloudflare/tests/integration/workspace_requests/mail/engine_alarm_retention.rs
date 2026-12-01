@@ -29,8 +29,10 @@ async fn request(
         .unwrap()
 }
 
+/// The fired wakes' 24-hour delivery expiry (wakes/DEL-02) keeps due work
+/// after the last capped wake is cancelled, so the alarm moves to it.
 #[tokio::test]
-async fn cancelling_the_last_capped_wake_clears_the_alarm() {
+async fn cancelling_the_last_capped_wake_leaves_the_fired_wakes_expiry_alarm() {
     let fixture = Fixture::new().await;
     let runtime = runtime(&fixture).await;
     let start = now(&fixture);
@@ -106,19 +108,35 @@ async fn cancelling_the_last_capped_wake_clears_the_alarm() {
     assert_eq!(wake_state(&runtime, &tail).await, text("disabled"));
     assert_eq!(count(&runtime, wake_due_rows, vec![]).await, 0);
     assert_eq!(count(&runtime, wake_messages, vec![]).await, 250);
+    let expiry_due_rows = "SELECT COUNT(*) FROM engine_due_entries WHERE work_kind='system_message_expiry' AND entry_role='item'";
+    assert_eq!(count(&runtime, expiry_due_rows, vec![]).await, 250);
+    // The capped batch's spacing still holds while the fired wakes' expiries
+    // are due; the explicit Clear removed the alarm regardless.
     assert_eq!(
         (alarm_ms(&runtime).await, alarm_after_clear, clear),
         (
-            None,
+            ms(continuation),
             None,
             BatchOutcome::Applied {
                 rows_affected: vec![],
                 publication: AlarmPublication::Cleared,
             },
         ),
-        "the empty scan and explicit Clear each remove the retained alarm"
     );
+
+    // The continuation callback finds nothing due, and the alarm moves to the
+    // fired wakes' delivery expiry, 24 hours after they fired at the mark.
     set_now(&fixture, continuation);
-    assert!(runtime.dispatch_due_alarm().await.unwrap().is_none());
+    let continued = runtime
+        .dispatch_due_alarm()
+        .await
+        .unwrap()
+        .expect("the retained continuation dispatches");
+    assert_eq!(continued.wakes_fired, 0);
+    assert_eq!(count(&runtime, wake_messages, vec![]).await, 250);
+    assert_eq!(
+        alarm_ms(&runtime).await,
+        ms(mark + chrono::Duration::hours(24))
+    );
     fixture.host.close().await;
 }

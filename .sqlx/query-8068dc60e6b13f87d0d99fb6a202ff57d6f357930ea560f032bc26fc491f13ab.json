@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM keep_warm_overrides WHERE scope_kind=? AND scope_id=? AND harness_kind=?\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "8068dc60e6b13f87d0d99fb6a202ff57d6f357930ea560f032bc26fc491f13ab"
+}

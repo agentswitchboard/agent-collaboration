@@ -385,12 +385,20 @@ test("machine allowance pair, active list and guard ignore withdrawn history", a
   });
 });
 
+// Frozen 254caabce delivery candidate predicate. The probe selects only IDs so
+// it observes eligibility independently of the typed decoder.
+const frozenOfferQuery =
+  "SELECT message_id FROM mail_messages WHERE target_machine_id=?1 AND state='queued' AND message_kind IN ('direct','notice','deliveryOutcome') AND delivery_window_ends_at>?2 AND (?3 IS NULL OR (created_at,message_id)>(?3,?4)) ORDER BY created_at,message_id LIMIT ?5";
+// wakes/DEL-02 offers fired wakes too; every other stored shape is unchanged.
+const offerReferenceQuery = frozenOfferQuery.replace(
+  "IN ('direct','notice','deliveryOutcome')",
+  "IN ('direct','notice','deliveryOutcome','wake')",
+);
+
 test("system offer and expiry inputs preserve every stored shape from main", async (context) => {
+  assert.notEqual(offerReferenceQuery, frozenOfferQuery);
   const object = "mail2-system-shapes";
-  // Frozen 254caabce delivery candidate predicate. The probe selects only
-  // IDs so it observes eligibility independently of the typed decoder.
-  const oldQuery =
-    "SELECT message_id FROM mail_messages WHERE target_machine_id=?1 AND state='queued' AND message_kind IN ('direct','notice','deliveryOutcome') AND delivery_window_ends_at>?2 AND (?3 IS NULL OR (created_at,message_id)>(?3,?4)) ORDER BY created_at,message_id LIMIT ?5";
+  const oldQuery = offerReferenceQuery;
   const version = readFileSync(
     new URL("0007_direct_message_receipts.sql", migrationDirectory),
     "utf8",

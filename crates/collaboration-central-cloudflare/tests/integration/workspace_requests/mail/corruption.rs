@@ -194,7 +194,10 @@ async fn later_timer_statement_failure_rolls_back_queue_lifecycle_and_alarm() {
         receipt.result,
         AlarmReceiptResult::Applied { wakes_fired: 1, .. }
     ));
-    assert_eq!(receipt.alarm_after, None);
+    // The retried wake fired at the next mark; its delivery expiry is next.
+    let expiry =
+        (due + chrono::Duration::minutes(5) + chrono::Duration::hours(24)).timestamp_millis();
+    assert_eq!(receipt.alarm_after, Some(expiry));
     let rows = runtime.statement_host().read(Statement { sql: "SELECT state,(SELECT COUNT(*) FROM mail_messages WHERE message_kind='wake') FROM automation_wakes WHERE wake_id=?", args: vec![text(wake_id)] }).await.unwrap();
     assert_eq!(
         rows.rows,
@@ -208,7 +211,7 @@ async fn later_timer_statement_failure_rolls_back_queue_lifecycle_and_alarm() {
             .control::<Option<i64>>("raw-alarm-time", &())
             .await
             .unwrap(),
-        None
+        Some(expiry)
     );
     fixture.host.close().await;
 }

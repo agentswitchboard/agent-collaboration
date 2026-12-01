@@ -58,7 +58,7 @@ pub(crate) fn decode_messages(
                 ("delivered", SqlValue::Null) => mail::MessageState::Delivered,
                 ("cancelled", SqlValue::Null) => mail::MessageState::Cancelled,
                 ("cancelled", SqlValue::Text(reason))
-                    if matches!(expected_kind, "notice" | "deliveryOutcome")
+                    if matches!(expected_kind, "notice" | "deliveryOutcome" | "wake")
                         && reason == crate::message_deadline::EXPIRED_24_HOURS =>
                 {
                     mail::MessageState::Cancelled

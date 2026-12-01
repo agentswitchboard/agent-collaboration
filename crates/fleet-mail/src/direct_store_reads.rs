@@ -187,7 +187,9 @@ impl StoredOffer {
                 Some(source)
             }
             (
-                MessageBody::Direct { .. } | MessageBody::DeliveryOutcome { .. },
+                MessageBody::Direct { .. }
+                | MessageBody::DeliveryOutcome { .. }
+                | MessageBody::Wake { .. },
                 None,
                 None,
                 None,

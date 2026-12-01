@@ -103,6 +103,10 @@ pub(super) const TIMER_CRATES: [(&str, &[&str]); 3] = [
             "central-storage",
             "fleet-contracts",
             "fleet-engine",
+            // Keep-warm overrides key on the session harness vocabulary and are
+            // stored on the organization's lent transaction (wakes/DEL-02).
+            "fleet-identity-protocol",
+            "fleet-lent-transaction",
             "fleet-runtime-ports",
             "fleet-timer-policy",
             "workspace-ids",

@@ -26,6 +26,111 @@ fn system_message(index: u8) -> MessageRecord {
     system
 }
 
+fn system_message_with_body(index: u8, body: serde_json::Value) -> MessageRecord {
+    let mut system = message(index);
+    system.body = serde_json::from_value(body).unwrap();
+    system
+}
+
+fn wake_message(index: u8) -> MessageRecord {
+    system_message_with_body(
+        index,
+        serde_json::json!({
+            "kind": "wake",
+            "wakeId": "01890f2e-7b4c-7cc0-98c4-0000000000a1",
+            "text": "check the build",
+        }),
+    )
+}
+
+#[tokio::test]
+async fn a_wake_system_row_survives_reopen_while_automation_and_an_expiry_are_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("machine_local.sqlite");
+    let mut inbox = InboxStore::new(MachineLocalStore::open(&path).await.unwrap());
+    let wake = wake_message(5);
+    let automation = system_message_with_body(
+        6,
+        serde_json::json!({
+            "kind": "automation",
+            "automationId": "01890f2e-7b4c-7cc0-98c4-0000000000a2",
+            "text": "run the report",
+        }),
+    );
+
+    let refused_automation = inbox
+        .record_delivery(
+            &automation,
+            InboxDecision::Accepted,
+            ARRIVAL_MS,
+            InboxOfferExpiry::SystemWithoutExpiry,
+        )
+        .await;
+    assert!(
+        matches!(
+            refused_automation,
+            Err(InboxStoreError::OfferFamilyMismatch)
+        ),
+        "automation stays refused until schedules-and-runs: {refused_automation:?}"
+    );
+    let wake_with_expiry = inbox
+        .record_delivery(
+            &wake,
+            InboxDecision::Accepted,
+            ARRIVAL_MS,
+            InboxOfferExpiry::DirectWithExpiry(at(ARRIVAL_MS + 1)),
+        )
+        .await;
+    assert!(
+        matches!(wake_with_expiry, Err(InboxStoreError::OfferFamilyMismatch)),
+        "a wake is a system offer and carries no expiry: {wake_with_expiry:?}"
+    );
+    inbox
+        .record_delivery(
+            &wake,
+            InboxDecision::Accepted,
+            ARRIVAL_MS,
+            InboxOfferExpiry::SystemWithoutExpiry,
+        )
+        .await
+        .unwrap();
+    drop(inbox);
+
+    let mut reopened = InboxStore::new(MachineLocalStore::open(&path).await.unwrap());
+    assert_eq!(
+        reopened
+            .message_for(&wake.message_id)
+            .await
+            .unwrap()
+            .expect_clean(),
+        Some(wake.clone())
+    );
+    assert_eq!(
+        reopened
+            .expiry_for(&wake.message_id)
+            .await
+            .unwrap()
+            .expect_clean(),
+        None
+    );
+    assert_eq!(
+        reopened.pending_handoffs().await.unwrap().expect_clean(),
+        std::slice::from_ref(&wake)
+    );
+    let receipts = reopened.pending_receipts().await.unwrap().expect_clean();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].message_id, wake.message_id);
+    assert_eq!(receipts[0].decision, InboxDecision::Accepted);
+
+    let mut raw = MachineLocalStore::open(&path).await.unwrap();
+    replace_expiry(&mut raw, &wake, Some(ARRIVAL_MS + 1)).await;
+    assert_eq!(
+        reopened.expiry_for(&wake.message_id).await.unwrap(),
+        corrupt_expiry(&wake),
+        "a stored wake row with an expiry is damaged"
+    );
+}
+
 #[tokio::test]
 async fn invalid_offer_families_and_expiry_windows_fail_on_first_insert_for_both_decisions() {
     let root = tempfile::tempdir().unwrap();

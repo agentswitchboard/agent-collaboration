@@ -197,13 +197,14 @@ async fn later_timer_statement_failure_rolls_back_queue_lifecycle_and_alarm() {
             central_storage::SqlValue::Integer(1.try_into().unwrap())
         ]]
     );
+    // The retried wake fired at the next mark; its delivery expiry is next.
     assert_eq!(
         runtime
             .runtime()
             .statement_host()
             .alarm()
             .map(|value| value.unix_millis()),
-        None
+        Some((due + chrono::Duration::minutes(5) + chrono::Duration::hours(24)).timestamp_millis())
     );
     fixture.host.close().await;
 }

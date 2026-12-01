@@ -133,7 +133,9 @@ impl InboxOfferFamily {
             (Self::Direct, MessageBody::Direct { .. })
                 | (
                     Self::System,
-                    MessageBody::Notice { .. } | MessageBody::DeliveryOutcome { .. }
+                    MessageBody::Notice { .. }
+                        | MessageBody::DeliveryOutcome { .. }
+                        | MessageBody::Wake { .. }
                 )
         )
     }

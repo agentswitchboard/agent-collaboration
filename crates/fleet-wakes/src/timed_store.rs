@@ -4,7 +4,7 @@ use crate::{
 };
 use central_engine_model::{EngineTime, FailureRecord, InstanceKey, StateTag};
 use central_storage::{GuardedStatement, RowExpectation, StoreFailure};
-use fleet_contracts::{AttemptGuard, EngineSubject};
+use fleet_contracts::{AttemptGuard, EngineSubject, MailDeliveryReady};
 use fleet_engine::{
     EngineHost, MachineStoreAdapter, SubjectAttemptWriter, SubjectLoadFailure,
     VersionedSubjectState, checked_engine_statement, checked_subject_attempt,
@@ -14,6 +14,8 @@ use fleet_runtime_ports::CentralStore as _;
 use fleet_runtime_ports::stored_values::format_utc_millis;
 use workspace_model::central_mail as mail;
 
+/// `plan_queued` writes the fired wake's mail and its delivery expiry in the
+/// wake's own transition batch.
 pub struct WakeStore<'a, R: EngineHost, PlanQueued> {
     runtime: &'a R,
     plan_queued: PlanQueued,
@@ -21,7 +23,8 @@ pub struct WakeStore<'a, R: EngineHost, PlanQueued> {
 impl<'a, R, PlanQueued> WakeStore<'a, R, PlanQueued>
 where
     R: EngineHost,
-    PlanQueued: Fn(&mail::MessageRecord) -> Result<GuardedStatement, StoreFailure> + Send + Sync,
+    PlanQueued:
+        Fn(&mail::MessageRecord) -> Result<Vec<GuardedStatement>, StoreFailure> + Send + Sync,
 {
     pub fn new(runtime: &'a R, plan_queued: PlanQueued) -> Self {
         Self {
@@ -34,7 +37,8 @@ where
 impl<R, PlanQueued> MachineStoreAdapter<wake::WakeTimer> for WakeStore<'_, R, PlanQueued>
 where
     R: EngineHost,
-    PlanQueued: Fn(&mail::MessageRecord) -> Result<GuardedStatement, StoreFailure> + Send + Sync,
+    PlanQueued:
+        Fn(&mail::MessageRecord) -> Result<Vec<GuardedStatement>, StoreFailure> + Send + Sync,
 {
     type Version = WakeVersion;
 
@@ -85,7 +89,13 @@ where
         effect: &wake::Effect,
     ) -> Result<Vec<GuardedStatement>, StoreFailure> {
         match effect {
-            wake::Effect::QueueMessage(message) => Ok(vec![(self.plan_queued)(message)?]),
+            wake::Effect::QueueMessage(message) => (self.plan_queued)(message),
+        }
+    }
+    /// A committed fired wake is offered to its target Mac at once.
+    fn mail_ready_from_effect(&self, effect: &wake::Effect) -> Option<MailDeliveryReady> {
+        match effect {
+            wake::Effect::QueueMessage(message) => Some(message.into()),
         }
     }
     fn attempt_failure_writer(&self) -> SubjectAttemptWriter<Self::Version> {

@@ -231,7 +231,11 @@ async fn cold_callback_commits_due_work_once_and_arms_the_next_mark() {
     );
     assert_eq!(wake_messages(&runtime, &first).await, 1);
     assert_eq!(wake_messages(&runtime, &second).await, 1);
-    assert_eq!(alarm_ms(&runtime).await, None);
+    // The first wake fired at its mark; its 24-hour delivery expiry is next.
+    assert_eq!(
+        alarm_ms(&runtime).await,
+        Some((first_mark + chrono::Duration::hours(24)).timestamp_millis())
+    );
     fixture.host.close().await;
 
     require_migration_validation_before_cold_stamp_read().await;
