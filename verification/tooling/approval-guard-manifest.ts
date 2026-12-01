@@ -6,6 +6,23 @@ export const approvalGuardGroupCount = 96;
 
 const guardIdPattern = /^G(\d{2})$/;
 
+/** The fields every removed site carries: the anchor, its replacement and the named test. */
+const removedSiteFields = {
+  site: z.string().min(1),
+  file: z.string().min(1),
+  find: z.string().min(1),
+  replace: z.string(),
+  package: z.string().min(1),
+  /** `lib` selects the package's unit tests; any other value names an integration target. */
+  testTarget: z.string().min(1),
+  testSelector: z.string().min(1),
+  expectedFailureSignal: z.string().min(1),
+};
+
+const anchorChanges = (removal: { find: string; replace: string }) =>
+  removal.find !== removal.replace;
+const anchorChangeMessage = { message: "a removal must change its anchor" };
+
 /**
  * One quoted predicate site inside a guard group, removed on its own.
  *
@@ -13,42 +30,69 @@ const guardIdPattern = /^G(\d{2})$/;
  * example). Each site is removed in turn so an outer check never shadows an inner one.
  * A witnessed site may omit `kind`.
  */
-const guardRemovalSchema = z
+const witnessedRemovalSchema = z
   .strictObject({
     kind: z.literal("witness").optional(),
-    site: z.string().min(1),
-    file: z.string().min(1),
-    find: z.string().min(1),
-    replace: z.string(),
-    package: z.string().min(1),
-    /** `lib` selects the package's unit tests; any other value names an integration target. */
-    testTarget: z.string().min(1),
-    testSelector: z.string().min(1),
-    expectedFailureSignal: z.string().min(1),
+    ...removedSiteFields,
     redundancyNote: z.string().min(1).optional(),
   })
-  .refine((removal) => removal.find !== removal.replace, {
-    message: "a removal must change its anchor",
-  });
+  .refine(anchorChanges, anchorChangeMessage);
+
+/**
+ * A site removed and witnessed like any other, but only under a fault the production path
+ * never produces (a store that does not read its own writes, for example).
+ *
+ * `faultModelNote` says which fault the witness injects and why production cannot reach it.
+ * Its success is reported as `fault_model_proven`, never as `proven`.
+ */
+const faultModelRemovalSchema = z
+  .strictObject({
+    kind: z.literal("fault_model_witness"),
+    ...removedSiteFields,
+    faultModelNote: z.string().min(1),
+  })
+  .refine(anchorChanges, anchorChangeMessage);
+
+/** `find` must occur exactly once in `file`: the code the seal relies on is still there. */
+const sealFileAnchorSchema = z.strictObject({
+  file: z.string().min(1),
+  find: z.string().min(1),
+});
+
+/**
+ * `pattern` must occur exactly `expectedCount` times across every `.rs` file under
+ * `directory`: a new caller or emitter changes the count and breaks the seal.
+ */
+const sealDirectoryCountSchema = z.strictObject({
+  directory: z.string().min(1),
+  pattern: z.string().min(1),
+  expectedCount: z.number().int().min(1),
+});
+
+const sealCheckSchema = z.union([sealFileAnchorSchema, sealDirectoryCountSchema]);
 
 /**
  * A guard site no test can witness, because removing it leaves every caller's outcome the
  * same: the invariants named in `sealedBy` already decide every input that reaches it.
  *
- * It is never removed and never counts as proven. The runner still requires `find` to occur
- * exactly once in `file`, so the record fails loudly when the code it describes moves.
+ * It is never removed and never counts as proven. The runner requires `find` to occur
+ * exactly once in `file` and every `sealedBy` check to hold, so the record fails loudly
+ * when the code it describes, or the code that seals it, moves or gains a caller.
  */
 const sealedSiteSchema = z.strictObject({
   kind: z.literal("sealed"),
   site: z.string().min(1),
   file: z.string().min(1),
   find: z.string().min(1),
-  /** The code anchors (`path:lines`) whose invariants seal the site. */
-  sealedBy: z.array(z.string().min(1)).min(1),
+  sealedBy: z.array(sealCheckSchema).min(1),
   rationale: z.string().min(1),
 });
 
-const guardSiteSchema = z.union([sealedSiteSchema, guardRemovalSchema]);
+const guardSiteSchema = z.union([
+  sealedSiteSchema,
+  faultModelRemovalSchema,
+  witnessedRemovalSchema,
+]);
 
 const guardGroupSchema = z.strictObject({
   id: z.string().regex(guardIdPattern),
@@ -61,7 +105,13 @@ const guardManifestSchema = z.strictObject({
   guards: z.array(guardGroupSchema),
 });
 
-export type GuardRemoval = z.infer<typeof guardRemovalSchema>;
+export type WitnessedRemoval = z.infer<typeof witnessedRemovalSchema>;
+export type FaultModelRemoval = z.infer<typeof faultModelRemovalSchema>;
+/** A site the runner removes and runs against its named test. */
+export type GuardRemoval = WitnessedRemoval | FaultModelRemoval;
+export type SealFileAnchor = z.infer<typeof sealFileAnchorSchema>;
+export type SealDirectoryCount = z.infer<typeof sealDirectoryCountSchema>;
+export type SealCheck = SealFileAnchor | SealDirectoryCount;
 export type SealedSite = z.infer<typeof sealedSiteSchema>;
 export type GuardSite = GuardRemoval | SealedSite;
 export type GuardGroup = z.infer<typeof guardGroupSchema>;
@@ -69,6 +119,14 @@ export type GuardManifest = z.infer<typeof guardManifestSchema>;
 
 export function isSealedSite(site: GuardSite): site is SealedSite {
   return site.kind === "sealed";
+}
+
+export function isFaultModelRemoval(site: GuardSite): site is FaultModelRemoval {
+  return site.kind === "fault_model_witness";
+}
+
+export function isDirectoryCount(check: SealCheck): check is SealDirectoryCount {
+  return "directory" in check;
 }
 
 export function guardGroupId(index: number): string {

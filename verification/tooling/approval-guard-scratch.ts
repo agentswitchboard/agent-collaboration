@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import type { CommandRunner } from "./process-command.ts";
 
@@ -85,11 +85,98 @@ function forgetPreviousOverlay(statePath: string, worktree: string): void {
   for (const path of state.untrackedPaths) rmSync(join(worktree, path), { force: true });
 }
 
+/** The file the runner writes into each scratch worktree it creates. */
+export const scratchOwnerMarkerName = ".approval-guard-scratch-owner.json";
+
+const scratchOwnerMarkerSchema = z.strictObject({
+  owner: z.literal("approval-guard-witness"),
+  repositoryRoot: z.string().min(1),
+  worktree: z.string().min(1),
+});
+
+function writeOwnerMarker(repositoryRoot: string, worktree: string): void {
+  const marker = { owner: "approval-guard-witness", repositoryRoot, worktree };
+  writeFileSync(join(worktree, scratchOwnerMarkerName), `${JSON.stringify(marker, null, 2)}\n`);
+}
+
+function commonGitDirectory(runner: CommandRunner, cwd: string): string {
+  return git(runner, cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim();
+}
+
+/**
+ * Refuses an existing directory unless this runner created it as a worktree of this
+ * repository: it must hold a valid owner marker naming both, and Git must agree that it is
+ * a worktree of the same repository. Only then may it be force-checked-out and cleaned.
+ */
+export function assertRunnerOwnedScratch(
+  runner: CommandRunner,
+  repositoryRoot: string,
+  worktree: string,
+): void {
+  const refusal = (reason: string) =>
+    new Error(
+      `refusing to reuse ${worktree}: ${reason}. The guard witness runner only refreshes ` +
+        `worktrees it created; remove this one or choose another --scratch-root`,
+    );
+  const markerPath = join(worktree, scratchOwnerMarkerName);
+  if (!existsSync(join(worktree, ".git"))) throw refusal("it is not a Git worktree");
+  if (!existsSync(markerPath)) throw refusal(`it has no ${scratchOwnerMarkerName}`);
+  const marker = scratchOwnerMarkerSchema.safeParse(readJson(markerPath));
+  if (!marker.success) throw refusal(`its ${scratchOwnerMarkerName} is not a runner owner marker`);
+  if (marker.data.repositoryRoot !== repositoryRoot || marker.data.worktree !== worktree)
+    throw refusal(`its ${scratchOwnerMarkerName} names another repository or worktree`);
+  if (commonGitDirectory(runner, worktree) !== commonGitDirectory(runner, repositoryRoot))
+    throw refusal("Git reports it belongs to another repository");
+}
+
+function readJson(path: string): unknown {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+function contains(parent: string, child: string): boolean {
+  const path = relative(parent, child);
+  return path === "" || (!path.startsWith("..") && !isAbsolute(path));
+}
+
+/**
+ * The build directory a scratch run compiles into, refused when it shares artifacts with
+ * the live checkout's own builds.
+ *
+ * Cargo names workspace-crate artifacts by workspace-relative paths and checks freshness by
+ * source mtime, so a build directory shared with the live checkout would let a later live
+ * build reuse an artifact compiled with a guard removed. The directory may sit inside the
+ * live `target` only inside the runner's own scratch root, never inside `target/debug`,
+ * and it may never be or contain the live `target`.
+ */
+export function scratchTargetDirectory(
+  repositoryRoot: string,
+  scratchRoot: string,
+  requested: string | undefined,
+): string {
+  const target = resolve(requested ?? join(scratchRoot, "worktree", "target"));
+  const liveTarget = join(repositoryRoot, "target");
+  const liveDebug = join(liveTarget, "debug");
+  const refusal = (reason: string) => new Error(`refusing build directory ${target}: ${reason}`);
+  if (contains(target, liveTarget)) throw refusal(`it is or contains the live ${liveTarget}`);
+  if (contains(liveDebug, target)) throw refusal(`it is inside the live ${liveDebug}`);
+  if (contains(liveTarget, target) && (!contains(scratchRoot, target) || target === scratchRoot))
+    throw refusal(
+      `it is inside the live ${liveTarget} but outside the scratch root ${scratchRoot}`,
+    );
+  return target;
+}
+
 /**
  * Creates or refreshes the scratch worktree under `scratchRoot` and overlays live changes.
  *
- * Refreshing only removes the untracked files a previous overlay recorded writing, then
- * force-checks-out HEAD inside the scratch worktree; nothing outside `scratchRoot` changes.
+ * A new worktree gets the runner's owner marker. An existing one is refreshed only when it
+ * carries that marker for this repository: refreshing removes the untracked files a previous
+ * overlay recorded writing, then force-checks-out HEAD inside the scratch worktree; nothing
+ * outside `scratchRoot` changes. The caller must hold the run lock for `scratchRoot`.
  */
 export function prepareScratch(
   runner: CommandRunner,
@@ -100,11 +187,13 @@ export function prepareScratch(
   const root = join(scratchRoot, "worktree");
   const statePath = join(scratchRoot, "overlay.json");
   mkdirSync(scratchRoot, { recursive: true });
-  if (existsSync(join(root, ".git"))) {
+  if (existsSync(root)) {
+    assertRunnerOwnedScratch(runner, repositoryRoot, root);
     forgetPreviousOverlay(statePath, root);
     git(runner, root, ["checkout", "--quiet", "--force", "--detach", sourceCommit]);
   } else {
     git(runner, repositoryRoot, ["worktree", "add", "--quiet", "--detach", root, sourceCommit]);
+    writeOwnerMarker(repositoryRoot, root);
   }
   const changes = parsePorcelainStatus(statusOf(runner, repositoryRoot));
   for (const change of changes) {

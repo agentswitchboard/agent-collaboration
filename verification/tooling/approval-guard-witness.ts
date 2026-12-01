@@ -2,33 +2,56 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CommandResult, CommandRunner } from "./process-command.ts";
 import {
+  isFaultModelRemoval,
   isSealedSite,
   type GuardGroup,
   type GuardRemoval,
+  type SealCheck,
   type SealedSite,
 } from "./approval-guard-manifest.ts";
+import {
+  classifyBaseline,
+  classifyRemovalRun,
+  clip,
+  isCompileFailure,
+  nextestCommand,
+  nextestTargetCommand,
+  nextestTestIdentity,
+  type BaselineStatus,
+  type RunVerdict,
+} from "./approval-guard-nextest.ts";
+import { countOccurrences, failedSealChecks } from "./approval-guard-seal-checks.ts";
+
+export { countOccurrences } from "./approval-guard-seal-checks.ts";
 
 /**
  * What one guard removal showed.
  *
- * - `proven`: the source compiled, the named test ran and failed with the expected signal.
- * - `sealed_by_invariant`: a sealed site whose anchor still occurs exactly once; it was not
- *   removed, and it is never counted as proven.
+ * - `proven`: the source compiled, the named test was the only test run, it failed, and the
+ *   expected signal appeared in the output nextest captured for that failure.
+ * - `fault_model_proven`: proven, but only under the injected fault its `faultModelNote`
+ *   names; it is counted apart from `proven`.
+ * - `sealed_by_invariant`: a sealed site whose anchor and every `sealedBy` check still hold;
+ *   it was not removed, and it is never counted as proven.
  * - `failed_to_catch`: the guard was removed and the named test still passed.
- * - `wrong_signal`: the named test failed, but not with the expected counterexample.
+ * - `wrong_signal`: the named test failed, but its captured failure output lacks the expected
+ *   counterexample.
  * - `compile_error`: the mutation (or the unmodified baseline) did not build.
  * - `zero_match`: the selector matched no test.
- * - `anchor_error`: the anchor did not occur exactly once, or its file is missing.
+ * - `multiple_matches`: the run reported more than the one named test.
+ * - `anchor_error`: an anchor or a seal check did not hold, or its file is missing.
  * - `baseline_failed`: the named test does not pass on unmodified source.
  * - `runner_error`: nextest ended in a way none of the above explains.
  */
 export type WitnessStatus =
   | "proven"
+  | "fault_model_proven"
   | "sealed_by_invariant"
   | "failed_to_catch"
   | "wrong_signal"
   | "compile_error"
   | "zero_match"
+  | "multiple_matches"
   | "anchor_error"
   | "baseline_failed"
   | "runner_error";
@@ -38,17 +61,20 @@ export const witnessStatusSeverity: readonly WitnessStatus[] = [
   "anchor_error",
   "compile_error",
   "zero_match",
+  "multiple_matches",
   "baseline_failed",
   "runner_error",
   "wrong_signal",
   "failed_to_catch",
   "sealed_by_invariant",
+  "fault_model_proven",
   "proven",
 ];
 
 /** The statuses a passing run may contain; every other status fails the run. */
 export const settledStatuses: ReadonlySet<WitnessStatus> = new Set([
   "proven",
+  "fault_model_proven",
   "sealed_by_invariant",
 ]);
 
@@ -60,20 +86,30 @@ interface SiteOutcome {
   readonly excerpt: string;
 }
 
-/** A site removed and run against its named test. */
-export interface WitnessedOutcome extends SiteOutcome {
-  readonly kind: "witness";
+interface RemovedSiteOutcome extends SiteOutcome {
   readonly package: string;
+  readonly testTarget: string;
   readonly testSelector: string;
 }
 
-/** A sealed site, checked only for its anchor. */
-export interface SealedOutcome extends SiteOutcome {
-  readonly kind: "sealed";
-  readonly sealedBy: readonly string[];
+/** A site removed and run against its named test. */
+export interface WitnessedOutcome extends RemovedSiteOutcome {
+  readonly kind: "witness";
 }
 
-export type RemovalOutcome = WitnessedOutcome | SealedOutcome;
+/** A site removed and run against its named test under an injected fault. */
+export interface FaultModelOutcome extends RemovedSiteOutcome {
+  readonly kind: "fault_model_witness";
+  readonly faultModelNote: string;
+}
+
+/** A sealed site, checked only for its anchor and its seal checks. */
+export interface SealedOutcome extends SiteOutcome {
+  readonly kind: "sealed";
+  readonly sealedBy: readonly SealCheck[];
+}
+
+export type RemovalOutcome = WitnessedOutcome | FaultModelOutcome | SealedOutcome;
 
 export interface GroupOutcome {
   readonly id: string;
@@ -91,20 +127,9 @@ export interface WitnessWorkspace {
   readonly elapsedMilliseconds: () => number;
 }
 
-interface NextestCounts {
-  readonly run: number;
-  readonly passed: number;
-}
-
 type AnchorResult =
   | { readonly kind: "applied"; readonly mutated: string }
   | { readonly kind: "anchor_error"; readonly occurrences: number };
-
-export function countOccurrences(text: string, find: string): number {
-  let count = 0;
-  for (let index = text.indexOf(find); index !== -1; index = text.indexOf(find, index + 1)) count++;
-  return count;
-}
 
 export function applyRemoval(source: string, removal: GuardRemoval): AnchorResult {
   const occurrences = countOccurrences(source, removal.find);
@@ -116,82 +141,12 @@ export function applyRemoval(source: string, removal: GuardRemoval): AnchorResul
   };
 }
 
-export function nextestCommand(removal: GuardRemoval): string[] {
-  const target = removal.testTarget === "lib" ? ["--lib"] : ["--test", removal.testTarget];
-  return [
-    "cargo",
-    "nextest",
-    "run",
-    "-p",
-    removal.package,
-    ...target,
-    "--no-fail-fast",
-    "--no-tests=fail",
-    "-E",
-    `test(=${removal.testSelector})`,
-  ];
-}
-
-const summaryPattern = /Summary \[[^\]]*\]\s+(\d+) tests? run: (\d+) passed/;
-
-function nextestCounts(output: string): NextestCounts | undefined {
-  const match = summaryPattern.exec(output);
-  if (match === null) return undefined;
-  return { run: Number(match[1]), passed: Number(match[2]) };
-}
-
-function isCompileFailure(result: CommandResult, output: string): boolean {
-  return result.status === 101 || /error: could not compile/.test(output);
-}
-
-function isZeroMatch(result: CommandResult, output: string, counts: NextestCounts | undefined) {
-  return result.status === 4 || /no tests to run/.test(output) || counts?.run === 0;
-}
-
-/** The status of an unmodified run; `undefined` means the named test passed. */
-export function classifyBaseline(result: CommandResult): WitnessStatus | undefined {
-  const output = `${result.stdout}\n${result.stderr}`;
-  const counts = nextestCounts(output);
-  if (isCompileFailure(result, output)) return "compile_error";
-  if (isZeroMatch(result, output, counts)) return "zero_match";
-  if (result.status === 0 && counts !== undefined && counts.run === counts.passed) return undefined;
-  return "baseline_failed";
-}
-
-/** The status of a run with one guard removed. */
-export function classifyRemoval(result: CommandResult, expectedSignal: string): WitnessStatus {
-  const output = `${result.stdout}\n${result.stderr}`;
-  const counts = nextestCounts(output);
-  if (isCompileFailure(result, output)) return "compile_error";
-  if (isZeroMatch(result, output, counts)) return "zero_match";
-  if (counts === undefined) return "runner_error";
-  if (result.status === 0 && counts.run === counts.passed) return "failed_to_catch";
-  if (result.status !== 100 || counts.passed >= counts.run) return "runner_error";
-  return output.includes(expectedSignal) ? "proven" : "wrong_signal";
-}
-
-const excerptLineLimit = 300;
-
-function clip(line: string): string {
-  return line.length > excerptLineLimit ? `${line.slice(0, excerptLineLimit)}…` : line;
-}
-
-/** A short excerpt: the lines around the expected signal, or the run's last lines. */
-export function outputExcerpt(result: CommandResult, signal: string): string {
-  const lines = `${result.stdout}\n${result.stderr}`.split("\n").filter((line) => line !== "");
-  const at = lines.findIndex((line) => line.includes(signal));
-  const chosen = at === -1 ? lines.slice(-12) : lines.slice(Math.max(0, at - 2), at + 3);
-  return chosen.map(clip).join("\n");
-}
-
 function baselineKey(removal: GuardRemoval): string {
   return `${removal.package}\0${removal.testTarget}\0${removal.testSelector}`;
 }
 
-export interface Baseline {
-  readonly status: WitnessStatus | undefined;
-  readonly excerpt: string;
-}
+/** The cached result of running a named test on unmodified source. */
+export type Baseline = RunVerdict<BaselineStatus>;
 
 function restore(path: string, original: string, removal: GuardRemoval): void {
   writeFileSync(path, original);
@@ -231,16 +186,21 @@ export function witnessRemoval(
   baselines: Map<string, Baseline>,
 ): RemovalOutcome {
   const started = workspace.elapsedMilliseconds();
-  const outcome = (status: WitnessStatus, excerpt: string): RemovalOutcome => ({
-    kind: "witness",
-    site: removal.site,
-    file: removal.file,
-    package: removal.package,
-    testSelector: removal.testSelector,
-    status,
-    durationMs: Math.round(workspace.elapsedMilliseconds() - started),
-    excerpt,
-  });
+  const outcome = (status: WitnessStatus, excerpt: string): RemovalOutcome => {
+    const fields = {
+      site: removal.site,
+      file: removal.file,
+      package: removal.package,
+      testTarget: removal.testTarget,
+      testSelector: removal.testSelector,
+      status,
+      durationMs: Math.round(workspace.elapsedMilliseconds() - started),
+      excerpt,
+    };
+    return isFaultModelRemoval(removal)
+      ? { kind: "fault_model_witness", ...fields, faultModelNote: removal.faultModelNote }
+      : { kind: "witness", ...fields };
+  };
   const path = join(workspace.root, removal.file);
   let original: string;
   try {
@@ -255,29 +215,28 @@ export function witnessRemoval(
       `anchor occurs ${applied.occurrences} times in ${removal.file}; expected exactly once`,
     );
   const command = nextestCommand(removal);
+  const identity = nextestTestIdentity(removal);
   const options = { cwd: workspace.root, env: workspace.env };
   const key = baselineKey(removal);
   let baseline = baselines.get(key);
   if (baseline === undefined) {
-    const result = workspace.runner(command, options);
-    baseline = { status: classifyBaseline(result), excerpt: outputExcerpt(result, "") };
+    baseline = classifyBaseline(workspace.runner(command, options), identity);
     baselines.set(key, baseline);
   }
-  if (baseline.status !== undefined) return outcome(baseline.status, baseline.excerpt);
+  if (baseline.status !== "passed") return outcome(baseline.status, baseline.excerpt);
   const result = runMutated(path, original, applied.mutated, removal, () =>
     workspace.runner(command, options),
   );
-  return outcome(
-    classifyRemoval(result, removal.expectedFailureSignal),
-    outputExcerpt(result, removal.expectedFailureSignal),
-  );
+  const verdict = classifyRemovalRun(result, identity, removal.expectedFailureSignal);
+  if (verdict.status !== "caught") return outcome(verdict.status, verdict.excerpt);
+  return outcome(isFaultModelRemoval(removal) ? "fault_model_proven" : "proven", verdict.excerpt);
 }
 
 /**
- * Checks a sealed site's anchor in the scratch checkout without removing it or running a test.
+ * Checks a sealed site in the scratch checkout without removing it or running a test.
  *
- * The site is `sealed_by_invariant` only while `find` occurs exactly once in `file`; a moved
- * or duplicated anchor is an `anchor_error`, as it is for a witnessed site.
+ * The site is `sealed_by_invariant` only while `find` occurs exactly once in `file` and every
+ * `sealedBy` check holds; anything else is an `anchor_error`, as it is for a witnessed site.
  */
 export function checkSealedSite(workspace: WitnessWorkspace, site: SealedSite): RemovalOutcome {
   const started = workspace.elapsedMilliseconds();
@@ -302,6 +261,8 @@ export function checkSealedSite(workspace: WitnessWorkspace, site: SealedSite): 
       "anchor_error",
       `anchor occurs ${occurrences} times in ${site.file}; expected exactly once`,
     );
+  const failures = failedSealChecks(workspace.root, site.sealedBy);
+  if (failures.length > 0) return outcome("anchor_error", failures.join("\n"));
   return outcome("sealed_by_invariant", site.rationale);
 }
 
@@ -361,18 +322,14 @@ export function discoverRemoval(
   });
   if (applied.kind === "anchor_error") return outcome("anchor_error", []);
   const command = [
-    ...nextestCommand(removal).filter(
-      (argument) =>
-        argument !== "-E" && !argument.startsWith("test(=") && argument !== "--no-tests=fail",
-    ),
+    ...nextestTargetCommand(removal),
     ...(filter === undefined ? [] : ["-E", filter]),
   ];
   const result = runMutated(path, original, applied.mutated, removal, () =>
     workspace.runner(command, { cwd: workspace.root, env: workspace.env }),
   );
-  const output = `${result.stdout}\n${result.stderr}`;
-  if (isCompileFailure(result, output)) return outcome("compile_error", []);
-  const failures = failingTests(output);
+  if (isCompileFailure(result)) return outcome("compile_error", []);
+  const failures = failingTests(`${result.stdout}\n${result.stderr}`);
   return outcome(failures.length === 0 ? "uncaught" : "caught", failures);
 }
 

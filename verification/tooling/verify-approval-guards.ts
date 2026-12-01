@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import {
+  isFaultModelRemoval,
   isSealedSite,
   loadGuardManifest,
   missingGuardIds,
@@ -11,7 +12,14 @@ import {
   type GuardManifest,
   type GuardRemoval,
 } from "./approval-guard-manifest.ts";
-import { prepareScratch, verifyScratchUnchanged } from "./approval-guard-scratch.ts";
+import { acquireRunLocks, isProcessAlive } from "./approval-guard-run-lock.ts";
+import {
+  prepareScratch,
+  scratchTargetDirectory,
+  verifyScratchUnchanged,
+  type ScratchCheckout,
+} from "./approval-guard-scratch.ts";
+import { describeSealCheck } from "./approval-guard-seal-checks.ts";
 import {
   discoverRemoval,
   settledStatuses,
@@ -22,6 +30,7 @@ import {
   type GroupOutcome,
   type RemovalOutcome,
   type WitnessStatus,
+  type WitnessWorkspace,
 } from "./approval-guard-witness.ts";
 import { runProcess, type CommandRunner } from "./process-command.ts";
 
@@ -29,10 +38,15 @@ const usage = `Usage: node verification/tooling/verify-approval-guards.ts
   (--list | --all | --guard G01,G02) [--discover [--discover-filter <nextest expression>]]
   [--receipt <path>] [--scratch-root <path>] [--target-dir <path>] [--manifest <path>]
 
-Removes each approval guard site in turn in a scratch worktree and proves its named test
-fails with the expected counterexample. A sealed site is not removed: its anchor is checked
-and it is recorded as sealed_by_invariant, never as proven. Exits 0 only when every selected
-site is proven or sealed_by_invariant.
+Removes each approval guard site in turn in a scratch worktree and proves its named test,
+run alone, fails with the expected counterexample in that test's own failure output. A
+fault-model witness proves the same under its declared fault and is recorded as
+fault_model_proven. A sealed site is not removed: its anchor and every sealedBy check are
+checked and it is recorded as sealed_by_invariant, never as proven. Exits 0 only when every
+selected site is proven, fault_model_proven or sealed_by_invariant.
+A run holds an exclusive lock on its scratch root (and on a --target-dir outside it), only
+refreshes a scratch worktree it created, and refuses a build directory shared with the live
+checkout's target.
 --discover instead runs each removal against its whole test target and lists the tests
 that fail, to choose a witness; it proves nothing, skips sealed sites and always exits 0.`;
 
@@ -136,14 +150,17 @@ export function buildReceipt(
   };
 }
 
+function describeSite(site: GuardGroup["removals"][number]): string {
+  if (isSealedSite(site))
+    return `  ${site.site}: ${site.file} sealed by ${site.sealedBy.map(describeSealCheck).join(", ")}`;
+  const faultModel = isFaultModelRemoval(site) ? " (fault model)" : "";
+  return `  ${site.site}: ${site.file} -> ${site.package}::${site.testSelector}${faultModel}`;
+}
+
 export function listGuards(manifest: GuardManifest): string {
   const lines = manifest.guards.flatMap((guard) => [
     `${guard.id} ${guard.title}`,
-    ...guard.removals.map((site) =>
-      isSealedSite(site)
-        ? `  ${site.site}: ${site.file} sealed by ${site.sealedBy.join(", ")}`
-        : `  ${site.site}: ${site.file} -> ${site.package}::${site.testSelector}`,
-    ),
+    ...guard.removals.map(describeSite),
   ]);
   const missing = missingGuardIds(manifest);
   lines.push(
@@ -166,28 +183,110 @@ function describeDiscovery(id: string, outcome: DiscoveryOutcome): string {
 }
 
 /**
- * The scratch checkout builds in its own `target` unless a directory is named.
- *
- * Cargo names workspace-crate artifacts by workspace-relative paths and checks freshness by
- * source mtime, so a target shared with the live checkout would let a later live build reuse
- * an artifact compiled with a guard removed.
+ * The scratch build always names its build directory, which `scratchTargetDirectory` has
+ * already checked is not shared with the live checkout; an inherited one is never used.
  */
 export function cargoEnvironment(
   baseEnvironment: NodeJS.ProcessEnv,
-  targetDirectory: string | undefined,
+  targetDirectory: string,
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...baseEnvironment };
-  delete env.CARGO_TARGET_DIR;
-  if (targetDirectory !== undefined) env.CARGO_TARGET_DIR = targetDirectory;
+  const env: NodeJS.ProcessEnv = { ...baseEnvironment, CARGO_TARGET_DIR: targetDirectory };
   delete env.CC;
   delete env.CXX;
   return env;
+}
+
+/** The run's one wall clock; it only stamps the run lock. */
+export type RunClock = () => Date;
+
+const systemClock: RunClock = () => new Date();
+
+function writeJson(path: string, value: unknown): void {
+  mkdirSync(dirname(resolve(path)), { recursive: true });
+  writeFileSync(resolve(path), `${JSON.stringify(value, null, 2)}\n`);
+}
+
+function discoverGuards(
+  workspace: WitnessWorkspace,
+  guards: readonly GuardGroup[],
+  filter: string | undefined,
+): { id: string; outcome: DiscoveryOutcome }[] {
+  const witnessed = guards.flatMap((guard) =>
+    guard.removals
+      .filter((site): site is GuardRemoval => !isSealedSite(site))
+      .map((removal) => ({ id: guard.id, removal })),
+  );
+  return witnessed.map(({ id, removal }) => {
+    const outcome = discoverRemoval(workspace, removal, filter);
+    console.log(describeDiscovery(id, outcome));
+    return { id, outcome };
+  });
+}
+
+function witnessGuards(workspace: WitnessWorkspace, guards: readonly GuardGroup[]): GroupOutcome[] {
+  const baselines = new Map<string, Baseline>();
+  return guards.map((guard) =>
+    witnessGroup(workspace, guard, baselines, (group, outcome) =>
+      console.log(describe(group, outcome)),
+    ),
+  );
+}
+
+/** Runs the selected guards in the scratch checkout, then proves the checkout unchanged. */
+function runInScratch(
+  options: GuardRunOptions,
+  repositoryRoot: string,
+  manifestPath: string,
+  guards: readonly GuardGroup[],
+  scratch: { readonly checkout: ScratchCheckout; readonly workspace: WitnessWorkspace },
+): number {
+  const { checkout, workspace } = scratch;
+  if (options.mode === "discover") {
+    let discoveries: { id: string; outcome: DiscoveryOutcome }[];
+    try {
+      discoveries = discoverGuards(workspace, guards, options.discoverFilter);
+    } finally {
+      verifyScratchUnchanged(workspace.runner, checkout);
+    }
+    if (options.receiptPath !== undefined) writeJson(options.receiptPath, discoveries);
+    return 0;
+  }
+  let outcomes: GroupOutcome[];
+  try {
+    outcomes = witnessGuards(workspace, guards);
+  } finally {
+    verifyScratchUnchanged(workspace.runner, checkout);
+  }
+  const receipt = buildReceipt(
+    {
+      sourceCommit: checkout.sourceCommit,
+      overlayPaths: checkout.overlayPaths,
+      manifest: isAbsolute(manifestPath) ? relative(repositoryRoot, manifestPath) : manifestPath,
+      selection: options.selection.kind === "all" ? "all" : options.selection.ids,
+    },
+    outcomes,
+  );
+  if (options.receiptPath !== undefined) writeJson(options.receiptPath, receipt);
+  console.log(`groups: ${JSON.stringify(receipt.groupCounts)}`);
+  console.log(`removals: ${JSON.stringify(receipt.removalCounts)}`);
+  return runExitCode(outcomes);
+}
+
+/** The lock files a run holds: its scratch root, and a build directory outside it. */
+function runLockPaths(scratchRoot: string, targetDirectory: string): string[] {
+  const paths = [join(scratchRoot, "run.lock")];
+  if (relative(scratchRoot, targetDirectory).startsWith("..")) {
+    mkdirSync(targetDirectory, { recursive: true });
+    paths.push(join(targetDirectory, ".approval-guard-run.lock"));
+  }
+  return paths;
 }
 
 export function runGuards(
   options: GuardRunOptions,
   repositoryRoot: string,
   runner: CommandRunner = runProcess,
+  clock: RunClock = systemClock,
 ): number {
   const manifestPath =
     options.manifestPath ??
@@ -198,70 +297,33 @@ export function runGuards(
     return 0;
   }
   const guards = selectGuards(manifest, options.selection);
-  const scratchRoot = options.scratchRoot ?? join(repositoryRoot, "target/guard-witness");
-  const scratch = prepareScratch(runner, repositoryRoot, resolve(scratchRoot));
-  const workspace = {
-    root: scratch.root,
-    runner,
-    env: cargoEnvironment(
-      process.env,
-      options.targetDirectory === undefined ? undefined : resolve(options.targetDirectory),
-    ),
-    elapsedMilliseconds: () => performance.now(),
-  };
-  if (options.mode === "discover") {
-    const discoveries: { id: string; outcome: DiscoveryOutcome }[] = [];
-    const witnessed = guards.flatMap((guard) =>
-      guard.removals
-        .filter((site): site is GuardRemoval => !isSealedSite(site))
-        .map((removal) => ({ id: guard.id, removal })),
-    );
-    try {
-      for (const { id, removal } of witnessed) {
-        const outcome = discoverRemoval(workspace, removal, options.discoverFilter);
-        discoveries.push({ id, outcome });
-        console.log(describeDiscovery(id, outcome));
-      }
-    } finally {
-      verifyScratchUnchanged(runner, scratch);
-    }
-    if (options.receiptPath !== undefined) {
-      mkdirSync(dirname(resolve(options.receiptPath)), { recursive: true });
-      writeFileSync(resolve(options.receiptPath), `${JSON.stringify(discoveries, null, 2)}\n`);
-    }
-    return 0;
-  }
-  const baselines = new Map<string, Baseline>();
-  const outcomes: GroupOutcome[] = [];
-  try {
-    for (const guard of guards)
-      outcomes.push(
-        witnessGroup(workspace, guard, baselines, (group, outcome) =>
-          console.log(describe(group, outcome)),
-        ),
-      );
-  } finally {
-    verifyScratchUnchanged(runner, scratch);
-  }
-  const receipt = buildReceipt(
-    {
-      sourceCommit: scratch.sourceCommit,
-      overlayPaths: scratch.overlayPaths,
-      manifest: isAbsolute(manifestPath) ? relative(repositoryRoot, manifestPath) : manifestPath,
-      selection: options.selection.kind === "all" ? "all" : options.selection.ids,
-    },
-    outcomes,
+  const scratchRoot = resolve(options.scratchRoot ?? join(repositoryRoot, "target/guard-witness"));
+  const targetDirectory = scratchTargetDirectory(
+    repositoryRoot,
+    scratchRoot,
+    options.targetDirectory,
   );
-  if (options.receiptPath !== undefined) {
-    mkdirSync(dirname(resolve(options.receiptPath)), { recursive: true });
-    writeFileSync(resolve(options.receiptPath), `${JSON.stringify(receipt, null, 2)}\n`);
+  mkdirSync(scratchRoot, { recursive: true });
+  const release = acquireRunLocks(runLockPaths(scratchRoot, targetDirectory), {
+    pid: process.pid,
+    now: clock,
+    isProcessAlive,
+  });
+  try {
+    const checkout = prepareScratch(runner, repositoryRoot, scratchRoot);
+    const workspace: WitnessWorkspace = {
+      root: checkout.root,
+      runner,
+      env: cargoEnvironment(process.env, targetDirectory),
+      elapsedMilliseconds: () => performance.now(),
+    };
+    return runInScratch(options, repositoryRoot, manifestPath, guards, { checkout, workspace });
+  } finally {
+    release();
   }
-  console.log(`groups: ${JSON.stringify(receipt.groupCounts)}`);
-  console.log(`removals: ${JSON.stringify(receipt.removalCounts)}`);
-  return runExitCode(outcomes);
 }
 
-/** 0 only when every group and every site is proven or sealed_by_invariant. */
+/** 0 only when every group and every site is proven, fault_model_proven or sealed_by_invariant. */
 export function runExitCode(outcomes: readonly GroupOutcome[]): number {
   return outcomes.every(
     (group) =>

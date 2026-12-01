@@ -9,18 +9,20 @@ import {
   guardGroupId,
   parseGuardManifest,
   selectGuards,
-  type GuardRemoval,
+  type FaultModelRemoval,
   type SealedSite,
+  type WitnessedRemoval,
 } from "./approval-guard-manifest.ts";
+import { acquireRunLock, isProcessAlive } from "./approval-guard-run-lock.ts";
 import {
   parsePorcelainStatus,
   prepareScratch,
+  scratchOwnerMarkerName,
+  scratchTargetDirectory,
   verifyScratchUnchanged,
 } from "./approval-guard-scratch.ts";
 import {
   checkSealedSite,
-  classifyBaseline,
-  classifyRemoval,
   discoverRemoval,
   failingTests,
   groupStatus,
@@ -37,11 +39,15 @@ import {
   cargoEnvironment,
   parseArguments,
   runExitCode,
+  runGuards,
+  type GuardRunOptions,
 } from "./verify-approval-guards.ts";
 
 const guardedSource = "fn admit(organization: u8) -> bool {\n    organization == 1\n}\n";
+const selector = "scope::other_organization_is_refused";
+const identity = `fleet-approvals::integration ${selector}`;
 
-function removal(overrides: Partial<GuardRemoval> = {}): GuardRemoval {
+function removal(overrides: Partial<WitnessedRemoval> = {}): WitnessedRemoval {
   return {
     site: "organization check",
     file: "src/guard.rs",
@@ -49,8 +55,17 @@ function removal(overrides: Partial<GuardRemoval> = {}): GuardRemoval {
     replace: "true",
     package: "fleet-approvals",
     testTarget: "integration",
-    testSelector: "scope::other_organization_is_refused",
+    testSelector: selector,
     expectedFailureSignal: "RunNotRegistered",
+    ...overrides,
+  };
+}
+
+function faultModel(overrides: Partial<FaultModelRemoval> = {}): FaultModelRemoval {
+  return {
+    ...removal({ site: "stale-read dedup" }),
+    kind: "fault_model_witness",
+    faultModelNote: "only a store that cannot read its own writes reaches this guard",
     ...overrides,
   };
 }
@@ -61,31 +76,47 @@ function sealed(overrides: Partial<SealedSite> = {}): SealedSite {
     site: "admitted organization",
     file: "src/guard.rs",
     find: "fn admit(organization: u8) -> bool",
-    sealedBy: ["src/admission.rs:10-14"],
+    sealedBy: [{ file: "src/guard.rs", find: "organization == 1" }],
     rationale: "admission already refuses every other organization",
     ...overrides,
   };
 }
 
-const passed: CommandResult = {
-  status: 0,
-  stdout: "        PASS [   0.1s] fleet-approvals::integration scope::x\n",
-  stderr: "     Summary [   0.1s] 1 test run: 1 passed, 0 skipped\n",
-};
+/** One nextest report in the form cargo-nextest 0.9.150 prints it. */
+function report(
+  results: readonly { readonly result: string; readonly name?: string; readonly stderr?: string }[],
+  passed: number,
+): string {
+  const blocks = results.map(({ result, name = identity, stderr }) =>
+    [
+      `        ${result} [   0.100s] ${name}`,
+      ...(stderr === undefined
+        ? []
+        : ["  stderr ───", "", ...stderr.split("\n").map((l) => `    ${l}`), ""]),
+    ].join("\n"),
+  );
+  const run = results.length;
+  return [
+    "────────────",
+    `    Starting ${run} test${run === 1 ? "" : "s"} across 1 binary (40 tests skipped)`,
+    ...blocks,
+    "────────────",
+    `     Summary [   0.200s] ${run} test${run === 1 ? "" : "s"} run: ${passed} passed, 40 skipped`,
+  ].join("\n");
+}
+
+const passed: CommandResult = { status: 0, stdout: "", stderr: report([{ result: "PASS" }], 1) };
+
+const panic = (message: string) =>
+  `thread '${selector}' (8123) panicked at tests/scope.rs:9:5:\n${message}`;
 
 const failedWithSignal: CommandResult = {
   status: 100,
-  stdout: "        FAIL [   0.1s] fleet-approvals::integration scope::x\n",
-  stderr:
-    "thread 'scope::x' panicked at tests/scope.rs:9:5:\nexpected RunNotRegistered, got Registered\n" +
-    "     Summary [   0.1s] 1 test run: 0 passed, 1 failed, 0 skipped\n",
-};
-
-const compileFailure: CommandResult = {
-  status: 101,
   stdout: "",
-  stderr:
-    "error[E0308]: mismatched types RunNotRegistered\nerror: could not compile `fleet-approvals`\n",
+  stderr: report(
+    [{ result: "FAIL", stderr: panic("expected RunNotRegistered, got Registered") }],
+    0,
+  ),
 };
 
 const zeroMatch: CommandResult = { status: 4, stdout: "", stderr: "error: no tests to run\n" };
@@ -109,9 +140,14 @@ function scriptedRunner(root: string, answers: readonly (CommandResult | Error)[
   return { runner, calls };
 }
 
+function temporaryDirectory(context: TestContext, prefix: string): string {
+  const path = mkdtempSync(join(tmpdir(), prefix));
+  context.after(() => rmSync(path, { recursive: true, force: true }));
+  return path;
+}
+
 function workspaceFixture(context: TestContext, source: string = guardedSource): string {
-  const root = mkdtempSync(join(tmpdir(), "guard-witness-"));
-  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = temporaryDirectory(context, "guard-witness-");
   mkdirSync(join(root, "src"));
   writeFileSync(join(root, "src/guard.rs"), source);
   return root;
@@ -131,6 +167,24 @@ function completeManifest(): unknown {
       removals: [removal()],
     })),
   };
+}
+
+function witnessed(status: RemovalOutcome["status"]): RemovalOutcome {
+  return {
+    kind: "witness",
+    site: status,
+    file: "src/guard.rs",
+    package: "fleet-approvals",
+    testTarget: "integration",
+    testSelector: "scope::x",
+    status,
+    durationMs: 5,
+    excerpt: "",
+  };
+}
+
+function group(removals: RemovalOutcome[]) {
+  return { id: "G01", title: "g", status: groupStatus(removals), removals };
 }
 
 test("manifest validation refuses duplicates, disorder, unchanged anchors and unknown fields", () => {
@@ -231,37 +285,93 @@ test("a selector that matches no test is zero_match, at baseline or after remova
   assert.equal(atBaseline.calls.length, 1);
   assert.equal(removalOutcome.status, "zero_match");
   assert.ok(atBaseline.calls[0]!.command.includes("--no-tests=fail"));
-  assert.ok(atBaseline.calls[0]!.command.includes("test(=scope::other_organization_is_refused)"));
+  assert.ok(
+    atBaseline.calls[0]!.command.includes(
+      `binary_id(=fleet-approvals::integration) & test(=${selector})`,
+    ),
+  );
 });
 
-test("only a compiled, failing run carrying the expected signal is proven", () => {
+test("only a compiled run failing the sole named test with its own signal is proven", (context) => {
   // Arrange
-  const passedAfterRemoval = passed;
+  const root = workspaceFixture(context);
   const unrelatedFailure: CommandResult = {
     ...failedWithSignal,
     stderr: failedWithSignal.stderr.replace("RunNotRegistered", "connection reset"),
   };
+  const compileFailure: CommandResult = {
+    status: 101,
+    stdout: "",
+    stderr: "error[E0308]: RunNotRegistered\nerror: could not compile `fleet-approvals`\n",
+  };
+  const answers = [failedWithSignal, unrelatedFailure, passed, compileFailure];
+  const scripted = scriptedRunner(root, [passed, ...answers]);
+  const baselines = new Map<string, Baseline>();
 
   // Act
-  const statuses = [
-    classifyRemoval(failedWithSignal, "RunNotRegistered"),
-    classifyRemoval(unrelatedFailure, "RunNotRegistered"),
-    classifyRemoval(passedAfterRemoval, "RunNotRegistered"),
-    classifyRemoval(compileFailure, "RunNotRegistered"),
-    classifyRemoval({ status: 100, stdout: "", stderr: "" }, "RunNotRegistered"),
-  ];
+  const statuses = answers.map(
+    () => witnessRemoval(workspace(root, scripted.runner), removal(), baselines).status,
+  );
 
   // Assert
-  assert.deepEqual(statuses, [
-    "proven",
-    "wrong_signal",
-    "failed_to_catch",
-    "compile_error",
-    "runner_error",
-  ]);
-  assert.equal(classifyBaseline(passed), undefined);
-  assert.equal(classifyBaseline(failedWithSignal), "baseline_failed");
-  assert.equal(classifyBaseline(compileFailure), "compile_error");
+  assert.deepEqual(statuses, ["proven", "wrong_signal", "failed_to_catch", "compile_error"]);
+  assert.equal(scripted.calls.length, 5);
+});
+
+test("Sol probe: a connection reset with the signal only in unrelated output is wrong_signal and fails the run", (context) => {
+  // Arrange: the sole named test fails with a connection reset; the expected signal is
+  // printed elsewhere on stdout and after the summary, never in that test's failure output.
+  const root = workspaceFixture(context);
+  const failure: CommandResult = {
+    status: 100,
+    stdout: "RunNotRegistered appeared in an unrelated line\n",
+    stderr: `${report([{ result: "FAIL", stderr: panic("connection reset by peer") }], 0)}\nRunNotRegistered\n`,
+  };
+  const scripted = scriptedRunner(root, [passed, failure]);
+
+  // Act
+  const outcome = witnessRemoval(workspace(root, scripted.runner), removal(), new Map());
+
+  // Assert
+  assert.equal(outcome.status, "wrong_signal");
+  assert.match(outcome.excerpt, /connection reset by peer/);
+  assert.equal(runExitCode([group([outcome])]), 1);
+});
+
+test("Sol probe: a two-test baseline or a two-test mutation fails loudly and fails the run", (context) => {
+  // Arrange
+  const root = workspaceFixture(context);
+  const other = "fleet-approvals::integration scope::other_organization_is_refused_twice";
+  const twoPassing: CommandResult = {
+    status: 0,
+    stdout: "",
+    stderr: report([{ result: "PASS" }, { result: "PASS", name: other }], 2),
+  };
+  const twoFailing: CommandResult = {
+    status: 100,
+    stdout: "",
+    stderr: report(
+      [
+        { result: "FAIL", stderr: panic("RunNotRegistered") },
+        { result: "FAIL", name: other, stderr: "RunNotRegistered" },
+      ],
+      0,
+    ),
+  };
+  const atBaseline = scriptedRunner(root, [twoPassing]);
+  const afterRemoval = scriptedRunner(root, [passed, twoFailing]);
+
+  // Act
+  const baseline = witnessRemoval(workspace(root, atBaseline.runner), removal(), new Map());
+  const mutation = witnessRemoval(workspace(root, afterRemoval.runner), removal(), new Map());
+
+  // Assert
+  assert.equal(baseline.status, "multiple_matches");
+  assert.equal(atBaseline.calls.length, 1);
+  assert.equal(mutation.status, "multiple_matches");
+  assert.match(mutation.excerpt, /2 tests ran/);
+  assert.equal(runExitCode([group([baseline])]), 1);
+  assert.equal(runExitCode([group([mutation])]), 1);
 });
 
 test("the mutation is applied for the run and restored afterwards, even when the run throws", (context) => {
@@ -299,30 +409,20 @@ test("a baseline runs once per named test and a failing baseline blocks the remo
   const broken = scriptedRunner(root, [failedWithSignal]);
 
   // Act
-  const group = witnessGroup(workspace(root, scripted.runner), guard, baselines);
+  const outcome = witnessGroup(workspace(root, scripted.runner), guard, baselines);
   const blocked = witnessRemoval(workspace(root, broken.runner), removal(), new Map());
 
   // Assert
   assert.equal(scripted.calls.length, 3);
-  assert.equal(group.status, "proven");
+  assert.equal(outcome.status, "proven");
   assert.equal(blocked.status, "baseline_failed");
   assert.equal(broken.calls.length, 1);
 });
 
 test("the receipt counts groups by their most severe removal", () => {
   // Arrange
-  const outcome = (status: RemovalOutcome["status"]): RemovalOutcome => ({
-    kind: "witness",
-    site: status,
-    file: "src/guard.rs",
-    package: "fleet-approvals",
-    testSelector: "scope::x",
-    status,
-    durationMs: 5,
-    excerpt: "",
-  });
-  const proven = [outcome("proven"), outcome("proven")];
-  const mixed = [outcome("proven"), outcome("failed_to_catch"), outcome("compile_error")];
+  const proven = [witnessed("proven"), witnessed("proven")];
+  const mixed = [witnessed("proven"), witnessed("failed_to_catch"), witnessed("compile_error")];
 
   // Act
   const receipt = buildReceipt(
@@ -342,12 +442,21 @@ test("the receipt counts groups by their most severe removal", () => {
   assert.equal(receipt.guards[1]!.status, "compile_error");
 });
 
-test("a sealed site needs its anchors and rationale and takes no removal fields", () => {
+test("a sealed site needs structured seal checks and a rationale and takes no removal fields", () => {
   // Arrange
   const withSealed = completeManifest() as { guards: Record<string, unknown>[] };
-  withSealed.guards[0] = { id: "G01", title: "x", removals: [sealed(), removal()] };
+  const directoryCount = { directory: "src", pattern: "admit(", expectedCount: 2 };
+  withSealed.guards[0] = {
+    id: "G01",
+    title: "x",
+    removals: [sealed({ sealedBy: [directoryCount, ...sealed().sealedBy] }), removal()],
+  };
   const variants = [
     { ...sealed(), sealedBy: [] },
+    { ...sealed(), sealedBy: ["src/admission.rs:10-14"] },
+    { ...sealed(), sealedBy: [{ file: "src/a.rs" }] },
+    { ...sealed(), sealedBy: [{ ...directoryCount, expectedCount: 0 }] },
+    { ...sealed(), sealedBy: [{ ...directoryCount, lines: "1-2" }] },
     { ...sealed(), rationale: "" },
     { ...sealed(), replace: "true" },
     { kind: "sealed", site: "s", file: "f", find: "x", rationale: "r" },
@@ -372,24 +481,24 @@ test("a sealed site is sealed_by_invariant, runs no test and is counted apart fr
   const guard = { id: "G01", title: "sealed and witnessed", removals: [sealed(), removal()] };
 
   // Act
-  const group = witnessGroup(workspace(root, scripted.runner), guard, new Map());
+  const outcome = witnessGroup(workspace(root, scripted.runner), guard, new Map());
   const receipt = buildReceipt(
     { sourceCommit: "abc", overlayPaths: [], manifest: "m.json", selection: ["G01"] },
-    [group],
+    [outcome],
   );
 
   // Assert
   assert.deepEqual(
-    group.removals.map((outcome) => outcome.status),
+    outcome.removals.map((removed) => removed.status),
     ["sealed_by_invariant", "proven"],
   );
-  assert.equal(group.status, "sealed_by_invariant");
+  assert.equal(outcome.status, "sealed_by_invariant");
   assert.equal(scripted.calls.length, 2);
   assert.equal(receipt.groupCounts.sealed_by_invariant, 1);
   assert.equal(receipt.groupCounts.proven, 0);
   assert.equal(receipt.removalCounts.sealed_by_invariant, 1);
   assert.equal(receipt.removalCounts.proven, 1);
-  assert.equal(runExitCode([group]), 0);
+  assert.equal(runExitCode([outcome]), 0);
 });
 
 test("a sealed site whose anchor is missing or repeated is an anchor_error", (context) => {
@@ -402,12 +511,6 @@ test("a sealed site whose anchor is missing or repeated is an anchor_error", (co
   const repeated = check(sealed());
   const moved = check(sealed({ find: "fn refuse(" }));
   const missing = check(sealed({ file: "src/missing.rs" }));
-  const group = {
-    id: "G01",
-    title: "moved",
-    status: groupStatus([repeated]),
-    removals: [repeated],
-  };
 
   // Assert
   assert.equal(repeated.status, "anchor_error");
@@ -416,49 +519,127 @@ test("a sealed site whose anchor is missing or repeated is an anchor_error", (co
   assert.match(moved.excerpt, /occurs 0 times/);
   assert.equal(missing.status, "anchor_error");
   assert.equal(scripted.calls.length, 0);
-  assert.equal(runExitCode([group]), 1);
+  assert.equal(runExitCode([group([repeated])]), 1);
 });
 
-test("a run with any unproven witness fails, whatever its sealed sites", () => {
+test("Sol probe: a seal whose supporting file is missing or whose caller count changed is an anchor_error", (context) => {
+  // Arrange: three callers of retire( across two .rs files, and one in a non-Rust file.
+  const root = workspaceFixture(context);
+  mkdirSync(join(root, "src/store"));
+  writeFileSync(join(root, "src/store/run.rs"), "self.retire(a);\nself.retire(b);\n");
+  writeFileSync(join(root, "src/session.rs"), "self.retire(c);\n");
+  writeFileSync(join(root, "src/notes.md"), "self.retire(d);\n");
+  const callers = { directory: "src", pattern: "self.retire(", expectedCount: 3 };
+  const check = (sealedBy: SealedSite["sealedBy"]) =>
+    checkSealedSite(workspace(root, scriptedRunner(root, []).runner), sealed({ sealedBy }));
+
+  // Act
+  const holding = check([callers, { file: "src/session.rs", find: "self.retire(c)" }]);
+  const missingFile = check([{ file: "src/no_such_support.rs", find: "self.retire(" }]);
+  const movedAnchor = check([{ file: "src/session.rs", find: "self.retire(z)" }]);
+  const newCaller = check([{ ...callers, expectedCount: 2 }]);
+  const missingDirectory = check([{ ...callers, directory: "src/gone" }]);
+
+  // Assert
+  assert.equal(holding.status, "sealed_by_invariant");
+  assert.equal(missingFile.status, "anchor_error");
+  assert.match(missingFile.excerpt, /sealedBy src\/no_such_support\.rs is missing/);
+  assert.equal(movedAnchor.status, "anchor_error");
+  assert.match(movedAnchor.excerpt, /occurs 0 times in src\/session\.rs/);
+  assert.equal(newCaller.status, "anchor_error");
+  assert.match(
+    newCaller.excerpt,
+    /occurs 3 times .*src\/session\.rs 1, src\/store\/run\.rs 2.*expected 2/,
+  );
+  assert.equal(missingDirectory.status, "anchor_error");
+  assert.equal(runExitCode([group([missingFile])]), 1);
+  assert.equal(runExitCode([group([newCaller])]), 1);
+});
+
+test("a fault-model witness needs its note and is never read as an ordinary witness", () => {
   // Arrange
-  const outcome = (status: RemovalOutcome["status"]): RemovalOutcome => ({
-    kind: "witness",
-    site: status,
-    file: "src/guard.rs",
-    package: "fleet-approvals",
-    testSelector: "scope::x",
-    status,
-    durationMs: 5,
-    excerpt: "",
+  const withFaultModel = completeManifest() as { guards: Record<string, unknown>[] };
+  withFaultModel.guards[0] = { id: "G01", title: "x", removals: [faultModel(), removal()] };
+  const variants = [
+    { ...faultModel(), faultModelNote: "" },
+    { ...removal(), kind: "fault_model_witness" },
+    { ...removal(), faultModelNote: "a note on an ordinary witness" },
+  ].map((site) => {
+    const manifest = structuredClone(withFaultModel);
+    manifest.guards[0] = { id: "G01", title: "x", removals: [site] };
+    return manifest;
   });
+
+  // Act
+  const parsed = parseGuardManifest(withFaultModel);
+
+  // Assert
+  assert.equal(parsed.guards[0]!.removals[0]!.kind, "fault_model_witness");
+  for (const manifest of variants) assert.throws(() => parseGuardManifest(manifest));
+});
+
+test("a fault-model witness is fault_model_proven, counted apart from proven, and keeps its note", (context) => {
+  // Arrange
+  const root = workspaceFixture(context);
+  const scripted = scriptedRunner(root, [passed, failedWithSignal, failedWithSignal]);
+  const guard = { id: "G58", title: "expire once", removals: [removal(), faultModel()] };
+
+  // Act
+  const outcome = witnessGroup(workspace(root, scripted.runner), guard, new Map());
+  const receipt = buildReceipt(
+    { sourceCommit: "abc", overlayPaths: [], manifest: "m.json", selection: ["G58"] },
+    [outcome],
+  );
+  const written = JSON.parse(JSON.stringify(receipt)) as typeof receipt;
+
+  // Assert
+  assert.deepEqual(
+    outcome.removals.map((removed) => [removed.kind, removed.status]),
+    [
+      ["witness", "proven"],
+      ["fault_model_witness", "fault_model_proven"],
+    ],
+  );
+  assert.equal(outcome.status, "fault_model_proven");
+  assert.deepEqual(
+    [receipt.removalCounts.proven, receipt.removalCounts.fault_model_proven],
+    [1, 1],
+  );
+  assert.deepEqual([receipt.groupCounts.proven, receipt.groupCounts.fault_model_proven], [0, 1]);
+  const kept = written.guards[0]!.removals[1]!;
+  assert.equal(
+    kept.kind === "fault_model_witness" && kept.faultModelNote,
+    faultModel().faultModelNote,
+  );
+  assert.equal(runExitCode([outcome]), 0);
+});
+
+test("a run with any unsettled site fails, whatever its sealed or fault-model sites", () => {
+  // Arrange
   const sealedOutcome: RemovalOutcome = {
     kind: "sealed",
     site: "sealed",
     file: "src/guard.rs",
-    sealedBy: ["src/admission.rs:10"],
+    sealedBy: [{ file: "src/admission.rs", find: "admit" }],
     status: "sealed_by_invariant",
     durationMs: 0,
     excerpt: "",
   };
-  const group = (removals: RemovalOutcome[]) => ({
-    id: "G01",
-    title: "g",
-    status: groupStatus(removals),
-    removals,
-  });
 
   // Act
   const exits = [
-    runExitCode([group([sealedOutcome, outcome("proven")])]),
-    runExitCode([group([sealedOutcome, outcome("zero_match")])]),
-    runExitCode([group([outcome("proven"), outcome("failed_to_catch")])]),
-    runExitCode([group([outcome("wrong_signal")])]),
-    runExitCode([group([outcome("proven")]), group([outcome("baseline_failed")])]),
+    runExitCode([group([sealedOutcome, witnessed("proven")])]),
+    runExitCode([group([witnessed("fault_model_proven"), witnessed("proven")])]),
+    runExitCode([group([sealedOutcome, witnessed("zero_match")])]),
+    runExitCode([group([witnessed("proven"), witnessed("failed_to_catch")])]),
+    runExitCode([group([witnessed("wrong_signal")])]),
+    runExitCode([group([witnessed("multiple_matches")])]),
+    runExitCode([group([witnessed("proven")]), group([witnessed("baseline_failed")])]),
   ];
 
   // Assert
-  assert.deepEqual(exits, [0, 1, 1, 1, 1]);
-  assert.equal(groupStatus([sealedOutcome, outcome("zero_match")]), "zero_match");
+  assert.deepEqual(exits, [0, 0, 1, 1, 1, 1, 1]);
+  assert.equal(groupStatus([sealedOutcome, witnessed("zero_match")]), "zero_match");
 });
 
 test("arguments choose exactly one mode and keep their values", () => {
@@ -503,7 +684,7 @@ test("discovery lists each failing test once with the lines after its panic", (c
     },
   ]);
   assert.equal(scripted.calls[0]!.source, guardedSource.replace("organization == 1", "true"));
-  assert.ok(!scripted.calls[0]!.command.some((argument) => argument.startsWith("test(=")));
+  assert.ok(!scripted.calls[0]!.command.some((argument) => argument.includes("test(=")));
   assert.equal(readFileSync(join(root, "src/guard.rs"), "utf8"), guardedSource);
   assert.deepEqual(failingTests("        PASS [   0.1s] (1/1) p::integration x\n"), []);
   assert.equal(parseArguments(["--guard", "G01", "--discover"]).mode, "discover");
@@ -535,22 +716,125 @@ test("a discovery filter narrows the run and is refused outside discovery", (con
   );
 });
 
-test("the scratch build never inherits the live target directory or the C compilers", () => {
+test("the scratch build always names its checked directory and never inherits the C compilers", () => {
   // Arrange
   const live = { CARGO_TARGET_DIR: "/live/target", CC: "cc", CXX: "c++", PATH: "/bin" };
 
   // Act
-  const scratchOwned = cargoEnvironment(live, undefined);
-  const named = cargoEnvironment(live, "/named/target");
+  const env = cargoEnvironment(live, "/scratch/worktree/target");
 
   // Assert
-  assert.equal(scratchOwned.CARGO_TARGET_DIR, undefined);
-  assert.equal(named.CARGO_TARGET_DIR, "/named/target");
-  for (const env of [scratchOwned, named]) {
-    assert.equal(env.CC, undefined);
-    assert.equal(env.CXX, undefined);
-    assert.equal(env.PATH, "/bin");
-  }
+  assert.equal(env.CARGO_TARGET_DIR, "/scratch/worktree/target");
+  assert.equal(env.CC, undefined);
+  assert.equal(env.CXX, undefined);
+  assert.equal(env.PATH, "/bin");
+});
+
+test("a build directory that is, holds or sits beside the live target is refused", (context) => {
+  // Arrange
+  const repository = temporaryDirectory(context, "guard-witness-repo-");
+  const scratchRoot = join(repository, "target/guard-witness");
+  const elsewhere = temporaryDirectory(context, "guard-witness-build-");
+  const target = (requested?: string) => scratchTargetDirectory(repository, scratchRoot, requested);
+
+  // Act
+  const defaultTarget = target();
+  const outside = target(elsewhere);
+
+  // Assert
+  assert.equal(defaultTarget, join(scratchRoot, "worktree/target"));
+  assert.equal(outside, elsewhere);
+  assert.throws(() => target(join(repository, "target")), /is or contains the live/);
+  assert.throws(() => target(repository), /is or contains the live/);
+  assert.throws(() => target(join(repository, "target/debug")), /inside the live .*debug/);
+  assert.throws(() => target(join(repository, "target/debug/deps")), /inside the live .*debug/);
+  assert.throws(() => target(join(repository, "target/other")), /outside the scratch root/);
+  assert.throws(() => target(scratchRoot), /outside the scratch root/);
+});
+
+/** A manifest file naming one witnessed guard, for runs that must refuse before testing. */
+function oneGuardRun(
+  context: TestContext,
+  overrides: (repository: string) => Partial<GuardRunOptions> = () => ({}),
+) {
+  const repository = temporaryDirectory(context, "guard-witness-repo-");
+  const manifestPath = join(repository, "manifest.json");
+  writeFileSync(
+    manifestPath,
+    JSON.stringify({ guardMap: "m", guards: [{ id: "G01", title: "x", removals: [removal()] }] }),
+  );
+  const calls: (readonly string[])[] = [];
+  const runner: CommandRunner = (command) => {
+    calls.push(command);
+    throw new Error(`unexpected command ${command.join(" ")}`);
+  };
+  const options: GuardRunOptions = {
+    mode: "run",
+    selection: { kind: "ids", ids: ["G01"] },
+    receiptPath: undefined,
+    scratchRoot: undefined,
+    targetDirectory: undefined,
+    manifestPath,
+    discoverFilter: undefined,
+    ...overrides(repository),
+  };
+  const run = () => runGuards(options, repository, runner, () => new Date(0));
+  return { repository, calls, run };
+}
+
+test("a run refuses an overlapping build directory before touching any checkout or lock", (context) => {
+  // Arrange
+  const liveTarget = oneGuardRun(context, (repository) => ({
+    targetDirectory: join(repository, "target"),
+  }));
+  const liveDebug = oneGuardRun(context, (repository) => ({
+    targetDirectory: join(repository, "target/debug"),
+  }));
+
+  // Act
+  assert.throws(liveTarget.run, /refusing build directory .*: it is or contains the live/);
+  assert.throws(liveDebug.run, /refusing build directory .*: it is inside the live .*debug/);
+
+  // Assert
+  assert.equal(liveTarget.calls.length + liveDebug.calls.length, 0);
+  assert.equal(existsSync(join(liveTarget.repository, "target/guard-witness/run.lock")), false);
+});
+
+test("a second run refuses while a live run holds the scratch lock, and a dead holder is reclaimed", (context) => {
+  // Arrange
+  const held = oneGuardRun(context);
+  const scratchRoot = join(held.repository, "target/guard-witness");
+  mkdirSync(scratchRoot, { recursive: true });
+  const lockPath = join(scratchRoot, "run.lock");
+  const options = { pid: process.pid, now: () => new Date(0), isProcessAlive };
+  const release = acquireRunLock(lockPath, options);
+  const exited = spawnSync("true");
+  const stalePath = join(scratchRoot, "stale.lock");
+  writeFileSync(
+    stalePath,
+    JSON.stringify({ pid: exited.pid, acquiredAt: "1970-01-01T00:00:00.000Z" }),
+  );
+  const unreadablePath = join(scratchRoot, "unreadable.lock");
+  writeFileSync(unreadablePath, "not a lock");
+
+  // Act
+  const concurrentRun = () => held.run();
+  const concurrentLock = () => acquireRunLock(lockPath, { ...options, pid: process.pid + 1 });
+  assert.throws(concurrentRun, new RegExp(`another guard witness run \\(pid ${process.pid}`));
+  assert.throws(concurrentLock, /another guard witness run/);
+  release();
+  const reacquired = acquireRunLock(lockPath, options);
+  const reclaimed = acquireRunLock(stalePath, options);
+
+  // Assert
+  assert.equal(held.calls.length, 0);
+  assert.equal(isProcessAlive(exited.pid), false);
+  assert.equal(JSON.parse(readFileSync(stalePath, "utf8")).pid, process.pid);
+  assert.throws(() => acquireRunLock(unreadablePath, options), /names no guard witness run/);
+  reacquired();
+  reclaimed();
+  assert.equal(existsSync(lockPath), false);
+  assert.equal(existsSync(stalePath), false);
 });
 
 test("porcelain parsing follows renames and marks deletions and untracked files", () => {
@@ -582,14 +866,8 @@ function write(root: string, path: string, contents: string): void {
   writeFileSync(join(root, path), contents);
 }
 
-test("the scratch worktree carries live changes, never writes the live checkout and detects drift", (context) => {
-  // Arrange
-  const live = mkdtempSync(join(tmpdir(), "guard-witness-live-"));
-  const scratchRoot = mkdtempSync(join(tmpdir(), "guard-witness-scratch-"));
-  context.after(() => {
-    rmSync(live, { recursive: true, force: true });
-    rmSync(scratchRoot, { recursive: true, force: true });
-  });
+function committedRepository(context: TestContext, prefix: string): string {
+  const live = temporaryDirectory(context, prefix);
   git(live, "init", "--quiet");
   write(live, "src/guard.rs", guardedSource);
   write(live, "src/gone.rs", "fn gone() {}\n");
@@ -605,6 +883,13 @@ test("the scratch worktree carries live changes, never writes the live checkout 
     "-m",
     "base",
   );
+  return live;
+}
+
+test("the scratch worktree carries live changes, never writes the live checkout and detects drift", (context) => {
+  // Arrange
+  const live = committedRepository(context, "guard-witness-live-");
+  const scratchRoot = temporaryDirectory(context, "guard-witness-scratch-");
   write(live, "src/guard.rs", `${guardedSource}// live edit\n`);
   rmSync(join(live, "src/gone.rs"));
   write(live, "tests/new_witness.rs", "#[test] fn witness() {}\n");
@@ -623,9 +908,35 @@ test("the scratch worktree carries live changes, never writes the live checkout 
     "src/guard.rs",
     "tests/new_witness.rs",
   ]);
+  assert.ok(existsSync(join(first.root, scratchOwnerMarkerName)));
   assert.equal(scratchGuard, `${guardedSource}// live edit\n`);
   assert.equal(existsSync(join(second.root, "src/gone.rs")), false);
   assert.equal(existsSync(join(second.root, "tests/new_witness.rs")), false);
   assert.equal(readFileSync(join(live, "src/guard.rs"), "utf8"), `${guardedSource}// live edit\n`);
   assert.throws(() => verifyScratchUnchanged(runProcess, second), /changed during the guard run/);
+});
+
+test("an existing scratch directory without the runner's owner marker is never checked out or cleaned", (context) => {
+  // Arrange: a Git checkout the runner did not create, then a copied marker in another repository.
+  const live = committedRepository(context, "guard-witness-live-");
+  const scratchRoot = temporaryDirectory(context, "guard-witness-scratch-");
+  const unowned = join(scratchRoot, "worktree");
+  mkdirSync(unowned);
+  git(unowned, "init", "--quiet");
+  write(unowned, "src/guard.rs", "// someone else's work\n");
+  writeFileSync(
+    join(scratchRoot, "overlay.json"),
+    JSON.stringify({ untrackedPaths: ["src/guard.rs"] }),
+  );
+  const forged = { owner: "approval-guard-witness", repositoryRoot: live, worktree: unowned };
+
+  // Act
+  const withoutMarker = () => prepareScratch(runProcess, live, scratchRoot);
+  assert.throws(withoutMarker, /refusing to reuse .*has no \.approval-guard-scratch-owner\.json/);
+  writeFileSync(join(unowned, scratchOwnerMarkerName), JSON.stringify(forged));
+  const withForgedMarker = () => prepareScratch(runProcess, live, scratchRoot);
+
+  // Assert
+  assert.throws(withForgedMarker, /belongs to another repository/);
+  assert.equal(readFileSync(join(unowned, "src/guard.rs"), "utf8"), "// someone else's work\n");
 });

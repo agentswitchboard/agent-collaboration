@@ -675,8 +675,19 @@
           "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
           "find": "    if delivery == closed.delivery {",
           "sealedBy": [
-            "crates/fleet-approvals/src/approval_lifecycle_delivery.rs:26-31",
-            "crates/fleet-approvals/src/approval_lifecycle_effects.rs:102-114"
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
+              "find": "    let delivery = reply.delivery_after_reply(closed.delivery);\n    if delivery == closed.delivery {\n        Ok((state.clone(), Vec::new()))\n    } else {\n        Ok((with_delivery(saved, closed, delivery), Vec::new()))\n    }"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle_effects.rs",
+              "find": "    ApprovalState::Ended {\n        saved: Box::new(saved.clone()),\n        closed: EndedApproval {\n            delivery,\n            ..closed.clone()\n        },\n    }"
+            },
+            {
+              "directory": "crates/fleet-approvals/src",
+              "pattern": "fn with_delivery(",
+              "expectedCount": 1
+            }
           ],
           "rationale": "When the delivery is unchanged, with_delivery rebuilds the same saved approval and ending with the same delivery, so both branches return an equal state and no effects. Removing the branch is an equivalent change no caller can observe."
         },
@@ -770,8 +781,18 @@
           "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
           "find": "                ApprovalState::Waiting { saved } => at >= saved.window.deadline(),",
           "sealedBy": [
-            "crates/fleet-approvals/src/approval_lifecycle_delivery.rs:34-46",
-            "crates/fleet-approvals/src/approval_applying_store.rs:162-164"
+            {
+              "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
+              "find": "                        ApprovalEvent::Reoffer,\n                        at,\n                    )\n                    .await?;\n                pending.ending_offers.extend(recovered.ending_offers);"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
+              "find": "        ApprovalState::Waiting { saved } if now >= saved.window.deadline() => {\n            finish(saved, Ending::TimedOut {}, Delivery::Owed {}, now)\n        }\n        ApprovalState::Unraised\n        | ApprovalState::StoppedBeforeRaise { .. }\n        | ApprovalState::Waiting { .. }\n        | ApprovalState::Ended { .. } => Err(TransitionError::Stale),"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_applying_store.rs",
+              "find": "            Err(TransitionError::Stale) => return Ok(ApprovalTransitionOutput::with_reply(None)),"
+            }
           ],
           "rationale": "Recovery applies Reoffer to each selected row, and reoffer returns Stale for a waiting request before its deadline. The applying store turns Stale into no write, no reply and no offer, exactly as if the row had been skipped."
         },
@@ -781,8 +802,22 @@
           "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
           "find": "                ApprovalState::Ended { closed, .. } => {\n                    closed.delivery == (approval_request_protocol::Delivery::Owed {})\n                }\n                ApprovalState::Unraised | ApprovalState::StoppedBeforeRaise { .. } => false,",
           "sealedBy": [
-            "crates/fleet-approvals/src/approval_lifecycle_delivery.rs:34-46",
-            "crates/fleet-approvals/src/approval_applying_store.rs:162-164"
+            {
+              "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
+              "find": "                        ApprovalEvent::Reoffer,\n                        at,\n                    )\n                    .await?;\n                pending.ending_offers.extend(recovered.ending_offers);"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
+              "find": "        ApprovalState::Ended { saved, closed } if closed.delivery == (Delivery::Owed {}) => {\n            Ok((state.clone(), vec![offer_ending(saved, closed)]))\n        }"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
+              "find": "        ApprovalState::Unraised\n        | ApprovalState::StoppedBeforeRaise { .. }\n        | ApprovalState::Waiting { .. }\n        | ApprovalState::Ended { .. } => Err(TransitionError::Stale),"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_applying_store.rs",
+              "find": "            Err(TransitionError::Stale) => return Ok(ApprovalTransitionOutput::with_reply(None)),"
+            }
           ],
           "rationale": "Reoffer offers an ended request only while its delivery is owed and returns Stale for any other ending. The applying store turns Stale into no write, no reply and no offer, exactly as if the row had been skipped."
         },
@@ -1240,9 +1275,22 @@
           "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
           "find": "                    Ending::UnprovenCallDecided { .. } => {\n                        return Err(corrupt(\"approval_requests.pass_on_ending\").into());\n                    }",
           "sealedBy": [
-            "crates/fleet-approvals/src/approval_store_parent_forward.rs:44-51",
-            "crates/fleet-approvals/src/approval_store_row_decoders.rs:411-416",
-            "crates/fleet-approvals/src/approval_store_row_decoders.rs:466-472"
+            {
+              "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+              "find": "        let record = read_parent_approval_request(\n            self.transaction,"
+            },
+            {
+              "file": "crates/fleet-approvals/src/queries/read_parent_approval_request.sql",
+              "find": "  AND destination.destination_kind = 'parent_session'\n"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_store_row_decoders.rs",
+              "find": "                if !raise\n                    .requesting_session()\n                    .is_some_and(|requester| requester != &session_id)"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_store_row_decoders.rs",
+              "find": "    ending\n        .check_bound_raise(&saved.raise)\n        .map_err(|_| corrupt(\"approval_requests.ending_binding\"))?;"
+            }
           ],
           "rationale": "A pass-on record is read through its parent-session destination, and decoding refuses any parent-session destination on an unproven call. Decoding also binds a stored ending to its raise's family, so no record reaching this match holds an unproven-call decision."
         }
@@ -1552,9 +1600,32 @@
           "file": "crates/fleet-approvals/src/approval_applying_store.rs",
           "find": "                    if retained.key != key\n                        || retained.destinations.current_session() != Some(&session)\n                    {\n                        return Err(corrupt(\"approval_requests.notice\").into());\n                    }\n",
           "sealedBy": [
-            "crates/fleet-approvals/src/approval_lifecycle_effects.rs:20-28",
-            "crates/fleet-approvals/src/approval_lifecycle.rs:186-211",
-            "crates/fleet-approvals/src/approval_lifecycle_destinations.rs:202-206"
+            {
+              "directory": "crates/fleet-approvals/src",
+              "pattern": "ApprovalEffect::StoreSessionNotice {",
+              "expectedCount": 2
+            },
+            {
+              "directory": "crates/fleet-approvals/src",
+              "pattern": "parent_notice(",
+              "expectedCount": 3
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle_effects.rs",
+              "find": "    saved\n        .destinations\n        .current_session()\n        .map(|session| ApprovalEffect::StoreSessionNotice {\n            key: saved.key.clone(),\n            session: session.clone(),\n        })"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+              "find": "            let mut effects: Vec<_> = parent_notice(&saved).into_iter().collect();"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+              "find": "            Ok((\n                ApprovalState::Waiting {\n                    saved: Box::new(saved),\n                },\n                effects,\n            ))"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
+              "find": "            let mut effects: Vec<_> = parent_notice(&saved).into_iter().collect();\n            effects.push(ApprovalEffect::Reply(for_parent(PassOnReply::Forwarded {})));\n            Ok((ApprovalState::Waiting { saved }, effects))"
+            }
           ],
           "rationale": "parent_notice builds the session notice from one saved approval's key and current session. Its only callers, the first raise and a pass-on, return Waiting with that same saved approval, so the notice always names the next state's key and current session."
         },
@@ -1615,6 +1686,7 @@
           "expectedFailureSignal": "write 1 must return the injected store failure"
         },
         {
+          "kind": "fault_model_witness",
           "site": "expire once per page",
           "file": "crates/fleet-approvals/src/approval_store_notice_recovery.rs",
           "find": "                } else if expired.insert(row_id.clone()) {",
@@ -1623,7 +1695,7 @@
           "testTarget": "integration",
           "testSelector": "guard_witness_notices::a_notice_listed_twice_on_one_page_expires_its_request_once",
           "expectedFailureSignal": "a request listed twice on one notice page was expired twice",
-          "redundancyNote": "On a store that sees its own writes, the loop re-reads each request and finds the first expiry already ended, so the guard is redundant. The witness isolates this in-page dedup guard on a loan whose request re-reads return their first, still-waiting read, as a store that cannot see its own writes would."
+          "faultModelNote": "Stale-read fault model, not the production path. Production applying transactions read their own writes: when one expired request is listed twice on a notice page, the loop's re-read of that request after the first expiry finds it already ended, so this in-page dedup guard is redundant there and no production-path test can fail without it. The witness runs on a TamperedLoan that repeats the page's last notice row and answers every re-read of the request with its first, still-waiting read, as a store that cannot see its own writes would. Under that fault the guard alone keeps the request from being expired twice; removing it makes the second expiry's guarded write fail with GuardChanged. This result shows the guard's effect under that fault only and must not be counted as an ordinary proof."
         }
       ]
     },
@@ -1719,11 +1791,35 @@
           "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
           "find": "            if !applied.ending_offers.is_empty() || applied.reply.is_some() {\n                return Err(corrupt(\"approval_store.retirement_output\").into());\n            }\n",
           "sealedBy": [
-            "crates/fleet-approvals/src/approval_store_run_commands.rs:72-74",
-            "crates/fleet-approvals/src/approval_store_run_commands.rs:103-104",
-            "crates/fleet-approvals/src/approval_store_run_commands.rs:133-135",
-            "crates/fleet-approvals/src/approval_lifecycle.rs:332-371",
-            "crates/fleet-approvals/src/approval_lifecycle_effects.rs:62-89"
+            {
+              "directory": "crates/fleet-approvals/src",
+              "pattern": "self.retire_current_run(",
+              "expectedCount": 3
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+              "find": "            self.retire_current_run(&prior.scope, ApprovalEvent::RunRetired, at)"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+              "find": "        self.retire_current_run(scope, ApprovalEvent::RunRetired, at)"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+              "find": "                self.retire_current_run(&last.scope, ApprovalEvent::EnrollmentEnded, at)"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+              "find": "            ApprovalEvent::RunRetired => end_authority(state, AuthorityEnd::Run, now),\n            ApprovalEvent::EnrollmentEnded => end_authority(state, AuthorityEnd::Enrollment, now),"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+              "find": "        (ApprovalState::Waiting { saved }, AuthorityEnd::Run | AuthorityEnd::Enrollment) => {\n            let ending = deadline_ending(saved, Ending::Cancelled { reason }, now);\n            finish(saved, ending, Delivery::ClosedWithoutReceipt {}, now)\n        }\n        (ApprovalState::Ended { saved, closed }, AuthorityEnd::Run | AuthorityEnd::Enrollment)\n            if closed.delivery == (Delivery::Owed {}) =>\n        {\n            Ok((\n                with_delivery(saved, closed, Delivery::ClosedWithoutReceipt {}),\n                Vec::new(),\n            ))\n        }\n        (\n            ApprovalState::Unraised\n            | ApprovalState::StoppedBeforeRaise { .. }\n            | ApprovalState::Ended { .. },\n            AuthorityEnd::Run | AuthorityEnd::Enrollment | AuthorityEnd::ProviderSession,\n        ) => Ok((state.clone(), Vec::new())),"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle_effects.rs",
+              "find": "    let mut effects = vec![ApprovalEffect::ClearDue {\n        key: saved.key.clone(),\n    }];\n    if delivery == (Delivery::Owed {}) {\n        effects.push(offer_ending(saved, &closed));\n    }"
+            }
           ],
           "rationale": "Every caller of retire_current_run passes RunRetired or EnrollmentEnded, and for those events end_authority closes waiting requests and owed endings without a delivery left owed. finish_with_frame offers an ending only when delivery stays owed, and end_authority emits no reply, so a retirement never yields output."
         },
@@ -2310,7 +2406,21 @@
           "site": "registered due key is the next key",
           "file": "crates/fleet-approvals/src/approval_applying_store.rs",
           "find": "                    if next.key() != Some(&key) {\n                        return Err(corrupt(\"approval_requests.due_key\").into());\n                    }\n",
-          "sealedBy": ["crates/fleet-approvals/src/approval_lifecycle.rs:179-211"],
+          "sealedBy": [
+            {
+              "directory": "crates/fleet-approvals/src",
+              "pattern": "ApprovalEffect::RegisterDue {",
+              "expectedCount": 2
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+              "find": "            effects.push(ApprovalEffect::RegisterDue {\n                key: saved.key.clone(),\n                deadline: window.deadline(),\n            });"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+              "find": "            Ok((\n                ApprovalState::Waiting {\n                    saved: Box::new(saved),\n                },\n                effects,\n            ))"
+            }
+          ],
           "rationale": "RegisterDue is emitted only by a first raise, with the key of the saved approval it builds. The same transition returns Waiting with that saved approval, so the registered key is always the next state's key."
         },
         {
@@ -2319,15 +2429,35 @@
           "file": "crates/fleet-approvals/src/approval_applying_store.rs",
           "find": "                    if prior.key() != Some(&key) {\n                        return Err(corrupt(\"approval_requests.due_key\").into());\n                    }\n",
           "sealedBy": [
-            "crates/fleet-approvals/src/approval_lifecycle_effects.rs:62-89",
-            "crates/fleet-approvals/src/approval_lifecycle.rs:112-114",
-            "crates/fleet-approvals/src/approval_lifecycle.rs:261-288",
-            "crates/fleet-approvals/src/approval_lifecycle.rs:311-317",
-            "crates/fleet-approvals/src/approval_lifecycle.rs:343-355",
-            "crates/fleet-approvals/src/approval_lifecycle_destinations.rs:65-71",
-            "crates/fleet-approvals/src/approval_lifecycle_destinations.rs:109-110",
-            "crates/fleet-approvals/src/approval_lifecycle_destinations.rs:179-180",
-            "crates/fleet-approvals/src/approval_lifecycle_delivery.rs:39-40"
+            {
+              "directory": "crates/fleet-approvals/src",
+              "pattern": "ApprovalEffect::ClearDue {",
+              "expectedCount": 2
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle_effects.rs",
+              "find": "    let mut effects = vec![ApprovalEffect::ClearDue {\n        key: saved.key.clone(),\n    }];"
+            },
+            {
+              "directory": "crates/fleet-approvals/src",
+              "pattern": "finish_with_frame(",
+              "expectedCount": 4
+            },
+            {
+              "directory": "crates/fleet-approvals/src",
+              "pattern": " finish(",
+              "expectedCount": 10
+            },
+            {
+              "directory": "crates/fleet-approvals/src",
+              "pattern": "finish_decided(",
+              "expectedCount": 2
+            },
+            {
+              "directory": "crates/fleet-approvals/src",
+              "pattern": "finish_stopped(",
+              "expectedCount": 2
+            }
           ],
           "rationale": "ClearDue is emitted only by finish_with_frame, with the key of the saved approval it ends. Every caller passes the saved approval of the waiting state it was given, so the cleared key is always the prior state's key."
         }
