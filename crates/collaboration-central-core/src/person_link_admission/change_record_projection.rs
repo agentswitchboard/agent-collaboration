@@ -12,8 +12,8 @@ use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_signin::{
     FleetPermission,
     organization_change::{
-        self, MachineAllowanceState as StoredAllowanceState, OrganizationChangeKind,
-        OrganizationChangeOrigin, StoredOrganizationChange,
+        self, AuditedOrganizationChange, MachineAllowanceState as StoredAllowanceState,
+        OrganizationChangeKind, OrganizationChangeOrigin,
     },
 };
 
@@ -40,8 +40,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let next = if records.len() > usize::from(limit) {
             records.truncate(usize::from(limit));
             records.last().map(|record| match record {
-                StoredOrganizationChange::TargetedChange(change) => change.id,
-                StoredOrganizationChange::MachineAllowanceChanged(change) => change.id,
+                AuditedOrganizationChange::TargetedChange(change) => change.id,
+                AuditedOrganizationChange::MachineAllowanceChanged(change) => change.id,
             })
         } else {
             None
@@ -53,9 +53,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     }
 }
 
-fn project_record(record: StoredOrganizationChange) -> AuditRecord {
+/// Receipts of requests that changed nothing never reach the feed: the
+/// audit page type has no variant for them.
+fn project_record(record: AuditedOrganizationChange) -> AuditRecord {
     match record {
-        StoredOrganizationChange::TargetedChange(change) => {
+        AuditedOrganizationChange::TargetedChange(change) => {
             AuditRecord::TargetedChange(TargetedAuditRecord {
                 id: change.id,
                 request_id: change.request_id.into(),
@@ -74,7 +76,7 @@ fn project_record(record: StoredOrganizationChange) -> AuditRecord {
                 created_at_millis: change.created_at_millis,
             })
         }
-        StoredOrganizationChange::MachineAllowanceChanged(change) => {
+        AuditedOrganizationChange::MachineAllowanceChanged(change) => {
             AuditRecord::MachineAllowanceChanged {
                 id: change.id,
                 request_id: change.request_id.into(),

@@ -1,5 +1,5 @@
 //! Approval reserves a snapshot; it never activates a login.
-use super::allowance_transitions::{AllowanceEvent, allowance_effect};
+use super::allowance_transitions::{AllowanceEvent, allowance_effect, has_allowance_room};
 use super::decision_support::{DecisionIds, DecisionTime};
 use super::enrollment_records::{
     AllowanceInputs, Decided, EnrollmentChange, EnrollmentFacts, StoredEnrollment,
@@ -76,6 +76,27 @@ pub fn decide_device_login(
             .ok_or(StoreFailure::Unavailable)?;
         return refuse(DeviceLoginRefusal::SecondFactorRequired { within_seconds });
     }
+    let AllowanceInputs::Selected(selected) = &facts.allowances else {
+        return Err(corrupt("login_machine_allowances.approval_inputs"));
+    };
+    // Each distinct workspace whose pair is absent or withdrawn becomes an
+    // active allowance; a pair already active adds nothing. A machine has no
+    // dedicated approval refusal for the limit, so it is not permitted.
+    let mut activations = 0_usize;
+    let mut counted = BTreeSet::new();
+    for workspace in request.allowed_workspaces.as_slice() {
+        if counted.insert(workspace) {
+            let observed = selected
+                .get(workspace)
+                .ok_or_else(|| corrupt("login_machine_allowances.workspace_id"))?;
+            let effect =
+                allowance_effect(observed.as_ref(), AllowanceEvent::ApprovalSelectedWorkspace)?;
+            activations += usize::from(effect.is_some());
+        }
+    }
+    if !has_allowance_room(facts.active_allowances, activations)? {
+        return refuse(DeviceLoginRefusal::NotPermitted {});
+    }
     let ids = DecisionIds(ids);
     let (machine, enrollment) = reserve_enrollment(
         facts.machine.as_ref(),
@@ -88,12 +109,17 @@ pub fn decide_device_login(
         EnrollmentChange::PutMachine(machine),
         EnrollmentChange::InsertEnrollment(enrollment.clone()),
     ];
+    // The guard repeats the limit check inside the commit, after the machine
+    // row it reads exists.
+    if activations > 0 {
+        changes.push(EnrollmentChange::GuardAllowanceRoom {
+            machine_id: enrollment.machine_id.clone(),
+            activations,
+        });
+    }
     let origin = OrganizationChangeOrigin::Person {
         person_id: request.approver.as_str().to_owned(),
         permission_checked: "machine:enroll".to_owned(),
-    };
-    let AllowanceInputs::Selected(selected) = &facts.allowances else {
-        return Err(corrupt("login_machine_allowances.approval_inputs"));
     };
     let mut touched = BTreeSet::new();
     for workspace in request.allowed_workspaces.as_slice() {
@@ -143,3 +169,7 @@ fn second_factor_fresh(second_factor_at: Option<i64>, now_ms: i64) -> bool {
 #[cfg(test)]
 #[path = "device_login_decision_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "device_login_limit_test.rs"]
+mod limit_tests;

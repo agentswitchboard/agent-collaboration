@@ -38,7 +38,11 @@ pub trait PersonLinkEdgeHost {
     /// Every query projects each SQLite row as one JSON array in one text column.
     async fn rows(&self, sql: &'static str) -> Result<Vec<Value>>;
     /// Runs one statement that must change exactly one row.
-    async fn execute(&self, sql: &'static str, args: &[&str]) -> Result<()>;
+    async fn execute(&self, sql: &'static str, args: &[&str]) -> Result<()> {
+        self.execute_changing(sql, args, 1).await
+    }
+    /// Runs one statement that must change exactly `rows` rows.
+    async fn execute_changing(&self, sql: &'static str, args: &[&str], rows: u64) -> Result<()>;
     /// Advances the host's one injected clock and carries it to the owning runtime.
     async fn advance(&self, elapsed: Duration) -> Result<()>;
     /// Arms the hold a workspace create reaches after it samples its applying time,

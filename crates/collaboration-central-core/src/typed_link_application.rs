@@ -67,6 +67,8 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::LookupOrganizationWorkspace(_)
             | CentralCall::ReadOrganizationChangeRecords(_)
             | CentralCall::RevokeOrganizationMachineEnrollment(_)
+            | CentralCall::ListOrganizationMachines(_)
+            | CentralCall::SetMachineWorkspaceAllowance(_)
             | CentralCall::ListPersonApprovals(_)
             | CentralCall::ReadPersonApproval(_)
             | CentralCall::DecidePersonApproval(_)

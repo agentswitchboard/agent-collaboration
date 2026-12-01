@@ -51,6 +51,7 @@ fn facts() -> EnrollmentFacts {
         allowances: AllowanceInputs::Unused,
         superseded_client: None,
         unavailable_workspaces: vec![],
+        active_allowances: None,
     }
 }
 

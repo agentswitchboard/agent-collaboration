@@ -1,6 +1,7 @@
 //! Read organization data over an admitted person link.
 
 mod change_records;
+mod machine_management;
 mod machine_revocation;
 #[cfg(test)]
 #[path = "person_link_rpc_test.rs"]
@@ -9,6 +10,15 @@ pub use change_records::{
     AuditChangeKind, AuditChangeOrigin, AuditRecord, ChangeRecordPageLimit, MachineAllowanceState,
     ReadOrganizationChangeRecords, ReadOrganizationChangeRecordsResult,
     ReadOrganizationChangeRecordsRpc, TargetedAuditRecord,
+};
+pub use machine_management::{
+    InvalidPersonMachinePageLimit, ListOrganizationMachines, ListOrganizationMachinesRpc,
+    MACHINE_PAGE_BODY_BUDGET_BYTES, MAX_ACTIVE_ALLOWANCES_PER_MACHINE, MachinePageBudgetError,
+    OrganizationMachine, OrganizationMachinePage, OrganizationMachinePresence,
+    OrganizationMachineState, OrganizationMachineStateFilter,
+    OrganizationMachineWorkspaceAllowance, PERSON_MACHINE_PAGE_LIMIT, PersonMachinePageLimit,
+    SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceRefusal,
+    SetMachineWorkspaceAllowanceResult, SetMachineWorkspaceAllowanceRpc,
 };
 pub use machine_revocation::{
     RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentRefusal,

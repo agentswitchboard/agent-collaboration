@@ -1,0 +1,93 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT machine.machine_id, machine.label, machine.state, machine.enrollment_generation,\n       machine.created_at, machine.updated_at,\n       CASE machine.state\n           -- An enrolled machine names only the live enrollment whose activation\n           -- set its generation. None is corrupt and decodes as such; it never\n           -- falls back to an ended enrollment.\n           WHEN 'enrolled' THEN (\n               SELECT current.approval_id FROM login_machine_approvals AS current\n               WHERE current.machine_id = machine.machine_id AND current.state = 'enrolled'\n                 AND current.base_generation + 1 = machine.enrollment_generation)\n           -- Any other machine names the enrollment that completed last, by the\n           -- durable generation it activated, never by its id's order. A\n           -- completion needs the machine at its base generation and advances\n           -- it, so no two completed enrollments share one.\n           ELSE (\n               SELECT ended.approval_id FROM login_machine_approvals AS ended\n               WHERE ended.machine_id = machine.machine_id AND ended.machine_client_id IS NOT NULL\n               ORDER BY ended.base_generation DESC LIMIT 1)\n       END AS enrollment_id\nFROM login_machines AS machine\nWHERE machine.enrollment_generation > 0\n  AND (?1 = 'all' OR machine.state = ?1)\n  AND machine.machine_id > ?2\nORDER BY machine.machine_id\nLIMIT ?3\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "machine_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machines",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "name": "label",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machines",
+            "name": "label"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machines",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "enrollment_generation",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "login_machines",
+            "name": "enrollment_generation"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machines",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machines",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "enrollment_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "4a7bfbdecd62675599f3ffc0bc6c33cf358385255627458e616e7f2eacf236d1"
+}

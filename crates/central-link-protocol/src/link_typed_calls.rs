@@ -7,9 +7,10 @@ use crate::{
         ReadApprovalForSessionRpc, RegisterRunRpc, StopApprovalRpc,
     },
     person_link_rpc::{
-        CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc, ListOrganizationWorkspacesRpc,
-        ListPersonApprovalsRpc, LookupOrganizationWorkspaceRpc, ReadOrganizationChangeRecordsRpc,
-        ReadPersonApprovalRpc, RevokeOrganizationMachineEnrollmentRpc,
+        CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc, ListOrganizationMachinesRpc,
+        ListOrganizationWorkspacesRpc, ListPersonApprovalsRpc, LookupOrganizationWorkspaceRpc,
+        ReadOrganizationChangeRecordsRpc, ReadPersonApprovalRpc,
+        RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc,
     },
     session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
 };
@@ -269,6 +270,8 @@ register_calls! {
     "lookupOrganizationWorkspace" => LookupOrganizationWorkspace(LookupOrganizationWorkspaceRpc),
     "readOrganizationChangeRecords" => ReadOrganizationChangeRecords(ReadOrganizationChangeRecordsRpc),
     "revokeOrganizationMachineEnrollment" => RevokeOrganizationMachineEnrollment(RevokeOrganizationMachineEnrollmentRpc),
+    "listOrganizationMachines" => ListOrganizationMachines(ListOrganizationMachinesRpc),
+    "setMachineWorkspaceAllowance" => SetMachineWorkspaceAllowance(SetMachineWorkspaceAllowanceRpc),
     "listPersonApprovals" => ListPersonApprovals(ListPersonApprovalsRpc),
     "readPersonApproval" => ReadPersonApproval(ReadPersonApprovalRpc),
     "decidePersonApproval" => DecidePersonApproval(DecidePersonApprovalRpc),

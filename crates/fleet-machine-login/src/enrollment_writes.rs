@@ -3,7 +3,8 @@ use crate::{
     enrollment_row_values as values,
     policy::{
         AllowanceEffect, AllowanceInputs, EnrollmentChange, EnrollmentFacts, IDLE_EXPIRY_SECONDS,
-        MachineRow, MachineState, StoredAllowanceState, StoredEnrollment, StoredEnrollmentState,
+        MAX_ACTIVE_ALLOWANCES_PER_MACHINE, MachineRow, MachineState, StoredAllowanceState,
+        StoredEnrollment, StoredEnrollmentState,
     },
 };
 use central_storage::{GuardedStatement, SafeInteger, SqlValue, StoreFailure};
@@ -111,9 +112,70 @@ pub fn statements(
                     fleet_signin::organization_change::insert_machine_allowance_change(record)?,
                 );
             }
+            EnrollmentChange::RecordUnchangedAllowance(record) => {
+                if record.created_at_millis.0 != applying_ms {
+                    return Err(corrupt("signin_change_records.created_at"));
+                }
+                statements.push(guard_unchanged_pair(record, &facts.allowances)?);
+                statements.push(
+                    fleet_signin::organization_change::insert_machine_allowance_receipt(record)?,
+                );
+            }
+            EnrollmentChange::GuardAllowanceRoom {
+                machine_id,
+                activations,
+            } => {
+                // `count + activations <= MAX` is `count < MAX + 1 - activations`.
+                let field = "login_machine_allowances.active_limit";
+                let bound = (MAX_ACTIVE_ALLOWANCES_PER_MACHINE + 1)
+                    .checked_sub(*activations)
+                    .filter(|_| *activations > 0)
+                    .ok_or_else(|| corrupt(field))?;
+                let bound = i64::try_from(bound).map_err(|_| corrupt(field))?;
+                statements.push(checked_statement!(
+                    "src/queries/guard_active_allowance_limit.sql",
+                    [text(machine_id.as_str()), integer(bound, field)?]
+                ));
+            }
         }
     }
     Ok(statements)
+}
+
+/// Holds the selected pair exactly as observed, present in its state or
+/// absent, for a receipt that records no pair change.
+fn guard_unchanged_pair(
+    record: &fleet_signin::organization_change::MachineAllowanceChange,
+    allowances: &AllowanceInputs,
+) -> Result<GuardedStatement, StoreFailure> {
+    let AllowanceInputs::Selected(selected) = allowances else {
+        return Err(corrupt("login_machine_allowances.selected"));
+    };
+    let observed = selected
+        .iter()
+        .find(|(workspace, _)| workspace.as_str() == record.workspace_id.as_str())
+        .map(|(_, pair)| pair)
+        .ok_or_else(|| corrupt("login_machine_allowances.selected"))?;
+    let machine = record.machine_id.as_str();
+    let workspace = record.workspace_id.as_str();
+    Ok(match observed {
+        Some(pair) => checked_statement!(
+            "src/queries/guard_held_machine_allowance.sql",
+            [
+                text(machine),
+                text(workspace),
+                text(pair.id),
+                text(match pair.state {
+                    StoredAllowanceState::Active => "active",
+                    StoredAllowanceState::Withdrawn => "withdrawn",
+                }),
+            ]
+        ),
+        None => checked_statement!(
+            "src/queries/guard_absent_machine_allowance.sql",
+            [text(machine), text(workspace)]
+        ),
+    })
 }
 
 fn integer(value: i64, field: &str) -> Result<SqlValue, StoreFailure> {
@@ -500,3 +562,8 @@ fn time_guard(
 #[cfg(test)]
 #[path = "enrollment_writes_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "enrollment_writes_store_test.rs"]
+mod store_tests;

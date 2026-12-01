@@ -6,9 +6,11 @@ use central_link_protocol::{
     person_link_rpc::{
         CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult,
         CreateOrganizationWorkspaceRpc, DecidePersonApproval, DecidePersonApprovalRpc,
-        ListOrganizationWorkspaces, ListOrganizationWorkspacesRpc, ListPersonApprovals,
-        ListPersonApprovalsRpc, OrganizationWorkspacePage, ReadPersonApproval,
-        ReadPersonApprovalRpc,
+        ListOrganizationMachines, ListOrganizationMachinesRpc, ListOrganizationWorkspaces,
+        ListOrganizationWorkspacesRpc, ListPersonApprovals, ListPersonApprovalsRpc,
+        OrganizationMachinePage, OrganizationWorkspacePage, ReadPersonApproval,
+        ReadPersonApprovalRpc, SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
+        SetMachineWorkspaceAllowanceRpc,
     },
 };
 use fleet_identity_protocol::OrganizationId;
@@ -28,6 +30,8 @@ pub(crate) enum PersonCall {
     ListApprovals(ListPersonApprovals),
     ReadApproval(ReadPersonApproval),
     DecideApproval(DecidePersonApproval),
+    ListMachines(ListOrganizationMachines),
+    SetMachineWorkspaceAllowance(SetMachineWorkspaceAllowance),
 }
 
 #[derive(Debug)]
@@ -37,6 +41,8 @@ pub(crate) enum PersonReply {
     Approvals(ApprovalListReply),
     Approval(Box<ApprovalReadReply>),
     Decision(ApprovalDecideReply),
+    Machines(OrganizationMachinePage),
+    MachineAllowance(SetMachineWorkspaceAllowanceResult),
 }
 
 impl PersonCall {
@@ -52,6 +58,12 @@ impl PersonCall {
             Self::ReadApproval(body) => ReadPersonApprovalRpc::request(Envelope { target, body }),
             Self::DecideApproval(body) => {
                 DecidePersonApprovalRpc::request(Envelope { target, body })
+            }
+            Self::ListMachines(body) => {
+                ListOrganizationMachinesRpc::request(Envelope { target, body })
+            }
+            Self::SetMachineWorkspaceAllowance(body) => {
+                SetMachineWorkspaceAllowanceRpc::request(Envelope { target, body })
             }
         }
     }
@@ -81,6 +93,14 @@ impl PersonCall {
             Self::DecideApproval(_) => {
                 take_organization_reply::<DecidePersonApprovalRpc>(target, reply)
                     .map(PersonReply::Decision)
+            }
+            Self::ListMachines(_) => {
+                take_organization_reply::<ListOrganizationMachinesRpc>(target, reply)
+                    .map(PersonReply::Machines)
+            }
+            Self::SetMachineWorkspaceAllowance(_) => {
+                take_organization_reply::<SetMachineWorkspaceAllowanceRpc>(target, reply)
+                    .map(PersonReply::MachineAllowance)
             }
         }
     }

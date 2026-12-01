@@ -298,6 +298,8 @@ where
                 | CentralCall::LookupOrganizationWorkspace(_)
                 | CentralCall::ReadOrganizationChangeRecords(_)
                 | CentralCall::RevokeOrganizationMachineEnrollment(_)
+                | CentralCall::ListOrganizationMachines(_)
+                | CentralCall::SetMachineWorkspaceAllowance(_)
                 | CentralCall::ListPersonApprovals(_)
                 | CentralCall::ReadPersonApproval(_)
                 | CentralCall::DecidePersonApproval(_) => Ok(TypedCallResult::Refused {

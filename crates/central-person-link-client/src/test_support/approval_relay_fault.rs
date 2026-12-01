@@ -9,13 +9,48 @@ use central_link_protocol::{
 };
 use fleet_rpc::Envelope;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum ApprovalRelayFault {
     RepeatListCursor,
     WrongDecideReply,
     MalformedDecideReply,
     DropSavedDecision,
-    RefuseSavedDecisionOnSocket { socket: usize },
+    RefuseSavedDecisionOnSocket {
+        socket: usize,
+    },
+    /// Central's answer to an allowance change on `socket` is dropped and the
+    /// socket closes with the reconnect code, so the client replays the call.
+    CloseForReconnectAfterAllowanceOnSocket {
+        socket: usize,
+    },
+}
+
+/// Whether `text` is Central's answer to an allowance change that the
+/// scripted fault drops before closing `socket` for reconnect. Clears the fault.
+pub(super) fn closes_after_allowance_reply(
+    fault: &Mutex<Option<ApprovalRelayFault>>,
+    socket: usize,
+    text: &str,
+) -> bool {
+    let mut fault = fault.lock().unwrap();
+    if *fault != Some(ApprovalRelayFault::CloseForReconnectAfterAllowanceOnSocket { socket }) {
+        return false;
+    }
+    let Ok(LinkFrame::Data(DataFrame::CentralCallReply { result, .. })) =
+        decode_text(text, FrameDirection::ToRouter)
+    else {
+        return false;
+    };
+    let answers_allowance = matches!(
+        *result,
+        TypedCallResult::Answered {
+            reply: CentralCallReply::SetMachineWorkspaceAllowance(_)
+        }
+    );
+    if answers_allowance {
+        *fault = None;
+    }
+    answers_allowance
 }
 
 pub(super) fn scripted_approval_reply(
@@ -53,6 +88,9 @@ pub(super) fn approval_reply_with_fault(
     {
         return Some(text);
     }
+    if let ApprovalRelayFault::CloseForReconnectAfterAllowanceOnSocket { .. } = requested {
+        return Some(text);
+    }
     let Ok(LinkFrame::Data(DataFrame::CentralCallReply {
         correlation_id,
         result,
@@ -74,7 +112,8 @@ pub(super) fn approval_reply_with_fault(
     }
     *fault = None;
     match requested {
-        ApprovalRelayFault::RepeatListCursor => {
+        ApprovalRelayFault::RepeatListCursor
+        | ApprovalRelayFault::CloseForReconnectAfterAllowanceOnSocket { .. } => {
             *fault = Some(requested);
             Some(text)
         }

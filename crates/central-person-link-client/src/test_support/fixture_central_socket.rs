@@ -1,7 +1,7 @@
 //! Separate Central-side TLS endpoint for observing the client's direct upgrade.
 use super::{
-    ObservedApprovalCall, ObservedRead, ObservedWorkspaceCreate, TestSignIn,
-    approval_reply_with_fault, header, scripted_approval_reply,
+    ObservedAllowanceCall, ObservedApprovalCall, ObservedRead, ObservedWorkspaceCreate, TestSignIn,
+    approval_reply_with_fault, closes_after_allowance_reply, header, scripted_approval_reply,
 };
 use axum::{
     extract::{
@@ -12,7 +12,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use central_link_protocol::{
-    CentralCall, DataFrame, FrameDirection, LinkFrame, TypedCallResult, decode_text, encode_text,
+    CentralCall, DataFrame, FrameDirection, LinkFrame, PersonLinkCloseCode, TypedCallResult,
+    decode_text, encode_text,
 };
 use futures_util::SinkExt;
 use reqwest_websocket::{Message as CentralMessage, RequestBuilderExt, WebSocket as CentralSocket};
@@ -143,6 +144,15 @@ async fn relay(
                         if downstream.send(Message::Text(text.into())).await.is_err() { return }
                         continue;
                     }
+                } else if let CentralCall::ListOrganizationMachines(request) = &*request {
+                    assert_eq!(request.target.as_str(), signin.person.organization);
+                } else if let CentralCall::SetMachineWorkspaceAllowance(request) = &*request {
+                    assert_eq!(request.target.as_str(), signin.person.organization);
+                    signin.evidence.lock().unwrap().allowance_calls.push(ObservedAllowanceCall {
+                        socket,
+                        correlation: correlation_id.clone(),
+                        request: request.body.clone(),
+                    });
                 } else {
                     return;
                 }
@@ -151,6 +161,12 @@ async fn relay(
             incoming = central.next() => {
                 match incoming {
                     Some(Ok(CentralMessage::Text(text))) => {
+                        if closes_after_allowance_reply(&signin.approval_fault, socket, &text) {
+                            let code = PersonLinkCloseCode::Reconnect.code();
+                            signin.evidence.lock().unwrap().closes.push(code);
+                            let _ = downstream.send(Message::Close(Some(CloseFrame { code, reason: "".into() }))).await;
+                            return;
+                        }
                         let Some(text) = approval_reply_with_fault(&signin.approval_fault, socket, text) else {
                             signin.evidence.lock().unwrap().dropped_decisions += 1;
                             return;
