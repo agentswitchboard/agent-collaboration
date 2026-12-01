@@ -119,9 +119,99 @@ struct ServiceManifestV4 {
     router_proxy_endpoint: Option<SocketAddr>,
 }
 
+/// A JSON value that refuses a repeated object key at any depth.
+///
+/// The manifest is buffered so `version` can be checked before the version 4 shape is decoded.
+/// `serde_json::Value` keeps only the last of two equal keys, which would hide a duplicate field
+/// the derived struct decoder refuses.
+struct UniqueJsonValue(serde_json::Value);
+
+impl<'de> Deserialize<'de> for UniqueJsonValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(UniqueJsonVisitor)
+    }
+}
+
+struct UniqueJsonVisitor;
+
+impl<'de> serde::de::Visitor<'de> for UniqueJsonVisitor {
+    type Value = UniqueJsonValue;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value without repeated object keys")
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<UniqueJsonValue, E> {
+        Ok(UniqueJsonValue(serde_json::Value::Bool(value)))
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<UniqueJsonValue, E> {
+        Ok(UniqueJsonValue(serde_json::Value::Number(value.into())))
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<UniqueJsonValue, E> {
+        Ok(UniqueJsonValue(serde_json::Value::Number(value.into())))
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<UniqueJsonValue, E> {
+        Ok(UniqueJsonValue(
+            serde_json::Number::from_f64(value).map_or(serde_json::Value::Null, Into::into),
+        ))
+    }
+
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<UniqueJsonValue, E> {
+        Ok(UniqueJsonValue(serde_json::Value::String(value.to_owned())))
+    }
+
+    fn visit_string<E: serde::de::Error>(self, value: String) -> Result<UniqueJsonValue, E> {
+        Ok(UniqueJsonValue(serde_json::Value::String(value)))
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<UniqueJsonValue, E> {
+        Ok(UniqueJsonValue(serde_json::Value::Null))
+    }
+
+    fn visit_none<E: serde::de::Error>(self) -> Result<UniqueJsonValue, E> {
+        Ok(UniqueJsonValue(serde_json::Value::Null))
+    }
+
+    fn visit_some<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<UniqueJsonValue, D::Error> {
+        UniqueJsonValue::deserialize(deserializer)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+        self,
+        mut sequence: A,
+    ) -> Result<UniqueJsonValue, A::Error> {
+        let mut values = Vec::new();
+        while let Some(UniqueJsonValue(value)) = sequence.next_element()? {
+            values.push(value);
+        }
+        Ok(UniqueJsonValue(serde_json::Value::Array(values)))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(
+        self,
+        mut entries: A,
+    ) -> Result<UniqueJsonValue, A::Error> {
+        let mut object = serde_json::Map::new();
+        while let Some(key) = entries.next_key::<String>()? {
+            if object.contains_key(&key) {
+                return Err(serde::de::Error::custom(format!("duplicate field `{key}`")));
+            }
+            let UniqueJsonValue(value) = entries.next_value()?;
+            object.insert(key, value);
+        }
+        Ok(UniqueJsonValue(serde_json::Value::Object(object)))
+    }
+}
+
 impl<'de> Deserialize<'de> for ServiceManifest {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = serde_json::Value::deserialize(deserializer)?;
+        let UniqueJsonValue(raw) = UniqueJsonValue::deserialize(deserializer)?;
         let Some(object) = raw.as_object() else {
             return Err(serde::de::Error::custom(
                 "invalid type: expected a service manifest object",
@@ -162,185 +252,5 @@ fn read_version<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8,
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{SINGLE_ENDPOINT_MANIFEST_REFUSAL, ServiceManifest};
-    use crate::McpEndpoint;
-    use serde_json::json;
-
-    fn endpoints() -> serde_json::Value {
-        json!({
-            "session":{"transport":"streamableHttp","url":"http://127.0.0.1:8788/mcp/session"},
-            "coordination":{"transport":"streamableHttp","url":"http://127.0.0.1:8788/mcp/coordination"},
-            "workspace":{"transport":"streamableHttp","url":"http://127.0.0.1:8788/mcp/workspace"}
-        })
-    }
-
-    fn manifest(version: u8, router_proxy_endpoint: Option<&str>) -> serde_json::Value {
-        let mut value = json!({
-            "version":version,
-            "serviceId":"00000000-0000-4000-8000-000000000001",
-            "serviceEpoch":"00000000-0000-4000-8000-000000000002",
-            "machineLabel":"test-machine",
-            "serviceVersion":"0.1.40",
-            "api":{"transport":"streamableHttpUnix","path":"control.sock"},
-            "mcp":endpoints(),
-            "nativeSchemaDigest":format!("sha256:{}", "b".repeat(64))
-        });
-        if let Some(endpoint) = router_proxy_endpoint {
-            value["routerProxyEndpoint"] = json!(endpoint);
-        }
-        value
-    }
-
-    #[test]
-    fn only_version_four_is_read_and_each_endpoint_has_its_own_url() {
-        // Arrange
-        let current = manifest(4, None);
-        let others = [1, 2, 5].map(|version| manifest(version, None));
-
-        // Act
-        let read = serde_json::from_value::<ServiceManifest>(current).expect("version four");
-        let refusals = others.map(|value| {
-            serde_json::from_value::<ServiceManifest>(value)
-                .expect_err("only version four is read")
-                .to_string()
-        });
-
-        // Assert
-        for endpoint in McpEndpoint::ALL {
-            assert!(
-                read.mcp.selector(endpoint).url.ends_with(endpoint.path()),
-                "{endpoint:?}"
-            );
-        }
-        for error in refusals {
-            assert!(error.contains("unsupported manifest version"), "{error}");
-        }
-    }
-
-    #[test]
-    fn a_version_three_manifest_is_refused_with_the_restart_that_replaces_it() {
-        // Arrange
-        let mut version_three = manifest(3, None);
-        version_three["mcp"] =
-            json!({"transport":"streamableHttp","url":"http://127.0.0.1:8788/mcp"});
-
-        // Act
-        let error = serde_json::from_value::<ServiceManifest>(version_three)
-            .expect_err("version three is refused")
-            .to_string();
-
-        // Assert
-        assert!(error.contains(SINGLE_ENDPOINT_MANIFEST_REFUSAL), "{error}");
-        assert!(error.contains("restart the Router"), "{error}");
-    }
-
-    #[test]
-    fn a_version_three_raw_json_manifest_is_refused_regardless_of_key_order() {
-        // Arrange
-        let version_first = r#"{
-            "version": 3,
-            "serviceId": "00000000-0000-4000-8000-000000000001",
-            "serviceEpoch": "00000000-0000-4000-8000-000000000002",
-            "machineLabel": "test-machine",
-            "serviceVersion": "0.1.40",
-            "api": {"transport": "streamableHttpUnix", "path": "control.sock"},
-            "mcp": {"transport": "streamableHttp", "url": "http://127.0.0.1:8788/mcp"}
-        }"#;
-        let mcp_before_version = r#"{
-            "api": {"transport": "streamableHttpUnix", "path": "control.sock"},
-            "mcp": {"transport": "streamableHttp", "url": "http://127.0.0.1:8788/mcp"},
-            "serviceId": "00000000-0000-4000-8000-000000000001",
-            "serviceEpoch": "00000000-0000-4000-8000-000000000002",
-            "machineLabel": "test-machine",
-            "serviceVersion": "0.1.40",
-            "version": 3
-        }"#;
-
-        for raw in [version_first, mcp_before_version] {
-            // Act
-            let error = serde_json::from_str::<ServiceManifest>(raw)
-                .expect_err("version three raw JSON is refused")
-                .to_string();
-
-            // Assert
-            assert!(error.contains(SINGLE_ENDPOINT_MANIFEST_REFUSAL), "{error}");
-            assert!(error.contains("restart the Router"), "{error}");
-        }
-    }
-
-    #[test]
-    fn a_single_mcp_selector_is_refused_by_its_shape_too() {
-        // Arrange
-        let mut single = manifest(4, None);
-        single["mcp"] = json!({"transport":"streamableHttp","url":"http://127.0.0.1:8788/mcp"});
-
-        // Act
-        let parsed = serde_json::from_value::<ServiceManifest>(single);
-
-        // Assert
-        assert!(parsed.is_err());
-    }
-
-    #[test]
-    fn non_object_missing_version_and_unknown_v4_fields_are_rejected() {
-        // Arrange
-        let mut missing_version = manifest(4, None);
-        missing_version
-            .as_object_mut()
-            .expect("manifest object")
-            .remove("version");
-        let mut unknown_field = manifest(4, None);
-        unknown_field["unexpectedField"] = json!("nope");
-
-        // Act
-        let non_object_error = serde_json::from_str::<ServiceManifest>("[]")
-            .expect_err("non-object JSON must be rejected")
-            .to_string();
-        let missing_error = serde_json::from_value::<ServiceManifest>(missing_version)
-            .expect_err("manifest without version must be rejected")
-            .to_string();
-        let unknown_error = serde_json::from_value::<ServiceManifest>(unknown_field)
-            .expect_err("v4 manifest with unknown field must be rejected")
-            .to_string();
-
-        // Assert
-        assert!(
-            non_object_error.contains("expected a service manifest object"),
-            "{non_object_error}"
-        );
-        assert!(
-            missing_error.contains("missing field `version`"),
-            "{missing_error}"
-        );
-        assert!(
-            unknown_error.contains("unknown field `unexpectedField`"),
-            "{unknown_error}"
-        );
-    }
-
-    #[test]
-    fn optional_fields_round_trip() {
-        // Arrange
-        let values = [manifest(4, Some("127.0.0.1:18787")), manifest(4, None), {
-            let mut value = manifest(4, None);
-            value
-                .as_object_mut()
-                .expect("manifest object")
-                .remove("nativeSchemaDigest");
-            value
-        }];
-
-        for value in values {
-            // Act
-            let parsed: ServiceManifest =
-                serde_json::from_value(value.clone()).expect("version four manifest");
-
-            // Assert
-            assert_eq!(
-                serde_json::to_value(parsed).expect("serialize manifest"),
-                value
-            );
-        }
-    }
-}
+#[path = "service_manifest_test.rs"]
+mod tests;
