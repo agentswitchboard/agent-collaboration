@@ -9,7 +9,7 @@ use switchboard_machine_enrollment::{
 };
 use switchboard_machine_enrollment_store::{
     MachineEnrollmentStore,
-    test_support::{KeychainAccess, KeychainAccessError},
+    test_support::{KeychainAccess, KeychainAccessError, KeychainDataKeyCustody},
 };
 
 async fn stop_lease(lease: &EnrollmentLeaseSource, clock: &dyn RuntimeClock) {
@@ -96,12 +96,11 @@ async fn real_central_revocation_ends_the_sqlite_enrollment_and_never_redials_it
     let machine_id = load_or_create_machine_id(&directory, clock.utc_now().timestamp_millis())
         .await
         .unwrap();
-    let store = MachineEnrollmentStore::open_with_test_keychain(
+    let store = MachineEnrollmentStore::open(
         &directory.join(MACHINE_LOCAL_DATABASE),
-        directory.join("secrets"),
+        KeychainDataKeyCustody::with_keychain(directory.join("secrets"), Arc::new(FixtureKeychain)),
         machine_id.clone(),
         clock.clone(),
-        Arc::new(FixtureKeychain),
     )
     .await
     .unwrap();

@@ -1,6 +1,9 @@
-//! Router-owned Keychain item and zeroized pooled-credential data key.
+//! Custody of the Router's one data key: where it lives, how it is loaded, and
+//! whether a load may provision it. The macOS Keychain is today's custody.
 
 use std::fmt;
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use uuid::Uuid;
@@ -8,6 +11,116 @@ use zeroize::Zeroizing;
 
 use crate::file_backend::FileSecretStore;
 use crate::model::SecretStoreError;
+
+/// Whether a load may provision a new key. A store holding any sealed data
+/// loads with `MustExist`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DataKeyCreation {
+    MayCreate,
+    MustExist,
+}
+
+/// Whether the key outlives this process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyDurability {
+    Persistent,
+    MemoryOnly,
+}
+
+/// Where the Router's one data key lives: the macOS Keychain today; a mounted
+/// file, a KMS unwrap or process memory later. An implementation owns any
+/// blocking it does and runs it off the async runtime.
+pub trait DataKeyCustody: Send + Sync + 'static {
+    /// Loads the key, provisioning it only when `creation` allows.
+    fn load(
+        &self,
+        creation: DataKeyCreation,
+    ) -> impl Future<Output = Result<PooledCredentialDataKey, SecretStoreError>> + Send;
+
+    /// Whether keys survive this process.
+    fn durability(&self) -> KeyDurability;
+}
+
+/// The data key held in the user's Keychain under the secret root's store id.
+#[derive(Clone)]
+pub struct KeychainDataKeyCustody {
+    secret_root: PathBuf,
+    keychain: KeychainSource,
+}
+
+#[derive(Clone)]
+enum KeychainSource {
+    /// The system Keychain; test builds refuse it before constructing it.
+    Platform,
+    Injected(Arc<dyn KeychainAccess>),
+}
+
+impl KeychainDataKeyCustody {
+    /// The production custody over the system Keychain.
+    #[must_use]
+    pub fn production(secret_root: PathBuf) -> Self {
+        Self {
+            secret_root,
+            keychain: KeychainSource::Platform,
+        }
+    }
+
+    /// The same custody over an injected Keychain boundary.
+    #[must_use]
+    pub fn with_keychain(secret_root: PathBuf, keychain: Arc<dyn KeychainAccess>) -> Self {
+        Self {
+            secret_root,
+            keychain: KeychainSource::Injected(keychain),
+        }
+    }
+}
+
+impl DataKeyCustody for KeychainDataKeyCustody {
+    async fn load(
+        &self,
+        creation: DataKeyCreation,
+    ) -> Result<PooledCredentialDataKey, SecretStoreError> {
+        let root = self.secret_root.clone();
+        let keychain = self.keychain.clone();
+        tokio::task::spawn_blocking(move || match keychain {
+            KeychainSource::Platform => with_platform_keychain_for_production(|platform| {
+                load_data_key_blocking(&root, creation, platform)
+            }),
+            KeychainSource::Injected(keychain) => {
+                load_data_key_blocking(&root, creation, keychain.as_ref())
+            }
+        })
+        .await
+        .map_err(|_| SecretStoreError::KeyUnavailable)?
+    }
+
+    fn durability(&self) -> KeyDurability {
+        KeyDurability::Persistent
+    }
+}
+
+/// One blocking load from the Keychain. `MustExist` opens the root read-only,
+/// publishes no store id and never adds a Keychain item.
+pub(crate) fn load_data_key_blocking(
+    secret_root: &Path,
+    creation: DataKeyCreation,
+    keychain: &dyn KeychainAccess,
+) -> Result<PooledCredentialDataKey, SecretStoreError> {
+    let must_exist = creation == DataKeyCreation::MustExist;
+    let file_store = if must_exist {
+        FileSecretStore::open_read_only(secret_root).map_err(|error| match error {
+            SecretStoreError::Filesystem { source, .. }
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                SecretStoreError::KeyMissing
+            }
+            other => other,
+        })?
+    } else {
+        FileSecretStore::open(secret_root)?
+    };
+    load_or_provision_data_key(&file_store, keychain, must_exist)
+}
 
 /// The only Keychain service accepted by Router's production adapter.
 pub const ROUTER_KEYCHAIN_SERVICE: &str = "codex-router";
@@ -232,18 +345,19 @@ pub(crate) fn load_or_create_pooled_credential_data_key(
     }
 }
 
-/// The enrollment path can provision the shared item only for an unsealed row.
-pub(crate) fn load_enrollment_row_data_key(
+/// Provisions the shared item only when the caller holds no sealed data
+/// (`must_exist` false) and no encrypted credential files exist either.
+pub(crate) fn load_or_provision_data_key(
     file_store: &FileSecretStore,
     keychain: &dyn KeychainAccess,
-    sealed_bytes_present: bool,
+    must_exist: bool,
 ) -> Result<PooledCredentialDataKey, SecretStoreError> {
-    let store_id = read_or_publish_store_id(file_store, sealed_bytes_present)?;
+    let store_id = read_or_publish_store_id(file_store, must_exist)?;
     let account = format!("{POOLED_KEY_ACCOUNT_PREFIX}{store_id}");
     if let Some(secret) = read_keychain_secret(keychain, &account)? {
         return data_key_from_secret(secret);
     }
-    if sealed_bytes_present || file_store.has_any_v2_files()? {
+    if must_exist || file_store.has_any_v2_files()? {
         return read_required_data_key(keychain, &account);
     }
 
@@ -359,9 +473,9 @@ impl fmt::Display for PooledCredentialStoreId {
 }
 
 #[cfg(all(test, target_os = "macos"))]
-#[path = "keychain_data_key/temporary_keychain_tests.rs"]
+#[path = "data_key_custody/temporary_keychain_tests.rs"]
 pub(crate) mod temporary_keychain_tests;
 
 #[cfg(test)]
-#[path = "keychain_data_key_test.rs"]
+#[path = "data_key_custody_test.rs"]
 mod tests;

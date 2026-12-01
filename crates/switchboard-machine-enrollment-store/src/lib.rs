@@ -1,13 +1,16 @@
 //! Ordered custody of the Mac's enrollment row and encrypted refresh credential.
 
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
 
+use codex_router_secret_store::data_key_custody::KeyDurability;
+/// The key custody the store seals with; production passes the Keychain's.
+pub use codex_router_secret_store::data_key_custody::{DataKeyCustody, KeychainDataKeyCustody};
 use router_clock::RuntimeClock;
 use state_machine_core::StateMachine;
 use switchboard_machine_core_store::{MachineLocalStore, MachineLocalStoreError};
@@ -45,41 +48,31 @@ pub struct MachineEnrollmentStore {
     shutdown: watch::Sender<WorkerAdmission>,
     enrollment_changes: watch::Sender<u64>,
     worker: WorkerLifecycle,
+    durability: StoreDurability,
 }
 
 impl MachineEnrollmentStore {
-    /// Opens a dedicated connection to the machine's core database.
-    pub async fn open(
+    /// Opens a dedicated connection to the machine's core database, sealing
+    /// the refresh credential with the key `custody` keeps.
+    pub async fn open<Custody: DataKeyCustody>(
         database: &Path,
-        secret_root: PathBuf,
+        custody: Custody,
         machine_id: MachineId,
         clock: Arc<dyn RuntimeClock + Send + Sync>,
     ) -> Result<Self, MachineLocalStoreError> {
+        let durability = match custody.durability() {
+            KeyDurability::Persistent => StoreDurability::Durable,
+            KeyDurability::MemoryOnly => StoreDurability::MemoryOnly,
+        };
         let database = MachineLocalStore::open(database).await?;
-        Ok(Self::start(EnrollmentWorker::new(
-            database,
-            secret_root,
-            machine_id,
-            clock,
-        )))
+        let worker = EnrollmentWorker::new(database, Arc::new(custody), machine_id, clock);
+        Ok(Self::start(worker, durability))
     }
 
-    /// Opens a real fixture database with a caller-owned Keychain test double.
-    #[cfg(all(feature = "test-support", debug_assertions))]
-    pub async fn open_with_test_keychain(
-        database: &Path,
-        secret_root: PathBuf,
-        machine_id: MachineId,
-        clock: Arc<dyn RuntimeClock + Send + Sync>,
-        keychain: Arc<dyn test_support::KeychainAccess>,
-    ) -> Result<Self, MachineLocalStoreError> {
-        let database = MachineLocalStore::open(database).await?;
-        let worker =
-            EnrollmentWorker::new(database, secret_root, machine_id, clock).with_keychain(keychain);
-        Ok(Self::start(worker))
-    }
-
-    fn start(worker: EnrollmentWorker) -> Self {
+    fn start<Custody: DataKeyCustody>(
+        worker: EnrollmentWorker<Custody>,
+        durability: StoreDurability,
+    ) -> Self {
         let (requests, pending) = mpsc::unbounded_channel();
         let (shutdown, closing) = watch::channel(WorkerAdmission::Open);
         let (enrollment_changes, _) = watch::channel(0);
@@ -89,6 +82,7 @@ impl MachineEnrollmentStore {
             shutdown,
             enrollment_changes,
             worker,
+            durability,
         }
     }
 
@@ -193,7 +187,7 @@ impl MachineEnrollmentStore {
 
 impl CredentialStore for MachineEnrollmentStore {
     fn durability(&self) -> StoreDurability {
-        StoreDurability::Durable
+        self.durability
     }
 
     async fn read(&self) -> Result<StoredEnrollment, CredentialStoreError> {

@@ -43,10 +43,10 @@ mod tests {
     use codex_router_secret_store::account_tokens::openai_account_credential_bundle_key;
     use codex_router_secret_store::account_tokens::upstream_access_token_key;
     use codex_router_secret_store::credential_bundle::CredentialBundle;
+    use codex_router_secret_store::data_key_custody::KeychainAccess;
+    use codex_router_secret_store::data_key_custody::KeychainAccessError;
+    use codex_router_secret_store::data_key_custody::ROUTER_KEYCHAIN_SERVICE;
     use codex_router_secret_store::encrypted_credential_store::EncryptedCredentialStore;
-    use codex_router_secret_store::keychain_data_key::KeychainAccess;
-    use codex_router_secret_store::keychain_data_key::KeychainAccessError;
-    use codex_router_secret_store::keychain_data_key::ROUTER_KEYCHAIN_SERVICE;
     use codex_router_secret_store::model::SecretKey;
     use codex_router_secret_store::model::SecretStoreError;
     use codex_router_state::account::AccountRecord;

@@ -208,8 +208,8 @@ fn key_is_created_once_and_reused_for_the_same_store_root() {
 
     use tempfile::TempDir;
 
+    use crate::data_key_custody::load_or_create_pooled_credential_data_key;
     use crate::file_backend::FileSecretStore;
-    use crate::keychain_data_key::load_or_create_pooled_credential_data_key;
 
     let directory = TempDir::new().expect("temporary root");
     let file_store = FileSecretStore::open(directory.path()).expect("secret store");
@@ -233,7 +233,7 @@ fn open_enrollment_key(
     store: &crate::file_backend::FileSecretStore,
     keychain: &dyn KeychainAccess,
 ) -> Result<PooledCredentialDataKey, crate::model::SecretStoreError> {
-    super::load_enrollment_row_data_key(store, keychain, false)
+    super::load_or_provision_data_key(store, keychain, false)
 }
 
 fn assert_store_id_publication_order(wins: StoreKeyOpener, loses: StoreKeyOpener) {

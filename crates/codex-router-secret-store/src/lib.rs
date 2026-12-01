@@ -11,15 +11,17 @@ mod credential_cipher;
 pub mod credential_key;
 pub mod credential_migration;
 pub mod credential_store_lock;
+pub mod data_key_custody;
 pub mod encrypted_credential_store;
 pub mod enrollment_row_sealer;
 pub mod file_backend;
 pub mod fleet_secret_key;
-pub mod keychain_data_key;
 pub mod local_router_token;
 pub mod model;
 pub mod refresh_lease;
 pub mod runtime_credential_store;
+mod sealed_envelope;
+pub mod session_secret_sealer;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -236,20 +238,20 @@ mod tests {
             let relative_path = source_path
                 .strip_prefix(&source_root)
                 .expect("source path should remain under the crate source root");
-            if relative_path == Path::new("keychain_data_key.rs") {
+            if relative_path == Path::new("data_key_custody.rs") {
                 continue;
             }
             let test_module_declaration = match relative_path.to_str() {
-                Some("keychain_data_key_test.rs") => {
-                    Some("#[cfg(test)]\n#[path = \"keychain_data_key_test.rs\"]\nmod tests;")
+                Some("data_key_custody_test.rs") => {
+                    Some("#[cfg(test)]\n#[path = \"data_key_custody_test.rs\"]\nmod tests;")
                 }
-                Some("keychain_data_key/temporary_keychain_tests.rs") => Some(
-                    "#[cfg(all(test, target_os = \"macos\"))]\n#[path = \"keychain_data_key/temporary_keychain_tests.rs\"]\npub(crate) mod temporary_keychain_tests;",
+                Some("data_key_custody/temporary_keychain_tests.rs") => Some(
+                    "#[cfg(all(test, target_os = \"macos\"))]\n#[path = \"data_key_custody/temporary_keychain_tests.rs\"]\npub(crate) mod temporary_keychain_tests;",
                 ),
                 _ => None,
             };
             if let Some(declaration) = test_module_declaration {
-                let keychain_module = fs::read_to_string(source_root.join("keychain_data_key.rs"))
+                let keychain_module = fs::read_to_string(source_root.join("data_key_custody.rs"))
                     .unwrap_or_else(|error| panic!("Keychain module should read: {error}"));
                 assert!(keychain_module.contains(declaration));
                 continue;

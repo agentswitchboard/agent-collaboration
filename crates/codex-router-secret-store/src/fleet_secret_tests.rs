@@ -3,9 +3,9 @@
 #![deny(clippy::too_many_lines)]
 use crate::{
     SecretStore,
+    data_key_custody::load_or_create_pooled_credential_data_key,
     encrypted_credential_store::EncryptedCredentialStore,
     file_backend::{FileSecretStore, FileWriteTrace, FileWriteTraceEvent},
-    keychain_data_key::load_or_create_pooled_credential_data_key,
     model::SecretKey,
     runtime_credential_store::RuntimeCredentialStore,
     test_support::DeterministicTestKeychainAccess,
@@ -406,7 +406,7 @@ fn declared_debug_is_the_only_fleet_plaintext_path_and_production_refuses_it() -
 )]
 #[test]
 fn fleet_only_ciphertext_prevents_replacing_a_missing_keychain_data_key() -> TestResult {
-    use crate::keychain_data_key::{KeychainAccess, KeychainAccessError};
+    use crate::data_key_custody::{KeychainAccess, KeychainAccessError};
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct MissingKeychain {
         additions: AtomicUsize,
