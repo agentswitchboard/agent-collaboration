@@ -12,7 +12,9 @@ use fleet_signin::person_proof::PersonSocketAttachment;
 use fleet_signin::{AdmittedApprovalPersonOperation, admit_person_link_approval};
 
 use super::{
-    approval_atomicity_person::{apply_person, decision_reply, person_attachment},
+    approval_atomicity_person::{
+        apply_person, decision_reply, person_attachment, retained_only_attachment,
+    },
     approval_atomicity_raise_stop::waiting_approval,
     fixtures::{answer, operation_id, time},
     foreign_organization::{ForeignOrganization, other_organization},
@@ -33,6 +35,28 @@ SET answer = replace(answer, '019ac19f-aa00-7000-8000-00000000000b', '019ac19f-a
 UPDATE approval_requests
 SET ending_json = replace(ending_json, '019ac19f-aa00-7000-8000-00000000000b', '019ac19f-aa00-7000-8000-00000000000c');";
 
+/// Rewrites only the stored ending to say another person decided; the retained answer still
+/// names the asker.
+const ENDING_BY_ANOTHER_PERSON: &str = "
+UPDATE approval_requests
+SET ending_json = replace(ending_json, '019ac19f-aa00-7000-8000-00000000000b', '019ac19f-aa00-7000-8000-00000000000c');";
+
+/// Rewrites the chosen option in both the retained answer and the ending, so they agree with
+/// each other but not with the asker's request.
+const DECIDED_FOR_ANOTHER_ANSWER: &str = r#"
+UPDATE runtime_request_log SET answer = replace(answer, '"optionId":1', '"optionId":2');
+UPDATE approval_requests
+SET ending_json = replace(ending_json, '"kind":"decided","answer":1,', '"kind":"decided","answer":2,');"#;
+
+/// Files the retained decision under another actor than the asking person's.
+const RETAINED_BY_ANOTHER_CALLER: &str = "
+INSERT INTO actor_identities (actor_id, actor_kind, created_at, updated_at)
+VALUES ('019ac19f-aa00-7000-8000-00000000a184', 'person', '1970-01-01T00:00:00+00:00', '1970-01-01T00:00:00+00:00');
+INSERT INTO actor_persons VALUES
+('019ac19f-aa00-7000-8000-00000000a184', '019ac19f-aa00-7000-8000-00000000000c', '1970-01-01T00:00:00+00:00', '1970-01-01T00:00:00+00:00');
+UPDATE runtime_request_log SET caller = '019ac19f-aa00-7000-8000-00000000a184'
+WHERE caller = '019ac19f-aa00-7000-8000-00000000a183';";
+
 /// Points the stored ending at another decision operation.
 const DECIDED_BY_ANOTHER_OPERATION: &str = "
 UPDATE approval_requests SET decided_operation_id = '019ac19f-aa00-7000-8000-00000000a1ff'";
@@ -44,6 +68,19 @@ async fn decided(
     label: &'static str,
 ) -> (
     NativeApprovalStoreFixture,
+    PersonSocketAttachment,
+    ApprovalPersonOperation,
+) {
+    let (fixture, _, attachment, command) = decided_with_holder(label).await;
+    (fixture, attachment, command)
+}
+
+/// As [`decided`], also returning the holder whose organization a retry is admitted under.
+async fn decided_with_holder(
+    label: &'static str,
+) -> (
+    NativeApprovalStoreFixture,
+    fleet_approvals::ApprovalHolderScope,
     PersonSocketAttachment,
     ApprovalPersonOperation,
 ) {
@@ -61,7 +98,73 @@ async fn decided(
         decision_reply(first.unwrap()).0,
         approval_request_protocol::ApprovalDecideReply::SavedDecision { .. }
     ));
-    (fixture, attachment, command)
+    (fixture, holder, attachment, command)
+}
+
+/// Retries `command` without permission to decide. `Ok(true)` means a retained decision
+/// was recovered, `Ok(false)` that the retry recovered nothing.
+async fn retry_recovers(
+    fixture: &NativeApprovalStoreFixture,
+    attachment: &PersonSocketAttachment,
+    command: &ApprovalPersonOperation,
+) -> Result<bool, ApprovalApplyFailure> {
+    fixture
+        .apply_on_loan(None, async |loan, commit, ids| {
+            let admitted = admit_person_link_approval(attachment, command.clone(), loan)
+                .await?
+                .expect("the retry must be admitted on the applying loan");
+            fleet_approvals::apply_person_command(admitted, &commit, ids).await
+        })
+        .await
+        .0
+        .map(|(_, output)| output.is_some())
+}
+
+/// The asker's exact decision operation, but choosing another option.
+fn with_answer(command: &ApprovalPersonOperation, option: u8) -> ApprovalPersonOperation {
+    let ApprovalPersonOperation::Decide(request) = command else {
+        panic!("expected a decision");
+    };
+    ApprovalPersonOperation::Decide(ApprovalDecideRequest {
+        answer: answer(option),
+        ..request.clone()
+    })
+}
+
+#[tokio::test]
+async fn a_retry_by_another_caller_recovers_nothing() {
+    // Arrange: the retained result belongs to another actor; the asker retries without
+    // permission to decide.
+    let (fixture, holder, _, command) = decided_with_holder("Retry by another caller").await;
+    fixture.alter_fixture(RETAINED_BY_ANOTHER_CALLER).await;
+    let retry = retained_only_attachment(&fixture, &holder);
+
+    // Act
+    let recovered = retry_recovers(&fixture, &retry, &command).await;
+
+    // Assert
+    assert_eq!(
+        recovered.ok(),
+        Some(false),
+        "a retry by another caller recovered the retained decision"
+    );
+}
+
+#[tokio::test]
+async fn a_retry_for_another_answer_recovers_nothing() {
+    // Arrange: the asker retries the same operation choosing another option.
+    let (fixture, holder, _, command) = decided_with_holder("Retry another answer").await;
+    let retry = retained_only_attachment(&fixture, &holder);
+
+    // Act
+    let recovered = retry_recovers(&fixture, &retry, &with_answer(&command, 2)).await;
+
+    // Assert
+    assert_eq!(
+        recovered.ok(),
+        Some(false),
+        "a retry for another answer recovered the retained decision"
+    );
 }
 
 fn retained_answer_is_corrupt(replay: &Applied) -> bool {
@@ -104,6 +207,73 @@ async fn a_retained_decision_for_another_operation_than_the_ending_is_corrupt() 
     assert!(
         retained_answer_is_corrupt(&replay),
         "a retained decision was replayed although the ending names another operation: {:?}",
+        replay.map(decision_reply)
+    );
+    assert!(evidence.sql_writes.is_empty());
+}
+
+#[tokio::test]
+async fn a_retained_decision_for_another_answer_is_corrupt() {
+    // Arrange: the retained answer and the ending both chose another option than the request.
+    let (fixture, attachment, command) = decided("Replay another answer").await;
+    fixture.alter_fixture(DECIDED_FOR_ANOTHER_ANSWER).await;
+    let retained = fixture
+        .inspect_rows("SELECT answer FROM runtime_request_log")
+        .await;
+    let ending = fixture
+        .inspect_rows("SELECT ending_json FROM approval_requests")
+        .await;
+    assert!(
+        retained.iter().all(|answer| answer.contains(r#""optionId":2"#))
+            && ending
+                .iter()
+                .all(|ending| ending.contains(r#""kind":"decided","answer":2,"#)),
+        "the counterexample must rewrite both stored answers: {retained:?} {ending:?}"
+    );
+
+    // Act
+    let (replay, evidence) = apply_person(&fixture, None, &attachment, &command).await;
+
+    // Assert
+    assert!(
+        retained_answer_is_corrupt(&replay),
+        "a decision retained for another answer was replayed for this request: {:?}",
+        replay.map(decision_reply)
+    );
+    assert!(evidence.sql_writes.is_empty());
+}
+
+#[tokio::test]
+async fn a_decision_retained_by_another_caller_is_an_operation_conflict() {
+    // Arrange: the operation's retained result belongs to another actor.
+    let (fixture, attachment, command) = decided("Replay by another caller").await;
+    fixture.alter_fixture(RETAINED_BY_ANOTHER_CALLER).await;
+
+    // Act
+    let (replay, evidence) = apply_person(&fixture, None, &attachment, &command).await;
+
+    // Assert
+    assert_eq!(
+        replay.map(|applied| decision_reply(applied).0).ok(),
+        Some(approval_request_protocol::ApprovalDecideReply::OperationConflict {}),
+        "a decision retained by another caller was replayed to the asker"
+    );
+    assert!(evidence.sql_writes.is_empty());
+}
+
+#[tokio::test]
+async fn a_retained_decision_that_disagrees_with_the_ending_is_corrupt() {
+    // Arrange: the retained answer names the asker, but the ending says another person decided.
+    let (fixture, attachment, command) = decided("Replay against another ending").await;
+    fixture.alter_fixture(ENDING_BY_ANOTHER_PERSON).await;
+
+    // Act
+    let (replay, evidence) = apply_person(&fixture, None, &attachment, &command).await;
+
+    // Assert
+    assert!(
+        retained_answer_is_corrupt(&replay),
+        "a retained decision was replayed although the ending records another decider: {:?}",
         replay.map(decision_reply)
     );
     assert!(evidence.sql_writes.is_empty());

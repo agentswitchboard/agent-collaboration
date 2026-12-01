@@ -1144,14 +1144,36 @@
       "title": "person organization",
       "removals": [
         {
-          "site": "person decision organization",
+          "site": "person decision on the transaction's organization",
           "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
-          "find": "        if admission.organization() != self.transaction.organization_id()\n            || admission.organization() != &request.organization\n        {\n            return Err(corrupt(\"approval_store.person_organization\").into());\n        }\n",
-          "replace": "",
+          "find": "        if admission.organization() != self.transaction.organization_id()\n            ||",
+          "replace": "        if false\n            ||",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_tampered::a_person_decision_on_another_organizations_transaction_is_corrupt",
           "expectedFailureSignal": "a person decision was applied on another organization's transaction"
+        },
+        {
+          "kind": "sealed",
+          "site": "person decision on the request's organization",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "            || admission.organization() != &request.organization\n",
+          "sealedBy": [
+            {
+              "file": "crates/fleet-signin/src/approval_person_admission.rs",
+              "find": "    if transaction.organization_id() != organization || operation.organization() != organization {\n        return Ok(Err(AdmissionRefusal::NotPermitted));\n    }"
+            },
+            {
+              "file": "crates/fleet-signin/src/approval_person_admission.rs",
+              "find": "    let identity = ApprovalPersonAdmission {\n        person: person.clone(),\n        organization: organization.clone(),\n    };"
+            },
+            {
+              "directory": "crates/fleet-signin/src",
+              "pattern": "= ApprovalPersonAdmission {",
+              "expectedCount": 1
+            }
+          ],
+          "rationale": "An ApprovalPersonAdmission has private fields and one constructor, in admit_person_link_approval, which takes its organization from the attachment and refuses any operation whose organization differs from that attachment's. The decide request is that same admitted operation, so request.organization always equals admission.organization() when the store runs; no caller can reach this comparison with them different."
         }
       ]
     },
@@ -1206,20 +1228,40 @@
       "title": "person retained caller digest and answer",
       "removals": [
         {
-          "site": "retained caller and digest",
+          "site": "retained caller",
           "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
           "find": "            let reply = if actor.as_ref() == Some(&stored.caller) && digest == stored.content_digest\n",
-          "replace": "            let reply = if true\n",
+          "replace": "            let reply = if true && digest == stored.content_digest\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_person::a_decision_retained_by_another_caller_is_an_operation_conflict",
+          "expectedFailureSignal": "a decision retained by another caller was replayed to the asker"
+        },
+        {
+          "site": "retained digest",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "            let reply = if actor.as_ref() == Some(&stored.caller) && digest == stored.content_digest\n",
+          "replace": "            let reply = if actor.as_ref() == Some(&stored.caller) && true\n",
           "package": "collaboration-central-tokio",
           "testTarget": "integration",
           "testSelector": "organization_signin::person_approval_routes::socket_decide_rejects_changed_answer_under_same_operation_id",
           "expectedFailureSignal": "expected a person approval answer, got Refused { reason: \\\"centralFault\\\" }"
         },
         {
-          "site": "retained saved answer and person",
+          "site": "retained saved answer",
           "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
-          "find": "            if decision.answer != request.answer\n                || !matches!(&decision.by, DecidedBy::Person { person_id } if person_id == person)\n            {\n                return Err(invalid_retained_decision());\n            }\n",
-          "replace": "",
+          "find": "            if decision.answer != request.answer\n                ||",
+          "replace": "            if false\n                ||",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_person::a_retained_decision_for_another_answer_is_corrupt",
+          "expectedFailureSignal": "a decision retained for another answer was replayed for this request"
+        },
+        {
+          "site": "retained saved person",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "                || !matches!(&decision.by, DecidedBy::Person { person_id } if person_id == person)\n",
+          "replace": "                || false\n",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_person::a_retained_decision_by_another_person_is_not_replayed_to_the_asker",
@@ -1228,12 +1270,22 @@
         {
           "site": "retained saved ending operation",
           "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
-          "find": "            if closed.decided_operation_id.as_ref() != Some(&request.operation_id)\n                || !retained_answer_matches(&record.state, &decision.answer, &decision.by)\n            {\n                return Err(invalid_retained_decision());\n            }\n",
-          "replace": "",
+          "find": "            if closed.decided_operation_id.as_ref() != Some(&request.operation_id)\n                ||",
+          "replace": "            if false\n                ||",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_person::a_retained_decision_for_another_operation_than_the_ending_is_corrupt",
           "expectedFailureSignal": "a retained decision was replayed although the ending names another operation"
+        },
+        {
+          "site": "retained answer matches the ending",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "                || !retained_answer_matches(&record.state, &decision.answer, &decision.by)\n            {\n                return Err(invalid_retained_decision());",
+          "replace": "                || false\n            {\n                return Err(invalid_retained_decision());",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_person::a_retained_decision_that_disagrees_with_the_ending_is_corrupt",
+          "expectedFailureSignal": "a retained decision was replayed although the ending records another decider"
         },
         {
           "site": "retained ended reply",
@@ -1262,14 +1314,24 @@
           "expectedFailureSignal": "a decision retry on another organization's transaction recovered a decision"
         },
         {
-          "site": "retry caller and digest",
+          "site": "retry caller",
           "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
-          "find": "        if actor.as_ref() != Some(&stored.caller) || retry.intent_digest() != stored.content_digest\n        {\n            return Ok(None);\n        }\n",
-          "replace": "",
-          "package": "collaboration-central-tokio",
+          "find": "        if actor.as_ref() != Some(&stored.caller) || retry.intent_digest() != stored.content_digest\n",
+          "replace": "        if false || retry.intent_digest() != stored.content_digest\n",
+          "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "organization_signin::person_approval_routes::socket_decide_after_permission_loss_only_replays_the_committed_answer",
-          "expectedFailureSignal": "left: Refused { reason: \"centralFault\" }"
+          "testSelector": "guard_witness_person::a_retry_by_another_caller_recovers_nothing",
+          "expectedFailureSignal": "a retry by another caller recovered the retained decision"
+        },
+        {
+          "site": "retry digest",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "        if actor.as_ref() != Some(&stored.caller) || retry.intent_digest() != stored.content_digest\n",
+          "replace": "        if actor.as_ref() != Some(&stored.caller) || false\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_person::a_retry_for_another_answer_recovers_nothing",
+          "expectedFailureSignal": "a retry for another answer recovered the retained decision"
         }
       ]
     },
