@@ -230,24 +230,44 @@
       "title": "raise key and digest",
       "removals": [
         {
-          "site": "raise key refusal",
+          "site": "raise site key match",
           "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "    if !matches_key(&key, raise.request_id(), raise.router_run())\n        || state.key().is_some_and(|saved| saved != &key)\n    {\n        return reply(state, ApprovalReceipt::Raise(RaiseReply::ContentsDiffer {}));\n    }\n",
-          "replace": "",
+          "find": "    if !matches_key(&key, raise.request_id(), raise.router_run())\n        ||",
+          "replace": "    if false\n        ||",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_reducer::a_raise_for_another_request_or_run_is_refused_without_saving",
-          "expectedFailureSignal": "a raise for another key was saved under the applied key"
+          "expectedFailureSignal": "a raise for another request was saved under the applied key"
         },
         {
-          "site": "matches_key",
+          "site": "raise against a row saved under another key",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "        || state.key().is_some_and(|saved| saved != &key)\n    {\n        return reply(state, ApprovalReceipt::Raise(",
+          "replace": "        || false\n    {\n        return reply(state, ApprovalReceipt::Raise(",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_raise_against_a_row_saved_under_another_key_is_refused",
+          "expectedFailureSignal": "a raise was answered from a row saved under another key"
+        },
+        {
+          "site": "matches_key request id",
           "file": "crates/fleet-approvals/src/approval_lifecycle_admission.rs",
           "find": "    &key.request_id == request_id && &key.run.router_run == run",
-          "replace": "    true",
+          "replace": "    true && &key.run.router_run == run",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_reducer::a_raise_for_another_request_or_run_is_refused_without_saving",
-          "expectedFailureSignal": "a raise for another key was saved under the applied key"
+          "expectedFailureSignal": "a raise for another request was saved under the applied key"
+        },
+        {
+          "site": "matches_key run",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_admission.rs",
+          "find": "    &key.request_id == request_id && &key.run.router_run == run",
+          "replace": "    &key.request_id == request_id && true",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_raise_for_another_request_or_run_is_refused_without_saving",
+          "expectedFailureSignal": "a raise for another run was saved under the applied key"
         },
         {
           "site": "raise digest",
@@ -338,14 +358,24 @@
           "expectedFailureSignal": "approval_store_guards.rs:205:5"
         },
         {
-          "site": "invalid route refusal",
+          "site": "unproven call with a provider session availability",
           "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
           "find": "                ) => {\n                    return Err(TransitionError::Domain(\n                        ApprovalRefusal::InvalidInitialRoute,\n                    ));\n                }\n            }\n            if admission.outstanding",
-          "replace": "                ) => {}\n            }\n            if admission.outstanding",
+          "replace": "                ) => {\n                    if !matches!(&raise, Raise::UnprovenCall { .. }) {\n                        return Err(TransitionError::Domain(\n                            ApprovalRefusal::InvalidInitialRoute,\n                        ));\n                    }\n                }\n            }\n            if admission.outstanding",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_reducer::a_raise_whose_family_disagrees_with_its_session_availability_is_an_invalid_route",
-          "expectedFailureSignal": "a raise family that disagrees with session availability"
+          "expectedFailureSignal": "a raise family that disagrees with session availability Live was admitted"
+        },
+        {
+          "site": "provider family without a session",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "                ) => {\n                    return Err(TransitionError::Domain(\n                        ApprovalRefusal::InvalidInitialRoute,\n                    ));\n                }\n            }\n            if admission.outstanding",
+          "replace": "                ) => {\n                    if matches!(&raise, Raise::UnprovenCall { .. }) {\n                        return Err(TransitionError::Domain(\n                            ApprovalRefusal::InvalidInitialRoute,\n                        ));\n                    }\n                }\n            }\n            if admission.outstanding",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_raise_whose_family_disagrees_with_its_session_availability_is_an_invalid_route",
+          "expectedFailureSignal": "a raise family that disagrees with session availability SessionFree was admitted"
         }
       ]
     },
@@ -614,24 +644,44 @@
       "title": "stop key",
       "removals": [
         {
-          "site": "stop key refusal",
+          "site": "stop site key match",
           "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "    if !matches_key(&key, request_id, run) || state.key().is_some_and(|saved| saved != &key) {\n        return reply(state, ApprovalReceipt::Stop(StopReply::NotVisible {}));\n    }\n",
-          "replace": "",
+          "find": "    if !matches_key(&key, request_id, run) || state.key()",
+          "replace": "    if false || state.key()",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_reducer::a_stop_for_another_request_or_run_is_not_visible_and_leaves_no_marker",
-          "expectedFailureSignal": "a stop for another key left a stop marker under the applied key"
+          "expectedFailureSignal": "a stop for another request left a stop marker under the applied key"
         },
         {
-          "site": "matches_key",
+          "site": "stop against a row saved under another key",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "find": "    if !matches_key(&key, request_id, run) || state.key().is_some_and(|saved| saved != &key) {",
+          "replace": "    if !matches_key(&key, request_id, run) || false {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_stop_against_a_row_saved_under_another_key_is_not_visible",
+          "expectedFailureSignal": "a stop was answered from a row saved under another key"
+        },
+        {
+          "site": "matches_key request id for a stop",
           "file": "crates/fleet-approvals/src/approval_lifecycle_admission.rs",
           "find": "    &key.request_id == request_id && &key.run.router_run == run",
-          "replace": "    true",
+          "replace": "    true && &key.run.router_run == run",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_reducer::a_stop_for_another_request_or_run_is_not_visible_and_leaves_no_marker",
-          "expectedFailureSignal": "a stop for another key left a stop marker under the applied key"
+          "expectedFailureSignal": "a stop for another request left a stop marker under the applied key"
+        },
+        {
+          "site": "matches_key run for a stop",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_admission.rs",
+          "find": "    &key.request_id == request_id && &key.run.router_run == run",
+          "replace": "    &key.request_id == request_id && true",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_stop_for_another_request_or_run_is_not_visible_and_leaves_no_marker",
+          "expectedFailureSignal": "a stop for another run left a stop marker under the applied key"
         }
       ]
     },

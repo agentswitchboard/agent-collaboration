@@ -83,7 +83,10 @@ fn a_raise_for_another_request_or_run_is_refused_without_saving() {
     };
     let other_run_raise = provider(&key(&other_run, 1), &requester, "Another run");
 
-    for raise in [other_request, other_run_raise] {
+    for (raise, other) in [
+        (other_request, "another request"),
+        (other_run_raise, "another run"),
+    ] {
         // Act
         let (next, effects) = transition(
             &ApprovalState::Unraised,
@@ -101,13 +104,110 @@ fn a_raise_for_another_request_or_run_is_refused_without_saving() {
         assert_eq!(
             next,
             ApprovalState::Unraised,
-            "a raise for another key was saved under the applied key"
+            "a raise for {other} was saved under the applied key"
         );
         assert_eq!(
             reply_of(&effects),
             &ApprovalReceipt::Raise(RaiseReply::ContentsDiffer {})
         );
     }
+}
+
+/// A stop marker saved under `saved_key` that binds `digest`, as the reducer writes it.
+fn marker_under(
+    saved_key: &ApprovalRequestKey,
+    digest: approval_request_protocol::RequestContentsDigest,
+) -> ApprovalState {
+    let (marker, _) = transition(
+        &ApprovalState::Unraised,
+        ApprovalEvent::Stop {
+            key: saved_key.clone(),
+            request: StopRequest::Provider {
+                request_id: saved_key.request_id.clone(),
+                router_run: saved_key.run.router_run.clone(),
+                contents_digest: digest,
+                cause: ProviderStopCause::AskReplaced,
+            },
+        },
+        0,
+    )
+    .expect("an unseen stop leaves a marker");
+    assert!(matches!(marker, ApprovalState::StoppedBeforeRaise { .. }));
+    marker
+}
+
+#[test]
+fn a_raise_against_a_row_saved_under_another_key_is_refused() {
+    // Arrange: the row holds another run's stop marker binding this raise's own contents.
+    let (_, run, requester, _) = setup();
+    let applied_key = key(&run, 1);
+    let raise = provider(&applied_key, &requester, "Saved under another key");
+    let other_run = ApprovalRun {
+        router_run: super::fixtures::router_run(0x9102),
+        ..run
+    };
+    let saved = marker_under(&key(&other_run, 1), raise.contents_digest().unwrap());
+
+    // Act
+    let (next, effects) = transition(
+        &saved,
+        raise_event(
+            &applied_key,
+            raise,
+            routing(None),
+            ProviderSessionAvailability::Live,
+        ),
+        0,
+    )
+    .expect("a raise against another key's row is a reply, not a refusal");
+
+    // Assert
+    assert_eq!(
+        reply_of(&effects),
+        &ApprovalReceipt::Raise(RaiseReply::ContentsDiffer {}),
+        "a raise was answered from a row saved under another key"
+    );
+    assert_eq!(next, saved);
+}
+
+#[test]
+fn a_stop_against_a_row_saved_under_another_key_is_not_visible() {
+    // Arrange: the row holds another run's stop marker binding the same contents.
+    let (_, run, requester, _) = setup();
+    let applied_key = key(&run, 1);
+    let digest = provider(&applied_key, &requester, "Stopped under another key")
+        .contents_digest()
+        .unwrap();
+    let other_run = ApprovalRun {
+        router_run: super::fixtures::router_run(0x9103),
+        ..run
+    };
+    let saved = marker_under(&key(&other_run, 1), digest.clone());
+    let stop = StopRequest::Provider {
+        request_id: applied_key.request_id.clone(),
+        router_run: applied_key.run.router_run.clone(),
+        contents_digest: digest,
+        cause: ProviderStopCause::AskReplaced,
+    };
+
+    // Act
+    let (next, effects) = transition(
+        &saved,
+        ApprovalEvent::Stop {
+            key: applied_key,
+            request: stop,
+        },
+        0,
+    )
+    .expect("a stop against another key's row is a reply, not a refusal");
+
+    // Assert
+    assert_eq!(
+        reply_of(&effects),
+        &ApprovalReceipt::Stop(StopReply::NotVisible {}),
+        "a stop was answered from a row saved under another key"
+    );
+    assert_eq!(next, saved);
 }
 
 #[test]
@@ -125,7 +225,10 @@ fn a_stop_for_another_request_or_run_is_not_visible_and_leaves_no_marker() {
         cause: ProviderStopCause::AskReplaced,
     };
 
-    for request in [other_request, other_run] {
+    for (request, other) in [
+        (other_request, "another request"),
+        (other_run, "another run"),
+    ] {
         // Act
         let (next, effects) = transition(
             &ApprovalState::Unraised,
@@ -141,7 +244,7 @@ fn a_stop_for_another_request_or_run_is_not_visible_and_leaves_no_marker() {
         assert_eq!(
             next,
             ApprovalState::Unraised,
-            "a stop for another key left a stop marker under the applied key"
+            "a stop for {other} left a stop marker under the applied key"
         );
         assert_eq!(
             reply_of(&effects),
