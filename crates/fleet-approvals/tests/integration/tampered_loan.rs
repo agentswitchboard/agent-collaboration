@@ -27,6 +27,9 @@ pub(super) struct TamperedLoan<'loan> {
     repeated_row: Option<(&'static str, usize)>,
     /// Added to the row count of every write.
     extra_rows_changed: u64,
+    /// This read answers every repeat with its first outcome, as a store that cannot see
+    /// its own writes would.
+    stale_read: Option<(&'static str, Option<ReadOutcome>)>,
 }
 
 impl<'loan> TamperedLoan<'loan> {
@@ -37,7 +40,13 @@ impl<'loan> TamperedLoan<'loan> {
             foreign_lookup: None,
             repeated_row: None,
             extra_rows_changed: 0,
+            stale_read: None,
         }
+    }
+
+    pub(super) fn answering_from_first_read(mut self, statement: &'static str) -> Self {
+        self.stale_read = Some((statement, None));
+        self
     }
 
     pub(super) fn reporting_organization(mut self, lookup: usize, other: OrganizationId) -> Self {
@@ -84,7 +93,17 @@ impl ApprovalStoreTransaction for TamperedLoan<'_> {
         statement: Statement,
     ) -> Result<ReadOutcome, StoreFailure> {
         let text = statement.sql;
+        if let Some((stale, Some(first))) = &self.stale_read
+            && *stale == text
+        {
+            return Ok(first.clone());
+        }
         let mut outcome = self.loan.read_approval_statement(statement).await?;
+        if let Some((stale, first @ None)) = &mut self.stale_read
+            && *stale == text
+        {
+            *first = Some(outcome.clone());
+        }
         if let Some((repeated, skip)) = &mut self.repeated_row
             && *repeated == text
         {

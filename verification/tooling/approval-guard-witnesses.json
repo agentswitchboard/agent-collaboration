@@ -1614,8 +1614,8 @@
           "replace": "                } else if expired.insert(row_id.clone()) || true {",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_notices::a_notice_listed_twice_on_one_page_expires_its_request_once",
+          "expectedFailureSignal": "a request listed twice on one notice page was expired twice"
         }
       ]
     },
@@ -2289,9 +2289,9 @@
           "find": "                    if holder != scope.run {\n                        return Err(corrupt(\"approval_requests.ending_holder\").into());\n                    }\n",
           "replace": "",
           "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testTarget": "lib",
+          "testSelector": "approval_applying_store::guard_tests::an_ending_offered_for_another_holder_is_corrupt",
+          "expectedFailureSignal": "an ending offered for another holder was applied under this holder"
         },
         {
           "site": "registered due key is the next key",

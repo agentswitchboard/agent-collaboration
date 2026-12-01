@@ -1,9 +1,11 @@
-//! Store counterexamples for parent notices and the first session read (guard map G56, G57).
+//! Store counterexamples for parent notices and the first session read
+//! (guard map G56, G57, G58).
 //!
-//! A parent destination's notice is recovered for its own machine and organization, and a
-//! first read marks it read exactly once. These tests change one destination cell as it is
-//! read, or present the store with another organization's transaction, so only the guard
-//! under test can refuse the notice or the read.
+//! A parent destination's notice is recovered for its own machine and organization, an
+//! expired notice ends its request once per page, and a first read marks it read exactly
+//! once. These tests change one destination cell as it is read, present the store with
+//! another organization's transaction, or list one expired notice twice on a loan whose
+//! request reads cannot see the page's own expiry, so only the guard under test refuses.
 use central_storage::{CorruptReason, SqlValue, StoreFailure};
 use fleet_approvals::{
     ActorApprovalSessionFacts, ApprovalApplyFailure, ApprovalApplyingStore, ApprovalNoticeRecovery,
@@ -12,13 +14,55 @@ use fleet_approvals::{
 
 use super::{
     approval_atomicity_session::apply_session,
-    fixtures::{enrollment, time},
+    fixtures::{HOUR, enrollment, time},
     foreign_organization::{ForeignOrganization, other_organization},
     native_approval_store::ReadCellFault,
     native_session_approval_fixture::NativeSessionApprovalFixture,
+    tampered_loan::TamperedLoan,
 };
 
 const DESTINATIONS: &str = include_str!("../../src/queries/read_approval_destinations.sql");
+const NOTICES: &str = include_str!("../../src/queries/read_approval_notices.sql");
+const REQUEST: &str = include_str!("../../src/queries/read_approval_due_subject.sql");
+
+#[tokio::test]
+async fn a_notice_listed_twice_on_one_page_expires_its_request_once() {
+    // Arrange: one unread notice past its deadline, listed twice on the page; every re-read
+    // of its request answers with the first, still-waiting read.
+    let fixture = NativeSessionApprovalFixture::open().await;
+    fixture.raise(1).await;
+    fixture.store.clock.set_millis(HOUR);
+
+    // Act
+    let (recovered, _) = fixture
+        .store
+        .apply_on_loan(None, async |loan, commit, ids| {
+            let mut tampered = TamperedLoan::new(loan)
+                .repeating_last_row(NOTICES, 0)
+                .answering_from_first_read(REQUEST);
+            let mut store = ApprovalApplyingStore::new(
+                &commit,
+                &mut tampered,
+                &ActorApprovalSessionFacts,
+                &fixture.store.clock,
+                ids,
+            );
+            let page = store
+                .recover_machine_notices(&fixture.machine, None)
+                .await
+                .map(|_| ());
+            drop(store.finish_effects());
+            Ok(page)
+        })
+        .await;
+
+    // Assert
+    let recovered = recovered.and_then(|(_, page)| page);
+    assert!(
+        recovered.is_ok(),
+        "a request listed twice on one notice page was expired twice: {recovered:?}"
+    );
+}
 
 fn notice_scope_is_corrupt<T: std::fmt::Debug>(result: &Result<T, ApprovalApplyFailure>) -> bool {
     matches!(
