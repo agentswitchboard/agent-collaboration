@@ -361,11 +361,16 @@ fn owed_ending_reoffered_after_cut_under_fresh_correlation_with_single_effect() 
             .await
             .unwrap();
 
-        // Independent handler effect witness: tracks both entry count and deduplicated effect records.
+        // This test proves the transport and Central side: the same request_id is re-offered under
+        // a fresh correlation_id on the replacement socket, Central keeps the ending owed across the
+        // cut, and settles it to received_by_holder once the handler answers. The counters below
+        // are test-side bookkeeping of the offers this handler saw, not a durable deduplication
+        // witness; the real Mac handler's deduplication is proven by its owning consumer
+        // deliverables, wakes/DEL-02 and approvals/DEL-08.
         let mut handler_entries = 0usize;
         let mut recorded_effects: BTreeSet<String> = BTreeSet::new();
 
-        // First offer arrives on socket 1: handler applies its effect once and holds the answer across the cut.
+        // First offer arrives on socket 1; the handler holds its answer across the cut.
         let mut first_offer = mac_calls.next_call().await.unwrap();
         let MacCall::DeliverEnding(first_env) = *first_offer.request else {
             panic!("expected owed DeliverEnding from real Central");
@@ -475,7 +480,7 @@ fn owed_ending_reoffered_after_cut_under_fresh_correlation_with_single_effect() 
         assert_eq!(
             recorded_effects.len(),
             1,
-            "independent effect witness must show exactly one effect across replay"
+            "both offers must name the same owed request"
         );
         assert_eq!(
             read_approval_states(&link, request_id_str).await,

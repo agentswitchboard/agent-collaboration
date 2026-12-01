@@ -288,6 +288,8 @@ interface WalkFixture {
   readonly parentId: string;
   readonly machineBSessionId: string;
   readonly preWalkIds: ReadonlySet<string>;
+  /** A Reserved session that is never bound; R8 says it is never listed. */
+  readonly unboundId: string;
   readonly concurrentLow: { readonly sessionId: string; readonly secret: string };
   readonly concurrentHigh: { readonly sessionId: string; readonly secret: string };
 }
@@ -329,7 +331,9 @@ async function seedWalkFixture(object: string): Promise<WalkFixture> {
   const concurrentHigh = reservationSchema.parse(
     (await command(object, createCommand(61, 106, 9))).reply,
   );
-  await command(object, createCommand(62, 107, 10));
+  const unbound = reservationSchema.parse(
+    (await command(object, createCommand(62, 107, 10))).reply,
+  );
 
   const delegate = reservationSchema.parse(
     (
@@ -377,6 +381,7 @@ async function seedWalkFixture(object: string): Promise<WalkFixture> {
     parentId: parent.sessionId,
     machineBSessionId: machineB.sessionId,
     preWalkIds,
+    unboundId: unbound.sessionId,
     concurrentLow,
     concurrentHigh,
   };
@@ -440,6 +445,7 @@ test("Workerd list_sessions enforces 30d window, ties, concurrent binds, cursor 
     assert.ok(seen.includes(expectedId), `missing pre-walk session ${expectedId}`);
   }
   assert.ok(!seen.includes(seeded.oldId), "31-day-old session must be excluded from default list");
+  assert.ok(!seen.includes(seeded.unboundId), "an unbound session must never be listed (R8)");
 
   const allPage = listPageSchema.parse(
     (
@@ -449,6 +455,16 @@ test("Workerd list_sessions enforces 30d window, ties, concurrent binds, cursor 
     ).reply,
   );
   assert.ok(allPage.sessions.some((row) => row.sessionId === seeded.oldId));
+  for (const boundId of seeded.preWalkIds) {
+    assert.ok(
+      allPage.sessions.some((row) => row.sessionId === boundId),
+      `bound session ${boundId} missing from the all list`,
+    );
+  }
+  assert.ok(
+    allPage.sessions.every((row) => row.sessionId !== seeded.unboundId),
+    "an unbound session must never be listed by the all list (R8)",
+  );
 
   await command(
     object,
@@ -461,6 +477,17 @@ test("Workerd list_sessions enforces 30d window, ties, concurrent binds, cursor 
         now: fixtureTime + 2_000,
       })
     ).reply,
+  );
+  // Presence first, so the state loop below cannot pass over an empty or shrunken list.
+  for (const boundId of seeded.preWalkIds) {
+    assert.ok(
+      afterReplace.sessions.some((row) => row.sessionId === boundId),
+      `pre-revocation session ${boundId} missing after the enrollment was replaced`,
+    );
+  }
+  assert.ok(
+    afterReplace.sessions.some((row) => row.address.machineId === machineId),
+    "the replaced machine must still list its ended sessions",
   );
   for (const row of afterReplace.sessions) {
     assert.deepEqual(

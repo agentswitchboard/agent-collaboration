@@ -42,7 +42,7 @@ async fn list_sessions_enforces_window_cursor_ties_concurrent_binds_delegates_an
     connection.close().await.unwrap();
 
     // 2. Create one Reserved and one Abandoned session — neither may ever appear in list_sessions (R8, R16).
-    let (_still_reserved, _) = reservation(
+    let (still_reserved_id, _) = reservation(
         store
             .apply(Operation::Create(create(60, 1)), 0)
             .await
@@ -58,7 +58,7 @@ async fn list_sessions_enforces_window_cursor_ties_concurrent_binds_delegates_an
         .revoke(
             &org,
             RevokeSessionTarget::CentralId {
-                session_id: abandoned_id,
+                session_id: abandoned_id.clone(),
             },
             1,
         )
@@ -305,6 +305,13 @@ async fn list_sessions_enforces_window_cursor_ties_concurrent_binds_delegates_an
     }
     // 31-day-old session is absent from default list.
     assert!(!unique.contains(&old_id));
+    // Unbound records are never listed (R8): the Reserved and the Abandoned session stay out.
+    for unbound in [&still_reserved_id, &abandoned_id] {
+        assert!(
+            !unique.contains(unbound),
+            "unbound session {unbound:?} was listed by the default walk"
+        );
+    }
     // Concurrent sessions appeared at most once (each <= 1, already enforced by unique check).
     assert!(seen.iter().filter(|id| *id == &concurrent_low_id).count() <= 1);
     assert!(seen.iter().filter(|id| *id == &concurrent_high_id).count() <= 1);
@@ -325,6 +332,19 @@ async fn list_sessions_enforces_window_cursor_ties_concurrent_binds_delegates_an
         .unwrap();
     assert!(all_page.next_cursor.is_none());
     assert!(all_page.sessions.iter().any(|s| s.session_id == old_id));
+    // Mode::All lists every bound session on the same machines but still no unbound record (R8).
+    for bound in &pre_walk_expected {
+        assert!(
+            all_page.sessions.iter().any(|s| &s.session_id == bound),
+            "bound session {bound:?} missing from the all list"
+        );
+    }
+    for unbound in [&still_reserved_id, &abandoned_id] {
+        assert!(
+            all_page.sessions.iter().all(|s| &s.session_id != unbound),
+            "unbound session {unbound:?} was listed by the all list"
+        );
+    }
     // Machine B scope returns ONLY machine B's session.
     let b_only = store
         .list_sessions(
@@ -360,6 +380,22 @@ async fn list_sessions_enforces_window_cursor_ties_concurrent_binds_delegates_an
         )
         .await
         .unwrap();
+    // Presence first, so the state loop below cannot pass over an empty or shrunken list.
+    for bound in &pre_walk_expected {
+        assert!(
+            after_revoke.sessions.iter().any(|s| &s.session_id == bound),
+            "pre-revocation session {bound:?} missing after the enrollment was replaced"
+        );
+    }
+    let machine_a_listed = after_revoke
+        .sessions
+        .iter()
+        .filter(|s| s.address.machine_id == machine_a)
+        .count();
+    assert!(
+        machine_a_listed > 0,
+        "machine A must still list its ended sessions"
+    );
     for session in &after_revoke.sessions {
         if session.address.machine_id == machine_a {
             assert_eq!(
