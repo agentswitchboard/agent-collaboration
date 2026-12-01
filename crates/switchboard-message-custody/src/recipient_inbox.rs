@@ -75,7 +75,9 @@ impl InboxOffer {
             (DeliveryMessage::System(message), None)
                 if matches!(
                     message.body,
-                    MessageBody::Notice { .. } | MessageBody::DeliveryOutcome { .. }
+                    MessageBody::Notice { .. }
+                        | MessageBody::DeliveryOutcome { .. }
+                        | MessageBody::Wake { .. }
                 ) =>
             {
                 Ok(Self::System {

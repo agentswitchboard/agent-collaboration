@@ -90,6 +90,28 @@ fn validated_direct_offer_requires_the_provided_time_left() {
 }
 
 #[test]
+fn validated_wake_offer_is_a_system_offer_without_time_left() {
+    let deliver = r#"{"kind":"deliver","sender":{"kind":"central"},"message":{"messageId":"01890f2e-7b4c-7cc0-98c4-00000000000a","sender":{"kind":"central"},"target":{"machineId":"01890f2e-7b4c-7cc0-98c4-000000000002","sessionId":"s"},"body":{"kind":"wake","wakeId":"01890f2e-7b4c-7cc0-98c4-00000000000b","text":"check the build"},"state":{"kind":"queued"},"source":null,"createdAt":"2030-01-01T00:00:00Z","updatedAt":"2030-01-01T00:00:00Z"}}"#;
+    let LinkFrame::Data(DataFrame::Deliver {
+        message, time_left, ..
+    }) = decode_text(deliver, FrameDirection::ToRouter).unwrap()
+    else {
+        panic!("expected a valid wake delivery fixture");
+    };
+    assert!(matches!(
+        message.as_ref(),
+        DeliveryMessage::System(record) if matches!(record.body, MessageBody::Wake { .. })
+    ));
+    assert_eq!(time_left, None);
+    let valid = ValidatedDeliveryOffer::new(message.clone(), None).unwrap();
+    assert_eq!(valid.into_parts(), (message.clone(), None));
+    assert_eq!(
+        ValidatedDeliveryOffer::new(message, Some(TimeLeft::try_from(1).unwrap())),
+        Err(InvalidDeliveryOffer::WrongKindOrTime)
+    );
+}
+
+#[test]
 fn request_size_plus_batch_scaffolding_matches_the_production_encoder() {
     let requests = LinkRequestBatch::new(vec![request(1), request(2)]).unwrap();
     let counted = WRITE_BATCH_ENVELOPE_BYTES
