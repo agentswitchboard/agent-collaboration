@@ -91,6 +91,10 @@ mod guard_witness_sql_notices;
 #[cfg(test)]
 mod guard_witness_sql_pages;
 #[cfg(test)]
+mod guard_witness_sql_request_writes;
+#[cfg(test)]
+mod guard_witness_sql_run_writes;
+#[cfg(test)]
 mod guard_witness_sql_runs;
 #[cfg(test)]
 mod guard_witness_sql_seed;

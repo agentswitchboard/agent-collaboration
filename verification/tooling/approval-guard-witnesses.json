@@ -2948,14 +2948,54 @@
       "title": "SQL first ending comparison",
       "removals": [
         {
-          "site": "finish waiting compare-and-set",
+          "site": "first ending organization",
           "file": "crates/fleet-approvals/src/queries/finish_waiting_approval.sql",
-          "find": "WHERE approval_row_id = ?7 AND organization_id = ?8 AND contents_digest = ?9\n  AND record_state = 'waiting' AND waiting_status = ?10 AND deadline_ms = ?11",
-          "replace": "WHERE approval_row_id = ?7 AND organization_id = ?8 AND (contents_digest = ?9\n  AND record_state = 'waiting' AND waiting_status = ?10 AND deadline_ms = ?11 OR 1)",
+          "find": "organization_id = ?8",
+          "replace": "(organization_id = ?8 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_request_writes::first_ending_skips_another_organizations_waiting_request",
+          "expectedFailureSignal": "a first ending was written to another organization's waiting request"
+        },
+        {
+          "site": "first ending contents digest",
+          "file": "crates/fleet-approvals/src/queries/finish_waiting_approval.sql",
+          "find": "contents_digest = ?9",
+          "replace": "(contents_digest = ?9 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_request_writes::first_ending_skips_a_request_with_other_contents",
+          "expectedFailureSignal": "a first ending planned from other contents was written"
+        },
+        {
+          "site": "first ending only from waiting",
+          "file": "crates/fleet-approvals/src/queries/finish_waiting_approval.sql",
+          "find": "record_state = 'waiting'",
+          "replace": "(record_state = 'waiting' OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_request_writes::first_ending_skips_a_request_that_already_ended",
+          "expectedFailureSignal": "a first ending was written over a request that already ended"
+        },
+        {
+          "site": "first ending waiting status",
+          "file": "crates/fleet-approvals/src/queries/finish_waiting_approval.sql",
+          "find": "waiting_status = ?10",
+          "replace": "(waiting_status = ?10 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_compare_and_set::a_first_ending_planned_from_another_waiting_status_changes_no_row",
           "expectedFailureSignal": "a first ending planned from another waiting status was written"
+        },
+        {
+          "site": "first ending deadline",
+          "file": "crates/fleet-approvals/src/queries/finish_waiting_approval.sql",
+          "find": "deadline_ms = ?11",
+          "replace": "(deadline_ms = ?11 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_request_writes::first_ending_skips_a_request_due_at_another_deadline",
+          "expectedFailureSignal": "a first ending planned against another deadline was written"
         }
       ]
     },
@@ -2964,14 +3004,54 @@
       "title": "SQL forward comparison",
       "removals": [
         {
-          "site": "forward waiting compare-and-set",
+          "site": "pass-on organization",
           "file": "crates/fleet-approvals/src/queries/forward_waiting_approval.sql",
-          "find": "WHERE approval_row_id = ?2 AND organization_id = ?3 AND contents_digest = ?4\n  AND record_state = 'waiting' AND waiting_status = ?6 AND deadline_ms = ?5",
-          "replace": "WHERE approval_row_id = ?2 AND organization_id = ?3 AND (contents_digest = ?4\n  AND record_state = 'waiting' AND waiting_status = ?6 AND deadline_ms = ?5 OR 1)",
+          "find": "organization_id = ?3",
+          "replace": "(organization_id = ?3 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_request_writes::pass_on_skips_another_organizations_waiting_request",
+          "expectedFailureSignal": "a pass-on was written to another organization's waiting request"
+        },
+        {
+          "site": "pass-on contents digest",
+          "file": "crates/fleet-approvals/src/queries/forward_waiting_approval.sql",
+          "find": "contents_digest = ?4",
+          "replace": "(contents_digest = ?4 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_request_writes::pass_on_skips_a_request_with_other_contents",
+          "expectedFailureSignal": "a pass-on planned from other contents was written"
+        },
+        {
+          "site": "pass-on only while waiting",
+          "file": "crates/fleet-approvals/src/queries/forward_waiting_approval.sql",
+          "find": "record_state = 'waiting'",
+          "replace": "(record_state = 'waiting' OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_request_writes::pass_on_skips_a_request_that_already_ended",
+          "expectedFailureSignal": "a pass-on was written to a request that already ended"
+        },
+        {
+          "site": "pass-on waiting status",
+          "file": "crates/fleet-approvals/src/queries/forward_waiting_approval.sql",
+          "find": "waiting_status = ?6",
+          "replace": "(waiting_status = ?6 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_compare_and_set::a_pass_on_planned_from_another_waiting_status_changes_no_row",
           "expectedFailureSignal": "a pass-on planned from another waiting status was written"
+        },
+        {
+          "site": "pass-on deadline",
+          "file": "crates/fleet-approvals/src/queries/forward_waiting_approval.sql",
+          "find": "deadline_ms = ?5",
+          "replace": "(deadline_ms = ?5 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_request_writes::pass_on_skips_a_request_due_at_another_deadline",
+          "expectedFailureSignal": "a pass-on planned against another deadline was written"
         }
       ]
     },
@@ -2980,10 +3060,50 @@
       "title": "SQL delivery comparison",
       "removals": [
         {
-          "site": "delivery compare-and-set",
+          "site": "delivery organization",
           "file": "crates/fleet-approvals/src/queries/update_approval_delivery.sql",
-          "find": "WHERE approval_row_id = ?3 AND organization_id = ?4 AND contents_digest = ?5\n  AND record_state = 'ended' AND ending_json = ?6 AND delivery_state = ?7",
-          "replace": "WHERE approval_row_id = ?3 AND organization_id = ?4 AND (contents_digest = ?5\n  AND record_state = 'ended' AND ending_json = ?6 AND delivery_state = ?7 OR 1)",
+          "find": "organization_id = ?4",
+          "replace": "(organization_id = ?4 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_request_writes::delivery_skips_another_organizations_ending",
+          "expectedFailureSignal": "a delivery was written to another organization's ending"
+        },
+        {
+          "site": "delivery contents digest",
+          "file": "crates/fleet-approvals/src/queries/update_approval_delivery.sql",
+          "find": "contents_digest = ?5",
+          "replace": "(contents_digest = ?5 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_request_writes::delivery_skips_an_ending_with_other_contents",
+          "expectedFailureSignal": "a delivery planned from other contents was written"
+        },
+        {
+          "site": "delivery only after an ending",
+          "file": "crates/fleet-approvals/src/queries/update_approval_delivery.sql",
+          "find": "record_state = 'ended'",
+          "replace": "(record_state = 'ended' OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_request_writes::delivery_skips_a_request_that_has_not_ended",
+          "expectedFailureSignal": "a delivery was written to a request that has not ended"
+        },
+        {
+          "site": "delivery ending",
+          "file": "crates/fleet-approvals/src/queries/update_approval_delivery.sql",
+          "find": "ending_json = ?6",
+          "replace": "(ending_json = ?6 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_request_writes::delivery_skips_an_ending_that_differs",
+          "expectedFailureSignal": "a delivery planned from another ending was written"
+        },
+        {
+          "site": "delivery prior delivery state",
+          "file": "crates/fleet-approvals/src/queries/update_approval_delivery.sql",
+          "find": "delivery_state = ?7",
+          "replace": "(delivery_state = ?7 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_compare_and_set::a_delivery_planned_from_another_delivery_state_changes_no_row",
@@ -3004,6 +3124,36 @@
           "testTarget": "integration",
           "testSelector": "guard_witness_compare_and_set::retiring_a_run_that_reads_active_but_is_retired_changes_no_row",
           "expectedFailureSignal": "a retired run was retired again"
+        },
+        {
+          "site": "retire organization",
+          "file": "crates/fleet-approvals/src/queries/retire_approval_run.sql",
+          "find": "organization_id = ?3",
+          "replace": "(organization_id = ?3 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_run_writes::retire_skips_another_organizations_run",
+          "expectedFailureSignal": "another organization's run was retired"
+        },
+        {
+          "site": "retire machine",
+          "file": "crates/fleet-approvals/src/queries/retire_approval_run.sql",
+          "find": "machine_id = ?4",
+          "replace": "(machine_id = ?4 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_run_writes::retire_skips_another_machines_run",
+          "expectedFailureSignal": "another machine's run was retired"
+        },
+        {
+          "site": "retire enrollment",
+          "file": "crates/fleet-approvals/src/queries/retire_approval_run.sql",
+          "find": "enrollment_id = ?5",
+          "replace": "(enrollment_id = ?5 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_run_writes::retire_skips_another_enrollments_run",
+          "expectedFailureSignal": "another enrollment's run was retired"
         }
       ]
     },
@@ -3012,10 +3162,30 @@
       "title": "SQL erasure comparison",
       "removals": [
         {
-          "site": "erase only the ended row at its cutoff",
+          "site": "erasure organization",
           "file": "crates/fleet-approvals/src/queries/delete_erased_approval_request.sql",
-          "find": "  AND record_state = 'ended' AND erase_after_ms = ?3",
-          "replace": "  AND (record_state = 'ended' AND erase_after_ms = ?3 OR 1)",
+          "find": "organization_id = ?1",
+          "replace": "(organization_id = ?1 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_request_writes::erasure_skips_another_organizations_ended_request",
+          "expectedFailureSignal": "another organization's ended request was erased"
+        },
+        {
+          "site": "erasure only of an ended request",
+          "file": "crates/fleet-approvals/src/queries/delete_erased_approval_request.sql",
+          "find": "record_state = 'ended'",
+          "replace": "(record_state = 'ended' OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_request_writes::erasure_skips_a_request_that_has_not_ended",
+          "expectedFailureSignal": "a request that has not ended was erased"
+        },
+        {
+          "site": "erasure stored cutoff",
+          "file": "crates/fleet-approvals/src/queries/delete_erased_approval_request.sql",
+          "find": "erase_after_ms = ?3",
+          "replace": "(erase_after_ms = ?3 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_compare_and_set::erasing_a_request_whose_stored_cutoff_differs_changes_no_row",
@@ -3028,10 +3198,30 @@
       "title": "SQL enrollment cleanup comparisons",
       "removals": [
         {
-          "site": "stamp cleanup once on a retired run",
+          "site": "cleanup stamp organization",
           "file": "crates/fleet-approvals/src/queries/set_approval_enrollment_cleanup.sql",
-          "find": "AND retired_at IS NOT NULL\n    AND enrollment_cleanup_ms IS NULL",
-          "replace": "AND (retired_at IS NOT NULL\n    AND enrollment_cleanup_ms IS NULL OR 1)",
+          "find": "organization_id = ?4",
+          "replace": "(organization_id = ?4 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_run_writes::cleanup_stamp_skips_another_organizations_retired_run",
+          "expectedFailureSignal": "an enrollment cleanup was stamped on another organization's run"
+        },
+        {
+          "site": "cleanup stamp needs a retired run",
+          "file": "crates/fleet-approvals/src/queries/set_approval_enrollment_cleanup.sql",
+          "find": "AND retired_at IS NOT NULL",
+          "replace": "AND (retired_at IS NOT NULL OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_run_writes::cleanup_stamp_skips_a_run_that_is_not_retired",
+          "expectedFailureSignal": "an enrollment cleanup was stamped on a run that is not retired"
+        },
+        {
+          "site": "cleanup stamp only once",
+          "file": "crates/fleet-approvals/src/queries/set_approval_enrollment_cleanup.sql",
+          "find": "AND enrollment_cleanup_ms IS NULL",
+          "replace": "AND (enrollment_cleanup_ms IS NULL OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_cleanup::ending_an_enrollment_stamps_its_cleanup_once",
@@ -3058,24 +3248,74 @@
           "expectedFailureSignal": "write 3 must return the injected store failure"
         },
         {
-          "site": "old run deletion needs retired runs without markers",
+          "site": "old run deletion organization",
           "file": "crates/fleet-approvals/src/queries/delete_approval_enrollment_runs.sql",
-          "find": "      AND router_run_id <> ?3 AND retired_at IS NOT NULL\n      AND NOT EXISTS (\n          SELECT 1 FROM approval_erased_requests AS marker\n          WHERE marker.router_run_id = run.router_run_id\n      )",
-          "replace": "      AND router_run_id <> ?3 AND (retired_at IS NOT NULL\n      AND NOT EXISTS (\n          SELECT 1 FROM approval_erased_requests AS marker\n          WHERE marker.router_run_id = run.router_run_id\n      ) OR 1)",
+          "find": "organization_id = ?1",
+          "replace": "(organization_id = ?1 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_run_writes::old_run_deletion_skips_another_organizations_retired_run",
+          "expectedFailureSignal": "the old-run deletion removed another organization's retired run"
+        },
+        {
+          "site": "old run deletion enrollment",
+          "file": "crates/fleet-approvals/src/queries/delete_approval_enrollment_runs.sql",
+          "find": "enrollment_id = ?2",
+          "replace": "(enrollment_id = ?2 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_run_writes::old_run_deletion_skips_another_enrollments_retired_run",
+          "expectedFailureSignal": "the old-run deletion removed another enrollment's retired run"
+        },
+        {
+          "site": "old run deletion needs a retired run",
+          "file": "crates/fleet-approvals/src/queries/delete_approval_enrollment_runs.sql",
+          "find": "AND retired_at IS NOT NULL",
+          "replace": "AND (retired_at IS NOT NULL OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_cleanup::enrollment_cleanup_keeps_an_earlier_run_that_is_not_retired",
           "expectedFailureSignal": "an unretired run was deleted with its ended enrollment"
         },
         {
-          "site": "last run deletion needs its occurrence and no markers",
+          "site": "old run deletion needs no markers",
+          "file": "crates/fleet-approvals/src/queries/delete_approval_enrollment_runs.sql",
+          "find": "AND NOT EXISTS (\n          SELECT 1 FROM approval_erased_requests AS marker\n          WHERE marker.router_run_id = run.router_run_id\n      )",
+          "replace": "AND (NOT EXISTS (\n          SELECT 1 FROM approval_erased_requests AS marker\n          WHERE marker.router_run_id = run.router_run_id\n      ) OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_run_writes::old_run_deletion_skips_a_retired_run_holding_markers",
+          "expectedFailureSignal": "the old-run deletion reached a retired run that still holds erasure markers"
+        },
+        {
+          "site": "last run deletion organization",
           "file": "crates/fleet-approvals/src/queries/delete_last_approval_enrollment_run.sql",
-          "find": "AND enrollment_cleanup_ms = ?3\n  AND NOT EXISTS (\n      SELECT 1 FROM approval_erased_requests WHERE router_run_id = ?1\n  )",
-          "replace": "AND (enrollment_cleanup_ms = ?3\n  AND NOT EXISTS (\n      SELECT 1 FROM approval_erased_requests WHERE router_run_id = ?1\n  ) OR 1)",
+          "find": "organization_id = ?2",
+          "replace": "(organization_id = ?2 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_run_writes::last_run_deletion_skips_another_organizations_run",
+          "expectedFailureSignal": "the last-run deletion removed another organization's run"
+        },
+        {
+          "site": "last run deletion occurrence",
+          "file": "crates/fleet-approvals/src/queries/delete_last_approval_enrollment_run.sql",
+          "find": "AND enrollment_cleanup_ms = ?3",
+          "replace": "AND (enrollment_cleanup_ms = ?3 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_cleanup::deleting_the_last_run_needs_its_stored_occurrence",
           "expectedFailureSignal": "the last run was deleted at an occurrence it does not store"
+        },
+        {
+          "site": "last run deletion needs no markers",
+          "file": "crates/fleet-approvals/src/queries/delete_last_approval_enrollment_run.sql",
+          "find": "AND NOT EXISTS (\n      SELECT 1 FROM approval_erased_requests WHERE router_run_id = ?1\n  )",
+          "replace": "AND (NOT EXISTS (\n      SELECT 1 FROM approval_erased_requests WHERE router_run_id = ?1\n  ) OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_run_writes::last_run_deletion_skips_a_run_holding_markers",
+          "expectedFailureSignal": "the last-run deletion reached a run that still holds erasure markers"
         }
       ]
     },
@@ -3190,6 +3430,16 @@
           "testTarget": "integration",
           "testSelector": "guard_witness_compare_and_set::an_erasure_marker_for_a_retired_run_inserts_no_row",
           "expectedFailureSignal": "an erasure marker was inserted for a retired run"
+        },
+        {
+          "site": "marker insert organization",
+          "file": "crates/fleet-approvals/src/queries/insert_erased_approval.sql",
+          "find": "organization_id = ?2",
+          "replace": "(organization_id = ?2 OR 1)",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_sql_run_writes::erasure_marker_skips_another_organizations_active_run",
+          "expectedFailureSignal": "an erasure marker was filed under another organization's run"
         }
       ]
     },

@@ -1,8 +1,8 @@
-//! Rows seeded straight into a migrated central database for the SQL read witnesses.
+//! Rows seeded straight into a migrated central database for the SQL read and write witnesses.
 //!
-//! A read witness runs one shipped approval query file on its own against rows written here,
-//! so a single WHERE term alone decides whether a seeded row is read. Every seeded row sits
-//! in one fixed scope unless its witness changes the one column that term checks.
+//! A witness runs one shipped approval query file on its own against rows written here, so a
+//! single WHERE term alone decides whether a seeded row is read or changed. Every seeded row
+//! sits in one fixed scope unless its witness changes the one column that term checks.
 use sqlx::{
     Row, SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -29,6 +29,8 @@ pub(super) const ENDED_AFTER_CUTOFF: &str = "2026-11-21T00:00:00.000Z";
 pub(super) const DEADLINE_MS: i64 = 1_795_000_000_000;
 /// The occurrence a seeded enrollment cleanup is stamped with.
 pub(super) const CLEANUP_MS: i64 = 1_796_000_000_000;
+/// The contents digest every seeded request stores.
+pub(super) const DIGEST: &str = "digest";
 const SEEDED_AT: &str = "2026-11-18T00:00:00.000Z";
 
 /// The approval row id seeded under `number`.
@@ -71,6 +73,12 @@ pub(super) struct SeededRequest {
     pub deadline_ms: i64,
     pub ended_at: Option<&'static str>,
     pub holder_session: &'static str,
+    /// Left unset by the read witnesses; the write witnesses compare it.
+    pub waiting_status: Option<&'static str>,
+    /// Left unset by the read witnesses; the write witnesses compare it.
+    pub ending_json: Option<&'static str>,
+    /// Left unset by the read witnesses; the write witnesses compare it.
+    pub erase_after_ms: Option<i64>,
 }
 
 impl SeededRequest {
@@ -88,6 +96,9 @@ impl SeededRequest {
             deadline_ms: DEADLINE_MS,
             ended_at: None,
             holder_session: SESSION,
+            waiting_status: None,
+            ending_json: None,
+            erase_after_ms: None,
         }
     }
 
@@ -186,12 +197,19 @@ impl SeededRun {
         }
     }
 
+    /// A retired run in the fixed scope whose enrollment cleanup is not stamped.
+    pub fn retired(run: &'static str, order: i64) -> Self {
+        Self {
+            retired_at: Some(SEEDED_AT),
+            ..Self::active(run, order)
+        }
+    }
+
     /// A retired run whose ended enrollment's cleanup is stamped and not yet scheduled.
     pub fn parked(run: &'static str, order: i64) -> Self {
         Self {
-            retired_at: Some(SEEDED_AT),
             cleanup_ms: Some(CLEANUP_MS),
-            ..Self::active(run, order)
+            ..Self::retired(run, order)
         }
     }
 }
@@ -247,8 +265,9 @@ impl SeededApprovalDatabase {
         sqlx::query(
             "INSERT INTO approval_requests (approval_row_id, organization_id, machine_id,
                  enrollment_id, router_run_id, request_id, contents_digest, record_state,
-                 holder_session_id, deadline_ms, ended_at, delivery_state, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'digest', ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+                 holder_session_id, deadline_ms, ended_at, delivery_state, waiting_status,
+                 ending_json, erase_after_ms, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
         )
         .bind(row_id(request.row))
         .bind(request.organization)
@@ -256,11 +275,15 @@ impl SeededApprovalDatabase {
         .bind(request.enrollment)
         .bind(request.run)
         .bind(request_id(request.request))
+        .bind(DIGEST)
         .bind(request.state)
         .bind(request.holder_session)
         .bind(request.deadline_ms)
         .bind(request.ended_at)
         .bind(request.delivery)
+        .bind(request.waiting_status)
+        .bind(request.ending_json)
+        .bind(request.erase_after_ms)
         .bind(SEEDED_AT)
         .execute(&self.pool)
         .await
