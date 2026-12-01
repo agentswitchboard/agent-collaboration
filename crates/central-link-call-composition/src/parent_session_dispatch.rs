@@ -114,6 +114,10 @@ impl ParentPendingReply {
     }
 }
 
+#[cfg(test)]
+#[path = "parent_session_dispatch_test.rs"]
+mod tests;
+
 pub(crate) async fn dispatch_parent_approval<Transactions, Db>(
     delivery: &ApprovalDelivery<Transactions>,
     machine: &ValidatedMachineConnection,

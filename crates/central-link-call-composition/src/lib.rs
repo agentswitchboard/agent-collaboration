@@ -13,6 +13,8 @@ mod approval_notice_recovery;
 mod approval_transaction;
 #[cfg(feature = "test-support")]
 mod approval_write_probe;
+#[cfg(test)]
+mod composition_test_store;
 mod organization_dispatch;
 mod organization_loan;
 mod parent_session_dispatch;

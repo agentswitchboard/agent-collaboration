@@ -11,9 +11,11 @@ const guardIdPattern = /^G(\d{2})$/;
  *
  * A group can quote several sites (a Rust pre-check and the SQL WHERE that backs it, for
  * example). Each site is removed in turn so an outer check never shadows an inner one.
+ * A witnessed site may omit `kind`.
  */
 const guardRemovalSchema = z
   .strictObject({
+    kind: z.literal("witness").optional(),
     site: z.string().min(1),
     file: z.string().min(1),
     find: z.string().min(1),
@@ -29,10 +31,29 @@ const guardRemovalSchema = z
     message: "a removal must change its anchor",
   });
 
+/**
+ * A guard site no test can witness, because removing it leaves every caller's outcome the
+ * same: the invariants named in `sealedBy` already decide every input that reaches it.
+ *
+ * It is never removed and never counts as proven. The runner still requires `find` to occur
+ * exactly once in `file`, so the record fails loudly when the code it describes moves.
+ */
+const sealedSiteSchema = z.strictObject({
+  kind: z.literal("sealed"),
+  site: z.string().min(1),
+  file: z.string().min(1),
+  find: z.string().min(1),
+  /** The code anchors (`path:lines`) whose invariants seal the site. */
+  sealedBy: z.array(z.string().min(1)).min(1),
+  rationale: z.string().min(1),
+});
+
+const guardSiteSchema = z.union([sealedSiteSchema, guardRemovalSchema]);
+
 const guardGroupSchema = z.strictObject({
   id: z.string().regex(guardIdPattern),
   title: z.string().min(1),
-  removals: z.array(guardRemovalSchema).min(1),
+  removals: z.array(guardSiteSchema).min(1),
 });
 
 const guardManifestSchema = z.strictObject({
@@ -41,8 +62,14 @@ const guardManifestSchema = z.strictObject({
 });
 
 export type GuardRemoval = z.infer<typeof guardRemovalSchema>;
+export type SealedSite = z.infer<typeof sealedSiteSchema>;
+export type GuardSite = GuardRemoval | SealedSite;
 export type GuardGroup = z.infer<typeof guardGroupSchema>;
 export type GuardManifest = z.infer<typeof guardManifestSchema>;
+
+export function isSealedSite(site: GuardSite): site is SealedSite {
+  return site.kind === "sealed";
+}
 
 export function guardGroupId(index: number): string {
   return `G${String(index).padStart(2, "0")}`;

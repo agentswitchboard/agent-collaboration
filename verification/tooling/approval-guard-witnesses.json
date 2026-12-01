@@ -670,14 +670,15 @@
       "title": "delivery must change",
       "removals": [
         {
+          "kind": "sealed",
           "site": "reducer unchanged delivery",
           "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
           "find": "    if delivery == closed.delivery {",
-          "replace": "    if false {",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "sealedBy": [
+            "crates/fleet-approvals/src/approval_lifecycle_delivery.rs:26-31",
+            "crates/fleet-approvals/src/approval_lifecycle_effects.rs:102-114"
+          ],
+          "rationale": "When the delivery is unchanged, with_delivery rebuilds the same saved approval and ending with the same delivery, so both branches return an equal state and no effects. Removing the branch is an equivalent change no caller can observe."
         },
         {
           "site": "store unchanged state",
@@ -764,24 +765,26 @@
           "expectedFailureSignal": "a recovered row from another holder was recovered"
         },
         {
+          "kind": "sealed",
           "site": "due waiting",
           "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
           "find": "                ApprovalState::Waiting { saved } => at >= saved.window.deadline(),",
-          "replace": "                ApprovalState::Waiting { saved } => true,",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "sealedBy": [
+            "crates/fleet-approvals/src/approval_lifecycle_delivery.rs:34-46",
+            "crates/fleet-approvals/src/approval_applying_store.rs:162-164"
+          ],
+          "rationale": "Recovery applies Reoffer to each selected row, and reoffer returns Stale for a waiting request before its deadline. The applying store turns Stale into no write, no reply and no offer, exactly as if the row had been skipped."
         },
         {
+          "kind": "sealed",
           "site": "owed ending",
           "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
           "find": "                ApprovalState::Ended { closed, .. } => {\n                    closed.delivery == (approval_request_protocol::Delivery::Owed {})\n                }\n                ApprovalState::Unraised | ApprovalState::StoppedBeforeRaise { .. } => false,",
-          "replace": "                ApprovalState::Ended { closed, .. } => {\n                    true\n                }\n                ApprovalState::Unraised | ApprovalState::StoppedBeforeRaise { .. } => false,",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "sealedBy": [
+            "crates/fleet-approvals/src/approval_lifecycle_delivery.rs:34-46",
+            "crates/fleet-approvals/src/approval_applying_store.rs:162-164"
+          ],
+          "rationale": "Reoffer offers an ended request only while its delivery is owed and returns Stale for any other ending. The applying store turns Stale into no write, no reply and no offer, exactly as if the row had been skipped."
         },
         {
           "site": "recoverable rows SQL",
@@ -1232,14 +1235,16 @@
           "expectedFailureSignal": "left: PassedOn { to: Session"
         },
         {
+          "kind": "sealed",
           "site": "pass-on unproven ending",
           "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
           "find": "                    Ending::UnprovenCallDecided { .. } => {\n                        return Err(corrupt(\"approval_requests.pass_on_ending\").into());\n                    }",
-          "replace": "                    Ending::UnprovenCallDecided { .. } => {\n                        PassOnApprovalReply::TooLate {}\n                    }",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "sealedBy": [
+            "crates/fleet-approvals/src/approval_store_parent_forward.rs:44-51",
+            "crates/fleet-approvals/src/approval_store_row_decoders.rs:411-416",
+            "crates/fleet-approvals/src/approval_store_row_decoders.rs:466-472"
+          ],
+          "rationale": "A pass-on record is read through its parent-session destination, and decoding refuses any parent-session destination on an unproven call. Decoding also binds a stored ending to its raise's family, so no record reaching this match holds an unproven-call decision."
         }
       ]
     },
@@ -1330,10 +1335,10 @@
           "file": "crates/central-link-call-composition/src/approval_dispatch.rs",
           "find": "        if let Some(cause) = lapse {\n            return Ok(PendingHolderApply::AuthorityLapsed(cause));\n        }\n",
           "replace": "",
-          "package": "collaboration-central-tokio",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "package": "central-link-call-composition",
+          "testTarget": "lib",
+          "testSelector": "approval_dispatch::tests::a_holder_call_whose_attachment_lapsed_applies_nothing",
+          "expectedFailureSignal": "a holder call whose attachment lapsed was applied"
         }
       ]
     },
@@ -1366,20 +1371,20 @@
           "file": "crates/central-link-call-composition/src/approval_deadline.rs",
           "find": "        {\n            return Ok(PendingDeadline::Stale);\n        }\n        match observe_checked_attempt(transaction, &deadline.subject, now).await? {",
           "replace": "        {\n        }\n        match observe_checked_attempt(transaction, &deadline.subject, now).await? {",
-          "package": "collaboration-central-tokio",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "package": "central-link-call-composition",
+          "testTarget": "lib",
+          "testSelector": "approval_deadline::tests::a_deadline_the_due_table_does_not_hold_is_stale",
+          "expectedFailureSignal": "a deadline the due table does not hold was applied"
         },
         {
           "site": "deadline deferred attempt",
           "file": "crates/central-link-call-composition/src/approval_deadline.rs",
           "find": "            CheckedAttempt::Deferred => return Ok(PendingDeadline::Stale),",
           "replace": "            CheckedAttempt::Deferred => {}",
-          "package": "collaboration-central-tokio",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "package": "central-link-call-composition",
+          "testTarget": "lib",
+          "testSelector": "approval_deadline::tests::a_deadline_whose_attempt_is_deferred_is_stale",
+          "expectedFailureSignal": "a deadline whose attempt is deferred was applied"
         }
       ]
     },
@@ -1542,14 +1547,16 @@
       "title": "notice destination and matching active row",
       "removals": [
         {
+          "kind": "sealed",
           "site": "notice effect destination",
           "file": "crates/fleet-approvals/src/approval_applying_store.rs",
           "find": "                    if retained.key != key\n                        || retained.destinations.current_session() != Some(&session)\n                    {\n                        return Err(corrupt(\"approval_requests.notice\").into());\n                    }\n",
-          "replace": "",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "sealedBy": [
+            "crates/fleet-approvals/src/approval_lifecycle_effects.rs:20-28",
+            "crates/fleet-approvals/src/approval_lifecycle.rs:186-211",
+            "crates/fleet-approvals/src/approval_lifecycle_destinations.rs:202-206"
+          ],
+          "rationale": "parent_notice builds the session notice from one saved approval's key and current session. Its only callers, the first raise and a pass-on, return Waiting with that same saved approval, so the notice always names the next state's key and current session."
         },
         {
           "site": "notice organization",
@@ -1615,7 +1622,8 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_notices::a_notice_listed_twice_on_one_page_expires_its_request_once",
-          "expectedFailureSignal": "a request listed twice on one notice page was expired twice"
+          "expectedFailureSignal": "a request listed twice on one notice page was expired twice",
+          "redundancyNote": "On a store that sees its own writes, the loop re-reads each request and finds the first expiry already ended, so the guard is redundant. The witness isolates this in-page dedup guard on a loan whose request re-reads return their first, still-waiting read, as a store that cannot see its own writes would."
         }
       ]
     },
@@ -1706,14 +1714,18 @@
       "title": "retirement outstanding selection",
       "removals": [
         {
+          "kind": "sealed",
           "site": "retirement output check",
           "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
           "find": "            if !applied.ending_offers.is_empty() || applied.reply.is_some() {\n                return Err(corrupt(\"approval_store.retirement_output\").into());\n            }\n",
-          "replace": "",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "sealedBy": [
+            "crates/fleet-approvals/src/approval_store_run_commands.rs:72-74",
+            "crates/fleet-approvals/src/approval_store_run_commands.rs:103-104",
+            "crates/fleet-approvals/src/approval_store_run_commands.rs:133-135",
+            "crates/fleet-approvals/src/approval_lifecycle.rs:332-371",
+            "crates/fleet-approvals/src/approval_lifecycle_effects.rs:62-89"
+          ],
+          "rationale": "Every caller of retire_current_run passes RunRetired or EnrollmentEnded, and for those events end_authority closes waiting requests and owed endings without a delivery left owed. finish_with_frame offers an ending only when delivery stays owed, and end_authority emits no reply, so a retirement never yields output."
         },
         {
           "site": "outstanding rows state filter",
@@ -2294,24 +2306,30 @@
           "expectedFailureSignal": "an ending offered for another holder was applied under this holder"
         },
         {
+          "kind": "sealed",
           "site": "registered due key is the next key",
           "file": "crates/fleet-approvals/src/approval_applying_store.rs",
           "find": "                    if next.key() != Some(&key) {\n                        return Err(corrupt(\"approval_requests.due_key\").into());\n                    }\n",
-          "replace": "",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "sealedBy": ["crates/fleet-approvals/src/approval_lifecycle.rs:179-211"],
+          "rationale": "RegisterDue is emitted only by a first raise, with the key of the saved approval it builds. The same transition returns Waiting with that saved approval, so the registered key is always the next state's key."
         },
         {
+          "kind": "sealed",
           "site": "cleared due key is the prior key",
           "file": "crates/fleet-approvals/src/approval_applying_store.rs",
           "find": "                    if prior.key() != Some(&key) {\n                        return Err(corrupt(\"approval_requests.due_key\").into());\n                    }\n",
-          "replace": "",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "sealedBy": [
+            "crates/fleet-approvals/src/approval_lifecycle_effects.rs:62-89",
+            "crates/fleet-approvals/src/approval_lifecycle.rs:112-114",
+            "crates/fleet-approvals/src/approval_lifecycle.rs:261-288",
+            "crates/fleet-approvals/src/approval_lifecycle.rs:311-317",
+            "crates/fleet-approvals/src/approval_lifecycle.rs:343-355",
+            "crates/fleet-approvals/src/approval_lifecycle_destinations.rs:65-71",
+            "crates/fleet-approvals/src/approval_lifecycle_destinations.rs:109-110",
+            "crates/fleet-approvals/src/approval_lifecycle_destinations.rs:179-180",
+            "crates/fleet-approvals/src/approval_lifecycle_delivery.rs:39-40"
+          ],
+          "rationale": "ClearDue is emitted only by finish_with_frame, with the key of the saved approval it ends. Every caller passes the saved approval of the waiting state it was given, so the cleared key is always the prior state's key."
         }
       ]
     },
@@ -2694,10 +2712,10 @@
           "file": "crates/central-link-call-composition/src/parent_session_dispatch.rs",
           "find": "        if let Some(cause) = lapse {\n            return Ok(ParentPendingApply::Refused(\n                LinkCallRefusal::AuthorityLapsed { cause },\n            ));\n        }\n",
           "replace": "",
-          "package": "collaboration-central-tokio",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "package": "central-link-call-composition",
+          "testTarget": "lib",
+          "testSelector": "parent_session_dispatch::tests::a_parent_call_whose_attachment_lapsed_is_refused_as_lapsed",
+          "expectedFailureSignal": "a parent call whose attachment lapsed was applied"
         }
       ]
     },

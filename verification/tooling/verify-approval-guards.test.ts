@@ -10,6 +10,7 @@ import {
   parseGuardManifest,
   selectGuards,
   type GuardRemoval,
+  type SealedSite,
 } from "./approval-guard-manifest.ts";
 import {
   parsePorcelainStatus,
@@ -17,6 +18,7 @@ import {
   verifyScratchUnchanged,
 } from "./approval-guard-scratch.ts";
 import {
+  checkSealedSite,
   classifyBaseline,
   classifyRemoval,
   discoverRemoval,
@@ -30,7 +32,12 @@ import {
 } from "./approval-guard-witness.ts";
 import type { CommandOptions, CommandResult, CommandRunner } from "./process-command.ts";
 import { runProcess } from "./process-command.ts";
-import { buildReceipt, cargoEnvironment, parseArguments } from "./verify-approval-guards.ts";
+import {
+  buildReceipt,
+  cargoEnvironment,
+  parseArguments,
+  runExitCode,
+} from "./verify-approval-guards.ts";
 
 const guardedSource = "fn admit(organization: u8) -> bool {\n    organization == 1\n}\n";
 
@@ -44,6 +51,18 @@ function removal(overrides: Partial<GuardRemoval> = {}): GuardRemoval {
     testTarget: "integration",
     testSelector: "scope::other_organization_is_refused",
     expectedFailureSignal: "RunNotRegistered",
+    ...overrides,
+  };
+}
+
+function sealed(overrides: Partial<SealedSite> = {}): SealedSite {
+  return {
+    kind: "sealed",
+    site: "admitted organization",
+    file: "src/guard.rs",
+    find: "fn admit(organization: u8) -> bool",
+    sealedBy: ["src/admission.rs:10-14"],
+    rationale: "admission already refuses every other organization",
     ...overrides,
   };
 }
@@ -293,6 +312,7 @@ test("a baseline runs once per named test and a failing baseline blocks the remo
 test("the receipt counts groups by their most severe removal", () => {
   // Arrange
   const outcome = (status: RemovalOutcome["status"]): RemovalOutcome => ({
+    kind: "witness",
     site: status,
     file: "src/guard.rs",
     package: "fleet-approvals",
@@ -320,6 +340,125 @@ test("the receipt counts groups by their most severe removal", () => {
   assert.equal(receipt.removalCounts.failed_to_catch, 1);
   assert.equal(receipt.removalCounts.compile_error, 1);
   assert.equal(receipt.guards[1]!.status, "compile_error");
+});
+
+test("a sealed site needs its anchors and rationale and takes no removal fields", () => {
+  // Arrange
+  const withSealed = completeManifest() as { guards: Record<string, unknown>[] };
+  withSealed.guards[0] = { id: "G01", title: "x", removals: [sealed(), removal()] };
+  const variants = [
+    { ...sealed(), sealedBy: [] },
+    { ...sealed(), rationale: "" },
+    { ...sealed(), replace: "true" },
+    { kind: "sealed", site: "s", file: "f", find: "x", rationale: "r" },
+  ].map((site) => {
+    const manifest = structuredClone(withSealed);
+    manifest.guards[0] = { id: "G01", title: "x", removals: [site] };
+    return manifest;
+  });
+
+  // Act
+  const parsed = parseGuardManifest(withSealed);
+
+  // Assert
+  assert.equal(parsed.guards[0]!.removals[0]!.kind, "sealed");
+  for (const manifest of variants) assert.throws(() => parseGuardManifest(manifest));
+});
+
+test("a sealed site is sealed_by_invariant, runs no test and is counted apart from proven", (context) => {
+  // Arrange
+  const root = workspaceFixture(context);
+  const scripted = scriptedRunner(root, [passed, failedWithSignal]);
+  const guard = { id: "G01", title: "sealed and witnessed", removals: [sealed(), removal()] };
+
+  // Act
+  const group = witnessGroup(workspace(root, scripted.runner), guard, new Map());
+  const receipt = buildReceipt(
+    { sourceCommit: "abc", overlayPaths: [], manifest: "m.json", selection: ["G01"] },
+    [group],
+  );
+
+  // Assert
+  assert.deepEqual(
+    group.removals.map((outcome) => outcome.status),
+    ["sealed_by_invariant", "proven"],
+  );
+  assert.equal(group.status, "sealed_by_invariant");
+  assert.equal(scripted.calls.length, 2);
+  assert.equal(receipt.groupCounts.sealed_by_invariant, 1);
+  assert.equal(receipt.groupCounts.proven, 0);
+  assert.equal(receipt.removalCounts.sealed_by_invariant, 1);
+  assert.equal(receipt.removalCounts.proven, 1);
+  assert.equal(runExitCode([group]), 0);
+});
+
+test("a sealed site whose anchor is missing or repeated is an anchor_error", (context) => {
+  // Arrange
+  const root = workspaceFixture(context, `${guardedSource}${guardedSource}`);
+  const scripted = scriptedRunner(root, []);
+  const check = (site: SealedSite) => checkSealedSite(workspace(root, scripted.runner), site);
+
+  // Act
+  const repeated = check(sealed());
+  const moved = check(sealed({ find: "fn refuse(" }));
+  const missing = check(sealed({ file: "src/missing.rs" }));
+  const group = {
+    id: "G01",
+    title: "moved",
+    status: groupStatus([repeated]),
+    removals: [repeated],
+  };
+
+  // Assert
+  assert.equal(repeated.status, "anchor_error");
+  assert.match(repeated.excerpt, /occurs 2 times/);
+  assert.equal(moved.status, "anchor_error");
+  assert.match(moved.excerpt, /occurs 0 times/);
+  assert.equal(missing.status, "anchor_error");
+  assert.equal(scripted.calls.length, 0);
+  assert.equal(runExitCode([group]), 1);
+});
+
+test("a run with any unproven witness fails, whatever its sealed sites", () => {
+  // Arrange
+  const outcome = (status: RemovalOutcome["status"]): RemovalOutcome => ({
+    kind: "witness",
+    site: status,
+    file: "src/guard.rs",
+    package: "fleet-approvals",
+    testSelector: "scope::x",
+    status,
+    durationMs: 5,
+    excerpt: "",
+  });
+  const sealedOutcome: RemovalOutcome = {
+    kind: "sealed",
+    site: "sealed",
+    file: "src/guard.rs",
+    sealedBy: ["src/admission.rs:10"],
+    status: "sealed_by_invariant",
+    durationMs: 0,
+    excerpt: "",
+  };
+  const group = (removals: RemovalOutcome[]) => ({
+    id: "G01",
+    title: "g",
+    status: groupStatus(removals),
+    removals,
+  });
+
+  // Act
+  const exits = [
+    runExitCode([group([sealedOutcome, outcome("proven")])]),
+    runExitCode([group([sealedOutcome, outcome("zero_match")])]),
+    runExitCode([group([outcome("proven"), outcome("failed_to_catch")])]),
+    runExitCode([group([outcome("wrong_signal")])]),
+    runExitCode([group([outcome("proven")]), group([outcome("baseline_failed")])]),
+  ];
+
+  // Assert
+  assert.deepEqual(exits, [0, 1, 1, 1, 1]);
+  assert.equal(groupStatus([sealedOutcome, outcome("zero_match")]), "zero_match");
 });
 
 test("arguments choose exactly one mode and keep their values", () => {

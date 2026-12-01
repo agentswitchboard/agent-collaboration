@@ -3,15 +3,18 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import {
+  isSealedSite,
   loadGuardManifest,
   missingGuardIds,
   selectGuards,
   type GuardGroup,
   type GuardManifest,
+  type GuardRemoval,
 } from "./approval-guard-manifest.ts";
 import { prepareScratch, verifyScratchUnchanged } from "./approval-guard-scratch.ts";
 import {
   discoverRemoval,
+  settledStatuses,
   witnessGroup,
   witnessStatusSeverity,
   type Baseline,
@@ -27,9 +30,11 @@ const usage = `Usage: node verification/tooling/verify-approval-guards.ts
   [--receipt <path>] [--scratch-root <path>] [--target-dir <path>] [--manifest <path>]
 
 Removes each approval guard site in turn in a scratch worktree and proves its named test
-fails with the expected counterexample. Exits 0 only when every selected group is proven.
+fails with the expected counterexample. A sealed site is not removed: its anchor is checked
+and it is recorded as sealed_by_invariant, never as proven. Exits 0 only when every selected
+site is proven or sealed_by_invariant.
 --discover instead runs each removal against its whole test target and lists the tests
-that fail, to choose a witness; it proves nothing and always exits 0.`;
+that fail, to choose a witness; it proves nothing, skips sealed sites and always exits 0.`;
 
 export interface GuardRunOptions {
   /** `discover` runs each removal against its whole test target to find candidate witnesses. */
@@ -134,9 +139,10 @@ export function buildReceipt(
 export function listGuards(manifest: GuardManifest): string {
   const lines = manifest.guards.flatMap((guard) => [
     `${guard.id} ${guard.title}`,
-    ...guard.removals.map(
-      (removal) =>
-        `  ${removal.site}: ${removal.file} -> ${removal.package}::${removal.testSelector}`,
+    ...guard.removals.map((site) =>
+      isSealedSite(site)
+        ? `  ${site.site}: ${site.file} sealed by ${site.sealedBy.join(", ")}`
+        : `  ${site.site}: ${site.file} -> ${site.package}::${site.testSelector}`,
     ),
   ]);
   const missing = missingGuardIds(manifest);
@@ -205,13 +211,17 @@ export function runGuards(
   };
   if (options.mode === "discover") {
     const discoveries: { id: string; outcome: DiscoveryOutcome }[] = [];
+    const witnessed = guards.flatMap((guard) =>
+      guard.removals
+        .filter((site): site is GuardRemoval => !isSealedSite(site))
+        .map((removal) => ({ id: guard.id, removal })),
+    );
     try {
-      for (const guard of guards)
-        for (const removal of guard.removals) {
-          const outcome = discoverRemoval(workspace, removal, options.discoverFilter);
-          discoveries.push({ id: guard.id, outcome });
-          console.log(describeDiscovery(guard.id, outcome));
-        }
+      for (const { id, removal } of witnessed) {
+        const outcome = discoverRemoval(workspace, removal, options.discoverFilter);
+        discoveries.push({ id, outcome });
+        console.log(describeDiscovery(id, outcome));
+      }
     } finally {
       verifyScratchUnchanged(runner, scratch);
     }
@@ -248,7 +258,18 @@ export function runGuards(
   }
   console.log(`groups: ${JSON.stringify(receipt.groupCounts)}`);
   console.log(`removals: ${JSON.stringify(receipt.removalCounts)}`);
-  return outcomes.every((outcome) => outcome.status === "proven") ? 0 : 1;
+  return runExitCode(outcomes);
+}
+
+/** 0 only when every group and every site is proven or sealed_by_invariant. */
+export function runExitCode(outcomes: readonly GroupOutcome[]): number {
+  return outcomes.every(
+    (group) =>
+      settledStatuses.has(group.status) &&
+      group.removals.every((removal) => settledStatuses.has(removal.status)),
+  )
+    ? 0
+    : 1;
 }
 
 /** The checkout this script belongs to, whatever directory it is started from. */

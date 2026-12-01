@@ -141,6 +141,10 @@ where
     }
 }
 
+#[cfg(test)]
+#[path = "approval_deadline_test.rs"]
+mod tests;
+
 fn run_deadline<'loan, Transaction, Db>(
     transaction: &'loan mut Transaction,
     scope: ApprovalCommitScope,

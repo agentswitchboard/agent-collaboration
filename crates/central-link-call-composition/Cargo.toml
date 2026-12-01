@@ -35,5 +35,10 @@ sqlx-core.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 
+[dev-dependencies]
+fleet-storage-schema.workspace = true
+sqlx = { workspace = true, features = ["sqlite", "migrate"] }
+tokio.workspace = true
+
 [lints]
 workspace = true

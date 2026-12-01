@@ -1,0 +1,318 @@
+//! A migrated SQLite Central store for this crate's unit tests.
+//!
+//! The composition steps run on a transaction the organization lends. These tests lend a real
+//! SQLite transaction over the Central migrations, seeded with one enrolled machine, so a step
+//! can be called directly with the facts its dispatch would have checked moments earlier.
+use std::{
+    convert::Infallible,
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use central_engine_model::{DueRow, EngineTime};
+use central_storage::{
+    BatchOutcome, EngineAlarmTimes, ReadOutcome, SafeInteger, SqlValue, Statement, StatementBatch,
+    StoreFailure,
+};
+use fleet_approvals::{
+    ApprovalActor, ApprovalCommitOwner, ApprovalCommitScope, ApprovalEnrollmentScope,
+    ApprovalEnrollmentStanding, ApprovalStoreTransaction, complete_approval_commit,
+};
+use fleet_contracts::MachineConnectionAttachment;
+use fleet_identity_protocol::{OrganizationId, UnixSeconds};
+use fleet_lent_transaction::{CentralTransaction, OrganizationTransaction};
+use fleet_machine_login::{
+    MachineLoginService, link_authority::ValidatedMachineConnection, policy::DecisionTime,
+};
+use fleet_runtime_ports::{
+    CentralStore, Clock, DueListQuery, IdSource, SyncTime, workspace_decode_error::corrupt,
+};
+use sqlx::{
+    Column, Row, Sqlite, SqlitePool, ValueRef,
+    query::Query,
+    sqlite::{SqliteArguments, SqliteConnectOptions, SqlitePoolOptions},
+};
+use workspace_ids::ActorIdentityId;
+
+pub(crate) const ORGANIZATION: &str = "019ac19f-aa00-7000-8000-00000000a100";
+const MACHINE: &str = "019ac19f-aa00-7000-8000-00000000a101";
+const ENROLLMENT: &str = "019ac19f-aa00-7000-8000-00000000a102";
+/// The seeded machine's attachment is valid until one day after the epoch.
+pub(crate) const ATTACHMENT_EXPIRES_MS: i64 = 86_400_000;
+
+const SEED: &str = "
+INSERT INTO signin_organization_identity
+VALUES ('019ac19f-aa00-7000-8000-00000000a100', 'fixture', 1, 1);
+INSERT INTO login_machines (
+    machine_id, label, state, enrollment_generation, created_at, updated_at
+) VALUES (
+    '019ac19f-aa00-7000-8000-00000000a101', 'Fixture machine', 'enrolled', 1,
+    '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z'
+);
+INSERT INTO login_machine_approvals (
+    approval_id, request_id, machine_id, label, allowed_workspaces, state,
+    approved_by_person_id, permission_checked, base_generation, code_expires_at,
+    machine_client_id, last_grant_at, created_at, updated_at
+) VALUES (
+    '019ac19f-aa00-7000-8000-00000000a102', '019ac19f-aa00-7000-8000-00000000a160',
+    '019ac19f-aa00-7000-8000-00000000a101', 'Fixture machine', '[]', 'enrolled',
+    '019ac19f-aa00-7000-8000-00000000000b', 'machine:enroll', 0, '1970-01-01T00:00:00.000Z',
+    '019ac19f-aa00-7000-8000-00000000a102', '1970-01-01T00:00:00.000Z',
+    '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z'
+);";
+
+static NEXT_STORE: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn organization() -> OrganizationId {
+    OrganizationId::try_from(ORGANIZATION.to_owned()).unwrap()
+}
+
+pub(crate) struct CompositionStore {
+    directory: PathBuf,
+    pool: SqlitePool,
+}
+
+impl CompositionStore {
+    pub(crate) async fn open() -> Self {
+        let directory = std::env::temp_dir().join(format!(
+            "central-link-composition-{}-{}",
+            std::process::id(),
+            NEXT_STORE.fetch_add(1, Ordering::Relaxed),
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(directory.join("central.sqlite"))
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        fleet_storage_schema::workspace_migrations::central_migrator()
+            .run(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(SEED).execute(&pool).await.unwrap();
+        Self { directory, pool }
+    }
+
+    /// The seeded machine's connection, restored against its enrollment rows at the epoch.
+    pub(crate) async fn machine(&self) -> ValidatedMachineConnection {
+        let attachment = MachineConnectionAttachment::from_token_claims(
+            organization(),
+            MACHINE.parse().unwrap(),
+            ENROLLMENT.to_owned().try_into().unwrap(),
+            ENROLLMENT.to_owned().try_into().unwrap(),
+            UnixSeconds(ATTACHMENT_EXPIRES_MS / 1000),
+        );
+        let restored =
+            MachineLoginService::for_organization(self, &organization(), &CountingIds::default())
+                .restore_link(&attachment, DecisionTime { now_ms: 0 })
+                .await
+                .unwrap();
+        let Ok(machine) = restored else {
+            panic!("the seeded machine's attachment must restore");
+        };
+        machine
+    }
+
+    /// Lends the store's one connection as an applying transaction.
+    pub(crate) async fn loan(&self) -> TestLoan {
+        TestLoan {
+            transaction: self.pool.begin().await.unwrap(),
+            organization: organization(),
+        }
+    }
+}
+
+impl Drop for CompositionStore {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+impl CentralStore for CompositionStore {
+    async fn run_batch(&self, _: StatementBatch) -> Result<BatchOutcome, StoreFailure> {
+        panic!("restoring a machine attachment never writes")
+    }
+
+    async fn read(&self, statement: Statement) -> Result<ReadOutcome, StoreFailure> {
+        let mut connection = self.pool.acquire().await.map_err(sql_failure)?;
+        read_statement(&mut connection, statement).await
+    }
+
+    async fn read_timed_due_rows(&self, _: DueListQuery) -> Result<Vec<DueRow>, StoreFailure> {
+        panic!("restoring a machine attachment never reads due work")
+    }
+
+    async fn engine_alarm_inputs(&self) -> Result<EngineAlarmTimes, StoreFailure> {
+        panic!("restoring a machine attachment never reads alarm inputs")
+    }
+
+    async fn published_alarm(&self) -> Result<Option<EngineTime>, StoreFailure> {
+        panic!("restoring a machine attachment never reads the published alarm")
+    }
+}
+
+/// The organization's applying transaction on the test store.
+pub(crate) struct TestLoan {
+    transaction: sqlx::Transaction<'static, Sqlite>,
+    organization: OrganizationId,
+}
+
+impl CentralTransaction for TestLoan {
+    type Database = Sqlite;
+
+    fn executor(&mut self) -> impl sqlx::Executor<'_, Database = Sqlite> {
+        &mut *self.transaction
+    }
+
+    fn rows_affected(result: sqlx::sqlite::SqliteQueryResult) -> u64 {
+        result.rows_affected()
+    }
+}
+
+impl OrganizationTransaction for TestLoan {
+    fn organization_id(&self) -> &OrganizationId {
+        &self.organization
+    }
+}
+
+impl ApprovalStoreTransaction for TestLoan {
+    async fn read_approval_statement(
+        &mut self,
+        statement: Statement,
+    ) -> Result<ReadOutcome, StoreFailure> {
+        read_statement(&mut self.transaction, statement).await
+    }
+
+    async fn execute_approval_statement(
+        &mut self,
+        statement: Statement,
+    ) -> Result<u64, StoreFailure> {
+        Ok(bind_statement(statement)
+            .execute(&mut *self.transaction)
+            .await
+            .map_err(sql_failure)?
+            .rows_affected())
+    }
+
+    async fn approval_enrollment_standing(
+        &mut self,
+        _scope: &ApprovalEnrollmentScope,
+    ) -> Result<ApprovalEnrollmentStanding, StoreFailure> {
+        Ok(ApprovalEnrollmentStanding::Live)
+    }
+
+    async fn approval_decision_caller(
+        &mut self,
+        _organization: &OrganizationId,
+        _actor: &ApprovalActor,
+    ) -> Result<ActorIdentityId, StoreFailure> {
+        panic!("these composition steps resolve no deciding actor")
+    }
+}
+
+pub(crate) struct FixedClock(pub i64);
+
+impl Clock for FixedClock {
+    fn now(&self) -> SyncTime {
+        SyncTime::from_unix_millis(self.0)
+    }
+}
+
+/// UUIDv7-shaped ids in a fixed sequence.
+#[derive(Default)]
+pub(crate) struct CountingIds(AtomicU64);
+
+impl IdSource for CountingIds {
+    fn new_id(&self) -> uuid::Uuid {
+        let number = self.0.fetch_add(1, Ordering::Relaxed);
+        uuid::Uuid::from_u128(0x019a_c19f_aa00_7000_8000_0000_0010_0000 + u128::from(number))
+    }
+}
+
+type Applying<'a, Output> = Pin<Box<dyn Future<Output = Output> + 'a>>;
+
+struct InlineCommit<'a, Output>(Box<dyn FnOnce(ApprovalCommitScope) -> Applying<'a, Output> + 'a>);
+
+impl<'a, Output: 'a> ApprovalCommitOwner<Output> for InlineCommit<'a, Output> {
+    type Error = Infallible;
+    type Commit = Applying<'a, Result<Output, Infallible>>;
+
+    fn apply_and_commit(self, scope: ApprovalCommitScope) -> Self::Commit {
+        let applying = (self.0)(scope);
+        Box::pin(async move { Ok(applying.await) })
+    }
+}
+
+/// Runs `apply` with the commit scope a host would lend for one applying transaction.
+pub(crate) async fn within_commit<'a, Output: 'a>(
+    apply: impl FnOnce(ApprovalCommitScope) -> Applying<'a, Output> + 'a,
+) -> Output {
+    match complete_approval_commit(InlineCommit(Box::new(apply))).await {
+        Ok((_, output)) => output,
+        Err(never) => match never {},
+    }
+}
+
+fn sql_failure(error: sqlx::Error) -> StoreFailure {
+    eprintln!("composition test statement rejected: {error}");
+    StoreFailure::Unavailable
+}
+
+async fn read_statement(
+    connection: &mut sqlx::SqliteConnection,
+    statement: Statement,
+) -> Result<ReadOutcome, StoreFailure> {
+    let rows = bind_statement(statement)
+        .fetch_all(connection)
+        .await
+        .map_err(sql_failure)?;
+    let columns = rows.first().map_or_else(Vec::new, |row| {
+        row.columns()
+            .iter()
+            .map(|column| column.name().to_owned())
+            .collect()
+    });
+    let rows = rows
+        .iter()
+        .map(|row| {
+            row.columns()
+                .iter()
+                .map(|column| {
+                    let name = column.name();
+                    let raw = row.try_get_raw(name).map_err(|_| corrupt(name))?;
+                    if raw.is_null() {
+                        Ok(SqlValue::Null)
+                    } else if let Ok(number) = row.try_get::<i64, _>(name) {
+                        SafeInteger::new(number)
+                            .map(SqlValue::Integer)
+                            .map_err(|_| corrupt(name))
+                    } else {
+                        row.try_get::<String, _>(name)
+                            .map(SqlValue::Text)
+                            .map_err(|_| corrupt(name))
+                    }
+                })
+                .collect()
+        })
+        .collect::<Result<Vec<Vec<_>>, _>>()?;
+    Ok(ReadOutcome { columns, rows })
+}
+
+fn bind_statement(statement: Statement) -> Query<'static, Sqlite, SqliteArguments> {
+    let mut query = sqlx::query(statement.sql);
+    for value in statement.args {
+        query = match value {
+            SqlValue::Null => query.bind(None::<String>),
+            SqlValue::Text(value) => query.bind(value),
+            SqlValue::Integer(value) => query.bind(value.get()),
+            SqlValue::Blob(value) => query.bind(value),
+        };
+    }
+    query
+}

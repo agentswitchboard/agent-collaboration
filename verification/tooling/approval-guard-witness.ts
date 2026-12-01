@@ -1,12 +1,19 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CommandResult, CommandRunner } from "./process-command.ts";
-import type { GuardGroup, GuardRemoval } from "./approval-guard-manifest.ts";
+import {
+  isSealedSite,
+  type GuardGroup,
+  type GuardRemoval,
+  type SealedSite,
+} from "./approval-guard-manifest.ts";
 
 /**
  * What one guard removal showed.
  *
  * - `proven`: the source compiled, the named test ran and failed with the expected signal.
+ * - `sealed_by_invariant`: a sealed site whose anchor still occurs exactly once; it was not
+ *   removed, and it is never counted as proven.
  * - `failed_to_catch`: the guard was removed and the named test still passed.
  * - `wrong_signal`: the named test failed, but not with the expected counterexample.
  * - `compile_error`: the mutation (or the unmodified baseline) did not build.
@@ -17,6 +24,7 @@ import type { GuardGroup, GuardRemoval } from "./approval-guard-manifest.ts";
  */
 export type WitnessStatus =
   | "proven"
+  | "sealed_by_invariant"
   | "failed_to_catch"
   | "wrong_signal"
   | "compile_error"
@@ -34,18 +42,38 @@ export const witnessStatusSeverity: readonly WitnessStatus[] = [
   "runner_error",
   "wrong_signal",
   "failed_to_catch",
+  "sealed_by_invariant",
   "proven",
 ];
 
-export interface RemovalOutcome {
+/** The statuses a passing run may contain; every other status fails the run. */
+export const settledStatuses: ReadonlySet<WitnessStatus> = new Set([
+  "proven",
+  "sealed_by_invariant",
+]);
+
+interface SiteOutcome {
   readonly site: string;
   readonly file: string;
-  readonly package: string;
-  readonly testSelector: string;
   readonly status: WitnessStatus;
   readonly durationMs: number;
   readonly excerpt: string;
 }
+
+/** A site removed and run against its named test. */
+export interface WitnessedOutcome extends SiteOutcome {
+  readonly kind: "witness";
+  readonly package: string;
+  readonly testSelector: string;
+}
+
+/** A sealed site, checked only for its anchor. */
+export interface SealedOutcome extends SiteOutcome {
+  readonly kind: "sealed";
+  readonly sealedBy: readonly string[];
+}
+
+export type RemovalOutcome = WitnessedOutcome | SealedOutcome;
 
 export interface GroupOutcome {
   readonly id: string;
@@ -204,6 +232,7 @@ export function witnessRemoval(
 ): RemovalOutcome {
   const started = workspace.elapsedMilliseconds();
   const outcome = (status: WitnessStatus, excerpt: string): RemovalOutcome => ({
+    kind: "witness",
     site: removal.site,
     file: removal.file,
     package: removal.package,
@@ -242,6 +271,38 @@ export function witnessRemoval(
     classifyRemoval(result, removal.expectedFailureSignal),
     outputExcerpt(result, removal.expectedFailureSignal),
   );
+}
+
+/**
+ * Checks a sealed site's anchor in the scratch checkout without removing it or running a test.
+ *
+ * The site is `sealed_by_invariant` only while `find` occurs exactly once in `file`; a moved
+ * or duplicated anchor is an `anchor_error`, as it is for a witnessed site.
+ */
+export function checkSealedSite(workspace: WitnessWorkspace, site: SealedSite): RemovalOutcome {
+  const started = workspace.elapsedMilliseconds();
+  const outcome = (status: WitnessStatus, excerpt: string): RemovalOutcome => ({
+    kind: "sealed",
+    site: site.site,
+    file: site.file,
+    sealedBy: site.sealedBy,
+    status,
+    durationMs: Math.round(workspace.elapsedMilliseconds() - started),
+    excerpt,
+  });
+  let source: string;
+  try {
+    source = readFileSync(join(workspace.root, site.file), "utf8");
+  } catch {
+    return outcome("anchor_error", `${site.file} is missing`);
+  }
+  const occurrences = countOccurrences(source, site.find);
+  if (occurrences !== 1)
+    return outcome(
+      "anchor_error",
+      `anchor occurs ${occurrences} times in ${site.file}; expected exactly once`,
+    );
+  return outcome("sealed_by_invariant", site.rationale);
 }
 
 /** Which tests in the removal's whole test target fail once the guard site is removed. */
@@ -327,8 +388,10 @@ export function witnessGroup(
   baselines: Map<string, Baseline>,
   onRemoval: (guard: GuardGroup, outcome: RemovalOutcome) => void = () => {},
 ): GroupOutcome {
-  const removals = guard.removals.map((removal) => {
-    const outcome = witnessRemoval(workspace, removal, baselines);
+  const removals = guard.removals.map((site) => {
+    const outcome = isSealedSite(site)
+      ? checkSealedSite(workspace, site)
+      : witnessRemoval(workspace, site, baselines);
     onRemoval(guard, outcome);
     return outcome;
   });
