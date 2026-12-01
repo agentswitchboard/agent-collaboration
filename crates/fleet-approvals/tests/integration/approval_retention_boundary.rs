@@ -9,7 +9,7 @@ use fleet_approvals::{
 use super::{
     approval_store_cases::{fixture_with_owner, raise_and_commit, register, snapshot},
     fixtures::{enrollment, key, provider, provider_stop, request_id, router_run, session, time},
-    native_approval_store::{ErasedMarkerReadFault, NativeApprovalStoreFixture},
+    native_approval_store::{NativeApprovalStoreFixture, ReadCellFault},
 };
 
 #[tokio::test]
@@ -168,13 +168,15 @@ async fn raise_with_one_erased_marker_cell_changed(
 ) -> Result<ApprovalHolderReply, ApprovalApplyFailure> {
     let (fixture, holder, request) = fixture_with_erased_marker().await;
     let before = snapshot(&fixture).await;
-    let fault = ErasedMarkerReadFault {
+    let fault = ReadCellFault::text(
+        include_str!("../../src/queries/read_erased_approval.sql"),
+        0,
         column,
         replacement,
-    };
+    );
 
     let (reply, evidence) = fixture
-        .apply_with_erased_marker_read_fault(fault, async |store| {
+        .apply_with_read_fault(fault, async |store| {
             store
                 .apply_holder_command(
                     &ApprovalHolderAdmission::for_fixture_scope(&holder),

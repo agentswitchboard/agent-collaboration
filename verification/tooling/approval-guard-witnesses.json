@@ -190,8 +190,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_reads::a_lookup_naming_another_request_than_its_row_is_corrupt",
+          "expectedFailureSignal": "a lookup naming another request than its row was admitted"
         }
       ]
     },
@@ -258,8 +258,8 @@
           "replace": "                let Some(route) = route.or(Some(ApprovalRouting::Owner)) else {",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_routes::a_requester_without_a_route_is_refused_before_its_liveness_is_read",
+          "expectedFailureSignal": "a requester without a route was looked up for liveness"
         },
         {
           "site": "requester liveness",
@@ -278,8 +278,8 @@
           "replace": "        Ok(Some(",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_routes::the_session_owner_refuses_an_unknown_requester_as_ended",
+          "expectedFailureSignal": "an unknown requester was not refused as ended"
         }
       ]
     },
@@ -330,8 +330,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_routes::a_requester_routed_to_itself_is_refused_before_capacity_is_read",
+          "expectedFailureSignal": "a requester routed to itself was admitted to the capacity count"
         },
         {
           "site": "reducer self-parent",
@@ -376,8 +376,8 @@
           "replace": "        .filter(|_count| true)\n        .ok_or_else(|| corrupt(\"approval_requests.outstanding\"))",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_reads::more_outstanding_requests_than_a_run_can_hold_are_corrupt",
+          "expectedFailureSignal": "a run holding more outstanding requests than its bound was counted"
         },
         {
           "site": "outstanding scan limit",
@@ -640,8 +640,8 @@
           "replace": "    if &saved.key != key\n        || false\n        || offered.contents_digest() != &saved.contents_digest\n        || offered != &closed.ending\n    {",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_delivery::a_frame_naming_another_request_does_not_settle_an_ending_that_stores_it",
+          "expectedFailureSignal": "a frame naming another request settled the ending"
         },
         {
           "site": "offered digest",
@@ -650,8 +650,8 @@
           "replace": "    if &saved.key != key\n        || offered.request_id() != &key.request_id\n        || false\n        || offered != &closed.ending\n    {",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_delivery::a_frame_with_other_contents_does_not_settle_an_ending_that_stores_it",
+          "expectedFailureSignal": "a frame with other contents settled the ending"
         },
         {
           "site": "offered ending",
@@ -750,8 +750,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_recovery::recovery_is_refused_for_a_holder_whose_enrollment_ended",
+          "expectedFailureSignal": "recovery ran for a holder whose enrollment ended"
         },
         {
           "site": "recovered row scope",
@@ -760,8 +760,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_recovery::a_recovered_row_reporting_another_holder_is_corrupt",
+          "expectedFailureSignal": "a recovered row from another holder was recovered"
         },
         {
           "site": "due waiting",
@@ -790,8 +790,8 @@
           "replace": "  AND ((record_state = 'waiting' AND (deadline_ms <= ?5 OR 1))\n       OR (record_state = 'ended' AND (delivery_state = 'owed' OR 1)\n           AND ((ended_at IS NULL OR (?6 IS NOT NULL AND ended_at > ?6)) OR 1)))",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_recovery::recovery_ignores_settled_endings_beyond_the_outstanding_bound",
+          "expectedFailureSignal": "recovery selected settled endings"
         }
       ]
     },
@@ -874,8 +874,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_person::a_retained_decision_by_another_person_is_not_replayed_to_the_asker",
+          "expectedFailureSignal": "a decision retained for another person was replayed to the asker"
         },
         {
           "site": "retained saved ending operation",
@@ -884,8 +884,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_person::a_retained_decision_for_another_operation_than_the_ending_is_corrupt",
+          "expectedFailureSignal": "a retained decision was replayed although the ending names another operation"
         },
         {
           "site": "retained ended reply",
@@ -984,8 +984,8 @@
           "replace": "        if let Some(actor) = self.lookup(admission.person()).await? {",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_person::a_person_actor_is_not_resolved_on_another_organizations_transaction",
+          "expectedFailureSignal": "a person actor was resolved on another organization's transaction"
         },
         {
           "site": "lookup before mint",
@@ -1052,8 +1052,8 @@
           "replace": "    if false || !is_destination(retained, actor) {",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_destinations::a_decision_under_another_runs_key_leaves_the_request_waiting",
+          "expectedFailureSignal": "a decision under another run's key ended the request"
         },
         {
           "site": "visible membership",
@@ -1108,8 +1108,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_session::a_retained_standing_answer_that_no_longer_matches_the_ending_is_corrupt",
+          "expectedFailureSignal": "a standing answer was replayed after the ending changed"
         },
         {
           "site": "replay too late state",
@@ -1118,8 +1118,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_session::a_retained_too_late_answer_for_a_decided_request_is_corrupt",
+          "expectedFailureSignal": "a too-late answer was replayed for a decided request"
         }
       ]
     },
@@ -1175,9 +1175,9 @@
           "find": "            ApprovalDecisionReply::NotVisible {} | ApprovalDecisionReply::OperationConflict {} => {\n                return Err(invalid_retained_answer());\n            }",
           "replace": "            ApprovalDecisionReply::NotVisible {} | ApprovalDecisionReply::OperationConflict {} => {\n                RetainedDecisionAnswer::Invalid {}\n            }",
           "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testTarget": "lib",
+          "testSelector": "approval_store_reads::tests::decision_log::not_visible_and_conflicting_replies_are_never_retained",
+          "expectedFailureSignal": "reply was retained in the decision log"
         }
       ]
     },
@@ -1202,8 +1202,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_session::a_retained_pass_on_that_no_longer_matches_the_request_is_corrupt",
+          "expectedFailureSignal": "a retained pass-on that no longer matches the request was replayed"
         }
       ]
     },
@@ -1253,9 +1253,9 @@
           "find": "        if current != from {\n            return None;\n        }\n",
           "replace": "",
           "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testTarget": "lib",
+          "testSelector": "approval_lifecycle::tests::destination_chain::only_the_current_parent_can_extend_the_destination_chain",
+          "expectedFailureSignal": "a session other than the current parent extended the destination chain"
         },
         {
           "site": "forward no repeat",
@@ -1264,8 +1264,8 @@
           "replace": "            ApprovalRouteDestination::Session(session)\n                if true =>",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_destinations::a_pass_on_cannot_return_the_request_to_an_earlier_parent",
+          "expectedFailureSignal": "a pass-on returned the request to an earlier parent"
         },
         {
           "site": "pass-on once per parent",
@@ -1284,8 +1284,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_destinations::a_pass_on_cannot_route_the_request_to_its_requester",
+          "expectedFailureSignal": "a pass-on routed the request to its requester"
         }
       ]
     },
@@ -1296,12 +1296,12 @@
         {
           "site": "chain origin scope",
           "file": "crates/fleet-approvals/src/actor_approval_session_facts.rs",
-          "find": "        if approval_session(scope) != *session {\n            return Err(corrupt(\"actor_sessions.approval_chain_scope\"));\n        }\n",
+          "find": "        if approval_session(scope) != *session {\n            return Err(corrupt(\"actor_machine_sessions.approval_chain_scope\"));\n        }\n",
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_routes::a_chain_record_filed_under_another_enrollment_is_corrupt",
+          "expectedFailureSignal": "a chain record filed under another enrollment was followed"
         }
       ]
     },
@@ -1348,8 +1348,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_due::a_recorded_occurrence_is_not_current_before_it_is_due",
+          "expectedFailureSignal": "an occurrence was current a millisecond before it was due"
         },
         {
           "site": "due occurrence SQL",
@@ -1358,8 +1358,8 @@
           "replace": "WHERE subject_key = ?1 AND (work_kind = 'approval_request' OR 1) AND (entry_role = 'item' OR 1)\n  AND (occurrence_ms = ?2 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_due::an_occurrence_the_due_table_never_recorded_is_not_current",
+          "expectedFailureSignal": "an occurrence the due table never recorded was current"
         },
         {
           "site": "deadline current check",
@@ -1436,8 +1436,8 @@
           "replace": "    {\n    }",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_pages::an_expired_selection_that_is_still_retained_is_corrupt",
+          "expectedFailureSignal": "a page was built although its expired selection is still retained"
         },
         {
           "site": "visible page limit",
@@ -1456,8 +1456,8 @@
           "replace": "            ApprovalVisibility::PastCutoff(_) => {}",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_pages::a_visible_selection_past_its_cutoff_is_corrupt",
+          "expectedFailureSignal": "a page was built from a visible selection past its cutoff"
         },
         {
           "site": "session page truncation",
@@ -1522,8 +1522,8 @@
           "replace": "                let _ = self.transaction.execute_approval_statement(read).await?;\n",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_notices::a_first_read_that_marks_no_destination_rolls_back",
+          "expectedFailureSignal": "a first read that marked no destination was applied"
         },
         {
           "site": "mark read SQL",
@@ -1558,8 +1558,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_notices::notices_are_not_recovered_on_another_organizations_transaction",
+          "expectedFailureSignal": "notices were recovered on another organization's transaction"
         },
         {
           "site": "notice machine scope",
@@ -1568,8 +1568,8 @@
           "replace": "                .filter(|_member| true)\n",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_notices::a_notice_destination_on_another_machine_is_not_recovered",
+          "expectedFailureSignal": "a notice for a destination on another machine was recovered"
         },
         {
           "site": "notices SQL",
@@ -1630,8 +1630,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_runs::a_run_for_another_organization_is_not_registered",
+          "expectedFailureSignal": "a run for another organization was registered"
         },
         {
           "site": "register enrollment standing",
@@ -1640,8 +1640,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_runs::a_run_for_an_ended_enrollment_is_not_registered",
+          "expectedFailureSignal": "a run was registered for an ended enrollment"
         },
         {
           "site": "existing run scope",
@@ -1650,8 +1650,8 @@
           "replace": "            let reply = if false {",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_runs::a_run_id_already_held_by_another_enrollment_is_not_registered",
+          "expectedFailureSignal": "a run id held by another enrollment was registered again"
         },
         {
           "site": "existing run retired",
@@ -1673,11 +1673,11 @@
           "site": "next registration order",
           "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
           "find": "            .map_or(0, |run| run.registration_order)",
-          "replace": "            .map_or(0, |_run| 0)",
+          "replace": "            .map_or(0, |_run| 0_i64)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_runs::a_replacement_run_takes_the_next_registration_order",
+          "expectedFailureSignal": "a replacement run did not take the next registration order"
         },
         {
           "site": "retire only active predecessor",
@@ -1686,8 +1686,8 @@
           "replace": "        if let Some(prior) = prior.filter(|_prior| true) {",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_runs::registering_after_a_retired_run_does_not_retire_it_again",
+          "expectedFailureSignal": "registering after a retired run retired it again"
         },
         {
           "site": "last run SQL",
@@ -1732,8 +1732,8 @@
           "replace": "  AND (router_run_id = ?4 OR 1)\n",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_runs::retiring_a_run_leaves_another_runs_waiting_request_alone",
+          "expectedFailureSignal": "retiring a run selected another run's request"
         }
       ]
     },
@@ -1748,8 +1748,8 @@
           "replace": "        if self\n            .sessions\n            .session_is_live(self.transaction, session)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_authority::ending_a_session_another_organization_names_looks_nothing_up",
+          "expectedFailureSignal": "a session another organization names was looked up"
         },
         {
           "site": "end session still live",
@@ -1778,8 +1778,8 @@
           "replace": "  AND holder_session_id = ?4 AND (record_state = 'waiting' OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_authority::ending_a_session_selects_only_its_waiting_requests",
+          "expectedFailureSignal": "ending a session selected its settled endings"
         }
       ]
     },
@@ -1794,8 +1794,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_runs::ending_another_organizations_enrollment_writes_nothing",
+          "expectedFailureSignal": "ending another organization's enrollment wrote"
         },
         {
           "site": "end enrollment standing",
@@ -1814,8 +1814,8 @@
           "replace": "            if true {\n                self.retire_current_run(&last.scope, ApprovalEvent::EnrollmentEnded, at)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_runs::ending_an_enrollment_does_not_retire_its_already_retired_run",
+          "expectedFailureSignal": "ending an enrollment retired its already retired run again"
         },
         {
           "site": "cleanup not yet stamped",
@@ -1824,8 +1824,8 @@
           "replace": "            if true {",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_runs::ending_an_enrollment_twice_stamps_its_cleanup_once",
+          "expectedFailureSignal": "ending an enrollment again stamped its cleanup again"
         }
       ]
     },
@@ -1840,8 +1840,8 @@
           "replace": "        (ApprovalState::Waiting { saved }, AuthorityEnd::ProviderSession)\n            if true =>",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_authority::a_session_end_leaves_an_unproven_call_no_session_requested",
+          "expectedFailureSignal": "a session end ended an unproven call that no session requested"
         },
         {
           "site": "authority end closes only owed delivery",
@@ -1850,8 +1850,8 @@
           "replace": "        (ApprovalState::Ended { saved, closed }, AuthorityEnd::Run | AuthorityEnd::Enrollment)\n            if true =>",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_authority::a_run_retirement_leaves_a_received_delivery_alone",
+          "expectedFailureSignal": "a run retirement closed a delivery the holder already received"
         },
         {
           "site": "deadline wins over authority end",
@@ -1876,8 +1876,8 @@
           "replace": "        if false || at < cutoff {",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_erasure::erasure_due_at_another_occurrence_than_the_cutoff_erases_nothing",
+          "expectedFailureSignal": "a request was erased at another occurrence than its cutoff"
         },
         {
           "site": "erase not before cutoff",
@@ -1886,8 +1886,8 @@
           "replace": "        if occurrence != cutoff || false {",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_erasure::erasure_due_before_the_cutoff_erases_nothing",
+          "expectedFailureSignal": "a request was erased before its cutoff"
         },
         {
           "site": "stored erase_after_ms matches ending",
@@ -1896,8 +1896,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_erasure::an_indexed_cutoff_that_disagrees_with_the_ending_is_corrupt",
+          "expectedFailureSignal": "a request whose indexed cutoff disagrees with its ending was erased"
         },
         {
           "site": "unended row has no erase_after_ms",
@@ -1906,8 +1906,8 @@
           "replace": "        \"waiting\" | \"stopped_before_raise\"\n            if false =>",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_erasure::a_waiting_request_with_an_indexed_cutoff_is_corrupt",
+          "expectedFailureSignal": "a waiting request with an indexed cutoff was applied"
         },
         {
           "site": "cutoff is a supported time",
@@ -1916,8 +1916,8 @@
           "replace": "    CentralTime::from_timestamp_millis(cutoff)\n        .filter(|_| true)\n        .ok_or_else(|| corrupt(\"approval_requests.erase_after_ms\"))",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_erasure::an_ending_whose_cutoff_is_outside_supported_time_is_corrupt",
+          "expectedFailureSignal": "an ending whose cutoff lies outside supported time was read"
         }
       ]
     },
@@ -1932,8 +1932,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_erasure::erasing_a_request_whose_run_reads_another_enrollment_is_corrupt",
+          "expectedFailureSignal": "a request was erased under a run of another enrollment"
         },
         {
           "site": "marker only for active run",
@@ -1942,8 +1942,8 @@
           "replace": "            if true {\n                let marker = checked_engine_statement!(",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_erasure::erasing_a_request_of_a_retired_run_leaves_no_marker",
+          "expectedFailureSignal": "erasing a request of a retired run tried to leave a marker"
         }
       ]
     },
@@ -1974,8 +1974,8 @@
           "replace": "                        true\n                            && owner.retired_at == Some(occurrence)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_cleanup::retired_marker_cleanup_for_another_organizations_run_is_corrupt",
+          "expectedFailureSignal": "markers of another organization's run were cleaned"
         },
         {
           "site": "retired run occurrence",
@@ -1984,8 +1984,8 @@
           "replace": "                        owner.scope.organization_id == *self.transaction.organization_id()\n                            && true",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_cleanup::retired_marker_cleanup_at_another_occurrence_is_corrupt",
+          "expectedFailureSignal": "markers were cleaned at another occurrence than the retirement"
         },
         {
           "site": "reschedule while markers remain",
@@ -2020,8 +2020,8 @@
           "replace": "                        true\n                            && owner.enrollment_cleanup_at == Some(occurrence)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_cleanup::enrollment_cleanup_for_another_organizations_run_is_corrupt",
+          "expectedFailureSignal": "another organization's enrollment was cleaned"
         },
         {
           "site": "cleanup anchor occurrence",
@@ -2030,8 +2030,8 @@
           "replace": "                        owner.scope.organization_id == *self.transaction.organization_id()\n                            && true",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_cleanup::enrollment_cleanup_at_another_occurrence_is_corrupt",
+          "expectedFailureSignal": "an enrollment was cleaned at another occurrence than its end"
         },
         {
           "site": "enrollment still ended",
@@ -2040,8 +2040,8 @@
           "replace": "                    .approval_enrollment_standing(&record.scope.enrollment_scope())\n                    .await?\n                    == ApprovalEnrollmentStanding::Ended\n                    || true",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_cleanup::a_reenrolled_enrollment_keeps_its_runs",
+          "expectedFailureSignal": "a live enrollment's runs were cleaned"
         }
       ]
     },
@@ -2092,8 +2092,8 @@
           "replace": "        let cells = &result.rows[0];\n        if self.enrollment_has_markers(owner).await? {",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_cleanup::the_last_marker_page_without_a_parked_enrollment_wakes_nothing",
+          "expectedFailureSignal": "index out of bounds"
         },
         {
           "site": "markers gone before wake",
@@ -2102,8 +2102,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_cleanup::a_parked_enrollment_stays_parked_while_another_run_holds_markers",
+          "expectedFailureSignal": "a parked enrollment woke while another run still holds markers"
         }
       ]
     },
@@ -2134,8 +2134,8 @@
           "replace": "        let at = EngineTime::from_timestamp_millis(sampled.unix_millis())\n            .filter(|_| true)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_time::a_clock_sample_outside_supported_time_is_corrupt",
+          "expectedFailureSignal": "a clock sample outside supported time advanced the floor"
         },
         {
           "site": "floor never moves back",
@@ -2164,8 +2164,8 @@
           "replace": "WHERE (approval_applying_time.observed_ms < excluded.observed_ms OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_time::the_stored_floor_never_moves_back_when_its_read_is_stale",
+          "expectedFailureSignal": "the approval time floor moved back"
         }
       ]
     },
@@ -2190,8 +2190,8 @@
           "replace": "            let _ = ApprovalLookup::from_row(&result, row)?\n                .observe(transaction, at)\n                .await?;",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_time::an_owed_ending_observed_before_its_cutoff_is_corrupt",
+          "expectedFailureSignal": "an owed ending observed before its cutoff was accepted"
         }
       ]
     },
@@ -2238,8 +2238,8 @@
           "replace": "fn expect_one(statement: Statement) -> GuardedStatement {\n    GuardedStatement {\n        statement,\n        expect: RowExpectation::Any,",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_compare_and_set::a_first_ending_planned_from_another_waiting_status_changes_no_row",
+          "expectedFailureSignal": "a first ending planned from another waiting status was written"
         },
         {
           "site": "guarded write admits row count",
@@ -2248,8 +2248,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_compare_and_set::a_first_ending_planned_from_another_waiting_status_changes_no_row",
+          "expectedFailureSignal": "a first ending planned from another waiting status was written"
         }
       ]
     },
@@ -2264,8 +2264,8 @@
           "replace": "        let new_row_id = if row_id.is_none() {",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_time::a_refused_raise_mints_no_request_row_id",
+          "expectedFailureSignal": "a refused raise minted a request row id"
         },
         {
           "site": "unchanged state plans no write",
@@ -2326,8 +2326,8 @@
           "replace": "WHERE approval_row_id = ?7 AND organization_id = ?8 AND (contents_digest = ?9\n  AND record_state = 'waiting' AND waiting_status = ?10 AND deadline_ms = ?11 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_compare_and_set::a_first_ending_planned_from_another_waiting_status_changes_no_row",
+          "expectedFailureSignal": "a first ending planned from another waiting status was written"
         }
       ]
     },
@@ -2342,8 +2342,8 @@
           "replace": "WHERE approval_row_id = ?2 AND organization_id = ?3 AND (contents_digest = ?4\n  AND record_state = 'waiting' AND waiting_status = ?6 AND deadline_ms = ?5 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_compare_and_set::a_pass_on_planned_from_another_waiting_status_changes_no_row",
+          "expectedFailureSignal": "a pass-on planned from another waiting status was written"
         }
       ]
     },
@@ -2358,8 +2358,8 @@
           "replace": "WHERE approval_row_id = ?3 AND organization_id = ?4 AND (contents_digest = ?5\n  AND record_state = 'ended' AND ending_json = ?6 AND delivery_state = ?7 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_compare_and_set::a_delivery_planned_from_another_delivery_state_changes_no_row",
+          "expectedFailureSignal": "a delivery planned from another delivery state was written"
         }
       ]
     },
@@ -2374,8 +2374,8 @@
           "replace": "AND (retired_at IS NULL OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_compare_and_set::retiring_a_run_that_reads_active_but_is_retired_changes_no_row",
+          "expectedFailureSignal": "a retired run was retired again"
         }
       ]
     },
@@ -2390,8 +2390,8 @@
           "replace": "  AND (record_state = 'ended' AND erase_after_ms = ?3 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_compare_and_set::erasing_a_request_whose_stored_cutoff_differs_changes_no_row",
+          "expectedFailureSignal": "a request was erased at a cutoff it does not store"
         }
       ]
     },
@@ -2406,8 +2406,8 @@
           "replace": "AND (retired_at IS NOT NULL\n    AND enrollment_cleanup_ms IS NULL OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_cleanup::ending_an_enrollment_stamps_its_cleanup_once",
+          "expectedFailureSignal": "an enrollment cleanup was stamped twice"
         },
         {
           "site": "cleanup due names its occurrence",
@@ -2416,8 +2416,8 @@
           "replace": "AND (enrollment_cleanup_ms = ?3 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_cleanup::parking_enrollment_cleanup_needs_its_stored_occurrence",
+          "expectedFailureSignal": "an enrollment cleanup parked at an occurrence it does not store"
         },
         {
           "site": "old run deletion spares the anchor",
@@ -2436,8 +2436,8 @@
           "replace": "      AND router_run_id <> ?3 AND (retired_at IS NOT NULL\n      AND NOT EXISTS (\n          SELECT 1 FROM approval_erased_requests AS marker\n          WHERE marker.router_run_id = run.router_run_id\n      ) OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_cleanup::enrollment_cleanup_keeps_an_earlier_run_that_is_not_retired",
+          "expectedFailureSignal": "an unretired run was deleted with its ended enrollment"
         },
         {
           "site": "last run deletion needs its occurrence and no markers",
@@ -2446,8 +2446,8 @@
           "replace": "AND (enrollment_cleanup_ms = ?3\n  AND NOT EXISTS (\n      SELECT 1 FROM approval_erased_requests WHERE router_run_id = ?1\n  ) OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_cleanup::deleting_the_last_run_needs_its_stored_occurrence",
+          "expectedFailureSignal": "the last run was deleted at an occurrence it does not store"
         }
       ]
     },
@@ -2462,8 +2462,8 @@
           "replace": "AND (retired_at IS NOT NULL OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_cleanup::marker_cleanup_is_not_scheduled_on_a_run_stored_active",
+          "expectedFailureSignal": "a marker cleanup was scheduled on a run that is not retired"
         }
       ]
     },
@@ -2504,8 +2504,8 @@
           "replace": "CREATE INDEX approval_router_runs_registration_order",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_compare_and_set::a_run_cannot_take_a_registration_order_already_taken",
+          "expectedFailureSignal": "a run took a registration order already taken"
         },
         {
           "site": "one active run per enrollment",
@@ -2514,8 +2514,8 @@
           "replace": "CREATE INDEX approval_router_runs_active_scope",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_compare_and_set::an_enrollment_cannot_hold_two_active_runs",
+          "expectedFailureSignal": "an enrollment held two active runs"
         },
         {
           "site": "unique request per organization",
@@ -2560,8 +2560,8 @@
           "replace": "AND (retired_at IS NULL OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_compare_and_set::an_erasure_marker_for_a_retired_run_inserts_no_row",
+          "expectedFailureSignal": "an erasure marker was inserted for a retired run"
         }
       ]
     },
@@ -2586,8 +2586,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_due_table::a_due_item_without_a_subject_is_corrupt",
+          "expectedFailureSignal": "a due item without a subject was planned"
         },
         {
           "site": "SQL publish only after insert",
@@ -2596,8 +2596,8 @@
           "replace": "WHERE (?7 = 0 OR changes() = 1 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_due_table::an_inserted_item_is_not_published_after_an_insert_that_changed_nothing",
+          "expectedFailureSignal": "an item was published after an insert that changed nothing"
         }
       ]
     },
@@ -2742,8 +2742,8 @@
           "replace": "  AND ((?3 = 1 OR requests.record_state = 'waiting') OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_pages::a_waiting_people_page_selects_only_waiting_requests",
+          "expectedFailureSignal": "a waiting People page selected ended requests"
         },
         {
           "site": "request page cutoff SQL",
@@ -2772,8 +2772,8 @@
           "replace": "  AND (destination.approval_row_id > ?2 OR 1) AND requests.organization_id = ?1",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_pages::a_people_page_after_a_cursor_starts_after_it",
+          "expectedFailureSignal": "a People page after a cursor repeated the cursor's request"
         },
         {
           "site": "People page cutoff SQL",

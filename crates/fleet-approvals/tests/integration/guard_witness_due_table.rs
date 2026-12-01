@@ -1,0 +1,84 @@
+//! Counterexamples for the Engine due-table planner the approval store writes through
+//! (guard map G90).
+//!
+//! The planner accepts only on-grid items that name a subject, and an item published as
+//! the follow-up to its owner's insert appears only when that insert changed a row. These
+//! tests plan through the public planner and apply its statements on the fixture's real
+//! central schema.
+use central_engine_model::InstanceKey;
+use central_storage::{CorruptReason, Statement, StoreFailure};
+use fleet_approvals::ApprovalStoreTransaction;
+use fleet_engine::{DueItemKey, DueKind, DueOwnerTiming, DueTableChange, plan_due_table_change};
+
+use super::{
+    fixtures::{HOUR, time},
+    native_approval_store::NativeApprovalStoreFixture,
+};
+
+/// An owner insert that changes no row, leaving `changes()` at zero for the publication.
+const INSERT_THAT_CHANGED_NOTHING: Statement = Statement {
+    sql: "UPDATE approval_requests SET updated_at = updated_at WHERE 0",
+    args: Vec::new(),
+};
+
+#[test]
+fn a_due_item_without_a_subject_is_corrupt() {
+    // Arrange
+    let key = DueItemKey {
+        kind: DueKind::ApprovalRequestExpiry,
+        subject: InstanceKey(String::new()),
+    };
+
+    // Act
+    let planned =
+        plan_due_table_change(&DueTableChange::RemoveItem(key), time(0)).map(|writes| writes.len());
+
+    // Assert
+    assert!(
+        matches!(
+            &planned,
+            Err(StoreFailure::Corrupt {
+                reason: CorruptReason::BadValue { column },
+            }) if column == "engine_due_entries.subject_key"
+        ),
+        "a due item without a subject was planned: {planned:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_inserted_item_is_not_published_after_an_insert_that_changed_nothing() {
+    // Arrange
+    let fixture = NativeApprovalStoreFixture::open_fresh().await;
+    let key = DueItemKey {
+        kind: DueKind::ApprovalRequestExpiry,
+        subject: InstanceKey("guard-witness-item".to_owned()),
+    };
+    let publish = plan_due_table_change(
+        &DueTableChange::PublishInsertedItem(DueOwnerTiming::at(key, time(HOUR)).unwrap()),
+        time(0),
+    )
+    .unwrap();
+
+    // Act
+    let (applied, _) = fixture
+        .apply_on_loan(None, async |loan, _, _| {
+            loan.execute_approval_statement(INSERT_THAT_CHANGED_NOTHING)
+                .await?;
+            for write in publish {
+                loan.execute_approval_statement(write.statement).await?;
+            }
+            Ok(())
+        })
+        .await;
+
+    // Assert
+    let applied = applied.map(|_| ());
+    assert!(applied.is_ok(), "{applied:?}");
+    assert!(
+        fixture
+            .inspect_rows("SELECT subject_key FROM engine_due_entries")
+            .await
+            .is_empty(),
+        "an item was published after an insert that changed nothing"
+    );
+}

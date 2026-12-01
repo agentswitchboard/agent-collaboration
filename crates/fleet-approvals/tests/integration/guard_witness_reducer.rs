@@ -20,7 +20,7 @@ use super::fixtures::{HOUR, UnusedIds, key, provider, provider_stop, routing, se
 
 type Change = Result<(ApprovalState, Vec<ApprovalEffect>), TransitionError<ApprovalRefusal>>;
 
-fn transition(state: &ApprovalState, event: ApprovalEvent, at: i64) -> Change {
+pub(super) fn transition(state: &ApprovalState, event: ApprovalEvent, at: i64) -> Change {
     ApprovalLifecycle::transition(
         state,
         event,
@@ -31,7 +31,7 @@ fn transition(state: &ApprovalState, event: ApprovalEvent, at: i64) -> Change {
     )
 }
 
-fn raise_event(
+pub(super) fn raise_event(
     key: &ApprovalRequestKey,
     raise: Raise,
     routing: ApprovalRouting,
@@ -48,7 +48,7 @@ fn raise_event(
     }
 }
 
-fn unproven_call(key: &ApprovalRequestKey, run: &ApprovalRun) -> Raise {
+pub(super) fn unproven_call(key: &ApprovalRequestKey, run: &ApprovalRun) -> Raise {
     let (_, _, target, _) = setup();
     Raise::UnprovenCall {
         request_id: key.request_id.clone(),
@@ -224,7 +224,7 @@ fn a_raise_whose_family_disagrees_with_its_session_availability_is_an_invalid_ro
 
 /// Raises `raise` under `approval_key` at time 0 and times it out at its deadline, returning
 /// the ended state and the frame the holder is offered.
-fn timed_out(
+pub(super) fn timed_out(
     approval_key: &ApprovalRequestKey,
     raise: Raise,
     availability: ProviderSessionAvailability,

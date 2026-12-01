@@ -3,6 +3,8 @@ mod delivery;
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]
+mod foreign_organization;
+#[cfg(test)]
 mod lifecycle;
 #[cfg(test)]
 mod model;
@@ -43,7 +45,41 @@ mod approval_store_review_cases;
 #[cfg(test)]
 mod approval_store_stop_markers;
 #[cfg(test)]
+mod guard_witness_authority;
+#[cfg(test)]
+mod guard_witness_cleanup;
+#[cfg(test)]
+mod guard_witness_compare_and_set;
+#[cfg(test)]
+mod guard_witness_delivery;
+#[cfg(test)]
+mod guard_witness_destinations;
+#[cfg(test)]
+mod guard_witness_due;
+#[cfg(test)]
+mod guard_witness_due_table;
+#[cfg(test)]
+mod guard_witness_erasure;
+#[cfg(test)]
+mod guard_witness_notices;
+#[cfg(test)]
+mod guard_witness_pages;
+#[cfg(test)]
+mod guard_witness_person;
+#[cfg(test)]
+mod guard_witness_reads;
+#[cfg(test)]
+mod guard_witness_recovery;
+#[cfg(test)]
 mod guard_witness_reducer;
+#[cfg(test)]
+mod guard_witness_routes;
+#[cfg(test)]
+mod guard_witness_runs;
+#[cfg(test)]
+mod guard_witness_session;
+#[cfg(test)]
+mod guard_witness_time;
 #[cfg(test)]
 mod native_session_approval_fixture;
 #[cfg(test)]

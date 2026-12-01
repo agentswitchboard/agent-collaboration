@@ -16,7 +16,7 @@ pub struct FixtureCommittedApply<Reply> {
 pub(super) struct NativeApprovalCommit<'fixture, Command> {
     pub(super) fixture: &'fixture NativeApprovalStoreFixture,
     pub(super) fail_after_write: Option<usize>,
-    pub(super) erased_marker_read_fault: Option<ErasedMarkerReadFault>,
+    pub(super) read_fault: Option<ReadCellFault>,
     pub(super) run_command: Command,
     pub(super) evidence: &'fixture mut ApprovalTransactionEvidence,
 }
@@ -44,15 +44,15 @@ where
                 transaction: pool.begin_with("BEGIN IMMEDIATE").await.unwrap(),
                 sampled: self.fixture.clock.now(),
                 fail_after_write: self.fail_after_write,
-                erased_marker_read_fault: self.erased_marker_read_fault,
+                read_fault: self.read_fault,
                 evidence: ApprovalTransactionEvidence::default(),
             };
 
             let mut ids = StoreFixtureIds(&self.fixture.ids);
             let result = (self.run_command)(&mut transaction, commit, &mut ids).await;
             assert!(
-                transaction.erased_marker_read_fault.is_none(),
-                "the applying command must reach the faulted erased-marker read"
+                transaction.read_fault.is_none(),
+                "the applying command must reach the faulted read"
             );
             if result.is_ok() {
                 transaction.transaction.commit().await.unwrap();

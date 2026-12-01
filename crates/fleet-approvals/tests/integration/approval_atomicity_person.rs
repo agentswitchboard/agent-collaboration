@@ -23,7 +23,7 @@ use super::{
     native_approval_store::{ApprovalTransactionEvidence, NativeApprovalStoreFixture},
 };
 
-async fn person_attachment(
+pub(super) async fn person_attachment(
     fixture: &NativeApprovalStoreFixture,
     holder: &ApprovalHolderScope,
 ) -> PersonSocketAttachment {
@@ -60,7 +60,7 @@ async fn client_attachment(
     .unwrap()
 }
 
-async fn apply_person(
+pub(super) async fn apply_person(
     fixture: &NativeApprovalStoreFixture,
     failure: Option<usize>,
     attachment: &PersonSocketAttachment,
@@ -81,7 +81,7 @@ async fn apply_person(
         .await
 }
 
-fn decision_reply(
+pub(super) fn decision_reply(
     (proof, output): (ApprovalCommitProof, PersonApprovalStoreOutput),
 ) -> (ApprovalDecideReply, usize) {
     let PersonApprovalStoreReply::Decide(reply) = output.reply else {

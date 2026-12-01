@@ -14,7 +14,7 @@ use super::{
     native_approval_store::{NativeApprovalStoreFixture, StoredSessionFacts},
 };
 
-async fn due_work(fixture: &NativeApprovalStoreFixture, subject_prefix: &str) -> DueRow {
+pub(super) async fn due_work(fixture: &NativeApprovalStoreFixture, subject_prefix: &str) -> DueRow {
     fixture
         .due_rows(time(LAST_ALARM_GRID_UNIX_MILLIS), 300)
         .await
@@ -23,7 +23,7 @@ async fn due_work(fixture: &NativeApprovalStoreFixture, subject_prefix: &str) ->
         .unwrap_or_else(|| panic!("no due item for {subject_prefix}"))
 }
 
-async fn apply_due(fixture: &NativeApprovalStoreFixture, due: &DueRow) {
+pub(super) async fn apply_due(fixture: &NativeApprovalStoreFixture, due: &DueRow) {
     fixture.clock.set_millis(due.effective_due_ms);
     let (applied, _) = fixture
         .apply(None, async |store| {
@@ -49,7 +49,7 @@ async fn assert_due_rollback(
     .await;
 }
 
-async fn stop_waiting(
+pub(super) async fn stop_waiting(
     fixture: &NativeApprovalStoreFixture,
     holder: &ApprovalHolderScope,
     raise: &Raise,
@@ -65,7 +65,10 @@ async fn stop_waiting(
     assert!(matches!(stopped.unwrap().reply, StopReply::Stands { .. }));
 }
 
-async fn end_enrollment(fixture: &NativeApprovalStoreFixture, holder: &ApprovalHolderScope) {
+pub(super) async fn end_enrollment(
+    fixture: &NativeApprovalStoreFixture,
+    holder: &ApprovalHolderScope,
+) {
     fixture.store_enrollment(holder, "ended").await;
     let scope = ApprovalEnrollmentScope {
         organization_id: holder.organization_id.clone(),

@@ -70,26 +70,45 @@ pub struct NativeApprovalTransaction {
     transaction: Transaction<'static, Sqlite>,
     sampled: SyncTime,
     fail_after_write: Option<usize>,
-    erased_marker_read_fault: Option<ErasedMarkerReadFault>,
+    read_fault: Option<ReadCellFault>,
     evidence: ApprovalTransactionEvidence,
 }
 
-pub(super) struct ErasedMarkerReadFault {
+/// Replaces one cell of the single row a named query returns, once, after passing over
+/// the first `skip` reads of that query.
+pub(super) struct ReadCellFault {
+    pub statement: &'static str,
+    pub skip: usize,
     pub column: &'static str,
-    pub replacement: String,
+    pub replacement: SqlValue,
 }
 
-impl ErasedMarkerReadFault {
+impl ReadCellFault {
+    /// A fault that replaces the cell with text.
+    pub fn text(
+        statement: &'static str,
+        skip: usize,
+        column: &'static str,
+        text: impl Into<String>,
+    ) -> Self {
+        Self {
+            statement,
+            skip,
+            column,
+            replacement: SqlValue::Text(text.into()),
+        }
+    }
+
     fn replace_cell(self, outcome: &mut ReadOutcome) {
         let column = outcome
             .columns
             .iter()
             .position(|name| name == self.column)
-            .expect("erased-marker projection must include the faulted column");
+            .expect("the faulted projection must include the faulted column");
         let [row] = outcome.rows.as_mut_slice() else {
-            panic!("erased-marker read fault requires exactly one stored marker");
+            panic!("a read fault requires exactly one returned row");
         };
-        let replacement = SqlValue::Text(self.replacement);
+        let replacement = self.replacement;
         assert_ne!(
             row[column], replacement,
             "fault must change the stored value"
@@ -156,9 +175,12 @@ impl ApprovalStoreTransaction for NativeApprovalTransaction {
         let statement_text = statement.sql;
         self.evidence.sql_reads.push(statement_text);
         let mut outcome = read_native_statement(&mut self.transaction, statement).await?;
-        if statement_text == include_str!("../../src/queries/read_erased_approval.sql")
-            && let Some(fault) = self.erased_marker_read_fault.take()
-        {
+        if let Some(fault) = self.read_fault.take_if(|fault| {
+            let matched = fault.statement == statement_text;
+            let reached = matched && fault.skip == 0;
+            fault.skip -= usize::from(matched && !reached);
+            reached
+        }) {
             fault.replace_cell(&mut outcome);
         }
         Ok(outcome)
@@ -368,9 +390,9 @@ impl NativeApprovalStoreFixture {
         (committed.map(Self::fixture_reply), evidence)
     }
 
-    pub(super) async fn apply_with_erased_marker_read_fault<Reply>(
+    pub(super) async fn apply_with_read_fault<Reply>(
         &self,
-        fault: ErasedMarkerReadFault,
+        fault: ReadCellFault,
         run_command: impl AsyncFnOnce(
             &mut ApprovalApplyingStore<'_, NativeApprovalTransaction, StoredSessionFacts>,
         )
@@ -432,7 +454,7 @@ impl NativeApprovalStoreFixture {
     async fn commit_pending_with_read_fault<Reply>(
         &self,
         fail_after_write: Option<usize>,
-        erased_marker_read_fault: Option<ErasedMarkerReadFault>,
+        read_fault: Option<ReadCellFault>,
         run_command: impl AsyncFnOnce(
             &mut ApprovalApplyingStore<'_, NativeApprovalTransaction, StoredSessionFacts>,
         )
@@ -449,7 +471,7 @@ impl NativeApprovalStoreFixture {
     ) {
         self.commit_on_loan(
             fail_after_write,
-            erased_marker_read_fault,
+            read_fault,
             async |transaction, commit, ids| {
                 let mut store = ApprovalApplyingStore::new(
                     &commit,
@@ -481,10 +503,22 @@ impl NativeApprovalStoreFixture {
             .await
     }
 
+    pub(super) async fn apply_on_loan_with_read_fault<Output>(
+        &self,
+        fault: ReadCellFault,
+        run_command: impl AsyncFnOnce(
+            &mut NativeApprovalTransaction,
+            ApprovalCommitScope,
+            &mut dyn IdSource,
+        ) -> Result<Output, ApprovalApplyFailure>,
+    ) -> Result<(ApprovalCommitProof, Output), ApprovalApplyFailure> {
+        self.commit_on_loan(None, Some(fault), run_command).await.0
+    }
+
     async fn commit_on_loan<Output>(
         &self,
         fail_after_write: Option<usize>,
-        erased_marker_read_fault: Option<ErasedMarkerReadFault>,
+        read_fault: Option<ReadCellFault>,
         run_command: impl AsyncFnOnce(
             &mut NativeApprovalTransaction,
             ApprovalCommitScope,
@@ -498,7 +532,7 @@ impl NativeApprovalStoreFixture {
         let committed = complete_approval_commit(NativeApprovalCommit {
             fixture: self,
             fail_after_write,
-            erased_marker_read_fault,
+            read_fault,
             run_command,
             evidence: &mut evidence,
         })
@@ -554,7 +588,7 @@ impl NativeApprovalStoreFixture {
             sampled: self.clock.now(),
             transaction: pool.begin().await.unwrap(),
             fail_after_write: None,
-            erased_marker_read_fault: None,
+            read_fault: None,
             evidence: ApprovalTransactionEvidence::default(),
         };
         let bounds = due_list_query(DueListKind::ApprovalExpiries, cutoff, cap).unwrap();
@@ -575,7 +609,7 @@ impl NativeApprovalStoreFixture {
             transaction: pool.begin().await.unwrap(),
             sampled: self.clock.now(),
             fail_after_write: None,
-            erased_marker_read_fault: None,
+            read_fault: None,
             evidence: ApprovalTransactionEvidence::default(),
         };
         let times = fleet_engine::read_alarm_inputs(&mut transaction)
@@ -597,7 +631,7 @@ impl NativeApprovalStoreFixture {
             sampled: self.clock.now(),
             transaction: pool.begin().await.unwrap(),
             fail_after_write: None,
-            erased_marker_read_fault: None,
+            read_fault: None,
             evidence: ApprovalTransactionEvidence::default(),
         };
         let inputs = AlarmInputs {
@@ -645,7 +679,7 @@ impl NativeApprovalStoreFixture {
             sampled: self.clock.now(),
             transaction: pool.begin().await.unwrap(),
             fail_after_write: None,
-            erased_marker_read_fault: None,
+            read_fault: None,
             evidence: ApprovalTransactionEvidence::default(),
         };
         let bounds = due_list_query(DueListKind::ApprovalExpiries, cutoff, 1).unwrap();

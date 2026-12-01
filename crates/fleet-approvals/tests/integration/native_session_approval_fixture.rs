@@ -70,7 +70,7 @@ impl SessionSecretSource for FixtureSessionSecret {
 pub(super) struct NativeSessionApprovalFixture {
     pub store: NativeApprovalStoreFixture,
     holder: ApprovalHolderScope,
-    requester: ApprovalSession,
+    pub requester: ApprovalSession,
     pub machine: ValidatedMachineConnection,
     parent: CentralSessionId,
     presented: PresentedSessionSecret,
