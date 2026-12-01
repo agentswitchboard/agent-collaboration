@@ -12,7 +12,9 @@ use collaboration_central_conformance::signin_fixtures::{
     ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person, SESSION,
     person_link::{LinkRoute, client_link_bearer},
 };
-use collaboration_central_tokio::test_support::{MachineLinkFixture, start_session_link_fixture};
+use collaboration_central_tokio::test_support::{
+    MachineLinkFixture, start_production_link_fixture,
+};
 use router_clock::ManualClock;
 use serde_json::json;
 
@@ -25,7 +27,8 @@ const PERSON: FixturePerson = FixturePerson {
 };
 
 /// Central with one enrolled machine and the owner's floors, reached through a
-/// Sign-in that mints the owner's CLI bearer as `configure` shapes it.
+/// Sign-in that mints the owner's CLI bearer as `configure` shapes it. The
+/// machine starts with no workspaces: these tests own the directory.
 pub(super) struct RealCentralFixture {
     central: MachineLinkFixture,
     signin: ApprovalSignIn,
@@ -36,7 +39,7 @@ impl RealCentralFixture {
         let clock = Arc::new(ManualClock::new(
             chrono::DateTime::from_timestamp(INITIAL_SECONDS, 0).unwrap(),
         ));
-        let central = start_session_link_fixture(clock.clone()).await.unwrap();
+        let central = start_production_link_fixture(clock.clone()).await.unwrap();
         let runtime = central
             .host
             .central(&central.organization_id)
