@@ -141,7 +141,11 @@ async fn six_hundred_due_wakes_drain_earliest_first_in_capped_batches_thirty_sec
         600,
         "each wake fired once"
     );
-    assert_eq!(alarm_ms(&runtime), None);
+    // The first batch's wake mail expires first, 24 hours after it fired.
+    assert_eq!(
+        alarm_ms(&runtime),
+        ms(at(start, 5, 0) + chrono::Duration::hours(24))
+    );
     fixture.host.close().await;
 }
 

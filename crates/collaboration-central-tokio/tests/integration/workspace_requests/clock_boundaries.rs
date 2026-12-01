@@ -102,7 +102,11 @@ async fn injected_clock_drives_uuid_minting_issuer_expiry_and_the_armed_alarm() 
         .await;
     assert_eq!(wake_messages(&runtime, &first).await, 1);
     assert_eq!(wake_messages(&runtime, &second).await, 1);
-    assert_eq!(alarm_ms(&runtime), None);
+    // The fired wakes' 24-hour delivery expiry is the only work left.
+    assert_eq!(
+        alarm_ms(&runtime),
+        Some((due + chrono::Duration::hours(24)).timestamp_millis())
+    );
     fixture.host.close().await;
 }
 

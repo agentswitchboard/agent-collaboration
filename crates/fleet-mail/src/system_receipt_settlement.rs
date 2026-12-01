@@ -74,7 +74,9 @@ impl StoredSystemState {
             ("cancelled", Some(reason))
                 if matches!(
                     kind,
-                    SystemReceiptKind::Notice | SystemReceiptKind::DeliveryOutcome
+                    SystemReceiptKind::Notice
+                        | SystemReceiptKind::DeliveryOutcome
+                        | SystemReceiptKind::Wake
                 ) && reason == EXPIRED_24_HOURS =>
             {
                 Ok(SystemSettlement::Cancelled)

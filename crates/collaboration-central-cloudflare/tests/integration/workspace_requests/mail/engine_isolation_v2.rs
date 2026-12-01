@@ -149,7 +149,11 @@ async fn each_corrupt_timer_fails_alone_retires_on_the_next_pass_and_is_never_vi
         messages_after_first,
         "no new messages"
     );
-    assert_eq!(alarm_ms(&runtime).await, None, "nothing else is pending");
+    assert_eq!(
+        alarm_ms(&runtime).await,
+        Some((first_mark + chrono::Duration::hours(24)).timestamp_millis()),
+        "only the healthy wake's 24-hour delivery expiry is pending"
+    );
 
     // An hour of marks: no Due reaches a retired subject.
     let mut before = Vec::new();

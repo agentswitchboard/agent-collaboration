@@ -335,12 +335,14 @@ async fn unavailable_workspace_does_not_block_wakes_and_recovers_without_duplica
         later_count.rows,
         vec![vec![SqlValue::Integer(1.try_into().unwrap())]]
     );
+    // The first wake fired at `due`, so its 24-hour delivery expiry comes
+    // before the expiry of the notices delivered at `later_due`.
     assert_eq!(
         r.runtime()
             .statement_host()
             .alarm()
             .map(|time| time.unix_millis()),
-        Some((later_due + chrono::Duration::hours(24)).timestamp_millis())
+        Some((due + chrono::Duration::hours(24)).timestamp_millis())
     );
     f.host.close().await;
 }

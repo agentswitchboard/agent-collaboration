@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT override_id,scope_kind,scope_id,harness_kind,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_overrides WHERE ?1 IS NULL OR (scope_kind,scope_id,harness_kind)>(?1,?2,?3) ORDER BY scope_kind,scope_id,harness_kind LIMIT ?4\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "override_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_overrides",
+            "name": "override_id"
+          }
+        }
+      },
+      {
+        "name": "scope_kind",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_overrides",
+            "name": "scope_kind"
+          }
+        }
+      },
+      {
+        "name": "scope_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_overrides",
+            "name": "scope_id"
+          }
+        }
+      },
+      {
+        "name": "harness_kind",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_overrides",
+            "name": "harness_kind"
+          }
+        }
+      },
+      {
+        "name": "enabled",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_overrides",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "name": "every_minutes",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_overrides",
+            "name": "every_minutes"
+          }
+        }
+      },
+      {
+        "name": "for_hours",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_overrides",
+            "name": "for_hours"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_overrides",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_overrides",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "668cc1f7504f0b48e3fba63f10acf733fbc639fd10de3ade7f5ac3566885c8b4"
+}

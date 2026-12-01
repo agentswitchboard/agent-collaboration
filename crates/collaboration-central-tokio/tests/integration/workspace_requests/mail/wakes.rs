@@ -194,7 +194,15 @@ async fn equal_wakes_fire_once_and_cancelled_or_missing_wakes_do_not_fire() {
             central_storage::SqlValue::Integer(1.try_into().unwrap())
         ]]
     );
-    assert_eq!(runtime.runtime().statement_host().alarm(), None);
+    // Only the fired wakes' delivery expiry remains due: 24 hours after they
+    // fired on the five-minute mark (wakes/DEL-02).
+    let expiry = due + chrono::Duration::hours(24);
+    assert_eq!(
+        runtime.runtime().statement_host().alarm(),
+        Some(runtime_primitives::SyncTime::from_unix_millis(
+            expiry.timestamp_millis()
+        ))
+    );
     fixture.host.close().await;
 }
 

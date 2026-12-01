@@ -64,13 +64,12 @@ fn stored_system_settlement_checks_refusal_and_cancelled_shapes() {
         }
         assert!(decode(kind, "failed", None).is_err());
     }
-    for kind in [Notice, DeliveryOutcome] {
+    // Notices, delivery outcomes and fired wakes expire after 24 hours.
+    for kind in [Notice, DeliveryOutcome, Wake] {
         assert!(matches!(
             decode(kind, "cancelled", Some(EXPIRED_24_HOURS)),
             Ok(SystemSettlement::Cancelled)
         ));
     }
-    for kind in [Wake, Automation] {
-        assert!(decode(kind, "cancelled", Some(EXPIRED_24_HOURS)).is_err());
-    }
+    assert!(decode(Automation, "cancelled", Some(EXPIRED_24_HOURS)).is_err());
 }

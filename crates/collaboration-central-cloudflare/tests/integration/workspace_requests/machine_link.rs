@@ -24,6 +24,7 @@ mod request_status;
 mod revocation;
 mod session_calls;
 mod typed_calls;
+mod wake_delivery;
 mod witness_assertions;
 
 use super::workerd_host::c2_controls::{

@@ -47,7 +47,7 @@ impl StoredSystemExpiry {
             .map_err(|_| corrupt("mail_messages.message_id"))?;
         if !matches!(
             self.message_kind.stored_text()?,
-            "notice" | "deliveryOutcome"
+            "notice" | "deliveryOutcome" | "wake"
         ) {
             return Err(corrupt("mail_messages.message_kind"));
         }
