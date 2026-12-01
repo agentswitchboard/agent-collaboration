@@ -7,8 +7,8 @@ use crate::session_machine::settlement;
 use crate::{SessionEvent, SessionReceipt, SessionState};
 use central_engine_model::Context;
 use fleet_identity_protocol::{
-    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSession, EndedSessionsCursor,
-    EndedSessionsPage, EndedSessionsSince,
+    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSession, EndedSessionsPage,
+    EndedSessionsSince,
 };
 use fleet_lent_transaction::OrganizationTransaction;
 use fleet_machine_login::link_authority::ValidatedMachineConnection;
@@ -103,11 +103,13 @@ where
         }))
     }
 
-    /// One page of the machine's stored endings, oldest first (R15).
+    /// One page of the machine's stored endings, oldest first (R15), whose
+    /// encoded JSON fits `budget_bytes`; the link supplies its frame budget.
     pub async fn ended_sessions_since(
         &mut self,
         connection: &ValidatedMachineConnection,
         request: EndedSessionsSince,
+        budget_bytes: usize,
     ) -> Result<SessionCallOutcome<EndedSessionsPage>, SessionServiceError> {
         if self.repository.tx.organization_id() != connection.organization_id() {
             return Ok(SessionCallOutcome::Revoked);
@@ -142,20 +144,8 @@ where
                 })
             })
             .collect::<Result<Vec<_>, SessionServiceError>>()?;
-        let next = match sessions.last() {
-            Some(last) if more => {
-                let fleet_identity_protocol::SessionSettlement::Ended { time, .. } =
-                    &last.settlement;
-                Some(EndedSessionsCursor {
-                    since: time.clone(),
-                    after: last.central_session_id.clone(),
-                })
-            }
-            Some(_) | None => None,
-        };
-        Ok(SessionCallOutcome::Answered(EndedSessionsPage {
-            sessions,
-            next,
-        }))
+        Ok(SessionCallOutcome::Answered(
+            EndedSessionsPage::within_budget(sessions, more, budget_bytes),
+        ))
     }
 }

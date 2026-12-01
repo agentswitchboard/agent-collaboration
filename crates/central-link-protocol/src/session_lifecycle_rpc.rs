@@ -94,8 +94,13 @@ impl CorrelatedRpc for EndFleetSessionRpc {
 }
 
 /// Which of this machine's sessions central has ended since a time. A read:
-/// repeating it changes nothing.
+/// repeating it changes nothing. A page holds at most the asked limit and
+/// whatever fits [`ENDED_SESSIONS_PAGE_BYTES`], continuing with `next`.
 pub struct EndedSessionsSinceRpc;
+
+/// The encoded size an ended-sessions page may take: the link's outbound
+/// frame budget, less room for the reply frame around the page.
+pub const ENDED_SESSIONS_PAGE_BYTES: usize = crate::LINK_MAX_EGRESS_TEXT_BYTES - 4096;
 
 impl Rpc for EndedSessionsSinceRpc {
     type Target = OrganizationId;

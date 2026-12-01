@@ -61,11 +61,14 @@ fn ended_settlement(cause: &EndedSessionCause, at: i64) -> SessionSettlement {
 }
 
 impl Ledger {
+    /// A session's ending is never earlier than its registration.
     fn effective(&self, ended: Option<i64>) -> Self {
         match (self, ended) {
-            (Self::Active(saved), Some(at)) => {
-                Self::Ended(*saved, EndedSessionCause::MachineRevoked {}, at)
-            }
+            (Self::Active(saved), Some(at)) => Self::Ended(
+                *saved,
+                EndedSessionCause::MachineRevoked {},
+                at.max(saved.registered_at),
+            ),
             _ => self.clone(),
         }
     }
@@ -96,7 +99,10 @@ impl Ledger {
                         *self = Self::Active(Registration { secret, ..saved });
                         registered_as(saved.id, secret)
                     }
-                    Self::Active(_) | Self::Ended(..) => already_registered(),
+                    Self::Active(_) => already_registered(),
+                    Self::Ended(..) => {
+                        SessionReceipt::Register(RegisterFleetSessionReply::AddressEnded {})
+                    }
                 }
             }
             Action::Confirm => match effective {
@@ -113,8 +119,9 @@ impl Ledger {
                 Self::Missing => EndFleetSessionReply::NoSuchSession {},
                 Self::Active(saved) => {
                     let cause = EndedSessionCause::GivenUp {};
-                    let settlement = ended_settlement(&cause, now);
-                    *self = Self::Ended(saved, cause, now);
+                    let at = now.max(saved.registered_at);
+                    let settlement = ended_settlement(&cause, at);
+                    *self = Self::Ended(saved, cause, at);
                     EndFleetSessionReply::Settled {
                         central_session_id: saved.id.parse().unwrap(),
                         settlement,
@@ -133,8 +140,9 @@ impl Ledger {
                 Self::Missing => RevokeSessionReply::NoSuchSession {},
                 Self::Active(saved) => {
                     let cause = EndedSessionCause::Revoked {};
-                    let settlement = ended_settlement(&cause, now);
-                    *self = Self::Ended(saved, cause, now);
+                    let at = now.max(saved.registered_at);
+                    let settlement = ended_settlement(&cause, at);
+                    *self = Self::Ended(saved, cause, at);
                     RevokeSessionReply::Settled {
                         session_id: saved.id.parse().unwrap(),
                         machine_id: "019ac1b0-0000-7000-8000-000000000003".parse().unwrap(),
@@ -215,7 +223,8 @@ fn histories_match_the_independent_session_ledger(case: hegel::TestCase) {
     let mut enrollment_end = None;
     let mut now = 0_i64;
     for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(25)) {
-        now += i64::from(case.draw(gs::integers::<u8>().max_value(3)));
+        // Central's clock may also move back a little between events.
+        now = (now + i64::from(case.draw(gs::integers::<i8>().min_value(-2).max_value(3)))).max(0);
         if enrollment_end.is_none() && case.draw(gs::integers::<u8>().max_value(8)) == 0 {
             enrollment_end = Some(now);
         }

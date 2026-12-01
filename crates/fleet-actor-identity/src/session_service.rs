@@ -7,7 +7,7 @@ use fleet_machine_login::{
     SessionEnrollmentStatus, SessionWorkspaceStanding, link_authority::ValidatedMachineConnection,
     read_session_enrollment, read_session_workspace_standing,
 };
-use fleet_runtime_ports::workspace_decode_error::corrupt;
+use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
@@ -218,6 +218,27 @@ where
             Err(SessionServiceError::Store(failure)) => Err(failure),
             Err(_) => Err(corrupt("actor_machine_sessions.secret_binding_state")),
         }
+    }
+
+    /// Store, in the transaction that ended the enrollment, the ending of each
+    /// of its still-active sessions as the machine's revocation, at the
+    /// enrollment's stored ending time (never before a session's registration).
+    /// Point reads already project these sessions ended at that same time;
+    /// storing it lets ended-since pages list them at once (R15).
+    pub async fn settle_ended_enrollment(
+        &mut self,
+        machine: &MachineId,
+        enrollment: &EnrollmentId,
+    ) -> Result<(), StoreFailure> {
+        let SessionEnrollmentStatus::Ended { at_millis } =
+            read_session_enrollment(self.repository.tx, machine, enrollment).await?
+        else {
+            return Err(corrupt("login_machine_approvals.ended_at"));
+        };
+        let ended = format_utc_millis(ended_at(at_millis)?);
+        self.repository
+            .settle_enrollment(machine, enrollment, ended)
+            .await
     }
 
     pub(crate) async fn apply(

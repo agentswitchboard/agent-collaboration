@@ -87,10 +87,16 @@ export type RegisterFleetSession = RegisterFleetSession_Serialize | RegisterFlee
  */
 export type RegisterFleetSessionReply = { result: "registered"; centralSessionId: CentralSessionId; secret: SessionSecret } |
 /**
- *  The address already names a session, and this register changed
- *  nothing.
+ *  The address already names a live session, and this register
+ *  changed nothing.
  */
-{ result: "alreadyRegistered" } | { result: "refused"; reason: RegisterSessionRefusal } | { result: "noSecret" } | { result: "noSuchSession" } | { result: "sessionEnded" } | { result: "wrongSecret" };
+{ result: "alreadyRegistered" } |
+/**
+ *  The address names a session that has ended (also by its
+ *  enrollment's end); it is never registered again, and this register
+ *  changed nothing (R2, R46).
+ */
+{ result: "addressEnded" } | { result: "refused"; reason: RegisterSessionRefusal } | { result: "noSecret" } | { result: "noSuchSession" } | { result: "sessionEnded" } | { result: "wrongSecret" };
 
 export type RegisterFleetSession_Deserialize = {
 	/**
@@ -99,8 +105,8 @@ export type RegisterFleetSession_Deserialize = {
 	 */
 	agentSessionId: SessionId,
 	/**
-	 *  Always present on the wire. Required for an ordinary session; a
-	 *  delegate sent `null` works in its parent's workspace.
+	 *  Required for an ordinary session; a delegate that names none (omitted
+	 *  or `null`) works in its parent's workspace.
 	 */
 	workspaceId?: WorkspaceId | null,
 	agentProgram: HarnessKind,
@@ -116,8 +122,8 @@ export type RegisterFleetSession_Serialize = {
 	 */
 	agentSessionId: SessionId,
 	/**
-	 *  Always present on the wire. Required for an ordinary session; a
-	 *  delegate sent `null` works in its parent's workspace.
+	 *  Required for an ordinary session; a delegate that names none (omitted
+	 *  or `null`) works in its parent's workspace.
 	 */
 	workspaceId: WorkspaceId | null,
 	agentProgram: HarnessKind,

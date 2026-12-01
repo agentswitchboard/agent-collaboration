@@ -13,7 +13,7 @@ use super::fixtures::{
     registered, secret, workspace,
 };
 
-fn end_by_address(agent_session: &str) -> Operation {
+pub(super) fn end_by_address(agent_session: &str) -> Operation {
     Operation::End(EndFleetSession {
         target: EndSessionTarget::Address {
             agent_session_id: agent_session.parse().unwrap(),
@@ -22,7 +22,7 @@ fn end_by_address(agent_session: &str) -> Operation {
     })
 }
 
-fn end_by_id(session_id: &CentralSessionId) -> Operation {
+pub(super) fn end_by_id(session_id: &CentralSessionId) -> Operation {
     Operation::End(EndFleetSession {
         target: EndSessionTarget::CentralId {
             session_id: session_id.clone(),
@@ -31,7 +31,7 @@ fn end_by_id(session_id: &CentralSessionId) -> Operation {
     })
 }
 
-fn ended_since(since: &str, after: Option<&CentralSessionId>, limit: u8) -> Operation {
+pub(super) fn ended_since(since: &str, after: Option<&CentralSessionId>, limit: u8) -> Operation {
     Operation::EndedSince(EndedSessionsSince {
         since: since.to_owned().try_into().unwrap(),
         after: after.cloned(),
@@ -103,7 +103,7 @@ async fn one_register_per_address_then_end_by_address_repeats_the_same_settlemen
     );
     assert_eq!(
         late,
-        answered_register(RegisterFleetSessionReply::AlreadyRegistered {})
+        answered_register(RegisterFleetSessionReply::AddressEnded {})
     );
     assert_eq!(sessions_stored(&store).await, 1);
     assert_eq!(

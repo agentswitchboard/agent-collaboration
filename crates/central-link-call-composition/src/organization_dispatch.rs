@@ -12,7 +12,9 @@ use central_engine_model::{Context, EngineTime};
 use central_link_protocol::{
     CentralCall, CentralLinkRpc, LinkCallRefusal, TypedCallResult,
     approval_rpc::{RaiseApprovalRpc, RegisterRunRpc, StopApprovalRpc},
-    session_lifecycle_rpc::{EndedSessionsSinceRpc, RegisterFleetSessionRpc},
+    session_lifecycle_rpc::{
+        ENDED_SESSIONS_PAGE_BYTES, EndedSessionsSinceRpc, RegisterFleetSessionRpc,
+    },
 };
 use central_storage::StoreFailure;
 use collaboration_central_core::{
@@ -342,7 +344,13 @@ where
                                 dispatch_fallible_central_call(request, |body| async {
                                     let mut service = SessionService::in_transaction(loan);
                                     session_reply(
-                                        service.ended_sessions_since(&machine, body).await,
+                                        service
+                                            .ended_sessions_since(
+                                                &machine,
+                                                body,
+                                                ENDED_SESSIONS_PAGE_BYTES,
+                                            )
+                                            .await,
                                     )
                                 })
                                 .await

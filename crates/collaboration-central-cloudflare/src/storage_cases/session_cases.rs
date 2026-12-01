@@ -65,6 +65,10 @@ enum SessionCommand {
         replacement_id: EnrollmentId,
     },
     WithdrawWorkspace,
+    /// What the enrollment-ending transaction runs for an ended enrollment.
+    SettleEndedEnrollment {
+        ended_enrollment_id: EnrollmentId,
+    },
     Register {
         request: RegisterFleetSession,
         candidate_id: uuid::Uuid,
@@ -258,6 +262,15 @@ async fn apply_command(
                 .execute(transaction).await?;
             Ok(json!({ "withdrawn": true }))
         }
+        SessionCommand::SettleEndedEnrollment {
+            ended_enrollment_id,
+        } => {
+            SessionService::in_transaction(&mut lender)
+                .settle_ended_enrollment(&caller.machine_id, &ended_enrollment_id)
+                .await
+                .map_err(SessionServiceError::from)?;
+            Ok(json!({ "settled": true }))
+        }
         SessionCommand::Register {
             request,
             candidate_id,
@@ -294,7 +307,11 @@ async fn apply_command(
             };
             Ok(call_reply(
                 SessionService::in_transaction(&mut lender)
-                    .ended_sessions_since(&admitted, request)
+                    .ended_sessions_since(
+                        &admitted,
+                        request,
+                        central_link_protocol::session_lifecycle_rpc::ENDED_SESSIONS_PAGE_BYTES,
+                    )
                     .await?,
             ))
         }

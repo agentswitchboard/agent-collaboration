@@ -8,9 +8,10 @@ use central_link_protocol::{
 };
 use central_storage::{GuardedStatement, RowExpectation, SqlValue, Statement, StatementBatch};
 use fleet_identity_protocol::{
-    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSessionCause, EndedSessionsSince,
-    OrganizationId, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, RouterEndCause,
-    SessionCreator, SessionKind, SessionSecret, SessionSettlement,
+    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSession, EndedSessionCause,
+    EndedSessionsSince, OrganizationId, RegisterFleetSession, RegisterFleetSessionReply,
+    RegisterMode, RouterEndCause, SessionCreator, SessionKind, SessionSecret, SessionSettlement,
+    SessionTime,
 };
 use fleet_rpc::Envelope;
 use futures_util::SinkExt;
@@ -135,6 +136,13 @@ pub async fn register_end_and_ended_since(
     ) {
         return Err("a repeated End did not return the stored settlement".into());
     }
+    let late =
+        call::<RegisterFleetSessionRpc>(socket, organization, register(AGENT_SESSION)?).await?;
+    if answer::<RegisterFleetSessionRpc>(late, organization)?
+        != (RegisterFleetSessionReply::AddressEnded {})
+    {
+        return Err("a register of the ended address did not answer AddressEnded".into());
+    }
     let page = call::<EndedSessionsSinceRpc>(
         socket,
         organization,
@@ -154,6 +162,43 @@ pub async fn register_end_and_ended_since(
         return Err("ended-since did not list exactly the ended session".into());
     }
     Ok(session_id.as_str().to_owned())
+}
+
+/// R15: once its enrollment has ended, with no End sent, the session is
+/// listed ended by the machine's revocation; answers when it ended.
+pub async fn expect_listed_machine_revoked(
+    socket: &mut WebSocket,
+    organization: &OrganizationId,
+    session_id: &CentralSessionId,
+) -> Result<SessionTime> {
+    let page = call::<EndedSessionsSinceRpc>(
+        socket,
+        organization,
+        EndedSessionsSince {
+            since: "2000-01-01T00:00:00.000Z".to_owned().try_into()?,
+            after: None,
+            limit: Default::default(),
+        },
+    )
+    .await?;
+    let page = answer::<EndedSessionsSinceRpc>(page, organization)?;
+    match page.sessions.as_slice() {
+        [
+            EndedSession {
+                central_session_id,
+                settlement:
+                    SessionSettlement::Ended {
+                        cause: EndedSessionCause::MachineRevoked {},
+                        time,
+                    },
+                ..
+            },
+        ] if central_session_id == session_id && page.next.is_none() => Ok(time.clone()),
+        _ => Err(format!(
+            "ended-since did not list the enrollment's session as machine-revoked: {page:?}"
+        )
+        .into()),
+    }
 }
 
 /// An end for an address central never registered writes nothing (D103 B).

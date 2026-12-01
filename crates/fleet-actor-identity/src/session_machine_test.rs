@@ -92,6 +92,10 @@ fn already_registered() -> SessionReceipt {
     SessionReceipt::Register(RegisterFleetSessionReply::AlreadyRegistered {})
 }
 
+fn address_ended() -> SessionReceipt {
+    SessionReceipt::Register(RegisterFleetSessionReply::AddressEnded {})
+}
+
 fn binding(state: &SessionState) -> SecretBindingState {
     state.session().unwrap().binding
 }
@@ -178,7 +182,55 @@ fn an_end_of_an_unknown_address_writes_nothing_and_a_repeat_end_repeats_its_sett
             settlement,
         })
     );
-    assert_eq!(late_register, (ended, already_registered()));
+    assert_eq!(late_register, (ended, address_ended()));
+}
+
+#[test]
+fn an_address_ended_by_its_enrollment_answers_address_ended_and_changes_nothing() {
+    // Arrange: stored active, read ended because its enrollment ended at 5.
+    let (active, _) = step(&SessionState::Missing, initial(1), 1, None);
+
+    // Act
+    let after_initial = step(&active, initial(2), 9, Some(5));
+    let after_recovery = step(&active, recovery(3), 9, Some(5));
+
+    // Assert
+    assert_eq!(after_initial, (active.clone(), address_ended()));
+    assert_eq!(after_recovery, (active, address_ended()));
+}
+
+#[test]
+fn a_first_settlement_after_the_clock_moved_back_ends_at_the_registration() {
+    // Arrange: registered at 60_000; central's clock then reads 0.
+    let (active, _) = step(&SessionState::Missing, initial(1), 60_000, None);
+    let at_registration = SessionSettlement::Ended {
+        cause: EndedSessionCause::GivenUp {},
+        time: "1970-01-01T00:01:00.000Z".to_owned().try_into().unwrap(),
+    };
+
+    // Act
+    let (ended, answer) = step(&active, end(), 0, None);
+    let (revoked, revoke_answer) = step(&active, SessionEvent::Revoke, 0, None);
+    let enrollment_ended = active.read_at(Some(when(0)));
+
+    // Assert: no ending is earlier than the registration it ends.
+    assert_eq!(
+        answer,
+        SessionReceipt::End(EndFleetSessionReply::Settled {
+            central_session_id: SESSION.parse().unwrap(),
+            settlement: at_registration,
+        })
+    );
+    for state in [ended, revoked, enrollment_ended] {
+        let SessionState::Ended { at, .. } = state else {
+            panic!("the session must read ended");
+        };
+        assert_eq!(at, when(60_000));
+    }
+    assert!(matches!(
+        revoke_answer,
+        SessionReceipt::Revoke(RevokeSessionReply::Settled { .. })
+    ));
 }
 
 #[test]

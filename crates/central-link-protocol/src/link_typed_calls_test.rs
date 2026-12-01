@@ -3,6 +3,10 @@ use crate::{DataFrame, LinkFrame, ProtocolError, decode_text, encode_text};
 use serde_json::{Value, json};
 use test_calls::{MacProbe, ProbeReply, ProbeRequest};
 
+/// The session lifecycle calls' frames, on the helpers below.
+#[path = "link_typed_session_calls_test.rs"]
+mod session_calls;
+
 const CORRELATION: &str = "019f0000-0000-7000-8000-000000000001";
 const MACHINE: &str = "019f0000-0000-7000-8000-000000000002";
 
@@ -266,7 +270,6 @@ fn registered_service_call_and_reply_frames_keep_closed_concrete_schemas() {
         "routerRun": "019f0000-0000-7000-8000-000000000004"
     });
     let run = &holder["routerRun"];
-    let session_service = json!(CORRELATION);
     let digest = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let specimens = [
         (
@@ -299,32 +302,6 @@ fn registered_service_call_and_reply_frames_keep_closed_concrete_schemas() {
             json!({"kind":"stands","ending":{"kind":"timedOut"}}),
         ),
         (
-            FrameDirection::ToCentral,
-            "callCentral",
-            "registerFleetSession",
-            &session_service,
-            json!({"agentSessionId":"agent-session","workspaceId":null,
-                   "creator":{"kind":"routerOperator"},"agentProgram":"codex",
-                   "sessionKind":{"kind":"ordinary"},"mode":{"kind":"initial"}}),
-            json!({"result":"refused","reason":{"kind":"workspaceRequired"}}),
-        ),
-        (
-            FrameDirection::ToCentral,
-            "callCentral",
-            "endFleetSession",
-            &session_service,
-            json!({"target":{"kind":"centralId","sessionId":MACHINE},"cause":{"kind":"givenUp"}}),
-            json!({"result":"noSuchSession"}),
-        ),
-        (
-            FrameDirection::ToCentral,
-            "callCentral",
-            "endedSessionsSince",
-            &session_service,
-            json!({"since":"2030-03-17T17:46:40.000Z","after":MACHINE,"limit":100}),
-            json!({"sessions":[],"next":null}),
-        ),
-        (
             FrameDirection::ToRouter,
             "callMac",
             "deliverEnding",
@@ -335,25 +312,12 @@ fn registered_service_call_and_reply_frames_keep_closed_concrete_schemas() {
         ),
     ];
     for (direction, frame_kind, call, target, request, reply) in specimens {
-        let (reply_direction, reply_kind) = match direction {
-            FrameDirection::ToCentral => (FrameDirection::ToRouter, "centralCallReply"),
-            FrameDirection::ToRouter => (FrameDirection::ToCentral, "macCallReply"),
-        };
-        let request_wire = json!({
-            "kind":frame_kind, "correlationId":CORRELATION,
-            "request":{"call":call,"envelope":{"target":target,"body":request}}
-        });
-        let reply_wire = json!({
-            "kind":reply_kind, "correlationId":CORRELATION,
-            "result":{"kind":"answered","reply":{"call":call,"envelope":{"target":target,"body":reply}}}
-        });
-        for (wire, frame_direction, envelope) in [
-            (request_wire, direction, "/request/envelope"),
-            (reply_wire, reply_direction, "/result/reply/envelope"),
-        ] {
-            assert_round_trip(&validator, &wire, frame_direction);
-            assert_rejects_open_envelope(&validator, &wire, frame_direction, envelope);
-        }
+        assert_closed_specimen(
+            &validator,
+            (direction, frame_kind, call, target),
+            request,
+            reply,
+        );
     }
 
     for call in ["decide", "passOn"] {
@@ -366,6 +330,35 @@ fn registered_service_call_and_reply_frames_keep_closed_concrete_schemas() {
             decode_text(&unregistered.to_string(), FrameDirection::ToCentral),
             Err(ProtocolError::UnknownTypedCall { .. })
         ));
+    }
+}
+
+/// One registered call's request and answered reply round-trip through the
+/// closed frame schema, and neither accepts an open envelope.
+fn assert_closed_specimen(
+    validator: &jsonschema::Validator,
+    (direction, frame_kind, call, target): (FrameDirection, &str, &str, &Value),
+    request: Value,
+    reply: Value,
+) {
+    let (reply_direction, reply_kind) = match direction {
+        FrameDirection::ToCentral => (FrameDirection::ToRouter, "centralCallReply"),
+        FrameDirection::ToRouter => (FrameDirection::ToCentral, "macCallReply"),
+    };
+    let request_wire = json!({
+        "kind":frame_kind, "correlationId":CORRELATION,
+        "request":{"call":call,"envelope":{"target":target,"body":request}}
+    });
+    let reply_wire = json!({
+        "kind":reply_kind, "correlationId":CORRELATION,
+        "result":{"kind":"answered","reply":{"call":call,"envelope":{"target":target,"body":reply}}}
+    });
+    for (wire, frame_direction, envelope) in [
+        (request_wire, direction, "/request/envelope"),
+        (reply_wire, reply_direction, "/result/reply/envelope"),
+    ] {
+        assert_round_trip(validator, &wire, frame_direction);
+        assert_rejects_open_envelope(validator, &wire, frame_direction, envelope);
     }
 }
 
@@ -388,48 +381,6 @@ fn assert_rejects_open_envelope(
         assert!(!validator.is_valid(&invalid), "schema admitted {invalid}");
         assert!(decode_text(&invalid.to_string(), direction).is_err());
     }
-}
-
-#[test]
-fn a_register_frame_reads_an_omitted_or_null_workspace_as_none() {
-    let mut body = json!({"agentSessionId":"agent-session","workspaceId":null,
-        "creator":{"kind":"routerOperator"},"agentProgram":"codex",
-        "sessionKind":{"kind":"ordinary"},"mode":{"kind":"initial"}});
-    let null = body.clone();
-    body.as_object_mut().unwrap().remove("workspaceId");
-    for body in [null, body] {
-        let wire = json!({"kind":"callCentral","correlationId":CORRELATION,
-            "request":{"call":"registerFleetSession","envelope":{"target":CORRELATION,"body":body}}});
-        let Ok(LinkFrame::Data(DataFrame::CallCentral { request, .. })) =
-            decode_text(&wire.to_string(), FrameDirection::ToCentral)
-        else {
-            panic!("the register frame must decode: {wire}");
-        };
-        let CentralCall::RegisterFleetSession(request) = *request else {
-            panic!("the frame must carry registerFleetSession");
-        };
-        assert_eq!(request.body.workspace_id, None);
-    }
-}
-
-#[test]
-fn the_link_registers_session_and_approval_calls_in_their_respective_directions() {
-    use crate::{
-        CentralLinkRpc, MacLinkRpc,
-        session_lifecycle_rpc::{
-            EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc,
-        },
-    };
-    fn to_central<Call: CentralLinkRpc>() {}
-    fn to_mac<Call: MacLinkRpc>() {}
-
-    to_central::<RegisterFleetSessionRpc>();
-    to_central::<EndFleetSessionRpc>();
-    to_central::<EndedSessionsSinceRpc>();
-    to_central::<RegisterRunRpc>();
-    to_central::<RaiseApprovalRpc>();
-    to_central::<StopApprovalRpc>();
-    to_mac::<DeliverEndingRpc>();
 }
 
 #[test]

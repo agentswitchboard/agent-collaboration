@@ -51,8 +51,9 @@ CREATE TABLE actor_delegates (
 );
 
 -- Two workspaces that agreed to work together (D97). The pair is stored once,
--- with workspace_a_id < workspace_b_id, an order Rust enforces; state is
--- 'active' or 'ended', validated in Rust.
+-- with workspace_a_id < workspace_b_id, an order Rust enforces; state follows
+-- workspace-collaboration/D1, 'proposed' | 'active' | 'revoked', validated in
+-- Rust. Only 'active' lets a delegate cross between the two.
 CREATE TABLE workspace_collaborations (
     collaboration_id TEXT PRIMARY KEY NOT NULL,
     workspace_a_id TEXT NOT NULL REFERENCES directory_workspaces(workspace_id),

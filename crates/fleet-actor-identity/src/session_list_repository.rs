@@ -1,5 +1,5 @@
-//! Checked read statements for address lookup, bounded session listing,
-//! ended-since pages and the workspace collaboration a delegate may need.
+//! Checked read statements for address lookup, bounded session listing and
+//! ended-since pages.
 use central_storage::StoreFailure;
 use fleet_identity_protocol::{EndedSessionCause, SessionTime};
 use fleet_lent_transaction::CentralTransaction;
@@ -8,7 +8,7 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, query_as::query_as, types::Type,
 };
-use workspace_ids::{CentralSessionId, MachineId, SessionId, WorkspaceId};
+use workspace_ids::{CentralSessionId, MachineId, SessionId};
 
 use super::{SessionRepository, decode_optional, store_error};
 use crate::SessionState;
@@ -58,11 +58,6 @@ impl StoredEndingRow {
             at: decode_time(at)?,
         })
     }
-}
-
-#[derive(sqlx::FromRow)]
-struct StoredCollaborationRow {
-    state: String,
 }
 
 impl<Transaction: CentralTransaction> SessionRepository<'_, Transaction>
@@ -214,37 +209,6 @@ where
             .into_iter()
             .map(StoredEndingRow::decode)
             .collect()
-    }
-
-    /// Whether the two workspaces work together now (D97). The pair is
-    /// stored once, lower id first.
-    pub(crate) async fn workspaces_collaborate(
-        &mut self,
-        one: &WorkspaceId,
-        other: &WorkspaceId,
-    ) -> Result<bool, StoreFailure> {
-        let (lower, higher) = if one.as_str() < other.as_str() {
-            (one, other)
-        } else {
-            (other, one)
-        };
-        let row = read_many!(
-            StoredCollaborationRow,
-            "src/queries/workspace_collaboration_state.sql",
-            lower.as_str().to_owned(),
-            higher.as_str().to_owned()
-        )
-        .fetch_optional(self.tx.executor())
-        .await
-        .map_err(store_error)?;
-        match row.map(|row| row.state) {
-            None => Ok(false),
-            Some(state) => match state.as_str() {
-                "active" => Ok(true),
-                "ended" => Ok(false),
-                _ => Err(corrupt("workspace_collaborations.state")),
-            },
-        }
     }
 }
 

@@ -219,6 +219,13 @@ where
                             return Err(ApprovalApplyFailure::GuardChanged);
                         }
                     }
+                    // The enrollment's sessions end with it, in this transaction (R15).
+                    SessionService::in_transaction(loan)
+                        .settle_ended_enrollment(
+                            &enrollment.enrollment.machine_id,
+                            &enrollment.enrollment.enrollment_id,
+                        )
+                        .await?;
                     let sampled = ApprovalApplyingClock(
                         crate::approval_applying_time::observe_applying_time(loan, clock.now())
                             .await?,

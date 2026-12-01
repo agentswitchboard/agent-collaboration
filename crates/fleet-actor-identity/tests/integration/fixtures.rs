@@ -1,5 +1,8 @@
 pub use super::session_requests::{answered_register, delegate, presented, register, registered};
 use super::statement_observer::{ObservedRead, ObservedReads, StatementObserver};
+
+#[path = "fixture_settlement.rs"]
+mod settlement;
 use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
@@ -113,6 +116,8 @@ pub struct SessionStoreFixture {
     reads: std::sync::Arc<ObservedReads>,
     /// The next id for a row the fixture seeds directly.
     seeded_rows: std::sync::atomic::AtomicU16,
+    /// The encoded size an ended-since page may take.
+    page_budget: usize,
 }
 
 impl SessionStoreFixture {
@@ -147,6 +152,7 @@ impl SessionStoreFixture {
                 available: true,
             },
             seeded_rows: std::sync::atomic::AtomicU16::new(3_000),
+            page_budget: usize::MAX,
         };
         let machine = fixture.caller.machine_id.clone();
         let enrollment = fixture.caller.enrollment_id.clone();
@@ -169,6 +175,11 @@ impl SessionStoreFixture {
 
     pub fn refuse_future_secrets(&mut self) {
         self.secrets.available = false;
+    }
+
+    /// Later ended-since pages fit `bytes` of encoded JSON.
+    pub fn limit_page_bytes(&mut self, bytes: usize) {
+        self.page_budget = bytes;
     }
 
     pub fn dispatched_reads(&self) -> Vec<ObservedRead> {
@@ -330,7 +341,7 @@ impl SessionStoreFixture {
                         .await
                         .map(Receipt::End),
                     Operation::EndedSince(request) => service
-                        .ended_sessions_since(&admitted, request)
+                        .ended_sessions_since(&admitted, request, self.page_budget)
                         .await
                         .map(Receipt::EndedSince),
                 };

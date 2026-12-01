@@ -54,6 +54,89 @@ async fn production_link_routes_session_lifecycle_to_workerd_organization_store(
     observed
 }
 
+/// R15 through the real enrollment ending on workerd: the replacement's first
+/// grant supersedes the original and stores its sessions ended in the same
+/// transaction, so the successor's link lists them at once, with no End sent.
+#[tokio::test]
+async fn a_superseded_enrollments_sessions_are_listed_ended_without_any_end_on_workerd()
+-> Result<()> {
+    use super::fixture::{ORGANIZATION, approve_machine, grant, receive};
+    use central_link_protocol::DataFrame;
+    use collaboration_central_conformance::{
+        session_link_scenarios::{expect_listed_machine_revoked, register_session},
+        signin_fixtures as signed,
+    };
+    use fleet_contracts::MachineTokenDecision;
+    use reqwest_websocket::RequestBuilderExt;
+
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed: Result<()> = async {
+        let mut link = ConnectedLink::open(&fixture).await?;
+        let (session, _) = register_session(
+            &mut link.socket,
+            &fixture.organization,
+            "superseded-session",
+        )
+        .await?;
+        let successor = approve_machine(
+            &fixture.host,
+            &fixture.client,
+            MACHINE_ID,
+            "019f0000-0000-7000-8000-00000000cf21",
+            signed::NOW_SECONDS,
+        )
+        .await?;
+        let MachineTokenDecision::Grant {
+            superseded: Some(ended),
+            grant_expires_at,
+            ..
+        } = grant(&fixture.host, &fixture.client, &successor).await?
+        else {
+            return Err("the replacement's grant did not supersede the original".into());
+        };
+        if ended.enrollment_id != fixture.enrollment {
+            return Err("the grant superseded another enrollment".into());
+        }
+        let rows = fixture.runtime().read(session_records()).await?.rows;
+        let stored = vec![vec![
+            SqlValue::Text(session.as_str().to_owned()),
+            SqlValue::Text("ended".into()),
+            SqlValue::Text("superseded-session".into()),
+        ]];
+        if rows != stored {
+            return Err(format!("the superseding grant did not end the session: {rows:?}").into());
+        }
+        let bearer = signed::machine_token(
+            ORGANIZATION,
+            MACHINE_ID,
+            successor.as_str(),
+            signed::NOW_SECONDS,
+            grant_expires_at.0,
+        )?;
+        let mut successor_socket = fixture
+            .client
+            .get(fixture.link_url(ORGANIZATION))
+            .bearer_auth(bearer)
+            .upgrade()
+            .send()
+            .await?
+            .into_websocket()
+            .await?;
+        if !matches!(
+            receive(&mut successor_socket).await?,
+            DataFrame::Welcome { .. }
+        ) {
+            return Err("the successor's link was not welcomed".into());
+        }
+        expect_listed_machine_revoked(&mut successor_socket, &fixture.organization, &session)
+            .await?;
+        Ok(())
+    }
+    .await;
+    fixture.close().await?;
+    observed
+}
+
 #[tokio::test]
 async fn production_link_refuses_all_session_calls_on_workerds_retained_revoked_socket()
 -> Result<()> {

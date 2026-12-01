@@ -1,9 +1,11 @@
 //! Who may register which session in which workspace: R5's creator order,
 //! the delegate rules, explicit workspaces (R48) and delegate overrides (R49).
-use fleet_actor_identity::SessionAvailability;
+use central_storage::{CorruptReason, StoreFailure};
+use fleet_actor_identity::{SessionAvailability, SessionServiceError};
 use fleet_identity_protocol::{
     EndFleetSession, EndSessionTarget, EnrollmentId, PresentedSessionSecret,
-    RegisterFleetSessionReply, RegisterSessionRefusal, RouterEndCause, SessionCreator, SessionKind,
+    RegisterFleetSessionReply, RegisterMode, RegisterSessionRefusal, RouterEndCause,
+    SessionCreator, SessionKind,
 };
 use workspace_ids::CentralSessionId;
 
@@ -127,10 +129,12 @@ async fn a_delegate_inherits_its_parents_workspace_and_crosses_only_into_a_colla
     let not_allowed = store.apply(into_other("crosses-1"), 3).await.unwrap();
     store.allow(&machine, 801).await;
     let no_collaboration = store.apply(into_other("crosses-2"), 4).await.unwrap();
-    store.collaborate(WORKSPACE, 801, "ended").await;
-    let ended_collaboration = store.apply(into_other("crosses-3"), 5).await.unwrap();
+    store.collaborate(WORKSPACE, 801, "proposed").await;
+    let proposed = store.apply(into_other("crosses-3"), 5).await.unwrap();
+    store.collaborate(WORKSPACE, 801, "revoked").await;
+    let revoked = store.apply(into_other("crosses-4"), 6).await.unwrap();
     store.collaborate(WORKSPACE, 801, "active").await;
-    let crossed = registered(store.apply(into_other("crosses-4"), 6).await.unwrap()).0;
+    let crossed = registered(store.apply(into_other("crosses-5"), 7).await.unwrap()).0;
 
     // Assert
     for session in [&inherited, &same_named] {
@@ -143,7 +147,7 @@ async fn a_delegate_inherits_its_parents_workspace_and_crosses_only_into_a_colla
         not_allowed,
         refused(RegisterSessionRefusal::WorkspaceNotAllowed {})
     );
-    for answer in [no_collaboration, ended_collaboration] {
+    for answer in [no_collaboration, proposed, revoked] {
         assert_eq!(
             answer,
             refused(RegisterSessionRefusal::WorkspaceCollaborationRequired {})
@@ -153,6 +157,178 @@ async fn a_delegate_inherits_its_parents_workspace_and_crosses_only_into_a_colla
         stored_workspace(&store, &crossed).await,
         workspace(801).as_str()
     );
+}
+
+/// The pair is stored once, lower id first: a delegate crosses the other way,
+/// from 801 into 800, through the same active collaboration, and an unknown
+/// stored state is corrupt rather than a refusal.
+#[tokio::test]
+async fn a_delegate_crosses_back_through_the_same_pair_and_an_unknown_state_is_corrupt() {
+    // Arrange
+    let mut store = SessionStoreFixture::new().await;
+    store.add_workspace(801, "active").await;
+    let machine = store.caller.machine_id.clone();
+    store.allow(&machine, 801).await;
+    let mut in_801 = register("parent-in-801");
+    in_801.workspace_id = Some(workspace(801));
+    let (parent, parent_secret) =
+        registered(store.apply(Operation::Register(in_801), 0).await.unwrap());
+    let into_800 = |agent: &str| {
+        Operation::Register(delegate(
+            agent,
+            &parent,
+            &parent_secret,
+            Some(workspace(WORKSPACE)),
+        ))
+    };
+
+    // Act
+    let without = store.apply(into_800("back-1"), 1).await.unwrap();
+    store.collaborate(801, WORKSPACE, "active").await;
+    let crossed = registered(store.apply(into_800("back-2"), 2).await.unwrap()).0;
+    store.collaborate(801, WORKSPACE, "unrecognized").await;
+    let corrupt = store.apply(into_800("back-3"), 3).await;
+
+    // Assert
+    assert_eq!(
+        without,
+        refused(RegisterSessionRefusal::WorkspaceCollaborationRequired {})
+    );
+    assert_eq!(
+        stored_workspace(&store, &crossed).await,
+        workspace(WORKSPACE).as_str()
+    );
+    assert!(
+        matches!(
+            corrupt,
+            Err(SessionServiceError::Store(StoreFailure::Corrupt {
+                reason: CorruptReason::BadValue { ref column }
+            })) if column == "workspace_collaborations.state"
+        ),
+        "{corrupt:?}"
+    );
+}
+
+async fn binding(store: &SessionStoreFixture, session: &CentralSessionId) -> String {
+    let mut connection = store.open().await;
+    let value: String = sqlx::query_scalar(
+        "SELECT secret_binding_state FROM actor_machine_sessions WHERE central_session_id=?",
+    )
+    .bind(session.as_str())
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    value
+}
+
+/// F9 and the no-change rule: a register that writes no new session leaves
+/// its creator's secret unconfirmed, so the creator can still recover from a
+/// crash; the register that writes its delegate confirms it in the same
+/// transaction.
+#[tokio::test]
+async fn only_a_register_that_writes_its_session_confirms_the_creators_secret() {
+    // Arrange
+    let mut store = SessionStoreFixture::new().await;
+    store.add_workspace(801, "active").await;
+    let (parent, parent_secret) = registered(
+        store
+            .apply(Operation::Register(register("parent")), 0)
+            .await
+            .unwrap(),
+    );
+    let (other, _) = registered(
+        store
+            .apply(Operation::Register(register("other")), 0)
+            .await
+            .unwrap(),
+    );
+    let as_parent = |agent: &str, workspace_id| {
+        Operation::Register(delegate(agent, &parent, &parent_secret, workspace_id))
+    };
+    let mut for_other = delegate("for-other", &parent, &parent_secret, None);
+    for_other.session_kind = SessionKind::Delegate {
+        parent: other.clone(),
+    };
+    let refusals = [
+        (
+            Operation::Register(for_other),
+            refused(RegisterSessionRefusal::ParentNotValid {}),
+        ),
+        (
+            as_parent("unknown-workspace", Some(workspace(899))),
+            refused(RegisterSessionRefusal::WorkspaceNotFound {}),
+        ),
+        (
+            as_parent("not-allowed", Some(workspace(801))),
+            refused(RegisterSessionRefusal::WorkspaceNotAllowed {}),
+        ),
+    ];
+
+    // Act / Assert: each refusal leaves the creator unconfirmed.
+    for (request, expected) in refusals {
+        assert_eq!(store.apply(request, 1).await.unwrap(), expected);
+        assert_eq!(binding(&store, &parent).await, "unconfirmed");
+    }
+    let machine = store.caller.machine_id.clone();
+    store.allow(&machine, 801).await;
+    assert_eq!(
+        store
+            .apply(as_parent("no-collaboration", Some(workspace(801))), 2)
+            .await
+            .unwrap(),
+        refused(RegisterSessionRefusal::WorkspaceCollaborationRequired {})
+    );
+    assert_eq!(binding(&store, &parent).await, "unconfirmed");
+    // An address that already names a live session, or one that has ended.
+    store
+        .apply(Operation::Register(register("taken")), 3)
+        .await
+        .unwrap();
+    let (gone, _) = registered(
+        store
+            .apply(Operation::Register(register("gone")), 3)
+            .await
+            .unwrap(),
+    );
+    store
+        .apply(
+            Operation::End(EndFleetSession {
+                target: EndSessionTarget::CentralId { session_id: gone },
+                cause: RouterEndCause::EndedForGood {},
+            }),
+            4,
+        )
+        .await
+        .unwrap();
+    for (agent, expected) in [
+        ("taken", RegisterFleetSessionReply::AlreadyRegistered {}),
+        ("gone", RegisterFleetSessionReply::AddressEnded {}),
+    ] {
+        assert_eq!(
+            store.apply(as_parent(agent, None), 5).await.unwrap(),
+            answered_register(expected)
+        );
+        assert_eq!(binding(&store, &parent).await, "unconfirmed");
+    }
+    // The creator still recovers from a crash: its unused secret rotates.
+    let mut recovery = register("parent");
+    recovery.mode = RegisterMode::CrashRecovery {};
+    let (rotated, rotated_secret) =
+        registered(store.apply(Operation::Register(recovery), 6).await.unwrap());
+    assert_eq!(rotated, parent);
+    assert_eq!(binding(&store, &parent).await, "unconfirmed");
+
+    // The register that writes the delegate confirms the creator with it.
+    let written = store
+        .apply(
+            Operation::Register(delegate("child", &parent, &rotated_secret, None)),
+            7,
+        )
+        .await
+        .unwrap();
+    let (child, _) = registered(written);
+    assert_eq!(binding(&store, &parent).await, "confirmed");
+    assert_eq!(binding(&store, &child).await, "unconfirmed");
 }
 
 #[tokio::test]

@@ -149,6 +149,7 @@ fn register_replies_have_every_creator_admission_and_final_case() {
             json!({"result":"alreadyRegistered"}),
             "alreadyRegistered".to_owned(),
         ),
+        (json!({"result":"addressEnded"}), "addressEnded".to_owned()),
         (json!({"result":"noSecret"}), "noSecret".to_owned()),
         (
             json!({"result":"noSuchSession"}),
@@ -174,6 +175,7 @@ fn register_replies_have_every_creator_admission_and_final_case() {
                 "registered".to_owned()
             }
             RegisterFleetSessionReply::AlreadyRegistered {} => "alreadyRegistered".to_owned(),
+            RegisterFleetSessionReply::AddressEnded {} => "addressEnded".to_owned(),
             RegisterFleetSessionReply::Refused { reason } => format!(
                 "refused/{}",
                 match reason {

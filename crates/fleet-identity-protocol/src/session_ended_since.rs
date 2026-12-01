@@ -77,6 +77,50 @@ pub struct EndedSessionsPage {
     pub next: Option<EndedSessionsCursor>,
 }
 
+/// Room kept for the largest continuation cursor and the page's own JSON
+/// punctuation, beyond the listed sessions.
+const PAGE_FRAME_BYTES: usize = 256;
+
+impl EndedSessionsPage {
+    /// The page answering one question: `candidates` are the stored endings
+    /// in walk order, already cut to the asked limit, and `more_stored` says
+    /// whether the store holds another after them. Sessions are taken in
+    /// order while the page's encoded JSON stays within `budget_bytes`; at
+    /// least one is always taken. Whenever a session is left out, `next`
+    /// names the last one included, so the walk always moves forward.
+    #[must_use]
+    pub fn within_budget(
+        candidates: Vec<EndedSession>,
+        more_stored: bool,
+        budget_bytes: usize,
+    ) -> Self {
+        let candidate_count = candidates.len();
+        let mut used = PAGE_FRAME_BYTES;
+        let mut sessions = Vec::with_capacity(candidate_count);
+        for session in candidates {
+            // One byte for the separating comma.
+            let encoded = serde_json::to_vec(&session).map_or(usize::MAX, |bytes| bytes.len() + 1);
+            if !sessions.is_empty() && used.saturating_add(encoded) > budget_bytes {
+                break;
+            }
+            used = used.saturating_add(encoded);
+            sessions.push(session);
+        }
+        let truncated = sessions.len() < candidate_count;
+        let next = match sessions.last() {
+            Some(last) if truncated || more_stored => {
+                let SessionSettlement::Ended { time, .. } = &last.settlement;
+                Some(EndedSessionsCursor {
+                    since: time.clone(),
+                    after: last.central_session_id.clone(),
+                })
+            }
+            Some(_) | None => None,
+        };
+        Self { sessions, next }
+    }
+}
+
 impl<'de> Deserialize<'de> for EndedSessionsPage {
     fn deserialize<Decoder: Deserializer<'de>>(decoder: Decoder) -> Result<Self, Decoder::Error> {
         #[derive(Deserialize)]

@@ -1,8 +1,8 @@
 use central_storage::StoreFailure;
 use fleet_actor_identity::{SessionAvailability, SessionCallOutcome, SessionServiceError};
 use fleet_identity_protocol::{
-    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSessionCause, EnrollmentId,
-    RouterEndCause, SessionSettlement,
+    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSession, EndedSessionCause,
+    EndedSessionsPage, EndedSessionsSince, EnrollmentId, RouterEndCause, SessionSettlement,
 };
 use sqlx::Connection;
 
@@ -109,6 +109,105 @@ async fn every_terminal_enrollment_ending_settles_its_sessions_at_the_stored_tim
             1
         );
     }
+}
+
+/// R15: the transaction that ends an enrollment stores its sessions' endings,
+/// so an ended-since page lists them at once, before any End, at the same
+/// time a point read gives, and never before a session's registration.
+#[tokio::test]
+async fn an_ended_enrollment_lists_its_sessions_ended_without_any_end() {
+    // Arrange: the enrollment ends at +2 s, by a clock that has moved back
+    // behind the second session's registration at +5 s.
+    let mut store = SessionStoreFixture::new().await;
+    let (early, _) = registered(
+        store
+            .apply(Operation::Register(register("early")), 0)
+            .await
+            .unwrap(),
+    );
+    let (late, _) = registered(
+        store
+            .apply(Operation::Register(register("late")), 5_000)
+            .await
+            .unwrap(),
+    );
+    let ended_enrollment = store.caller.enrollment_id.clone();
+    replace_enrollment(&mut store, "owner", "2026-11-22T10:00:02.000Z").await;
+
+    // Act
+    store
+        .settle_ended_enrollment(&ended_enrollment)
+        .await
+        .unwrap();
+    let page = store
+        .apply(
+            Operation::EndedSince(EndedSessionsSince {
+                since: FIXED_TIME.to_owned().try_into().unwrap(),
+                after: None,
+                limit: 100.try_into().unwrap(),
+            }),
+            6_000,
+        )
+        .await
+        .unwrap();
+    let point_read = store.apply(end_by_address("late"), 7_000).await.unwrap();
+    store
+        .settle_ended_enrollment(&ended_enrollment)
+        .await
+        .unwrap();
+
+    // Assert
+    let revoked_at = |time: &str| SessionSettlement::Ended {
+        cause: EndedSessionCause::MachineRevoked {},
+        time: time.to_owned().try_into().unwrap(),
+    };
+    assert_eq!(
+        page,
+        Receipt::EndedSince(SessionCallOutcome::Answered(EndedSessionsPage {
+            sessions: vec![
+                EndedSession {
+                    central_session_id: early,
+                    agent_session_id: "early".parse().unwrap(),
+                    settlement: revoked_at("2026-11-22T10:00:02.000Z"),
+                },
+                EndedSession {
+                    central_session_id: late.clone(),
+                    agent_session_id: "late".parse().unwrap(),
+                    settlement: revoked_at("2026-11-22T10:00:05.000Z"),
+                },
+            ],
+            next: None,
+        }))
+    );
+    assert_eq!(
+        point_read,
+        Receipt::End(SessionCallOutcome::Answered(
+            EndFleetSessionReply::AlreadySettled {
+                central_session_id: late,
+                settlement: revoked_at("2026-11-22T10:00:05.000Z"),
+            }
+        ))
+    );
+    assert_eq!(
+        store
+            .count("SELECT COUNT(*) FROM actor_machine_sessions WHERE session_state='ended' AND settled_cause='machine_revoked'")
+            .await,
+        2
+    );
+}
+
+#[tokio::test]
+async fn settling_an_enrollment_that_has_not_ended_is_corrupt() {
+    // Arrange
+    let store = SessionStoreFixture::new().await;
+
+    // Act
+    let refused = store
+        .settle_ended_enrollment(&store.caller.enrollment_id)
+        .await;
+
+    // Assert
+    assert!(matches!(refused, Err(StoreFailure::Corrupt { .. })));
 }
 
 #[tokio::test]

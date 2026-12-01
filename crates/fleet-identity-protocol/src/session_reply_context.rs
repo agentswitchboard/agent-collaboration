@@ -116,6 +116,7 @@ impl RegisterReplyContext {
             }
             Reply::Registered { .. }
             | Reply::AlreadyRegistered {}
+            | Reply::AddressEnded {}
             | Reply::Refused { .. }
             | Reply::NoSecret {}
             | Reply::NoSuchSession {}

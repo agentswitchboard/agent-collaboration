@@ -114,13 +114,15 @@ pub enum SessionState {
 
 impl SessionState {
     /// The state as of `now`: an active session of an enrollment that has
-    /// ended reads ended by the machine's revocation from that moment.
+    /// ended reads ended by the machine's revocation from that moment, never
+    /// before it was registered. The enrollment's ending stores the same time
+    /// (`settle_ended_enrollment`).
     pub fn read_at(&self, enrollment_ended_at: Option<EngineTime>) -> Self {
         match (self, enrollment_ended_at) {
             (Self::Active(session), Some(at)) => Self::Ended {
                 session: session.clone(),
                 cause: EndedSessionCause::MachineRevoked {},
-                at,
+                at: at.max(session.registered_at),
             },
             _ => self.clone(),
         }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE actor_machine_sessions\nSET session_state = 'ended', settled_cause = 'machine_revoked',\n    settled_at = MAX(registered_at, ?), updated_at = ?\nWHERE machine_id = ? AND enrollment_id = ? AND session_state = 'active'\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "7e20aa12f0addae170567a96ea3612476e16f1fcda49f40a18391734aa250e5b"
+}

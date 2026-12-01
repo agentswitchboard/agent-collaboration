@@ -1,174 +1,44 @@
-// Exercises the central session service in a SQLite Durable Object and reopens it
-// after each applying request. The driver supplies clock, IDs and secrets.
+// Exercises the central session service's register, creator, workspace,
+// rollback and row-ceiling rules in a SQLite Durable Object, reopening it after
+// each applying request. Endings and ended-since pages are in
+// workerd-session-endings.test.ts.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { z } from "zod";
+import {
+  authenticateCommand,
+  bindSessionCentral,
+  command,
+  creator,
+  crashRecovery,
+  endCause,
+  endCommand,
+  endedAt,
+  enrollmentId,
+  fixtureSecret,
+  fixtureTime,
+  machineId,
+  measuredRows,
+  presentedSecret,
+  refusedStoreCommand,
+  register,
+  registerCommand,
+  registeredSchema,
+  sessionId,
+  type JsonValue,
+  type SessionResponse,
+} from "./workerd-session-cases.ts";
 import { WorkerdStorage, centralTestBundle } from "./workerd-storage.ts";
-
-const fixtureTime = Date.parse("2026-11-22T10:00:00.000Z");
-const idleEndTime = "2026-11-22T10:10:00.000Z";
-const sessionId = (number: number): string =>
-  `019ac1c0-0000-7000-8000-${number.toString(16).padStart(12, "0")}`;
-const fixtureSecret = (seed: number): string => Buffer.alloc(32, seed).toString("base64url");
-const machineId = sessionId(1);
-const enrollmentId = sessionId(2);
-const fixtureWorkspace = sessionId(0x8f0);
-const ordinary = { kind: "ordinary" };
-const operator = { kind: "routerOperator" };
-const initial = { kind: "initial" };
-const crashRecovery = { kind: "crashRecovery" };
-const endCause = { kind: "endedForGood" };
-
-const jsonSchema = z.json();
-type JsonValue = z.infer<typeof jsonSchema>;
-
-const responseSchema = z.strictObject({
-  reply: jsonSchema,
-  reads: z.array(
-    z.strictObject({ statement: z.enum(["address", "other"]), rowsRead: z.int().nonnegative() }),
-  ),
-});
-const registeredSchema = z.strictObject({
-  result: z.literal("registered"),
-  centralSessionId: z.uuidv7(),
-  secret: z.string(),
-});
-
-type SessionResponse = z.infer<typeof responseSchema>;
-type Registered = z.infer<typeof registeredSchema>;
-
-interface RegisterOptions {
-  readonly creator?: JsonValue;
-  readonly sessionKind?: JsonValue;
-  readonly workspaceId?: string | null;
-  readonly mode?: JsonValue;
-}
-
-function registerCommand(
-  agentSessionId: string,
-  candidate: number,
-  secretSeed: number,
-  options: RegisterOptions = {},
-): JsonValue {
-  const sessionKind = options.sessionKind ?? ordinary;
-  const defaultWorkspace = isDelegate(sessionKind) ? null : fixtureWorkspace;
-  return {
-    kind: "register",
-    request: {
-      agentSessionId,
-      workspaceId: options.workspaceId === undefined ? defaultWorkspace : options.workspaceId,
-      creator: options.creator ?? operator,
-      agentProgram: "codex",
-      sessionKind,
-      mode: options.mode ?? initial,
-    },
-    candidateId: sessionId(candidate),
-    secretSeed,
-  };
-}
-
-function isDelegate(kind: JsonValue): boolean {
-  return z.object({ kind: z.string() }).parse(kind).kind === "delegate";
-}
-
-function endCommand(target: JsonValue): JsonValue {
-  return { kind: "end", request: { target, cause: endCause } };
-}
-
-function authenticateCommand(session: string, secret: string): JsonValue {
-  return { kind: "authenticate", sessionId: session, presented: presentedSecret(secret) };
-}
-
-function creator(session: string, presented: JsonValue): JsonValue {
-  return { kind: "session", sessionId: session, presented };
-}
-
-function presentedSecret(secret: string): JsonValue {
-  return { kind: "secret", secret };
-}
-
-function endedAt(offsetMs: number): string {
-  return new Date(fixtureTime + offsetMs).toISOString();
-}
 
 let central: WorkerdStorage;
 
 before(async () => {
   central = await WorkerdStorage.start(centralTestBundle());
+  bindSessionCentral(central);
 });
 
 after(async () => {
   await central?.close();
 });
-
-interface CaseOptions {
-  readonly now?: number;
-  readonly enrollment?: string;
-  readonly reopen?: boolean;
-  readonly organization?: string;
-}
-
-async function fetchCase(
-  object: string,
-  operation: "sessions" | "crash",
-  body: JsonValue,
-): Promise<Response> {
-  return fetch(`${central.origin}/test-support/storage/${object}/${operation}`, {
-    method: "POST",
-    headers: { "x-case-migrator": JSON.stringify("sessions") },
-    body: JSON.stringify(body),
-  });
-}
-
-async function command(
-  object: string,
-  input: JsonValue,
-  options: CaseOptions = {},
-): Promise<SessionResponse> {
-  const scopedObject = [options.organization ?? sessionId(700), object].join(".");
-  const response = await fetchCase(scopedObject, "sessions", {
-    machineId,
-    enrollmentId: options.enrollment ?? enrollmentId,
-    nowMs: options.now ?? fixtureTime,
-    command: input,
-  });
-  assert.equal(response.status, 200, await response.clone().text());
-  if (options.reopen ?? true) {
-    const crash = await fetchCase(scopedObject, "crash", null);
-    assert.equal(crash.ok, false);
-    await crash.text();
-  }
-  return responseSchema.parse(await response.json());
-}
-
-async function register(
-  object: string,
-  input: JsonValue,
-  options: CaseOptions = {},
-): Promise<Registered> {
-  return registeredSchema.parse((await command(object, input, options)).reply);
-}
-
-async function refusedStoreCommand(
-  object: string,
-  input: JsonValue,
-  failurePattern: RegExp,
-  options: Pick<CaseOptions, "now" | "enrollment" | "organization"> = {},
-): Promise<void> {
-  const scopedObject = [options.organization ?? sessionId(700), object].join(".");
-  const response = await fetchCase(scopedObject, "sessions", {
-    machineId,
-    enrollmentId: options.enrollment ?? enrollmentId,
-    nowMs: options.now ?? fixtureTime,
-    command: input,
-  });
-  assert.equal(response.status, 409, await response.clone().text());
-  const { failure } = z.strictObject({ failure: z.string() }).parse(await response.json());
-  assert.match(failure, failurePattern);
-  const crash = await fetchCase(scopedObject, "crash", null);
-  assert.equal(crash.ok, false);
-  await crash.text();
-}
 
 test("Workerd registers an address once, rotates only an unused secret, and ends it once", async () => {
   const object = "session-register";
@@ -219,7 +89,7 @@ test("Workerd registers an address once, rotates only an unused secret, and ends
     ...settled,
   });
   assert.deepEqual((await command(object, registerCommand("agent-a", 104, 5))).reply, {
-    result: "alreadyRegistered",
+    result: "addressEnded",
   });
   assert.deepEqual((await authenticate(fixtureSecret(3))).reply, { admitted: false });
   const since = { kind: "endedSince", request: { since: endedAt(0) } };
@@ -227,44 +97,6 @@ test("Workerd registers an address once, rotates only an unused secret, and ends
     sessions: [{ agentSessionId: "agent-a", ...settled }],
     next: null,
   });
-});
-
-test("Workerd pages a machine's endings oldest first through a tied cursor", async () => {
-  const object = "session-ended-since";
-  await command(object, { kind: "seed", unrelatedSessions: 0 });
-  const sessions = [];
-  for (const [index, agent] of ["tie-a", "tie-b", "later"].entries()) {
-    sessions.push(await register(object, registerCommand(agent, 100 + index, 1 + index)));
-  }
-  for (const [index, session] of sessions.entries()) {
-    const at = index < 2 ? 5 : 6;
-    const target = { kind: "centralId", sessionId: session.centralSessionId };
-    await command(object, endCommand(target), { now: fixtureTime + at });
-  }
-  const ending = (session: Registered, agentSessionId: string, at: number): JsonValue => ({
-    centralSessionId: session.centralSessionId,
-    agentSessionId,
-    settlement: { state: "ended", cause: endCause, time: endedAt(at) },
-  });
-  const [tieA, tieB, later] = sessions;
-  assert.ok(tieA !== undefined && tieB !== undefined && later !== undefined);
-  const first = (
-    await command(object, { kind: "endedSince", request: { since: endedAt(5), limit: 2 } })
-  ).reply;
-  assert.deepEqual(first, {
-    sessions: [ending(tieA, "tie-a", 5), ending(tieB, "tie-b", 5)],
-    next: { since: endedAt(5), after: tieB.centralSessionId },
-  });
-  const { next } = z
-    .object({ next: z.strictObject({ since: z.string(), after: z.uuidv7() }) })
-    .parse(first);
-  const rest = (await command(object, { kind: "endedSince", request: { ...next, limit: 2 } }))
-    .reply;
-  assert.deepEqual(rest, { sessions: [ending(later, "later", 6)], next: null });
-  assert.deepEqual(
-    (await command(object, { kind: "endedSince", request: { since: endedAt(7) } })).reply,
-    { sessions: [], next: null },
-  );
 });
 
 test("Workerd orders creator authentication first and keeps a delegate in its parent's workspace", async () => {
@@ -438,60 +270,6 @@ test("Workerd fails a typed read when a stored session state is unknown", async 
     /session_state/,
   );
 });
-
-test("Workerd settles a session of an idle-ended enrollment at the stored time and can retry", async () => {
-  const object = "session-terminal-idle";
-  await command(object, { kind: "seed", unrelatedSessions: 0 });
-  const registered = await register(object, registerCommand("idle", 100, 1));
-  const replacementId = sessionId(90);
-  await command(
-    object,
-    { kind: "replaceIdleEnrollment", replacementId },
-    { now: fixtureTime + 600_000 },
-  );
-
-  const oldLinkRead = await command(object, {
-    kind: "facts",
-    sessionId: registered.centralSessionId,
-  });
-  assert.deepEqual(oldLinkRead.reply, { state: "unavailable" });
-  assert.ok(measuredRows(oldLinkRead) <= 3);
-  const end = endCommand({ kind: "centralId", sessionId: registered.centralSessionId });
-  assert.deepEqual((await command(object, end)).reply, { result: "revoked" });
-  await command(object, { kind: "failSessionUpdate" });
-  await refusedStoreCommand(object, end, /^the store is unavailable$/, {
-    enrollment: replacementId,
-    now: fixtureTime + 600_001,
-  });
-  await command(object, { kind: "clearFailures" });
-
-  const afterClockRollback = { enrollment: replacementId, now: fixtureTime + 599_999 };
-  const machineRevoked = {
-    centralSessionId: registered.centralSessionId,
-    settlement: { state: "ended", cause: { kind: "machineRevoked" }, time: idleEndTime },
-  };
-  assert.deepEqual((await command(object, end, afterClockRollback)).reply, {
-    result: "alreadySettled",
-    ...machineRevoked,
-  });
-  assert.deepEqual(
-    (await command(object, registerCommand("idle", 101, 2), afterClockRollback)).reply,
-    { result: "alreadyRegistered" },
-  );
-  const since = { kind: "endedSince", request: { since: endedAt(0) } };
-  assert.deepEqual((await command(object, since, afterClockRollback)).reply, {
-    sessions: [{ agentSessionId: "idle", ...machineRevoked }],
-    next: null,
-  });
-});
-
-function measuredRows(response: SessionResponse, addressOnly = false): number {
-  const observations = addressOnly
-    ? response.reads.filter(({ statement }) => statement === "address")
-    : response.reads;
-  assert.ok(observations.length > 0);
-  return observations.reduce((total, observation) => total + observation.rowsRead, 0);
-}
 
 for (const size of [20, 10_000]) {
   test(`Workerd row ceilings with ${size} actor sessions`, async (context) => {

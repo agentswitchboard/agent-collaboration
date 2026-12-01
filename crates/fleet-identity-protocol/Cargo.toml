@@ -17,6 +17,7 @@ serde.workspace = true
 schemars.workspace = true
 base64.workspace = true
 serde_json_canonicalizer.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 workspace-ids.workspace = true
@@ -25,7 +26,6 @@ chrono = { version = "=0.4.45", default-features = false, features = ["std", "se
 message-board = { path = "../message-board", version = "0.1.118" }
 
 [dev-dependencies]
-serde_json.workspace = true
 jsonschema.workspace = true
 
 [[test]]

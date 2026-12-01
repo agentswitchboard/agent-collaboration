@@ -177,6 +177,36 @@ where
         }
     }
 
+    /// Store the ending of every still-active session of an enrollment that
+    /// has ended, at `ended_at` and never before a session's registration
+    /// (R15). Any number of rows, including none, may change.
+    pub(crate) async fn settle_enrollment(
+        &mut self,
+        machine: &MachineId,
+        enrollment: &EnrollmentId,
+        ended_at: String,
+    ) -> Result<(), StoreFailure> {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _ = sqlx::query_file!(
+            "src/queries/settle_ended_enrollment_sessions.sql",
+            ended_at.clone(),
+            ended_at.clone(),
+            machine.as_str().to_owned(),
+            enrollment.as_str().to_owned()
+        );
+        query(include_str!(
+            "../src/queries/settle_ended_enrollment_sessions.sql"
+        ))
+        .bind(ended_at.clone())
+        .bind(ended_at)
+        .bind(machine.as_str().to_owned())
+        .bind(enrollment.as_str().to_owned())
+        .execute(self.tx.executor())
+        .await
+        .map_err(store_error)?;
+        Ok(())
+    }
+
     /// A crash-recovery rotation or a first confirmation, each a compare and
     /// set on the secret and binding it was decided from (D95, F9).
     async fn rewrite_secret(
@@ -297,6 +327,8 @@ fn store_error(error: sqlx_core::error::Error) -> StoreFailure {
 
 #[path = "session_list_repository.rs"]
 mod session_list_repository;
+#[path = "workspace_collaboration_repository.rs"]
+mod workspace_collaboration_repository;
 
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]

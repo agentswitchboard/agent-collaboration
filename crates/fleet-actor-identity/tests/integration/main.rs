@@ -17,6 +17,8 @@ mod session_list;
 #[cfg(test)]
 mod session_requests;
 #[cfg(test)]
+mod settlement_edges;
+#[cfg(test)]
 mod storage_guards;
 
 #[cfg(test)]

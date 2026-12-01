@@ -110,9 +110,14 @@ fn register(
                 )],
             ))
         }
-        SessionState::Active(_) | SessionState::Ended { .. } => unchanged(
+        SessionState::Active(_) => unchanged(
             state,
             SessionReceipt::Register(RegisterFleetSessionReply::AlreadyRegistered {}),
+        ),
+        // An ended address is never registered again (R2, R46).
+        SessionState::Ended { .. } => unchanged(
+            state,
+            SessionReceipt::Register(RegisterFleetSessionReply::AddressEnded {}),
         ),
     }
 }
@@ -158,16 +163,13 @@ fn end(
         }
         SessionState::Active(session) => {
             let cause = EndedSessionCause::from(cause);
+            let at = settled_at(&session, now);
             let reply = EndFleetSessionReply::Settled {
                 central_session_id: session.launch.session_id.clone(),
-                settlement: settlement(cause.clone(), now)?,
+                settlement: settlement(cause.clone(), at)?,
             };
             Ok((
-                SessionState::Ended {
-                    session,
-                    cause,
-                    at: now,
-                },
+                SessionState::Ended { session, cause, at },
                 vec![SessionReceipt::End(reply)],
             ))
         }
@@ -187,21 +189,28 @@ fn revoke(state: &SessionState, effective: SessionState, now: EngineTime) -> Ses
             Ok((effective, vec![SessionReceipt::Revoke(reply)]))
         }
         SessionState::Active(session) => {
+            let at = settled_at(&session, now);
             let reply = RevokeSessionReply::Settled {
                 session_id: session.launch.session_id.clone(),
                 machine_id: session.launch.machine_id.clone(),
-                settlement: settlement(EndedSessionCause::Revoked {}, now)?,
+                settlement: settlement(EndedSessionCause::Revoked {}, at)?,
             };
             Ok((
                 SessionState::Ended {
                     session,
                     cause: EndedSessionCause::Revoked {},
-                    at: now,
+                    at,
                 },
                 vec![SessionReceipt::Revoke(reply)],
             ))
         }
     }
+}
+
+/// A session never ends before it was registered, even when central's clock
+/// has moved back since (the stored row requires it).
+fn settled_at(session: &RegisteredSession, now: EngineTime) -> EngineTime {
+    now.max(session.registered_at)
 }
 
 pub(crate) fn settlement(

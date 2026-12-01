@@ -1,20 +1,22 @@
 //! Central's production session calls on the real Tokio link (D57, V1, V3).
-use super::fixture::{Fixture, INSTALLATION, OTHER_ORG, signed_clock};
+use super::fixture::{Fixture, INSTALLATION, OTHER_ORG, receive, signed_clock};
 use super::receipt_frames::{EnrollmentAtApply, stored_ending_batch};
 use super::typed_calls::connect;
-use central_link_protocol::{LinkCallRefusal, MachineLinkCloseCode};
+use central_link_protocol::{DataFrame, LinkCallRefusal, LinkFrame, MachineLinkCloseCode};
 use central_storage::{BatchOutcome, SqlValue};
 use collaboration_central_conformance::fixture_link_reader::read_fixture_frame;
 use collaboration_central_conformance::{
     ConformanceResult as Result,
     session_link_scenarios::{
         SessionLifecycleStage, SessionLinkCall, end_an_unseen_address, expect_lapsed_session_call,
-        expect_register_refusal, prepare_session_call, refuse_lapsed_session_call,
-        refuse_wrong_session_target, register_end_and_ended_since, send_session_call,
-        session_identity_records, session_mutation_records, session_records,
+        expect_listed_machine_revoked, expect_register_refusal, prepare_session_call,
+        refuse_lapsed_session_call, refuse_wrong_session_target, register_end_and_ended_since,
+        register_session, send_session_call, session_identity_records, session_mutation_records,
+        session_records,
     },
 };
 use collaboration_central_tokio::test_support::start_session_link_fixture;
+use reqwest_websocket::RequestBuilderExt;
 
 const STAGES: [SessionLifecycleStage; 3] = [
     SessionLifecycleStage::Register,
@@ -49,6 +51,63 @@ async fn production_link_routes_session_lifecycle_to_tokio_organization_store() 
         if rows != expected {
             return Err(format!("session lifecycle was not committed: {rows:?}").into());
         }
+        Ok(())
+    }
+    .await;
+    fixture.close().await?;
+    observed
+}
+
+/// R15 through the real enrollment ending: a replacement enrollment's first
+/// grant supersedes the original, and that same transaction stores the
+/// original's sessions ended, so the successor's link lists them at once,
+/// with no End sent.
+#[tokio::test]
+async fn a_superseded_enrollments_sessions_are_listed_ended_without_any_end() -> Result<()> {
+    let fixture = start_session_link_fixture(signed_clock()?).await?;
+    let observed: Result<()> = async {
+        let mut socket = connect(&fixture).await?;
+        let (session, _) =
+            register_session(&mut socket, &fixture.organization_id, "superseded-session").await?;
+        let successor = fixture
+            .approve_machine(INSTALLATION, "019f0000-0000-7000-8000-00000000cd21")
+            .await?;
+        let bearer = fixture
+            .grant_machine_token(INSTALLATION, &successor)
+            .await?;
+
+        let owner = fixture.host.central(&fixture.organization_id).await?;
+        let rows = owner
+            .runtime()
+            .statement_host()
+            .read(session_records())
+            .await?
+            .rows;
+        let stored = vec![vec![
+            SqlValue::Text(session.as_str().to_owned()),
+            SqlValue::Text("ended".into()),
+            SqlValue::Text("superseded-session".into()),
+        ]];
+        if rows != stored {
+            return Err(format!("the superseding grant did not end the session: {rows:?}").into());
+        }
+        let mut successor_socket = fixture
+            .client()?
+            .get(fixture.url(fixture.organization_id.as_str()))
+            .bearer_auth(bearer)
+            .upgrade()
+            .send()
+            .await?
+            .into_websocket()
+            .await?;
+        if !matches!(
+            receive(&mut successor_socket).await?,
+            LinkFrame::Data(DataFrame::Welcome { .. })
+        ) {
+            return Err("the successor's link was not welcomed".into());
+        }
+        expect_listed_machine_revoked(&mut successor_socket, &fixture.organization_id, &session)
+            .await?;
         Ok(())
     }
     .await;

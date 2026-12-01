@@ -107,10 +107,7 @@ where
         }
         let answer = |reply| Ok(SessionCallOutcome::Answered(reply));
         let refuse = |reason| answer(RegisterFleetSessionReply::Refused { reason });
-        let creator = match self
-            .admit_creator(caller, &request.creator, context)
-            .await?
-        {
+        let creator = match self.admit_creator(caller, &request.creator).await? {
             CreatorAdmission::Admitted(creator) => creator,
             CreatorAdmission::Answer(reply) => return answer(reply),
         };
@@ -160,25 +157,28 @@ where
                 context,
             )
             .await?;
-        match receipt {
-            SessionReceipt::Register(reply) => answer(reply),
-            SessionReceipt::SecretConfirmed
-            | SessionReceipt::End(_)
-            | SessionReceipt::Revoke(_) => {
-                Err(corrupt("actor_machine_sessions.register_receipt").into())
-            }
+        let SessionReceipt::Register(reply) = receipt else {
+            return Err(corrupt("actor_machine_sessions.register_receipt").into());
+        };
+        // The creator's secret is used only by a register that wrote the new
+        // session, and is confirmed in that same transaction (F9). A refused,
+        // duplicate or ended-address register writes nothing.
+        if let (RegisterFleetSessionReply::Registered { .. }, AdmittedCreator::Session(creator)) =
+            (&reply, creator)
+        {
+            self.confirm_secret(*creator, context).await?;
         }
+        answer(reply)
     }
 
     /// R5's order: no secret; no such session (also another machine's); session
-    /// ended; wrong secret. An admitted creator's first use confirms its secret
-    /// (F9), and a creator whose machine may no longer use its workspace is
-    /// refused (R48).
+    /// ended; wrong secret. A creator whose machine may no longer use its
+    /// workspace is refused (R48). This only reads; `register` confirms the
+    /// creator's secret when it writes the new session.
     async fn admit_creator(
         &mut self,
         caller: &SessionLookupScope,
         source: &SessionCreator,
-        context: &mut Context<'_>,
     ) -> Result<CreatorAdmission, StoreFailure> {
         let (session_id, secret) = match source {
             SessionCreator::RouterOperator {} => {
@@ -227,7 +227,6 @@ where
                 },
             ));
         }
-        self.confirm_secret(live.clone(), context).await?;
         Ok(CreatorAdmission::Admitted(AdmittedCreator::Session(
             Box::new(live),
         )))

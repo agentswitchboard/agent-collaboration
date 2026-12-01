@@ -105,9 +105,13 @@ named_wire_record! {
             central_session_id: CentralSessionId,
             secret: SessionSecret,
         },
-        /// The address already names a session, and this register changed
-        /// nothing.
+        /// The address already names a live session, and this register
+        /// changed nothing.
         AlreadyRegistered {},
+        /// The address names a session that has ended (also by its
+        /// enrollment's end); it is never registered again, and this register
+        /// changed nothing (R2, R46).
+        AddressEnded {},
         Refused { reason: RegisterSessionRefusal },
         NoSecret {},
         NoSuchSession {},
