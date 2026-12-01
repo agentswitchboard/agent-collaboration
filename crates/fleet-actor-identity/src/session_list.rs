@@ -1,10 +1,10 @@
-//! Validated request, cursor, and page types for listing bound sessions (R8).
+//! Validated request, cursor, and page types for listing registered sessions (R8).
 use central_engine_model::EngineTime;
 use central_storage::StoreFailure;
 use serde::{Deserialize, Deserializer, Serialize};
 use workspace_ids::{CentralSessionId, MachineId};
 
-use crate::BoundSessionRecord;
+use crate::RegisteredSessionRecord;
 
 pub const DEFAULT_SESSION_LIST_PAGE_SIZE: u16 = 25;
 pub const MAX_SESSION_LIST_PAGE_SIZE: u16 = 100;
@@ -80,7 +80,7 @@ pub struct SessionListCursor {
     pub scope: SessionListScope,
     pub mode: SessionListMode,
     pub window_anchored_at: EngineTime,
-    pub last_bound_at: EngineTime,
+    pub last_registered_at: EngineTime,
     pub last_session_id: CentralSessionId,
 }
 
@@ -98,7 +98,7 @@ pub struct ListSessionsRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ListSessionsPage {
-    pub sessions: Vec<BoundSessionRecord>,
+    pub sessions: Vec<RegisteredSessionRecord>,
     pub next_cursor: Option<SessionListCursor>,
 }
 

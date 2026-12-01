@@ -395,11 +395,11 @@ async fn bad_parent(
     };
     let corrupt = match damage {
         ParentDamage::MissingEdge => Statement {
-            sql: "DELETE FROM actor_delegates WHERE actor_id=?",
+            sql: "DELETE FROM actor_delegates WHERE delegate_session_id=?",
             args: vec![text(child.session_id.as_str())],
         },
         ParentDamage::MalformedParent => Statement {
-            sql: "UPDATE actor_sessions SET session_state='invalid' WHERE actor_id=?",
+            sql: "UPDATE actor_machine_sessions SET session_state='invalid' WHERE central_session_id=?",
             args: vec![text(parent.session_id.as_str())],
         },
     };

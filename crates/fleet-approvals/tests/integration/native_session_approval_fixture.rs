@@ -12,8 +12,8 @@ use fleet_approvals::{
     ApprovalSession,
 };
 use fleet_identity_protocol::{
-    BindFleetSession, BindFleetSessionReply, CreateFleetSession, CreateFleetSessionReply,
-    CreateSessionKind, HarnessKind, PresentedSessionSecret, SessionCreator, SessionSecret,
+    HarnessKind, PresentedSessionSecret, RegisterFleetSession, RegisterFleetSessionReply,
+    RegisterMode, SessionCreator, SessionKind, SessionSecret,
 };
 use fleet_machine_login::{
     MachineLoginService, link_authority::ValidatedMachineConnection, policy::DecisionTime,
@@ -23,7 +23,7 @@ use workspace_ids::CentralSessionId;
 
 use super::{
     approval_store_cases::{first_holder, register},
-    fixtures::{key, operation_id, provider, time},
+    fixtures::{key, provider, time},
     native_approval_store::{NativeApprovalStoreFixture, NativeApprovalTransaction},
 };
 
@@ -105,17 +105,17 @@ impl NativeSessionApprovalFixture {
             .apply_on_loan(None, async |loan, _, ids| {
                 let mut service = SessionService::in_transaction(loan);
                 let mut context = Context { now: time(0), ids };
-                let (parent, presented) = create_bound_session(
+                let (parent, presented) = register_session(
                     &mut service,
                     &machine,
                     &mut context,
                     11,
                     "approval-parent",
                     SessionCreator::RouterOperator {},
-                    CreateSessionKind::Ordinary {},
+                    SessionKind::Ordinary {},
                 )
                 .await;
-                let (child, _) = create_bound_session(
+                let (child, _) = register_session(
                     &mut service,
                     &machine,
                     &mut context,
@@ -125,7 +125,7 @@ impl NativeSessionApprovalFixture {
                         session_id: parent.clone(),
                         presented: presented.clone(),
                     },
-                    CreateSessionKind::Delegate {
+                    SessionKind::Delegate {
                         parent: parent.clone(),
                     },
                 )
@@ -179,55 +179,48 @@ impl NativeSessionApprovalFixture {
     pub async fn authenticate(
         &self,
         loan: &mut NativeApprovalTransaction,
+        context: &mut Context<'_>,
     ) -> Result<AuthenticatedSession, StoreFailure> {
         Ok(SessionService::in_transaction(loan)
-            .authenticate_live_session(&self.machine, &self.parent, &self.presented)
+            .authenticate_live_session(&self.machine, &self.parent, &self.presented, context)
             .await?
-            .expect("the bound destination session authenticates"))
+            .expect("the registered destination session authenticates"))
     }
 }
 
-async fn create_bound_session(
+/// The workspace seeded by `approval_machine_authority.sql`.
+const FIXTURE_WORKSPACE: &str = "019ac19f-aa00-7000-8000-00000000a1f0";
+
+async fn register_session(
     service: &mut SessionService<'_, NativeApprovalTransaction>,
     machine: &ValidatedMachineConnection,
     context: &mut Context<'_>,
     number: u8,
-    harness_session_id: &str,
+    agent_session_id: &str,
     creator: SessionCreator,
-    session_kind: CreateSessionKind,
+    session_kind: SessionKind,
 ) -> (CentralSessionId, PresentedSessionSecret) {
-    let request = CreateFleetSession {
-        operation_id: operation_id(u16::from(number)).as_str().parse().unwrap(),
-        attempt: 1.try_into().unwrap(),
-        creator,
+    let request = RegisterFleetSession {
+        agent_session_id: agent_session_id.parse().unwrap(),
+        workspace_id: Some(FIXTURE_WORKSPACE.parse().unwrap()),
         agent_program: HarnessKind::Codex,
         session_kind,
+        creator,
+        mode: RegisterMode::Initial {},
     };
-    let created = service
-        .create(machine, request, context, &mut FixtureSessionSecret(number))
+    let registered = service
+        .register(machine, request, context, &mut FixtureSessionSecret(number))
         .await
         .unwrap();
-    let SessionCallOutcome::Answered(CreateFleetSessionReply::Reserved {
-        session_id, secret, ..
-    }) = created
+    let SessionCallOutcome::Answered(RegisterFleetSessionReply::Registered {
+        central_session_id,
+        secret,
+    }) = registered
     else {
-        panic!("expected a new session reservation, got {created:?}");
+        panic!("expected a new registration, got {registered:?}");
     };
-    let bound = service
-        .bind(
-            machine,
-            BindFleetSession {
-                session_id: session_id.clone(),
-                harness_session_id: harness_session_id.parse().unwrap(),
-                secret: secret.clone(),
-            },
-            context,
-        )
-        .await
-        .unwrap();
-    assert!(matches!(
-        bound,
-        SessionCallOutcome::Answered(BindFleetSessionReply::Active { .. })
-    ));
-    (session_id, PresentedSessionSecret::Secret { secret })
+    (
+        central_session_id,
+        PresentedSessionSecret::Secret { secret },
+    )
 }

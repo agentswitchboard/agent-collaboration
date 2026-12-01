@@ -11,7 +11,13 @@ mod owner_revoke;
 #[cfg(test)]
 mod query_budgets;
 #[cfg(test)]
+mod register_admission;
+#[cfg(test)]
 mod session_list;
+#[cfg(test)]
+mod session_requests;
+#[cfg(test)]
+mod settlement_edges;
 #[cfg(test)]
 mod storage_guards;
 

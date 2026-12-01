@@ -472,7 +472,7 @@ async fn eight_written_work_calls_and_custody_batch_and_receipts_make_independen
         result: Box::new(central_link_protocol::TypedCallResult::Answered {
             reply: serde_json::from_value(json!({
                 "call":"endFleetSession",
-                "envelope":{"target":"019f0000-0000-7000-8000-000000000001","body":{"result":"noSuchStart"}}
+                "envelope":{"target":"019f0000-0000-7000-8000-000000000001","body":{"result":"noSuchSession"}}
             })).unwrap(),
         }),
     });

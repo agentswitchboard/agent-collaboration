@@ -6,8 +6,12 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
+    credential_cipher,
+    data_key_custody::{
+        DataKeyCreation, KeychainAccess, KeychainAccessError, ROUTER_KEYCHAIN_SERVICE,
+        load_data_key_blocking,
+    },
     encrypted_credential_store::{EncryptedCredentialStore, decrypt_envelope, encrypt_envelope},
-    keychain_data_key::{KeychainAccessError, ROUTER_KEYCHAIN_SERVICE},
     model::SecretKey,
 };
 
@@ -97,8 +101,23 @@ fn fixture_sealer() -> EnrollmentRowSealer {
     EnrollmentRowSealer(PooledCredentialDataKey::from_bytes(TEST_KEY))
 }
 
+/// Loads the key as the Keychain custody does; a row with sealed bytes must
+/// find its key and never provisions one.
+fn acquire(
+    path: &Path,
+    sealed_bytes_present: bool,
+    keychain: &MemoryKeychain,
+) -> Result<EnrollmentRowSealer, SecretStoreError> {
+    let creation = if sealed_bytes_present {
+        DataKeyCreation::MustExist
+    } else {
+        DataKeyCreation::MayCreate
+    };
+    load_data_key_blocking(path, creation, keychain).map(EnrollmentRowSealer::from_key)
+}
+
 fn enroll(path: &Path, keychain: &MemoryKeychain) -> Vec<u8> {
-    EnrollmentRowSealer::acquire_with_keychain(path, false, keychain)
+    acquire(path, false, keychain)
         .expect("key for first installation")
         .seal(&context(), &fixture_token())
         .expect("seal")
@@ -231,7 +250,7 @@ fn enrollment_row_with_sealed_bytes_fails_closed_when_its_key_disappears() {
     keychain.0.lock().expect("test keychain").item = None;
 
     assert!(matches!(
-        EnrollmentRowSealer::acquire_with_keychain(root.path(), !sealed.is_empty(), &keychain),
+        acquire(root.path(), !sealed.is_empty(), &keychain),
         Err(SecretStoreError::KeyMissing)
     ));
     assert_eq!(keychain.0.lock().expect("test keychain").add_attempts, 1);
@@ -250,7 +269,7 @@ fn enrollment_row_with_sealed_bytes_does_not_recreate_a_missing_store_identity()
     fs::remove_file(&store_id_path).expect("simulate missing store identity");
 
     assert!(matches!(
-        EnrollmentRowSealer::acquire_with_keychain(root.path(), !sealed.is_empty(), &keychain),
+        acquire(root.path(), !sealed.is_empty(), &keychain),
         Err(SecretStoreError::KeyMissing)
     ));
     assert_eq!(keychain.0.lock().expect("test keychain").add_attempts, 1);
@@ -263,8 +282,7 @@ fn first_enrollment_creates_the_shared_key_once_and_reopens_its_token() {
     let keychain = MemoryKeychain::default();
     let sealed = enroll(root.path(), &keychain);
 
-    let reopened = EnrollmentRowSealer::acquire_with_keychain(root.path(), true, &keychain)
-        .expect("reopen without creating a key");
+    let reopened = acquire(root.path(), true, &keychain).expect("reopen without creating a key");
     assert!(
         reopened
             .open(&context(), &sealed)
@@ -298,7 +316,7 @@ fn enrollment_does_not_create_a_key_when_existing_file_envelopes_need_it() {
     fs::write(root.path().join("opaque-envelope.v2"), b"opaque test bytes").expect("fixture");
 
     assert!(matches!(
-        EnrollmentRowSealer::acquire_with_keychain(root.path(), false, &keychain),
+        acquire(root.path(), false, &keychain),
         Err(SecretStoreError::KeyMissing)
     ));
     assert_eq!(keychain.0.lock().expect("test keychain").add_attempts, 0);
@@ -317,7 +335,7 @@ fn enrollment_retries_key_acquisition_after_the_keychain_unlocks() {
         .temporarily_unavailable = true;
 
     assert!(matches!(
-        EnrollmentRowSealer::acquire_with_keychain(root.path(), true, &keychain),
+        acquire(root.path(), true, &keychain),
         Err(SecretStoreError::KeyUnavailable)
     ));
     keychain
@@ -325,8 +343,7 @@ fn enrollment_retries_key_acquisition_after_the_keychain_unlocks() {
         .lock()
         .expect("test keychain")
         .temporarily_unavailable = false;
-    let available = EnrollmentRowSealer::acquire_with_keychain(root.path(), true, &keychain)
-        .expect("retry after unlock");
+    let available = acquire(root.path(), true, &keychain).expect("retry after unlock");
     assert!(
         available
             .open(&context(), &sealed)
@@ -372,7 +389,7 @@ fn fixed_enrollment_ciphertext_matches_the_version_one_byte_fixture() {
     )
     .expect("fixture ciphertext");
 
-    assert!(encode_sealed(&NONCE, &ciphertext) == V1_BLOB);
+    assert!(sealed_envelope::encode(FORMAT_VERSION, &NONCE, &ciphertext) == V1_BLOB);
     assert!(
         sealer
             .open(&context, V1_BLOB)

@@ -328,7 +328,21 @@ impl CompetingApprovalFixture for NativeApprovalFixture {
         &self,
     ) -> Result<(ApprovalHolderTarget, reqwest_websocket::WebSocket)> {
         use super::super::{fixture::OTHER_MACHINE, typed_call_holder::connect_other_machine};
+        use collaboration_central_conformance::session_link_scenarios::session_workspace_allowance_batch;
         let mut socket = connect_other_machine(&self.link).await?;
+        // The competing machine registers its own sessions (R48).
+        let allowed = self
+            .link
+            .host
+            .central(&self.link.organization_id)
+            .await?
+            .runtime()
+            .statement_host()
+            .run_batch(session_workspace_allowance_batch(OTHER_MACHINE))
+            .await?;
+        if !matches!(allowed, central_storage::BatchOutcome::Applied { .. }) {
+            return Err("the competing machine was not allowed the session workspace".into());
+        }
         collaboration_central_conformance::approval_link_scenarios::announce_mac_calls(
             &mut socket,
             vec![central_link_protocol::MacCallKind::ApprovalNotice],

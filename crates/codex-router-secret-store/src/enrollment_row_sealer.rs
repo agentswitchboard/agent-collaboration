@@ -1,23 +1,17 @@
-//! Enrollment-row encryption using the Router's existing Keychain item.
+//! Enrollment-row encryption with the Router's one data key.
+//!
+//! The v1 bytes and associated data are unchanged since the first enrolled
+//! Macs: the fixed-nonce vector test pins them.
 
-use std::{fmt, path::Path};
+use std::fmt;
 
 use uuid::{Uuid, Variant};
 use zeroize::Zeroizing;
 
-use crate::{
-    credential_cipher::{self, AES_GCM_NONCE_LENGTH, AES_GCM_TAG_LENGTH},
-    file_backend::FileSecretStore,
-    keychain_data_key::{
-        KeychainAccess, PooledCredentialDataKey, load_enrollment_row_data_key,
-        with_platform_keychain_for_production,
-    },
-    model::SecretStoreError,
-};
+use crate::{data_key_custody::PooledCredentialDataKey, model::SecretStoreError, sealed_envelope};
 
 const FORMAT_VERSION: u8 = 1;
 const ASSOCIATED_DATA_DOMAIN: &[u8] = b"switchboard.enrollment-row\0";
-const HEADER_LENGTH: usize = 1 + AES_GCM_NONCE_LENGTH;
 
 /// The durable identity of one active enrollment row.
 pub struct EnrollmentRowContext {
@@ -40,25 +34,25 @@ impl EnrollmentRowContext {
         if deployment_origin.is_empty() {
             return Err(SecretStoreError::InvalidEnrollmentRowContext);
         }
+        let parse =
+            |value| parse_canonical_id(value).ok_or(SecretStoreError::InvalidEnrollmentRowContext);
         Ok(Self {
-            machine_id: parse_canonical_id(machine_id)?,
-            organization_id: parse_canonical_id(organization_id)?,
-            enrollment_id: parse_canonical_id(enrollment_id)?,
+            machine_id: parse(machine_id)?,
+            organization_id: parse(organization_id)?,
+            enrollment_id: parse(enrollment_id)?,
             deployment_origin: deployment_origin.to_owned(),
             generation,
         })
     }
 }
 
-fn parse_canonical_id(value: &str) -> Result<Uuid, SecretStoreError> {
-    let id = Uuid::try_parse(value).map_err(|_| SecretStoreError::InvalidEnrollmentRowContext)?;
-    if id.get_version_num() != 7
-        || id.get_variant() != Variant::RFC4122
-        || id.hyphenated().to_string() != value
-    {
-        return Err(SecretStoreError::InvalidEnrollmentRowContext);
-    }
-    Ok(id)
+/// A lowercase hyphenated RFC 4122 UUIDv7, exactly as written.
+pub(crate) fn parse_canonical_id(value: &str) -> Option<Uuid> {
+    let id = Uuid::try_parse(value).ok()?;
+    (id.get_version_num() == 7
+        && id.get_variant() == Variant::RFC4122
+        && id.hyphenated().to_string() == value)
+        .then_some(id)
 }
 
 /// The enrollment row's nonempty UTF-8 refresh credential, zeroized on drop.
@@ -93,40 +87,10 @@ impl fmt::Debug for EnrollmentRowCredential {
 pub struct EnrollmentRowSealer(PooledCredentialDataKey);
 
 impl EnrollmentRowSealer {
-    /// Acquires the key using the current row's sealed-byte presence.
-    ///
-    /// An item removed after an unsealed witness can be recreated even if
-    /// another process has since published an Active row. The lost key made
-    /// that row unreadable, and with the replacement key it fails to decrypt.
-    /// End the unreadable enrollment before enrolling again.
-    pub fn acquire(
-        secret_root: &Path,
-        sealed_bytes_present: bool,
-    ) -> Result<Self, SecretStoreError> {
-        with_platform_keychain_for_production(|keychain| {
-            Self::acquire_with_keychain(secret_root, sealed_bytes_present, keychain)
-        })
-    }
-
-    /// Acquires the same capability through an injected Keychain boundary.
-    pub fn acquire_with_keychain(
-        secret_root: &Path,
-        sealed_bytes_present: bool,
-        keychain: &dyn KeychainAccess,
-    ) -> Result<Self, SecretStoreError> {
-        let file_store = if sealed_bytes_present {
-            FileSecretStore::open_read_only(secret_root).map_err(|error| match error {
-                SecretStoreError::Filesystem { source, .. }
-                    if source.kind() == std::io::ErrorKind::NotFound =>
-                {
-                    SecretStoreError::KeyMissing
-                }
-                other => other,
-            })?
-        } else {
-            FileSecretStore::open(secret_root)?
-        };
-        load_enrollment_row_data_key(&file_store, keychain, sealed_bytes_present).map(Self)
+    /// Builds the capability from a key its caller's custody loaded.
+    #[must_use]
+    pub fn from_key(key: PooledCredentialDataKey) -> Self {
+        Self(key)
     }
 
     /// Seals the refresh token against its exact row identity and generation.
@@ -135,12 +99,12 @@ impl EnrollmentRowSealer {
         context: &EnrollmentRowContext,
         credential: &EnrollmentRowCredential,
     ) -> Result<Vec<u8>, SecretStoreError> {
-        let (nonce, ciphertext) = credential_cipher::encrypt(
+        sealed_envelope::seal(
             &self.0,
+            FORMAT_VERSION,
             &associated_data(context)?,
             credential.expose_bytes(),
-        )?;
-        Ok(encode_sealed(&nonce, &ciphertext))
+        )
     }
 
     /// Authenticates the row and opens its token into zeroizing memory.
@@ -149,51 +113,26 @@ impl EnrollmentRowSealer {
         context: &EnrollmentRowContext,
         sealed: &[u8],
     ) -> Result<EnrollmentRowCredential, SecretStoreError> {
-        let (&version, payload) = sealed
-            .split_first()
-            .ok_or(SecretStoreError::InvalidCredentialEnvelope)?;
-        let (nonce, ciphertext) = payload
-            .split_at_checked(AES_GCM_NONCE_LENGTH)
-            .ok_or(SecretStoreError::InvalidCredentialEnvelope)?;
-        if version != FORMAT_VERSION || ciphertext.len() <= AES_GCM_TAG_LENGTH {
-            return Err(SecretStoreError::InvalidCredentialEnvelope);
-        }
-        let nonce = nonce
-            .try_into()
-            .map_err(|_| SecretStoreError::InvalidCredentialEnvelope)?;
-        let plaintext = Zeroizing::new(credential_cipher::decrypt(
-            &self.0,
-            &associated_data(context)?,
-            nonce,
-            ciphertext,
-        )?);
+        let plaintext =
+            sealed_envelope::open(&self.0, FORMAT_VERSION, &associated_data(context)?, sealed)?;
         std::str::from_utf8(&plaintext).map_err(|_| SecretStoreError::InvalidCredentialEncoding)?;
         Ok(EnrollmentRowCredential(plaintext))
     }
 }
 
-fn encode_sealed(nonce: &[u8; AES_GCM_NONCE_LENGTH], ciphertext: &[u8]) -> Vec<u8> {
-    let mut sealed = Vec::with_capacity(HEADER_LENGTH + ciphertext.len());
-    sealed.push(FORMAT_VERSION);
-    sealed.extend_from_slice(nonce);
-    sealed.extend_from_slice(ciphertext);
-    sealed
-}
-
+/// The v1 associated data: the length-prefixed identity, then the generation
+/// as eight raw big-endian bytes.
 fn associated_data(context: &EnrollmentRowContext) -> Result<Vec<u8>, SecretStoreError> {
-    let mut encoded = ASSOCIATED_DATA_DOMAIN.to_vec();
-    encoded.push(FORMAT_VERSION);
-    for field in [
-        context.machine_id.to_string().as_str(),
-        context.organization_id.to_string().as_str(),
-        context.enrollment_id.to_string().as_str(),
-        context.deployment_origin.as_str(),
-    ] {
-        let length =
-            u32::try_from(field.len()).map_err(|_| SecretStoreError::InvalidCredentialEnvelope)?;
-        encoded.extend_from_slice(&length.to_be_bytes());
-        encoded.extend_from_slice(field.as_bytes());
-    }
+    let mut encoded = sealed_envelope::associated_data(
+        ASSOCIATED_DATA_DOMAIN,
+        FORMAT_VERSION,
+        &[
+            context.machine_id.to_string().as_str(),
+            context.organization_id.to_string().as_str(),
+            context.enrollment_id.to_string().as_str(),
+            context.deployment_origin.as_str(),
+        ],
+    )?;
     encoded.extend_from_slice(&context.generation.to_be_bytes());
     Ok(encoded)
 }

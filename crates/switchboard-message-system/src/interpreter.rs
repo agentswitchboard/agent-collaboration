@@ -399,7 +399,9 @@ impl Interpreter {
             };
             let Ok(store) = MachineEnrollmentStore::open(
                 &root.join(MACHINE_LOCAL_DATABASE),
-                self.inputs.roots.secrets.clone(),
+                switchboard_machine_enrollment_store::KeychainDataKeyCustody::production(
+                    self.inputs.roots.secrets.clone(),
+                ),
                 machine_id.clone(),
                 clock.clone(),
             )

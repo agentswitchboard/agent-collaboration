@@ -11,7 +11,7 @@ use worker::{send::SendWrapper, wasm_bindgen::JsCast};
 
 pub(super) struct WorkerSessionTransactions {
     #[cfg(feature = "test-support")]
-    pub(super) fail_reserved_session_reply: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) fail_registered_session_reply: Arc<std::sync::atomic::AtomicBool>,
     pub(super) connection: Arc<SendWrapper<DoConnection>>,
 }
 
@@ -29,7 +29,7 @@ impl OrganizationSessionTransactions for WorkerSessionTransactions {
         + 'static,
     ) -> SessionApplyResult {
         #[cfg(feature = "test-support")]
-        let fail_reserved_session_reply = self.fail_reserved_session_reply.clone();
+        let fail_registered_session_reply = self.fail_registered_session_reply.clone();
         self.connection
             .transaction(move |transaction| async move {
                 let mut loan = OrganizationLoan::verify(
@@ -40,8 +40,8 @@ impl OrganizationSessionTransactions for WorkerSessionTransactions {
                 .map_err(|failure| SessionTransactionError::Apply(failure.into()))?;
                 let result = dispatch(&mut loan).await;
                 #[cfg(feature = "test-support")]
-                let result = central_link_call_composition::inject_reserved_reply_fault(
-                    &fail_reserved_session_reply,
+                let result = central_link_call_composition::inject_registered_reply_fault(
+                    &fail_registered_session_reply,
                     result,
                 );
                 result.map_err(SessionTransactionError::Apply)

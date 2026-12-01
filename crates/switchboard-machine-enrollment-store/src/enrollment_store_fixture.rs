@@ -7,8 +7,8 @@ use std::{
     },
 };
 
-use codex_router_secret_store::keychain_data_key::{
-    KeychainAccess, KeychainAccessError, ROUTER_KEYCHAIN_SERVICE,
+use codex_router_secret_store::data_key_custody::{
+    KeychainAccess, KeychainAccessError, KeychainDataKeyCustody, ROUTER_KEYCHAIN_SERVICE,
 };
 use router_clock::{ManualClock, RuntimeClock};
 use sqlx::{
@@ -110,9 +110,10 @@ impl Fixture {
             .await
             .expect("dedicated fixture connection");
         let clock: Arc<dyn RuntimeClock + Send + Sync> = clock;
-        let mut worker = EnrollmentWorker::new(core, secret_root, machine, clock);
-        worker.inject_test_dependencies(keychain, faults);
-        let store = MachineEnrollmentStore::start(worker);
+        let custody = Arc::new(KeychainDataKeyCustody::with_keychain(secret_root, keychain));
+        let mut worker = EnrollmentWorker::new(core, custody, machine, clock);
+        worker.inject_test_faults(faults);
+        let store = MachineEnrollmentStore::start(worker, StoreDurability::Durable);
         let abort = store.abort_handle();
         (store, abort)
     }

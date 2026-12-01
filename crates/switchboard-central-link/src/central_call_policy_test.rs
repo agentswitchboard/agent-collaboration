@@ -25,7 +25,7 @@ fn checked_reply() -> MacWorkReply {
         .unwrap();
     check.check(serde_json::from_value(json!({
         "call":"endFleetSession",
-        "envelope": {"target":"019f0000-0000-7000-8000-000000000001", "body":{"result":"noSuchStart"}}
+        "envelope": {"target":"019f0000-0000-7000-8000-000000000001", "body":{"result":"noSuchSession"}}
     })).unwrap()).unwrap()
 }
 

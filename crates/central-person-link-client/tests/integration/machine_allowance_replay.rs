@@ -24,7 +24,7 @@ use collaboration_central_conformance::signin_fixtures::{
     person_link::{LinkRoute, client_link_bearer},
 };
 use collaboration_central_tokio::test_support::{
-    MACHINE_LINK_FIXTURE_MACHINE, MachineLinkFixture, start_session_link_fixture,
+    MACHINE_LINK_FIXTURE_MACHINE, MachineLinkFixture, start_production_link_fixture,
 };
 use router_clock::ManualClock;
 use serde_json::json;
@@ -33,14 +33,14 @@ use super::PERSON;
 
 const ALLOW: &str = "workspaceAdmin:allowMachine";
 
-/// Central with its enrolled machine, a sign-in whose bearer may allow
-/// machines on the first socket and, on later sockets, only when
-/// `replay_may_allow` is set.
+/// Central with its enrolled machine, which starts with no workspaces, and a
+/// sign-in whose bearer may allow machines on the first socket and, on later
+/// sockets, only when `replay_may_allow` is set.
 async fn start(replay_may_allow: bool) -> (MachineLinkFixture, ApprovalSignIn) {
     let clock = Arc::new(ManualClock::new(
         chrono::DateTime::from_timestamp(INITIAL_SECONDS, 0).unwrap(),
     ));
-    let central = start_session_link_fixture(clock.clone()).await.unwrap();
+    let central = start_production_link_fixture(clock.clone()).await.unwrap();
     let runtime = central
         .host
         .central(&central.organization_id)

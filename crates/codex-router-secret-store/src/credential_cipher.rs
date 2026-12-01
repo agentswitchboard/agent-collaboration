@@ -5,7 +5,7 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
 };
 
-use crate::{keychain_data_key::PooledCredentialDataKey, model::SecretStoreError};
+use crate::{data_key_custody::PooledCredentialDataKey, model::SecretStoreError};
 
 pub(crate) const AES_GCM_NONCE_LENGTH: usize = 12;
 pub(crate) const AES_GCM_TAG_LENGTH: usize = 16;

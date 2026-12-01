@@ -12,7 +12,7 @@ use fleet_approvals::{
 
 use super::{
     approval_store_atomicity::assert_loan_rollback_each_write,
-    fixtures::{HOUR, answer, operation_id},
+    fixtures::{HOUR, answer, operation_id, time},
     native_approval_store::{ApprovalTransactionEvidence, NativeApprovalTransaction},
     native_session_approval_fixture::NativeSessionApprovalFixture,
 };
@@ -34,7 +34,17 @@ async fn apply_session<Reply>(
     fixture
         .store
         .apply_on_loan(fail_after, async |loan, commit, ids| {
-            let session = fixture.authenticate(loan).await?;
+            // Registering the child confirmed the parent's secret, so this
+            // authentication writes nothing and the write ordinals hold.
+            let session = fixture
+                .authenticate(
+                    loan,
+                    &mut central_engine_model::Context {
+                        now: time(0),
+                        ids: &mut *ids,
+                    },
+                )
+                .await?;
             let mut store = ApprovalApplyingStore::new(
                 &commit,
                 loan,

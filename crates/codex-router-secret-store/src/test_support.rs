@@ -5,17 +5,91 @@ use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 
+use crate::data_key_custody::DataKeyCreation;
+use crate::data_key_custody::DataKeyCustody;
+use crate::data_key_custody::KeyDurability;
+use crate::data_key_custody::KeychainAccess;
+use crate::data_key_custody::KeychainAccessError;
+use crate::data_key_custody::PooledCredentialDataKey;
+use crate::data_key_custody::ROUTER_KEYCHAIN_SERVICE;
 use crate::encrypted_credential_store::EncryptedCredentialStore;
 pub use crate::file_backend::FileReadTrace;
 pub use crate::file_backend::FileReadTraceEvent;
 use crate::file_backend::FileSecretStore;
 pub use crate::file_backend::FileWriteTrace;
 pub use crate::file_backend::FileWriteTraceEvent;
-use crate::keychain_data_key::KeychainAccess;
-use crate::keychain_data_key::KeychainAccessError;
-use crate::keychain_data_key::PooledCredentialDataKey;
-use crate::keychain_data_key::ROUTER_KEYCHAIN_SERVICE;
 use crate::model::SecretStoreError;
+
+/// A data key held only in this process. `MayCreate` provisions one; `MustExist`
+/// without one is `KeyMissing`. Removing the key stands in for a Keychain wipe.
+#[derive(Debug, Default)]
+pub struct MemoryDataKeyCustody {
+    key: std::sync::Mutex<Option<PooledCredentialDataKey>>,
+    created: std::sync::atomic::AtomicUsize,
+}
+
+impl MemoryDataKeyCustody {
+    /// A custody already holding `key`.
+    #[must_use]
+    pub fn holding(key: PooledCredentialDataKey) -> Self {
+        Self {
+            key: std::sync::Mutex::new(Some(key)),
+            created: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Forgets the key, as a wiped Keychain would.
+    pub fn remove_key(&self) {
+        *self
+            .key
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Whether a key is held now.
+    #[must_use]
+    pub fn holds_key(&self) -> bool {
+        self.key
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// How many keys a `MayCreate` load has provisioned.
+    #[must_use]
+    pub fn created_keys(&self) -> usize {
+        self.created.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl DataKeyCustody for MemoryDataKeyCustody {
+    async fn load(
+        &self,
+        creation: DataKeyCreation,
+    ) -> Result<PooledCredentialDataKey, SecretStoreError> {
+        let mut held = self
+            .key
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(key) = held.as_ref() {
+            return Ok(key.clone());
+        }
+        match creation {
+            DataKeyCreation::MustExist => Err(SecretStoreError::KeyMissing),
+            DataKeyCreation::MayCreate => {
+                let key = PooledCredentialDataKey::generate()?;
+                self.created
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                *held = Some(key.clone());
+                Ok(key)
+            }
+        }
+    }
+
+    fn durability(&self) -> KeyDurability {
+        KeyDurability::MemoryOnly
+    }
+}
 
 /// Deterministic Keychain stand-in for Host migration tests.
 #[derive(Clone, Copy, Debug, Default)]

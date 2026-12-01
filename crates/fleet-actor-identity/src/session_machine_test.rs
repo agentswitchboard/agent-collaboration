@@ -1,14 +1,12 @@
 use central_engine_model::{Context, EngineTime, IdSource, Machine, StateTag, check_transitions};
 use fleet_identity_protocol::{
-    AbandonedSessionCause, BindFleetSessionReply, CreateFleetSession, CreateFleetSessionReply,
-    CreateSessionAttempt, CreateSessionDigest, CreateSessionKind, EndFleetSessionReply,
-    EnrollmentId, HarnessKind, RouterEndCause, SessionCreator, SessionSecret, SessionSettlement,
+    EndFleetSessionReply, EndedSessionCause, EnrollmentId, HarnessKind, RegisterFleetSessionReply,
+    RegisterMode, RouterEndCause, SessionKind, SessionSecret, SessionSettlement,
 };
 
 use crate::{
-    AddressAvailability, NewSessionAdmission, RecordedSessionCreator, SessionApply,
-    SessionCreatorAdmission, SessionEndIdentity, SessionEvent, SessionLifecycle, SessionReceipt,
-    SessionReservation, SessionState,
+    RecordedSessionCreator, RevokeSessionReply, SecretBindingState, SessionApply, SessionEvent,
+    SessionLaunch, SessionLifecycle, SessionReceipt, SessionState,
 };
 
 struct NoIds;
@@ -21,35 +19,43 @@ impl IdSource for NoIds {
 fn when(millis: i64) -> EngineTime {
     EngineTime::from_timestamp_millis(millis).unwrap()
 }
-fn operation() -> CreateFleetSession {
-    CreateFleetSession {
-        operation_id: "019ac1b0-0000-7000-8000-000000000001".parse().unwrap(),
-        attempt: 1.try_into().unwrap(),
-        creator: SessionCreator::RouterOperator {},
-        agent_program: HarnessKind::Codex,
-        session_kind: CreateSessionKind::Ordinary {},
-    }
-}
 
-fn candidate(digest: &CreateSessionDigest, sequence: u8, deadline: i64) -> SessionEvent {
-    let reservation = SessionReservation {
-        session_id: "019ac1b0-0000-7000-8000-000000000002".parse().unwrap(),
+const SESSION: &str = "019ac1b0-0000-7000-8000-000000000002";
+const OTHER_SESSION: &str = "019ac1b0-0000-7000-8000-000000000009";
+
+fn launch(session_id: &str) -> SessionLaunch {
+    SessionLaunch {
+        session_id: session_id.parse().unwrap(),
         machine_id: "019ac1b0-0000-7000-8000-000000000003".parse().unwrap(),
         enrollment_id: EnrollmentId::try_from("019ac1b0-0000-7000-8000-000000000004".to_owned())
             .unwrap(),
-        operation_id: operation().operation_id,
-        contents_digest: digest.clone(),
+        agent_session_id: "agent-session".parse().unwrap(),
+        workspace_id: "019ac1b0-0000-7000-8000-000000000005".parse().unwrap(),
         creator: RecordedSessionCreator::Operator,
         agent_program: HarnessKind::Codex,
-        kind: CreateSessionKind::Ordinary {},
-        reserved_until: when(deadline),
-    };
-    SessionEvent::Create {
-        caller: SessionCreatorAdmission::Admitted,
-        first: Some(Box::new(NewSessionAdmission::Permitted(reservation))),
-        contents_digest: digest.clone(),
-        attempt: CreateSessionAttempt::try_from(u64::from(sequence)).unwrap(),
-        candidate_secret: Some(SessionSecret::from_bytes(&[sequence; 32])),
+        kind: SessionKind::Ordinary {},
+    }
+}
+
+fn register(candidate: &str, mode: RegisterMode, secret: u8) -> SessionEvent {
+    SessionEvent::Register {
+        launch: launch(candidate),
+        mode,
+        candidate_secret: SessionSecret::from_bytes(&[secret; 32]),
+    }
+}
+
+fn initial(secret: u8) -> SessionEvent {
+    register(SESSION, RegisterMode::Initial {}, secret)
+}
+
+fn recovery(secret: u8) -> SessionEvent {
+    register(OTHER_SESSION, RegisterMode::CrashRecovery {}, secret)
+}
+
+fn end() -> SessionEvent {
+    SessionEvent::End {
+        cause: RouterEndCause::GivenUp {},
     }
 }
 
@@ -75,94 +81,198 @@ fn step(
     (next, receipts.pop().unwrap())
 }
 
-fn bind(secret: u8) -> SessionEvent {
-    SessionEvent::Bind {
-        harness_session_id: "harness-session".parse().unwrap(),
+fn registered(secret: u8) -> SessionReceipt {
+    SessionReceipt::Register(RegisterFleetSessionReply::Registered {
+        central_session_id: SESSION.parse().unwrap(),
         secret: SessionSecret::from_bytes(&[secret; 32]),
-        address: AddressAvailability::Free,
-    }
+    })
 }
 
-fn end(digest: Option<CreateSessionDigest>) -> SessionEvent {
-    SessionEvent::End {
-        by: digest.map_or(
-            SessionEndIdentity::CentralId,
-            SessionEndIdentity::OperationDigest,
-        ),
-        cause: RouterEndCause::GivenUp {},
-    }
+fn already_registered() -> SessionReceipt {
+    SessionReceipt::Register(RegisterFleetSessionReply::AlreadyRegistered {})
 }
 
-#[test]
-fn reservation_attempts_rotate_only_the_current_secret() {
-    let digest = operation().contents_digest().unwrap();
-    let (reserved, _) = step(&SessionState::Missing, candidate(&digest, 1, 20), 0, None);
-    let (rotated, receipt) = step(&reserved, candidate(&digest, 2, 21), 1, None);
-    let SessionReceipt::Create(CreateFleetSessionReply::Reserved { reserved_until, .. }) = receipt
-    else {
-        panic!("expected rotated credentials");
-    };
-    assert_eq!(reserved_until.as_str(), "1970-01-01T00:00:00.020Z");
-    assert_eq!(
-        step(&rotated, candidate(&digest, 1, 22), 2, None),
-        (
-            rotated.clone(),
-            SessionReceipt::Create(CreateFleetSessionReply::Superseded {})
-        )
-    );
-    assert_eq!(
-        step(&rotated, bind(1), 3, None),
-        (
-            rotated.clone(),
-            SessionReceipt::Bind(BindFleetSessionReply::WrongSecret {})
-        )
-    );
-    assert_eq!(step(&rotated, bind(2), 4, None).0.state_tag(), "active");
+fn address_ended() -> SessionReceipt {
+    SessionReceipt::Register(RegisterFleetSessionReply::AddressEnded {})
+}
+
+fn binding(state: &SessionState) -> SecretBindingState {
+    state.session().unwrap().binding
 }
 
 #[test]
-fn exact_deadline_wins_tied_enrollment_end_and_persisted_settlement_survives_rollback() {
-    let digest = operation().contents_digest().unwrap();
-    let (reserved, _) = step(&SessionState::Missing, candidate(&digest, 1, 20), 0, None);
-    let (settled, receipt) = step(&reserved, bind(1), 1, Some(20));
-    let SessionReceipt::Bind(BindFleetSessionReply::Settled {
-        settlement: SessionSettlement::Abandoned { cause, time },
-    }) = receipt
-    else {
-        panic!("expected settlement");
+fn a_new_address_registers_unconfirmed_and_any_second_initial_register_changes_nothing() {
+    // Act
+    let (active, first) = step(&SessionState::Missing, initial(1), 1, None);
+    let (again, second) = step(&active, initial(2), 2, None);
+
+    // Assert
+    assert_eq!(first, registered(1));
+    assert_eq!(binding(&active), SecretBindingState::Unconfirmed);
+    assert_eq!(active.session().unwrap().registered_at, when(1));
+    assert_eq!((again, second), (active, already_registered()));
+}
+
+#[test]
+fn crash_recovery_rotates_only_an_unconfirmed_secret_of_the_same_launch() {
+    // Arrange
+    let (active, _) = step(&SessionState::Missing, initial(1), 1, None);
+
+    // Act: the same launch under a fresh candidate id keeps the first id.
+    let (rotated, answer) = step(&active, recovery(2), 2, None);
+    let mut other_workspace = launch(OTHER_SESSION);
+    other_workspace.workspace_id = "019ac1b0-0000-7000-8000-000000000006".parse().unwrap();
+    let mismatched = SessionEvent::Register {
+        launch: other_workspace,
+        mode: RegisterMode::CrashRecovery {},
+        candidate_secret: SessionSecret::from_bytes(&[3; 32]),
     };
-    assert_eq!(cause, AbandonedSessionCause::TimeRanOut {});
-    assert_eq!(time.as_str(), "1970-01-01T00:00:00.020Z");
-    let (unchanged, _) = step(&settled, bind(1), 0, Some(19));
-    assert_eq!(unchanged, settled);
+    let (unchanged, refused) = step(&rotated, mismatched, 3, None);
+    let (confirmed, _) = step(&rotated, SessionEvent::ConfirmSecret, 4, None);
+    let after_use = step(&confirmed, recovery(5), 5, None);
+
+    // Assert
+    assert_eq!(answer, registered(2));
+    assert!(
+        rotated
+            .session()
+            .unwrap()
+            .secret_hash
+            .matches(&SessionSecret::from_bytes(&[2; 32]))
+    );
+    assert_eq!(binding(&rotated), SecretBindingState::Unconfirmed);
+    assert_eq!((unchanged, refused), (rotated, already_registered()));
+    assert_eq!(binding(&confirmed), SecretBindingState::Confirmed);
+    assert_eq!(after_use, (confirmed, already_registered()));
+}
+
+#[test]
+fn an_end_of_an_unknown_address_writes_nothing_and_a_repeat_end_repeats_its_settlement() {
+    // Act
+    let unknown = step(&SessionState::Missing, end(), 1, None);
+    let (active, _) = step(&SessionState::Missing, initial(1), 1, None);
+    let (ended, first) = step(&active, end(), 2, None);
+    let (still_ended, repeat) = step(&ended, end(), 9, None);
+    let late_register = step(&ended, recovery(4), 10, None);
+
+    // Assert
+    assert_eq!(
+        unknown,
+        (
+            SessionState::Missing,
+            SessionReceipt::End(EndFleetSessionReply::NoSuchSession {})
+        )
+    );
+    let settlement = SessionSettlement::Ended {
+        cause: EndedSessionCause::GivenUp {},
+        time: "1970-01-01T00:00:00.002Z".to_owned().try_into().unwrap(),
+    };
+    assert_eq!(
+        first,
+        SessionReceipt::End(EndFleetSessionReply::Settled {
+            central_session_id: SESSION.parse().unwrap(),
+            settlement: settlement.clone(),
+        })
+    );
+    assert_eq!(still_ended, ended);
+    assert_eq!(
+        repeat,
+        SessionReceipt::End(EndFleetSessionReply::AlreadySettled {
+            central_session_id: SESSION.parse().unwrap(),
+            settlement,
+        })
+    );
+    assert_eq!(late_register, (ended, address_ended()));
+}
+
+#[test]
+fn an_address_ended_by_its_enrollment_answers_address_ended_and_changes_nothing() {
+    // Arrange: stored active, read ended because its enrollment ended at 5.
+    let (active, _) = step(&SessionState::Missing, initial(1), 1, None);
+
+    // Act
+    let after_initial = step(&active, initial(2), 9, Some(5));
+    let after_recovery = step(&active, recovery(3), 9, Some(5));
+
+    // Assert
+    assert_eq!(after_initial, (active.clone(), address_ended()));
+    assert_eq!(after_recovery, (active, address_ended()));
+}
+
+#[test]
+fn a_first_settlement_after_the_clock_moved_back_ends_at_the_registration() {
+    // Arrange: registered at 60_000; central's clock then reads 0.
+    let (active, _) = step(&SessionState::Missing, initial(1), 60_000, None);
+    let at_registration = SessionSettlement::Ended {
+        cause: EndedSessionCause::GivenUp {},
+        time: "1970-01-01T00:01:00.000Z".to_owned().try_into().unwrap(),
+    };
+
+    // Act
+    let (ended, answer) = step(&active, end(), 0, None);
+    let (revoked, revoke_answer) = step(&active, SessionEvent::Revoke, 0, None);
+    let enrollment_ended = active.read_at(Some(when(0)));
+
+    // Assert: no ending is earlier than the registration it ends.
+    assert_eq!(
+        answer,
+        SessionReceipt::End(EndFleetSessionReply::Settled {
+            central_session_id: SESSION.parse().unwrap(),
+            settlement: at_registration,
+        })
+    );
+    for state in [ended, revoked, enrollment_ended] {
+        let SessionState::Ended { at, .. } = state else {
+            panic!("the session must read ended");
+        };
+        assert_eq!(at, when(60_000));
+    }
+    assert!(matches!(
+        revoke_answer,
+        SessionReceipt::Revoke(RevokeSessionReply::Settled { .. })
+    ));
+}
+
+#[test]
+fn an_ended_enrollment_reads_its_sessions_machine_revoked_from_its_end() {
+    // Arrange
+    let (active, _) = step(&SessionState::Missing, initial(1), 1, None);
+
+    // Act
+    let (ended, answer) = step(&active, end(), 9, Some(5));
+    let (revoked, revoke_answer) = step(&active, SessionEvent::Revoke, 9, Some(5));
+
+    // Assert: the stored ending is the one read, not the Router's cause.
+    let machine_revoked = SessionSettlement::Ended {
+        cause: EndedSessionCause::MachineRevoked {},
+        time: "1970-01-01T00:00:00.005Z".to_owned().try_into().unwrap(),
+    };
+    assert_eq!(ended.state_tag(), "ended");
+    assert_eq!(
+        answer,
+        SessionReceipt::End(EndFleetSessionReply::AlreadySettled {
+            central_session_id: SESSION.parse().unwrap(),
+            settlement: machine_revoked.clone(),
+        })
+    );
+    assert_eq!(revoked, ended);
+    assert_eq!(
+        revoke_answer,
+        SessionReceipt::Revoke(RevokeSessionReply::AlreadySettled {
+            settlement: machine_revoked,
+        })
+    );
 }
 
 #[test]
 fn samples_witness_each_declared_transition_and_only_declared_transitions() {
-    let digest = operation().contents_digest().unwrap();
-    let (reserved, _) = step(&SessionState::Missing, candidate(&digest, 1, 20), 0, None);
-    let (active, _) = step(&reserved, bind(1), 1, None);
-    let (abandoned, _) = step(&reserved, end(None), 2, None);
-    let (ended, _) = step(&active, end(None), 2, None);
-    let mut no_admission = candidate(&digest, 1, 20);
-    if let SessionEvent::Create { caller, .. } = &mut no_admission {
-        *caller = SessionCreatorAdmission::NoSecret;
-    }
-    let events = [
-        candidate(&digest, 1, 20),
-        candidate(&digest, 2, 20),
-        no_admission,
-        bind(1),
-        bind(2),
-        end(None),
-        end(Some(digest)),
-        end(Some(conflicting_digest())),
-        SessionEvent::Revoke,
-    ];
-    let states = [SessionState::Missing, reserved, active, abandoned, ended];
+    let (active, _) = step(&SessionState::Missing, initial(1), 1, None);
+    let (confirmed, _) = step(&active, SessionEvent::ConfirmSecret, 2, None);
+    let (ended, _) = step(&active, end(), 2, None);
+    let events = [initial(1), recovery(2), end(), SessionEvent::Revoke];
     let mut cases = Vec::new();
-    for state in states {
-        for enrollment_ended_at in [None, Some(when(3)), Some(when(20))] {
+    for state in [SessionState::Missing, active.clone(), confirmed, ended] {
+        for enrollment_ended_at in [None, Some(when(3))] {
             cases.extend(events.iter().cloned().map(|event| {
                 (
                     state.clone(),
@@ -174,6 +284,13 @@ fn samples_witness_each_declared_transition_and_only_declared_transitions() {
             }));
         }
     }
+    cases.push((
+        active,
+        SessionApply {
+            event: SessionEvent::ConfirmSecret,
+            enrollment_ended_at: None,
+        },
+    ));
     check_transitions::<SessionLifecycle>(
         cases,
         &mut Context {
@@ -182,13 +299,6 @@ fn samples_witness_each_declared_transition_and_only_declared_transitions() {
         },
     )
     .unwrap();
-}
-
-fn conflicting_digest() -> CreateSessionDigest {
-    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-        .to_owned()
-        .try_into()
-        .unwrap()
 }
 
 #[path = "session_ledger_test.rs"]

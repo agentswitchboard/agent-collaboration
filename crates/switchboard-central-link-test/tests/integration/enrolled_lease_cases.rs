@@ -67,12 +67,11 @@ impl LocalEnrollment {
             .await
             .unwrap();
         let keychain = Arc::new(SwitchableKeychain::default());
-        let store = MachineEnrollmentStore::open_with_test_keychain(
+        let store = MachineEnrollmentStore::open(
             &root.join(MACHINE_LOCAL_DATABASE),
-            root.join("secrets"),
+            KeychainDataKeyCustody::with_keychain(root.join("secrets"), keychain.clone()),
             machine_id.clone(),
             clock.clone(),
-            keychain.clone(),
         )
         .await
         .unwrap();
@@ -254,12 +253,11 @@ async fn real_store_settings_see_same_scope_replacement_and_ending_without_the_k
     local.install().await;
     let held = discovery.recv().await.unwrap();
 
-    let other = MachineEnrollmentStore::open_with_test_keychain(
+    let other = MachineEnrollmentStore::open(
         &path.join(MACHINE_LOCAL_DATABASE),
-        path.join("secrets"),
+        KeychainDataKeyCustody::with_keychain(path.join("secrets"), local.keychain.clone()),
         local.binding.context.machine_id.clone(),
         clock.clone(),
-        local.keychain.clone(),
     )
     .await
     .unwrap();

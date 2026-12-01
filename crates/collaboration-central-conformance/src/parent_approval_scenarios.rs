@@ -357,11 +357,11 @@ async fn seed_delegate_edge(
     parent: &CentralSessionId,
 ) -> Result<()> {
     fixture.fixture_write(Statement {
-        sql: "UPDATE actor_sessions SET session_kind='delegate',creator_kind='session',creator_actor_id=? WHERE actor_id=?",
+        sql: "UPDATE actor_machine_sessions SET session_kind='delegate',creator_kind='session',creator_actor_id=? WHERE central_session_id=?",
         args: vec![text(parent.as_str()), text(child.as_str())],
     }).await?;
     fixture.fixture_write(Statement {
-        sql: "INSERT INTO actor_delegates(actor_id,parent_actor_id,created_at,updated_at) SELECT actor_id,?,created_at,updated_at FROM actor_sessions WHERE actor_id=?",
+        sql: "INSERT INTO actor_delegates(delegate_session_id,parent_session_id,created_at,updated_at) SELECT central_session_id,?,created_at,updated_at FROM actor_machine_sessions WHERE central_session_id=?",
         args: vec![text(parent.as_str()), text(child.as_str())],
     }).await
 }

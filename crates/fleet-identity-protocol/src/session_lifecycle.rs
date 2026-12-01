@@ -1,8 +1,13 @@
-//! The three session lifecycle calls on the authenticated link.
+//! The session lifecycle calls on the authenticated link (D57): register once
+//! after the agent names the session, end by central id or by address, and
+//! ask which of this machine's sessions central has ended.
+//!
+//! The machine and enrollment of every call come from the authenticated link,
+//! never from the request.
 
-use crate::{CreateSessionAttempt, CreateSessionDigest, HarnessKind, SessionSecret, SessionTime};
+use crate::{HarnessKind, SessionSecret, SessionTime};
 use serde::{Deserialize, Deserializer, de::value::StrDeserializer};
-use workspace_ids::{CentralSessionId, SessionId, SessionOperationId, SessionRef};
+use workspace_ids::{CentralSessionId, SessionId, WorkspaceId};
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[cfg_attr(
@@ -10,31 +15,38 @@ use workspace_ids::{CentralSessionId, SessionId, SessionOperationId, SessionRef}
     derive(specta::Type)
 )]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CreateFleetSession {
-    pub operation_id: SessionOperationId,
-    pub attempt: CreateSessionAttempt,
-    pub creator: SessionCreator,
+pub struct RegisterFleetSession {
+    /// The id the agent gave its session; with the link's machine it is the
+    /// session's address for ever.
+    pub agent_session_id: SessionId,
+    /// Required for an ordinary session; a delegate that names none (omitted
+    /// or `null`) works in its parent's workspace.
+    pub workspace_id: Option<WorkspaceId>,
     pub agent_program: HarnessKind,
-    pub session_kind: CreateSessionKind,
+    pub session_kind: SessionKind,
+    pub creator: SessionCreator,
+    pub mode: RegisterMode,
 }
 
-impl<'de> Deserialize<'de> for CreateFleetSession {
+impl<'de> Deserialize<'de> for RegisterFleetSession {
     fn deserialize<Decoder: Deserializer<'de>>(decoder: Decoder) -> Result<Self, Decoder::Error> {
         #[derive(Deserialize)]
         #[serde(
-            remote = "CreateFleetSession",
+            remote = "RegisterFleetSession",
             rename_all = "camelCase",
             deny_unknown_fields
         )]
-        struct CreateFields {
-            operation_id: SessionOperationId,
-            attempt: CreateSessionAttempt,
-            creator: SessionCreator,
+        struct RegisterFields {
+            agent_session_id: SessionId,
+            #[serde(default)]
+            workspace_id: Option<WorkspaceId>,
             #[serde(deserialize_with = "deserialize_agent_program")]
             agent_program: HarnessKind,
-            session_kind: CreateSessionKind,
+            session_kind: SessionKind,
+            creator: SessionCreator,
+            mode: RegisterMode,
         }
-        CreateFields::deserialize(crate::named_wire_record::NamedMap(decoder))
+        RegisterFields::deserialize(crate::named_wire_record::NamedMap(decoder))
     }
 }
 
@@ -43,6 +55,18 @@ fn deserialize_agent_program<'de, Decoder: Deserializer<'de>>(
 ) -> Result<HarnessKind, Decoder::Error> {
     let spelling = String::deserialize(decoder)?;
     HarnessKind::deserialize(StrDeserializer::new(&spelling))
+}
+
+named_wire_record! {
+    /// `Initial` is a Router's one register for a launched session.
+    /// `CrashRecovery` is sent after a restart for a session still launched:
+    /// central rotates the secret of a matching session whose secret has not
+    /// yet been used, and otherwise answers `AlreadyRegistered` (D77, D95).
+    pub enum RegisterMode as "RegisterMode"
+    [tag = "kind", rename_all = "camelCase", deny_unknown_fields] {
+        Initial {},
+        CrashRecovery {},
+    }
 }
 
 named_wire_record! {
@@ -65,7 +89,7 @@ named_wire_record! {
 }
 
 named_wire_record! {
-    pub enum CreateSessionKind as "CreateSessionKind"
+    pub enum SessionKind as "SessionKind"
     [tag = "kind", rename_all = "camelCase", deny_unknown_fields] {
         Ordinary {},
         Delegate { parent: CentralSessionId },
@@ -73,21 +97,22 @@ named_wire_record! {
 }
 
 named_wire_record! {
-    pub enum CreateFleetSessionReply as "CreateFleetSessionReply"
+    /// The creator answers come first, in the order of R5, before anything
+    /// about the new session is read.
+    pub enum RegisterFleetSessionReply as "RegisterFleetSessionReply"
     [tag = "result", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields] {
-        Reserved {
-            session_id: CentralSessionId,
+        Registered {
+            central_session_id: CentralSessionId,
             secret: SessionSecret,
-            reserved_until: SessionTime,
         },
-        Superseded {},
-        Active {
-            session_id: CentralSessionId,
-            address: SessionRef,
-        },
-        Settled { settlement: SessionSettlement },
-        Refused { reason: CreateSessionRefusal },
-        Conflict {},
+        /// The address already names a live session, and this register
+        /// changed nothing.
+        AlreadyRegistered {},
+        /// The address names a session that has ended (also by its
+        /// enrollment's end); it is never registered again, and this register
+        /// changed nothing (R2, R46).
+        AddressEnded {},
+        Refused { reason: RegisterSessionRefusal },
         NoSecret {},
         NoSuchSession {},
         SessionEnded {},
@@ -96,33 +121,19 @@ named_wire_record! {
 }
 
 named_wire_record! {
-    pub enum CreateSessionRefusal as "CreateSessionRefusal"
+    pub enum RegisterSessionRefusal as "RegisterSessionRefusal"
     [tag = "kind", rename_all = "camelCase", deny_unknown_fields] {
+        /// An ordinary session names no workspace.
+        WorkspaceRequired {},
+        WorkspaceNotFound {},
+        WorkspaceNotActive {},
+        /// The machine may not use the workspace.
+        WorkspaceNotAllowed {},
+        /// A delegate's workspace differs from its parent's and the two
+        /// workspaces do not work together.
+        WorkspaceCollaborationRequired {},
         CreatorNotAllowed {},
         ParentNotValid {},
-    }
-}
-
-named_wire_record! {
-    pub struct BindFleetSession as "BindFleetSession"
-    [rename_all = "camelCase", deny_unknown_fields] {
-        pub session_id: CentralSessionId,
-        pub harness_session_id: SessionId,
-        pub secret: SessionSecret,
-    }
-}
-
-named_wire_record! {
-    pub enum BindFleetSessionReply as "BindFleetSessionReply"
-    [tag = "result", rename_all = "camelCase", deny_unknown_fields] {
-        Active {
-            address: SessionRef,
-        },
-        WrongSecret {},
-        AlreadyBoundToDifferentId {},
-        AddressTaken {},
-        Settled { settlement: SessionSettlement },
-        NoSuchStart {},
     }
 }
 
@@ -135,13 +146,11 @@ named_wire_record! {
 }
 
 named_wire_record! {
+    /// An address is the link's machine with the agent's session id.
     pub enum EndSessionTarget as "EndSessionTarget"
     [tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields] {
         CentralId { session_id: CentralSessionId },
-        OperationId {
-            operation_id: SessionOperationId,
-            contents_digest: CreateSessionDigest,
-        },
+        Address { agent_session_id: SessionId },
     }
 }
 
@@ -155,51 +164,28 @@ named_wire_record! {
 
 named_wire_record! {
     pub enum EndFleetSessionReply as "EndFleetSessionReply"
-    [tag = "result", rename_all = "camelCase", deny_unknown_fields] {
-        Settled { settlement: NewEndSettlement },
-        AlreadySettled { settlement: SessionSettlement },
-        NoSuchStart {},
-        NotYoursToEnd {},
-    }
-}
-
-named_wire_record! {
-    /// The settlement made by the End being answered.
-    pub enum NewEndSettlement as "NewEndSettlement"
-    [tag = "state", rename_all = "camelCase", deny_unknown_fields] {
-        Abandoned { cause: NewAbandonmentCause, time: SessionTime },
-        Ended { cause: RouterEndCause, time: SessionTime },
-    }
-}
-
-named_wire_record! {
-    pub enum NewAbandonmentCause as "NewAbandonmentCause"
-    [tag = "kind", rename_all = "camelCase", deny_unknown_fields] {
-        GivenUp {},
+    [tag = "result", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields] {
+        /// This end settled the session.
+        Settled {
+            central_session_id: CentralSessionId,
+            settlement: SessionSettlement,
+        },
+        AlreadySettled {
+            central_session_id: CentralSessionId,
+            settlement: SessionSettlement,
+        },
+        /// Central never registered the target; nothing was written (D103 B).
+        NoSuchSession {},
     }
 }
 
 named_wire_record! {
     pub enum SessionSettlement as "SessionSettlement"
     [tag = "state", rename_all = "camelCase", deny_unknown_fields] {
-        Abandoned {
-            cause: AbandonedSessionCause,
-            time: SessionTime,
-        },
         Ended {
             cause: EndedSessionCause,
             time: SessionTime,
         },
-    }
-}
-
-named_wire_record! {
-    pub enum AbandonedSessionCause as "AbandonedSessionCause"
-    [tag = "kind", rename_all = "camelCase", deny_unknown_fields] {
-        GivenUp {},
-        Revoked {},
-        MachineRevoked {},
-        TimeRanOut {},
     }
 }
 
@@ -210,5 +196,14 @@ named_wire_record! {
         GivenUp {},
         Revoked {},
         MachineRevoked {},
+    }
+}
+
+impl From<RouterEndCause> for EndedSessionCause {
+    fn from(cause: RouterEndCause) -> Self {
+        match cause {
+            RouterEndCause::EndedForGood {} => Self::EndedForGood {},
+            RouterEndCause::GivenUp {} => Self::GivenUp {},
+        }
     }
 }

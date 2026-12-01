@@ -1,5 +1,5 @@
 //! Exercise the session service's actual admission and live approvals adapter.
-use central_engine_model::EngineTime;
+use central_engine_model::{Context, EngineTime};
 use fleet_actor_identity::{AuthenticatedSession, SessionService};
 use fleet_approvals::{
     ActorApprovalSessionFacts, ApprovalApplyingStore, ApprovalCommitScope, ApprovalHolderAdmission,
@@ -40,7 +40,7 @@ pub(super) async fn apply_authenticated(
             ..
         } => {
             let Some(session) =
-                authenticate(transaction, &connection, session_id, presented).await?
+                authenticate(transaction, &connection, session_id, presented, at_ms).await?
             else {
                 return Ok(not_admitted());
             };
@@ -123,9 +123,13 @@ async fn authenticate(
     connection: &ValidatedMachineConnection,
     session_id: &CentralSessionId,
     presented: &PresentedSessionSecret,
+    at_ms: i64,
 ) -> Result<Option<AuthenticatedSession>, WitnessFailure> {
+    let now = EngineTime::from_timestamp_millis(at_ms).ok_or(WitnessFailure::Clock)?;
+    let mut ids = WitnessIds(at_ms);
+    let mut context = Context { now, ids: &mut ids };
     SessionService::in_transaction(transaction)
-        .authenticate_live_session(connection, session_id, presented)
+        .authenticate_live_session(connection, session_id, presented, &mut context)
         .await
         .map_err(|_| WitnessFailure::Storage)
 }

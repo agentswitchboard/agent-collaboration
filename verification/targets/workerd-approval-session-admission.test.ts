@@ -6,9 +6,11 @@ import { centralTestBundle, WorkerdStorage } from "./workerd-storage.ts";
 
 const applyingTime = Date.parse("2026-11-22T10:00:00.000Z");
 const database = `${holder.organization}.authenticated-approval`;
-const reservationSchema = z.object({
-  result: z.literal("reserved"),
-  sessionId: z.uuidv7(),
+// The workspace the session storage case seeds and allows for its machine.
+const sessionWorkspace = "019ac1c0-0000-7000-8000-0000000008f0";
+const registeredSchema = z.object({
+  result: z.literal("registered"),
+  centralSessionId: z.uuidv7(),
   secret: z.string(),
 });
 const sessionAnswerSchema = z.object({ reply: z.unknown() });
@@ -36,17 +38,17 @@ async function callSession(
   return sessionAnswerSchema.parse(await response.json()).reply;
 }
 
-async function createBoundSession(
+async function registerSession(
   central: WorkerdStorage,
   ordinal: number,
   parent?: { readonly sessionId: string; readonly secret: string },
-): Promise<z.infer<typeof reservationSchema>> {
-  const reserved = reservationSchema.parse(
+): Promise<{ readonly sessionId: string; readonly secret: string }> {
+  const registered = registeredSchema.parse(
     await callSession(central, {
-      kind: "create",
+      kind: "register",
       request: {
-        operationId: uuid(6000 + ordinal),
-        attempt: 1,
+        agentSessionId: `approval-agent-${ordinal}`,
+        workspaceId: parent === undefined ? sessionWorkspace : null,
         agentProgram: "codex",
         creator:
           parent === undefined
@@ -60,20 +62,13 @@ async function createBoundSession(
           parent === undefined
             ? { kind: "ordinary" }
             : { kind: "delegate", parent: parent.sessionId },
+        mode: { kind: "initial" },
       },
       candidateId: uuid(6100 + ordinal),
       secretSeed: ordinal,
     }),
   );
-  await callSession(central, {
-    kind: "bind",
-    request: {
-      sessionId: reserved.sessionId,
-      harnessSessionId: uuid(6200 + ordinal),
-      secret: reserved.secret,
-    },
-  });
-  return reserved;
+  return { sessionId: registered.centralSessionId, secret: registered.secret };
 }
 
 async function callApproval(
@@ -92,8 +87,8 @@ test("Workerd authenticates the exact live parent before applying a session's ap
   const central = await WorkerdStorage.start(centralTestBundle());
   try {
     await callSession(central, { kind: "seed", unrelatedSessions: 0 });
-    const parent = await createBoundSession(central, 1);
-    const child = await createBoundSession(central, 2, parent);
+    const parent = await registerSession(central, 1);
+    const child = await registerSession(central, 2, parent);
     await central.dispatchJson(commandPath(database), {
       atMs: applyingTime,
       command: { kind: "storeEnrollment", holder, live: true },

@@ -138,6 +138,10 @@ pub enum SecretStoreError {
     #[error("invalid enrollment row context")]
     InvalidEnrollmentRowContext,
 
+    /// Session-secret associated data could not be built from the supplied fields.
+    #[error("invalid session secret context")]
+    InvalidSessionSecretContext,
+
     /// Encrypted credential envelope was malformed or used an unsupported format.
     #[error("invalid encrypted credential envelope")]
     InvalidCredentialEnvelope,

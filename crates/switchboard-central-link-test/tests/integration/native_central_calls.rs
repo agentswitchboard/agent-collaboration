@@ -9,9 +9,11 @@ use central_link_protocol::{
     CentralCall, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame, MachineLinkCloseCode,
     TypedCallResult,
     approval_rpc::{ApprovalServiceTarget, ListApprovalsForSessionRpc},
-    session_lifecycle_rpc::{BindFleetSessionRpc, CreateFleetSessionRpc, EndFleetSessionRpc},
+    session_lifecycle_rpc::{EndFleetSessionRpc, RegisterFleetSessionRpc},
 };
-use collaboration_central_conformance::session_link_scenarios::session_records;
+use collaboration_central_conformance::session_link_scenarios::{
+    SESSION_WORKSPACE, session_records,
+};
 use collaboration_central_tokio::test_support::{MachineLinkFixture, start_session_link_fixture};
 use router_clock::{ManualClock, RuntimeClock};
 use serde_json::{Value, json};
@@ -25,13 +27,15 @@ use super::native_work_carrier::{NativeWorkCarrier, application};
 use super::native_work_fixture::start_mac;
 use switchboard_message_system::test_support::EPOCH;
 
-fn create_request(operation: u8) -> Value {
+/// The operator's Initial register of the `ordinal`th agent session.
+fn register_request(ordinal: u8) -> Value {
     json!({
-        "operationId": format!("019f0000-0000-7000-8000-{operation:012x}"),
-        "attempt": 1,
+        "agentSessionId": format!("typed-work-{ordinal}"),
+        "workspaceId": SESSION_WORKSPACE,
         "creator": {"kind":"routerOperator"},
         "agentProgram": "codex",
-        "sessionKind": {"kind":"ordinary"}
+        "sessionKind": {"kind":"ordinary"},
+        "mode": {"kind":"initial"}
     })
 }
 
@@ -59,9 +63,9 @@ async fn typed_port_answers_session_and_approval_calls_then_refuses_an_ended_enr
         .wait_for(|found| found.status == MessageSystemStatus::Registering)
         .await
         .unwrap();
-    let mut before_registration = std::pin::pin!(calls.call::<CreateFleetSessionRpc>(
+    let mut before_registration = std::pin::pin!(calls.call::<RegisterFleetSessionRpc>(
         central.organization_id.clone(),
-        serde_json::from_value(create_request(1)).unwrap(),
+        serde_json::from_value(register_request(1)).unwrap(),
         deadline,
     ));
     let Poll::Ready(CentralWorkOutcome::RefusedByLink(refusal)) =
@@ -94,12 +98,12 @@ async fn typed_port_answers_session_and_approval_calls_then_refuses_an_ended_enr
     let statement_host = owner.runtime().statement_host();
 
     let wrong = calls
-        .call::<CreateFleetSessionRpc>(
+        .call::<RegisterFleetSessionRpc>(
             "019f0000-0000-7000-8000-00000000ce73"
                 .to_owned()
                 .try_into()
                 .unwrap(),
-            serde_json::from_value(create_request(1)).unwrap(),
+            serde_json::from_value(register_request(1)).unwrap(),
             deadline,
         )
         .await;
@@ -108,9 +112,9 @@ async fn typed_port_answers_session_and_approval_calls_then_refuses_an_ended_enr
         CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::WrongTarget)
     ));
     let late = calls
-        .call::<CreateFleetSessionRpc>(
+        .call::<RegisterFleetSessionRpc>(
             central.organization_id.clone(),
-            serde_json::from_value(create_request(2)).unwrap(),
+            serde_json::from_value(register_request(2)).unwrap(),
             clock.monotonic_now(),
         )
         .await;
@@ -128,17 +132,17 @@ async fn typed_port_answers_session_and_approval_calls_then_refuses_an_ended_enr
     );
 
     let created = calls
-        .call::<CreateFleetSessionRpc>(
+        .call::<RegisterFleetSessionRpc>(
             central.organization_id.clone(),
-            serde_json::from_value(create_request(3)).unwrap(),
+            serde_json::from_value(register_request(3)).unwrap(),
             deadline,
         )
         .await;
     let CentralWorkOutcome::Answered(created) = created else {
-        panic!("the typed Create call must get the native Central answer")
+        panic!("the typed Register call must get the native Central answer")
     };
-    let reserved = serde_json::to_value(created).unwrap();
-    assert_eq!(reserved["result"], "reserved");
+    let registered = serde_json::to_value(created).unwrap();
+    assert_eq!(registered["result"], "registered");
     assert_eq!(
         statement_host
             .read(session_records())
@@ -149,20 +153,10 @@ async fn typed_port_answers_session_and_approval_calls_then_refuses_an_ended_enr
         1
     );
 
-    let bound = calls.call::<BindFleetSessionRpc>(
-        central.organization_id.clone(), serde_json::from_value(json!({
-            "sessionId": reserved["sessionId"], "harnessSessionId": "typed-work", "secret": reserved["secret"],
-        })).unwrap(), deadline,
-    ).await;
-    let CentralWorkOutcome::Answered(bound) = bound else {
-        panic!("the typed Bind call must get the native Central answer")
-    };
-    assert_eq!(serde_json::to_value(bound).unwrap()["result"], "active");
-
     let approvals = calls.call::<ListApprovalsForSessionRpc>(
         ApprovalServiceTarget { organization_id: central.organization_id.clone() },
         serde_json::from_value(json!({
-            "sessionId": reserved["sessionId"], "secret": reserved["secret"], "input": {"cursor": null},
+            "sessionId": registered["centralSessionId"], "secret": registered["secret"], "input": {"cursor": null},
         })).unwrap(), deadline,
     ).await;
     let CentralWorkOutcome::Answered(approvals) = approvals else {
@@ -184,9 +178,9 @@ async fn typed_port_answers_session_and_approval_calls_then_refuses_an_ended_enr
         published_before_refusal.status,
         MessageSystemStatus::Connected
     );
-    let mut pending_call = std::pin::pin!(calls.call::<CreateFleetSessionRpc>(
+    let mut pending_call = std::pin::pin!(calls.call::<RegisterFleetSessionRpc>(
         central.organization_id.clone(),
-        serde_json::from_value(create_request(13)).unwrap(),
+        serde_json::from_value(register_request(13)).unwrap(),
         deadline,
     ));
     let Poll::Ready(CentralWorkOutcome::RefusedByLink(pending)) =
@@ -219,9 +213,9 @@ async fn typed_port_answers_session_and_approval_calls_then_refuses_an_ended_enr
         .unwrap();
     assert_eq!(*status.borrow(), published_before_refusal);
     assert!(!status.has_changed().unwrap());
-    let mut stored_call = std::pin::pin!(calls.call::<CreateFleetSessionRpc>(
+    let mut stored_call = std::pin::pin!(calls.call::<RegisterFleetSessionRpc>(
         central.organization_id.clone(),
-        serde_json::from_value(create_request(4)).unwrap(),
+        serde_json::from_value(register_request(4)).unwrap(),
         deadline,
     ));
     let Poll::Ready(CentralWorkOutcome::RefusedByLink(refused)) =
@@ -283,20 +277,20 @@ async fn native_answers_held_at_the_reader_exhaust_slots_expire_and_do_not_repla
     let deadline = now.after(Duration::from_secs(10));
     let short = now.after(Duration::from_secs(2));
     let create = |operation, deadline| {
-        calls.call::<CreateFleetSessionRpc>(
+        calls.call::<RegisterFleetSessionRpc>(
             central.organization_id.clone(),
-            serde_json::from_value(create_request(operation)).unwrap(),
+            serde_json::from_value(register_request(operation)).unwrap(),
             deadline,
         )
     };
 
     let mut selected_refusal = Box::pin(
-        calls.call::<CreateFleetSessionRpc>(
+        calls.call::<RegisterFleetSessionRpc>(
             "019f0000-0000-7000-8000-00000000ce73"
                 .to_owned()
                 .try_into()
                 .unwrap(),
-            serde_json::from_value(create_request(11)).unwrap(),
+            serde_json::from_value(register_request(11)).unwrap(),
             deadline,
         ),
     );
@@ -334,7 +328,7 @@ async fn native_answers_held_at_the_reader_exhaust_slots_expire_and_do_not_repla
     carrier.to_driver.wait_for(|frames| frames.iter().filter(|frame| {
         matches!(application(frame, FrameDirection::ToRouter),
             Some(LinkFrame::Data(DataFrame::CentralCallReply { result, .. })) if matches!(*result,
-                TypedCallResult::Answered { reply: central_link_protocol::CentralCallReply::CreateFleetSession(_) }))
+                TypedCallResult::Answered { reply: central_link_protocol::CentralCallReply::RegisterFleetSession(_) }))
     }).count() == 8).await;
     assert_eq!(rows.read(session_records()).await.unwrap().rows.len(), 8);
     assert!(matches!(
@@ -420,7 +414,7 @@ async fn native_answers_held_at_the_reader_exhaust_slots_expire_and_do_not_repla
             else {
                 return None;
             };
-            matches!(*request, CentralCall::CreateFleetSession(_))
+            matches!(*request, CentralCall::RegisterFleetSession(_))
                 .then_some((frame.port, correlation_id))
         })
         .collect();

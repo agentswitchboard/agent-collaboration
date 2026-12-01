@@ -5,7 +5,7 @@ use crate::{
         ApprovalLinkFixture, answer_ending, heartbeat, next_ending, observe_received, raise,
         read_request, register_run, renew, require_owed, require_receipt, stop, stop_request,
     },
-    session_link_scenarios::{answer, call, end},
+    session_link_scenarios::{SESSION_WORKSPACE, answer, call, end},
 };
 use approval_request_protocol::{
     ApprovalOffer, CancelReason, DeliverEndingReply, Description, Ending, Label, OfferedOption,
@@ -16,13 +16,12 @@ use approval_request_protocol::{
 use central_link_protocol::{
     TypedCallResult,
     approval_rpc::ApprovalHolderTarget,
-    session_lifecycle_rpc::{BindFleetSessionRpc, CreateFleetSessionRpc, EndFleetSessionRpc},
+    session_lifecycle_rpc::{EndFleetSessionRpc, RegisterFleetSessionRpc},
 };
 use central_storage::{SqlValue, Statement};
 use fleet_identity_protocol::{
-    BindFleetSession, BindFleetSessionReply, CreateFleetSession, CreateFleetSessionReply,
-    CreateSessionKind, EndFleetSessionReply, OrganizationId, PresentedSessionSecret,
-    SessionCreator, SessionSecret,
+    EndFleetSessionReply, OrganizationId, PresentedSessionSecret, RegisterFleetSession,
+    RegisterFleetSessionReply, RegisterMode, SessionCreator, SessionKind, SessionSecret,
 };
 use reqwest_websocket::WebSocket;
 use workspace_ids::CentralSessionId;
@@ -233,62 +232,51 @@ pub enum ProviderExpiryTrigger {
     Registration,
 }
 
+/// Registers a session on the socket's machine in [`SESSION_WORKSPACE`]: an
+/// ordinary one, or a delegate asked for by `parent` with its secret.
 pub async fn create_bound(
     socket: &mut WebSocket,
     organization: &OrganizationId,
     ordinal: u16,
     parent: Option<(&CentralSessionId, SessionSecret)>,
 ) -> Result<(CentralSessionId, SessionSecret)> {
-    let (creator, session_kind) = match parent {
+    let (creator, session_kind, workspace_id) = match parent {
         Some((session_id, secret)) => (
             SessionCreator::Session {
                 session_id: session_id.clone(),
                 presented: PresentedSessionSecret::Secret { secret },
             },
-            CreateSessionKind::Delegate {
+            SessionKind::Delegate {
                 parent: session_id.clone(),
             },
+            None,
         ),
         None => (
             SessionCreator::RouterOperator {},
-            CreateSessionKind::Ordinary {},
+            SessionKind::Ordinary {},
+            Some(SESSION_WORKSPACE.parse()?),
         ),
     };
-    let created = call::<CreateFleetSessionRpc>(
+    let registered = call::<RegisterFleetSessionRpc>(
         socket,
         organization,
-        CreateFleetSession {
-            operation_id: fixture_id(ordinal).parse()?,
-            attempt: 1_u64.try_into()?,
-            creator,
+        RegisterFleetSession {
+            agent_session_id: format!("approval-provider-{ordinal}").parse()?,
+            workspace_id,
             agent_program: fleet_identity_protocol::HarnessKind::Codex,
             session_kind,
+            creator,
+            mode: RegisterMode::Initial {},
         },
     )
     .await?;
-    let CreateFleetSessionReply::Reserved {
-        session_id, secret, ..
-    } = answer::<CreateFleetSessionRpc>(created, organization)?
-    else {
-        return Err("provider's Central session was not reserved".into());
-    };
-    let bound = call::<BindFleetSessionRpc>(
-        socket,
-        organization,
-        BindFleetSession {
-            session_id: session_id.clone(),
-            harness_session_id: format!("approval-provider-{ordinal}").parse()?,
-            secret: secret.clone(),
-        },
-    )
-    .await?;
-    if !matches!(
-        answer::<BindFleetSessionRpc>(bound, organization)?,
-        BindFleetSessionReply::Active { .. }
-    ) {
-        return Err("provider's Central session was not bound".into());
+    match answer::<RegisterFleetSessionRpc>(registered, organization)? {
+        RegisterFleetSessionReply::Registered {
+            central_session_id,
+            secret,
+        } => Ok((central_session_id, secret)),
+        other => Err(format!("provider's Central session was not registered: {other:?}").into()),
     }
-    Ok((session_id, secret))
 }
 
 pub fn provider_raise(

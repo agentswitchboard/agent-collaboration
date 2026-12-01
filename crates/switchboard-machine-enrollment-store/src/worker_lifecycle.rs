@@ -25,8 +25,8 @@ pub(super) struct WorkerLifecycle {
 }
 
 impl WorkerLifecycle {
-    pub(super) fn start(
-        mut worker: EnrollmentWorker,
+    pub(super) fn start<Custody: codex_router_secret_store::data_key_custody::DataKeyCustody>(
+        mut worker: EnrollmentWorker<Custody>,
         requests: mpsc::UnboundedReceiver<EnrollmentRequest>,
         shutdown: watch::Receiver<WorkerAdmission>,
         enrollment_changes: watch::Sender<u64>,

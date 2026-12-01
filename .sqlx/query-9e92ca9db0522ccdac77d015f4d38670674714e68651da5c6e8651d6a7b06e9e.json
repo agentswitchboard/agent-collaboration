@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO actor_delegates (delegate_session_id, parent_session_id, created_at, updated_at)\nVALUES (?, ?, ?, ?)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "9e92ca9db0522ccdac77d015f4d38670674714e68651da5c6e8651d6a7b06e9e"
+}

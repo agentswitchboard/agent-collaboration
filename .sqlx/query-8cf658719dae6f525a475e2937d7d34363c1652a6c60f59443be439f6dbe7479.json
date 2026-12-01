@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT workspace.state AS workspace_state, allowance.state AS allowance_state\nFROM (SELECT 1) AS requested\nLEFT JOIN directory_workspaces AS workspace ON workspace.workspace_id = ?1\nLEFT JOIN login_machine_allowances AS allowance\n    ON allowance.workspace_id = ?1 AND allowance.machine_id = ?2\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "workspace_state",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "directory_workspaces",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "allowance_state",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machine_allowances",
+            "name": "state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "8cf658719dae6f525a475e2937d7d34363c1652a6c60f59443be439f6dbe7479"
+}

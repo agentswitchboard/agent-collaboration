@@ -5,10 +5,10 @@ use crate::credential_activation::CredentialActivation;
 use crate::credential_activation::CredentialActivationRequest;
 use codex_router_core::provider::Provider;
 use codex_router_secret_store::account_tokens::provider_credential_bundle_key;
+use codex_router_secret_store::data_key_custody::KeychainAccess;
+use codex_router_secret_store::data_key_custody::KeychainAccessError;
+use codex_router_secret_store::data_key_custody::ROUTER_KEYCHAIN_SERVICE;
 use codex_router_secret_store::encrypted_credential_store::EncryptedCredentialStoreStatus;
-use codex_router_secret_store::keychain_data_key::KeychainAccess;
-use codex_router_secret_store::keychain_data_key::KeychainAccessError;
-use codex_router_secret_store::keychain_data_key::ROUTER_KEYCHAIN_SERVICE;
 
 #[derive(Default)]
 struct LoginTestKeychainAccess {

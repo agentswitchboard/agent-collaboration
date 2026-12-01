@@ -12,7 +12,7 @@ use crate::{
         ReadOrganizationChangeRecordsRpc, ReadPersonApprovalRpc,
         RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc,
     },
-    session_lifecycle_rpc::{BindFleetSessionRpc, CreateFleetSessionRpc, EndFleetSessionRpc},
+    session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
 };
 use fleet_rpc::{Envelope, Rpc};
 use serde::{
@@ -282,9 +282,9 @@ register_calls! {
     "readApprovalForSession" => ReadApprovalForSession(ReadApprovalForSessionRpc),
     "decideApprovalAsSession" => DecideApprovalAsSession(DecideApprovalAsSessionRpc),
     "passOnApproval" => PassOnApproval(PassOnApprovalForSessionRpc),
-    "createFleetSession" => CreateFleetSession(CreateFleetSessionRpc),
-    "bindFleetSession" => BindFleetSession(BindFleetSessionRpc),
+    "registerFleetSession" => RegisterFleetSession(RegisterFleetSessionRpc),
     "endFleetSession" => EndFleetSession(EndFleetSessionRpc),
+    "endedSessionsSince" => EndedSessionsSince(EndedSessionsSinceRpc),
 }
 
 register_calls! {

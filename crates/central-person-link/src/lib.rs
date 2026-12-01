@@ -256,9 +256,9 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::ReadApprovalForSession(_)
             | CentralCall::DecideApprovalAsSession(_)
             | CentralCall::PassOnApproval(_)
-            | CentralCall::CreateFleetSession(_)
-            | CentralCall::BindFleetSession(_)
-            | CentralCall::EndFleetSession(_) => {
+            | CentralCall::RegisterFleetSession(_)
+            | CentralCall::EndFleetSession(_)
+            | CentralCall::EndedSessionsSince(_) => {
                 refusal(correlation_id, LinkCallRefusal::WrongTarget)
             }
         },

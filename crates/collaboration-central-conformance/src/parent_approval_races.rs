@@ -408,9 +408,7 @@ pub async fn decide_against<F: std::future::Future<Output = Result<()>>>(
                     .await?;
             assert!(matches!(
                 session_answer::<EndFleetSessionRpc>(ended, organization)?,
-                fleet_identity_protocol::EndFleetSessionReply::Settled {
-                    settlement: fleet_identity_protocol::NewEndSettlement::Ended { .. }
-                }
+                fleet_identity_protocol::EndFleetSessionReply::Settled { .. }
             ));
         }
     }

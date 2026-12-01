@@ -1,0 +1,1 @@
+SELECT s.central_session_id,s.agent_session_id,s.settled_cause,s.settled_at FROM actor_machine_sessions s WHERE s.machine_id=? AND s.session_state='ended' AND (s.settled_at, s.central_session_id) > (?, ?) ORDER BY s.settled_at, s.central_session_id LIMIT ?

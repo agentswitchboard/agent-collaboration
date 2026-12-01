@@ -5,10 +5,10 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use codex_router_secret_store::data_key_custody::KeychainAccess;
+use codex_router_secret_store::data_key_custody::KeychainAccessError;
+use codex_router_secret_store::data_key_custody::ROUTER_KEYCHAIN_SERVICE;
 use codex_router_secret_store::encrypted_credential_store::EncryptedCredentialStore;
-use codex_router_secret_store::keychain_data_key::KeychainAccess;
-use codex_router_secret_store::keychain_data_key::KeychainAccessError;
-use codex_router_secret_store::keychain_data_key::ROUTER_KEYCHAIN_SERVICE;
 use codex_router_state::sqlite::AsyncSqliteStateStore;
 use tempfile::TempDir;
 

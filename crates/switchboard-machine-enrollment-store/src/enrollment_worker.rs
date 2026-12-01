@@ -1,6 +1,7 @@
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use codex_router_secret_store::{
+    data_key_custody::{DataKeyCreation, DataKeyCustody, PooledCredentialDataKey},
     enrollment_row_sealer::{EnrollmentRowCredential, EnrollmentRowSealer},
     model::SecretStoreError,
 };
@@ -29,14 +30,12 @@ use crate::{
     },
 };
 
-pub(crate) struct EnrollmentWorker {
+pub(crate) struct EnrollmentWorker<Custody: DataKeyCustody> {
     store: MachineLocalStore,
-    secret_root: PathBuf,
+    custody: Arc<Custody>,
     machine_id: MachineId,
     clock: Arc<dyn RuntimeClock + Send + Sync>,
-    pending_key: Option<JoinHandle<Result<EnrollmentRowSealer, SecretStoreError>>>,
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    keychain: Option<Arc<dyn codex_router_secret_store::keychain_data_key::KeychainAccess>>,
+    pending_key: Option<JoinHandle<Result<PooledCredentialDataKey, SecretStoreError>>>,
     #[cfg(test)]
     test_dependencies: Option<TestDependencies>,
 }
@@ -62,42 +61,26 @@ impl From<EnrollmentRowStoreError> for ReadFailure {
     }
 }
 
-impl EnrollmentWorker {
+impl<Custody: DataKeyCustody> EnrollmentWorker<Custody> {
     pub(crate) fn new(
         store: MachineLocalStore,
-        secret_root: PathBuf,
+        custody: Arc<Custody>,
         machine_id: MachineId,
         clock: Arc<dyn RuntimeClock + Send + Sync>,
     ) -> Self {
         Self {
             store,
-            secret_root,
+            custody,
             machine_id,
             clock,
             pending_key: None,
-            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-            keychain: None,
             #[cfg(test)]
             test_dependencies: None,
         }
     }
 
-    #[cfg(all(feature = "test-support", debug_assertions))]
-    pub(crate) fn with_keychain(
-        mut self,
-        keychain: Arc<dyn codex_router_secret_store::keychain_data_key::KeychainAccess>,
-    ) -> Self {
-        self.keychain = Some(keychain);
-        self
-    }
-
     #[cfg(test)]
-    pub(crate) fn inject_test_dependencies(
-        &mut self,
-        keychain: Arc<dyn codex_router_secret_store::keychain_data_key::KeychainAccess>,
-        faults: Arc<TestWriteFaults>,
-    ) {
-        self.keychain = Some(keychain);
+    pub(crate) fn inject_test_faults(&mut self, faults: Arc<TestWriteFaults>) {
         self.test_dependencies = Some(TestDependencies { faults });
     }
 
@@ -429,27 +412,25 @@ impl EnrollmentWorker {
         Ok(EnrollmentSnapshot::from_row(row, &self.machine_id)?)
     }
 
+    /// A row holding sealed bytes needs its existing key; only an unsealed row
+    /// may provision one. The load runs as its own task so a cancelled request
+    /// still leaves its custody work for `close_resources` to reap.
     async fn acquire_key(
         &mut self,
         sealed_bytes_present: bool,
     ) -> Result<EnrollmentRowSealer, SecretStoreError> {
-        let root = self.secret_root.clone();
-        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-        let keychain = self.keychain.clone();
-        let task = tokio::task::spawn_blocking(move || {
-            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-            if let Some(keychain) = keychain {
-                return EnrollmentRowSealer::acquire_with_keychain(
-                    &root,
-                    sealed_bytes_present,
-                    keychain.as_ref(),
-                );
-            }
-            EnrollmentRowSealer::acquire(&root, sealed_bytes_present)
-        });
+        let creation = if sealed_bytes_present {
+            DataKeyCreation::MustExist
+        } else {
+            DataKeyCreation::MayCreate
+        };
+        let custody = Arc::clone(&self.custody);
+        let task = tokio::spawn(async move { custody.load(creation).await });
         let result = self.pending_key.insert(task).await;
         self.pending_key = None;
-        result.map_err(|_| SecretStoreError::KeyUnavailable)?
+        result
+            .map_err(|_| SecretStoreError::KeyUnavailable)?
+            .map(EnrollmentRowSealer::from_key)
     }
 }
 

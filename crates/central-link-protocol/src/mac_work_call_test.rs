@@ -1,6 +1,6 @@
 use fleet_identity_protocol::{
-    BindFleetSessionReply, CreateFleetSession, CreateFleetSessionReply, EndFleetSessionReply,
-    OrganizationId,
+    EndFleetSessionReply, EndedSessionsPage, OrganizationId, RegisterFleetSession,
+    RegisterFleetSessionReply,
 };
 use fleet_rpc::Envelope;
 use serde_json::{Value, json};
@@ -12,12 +12,14 @@ use crate::{
         DecideApprovalAsSessionRpc, ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc,
         RaiseApprovalRpc, ReadApprovalForSessionRpc, StopApprovalRpc,
     },
-    session_lifecycle_rpc::{BindFleetSessionRpc, CreateFleetSessionRpc, EndFleetSessionRpc},
+    session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
 };
 
 const ORGANIZATION: &str = "019f0000-0000-7000-8000-000000000001";
 const SESSION: &str = "019f0000-0000-7000-8000-000000000002";
 const OTHER_ORGANIZATION: &str = "019f0000-0000-7000-8000-000000000003";
+const OTHER_SESSION: &str = "019f0000-0000-7000-8000-000000000004";
+const WORKSPACE: &str = "019f0000-0000-7000-8000-000000000005";
 
 fn call(name: &str, target: Value, body: Value) -> CentralCall {
     serde_json::from_value(json!({"call": name, "envelope": {"target": target, "body": body}}))
@@ -34,9 +36,9 @@ fn the_work_entry_exposes_the_nine_mac_markers() {
     admitted::<ReadApprovalForSessionRpc>();
     admitted::<DecideApprovalAsSessionRpc>();
     admitted::<PassOnApprovalForSessionRpc>();
-    admitted::<CreateFleetSessionRpc>();
-    admitted::<BindFleetSessionRpc>();
+    admitted::<RegisterFleetSessionRpc>();
     admitted::<EndFleetSessionRpc>();
+    admitted::<EndedSessionsSinceRpc>();
 }
 
 #[test]
@@ -63,33 +65,37 @@ fn the_wire_classifier_identifies_driver_and_person_calls() {
 }
 
 #[test]
-fn create_checks_the_whole_reply_and_retains_the_expectation_after_each_mismatch() {
+fn register_checks_the_whole_reply_and_retains_the_expectation_after_each_mismatch() {
     let target: OrganizationId = ORGANIZATION.to_owned().try_into().unwrap();
-    let request: CreateFleetSession = serde_json::from_value(json!({
-        "operationId": SESSION, "attempt": 1, "creator": {"kind": "routerOperator"},
-        "agentProgram": "codex", "sessionKind": {"kind": "ordinary"}
+    let request: RegisterFleetSession = serde_json::from_value(json!({
+        "agentSessionId": "agent-session", "workspaceId": WORKSPACE,
+        "agentProgram": "codex", "sessionKind": {"kind": "ordinary"},
+        "creator": {"kind": "routerOperator"}, "mode": {"kind": "initial"}
     }))
     .unwrap();
-    let expected = CreateFleetSessionRpc::request(Envelope {
+    let expected = RegisterFleetSessionRpc::request(Envelope {
         target: target.clone(),
         body: request.clone(),
     });
-    let (wire, check) = CreateFleetSessionRpc::work_request(target.clone(), request)
+    let (wire, check) = RegisterFleetSessionRpc::work_request(target.clone(), request)
         .prepare()
         .unwrap();
     assert_eq!(wire, expected);
 
-    let wrong_kind = BindFleetSessionRpc::reply(Envelope {
+    let wrong_kind = EndedSessionsSinceRpc::reply(Envelope {
         target: target.clone(),
-        body: BindFleetSessionReply::NoSuchStart {},
+        body: EndedSessionsPage {
+            sessions: Vec::new(),
+            next: None,
+        },
     });
-    let wrong_target = CreateFleetSessionRpc::reply(Envelope {
+    let wrong_target = RegisterFleetSessionRpc::reply(Envelope {
         target: OTHER_ORGANIZATION.to_owned().try_into().unwrap(),
-        body: CreateFleetSessionReply::Superseded {},
+        body: RegisterFleetSessionReply::AlreadyRegistered {},
     });
-    let invalid_for_operator = CreateFleetSessionRpc::reply(Envelope {
+    let invalid_for_operator = RegisterFleetSessionRpc::reply(Envelope {
         target: target.clone(),
-        body: CreateFleetSessionReply::NoSecret {},
+        body: RegisterFleetSessionReply::NoSecret {},
     });
 
     assert_eq!(
@@ -104,21 +110,21 @@ fn create_checks_the_whole_reply_and_retains_the_expectation_after_each_mismatch
         check.check(invalid_for_operator).unwrap_err(),
         MacReplyMismatch::InvalidForRequest
     );
-    let fitting = CreateFleetSessionReply::Superseded {};
+    let fitting = RegisterFleetSessionReply::AlreadyRegistered {};
     let checked = check
-        .check(CreateFleetSessionRpc::reply(Envelope {
+        .check(RegisterFleetSessionRpc::reply(Envelope {
             target,
             body: fitting.clone(),
         }))
         .unwrap();
     assert_eq!(
-        CreateFleetSessionRpc::take_work_reply(checked),
+        RegisterFleetSessionRpc::take_work_reply(checked),
         Some(fitting)
     );
 }
 
 #[test]
-fn end_rejects_a_matching_envelope_whose_body_cannot_answer_the_selected_target() {
+fn end_rejects_a_matching_envelope_that_names_another_session() {
     let request = call(
         "endFleetSession",
         json!(ORGANIZATION),
@@ -126,21 +132,29 @@ fn end_rejects_a_matching_envelope_whose_body_cannot_answer_the_selected_target(
     );
     let (wire, check) = MacWorkCall(request.clone()).prepare().unwrap();
     assert_eq!(wire, request);
-    let invalid_for_central_id = EndFleetSessionRpc::reply(Envelope {
+    let settled = |session: &str| {
+        serde_json::from_value::<EndFleetSessionReply>(json!({
+            "result": "settled", "centralSessionId": session,
+            "settlement": {"state":"ended","cause":{"kind":"givenUp"},"time":"2026-11-22T20:01:02.003Z"},
+        }))
+        .unwrap()
+    };
+    let another_session = EndFleetSessionRpc::reply(Envelope {
         target: ORGANIZATION.to_owned().try_into().unwrap(),
-        body: EndFleetSessionReply::NotYoursToEnd {},
+        body: settled(OTHER_SESSION),
     });
     assert_eq!(
-        check.check(invalid_for_central_id).unwrap_err(),
+        check.check(another_session).unwrap_err(),
         MacReplyMismatch::InvalidForRequest
     );
 
-    let fitting = EndFleetSessionReply::NoSuchStart {};
-    let checked = check
-        .check(EndFleetSessionRpc::reply(Envelope {
-            target: ORGANIZATION.to_owned().try_into().unwrap(),
-            body: fitting.clone(),
-        }))
-        .unwrap();
-    assert_eq!(EndFleetSessionRpc::take_work_reply(checked), Some(fitting));
+    for fitting in [EndFleetSessionReply::NoSuchSession {}, settled(SESSION)] {
+        let checked = check
+            .check(EndFleetSessionRpc::reply(Envelope {
+                target: ORGANIZATION.to_owned().try_into().unwrap(),
+                body: fitting.clone(),
+            }))
+            .unwrap();
+        assert_eq!(EndFleetSessionRpc::take_work_reply(checked), Some(fitting));
+    }
 }

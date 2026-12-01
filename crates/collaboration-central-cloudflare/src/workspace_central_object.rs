@@ -367,7 +367,7 @@ impl CentralObject {
             WorkerSessionTransactions {
                 connection: host.connection.clone(),
                 #[cfg(feature = "test-support")]
-                fail_reserved_session_reply: self.controls.fail_reserved_session_reply.clone(),
+                fail_registered_session_reply: self.controls.fail_registered_session_reply.clone(),
             },
             WorkerApprovalTransactions {
                 connection: host.connection.clone(),

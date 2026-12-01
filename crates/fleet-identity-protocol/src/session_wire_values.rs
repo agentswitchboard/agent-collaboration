@@ -7,61 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use zeroize::Zeroizing;
 
-const MAXIMUM_EXACT_JSON_INTEGER: u64 = 9_007_199_254_740_991;
 pub(super) const SESSION_SECRET_BYTES: usize = 32;
-
-/// The request attempt is also the generation of a secret returned for that attempt.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, JsonSchema)]
-#[cfg_attr(
-    all(feature = "wire-export", not(target_arch = "wasm32")),
-    derive(specta::Type)
-)]
-#[serde(transparent)]
-#[schemars(extend("minimum" = 1, "maximum" = 9_007_199_254_740_991_u64))]
-pub struct CreateSessionAttempt(
-    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), specta(type = specta_typescript::Number))]
-     u64,
-);
-
-impl CreateSessionAttempt {
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-
-    #[must_use]
-    pub fn checked_next(self) -> Option<Self> {
-        Self::try_from(self.0 + 1).ok()
-    }
-}
-
-impl TryFrom<u64> for CreateSessionAttempt {
-    type Error = InvalidCreateSessionAttempt;
-
-    fn try_from(value: u64) -> Result<Self, Self::Error> {
-        if (1..=MAXIMUM_EXACT_JSON_INTEGER).contains(&value) {
-            Ok(Self(value))
-        } else {
-            Err(InvalidCreateSessionAttempt)
-        }
-    }
-}
-
-impl From<CreateSessionAttempt> for u64 {
-    fn from(attempt: CreateSessionAttempt) -> Self {
-        attempt.get()
-    }
-}
-
-impl<'de> Deserialize<'de> for CreateSessionAttempt {
-    fn deserialize<Decoder: Deserializer<'de>>(decoder: Decoder) -> Result<Self, Decoder::Error> {
-        Self::try_from(u64::deserialize(decoder)?).map_err(serde::de::Error::custom)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("create session attempt must be a positive exact JSON integer")]
-pub struct InvalidCreateSessionAttempt;
 
 /// A central timestamp in the same fixed-width UTC millisecond form used for stored times.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize, JsonSchema)]
@@ -183,49 +129,6 @@ fn is_base64url_32(text: &str) -> bool {
     let mut bytes = Zeroizing::new([0_u8; SESSION_SECRET_BYTES]);
     text.len() == 43 && URL_SAFE_NO_PAD.decode_slice(text, &mut *bytes) == Ok(SESSION_SECRET_BYTES)
 }
-
-/// SHA-256 of the canonical create contents, in unpadded base64url.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(
-    all(feature = "wire-export", not(target_arch = "wasm32")),
-    derive(specta::Type)
-)]
-#[serde(try_from = "String", into = "String")]
-#[schemars(extend("pattern" = "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"))]
-pub struct CreateSessionDigest(String);
-
-impl CreateSessionDigest {
-    pub(super) fn from_sha256(digest: &[u8; SESSION_SECRET_BYTES]) -> Self {
-        Self(URL_SAFE_NO_PAD.encode(digest))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for CreateSessionDigest {
-    type Error = InvalidCreateSessionDigest;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        if is_base64url_32(&value) {
-            Ok(Self(value))
-        } else {
-            Err(InvalidCreateSessionDigest)
-        }
-    }
-}
-
-impl From<CreateSessionDigest> for String {
-    fn from(digest: CreateSessionDigest) -> Self {
-        digest.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("create session digest must be 32 bytes encoded as unpadded base64url")]
-pub struct InvalidCreateSessionDigest;
 
 #[cfg(test)]
 #[path = "session_wire_values_test.rs"]

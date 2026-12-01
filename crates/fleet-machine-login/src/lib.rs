@@ -22,3 +22,5 @@ pub use organization_machine_reads::{
 
 mod session_enrollment_reads;
 pub use session_enrollment_reads::{SessionEnrollmentStatus, read_session_enrollment};
+mod session_workspace_reads;
+pub use session_workspace_reads::{SessionWorkspaceStanding, read_session_workspace_standing};

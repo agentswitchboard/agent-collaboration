@@ -12,7 +12,9 @@ use central_engine_model::{Context, EngineTime};
 use central_link_protocol::{
     CentralCall, CentralLinkRpc, LinkCallRefusal, TypedCallResult,
     approval_rpc::{RaiseApprovalRpc, RegisterRunRpc, StopApprovalRpc},
-    session_lifecycle_rpc::{BindFleetSessionRpc, CreateFleetSessionRpc},
+    session_lifecycle_rpc::{
+        ENDED_SESSIONS_PAGE_BYTES, EndedSessionsSinceRpc, RegisterFleetSessionRpc,
+    },
 };
 use central_storage::StoreFailure;
 use collaboration_central_core::{
@@ -304,8 +306,8 @@ where
                     reason: LinkCallRefusal::WrongTarget,
                 }
                 .into()),
-                CentralCall::CreateFleetSession(request) => self
-                    .apply::<CreateFleetSessionRpc>(
+                CentralCall::RegisterFleetSession(request) => self
+                    .apply::<RegisterFleetSessionRpc>(
                         machine,
                         request,
                         |request, loan, machine, inputs, time| {
@@ -319,7 +321,7 @@ where
                                     let mut service = SessionService::in_transaction(loan);
                                     session_reply(
                                         service
-                                            .create(
+                                            .register(
                                                 &machine,
                                                 body,
                                                 &mut context,
@@ -335,20 +337,23 @@ where
                     )
                     .await
                     .map(CentralCallWork::from),
-                CentralCall::BindFleetSession(request) => self
-                    .apply::<BindFleetSessionRpc>(
+                CentralCall::EndedSessionsSince(request) => self
+                    .apply::<EndedSessionsSinceRpc>(
                         machine,
                         request,
-                        |request, loan, machine, inputs, time| {
+                        |request, loan, machine, _inputs, _time| {
                             Box::pin(async move {
                                 dispatch_fallible_central_call(request, |body| async {
-                                    let mut ids = ApplyingIds(inputs.ids.as_ref());
-                                    let mut context = Context {
-                                        now: time,
-                                        ids: &mut ids,
-                                    };
                                     let mut service = SessionService::in_transaction(loan);
-                                    session_reply(service.bind(&machine, body, &mut context).await)
+                                    session_reply(
+                                        service
+                                            .ended_sessions_since(
+                                                &machine,
+                                                body,
+                                                ENDED_SESSIONS_PAGE_BYTES,
+                                            )
+                                            .await,
+                                    )
                                 })
                                 .await
                                 .map(SessionApplySuccess::Answered)

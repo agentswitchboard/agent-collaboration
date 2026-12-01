@@ -16,11 +16,11 @@ use crate::credential_key::{
 };
 use crate::credential_store_lock::CredentialStoreLock;
 use crate::credential_store_lock::CredentialStoreLockMode;
+use crate::data_key_custody::KeychainAccess;
+use crate::data_key_custody::PooledCredentialDataKey;
+use crate::data_key_custody::load_or_create_pooled_credential_data_key;
+use crate::data_key_custody::with_platform_keychain_for_production;
 use crate::file_backend::FileSecretStore;
-use crate::keychain_data_key::KeychainAccess;
-use crate::keychain_data_key::PooledCredentialDataKey;
-use crate::keychain_data_key::load_or_create_pooled_credential_data_key;
-use crate::keychain_data_key::with_platform_keychain_for_production;
 use crate::model::CredentialMigrationFailure;
 use crate::model::SecretKey;
 use crate::model::SecretStoreError;
