@@ -45,6 +45,31 @@ fn a_due_item_without_a_subject_is_corrupt() {
     );
 }
 
+#[test]
+fn publishing_a_due_item_must_change_exactly_one_row() {
+    // Arrange
+    let key = DueItemKey {
+        kind: DueKind::ApprovalRequestExpiry,
+        subject: InstanceKey("guard-witness-item".to_owned()),
+    };
+
+    // Act
+    let writes = plan_due_table_change(
+        &DueTableChange::PublishItem(DueOwnerTiming::at(key, time(HOUR)).unwrap()),
+        time(0),
+    )
+    .unwrap();
+
+    // Assert
+    let [publish] = writes.as_slice() else {
+        panic!("a due item is published with one write");
+    };
+    assert!(
+        publish.expect.admits(1) && !publish.expect.admits(0) && !publish.expect.admits(2),
+        "a due item publication accepts a write that changed no row or several"
+    );
+}
+
 #[tokio::test]
 async fn an_inserted_item_is_not_published_after_an_insert_that_changed_nothing() {
     // Arrange

@@ -832,8 +832,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_tampered::a_person_decision_on_another_organizations_transaction_is_corrupt",
+          "expectedFailureSignal": "a person decision was applied on another organization's transaction"
         }
       ]
     },
@@ -910,8 +910,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_tampered::a_decision_retry_on_another_organizations_transaction_recovers_nothing",
+          "expectedFailureSignal": "a decision retry on another organization's transaction recovered a decision"
         },
         {
           "site": "retry caller and digest",
@@ -1446,8 +1446,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_tampered::a_people_page_with_more_rows_than_its_limit_is_corrupt",
+          "expectedFailureSignal": "a People page with more rows than its limit was built"
         },
         {
           "site": "visible page past cutoff",
@@ -1476,8 +1476,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_tampered::a_people_page_for_another_organization_than_the_transaction_is_empty",
+          "expectedFailureSignal": "a People page was listed for another organization than the transaction's"
         },
         {
           "site": "people page truncation",
@@ -2154,8 +2154,8 @@
           "replace": "            && transaction.execute_approval_statement(statement).await? > 1\n            && false\n",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_tampered::an_approval_time_advance_reporting_two_rows_is_corrupt",
+          "expectedFailureSignal": "an approval time advance that reported two rows was accepted"
         },
         {
           "site": "SQL advance only forward",
@@ -2478,8 +2478,8 @@
           "replace": "AND (approval_row_id IS NULL OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_schema::an_operation_already_tagged_with_its_request_is_not_tagged_again",
+          "expectedFailureSignal": "an operation already tagged with its request was tagged again"
         },
         {
           "site": "tag expects exactly one row",
@@ -2487,9 +2487,9 @@
           "find": "            row_id = row_id.as_str().to_owned(),\n        ),\n        expect: RowExpectation::Exactly(1),",
           "replace": "            row_id = row_id.as_str().to_owned(),\n        ),\n        expect: RowExpectation::Any,",
           "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testTarget": "lib",
+          "testSelector": "approval_store_reads::tests::decision_log::tagging_a_retained_operation_must_change_exactly_one_row",
+          "expectedFailureSignal": "the operation tag accepts a write that changed no row or several"
         }
       ]
     },
@@ -2524,8 +2524,8 @@
           "replace": "CREATE INDEX approval_requests_organization_request",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_schema::an_organization_cannot_hold_one_request_twice",
+          "expectedFailureSignal": "an organization held one request twice"
         },
         {
           "site": "unique destination position",
@@ -2534,8 +2534,8 @@
           "replace": "CREATE INDEX approval_destinations_position",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_schema::a_request_cannot_hold_two_destinations_at_one_position",
+          "expectedFailureSignal": "a request held two destinations at one position"
         },
         {
           "site": "unique session destination",
@@ -2544,8 +2544,8 @@
           "replace": "CREATE INDEX approval_destinations_session",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_schema::a_request_cannot_name_one_parent_session_twice",
+          "expectedFailureSignal": "a request named one parent session twice"
         }
       ]
     },
@@ -2576,8 +2576,8 @@
           "replace": "                } else {\n                    any\n                },",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_due_table::publishing_a_due_item_must_change_exactly_one_row",
+          "expectedFailureSignal": "a due item publication accepts a write that changed no row or several"
         },
         {
           "site": "item is on the grid lane with a subject",
@@ -2612,8 +2612,8 @@
           "replace": "",
           "package": "fleet-engine",
           "testTarget": "lib",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "machine_event_engine::checked_attempts::tests::row_count::an_attempt_write_reporting_another_row_count_is_corrupt",
+          "expectedFailureSignal": "an attempt write that reported another row count was accepted"
         }
       ]
     },
@@ -2712,8 +2712,8 @@
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "DISCOVER",
-          "expectedFailureSignal": "DISCOVER"
+          "testSelector": "guard_witness_tampered::a_people_list_on_another_organizations_transaction_is_empty",
+          "expectedFailureSignal": "a People list was built on another organization's transaction"
         },
         {
           "site": "waiting filter",

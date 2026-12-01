@@ -35,13 +35,31 @@ async fn client_attachment(
     holder: &ApprovalHolderScope,
     client_type: &str,
 ) -> PersonSocketAttachment {
-    let organization = &holder.organization_id;
-    let person = person_id(11);
     fixture.provision_organization().await;
     fixture.alter_fixture(
         "INSERT INTO signin_authorization_floors VALUES ('019ac19f-aa00-7000-8000-00000000a100', 1, 'active', 'fixture-policy', 0, 1, 1);
          INSERT INTO signin_person_authorization_floors VALUES
            ('019ac19f-aa00-7000-8000-00000000a182', '019ac19f-aa00-7000-8000-00000000a100', '019ac19f-aa00-7000-8000-00000000000b', 1, 'active', 1, 1);").await;
+    socket_attachment(fixture, holder, client_type, &["approval:decide"])
+}
+
+/// The same person's attachment without permission to decide: it can only recover a
+/// retained decision. `person_attachment` must have provisioned the person first.
+pub(super) fn retained_only_attachment(
+    fixture: &NativeApprovalStoreFixture,
+    holder: &ApprovalHolderScope,
+) -> PersonSocketAttachment {
+    socket_attachment(fixture, holder, "web", &[])
+}
+
+fn socket_attachment(
+    fixture: &NativeApprovalStoreFixture,
+    holder: &ApprovalHolderScope,
+    client_type: &str,
+    permissions: &[&str],
+) -> PersonSocketAttachment {
+    let organization = &holder.organization_id;
+    let person = person_id(11);
     let now = fixture.clock.now().unix_millis();
     serde_json::from_value(serde_json::json!({
         "connectionId": "019ac19f-aa00-7000-8000-00000000a190",
@@ -49,7 +67,7 @@ async fn client_attachment(
         "personId": person,
         "sessionId": "019ac19f-aa00-7000-8000-00000000a191",
         "organizationId": organization,
-        "permissions": ["approval:decide"],
+        "permissions": permissions,
         "authorizationSnapshotAtMs": now,
         "authorizationSnapshotValidUntilMs": now + 300_000,
         "personRevision": 1,

@@ -77,11 +77,17 @@ mod guard_witness_routes;
 #[cfg(test)]
 mod guard_witness_runs;
 #[cfg(test)]
+mod guard_witness_schema;
+#[cfg(test)]
 mod guard_witness_session;
+#[cfg(test)]
+mod guard_witness_tampered;
 #[cfg(test)]
 mod guard_witness_time;
 #[cfg(test)]
 mod native_session_approval_fixture;
+#[cfg(test)]
+mod tampered_loan;
 #[cfg(test)]
 mod unproven_call_lifecycle;
 
