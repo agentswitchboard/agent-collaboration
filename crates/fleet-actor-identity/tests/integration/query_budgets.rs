@@ -124,8 +124,16 @@ fn sqlite_loop_visits(shell: &OsString, database: &Path, sql: &str, bindings: &[
     visits.into_iter().sum()
 }
 
+/// Rows SQLite visits for one live ordinary session's facts: its session row
+/// by primary key (1), the enrollment and its machine (2), and the workspace
+/// standing's constant row, directory row and allowance (3).
+const LIVE_ORDINARY_FACTS_ROWS: u64 = 6;
+/// A live delegate's facts add its delegate row and its parent's session row.
+const LIVE_DELEGATE_FACTS_ROWS: u64 = LIVE_ORDINARY_FACTS_ROWS + 2;
+
 #[tokio::test]
 async fn service_dispatches_bounded_reads_at_twenty_and_ten_thousand_rows() {
+    let mut counts_by_size = Vec::new();
     for size in [20_i64, 10_000] {
         let mut store = SessionStoreFixture::new().await;
         let mut connection = store.open().await;
@@ -173,14 +181,18 @@ async fn service_dispatches_bounded_reads_at_twenty_and_ten_thousand_rows() {
                 .unwrap(),
         );
 
-        // A live session also reads its workspace's directory row and allowance.
+        // One facts call: a live session also reads its workspace's directory
+        // row and allowance, and a delegate its recorded parent.
         let sample = BudgetSample::begin(&store);
         assert!(
             matches!(store.facts(&delegate).await, SessionAvailability::Live(LiveSessionFacts::Delegate { parent: recorded })
             if recorded.session_id == parent)
         );
         let live_delegate = sample.count(&store, false).await;
-        assert!(live_delegate <= 10);
+        assert!(
+            live_delegate <= LIVE_DELEGATE_FACTS_ROWS,
+            "{size} sessions: live delegate facts visited {live_delegate} rows, expected <= {LIVE_DELEGATE_FACTS_ROWS}"
+        );
 
         let sample = BudgetSample::begin(&store);
         assert_eq!(
@@ -188,7 +200,10 @@ async fn service_dispatches_bounded_reads_at_twenty_and_ten_thousand_rows() {
             SessionAvailability::Live(LiveSessionFacts::Owner)
         );
         let live = sample.count(&store, false).await;
-        assert!(live <= 8);
+        assert!(
+            live <= LIVE_ORDINARY_FACTS_ROWS,
+            "{size} sessions: live ordinary facts visited {live} rows, expected <= {LIVE_ORDINARY_FACTS_ROWS}"
+        );
         store
             .apply(
                 Operation::End(EndFleetSession {
@@ -226,7 +241,27 @@ async fn service_dispatches_bounded_reads_at_twenty_and_ten_thousand_rows() {
         println!(
             "{size} sessions: address found/missing {address_found}/{address_missing}; ordinary admission live/ended/missing {live}/{ended}/{missing}; delegate admission live/ended-enrollment {live_delegate}/{ended_delegate}"
         );
+        counts_by_size.push((
+            size,
+            [
+                address_found,
+                address_missing,
+                live,
+                ended,
+                missing,
+                live_delegate,
+                ended_delegate,
+            ],
+        ));
     }
+    // Every read is keyed: 10,000 sessions visit exactly the rows 20 do.
+    let [(_, twenty), (_, ten_thousand)] = counts_by_size.as_slice() else {
+        panic!("expected one sample per size, got {counts_by_size:?}");
+    };
+    assert_eq!(
+        twenty, ten_thousand,
+        "row visits grew with the table (address found/missing, live/ended/missing, delegate live/ended-enrollment)"
+    );
 }
 
 #[tokio::test]

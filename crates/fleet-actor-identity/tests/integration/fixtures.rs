@@ -358,8 +358,26 @@ impl SessionStoreFixture {
         }
     }
 
+    /// One `session_facts` call in its own transaction, as a host makes it;
+    /// the query budgets measure exactly this call's reads.
     pub async fn facts(&self, session_id: &CentralSessionId) -> SessionAvailability {
-        self.checked_facts(session_id).await.unwrap().1
+        let store = self.open_tokio_store().await;
+        let result = store
+            .run_transaction(async |connection| {
+                let mut lent = SqliteTransaction {
+                    connection,
+                    organization: &self.organization,
+                    reads: self.reads.clone(),
+                };
+                let facts = SessionService::in_transaction(&mut lent)
+                    .session_facts(&self.caller, session_id)
+                    .await?;
+                Ok(ControlFlow::<std::convert::Infallible, _>::Continue(facts))
+            })
+            .await;
+        store.close().await;
+        let ControlFlow::Continue(facts) = result.unwrap();
+        facts
     }
 
     pub async fn checked_facts(
