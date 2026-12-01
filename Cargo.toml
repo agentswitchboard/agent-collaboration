@@ -109,7 +109,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.177"
+version = "0.1.178"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false

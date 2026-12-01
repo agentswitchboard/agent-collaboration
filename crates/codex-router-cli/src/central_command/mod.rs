@@ -73,8 +73,8 @@ pub(crate) async fn run_central_command(
     match command {
         CentralCommand::Help(help) => stdout.write_all(help.as_bytes())?,
         CentralCommand::Login(arguments) => {
-            let target = arguments.resolve_target()?;
-            workspace_directory::login(&target, stdout).await?;
+            let target = arguments.fleet.resolve_target()?;
+            workspace_directory::login(&target, &arguments, stdout).await?;
         }
         CentralCommand::Workspaces(arguments) => {
             let target = arguments.fleet.resolve_target()?;

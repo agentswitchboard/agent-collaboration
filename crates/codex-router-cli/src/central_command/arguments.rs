@@ -14,7 +14,7 @@ use std::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CentralCommand {
     Serve(ServeArguments),
-    Login(FleetTargetArguments),
+    Login(LoginArguments),
     Workspaces(WorkspacesListArguments),
     Workspace(WorkspaceCommand),
     Approvals(ApprovalCommand),
@@ -55,7 +55,7 @@ enum CentralAction {
     /// Launch the machine link listener and the private sign-in listener.
     Serve(ServeArguments),
     /// Sign in to Central as a person.
-    Login(FleetTargetArguments),
+    Login(LoginArguments),
     /// List the organization’s workspaces through Sign-in.
     Workspaces(WorkspacesListArguments),
     /// Manage organization workspaces through Sign-in.
@@ -116,6 +116,15 @@ pub(super) fn resolve_default_target_in_root(
         preferred,
         fallback,
     })
+}
+
+#[derive(Args, Clone, Debug, Eq, PartialEq)]
+pub(crate) struct LoginArguments {
+    #[command(flatten)]
+    pub fleet: FleetTargetArguments,
+    /// Print the sign-in address without automatically opening a browser.
+    #[arg(long)]
+    pub no_browser: bool,
 }
 
 #[derive(Args, Clone, Debug, Eq, PartialEq)]

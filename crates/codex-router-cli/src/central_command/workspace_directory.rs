@@ -11,7 +11,7 @@ use central_person_link_client::{
 
 use super::{
     CentralCommandError,
-    arguments::{WorkspaceCreateArguments, WorkspacesListArguments},
+    arguments::{LoginArguments, WorkspaceCreateArguments, WorkspacesListArguments},
 };
 #[cfg(not(target_os = "macos"))]
 use central_person_link_client::FleetCredentialError;
@@ -37,24 +37,97 @@ impl WorkspaceCreateExit {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) async fn login(
-    target: &Path,
-    stdout: &mut (impl Write + Send),
-) -> Result<(), CentralCommandError> {
-    build_person_client(
-        target,
-        std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
-    )
-    .await?
-    .login(|address| {
+fn open_browser_address(address: &str) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+
+    Command::new("/usr/bin/open")
+        .arg(address)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn present_login_address(
+    address: &str,
+    no_browser: bool,
+    open_browser: impl FnOnce(&str) -> std::io::Result<()>,
+    stdout: &mut impl Write,
+) -> std::io::Result<()> {
+    let browser_opened = if no_browser {
+        false
+    } else {
+        match open_browser(address) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::debug!(
+                    %error,
+                    "failed to open browser automatically for Central sign-in; falling back to manual URL"
+                );
+                false
+            }
+        }
+    };
+    if browser_opened {
+        writeln!(stdout, "Opening your browser to sign in...")?;
+        writeln!(stdout, "If it did not open, visit:")?;
+        writeln!(stdout, "{address}")?;
+    } else {
         writeln!(stdout, "Open this address in your browser to sign in:")?;
         writeln!(stdout, "{address}")?;
-        stdout.flush()
-    })
-    .await?;
+    }
+    writeln!(stdout, "Waiting for sign-in callback...")?;
+    stdout.flush()
+}
+
+#[cfg(any(target_os = "macos", test))]
+trait PersonLoginSession {
+    async fn login(
+        &mut self,
+        show_address: impl FnOnce(&str) -> std::io::Result<()>,
+    ) -> Result<(), CentralCommandError>;
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl PersonLoginSession for PersonLinkClient {
+    async fn login(
+        &mut self,
+        show_address: impl FnOnce(&str) -> std::io::Result<()>,
+    ) -> Result<(), CentralCommandError> {
+        self.login(|address| show_address(address.as_str())).await?;
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+async fn login_with_session(
+    arguments: &LoginArguments,
+    session: &mut impl PersonLoginSession,
+    open_browser: impl FnOnce(&str) -> std::io::Result<()>,
+    stdout: &mut impl Write,
+) -> Result<(), CentralCommandError> {
+    session
+        .login(|address| present_login_address(address, arguments.no_browser, open_browser, stdout))
+        .await?;
     writeln!(stdout, "Central login saved.")?;
     stdout.flush()?;
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) async fn login(
+    target: &Path,
+    arguments: &LoginArguments,
+    stdout: &mut (impl Write + Send),
+) -> Result<(), CentralCommandError> {
+    let mut client = build_person_client(
+        target,
+        std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
+    )
+    .await?;
+    login_with_session(arguments, &mut client, open_browser_address, stdout).await
 }
 
 #[cfg(target_os = "macos")]
@@ -212,6 +285,7 @@ fn workspace_refusal_text(reason: CreateOrganizationWorkspaceRefusal) -> String 
 #[cfg(not(target_os = "macos"))]
 pub(super) async fn login(
     _target: &Path,
+    _arguments: &LoginArguments,
     _stdout: &mut (impl Write + Send),
 ) -> Result<(), CentralCommandError> {
     std::future::ready(Err(central_person_link_client::FleetLoginError::from(
