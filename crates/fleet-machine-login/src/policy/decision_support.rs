@@ -24,9 +24,9 @@ pub(crate) fn idle_limit_reached(time: DecisionTime, last_grant_at: UnixSeconds)
     time.seconds().0.saturating_sub(last_grant_at.0) >= IDLE_EXPIRY_SECONDS
 }
 
-/// The audit key of one allowance change: an operation that repeats reads its
-/// first record back under this same key.
-pub(crate) fn allowance_change_request_id(
+/// The audit key of one change in an operation that may change several pairs,
+/// such as an enrollment or a revocation: each workspace gets its own key.
+fn batch_allowance_request_id(
     originating: &str,
     workspace_id: &message_board::WorkspaceId,
 ) -> Result<ChangeRequestId, StoreFailure> {
@@ -34,6 +34,14 @@ pub(crate) fn allowance_change_request_id(
         "{originating}:{MACHINE_ALLOWANCE_CHANGE_KIND}:{}",
         workspace_id.as_str()
     ))
+}
+
+/// The audit key of a person's single allowance change. It names only the
+/// operation, so the operation can record one allowance change in total.
+pub(crate) fn person_allowance_request_id(
+    originating: &str,
+) -> Result<ChangeRequestId, StoreFailure> {
+    ChangeRequestId::try_from(format!("{originating}:{MACHINE_ALLOWANCE_CHANGE_KIND}"))
 }
 
 pub(super) struct DecisionIds<'a>(pub &'a dyn IdSource);
@@ -77,9 +85,29 @@ impl DecisionIds<'_> {
         state: MachineAllowanceState,
         time: DecisionTime,
     ) -> Result<MachineAllowanceChange, StoreFailure> {
+        self.keyed_allowance_change(
+            batch_allowance_request_id(originating, workspace_id)?,
+            origin,
+            machine_id,
+            workspace_id,
+            state,
+            time,
+        )
+    }
+
+    /// One allowance change recorded under `request_id`.
+    pub(super) fn keyed_allowance_change(
+        &self,
+        request_id: ChangeRequestId,
+        origin: &OrganizationChangeOrigin,
+        machine_id: &workspace_ids::MachineId,
+        workspace_id: &message_board::WorkspaceId,
+        state: MachineAllowanceState,
+        time: DecisionTime,
+    ) -> Result<MachineAllowanceChange, StoreFailure> {
         Ok(MachineAllowanceChange {
             id: self.next()?,
-            request_id: allowance_change_request_id(originating, workspace_id)?,
+            request_id,
             origin: origin.clone(),
             machine_id: machine_id.clone(),
             workspace_id: workspace_id.as_str().parse().map_err(|_| {

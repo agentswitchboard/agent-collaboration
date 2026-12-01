@@ -5,7 +5,7 @@
 //! recorded under this operation, then commits the returned changes in one
 //! guarded batch with the person's authorization floors.
 use super::allowance_transitions::{AllowanceEvent, allowance_effect};
-use super::decision_support::{DecisionIds, DecisionTime};
+use super::decision_support::{DecisionIds, DecisionTime, person_allowance_request_id};
 use super::enrollment_records::{
     AllowanceInputs, Decided, EnrollmentChange, EnrollmentFacts, MachineState,
 };
@@ -15,7 +15,7 @@ use fleet_runtime_ports::{IdSource, workspace_decode_error::corrupt};
 use fleet_signin::{
     FleetPermission,
     organization_change::{
-        MachineAllowanceChange, MachineAllowanceState, OrganizationChangeOrigin,
+        MachineAllowanceState, OrganizationChangeOrigin, StoredOrganizationChange,
     },
 };
 use message_board::{WorkspaceId, WorkspaceState};
@@ -48,15 +48,9 @@ pub struct WorkspaceAllowanceFacts<'facts> {
     /// The workspace's directory state; `None` when the organization has no
     /// such workspace.
     pub workspace: Option<WorkspaceState>,
-    /// The allowance change already recorded under this operation's request id.
-    pub prior: Option<PriorAllowanceChange>,
-}
-
-/// A change already recorded under the request id this operation would use.
-pub enum PriorAllowanceChange {
-    Allowance(MachineAllowanceChange),
-    /// Another kind of change holds the id: this operation id is spent.
-    OtherKind,
+    /// Changes already recorded under this operation id, of any kind, for any
+    /// machine or workspace. Two are enough to tell a replay from a conflict.
+    pub recorded: &'facts [StoredOrganizationChange],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -96,10 +90,15 @@ pub fn decide_workspace_allowance(
         person_id: request.person.as_str().to_owned(),
         permission_checked: workspace_allowance_permission(request.state).to_owned(),
     };
+    let request_id = person_allowance_request_id(request.operation)?;
     // A repeat of this operation answers its first result without writing.
-    match &facts.prior {
-        Some(PriorAllowanceChange::Allowance(change))
-            if &change.machine_id == request.machine_id
+    // Any other change under the operation id, whatever its kind, machine,
+    // workspace or state, means the id is spent.
+    match facts.recorded {
+        [] => {}
+        [StoredOrganizationChange::MachineAllowanceChanged(change)]
+            if change.request_id == request_id
+                && &change.machine_id == request.machine_id
                 && change.workspace_id.as_str() == request.workspace_id.as_str()
                 && change.state == request.state
                 && change.origin == origin =>
@@ -109,8 +108,7 @@ pub fn decide_workspace_allowance(
                 updated_at_ms: change.created_at_millis.0,
             }));
         }
-        Some(_) => return Ok(Decided::unchanged(Refused(Refusal::Conflict))),
-        None => {}
+        [_, ..] => return Ok(Decided::unchanged(Refused(Refusal::Conflict))),
     }
     let Some(machine) = &facts.enrollment.machine else {
         return Ok(Decided::unchanged(Refused(Refusal::MachineNotFound)));
@@ -155,8 +153,8 @@ pub fn decide_workspace_allowance(
             updated_at_ms: observed.map_or(time.now_ms, |pair| pair.updated_at_ms),
         }));
     };
-    let record = DecisionIds(ids).record_allowance_change(
-        request.operation,
+    let record = DecisionIds(ids).keyed_allowance_change(
+        request_id,
         &origin,
         &machine.machine_id,
         request.workspace_id,

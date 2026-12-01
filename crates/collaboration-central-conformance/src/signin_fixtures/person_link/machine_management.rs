@@ -5,34 +5,30 @@
 //! through the private sign-in entry, and each answer is compared with the
 //! exact wire JSON the Switchboard UI decodes.
 
-use super::super::{NOW_SECONDS, OWNER, Person, fresh_request_id};
+use super::super::{NOW_SECONDS, OWNER, fresh_request_id};
 use super::create_workspace::{create, expect_created};
 use super::edge_host::{PersonLinkEdgeHost, install_owner_floors};
+use super::machine_link_admission::{
+    MachineLink,
+    WorkspaceAdmission::{Admitted, NotAllowed},
+};
+use super::machine_management_fixture::{
+    ALLOW, FIRST_MACHINE, LIST_CALL, PERSON_ALLOWANCE_CHANGES, SECOND_MACHINE, SET_CALL,
+    STORED_PAIRS, WITHDRAW, WORKSPACE_NAME, allowance, applied, change, enroll, expect_list,
+    expect_rows, machine_view, manager, open, refused, set_call,
+};
 use super::machine_revocation::revoke;
 use super::organization_reads::{answered, call_reply, expect_call};
-use super::{dial, person_link_bearer};
 use crate::ConformanceResult as Result;
 use central_link_protocol::person_link_rpc::RevokeOrganizationMachineEnrollmentResult;
 use reqwest_websocket::WebSocket;
 use serde_json::{Value, json};
 
-const LIST_CALL: &str = "listOrganizationMachines";
-const SET_CALL: &str = "setMachineWorkspaceAllowance";
 const RECORDS_CALL: &str = "readOrganizationChangeRecords";
-const WORKSPACE_NAME: &str = "Machine management workspace";
-const FIRST_MACHINE: &str = "019f0000-0000-7000-8000-00000000fa01";
-const SECOND_MACHINE: &str = "019f0000-0000-7000-8000-00000000fa02";
+const OTHER_WORKSPACE_NAME: &str = "Machine management second workspace";
 const THIRD_MACHINE: &str = "019f0000-0000-7000-8000-00000000fa03";
 const UNKNOWN_MACHINE: &str = "019f0000-0000-7000-8000-00000000fa0f";
 const UNKNOWN_WORKSPACE: &str = "019f0000-0000-7000-8000-00000000fa1f";
-const ALLOW: &str = "workspaceAdmin:allowMachine";
-const WITHDRAW: &str = "workspaceAdmin:withdrawMachine";
-const NOW_MILLIS: i64 = NOW_SECONDS * 1000;
-
-/// The allowance changes a person made, oldest operation first.
-const PERSON_ALLOWANCE_CHANGES: &str = "SELECT json_array(request_id,target_id,workspace_id,allowance_state,actor_person_id,permission_checked) FROM signin_change_records WHERE kind='machineAllowanceChanged' AND permission_checked IN ('workspaceAdmin:allowMachine','workspaceAdmin:withdrawMachine') ORDER BY request_id";
-/// Every stored pair, which machine admission reads.
-const STORED_PAIRS: &str = "SELECT json_array(machine_id,workspace_id,state) FROM login_machine_allowances ORDER BY machine_id,workspace_id";
 
 #[derive(Clone, Copy, Debug)]
 pub enum MachineManagementCase {
@@ -41,7 +37,8 @@ pub enum MachineManagementCase {
     ListsPagesAndFilters,
     /// A person without `organization:view` cannot list machines.
     ListRefusedWithoutView,
-    /// Allow, replay, a conflicting reuse, withdraw and allow again.
+    /// Allow, replay, reuses of the operation id that conflict, withdraw and
+    /// allow again, with the machine's own link admitted or refused after each.
     AllowWithdrawReallow,
     RefusedWithoutPermission,
     RefusedWithoutSecondFactor,
@@ -104,9 +101,9 @@ async fn check_list_pages(
     workspace: &str,
 ) -> Result<()> {
     let organization = host.organization();
-    let first = enroll(host, FIRST_MACHINE, &[workspace]).await?;
-    let second = enroll(host, SECOND_MACHINE, &[]).await?;
-    let third = enroll(host, THIRD_MACHINE, &[]).await?;
+    let first = enroll(host, FIRST_MACHINE, &[workspace]).await?.enrollment;
+    let second = enroll(host, SECOND_MACHINE, &[]).await?.enrollment;
+    let third = enroll(host, THIRD_MACHINE, &[]).await?.enrollment;
     let revoked = revoke(
         socket,
         organization,
@@ -176,7 +173,33 @@ async fn check_allow_withdraw_reallow(
     workspace: &str,
 ) -> Result<()> {
     let organization = host.organization();
-    let enrollment = enroll(host, FIRST_MACHINE, &[]).await?;
+    let first = enroll(host, FIRST_MACHINE, &[]).await?;
+    let second = enroll(host, SECOND_MACHINE, &[]).await?.enrollment;
+    let other_workspace = fresh_request_id(NOW_SECONDS)?;
+    expect_created(
+        &create(
+            socket,
+            organization,
+            &other_workspace,
+            OTHER_WORKSPACE_NAME,
+            30,
+        )
+        .await?,
+        &other_workspace,
+        OTHER_WORKSPACE_NAME,
+    )?;
+    let mut machine = MachineLink::open(
+        host.public_client(),
+        &host.person_url(organization),
+        organization,
+        FIRST_MACHINE,
+        &first.enrollment,
+        first.grant_expires_at,
+    )
+    .await?;
+    machine
+        .expect(workspace, NotAllowed, "before any allowance")
+        .await?;
     let [allow, withdraw, reallow] = [
         fresh_request_id(NOW_SECONDS)?,
         fresh_request_id(NOW_SECONDS)?,
@@ -185,22 +208,41 @@ async fn check_allow_withdraw_reallow(
     let pair = Pair {
         organization,
         workspace,
-        enrollment: &enrollment,
+        enrollment: &first.enrollment,
+        second: machine_view(SECOND_MACHINE, &second, 1, "active", vec![]),
     };
     pair.set(socket, 2, &allow, "active", applied(workspace, "active"))
         .await?;
     pair.expect_admission(host, socket, 3, "active").await?;
+    machine
+        .expect(workspace, Admitted, "after the allowance")
+        .await?;
     // The same operation answers its first result and writes nothing more.
     pair.set(socket, 4, &allow, "active", applied(workspace, "active"))
         .await?;
-    // The same operation id for another change is refused.
+    // The same operation id names one change only: another state, workspace,
+    // machine, or all three at once, is refused and writes nothing.
     pair.set(socket, 5, &allow, "withdrawn", refused("conflict"))
         .await?;
+    for (serial, machine_id, target, state) in [
+        (11, FIRST_MACHINE, other_workspace.as_str(), "active"),
+        (12, SECOND_MACHINE, workspace, "active"),
+        (13, SECOND_MACHINE, other_workspace.as_str(), "withdrawn"),
+    ] {
+        set_call(
+            socket,
+            serial,
+            organization,
+            json!({"operationId":allow,"machineId":machine_id,"workspaceId":target,"state":state}),
+            refused("conflict"),
+        )
+        .await?;
+    }
     expect_rows(
         host,
         PERSON_ALLOWANCE_CHANGES,
         vec![change(&allow, workspace, "active", ALLOW)],
-        "one allowance change after a replay and a conflict",
+        "one allowance change after a replay and four conflicts",
     )
     .await?;
     pair.expect_admission(host, socket, 6, "active").await?;
@@ -213,9 +255,18 @@ async fn check_allow_withdraw_reallow(
     )
     .await?;
     pair.expect_admission(host, socket, 8, "withdrawn").await?;
+    machine
+        .expect(workspace, NotAllowed, "after the withdrawal")
+        .await?;
     pair.set(socket, 9, &reallow, "active", applied(workspace, "active"))
         .await?;
     pair.expect_admission(host, socket, 10, "active").await?;
+    machine
+        .expect(workspace, Admitted, "after the allowance again")
+        .await?;
+    machine
+        .expect(&other_workspace, NotAllowed, "in a workspace never allowed")
+        .await?;
     expect_rows(
         host,
         PERSON_ALLOWANCE_CHANGES,
@@ -230,11 +281,13 @@ async fn check_allow_withdraw_reallow(
     expect_person_audit(socket, organization, workspace).await
 }
 
-/// The first machine's pair for the scenario's workspace.
+/// The first machine's pair for the scenario's workspace; the second machine
+/// stays enrolled with no allowance throughout.
 struct Pair<'scenario> {
     organization: &'scenario str,
     workspace: &'scenario str,
     enrollment: &'scenario str,
+    second: Value,
 }
 
 impl Pair<'_> {
@@ -246,14 +299,13 @@ impl Pair<'_> {
         state: &str,
         expected: Value,
     ) -> Result<()> {
-        expect_call(
+        set_call(
             socket,
             serial,
             self.organization,
-            SET_CALL,
             json!({"operationId":operation,"machineId":FIRST_MACHINE,
                 "workspaceId":self.workspace,"state":state}),
-            answered(self.organization, SET_CALL, expected),
+            expected,
         )
         .await
     }
@@ -283,13 +335,10 @@ impl Pair<'_> {
             socket,
             self.organization,
             serial,
-            json!([machine_view(
-                FIRST_MACHINE,
-                self.enrollment,
-                1,
-                "active",
-                allowed
-            )]),
+            json!([
+                machine_view(FIRST_MACHINE, self.enrollment, 1, "active", allowed),
+                self.second,
+            ]),
         )
         .await
     }
@@ -343,7 +392,7 @@ async fn check_refusal(
     case: MachineManagementCase,
 ) -> Result<()> {
     let organization = host.organization();
-    let enrollment = enroll(host, FIRST_MACHINE, &[]).await?;
+    let enrollment = enroll(host, FIRST_MACHINE, &[]).await?.enrollment;
     let mut actor = manager(organization)?;
     let (machine, target, reason) = match case {
         MachineManagementCase::RefusedWithoutPermission => {
@@ -405,139 +454,4 @@ async fn check_refusal(
     .await?;
     expect_rows(host, PERSON_ALLOWANCE_CHANGES, vec![], "a refused change").await?;
     expect_rows(host, STORED_PAIRS, vec![], "a refused change").await
-}
-
-/// The owner, allowed to manage machines and revoke them.
-fn manager(organization: &str) -> Result<Person> {
-    let mut person = Person::owner(organization, NOW_SECONDS)?;
-    person
-        .permissions
-        .extend([ALLOW, WITHDRAW, "machine:revoke"].map(str::to_owned));
-    Ok(person)
-}
-
-async fn open(host: &impl PersonLinkEdgeHost, person: &Person) -> Result<WebSocket> {
-    dial(
-        host.public_client(),
-        &host.person_url(host.organization()),
-        &person_link_bearer(person, NOW_SECONDS, 100, 140)?,
-    )
-    .await
-}
-
-/// Approves and completes one enrollment through the private sign-in entry,
-/// allowed into `workspaces`; returns its enrollment id.
-async fn enroll(
-    host: &impl PersonLinkEdgeHost,
-    machine: &str,
-    workspaces: &[&str],
-) -> Result<String> {
-    let organization = host.organization();
-    let (status, body) = host
-        .post(
-            "/internal/device-login-decisions",
-            &json!({"organizationId":organization,"approver":OWNER,
-                "permissionChecked":"machine:enroll","requestId":fresh_request_id(NOW_SECONDS)?,
-                "machineId":machine,"label":label(machine),"allowedWorkspaces":workspaces,
-                "approverSecondFactorAt":NOW_SECONDS-60,"codeExpiresAt":NOW_SECONDS+600}),
-        )
-        .await?;
-    let approval: Value = serde_json::from_slice(&body)?;
-    let enrollment = approval
-        .get("enrollmentId")
-        .and_then(Value::as_str)
-        .filter(|_| status == 200 && approval.get("result") == Some(&json!("approved")))
-        .ok_or_else(|| format!("{machine}: enrollment was not approved: {approval}"))?
-        .to_owned();
-    let (status, body) = host
-        .post(
-            "/internal/machine-token-decisions",
-            &json!({"organizationId":organization,"enrollmentId":enrollment,"clientId":enrollment}),
-        )
-        .await?;
-    let grant: Value = serde_json::from_slice(&body)?;
-    if status != 200
-        || grant.get("result") != Some(&json!("grant"))
-        || grant.get("machineId") != Some(&json!(machine))
-    {
-        return Err(format!("{machine}: the enrollment did not complete: {grant}").into());
-    }
-    Ok(enrollment)
-}
-
-fn label(machine: &str) -> String {
-    let suffix: String = machine.chars().skip(machine.chars().count().saturating_sub(2)).collect();
-    format!("Managed machine {suffix}")
-}
-
-fn machine_view(
-    machine: &str,
-    enrollment: &str,
-    generation: u64,
-    state: &str,
-    allowed: Vec<Value>,
-) -> Value {
-    json!({
-        "machineId":machine,"enrollmentId":enrollment,"enrollmentGeneration":generation,
-        "label":label(machine),"state":state,"presence":{"kind":"unknown"},
-        "allowedWorkspaces":allowed,"createdAtMillis":NOW_MILLIS,"updatedAtMillis":NOW_MILLIS,
-    })
-}
-
-fn allowance(workspace: &str, state: &str) -> Value {
-    json!({"workspaceId":workspace,"workspaceName":WORKSPACE_NAME,"state":state,
-        "updatedAtMillis":NOW_MILLIS})
-}
-
-fn applied(workspace: &str, state: &str) -> Value {
-    json!({"result":"applied","allowance":allowance(workspace, state)})
-}
-
-fn refused(kind: &str) -> Value {
-    json!({"result":"refused","reason":{"kind":kind}})
-}
-
-fn change(operation: &str, workspace: &str, state: &str, permission: &str) -> Value {
-    json!([
-        format!("personLink:{operation}:machineAllowanceChanged:{workspace}"),
-        FIRST_MACHINE,
-        workspace,
-        state,
-        OWNER,
-        permission,
-    ])
-}
-
-async fn expect_list(
-    socket: &mut WebSocket,
-    organization: &str,
-    serial: u16,
-    machines: Value,
-) -> Result<()> {
-    expect_call(
-        socket,
-        serial,
-        organization,
-        LIST_CALL,
-        json!({"operationId":fresh_request_id(NOW_SECONDS)?}),
-        answered(
-            organization,
-            LIST_CALL,
-            json!({"machines":machines,"next":null}),
-        ),
-    )
-    .await
-}
-
-async fn expect_rows(
-    host: &impl PersonLinkEdgeHost,
-    sql: &'static str,
-    expected: Vec<Value>,
-    label: &str,
-) -> Result<()> {
-    let rows = host.rows(sql).await?;
-    if rows != expected {
-        return Err(format!("{label}: stored {rows:?}, expected {expected:?}").into());
-    }
-    Ok(())
 }

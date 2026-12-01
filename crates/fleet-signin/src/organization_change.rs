@@ -533,29 +533,30 @@ pub async fn read_machine_supersession(
     }
 }
 
-/// The change recorded under one exact request id, if any. The request id is
-/// unique, so a repeat of an operation finds its first change in one read.
-pub async fn read_change_by_request(
+/// Up to two changes whose request id begins with `originating:`, the
+/// changes one operation recorded, whatever their kind or target. One
+/// indexed range read: an empty result means the operation id is unused.
+pub async fn read_operation_changes(
     host: &impl CentralStore,
-    request_id: &ChangeRequestId,
-) -> Result<Option<StoredOrganizationChange>, StoreFailure> {
+    originating: &str,
+) -> Result<Vec<StoredOrganizationChange>, StoreFailure> {
+    // `;` follows `:`, so this range holds exactly the ids that begin with `originating:`.
+    let first = format!("{originating}:");
+    let past_last = format!("{originating};");
     #[cfg(all(test, not(target_arch = "wasm32")))]
     let _ = sqlx::query_file_as!(
         StoredChangeRow,
-        "src/queries/read_change_by_request.sql",
-        request_id.as_str(),
+        "src/queries/read_operation_changes.sql",
+        &first,
+        &past_last,
     );
     let rows = host
         .read(Statement {
-            sql: include_str!("queries/read_change_by_request.sql"),
-            args: vec![text(request_id.as_str())],
+            sql: include_str!("queries/read_operation_changes.sql"),
+            args: vec![text(first), text(past_last)],
         })
         .await?;
-    match rows.rows.as_slice() {
-        [] => Ok(None),
-        [row] => decode(&rows, row).map(Some),
-        _ => Err(bad_value("signin_change_records.request_id")),
-    }
+    rows.rows.iter().map(|row| decode(&rows, row)).collect()
 }
 
 #[cfg(test)]

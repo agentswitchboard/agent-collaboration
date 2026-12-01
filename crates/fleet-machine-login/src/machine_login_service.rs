@@ -6,8 +6,8 @@ use crate::{
     },
     policy::{
         self, AllowanceInputs, Decided, DecisionTime, EnrollmentChange, EnrollmentFacts,
-        EnrollmentQuery, PriorAllowanceChange, StoredAllowanceState, StoredEnrollmentState,
-        WorkspaceAllowanceAnswer, WorkspaceAllowanceFacts, WorkspaceAllowanceRequest,
+        EnrollmentQuery, StoredAllowanceState, StoredEnrollmentState, WorkspaceAllowanceAnswer,
+        WorkspaceAllowanceFacts, WorkspaceAllowanceRequest,
     },
 };
 use central_storage::{GuardedStatement, StoreFailure};
@@ -18,9 +18,7 @@ use fleet_contracts::{
 };
 use fleet_identity_protocol::{EnrollmentId, OrganizationId};
 use fleet_runtime_ports::{CentralStore, IdSource, workspace_decode_error::corrupt};
-use fleet_signin::organization_change::{
-    MachineAllowanceState, StoredOrganizationChange, read_change_by_request,
-};
+use fleet_signin::organization_change::{MachineAllowanceState, read_operation_changes};
 use workspace_ids::{MachineId, RequestId, WorkspaceId};
 
 /// A person's request to move one machine's pair for one workspace to `state`.
@@ -207,16 +205,9 @@ impl<'turn, Host: CentralStore> MachineLoginService<'turn, Host> {
         time: DecisionTime,
     ) -> Result<MachineLoginPlan<WorkspaceAllowanceAnswer>, StoreFailure> {
         let operation = format!("personLink:{}", request.operation.as_str());
-        let request_id = policy::allowance_change_request_id(&operation, &request.workspace_id)?;
-        let prior =
-            read_change_by_request(self.store, &request_id)
-                .await?
-                .map(|change| match change {
-                    StoredOrganizationChange::MachineAllowanceChanged(change) => {
-                        PriorAllowanceChange::Allowance(change)
-                    }
-                    StoredOrganizationChange::TargetedChange(_) => PriorAllowanceChange::OtherKind,
-                });
+        // The caller holds the organization turn, so nothing records under this
+        // operation id between this read and the commit.
+        let recorded = read_operation_changes(self.store, &operation).await?;
         let mut enrollment = self
             .read_facts(&EnrollmentQuery {
                 machine_id: Some(request.machine_id.clone()),
@@ -250,7 +241,7 @@ impl<'turn, Host: CentralStore> MachineLoginService<'turn, Host> {
             &WorkspaceAllowanceFacts {
                 enrollment: &enrollment,
                 workspace,
-                prior,
+                recorded: &recorded,
             },
             time,
             self.ids,

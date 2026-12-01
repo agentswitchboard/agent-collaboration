@@ -4,25 +4,46 @@ use crate::policy::policy_fixture::{
     machine_id, person, time, workspace,
 };
 use crate::policy::{AllowanceEffect, StoredAllowanceState};
-use fleet_signin::organization_change::ChangeRequestId;
+use fleet_signin::organization_change::{
+    ChangeRequestId, MachineAllowanceChange, OrganizationChangeKind, OrganizationChangeRecord,
+};
 
 const OPERATION: &str = "personLink:018f1111-2222-7000-8000-000000000077";
 
 fn enrolled_facts(pair: Option<StoredAllowanceState>) -> EnrollmentFacts {
+    enrolled_facts_on(50, pair)
+}
+
+fn enrolled_facts_on(workspace_n: u64, pair: Option<StoredAllowanceState>) -> EnrollmentFacts {
     let current = enrolled(60, 2, NOW_S);
     let mut facts = facts(current.clone(), Some(current), 3);
-    facts.allowances =
-        AllowanceInputs::Selected([(workspace(50), pair.map(|state| allowance(50, state)))].into());
+    facts.allowances = AllowanceInputs::Selected(
+        [(
+            workspace(workspace_n),
+            pair.map(|state| allowance(workspace_n, state)),
+        )]
+        .into(),
+    );
     facts
 }
 
 fn decide(
     enrollment: &EnrollmentFacts,
     workspace_state: Option<WorkspaceState>,
-    prior: Option<PriorAllowanceChange>,
+    recorded: &[StoredOrganizationChange],
     state: MachineAllowanceState,
 ) -> Decided<WorkspaceAllowanceAnswer> {
-    let workspace_id = workspace(50);
+    decide_on(50, enrollment, workspace_state, recorded, state)
+}
+
+fn decide_on(
+    workspace_n: u64,
+    enrollment: &EnrollmentFacts,
+    workspace_state: Option<WorkspaceState>,
+    recorded: &[StoredOrganizationChange],
+    state: MachineAllowanceState,
+) -> Decided<WorkspaceAllowanceAnswer> {
+    let workspace_id = workspace(workspace_n);
     let request = WorkspaceAllowanceRequest {
         operation: OPERATION,
         person: &person(),
@@ -33,9 +54,15 @@ fn decide(
     let facts = WorkspaceAllowanceFacts {
         enrollment,
         workspace: workspace_state,
-        prior,
+        recorded,
     };
     decide_workspace_allowance(&request, &facts, time(NOW_MS), &CountingIds::new()).unwrap()
+}
+
+fn conflict() -> Decided<WorkspaceAllowanceAnswer> {
+    Decided::unchanged(WorkspaceAllowanceAnswer::Refused(
+        WorkspaceAllowanceRefusal::Conflict,
+    ))
 }
 
 fn person_origin(state: MachineAllowanceState) -> OrganizationChangeOrigin {
@@ -76,7 +103,7 @@ fn changing_a_pair_writes_one_person_audited_change_at_the_applying_time() {
         let decided = decide(
             &enrolled_facts(observed),
             Some(WorkspaceState::Active),
-            None,
+            &[],
             state,
         );
 
@@ -96,13 +123,10 @@ fn changing_a_pair_writes_one_person_audited_change_at_the_applying_time() {
         assert_eq!(record.workspace_id.as_str(), workspace(50).as_str());
         assert_eq!(record.origin, person_origin(state));
         assert_eq!(record.created_at_millis.0, NOW_MS);
+        // The key names only the operation, never the workspace.
         assert_eq!(
             record.request_id,
-            ChangeRequestId::try_from(format!(
-                "{OPERATION}:machineAllowanceChanged:{}",
-                workspace(50).as_str()
-            ))
-            .unwrap()
+            ChangeRequestId::try_from(format!("{OPERATION}:machineAllowanceChanged")).unwrap()
         );
     }
 }
@@ -130,7 +154,7 @@ fn a_pair_already_in_the_requested_state_writes_nothing_and_reports_its_stored_t
         let decided = decide(
             &enrolled_facts(observed),
             Some(WorkspaceState::Active),
-            None,
+            &[],
             state,
         );
 
@@ -151,11 +175,13 @@ fn a_repeat_of_the_operation_replays_its_first_result_and_a_different_change_con
     let first = decide(
         &enrolled_facts(None),
         Some(WorkspaceState::Active),
-        None,
+        &[],
         MachineAllowanceState::Active,
     );
     let (record, _) = single_change(&first);
-    let recorded = || PriorAllowanceChange::Allowance(record.clone());
+    let recorded = |change: MachineAllowanceChange| {
+        vec![StoredOrganizationChange::MachineAllowanceChanged(change)]
+    };
     let mut other_state = record.clone();
     other_state.state = MachineAllowanceState::Withdrawn;
     let mut other_person = record.clone();
@@ -165,25 +191,48 @@ fn a_repeat_of_the_operation_replays_its_first_result_and_a_different_change_con
     };
     let mut other_machine = record.clone();
     other_machine.machine_id = "018f1111-2222-7000-8000-000000000098".parse().unwrap();
+    // A batch that changed this very pair under the operation id, keyed per workspace.
+    let mut batch_key = record.clone();
+    batch_key.request_id = ChangeRequestId::try_from(format!(
+        "{OPERATION}:machineAllowanceChanged:{}",
+        workspace(50).as_str()
+    ))
+    .unwrap();
+    let revocation = StoredOrganizationChange::TargetedChange(OrganizationChangeRecord {
+        id: "018f1111-2222-7000-8000-000000000097".parse().unwrap(),
+        request_id: ChangeRequestId::try_from(format!(
+            "{OPERATION}:machineRevoked:018f1111-2222-7000-8000-000000000096"
+        ))
+        .unwrap(),
+        kind: OrganizationChangeKind::MachineRevoked,
+        origin: person_origin(MachineAllowanceState::Withdrawn),
+        target_id: "018f1111-2222-7000-8000-000000000096".to_owned(),
+        created_at_millis: record.created_at_millis,
+    });
 
     // Act
     let replay = decide(
         &enrolled_facts(Some(StoredAllowanceState::Active)),
         Some(WorkspaceState::Active),
-        Some(recorded()),
+        &recorded(record.clone()),
         MachineAllowanceState::Active,
     );
     let conflicts = [
-        PriorAllowanceChange::Allowance(other_state),
-        PriorAllowanceChange::Allowance(other_person),
-        PriorAllowanceChange::Allowance(other_machine),
-        PriorAllowanceChange::OtherKind,
+        recorded(other_state),
+        recorded(other_person),
+        recorded(other_machine),
+        recorded(batch_key),
+        vec![revocation.clone()],
+        vec![
+            StoredOrganizationChange::MachineAllowanceChanged(record.clone()),
+            revocation,
+        ],
     ]
-    .map(|prior| {
+    .map(|recorded| {
         decide(
             &enrolled_facts(None),
             Some(WorkspaceState::Active),
-            Some(prior),
+            &recorded,
             MachineAllowanceState::Active,
         )
     });
@@ -197,12 +246,66 @@ fn a_repeat_of_the_operation_replays_its_first_result_and_a_different_change_con
         })
     );
     for decided in conflicts {
-        assert_eq!(
-            decided,
-            Decided::unchanged(WorkspaceAllowanceAnswer::Refused(
-                WorkspaceAllowanceRefusal::Conflict
-            ))
-        );
+        assert_eq!(decided, conflict());
+    }
+}
+
+#[test]
+fn an_operation_id_reused_for_another_workspace_machine_or_state_conflicts_and_writes_nothing() {
+    // Arrange: the operation allowed the fixture machine into workspace 50.
+    let first = decide(
+        &enrolled_facts(None),
+        Some(WorkspaceState::Active),
+        &[],
+        MachineAllowanceState::Active,
+    );
+    let (record, _) = single_change(&first);
+    let recorded = [StoredOrganizationChange::MachineAllowanceChanged(
+        record.clone(),
+    )];
+    let mut other_machine = enrolled_facts(None);
+    let other_id: MachineId = "018f1111-2222-7000-8000-000000000098".parse().unwrap();
+    if let Some(machine) = other_machine.machine.as_mut() {
+        machine.machine_id = other_id.clone();
+    }
+
+    // Act: the same operation id names another workspace, another machine,
+    // another state, and all three at once.
+    let other_workspace = decide_on(
+        51,
+        &enrolled_facts_on(51, None),
+        Some(WorkspaceState::Active),
+        &recorded,
+        MachineAllowanceState::Active,
+    );
+    let other_state = decide(
+        &enrolled_facts(Some(StoredAllowanceState::Active)),
+        Some(WorkspaceState::Active),
+        &recorded,
+        MachineAllowanceState::Withdrawn,
+    );
+    let workspace_id = workspace(51);
+    let all_three = decide_workspace_allowance(
+        &WorkspaceAllowanceRequest {
+            operation: OPERATION,
+            person: &person(),
+            machine_id: &other_id,
+            workspace_id: &workspace_id,
+            state: MachineAllowanceState::Withdrawn,
+        },
+        &WorkspaceAllowanceFacts {
+            enrollment: &other_machine,
+            workspace: Some(WorkspaceState::Active),
+            recorded: &recorded,
+        },
+        time(NOW_MS),
+        &CountingIds::new(),
+    )
+    .unwrap();
+
+    // Assert: each is refused before any id is minted or change planned.
+    for decided in [other_workspace, other_state, all_three] {
+        assert_eq!(decided, conflict());
     }
 }
 
@@ -244,7 +347,7 @@ fn missing_revoked_or_never_enrolled_machines_and_unusable_workspaces_are_refuse
             MachineAllowanceState::Withdrawn,
         ] {
             assert_eq!(
-                decide(facts, workspace_state, None, state),
+                decide(facts, workspace_state, &[], state),
                 Decided::unchanged(WorkspaceAllowanceAnswer::Refused(refusal))
             );
         }
@@ -254,7 +357,7 @@ fn missing_revoked_or_never_enrolled_machines_and_unusable_workspaces_are_refuse
         MachineAllowanceState::Withdrawn,
     ] {
         assert_eq!(
-            decide(&enrolled, None, None, state),
+            decide(&enrolled, None, &[], state),
             Decided::unchanged(WorkspaceAllowanceAnswer::Refused(
                 WorkspaceAllowanceRefusal::WorkspaceNotFound
             ))
@@ -265,7 +368,7 @@ fn missing_revoked_or_never_enrolled_machines_and_unusable_workspaces_are_refuse
             decide(
                 &enrolled,
                 Some(workspace_state),
-                None,
+                &[],
                 MachineAllowanceState::Active
             ),
             Decided::unchanged(WorkspaceAllowanceAnswer::Refused(
@@ -285,7 +388,7 @@ fn a_machine_can_still_be_withdrawn_from_a_workspace_being_archived() {
         let decided = decide(
             &facts,
             Some(workspace_state),
-            None,
+            &[],
             MachineAllowanceState::Withdrawn,
         );
 

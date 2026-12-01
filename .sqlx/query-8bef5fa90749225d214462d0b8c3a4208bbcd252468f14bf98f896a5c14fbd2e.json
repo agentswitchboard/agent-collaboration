@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, request_id, kind, origin, actor_person_id, permission_checked, target_id,\n       created_at, workspace_id, allowance_state\nFROM signin_change_records\nWHERE request_id = ?1\nLIMIT 2\n",
+  "query": "SELECT id, request_id, kind, origin, actor_person_id, permission_checked, target_id, created_at, workspace_id, allowance_state\nFROM signin_change_records\nWHERE request_id >= ?1 AND request_id < ?2\nORDER BY request_id\nLIMIT 2\n",
   "describe": {
     "columns": [
       {
@@ -115,7 +115,7 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
       false,
@@ -130,5 +130,5 @@
       true
     ]
   },
-  "hash": "f8654023c3ae33f7fd618cf880b056d6d22fc2c658789681dbf511fbd6b4d559"
+  "hash": "8bef5fa90749225d214462d0b8c3a4208bbcd252468f14bf98f896a5c14fbd2e"
 }
