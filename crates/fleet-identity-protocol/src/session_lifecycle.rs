@@ -19,8 +19,8 @@ pub struct RegisterFleetSession {
     /// The id the agent gave its session; with the link's machine it is the
     /// session's address for ever.
     pub agent_session_id: SessionId,
-    /// Always present on the wire. Required for an ordinary session; a
-    /// delegate sent `null` works in its parent's workspace.
+    /// Required for an ordinary session; a delegate that names none (omitted
+    /// or `null`) works in its parent's workspace.
     pub workspace_id: Option<WorkspaceId>,
     pub agent_program: HarnessKind,
     pub session_kind: SessionKind,
@@ -38,7 +38,7 @@ impl<'de> Deserialize<'de> for RegisterFleetSession {
         )]
         struct RegisterFields {
             agent_session_id: SessionId,
-            #[serde(deserialize_with = "Option::deserialize")]
+            #[serde(default)]
             workspace_id: Option<WorkspaceId>,
             #[serde(deserialize_with = "deserialize_agent_program")]
             agent_program: HarnessKind,

@@ -391,6 +391,28 @@ fn assert_rejects_open_envelope(
 }
 
 #[test]
+fn a_register_frame_reads_an_omitted_or_null_workspace_as_none() {
+    let mut body = json!({"agentSessionId":"agent-session","workspaceId":null,
+        "creator":{"kind":"routerOperator"},"agentProgram":"codex",
+        "sessionKind":{"kind":"ordinary"},"mode":{"kind":"initial"}});
+    let null = body.clone();
+    body.as_object_mut().unwrap().remove("workspaceId");
+    for body in [null, body] {
+        let wire = json!({"kind":"callCentral","correlationId":CORRELATION,
+            "request":{"call":"registerFleetSession","envelope":{"target":CORRELATION,"body":body}}});
+        let Ok(LinkFrame::Data(DataFrame::CallCentral { request, .. })) =
+            decode_text(&wire.to_string(), FrameDirection::ToCentral)
+        else {
+            panic!("the register frame must decode: {wire}");
+        };
+        let CentralCall::RegisterFleetSession(request) = *request else {
+            panic!("the frame must carry registerFleetSession");
+        };
+        assert_eq!(request.body.workspace_id, None);
+    }
+}
+
+#[test]
 fn the_link_registers_session_and_approval_calls_in_their_respective_directions() {
     use crate::{
         CentralLinkRpc, MacLinkRpc,

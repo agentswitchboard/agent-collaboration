@@ -89,15 +89,19 @@ fn register_requests_cover_both_kinds_modes_creators_and_workspace_choices() {
 }
 
 #[test]
-fn register_names_its_workspace_explicitly_even_when_null() {
-    let mut missing = register(
+fn register_reads_an_omitted_or_null_workspace_as_none() {
+    let null = register(
         json!({"kind":"routerOperator"}),
         json!({"kind":"ordinary"}),
         Value::Null,
         "initial",
     );
-    missing.as_object_mut().unwrap().remove("workspaceId");
-    assert_rejected::<RegisterFleetSession>(&missing);
+    let mut omitted = null.clone();
+    omitted.as_object_mut().unwrap().remove("workspaceId");
+    for request in [null, omitted] {
+        let decoded: RegisterFleetSession = serde_json::from_value(request).unwrap();
+        assert_eq!(decoded.workspace_id, None);
+    }
 }
 
 #[test]
@@ -380,8 +384,9 @@ fn visit_record_negatives<T: DeserializeOwned>(root: &Value, pointer: &str) {
     permute(&mut positional, 0, &mut check_array);
 
     for field in fields.keys() {
-        // `after` and `limit` of an ended-since question may be left out.
-        if matches!(field.as_str(), "after" | "limit") {
+        // `after` and `limit` of an ended-since question and a register's
+        // `workspaceId` may be left out.
+        if matches!(field.as_str(), "after" | "limit" | "workspaceId") {
             continue;
         }
         let mut missing = fields.clone();
