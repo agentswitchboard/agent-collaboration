@@ -53,6 +53,8 @@ mod guard_witness_compare_and_set;
 #[cfg(test)]
 mod guard_witness_delivery;
 #[cfg(test)]
+mod guard_witness_delivery_table;
+#[cfg(test)]
 mod guard_witness_destinations;
 #[cfg(test)]
 mod guard_witness_due;

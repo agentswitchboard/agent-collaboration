@@ -888,14 +888,34 @@
       "title": "received delivery states",
       "removals": [
         {
-          "site": "received becomes received by holder",
+          "site": "received on an owed ending",
           "file": "crates/approval-request-protocol/src/holder_requests.rs",
-          "find": "                Delivery::ReceivedByHolder {},\n            ) => Delivery::ReceivedByHolder {},\n            (Self::NotHeld {}",
-          "replace": "                Delivery::ReceivedByHolder {},\n            ) => current,\n            (Self::NotHeld {}",
+          "find": "        match (self, current) {\n            (\n                Self::Received {},\n",
+          "replace": "        match (self, current) {\n            (Self::Received {}, Delivery::Owed {}) => current,\n            (\n                Self::Received {},\n",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "delivery::holder_delivery_settles_only_on_exact_received_or_authoritative_not_held",
-          "expectedFailureSignal": "delivery.rs:113:5"
+          "testSelector": "guard_witness_delivery_table::a_received_reply_on_an_owed_ending_marks_it_received",
+          "expectedFailureSignal": "a received reply left an owed ending unreceived"
+        },
+        {
+          "site": "received on a closed delivery",
+          "file": "crates/approval-request-protocol/src/holder_requests.rs",
+          "find": "        match (self, current) {\n            (\n                Self::Received {},\n",
+          "replace": "        match (self, current) {\n            (Self::Received {}, Delivery::ClosedWithoutReceipt {}) => current,\n            (\n                Self::Received {},\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_delivery_table::a_received_reply_on_a_closed_delivery_marks_it_received",
+          "expectedFailureSignal": "a received reply left a closed delivery unreceived"
+        },
+        {
+          "site": "a received delivery stays received",
+          "file": "crates/approval-request-protocol/src/holder_requests.rs",
+          "find": "        match (self, current) {\n            (\n                Self::Received {},\n",
+          "replace": "        match (self, current) {\n            (\n                Self::StopOwed {} | Self::NotHeld {} | Self::HolderNotReady {} | Self::EndingDiffers {},\n                Delivery::ReceivedByHolder {},\n            ) => Delivery::ClosedWithoutReceipt {},\n            (\n                Self::Received {},\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_delivery_table::a_later_reply_never_takes_a_received_delivery_back",
+          "expectedFailureSignal": "reply took a received delivery back"
         }
       ]
     },
@@ -920,14 +940,34 @@
       "title": "stop owed not ready and differs states",
       "removals": [
         {
-          "site": "owed stays owed",
+          "site": "stop owed keeps an owed ending",
           "file": "crates/approval-request-protocol/src/holder_requests.rs",
-          "find": "                Self::StopOwed {} | Self::HolderNotReady {} | Self::EndingDiffers {},\n                Delivery::Owed {},\n            ) => Delivery::Owed {},",
-          "replace": "                Self::StopOwed {} | Self::HolderNotReady {} | Self::EndingDiffers {},\n                Delivery::Owed {},\n            ) => Delivery::ClosedWithoutReceipt {},",
+          "find": "        match (self, current) {\n            (\n                Self::Received {},\n",
+          "replace": "        match (self, current) {\n            (Self::StopOwed {}, Delivery::Owed {}) => Delivery::ClosedWithoutReceipt {},\n            (\n                Self::Received {},\n",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "delivery::holder_delivery_settles_only_on_exact_received_or_authoritative_not_held",
-          "expectedFailureSignal": "delivery.rs:87:9"
+          "testSelector": "guard_witness_delivery_table::a_stop_owed_reply_keeps_an_owed_ending_owed",
+          "expectedFailureSignal": "a stop-owed reply settled an owed ending"
+        },
+        {
+          "site": "holder not ready keeps an owed ending",
+          "file": "crates/approval-request-protocol/src/holder_requests.rs",
+          "find": "        match (self, current) {\n            (\n                Self::Received {},\n",
+          "replace": "        match (self, current) {\n            (Self::HolderNotReady {}, Delivery::Owed {}) => Delivery::ClosedWithoutReceipt {},\n            (\n                Self::Received {},\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_delivery_table::a_holder_not_ready_reply_keeps_an_owed_ending_owed",
+          "expectedFailureSignal": "a holder-not-ready reply settled an owed ending"
+        },
+        {
+          "site": "ending differs keeps an owed ending",
+          "file": "crates/approval-request-protocol/src/holder_requests.rs",
+          "find": "        match (self, current) {\n            (\n                Self::Received {},\n",
+          "replace": "        match (self, current) {\n            (Self::EndingDiffers {}, Delivery::Owed {}) => Delivery::ClosedWithoutReceipt {},\n            (\n                Self::Received {},\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_delivery_table::an_ending_differs_reply_keeps_an_owed_ending_owed",
+          "expectedFailureSignal": "an ending-differs reply settled an owed ending"
         }
       ]
     },
