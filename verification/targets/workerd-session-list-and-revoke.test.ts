@@ -391,6 +391,12 @@ test("Workerd list_sessions enforces 30d window, ties, concurrent registers, cur
     ).reply,
   );
   assert.ok(allPage.sessions.some((row) => row.sessionId === seeded.oldId));
+  for (const registeredId of seeded.preWalkIds) {
+    assert.ok(
+      allPage.sessions.some((row) => row.sessionId === registeredId),
+      `registered session ${registeredId} missing from the all list`,
+    );
+  }
 
   await command(
     object,
@@ -403,6 +409,17 @@ test("Workerd list_sessions enforces 30d window, ties, concurrent registers, cur
         now: fixtureTime + 2_000,
       })
     ).reply,
+  );
+  // Presence first, so the state loop below cannot pass over an empty or shrunken list.
+  for (const registeredId of seeded.preWalkIds) {
+    assert.ok(
+      afterReplace.sessions.some((row) => row.sessionId === registeredId),
+      `pre-revocation session ${registeredId} missing after the enrollment was replaced`,
+    );
+  }
+  assert.ok(
+    afterReplace.sessions.some((row) => row.address.machineId === machineId),
+    "the replaced machine must still list its ended sessions",
   );
   for (const row of afterReplace.sessions) {
     assert.deepEqual(

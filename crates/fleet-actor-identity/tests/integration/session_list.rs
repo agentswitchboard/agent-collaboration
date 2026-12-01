@@ -226,6 +226,15 @@ async fn list_sessions_enforces_window_cursor_ties_concurrent_registers_delegate
         .unwrap();
     assert!(all_page.next_cursor.is_none());
     assert!(all_page.sessions.iter().any(|s| s.session_id == old_id));
+    for registered in &pre_walk_expected {
+        assert!(
+            all_page
+                .sessions
+                .iter()
+                .any(|s| &s.session_id == registered),
+            "registered session {registered:?} missing from the all list"
+        );
+    }
     let b_only = store
         .list_sessions(
             &org,
@@ -254,6 +263,23 @@ async fn list_sessions_enforces_window_cursor_ties_concurrent_registers_delegate
         )
         .await
         .unwrap();
+    // Presence first, so the state loop below cannot pass over an empty or shrunken list.
+    for registered in &pre_walk_expected {
+        assert!(
+            after_revoke
+                .sessions
+                .iter()
+                .any(|s| &s.session_id == registered),
+            "pre-revocation session {registered:?} missing after the enrollment was replaced"
+        );
+    }
+    assert!(
+        after_revoke
+            .sessions
+            .iter()
+            .any(|s| s.address.machine_id == machine_a),
+        "machine A must still list its ended sessions"
+    );
     for session in &after_revoke.sessions {
         if session.address.machine_id == machine_a {
             assert_eq!(

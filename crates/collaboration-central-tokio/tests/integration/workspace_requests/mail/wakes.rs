@@ -98,6 +98,23 @@ async fn equal_wakes_fire_once_and_cancelled_or_missing_wakes_do_not_fire() {
         .await,
         Result::Refused(Refusal::WakeNotFound { wake_id: missing })
     );
+    // Wakes are discovered with the engine's look-ahead horizon (`DueCutoff::LookAheadHorizon`), so
+    // a batch may fire a wake up to that horizon early. One tick before that window opens nothing
+    // fires: no wake message and no done wake.
+    let look_ahead = central_engine_model::DueBatchPolicy::DEFAULT.look_ahead;
+    fixture
+        .set_utc(due - look_ahead - chrono::Duration::milliseconds(1))
+        .await;
+    assert_eq!(runtime.after_event().await.unwrap().work.wakes_fired, 0);
+    let before_due = runtime.runtime().statement_host().read(Statement { sql: "SELECT (SELECT COUNT(*) FROM mail_messages WHERE message_kind='wake'), (SELECT COUNT(*) FROM automation_wakes WHERE state='done')", args: vec![] }).await.unwrap();
+    assert_eq!(
+        before_due.rows,
+        vec![vec![
+            central_storage::SqlValue::Integer(0.try_into().unwrap()),
+            central_storage::SqlValue::Integer(0.try_into().unwrap())
+        ]],
+        "a wake fired before its look-ahead window opened"
+    );
     fixture.set_utc(due).await;
     runtime.after_event().await.unwrap();
     assert_eq!(runtime.after_event().await.unwrap().work.wakes_fired, 0);

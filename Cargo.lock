@@ -1767,6 +1767,7 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "base64 0.22.1",
+ "central-engine-model",
  "central-link-call-composition",
  "central-link-client",
  "central-link-protocol",
