@@ -19,8 +19,13 @@ pub(super) const ALLOW: &str = "workspaceAdmin:allowMachine";
 pub(super) const WITHDRAW: &str = "workspaceAdmin:withdrawMachine";
 const NOW_MILLIS: i64 = NOW_SECONDS * 1000;
 
-/// The allowance changes a person made, oldest operation first.
-pub(super) const PERSON_ALLOWANCE_CHANGES: &str = "SELECT json_array(request_id,target_id,workspace_id,allowance_state,actor_person_id,permission_checked) FROM signin_change_records WHERE kind='machineAllowanceChanged' AND permission_checked IN ('workspaceAdmin:allowMachine','workspaceAdmin:withdrawMachine') ORDER BY request_id";
+/// What a person's allowance operations stored, oldest operation first: each
+/// change, and each receipt of an operation that left its pair as it was.
+/// The key's suffix tells the two apart.
+pub(super) const PERSON_ALLOWANCE_RECORDS: &str = "SELECT json_array(request_id,target_id,workspace_id,allowance_state,actor_person_id,permission_checked) FROM signin_change_records WHERE kind IN ('machineAllowanceChanged','machineAllowanceUnchanged') AND permission_checked IN ('workspaceAdmin:allowMachine','workspaceAdmin:withdrawMachine') ORDER BY request_id";
+/// How many pairs are stored, and how many of them are active.
+pub(super) const PAIR_COUNTS: &str =
+    "SELECT json_array(count(*),coalesce(sum(state='active'),0)) FROM login_machine_allowances";
 /// Every stored pair, which machine admission reads.
 pub(super) const STORED_PAIRS: &str = "SELECT json_array(machine_id,workspace_id,state) FROM login_machine_allowances ORDER BY machine_id,workspace_id";
 
@@ -131,15 +136,102 @@ pub(super) fn refused(kind: &str) -> Value {
 }
 
 pub(super) fn change(operation: &str, workspace: &str, state: &str, permission: &str) -> Value {
+    // The key names the operation only, so it holds one change in total.
+    stored_record(
+        "machineAllowanceChanged",
+        operation,
+        workspace,
+        state,
+        permission,
+    )
+}
+
+/// The receipt of an operation that found its pair already as requested.
+pub(super) fn receipt(operation: &str, workspace: &str, state: &str, permission: &str) -> Value {
+    stored_record(
+        "machineAllowanceUnchanged",
+        operation,
+        workspace,
+        state,
+        permission,
+    )
+}
+
+fn stored_record(
+    kind: &str,
+    operation: &str,
+    workspace: &str,
+    state: &str,
+    permission: &str,
+) -> Value {
     json!([
-        // The key names the operation only, so it holds one change in total.
-        format!("personLink:{operation}:machineAllowanceChanged"),
+        format!("personLink:{operation}:{kind}"),
         FIRST_MACHINE,
         workspace,
         state,
         OWNER,
         permission,
     ])
+}
+
+/// The allowance changes a person made over the person link that the audit
+/// feed shows, as `[machine, workspace, state, permission]`, sorted.
+pub(super) async fn audited_person_allowances(
+    socket: &mut WebSocket,
+    serial: u16,
+    organization: &str,
+) -> Result<Vec<Value>> {
+    let page = super::organization_reads::call_reply(
+        socket,
+        serial,
+        organization,
+        "readOrganizationChangeRecords",
+        json!({"limit":100}),
+    )
+    .await?;
+    let records = page
+        .get("records")
+        .and_then(Value::as_array)
+        .ok_or("expected the audit records")?;
+    if let Some(receipt) = records
+        .iter()
+        .find(|record| record.get("kind") == Some(&json!("machineAllowanceUnchanged")))
+    {
+        return Err(format!("the audit feed shows a receipt: {receipt}").into());
+    }
+    let mut changes: Vec<Value> = records
+        .iter()
+        .filter(|record| {
+            record.get("kind") == Some(&json!("machineAllowanceChanged"))
+                && record.pointer("/origin/kind") == Some(&json!("person"))
+                && [ALLOW, WITHDRAW]
+                    .map(|permission| Some(json!(permission)))
+                    .contains(&record.pointer("/origin/permissionChecked").cloned())
+        })
+        .map(|record| {
+            if record.pointer("/origin/personId") != Some(&json!(OWNER)) {
+                return Err(format!("unexpected audit origin: {record}"));
+            }
+            Ok(json!([
+                record.get("machineId"),
+                record.get("workspaceId"),
+                record.get("state"),
+                record.pointer("/origin/permissionChecked"),
+            ]))
+        })
+        .collect::<std::result::Result<_, _>>()?;
+    changes.sort_by_key(Value::to_string);
+    Ok(changes)
+}
+
+/// `audited_person_allowances` expectation for `[workspace, state, permission]` rows.
+pub(super) fn audited(rows: &[(&str, &str, &str)]) -> Vec<Value> {
+    let mut expected: Vec<Value> = rows
+        .iter()
+        .map(|(workspace, state, permission)| json!([FIRST_MACHINE, workspace, state, permission]))
+        .collect();
+    expected.sort_by_key(Value::to_string);
+    expected
 }
 
 /// One allowance call on the person socket, answered as `expected`.

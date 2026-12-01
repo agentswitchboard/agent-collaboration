@@ -178,6 +178,44 @@ fn a_page_that_fits_whole_sets_next_only_when_the_store_has_more() {
 }
 
 #[test]
+fn a_machine_at_the_allowance_limit_with_the_longest_escaped_names_fits_one_frame() {
+    // Arrange: every allowance the bound permits, each name 256 control
+    // characters that JSON escapes to six bytes apiece, and the longest label
+    // that escapes to two bytes per byte.
+    let worst_name = ResourceName::try_from("\u{1}".repeat(256)).unwrap();
+    assert_eq!(
+        serde_json::to_string(&worst_name).unwrap().len(),
+        2 + 6 * 256
+    );
+    let mut largest = machine(0, 0);
+    largest.label = "\"".repeat(256);
+    largest.allowed_workspaces = (0..u16::try_from(MAX_ACTIVE_ALLOWANCES_PER_MACHINE).unwrap())
+        .map(|workspace| OrganizationMachineWorkspaceAllowance {
+            workspace_id: id(0x8002, workspace).parse().unwrap(),
+            workspace_name: Some(worst_name.clone()),
+            state: MachineAllowanceState::Active,
+            updated_at_millis: UnixMillis::try_from(9_007_199_254_740_991).unwrap(),
+        })
+        .collect();
+
+    // Act: the store found more machines after it, so `next` is set too.
+    let page = OrganizationMachinePage::fill_within(
+        vec![largest.clone()],
+        true,
+        MACHINE_PAGE_BODY_BUDGET_BYTES,
+    )
+    .unwrap();
+
+    // Assert
+    assert_eq!(page.machines, vec![largest]);
+    let (text, oversized) = encode_central_egress(&reply_frame(page))
+        .unwrap()
+        .into_parts();
+    assert_eq!(oversized, None);
+    assert!(text.len() <= LINK_MAX_EGRESS_TEXT_BYTES, "{}", text.len());
+}
+
+#[test]
 fn a_machine_too_large_for_any_page_is_refused_rather_than_skipped() {
     // Arrange
     let large = machine(1, 10);

@@ -231,7 +231,9 @@ pub(super) fn project<T>(facts: &EnrollmentFacts, plan: &Decided<T>) -> Enrollme
                     );
                 }
             }
-            EnrollmentChange::Record(_) | EnrollmentChange::RecordUnchangedAllowance(_) => {}
+            EnrollmentChange::Record(_)
+            | EnrollmentChange::RecordUnchangedAllowance(_)
+            | EnrollmentChange::GuardActiveAllowanceLimit { .. } => {}
         }
     }
     next.current = CurrentEnrollment::checked(next.machine.as_ref(), active).unwrap();

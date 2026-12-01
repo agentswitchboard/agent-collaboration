@@ -13,12 +13,12 @@ pub use change_records::{
 };
 pub use machine_management::{
     InvalidPersonMachinePageLimit, ListOrganizationMachines, ListOrganizationMachinesRpc,
-    MACHINE_PAGE_BODY_BUDGET_BYTES, MachinePageBudgetError, OrganizationMachine,
-    OrganizationMachinePage, OrganizationMachinePresence, OrganizationMachineState,
-    OrganizationMachineStateFilter, OrganizationMachineWorkspaceAllowance,
-    PERSON_MACHINE_PAGE_LIMIT, PersonMachinePageLimit, SetMachineWorkspaceAllowance,
-    SetMachineWorkspaceAllowanceRefusal, SetMachineWorkspaceAllowanceResult,
-    SetMachineWorkspaceAllowanceRpc,
+    MACHINE_PAGE_BODY_BUDGET_BYTES, MAX_ACTIVE_ALLOWANCES_PER_MACHINE, MachinePageBudgetError,
+    OrganizationMachine, OrganizationMachinePage, OrganizationMachinePresence,
+    OrganizationMachineState, OrganizationMachineStateFilter,
+    OrganizationMachineWorkspaceAllowance, PERSON_MACHINE_PAGE_LIMIT, PersonMachinePageLimit,
+    SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceRefusal,
+    SetMachineWorkspaceAllowanceResult, SetMachineWorkspaceAllowanceRpc,
 };
 pub use machine_revocation::{
     RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentRefusal,

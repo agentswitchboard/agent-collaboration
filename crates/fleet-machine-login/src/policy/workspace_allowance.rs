@@ -5,9 +5,11 @@
 //! recorded under this operation, then commits the returned changes in one
 //! guarded batch with the person's authorization floors.
 use super::allowance_transitions::{AllowanceEvent, allowance_effect};
-use super::decision_support::{DecisionIds, DecisionTime, person_allowance_request_id};
+use super::decision_support::{
+    DecisionIds, DecisionTime, person_allowance_receipt_id, person_allowance_request_id,
+};
 use super::enrollment_records::{
-    AllowanceInputs, Decided, EnrollmentChange, EnrollmentFacts, MachineState,
+    AllowanceEffect, AllowanceInputs, Decided, EnrollmentChange, EnrollmentFacts, MachineState,
 };
 use central_storage::StoreFailure;
 use fleet_contracts::PersonId;
@@ -20,6 +22,10 @@ use fleet_signin::{
 };
 use message_board::{WorkspaceId, WorkspaceState};
 use workspace_ids::MachineId;
+
+/// The most workspaces one machine may use at once. A person's request that
+/// would allow one more is refused, so every machine fits one machine page.
+pub const MAX_ACTIVE_ALLOWANCES_PER_MACHINE: usize = 512;
 
 /// The permission a person must hold to move a pair to `state`.
 #[must_use]
@@ -48,9 +54,12 @@ pub struct WorkspaceAllowanceFacts<'facts> {
     /// The workspace's directory state; `None` when the organization has no
     /// such workspace.
     pub workspace: Option<WorkspaceState>,
-    /// Changes already recorded under this operation id, of any kind, for any
-    /// machine or workspace. Two are enough to tell a replay from a conflict.
+    /// Changes and receipts already recorded under this operation id, of any
+    /// kind, for any machine or workspace. Two are enough to tell a replay
+    /// from a conflict.
     pub recorded: &'facts [StoredOrganizationChange],
+    /// How many workspaces the machine may use now.
+    pub active_allowances: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -77,6 +86,9 @@ pub enum WorkspaceAllowanceRefusal {
     WorkspaceNotActive,
     /// This operation id already recorded a different change.
     Conflict,
+    /// The machine already uses `MAX_ACTIVE_ALLOWANCES_PER_MACHINE`
+    /// workspaces; one must be withdrawn before another is allowed.
+    AllowanceLimitReached,
 }
 
 pub fn decide_workspace_allowance(
@@ -92,25 +104,34 @@ pub fn decide_workspace_allowance(
         person_id: request.person.as_str().to_owned(),
         permission_checked: workspace_allowance_permission(request.state).to_owned(),
     };
-    let request_id = person_allowance_request_id(request.operation)?;
-    // A repeat of this operation answers its first result without writing.
-    // Any other change under the operation id, whatever its kind, machine,
+    let changed_id = person_allowance_request_id(request.operation)?;
+    let receipt_id = person_allowance_receipt_id(request.operation)?;
+    // A repeat of this operation answers its first result without writing,
+    // whether that result changed the pair or only left its receipt. Any
+    // other record under the operation id, whatever its kind, machine,
     // workspace or state, means the id is spent.
-    match facts.recorded {
-        [] => {}
-        [StoredOrganizationChange::MachineAllowanceChanged(change)]
-            if change.request_id == request_id
-                && &change.machine_id == request.machine_id
-                && change.workspace_id.as_str() == request.workspace_id.as_str()
-                && change.state == request.state
-                && change.origin == origin =>
-        {
-            return Ok(Decided::unchanged(Applied {
-                state: change.state,
-                updated_at_ms: change.created_at_millis.0,
-            }));
+    let first = match facts.recorded {
+        [] => None,
+        [StoredOrganizationChange::MachineAllowanceChanged(change)] => Some((change, &changed_id)),
+        [StoredOrganizationChange::MachineAllowanceUnchanged(change)] => {
+            Some((change, &receipt_id))
         }
         [_, ..] => return Ok(Decided::unchanged(Refused(Refusal::Conflict))),
+    };
+    if let Some((change, expected_id)) = first {
+        let repeat = &change.request_id == expected_id
+            && &change.machine_id == request.machine_id
+            && change.workspace_id.as_str() == request.workspace_id.as_str()
+            && change.state == request.state
+            && change.origin == origin;
+        return Ok(Decided::unchanged(if repeat {
+            Applied {
+                state: change.state,
+                updated_at_ms: change.created_at_millis.0,
+            }
+        } else {
+            Refused(Refusal::Conflict)
+        }));
     }
     let Some(machine) = &facts.enrollment.machine else {
         return Ok(Decided::unchanged(Refused(Refusal::MachineNotFound)));
@@ -147,28 +168,50 @@ pub fn decide_workspace_allowance(
         MachineAllowanceState::Active => AllowanceEvent::PersonAllowedWorkspace,
         MachineAllowanceState::Withdrawn => AllowanceEvent::PersonWithdrewWorkspace,
     };
+    let effect = allowance_effect(observed, event)?;
+    let activates = matches!(
+        effect,
+        Some(AllowanceEffect::Insert | AllowanceEffect::Reactivate(_))
+    );
+    if activates && facts.active_allowances >= MAX_ACTIVE_ALLOWANCES_PER_MACHINE {
+        return Ok(Decided::unchanged(Refused(Refusal::AllowanceLimitReached)));
+    }
+    let record_id = if effect.is_some() {
+        changed_id
+    } else {
+        receipt_id
+    };
     let record = DecisionIds(ids).keyed_allowance_change(
-        request_id,
+        record_id,
         &origin,
         &machine.machine_id,
         request.workspace_id,
         request.state,
         time,
     )?;
-    let change = match allowance_effect(observed, event)? {
-        Some(effect) => EnrollmentChange::RecordAllowance { record, effect },
+    let changes = match effect {
+        // The guard repeats the limit check inside the commit.
+        Some(effect) if activates => vec![
+            EnrollmentChange::GuardActiveAllowanceLimit {
+                machine_id: machine.machine_id.clone(),
+                limit: MAX_ACTIVE_ALLOWANCES_PER_MACHINE,
+            },
+            EnrollmentChange::RecordAllowance { record, effect },
+        ],
+        Some(effect) => vec![EnrollmentChange::RecordAllowance { record, effect }],
         // Already in the requested state, or a withdrawal of a pair that was
         // never allowed. The pair stays as it is, but the operation id is
-        // still spent on this answer: a later change to the pair by another
-        // operation must not let a repeat of this one decide afresh.
-        None => EnrollmentChange::RecordUnchangedAllowance(record),
+        // still spent on this answer through its receipt: a later change to
+        // the pair by another operation must not let a repeat of this one
+        // decide afresh.
+        None => vec![EnrollmentChange::RecordUnchangedAllowance(record)],
     };
     Ok(Decided::writing(
         Applied {
             state: request.state,
             updated_at_ms: time.now_ms,
         },
-        vec![change],
+        changes,
         time.now_ms,
     ))
 }
@@ -176,3 +219,7 @@ pub fn decide_workspace_allowance(
 #[cfg(test)]
 #[path = "workspace_allowance_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "workspace_allowance_limit_test.rs"]
+mod limit_tests;

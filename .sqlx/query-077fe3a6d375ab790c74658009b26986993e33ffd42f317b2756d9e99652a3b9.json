@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, request_id, kind, origin, actor_person_id, permission_checked, target_id,\n       created_at, workspace_id, allowance_state\nFROM signin_change_records\nWHERE id > ?\nORDER BY id\nLIMIT ?\n",
+  "query": "SELECT id, request_id, kind, origin, actor_person_id, permission_checked, target_id,\n       created_at, workspace_id, allowance_state\nFROM signin_change_records\nWHERE id > ?\n  AND kind <> 'machineAllowanceUnchanged'\nORDER BY id\nLIMIT ?\n",
   "describe": {
     "columns": [
       {
@@ -130,5 +130,5 @@
       true
     ]
   },
-  "hash": "f975075406843e2e8fc7bc4df0a0eb0f1beb7b04a25735a32ab0e6128a74b59d"
+  "hash": "077fe3a6d375ab790c74658009b26986993e33ffd42f317b2756d9e99652a3b9"
 }

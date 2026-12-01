@@ -3,8 +3,9 @@ use central_storage::StoreFailure;
 use fleet_identity_protocol::UnixSeconds;
 use fleet_runtime_ports::IdSource;
 use fleet_signin::organization_change::{
-    ChangeRequestId, MACHINE_ALLOWANCE_CHANGE_KIND, MachineAllowanceChange, MachineAllowanceState,
-    OrganizationChangeKind, OrganizationChangeOrigin, OrganizationChangeRecord,
+    ChangeRequestId, MACHINE_ALLOWANCE_CHANGE_KIND, MACHINE_ALLOWANCE_UNCHANGED_KIND,
+    MachineAllowanceChange, MachineAllowanceState, OrganizationChangeKind,
+    OrganizationChangeOrigin, OrganizationChangeRecord,
 };
 use uuid::Uuid;
 
@@ -42,6 +43,14 @@ pub(crate) fn person_allowance_request_id(
     originating: &str,
 ) -> Result<ChangeRequestId, StoreFailure> {
     ChangeRequestId::try_from(format!("{originating}:{MACHINE_ALLOWANCE_CHANGE_KIND}"))
+}
+
+/// The audit key of a person's allowance request that changed nothing: the
+/// operation's receipt, in the same `originating:` range as a change.
+pub(crate) fn person_allowance_receipt_id(
+    originating: &str,
+) -> Result<ChangeRequestId, StoreFailure> {
+    ChangeRequestId::try_from(format!("{originating}:{MACHINE_ALLOWANCE_UNCHANGED_KIND}"))
 }
 
 pub(super) struct DecisionIds<'a>(pub &'a dyn IdSource);

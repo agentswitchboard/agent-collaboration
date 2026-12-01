@@ -4,9 +4,10 @@ use std::io::Write;
 use central_person_link_client::{
     PersonLinkClient,
     machines::{
-        MachineAllowanceState, OrganizationMachine, OrganizationMachinePresence,
-        OrganizationMachineState, OrganizationMachineWorkspaceAllowance,
-        SetMachineWorkspaceAllowanceRefusal, SetMachineWorkspaceAllowanceResult,
+        MAX_ACTIVE_ALLOWANCES_PER_MACHINE, MachineAllowanceState, OrganizationMachine,
+        OrganizationMachinePresence, OrganizationMachineState,
+        OrganizationMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceRefusal,
+        SetMachineWorkspaceAllowanceResult,
     },
 };
 
@@ -177,6 +178,10 @@ fn refusal_text(reason: SetMachineWorkspaceAllowanceRefusal) -> String {
         SetMachineWorkspaceAllowanceRefusal::Conflict {} => {
             "operation ID conflicts with a previous request".to_owned()
         }
+        SetMachineWorkspaceAllowanceRefusal::AllowanceLimitReached {} => format!(
+            "the machine already uses {MAX_ACTIVE_ALLOWANCES_PER_MACHINE} workspaces; \
+             revoke one before allowing another"
+        ),
     }
 }
 

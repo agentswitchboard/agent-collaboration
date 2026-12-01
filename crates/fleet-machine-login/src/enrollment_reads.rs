@@ -3,8 +3,9 @@
 use crate::enrollment_row_codec::{StoredApprovalRow, StoredMachineRow};
 use crate::{
     enrollment_row_codec::{
-        StoredAllowanceRow, StoredApprovalHistory, StoredAuthorityApprovalRow,
-        StoredAuthorityMachineRow, StoredWorkspacePresence, enrollment, machine, only_row,
+        StoredActiveAllowanceCount, StoredAllowanceRow, StoredApprovalHistory,
+        StoredAuthorityApprovalRow, StoredAuthorityMachineRow, StoredWorkspacePresence, enrollment,
+        machine, only_row,
     },
     policy::{
         AllowanceInputs, AuthorityApproval, AuthorityMachine, EnrollmentAuthority, EnrollmentFacts,
@@ -404,6 +405,24 @@ pub(crate) async fn read_allowance(
         |rows, row| StoredAllowanceRow::from_store(rows, row)?.decode(),
         "login_machine_allowances.workspace_id",
     )
+}
+
+/// How many workspaces the machine may use now.
+pub(crate) async fn read_active_allowance_count(
+    host: &impl CentralStore,
+    machine: &MachineId,
+) -> Result<usize, StoreFailure> {
+    let field = "login_machine_allowances.active_count";
+    let rows = host
+        .read(checked_read!(
+            StoredActiveAllowanceCount,
+            "src/queries/read_active_allowance_count.sql",
+            machine.as_str()
+        ))
+        .await?;
+    let count = only_row(&rows, StoredActiveAllowanceCount::from_store, field)?
+        .ok_or_else(|| corrupt(field))?;
+    usize::try_from(count.active_allowances).map_err(|_| corrupt(field))
 }
 
 pub(crate) async fn read_active_allowances(

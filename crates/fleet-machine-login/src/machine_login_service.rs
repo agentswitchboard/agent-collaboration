@@ -198,7 +198,8 @@ impl<'turn, Host: CentralStore> MachineLoginService<'turn, Host> {
     }
 
     /// Reads what one person's allowance change needs and decides it. A
-    /// `Refused` or unchanged answer carries no statements.
+    /// `Refused` or replayed answer carries no statements; a request that
+    /// leaves the pair as it was writes only its receipt.
     pub async fn prepare_workspace_allowance(
         &self,
         request: &PersonWorkspaceAllowance,
@@ -214,16 +215,18 @@ impl<'turn, Host: CentralStore> MachineLoginService<'turn, Host> {
                 ..EnrollmentQuery::default()
             })
             .await?;
-        let pair = match &enrollment.machine {
-            Some(_) => {
+        let (pair, active_allowances) = match &enrollment.machine {
+            Some(_) => (
                 enrollment_reads::read_allowance(
                     self.store,
                     &request.machine_id,
                     &request.workspace_id,
                 )
-                .await?
-            }
-            None => None,
+                .await?,
+                enrollment_reads::read_active_allowance_count(self.store, &request.machine_id)
+                    .await?,
+            ),
+            None => (None, 0),
         };
         // Only this pair is observed, so only this pair is guarded.
         enrollment.allowances =
@@ -242,6 +245,7 @@ impl<'turn, Host: CentralStore> MachineLoginService<'turn, Host> {
                 enrollment: &enrollment,
                 workspace,
                 recorded: &recorded,
+                active_allowances,
             },
             time,
             self.ids,

@@ -10,7 +10,7 @@ use fleet_signin::organization_change::{
 
 const OPERATION: &str = "personLink:018f1111-2222-7000-8000-000000000077";
 
-fn enrolled_facts(pair: Option<StoredAllowanceState>) -> EnrollmentFacts {
+pub(super) fn enrolled_facts(pair: Option<StoredAllowanceState>) -> EnrollmentFacts {
     enrolled_facts_on(50, pair)
 }
 
@@ -43,6 +43,18 @@ fn decide_on(
     recorded: &[StoredOrganizationChange],
     state: MachineAllowanceState,
 ) -> Decided<WorkspaceAllowanceAnswer> {
+    decide_counted(workspace_n, enrollment, workspace_state, recorded, state, 1)
+}
+
+/// Decides with the machine already using `active_allowances` workspaces.
+pub(super) fn decide_counted(
+    workspace_n: u64,
+    enrollment: &EnrollmentFacts,
+    workspace_state: Option<WorkspaceState>,
+    recorded: &[StoredOrganizationChange],
+    state: MachineAllowanceState,
+    active_allowances: usize,
+) -> Decided<WorkspaceAllowanceAnswer> {
     let workspace_id = workspace(workspace_n);
     let request = WorkspaceAllowanceRequest {
         operation: OPERATION,
@@ -55,6 +67,7 @@ fn decide_on(
         enrollment,
         workspace: workspace_state,
         recorded,
+        active_allowances,
     };
     decide_workspace_allowance(&request, &facts, time(NOW_MS), &CountingIds::new()).unwrap()
 }
@@ -72,11 +85,34 @@ fn person_origin(state: MachineAllowanceState) -> OrganizationChangeOrigin {
     }
 }
 
-fn single_change(
+/// The one allowance change, after the limit guard every activation carries.
+pub(super) fn single_change(
     decided: &Decided<WorkspaceAllowanceAnswer>,
 ) -> (&MachineAllowanceChange, AllowanceEffect) {
-    let [EnrollmentChange::RecordAllowance { record, effect }] = decided.changes.as_slice() else {
-        panic!("expected one allowance change, got {:?}", decided.changes);
+    let (record, effect) = match decided.changes.as_slice() {
+        [
+            EnrollmentChange::GuardActiveAllowanceLimit {
+                machine_id: guarded,
+                limit,
+            },
+            EnrollmentChange::RecordAllowance { record, effect },
+        ] => {
+            assert_eq!(guarded, &machine_id());
+            assert_eq!(*limit, MAX_ACTIVE_ALLOWANCES_PER_MACHINE);
+            assert!(matches!(
+                effect,
+                AllowanceEffect::Insert | AllowanceEffect::Reactivate(_)
+            ));
+            (record, effect)
+        }
+        [EnrollmentChange::RecordAllowance { record, effect }] => {
+            assert!(
+                matches!(effect, AllowanceEffect::Withdraw(_)),
+                "an activation must carry the limit guard"
+            );
+            (record, effect)
+        }
+        changes => panic!("expected one allowance change, got {changes:?}"),
     };
     (record, *effect)
 }
@@ -131,7 +167,9 @@ fn changing_a_pair_writes_one_person_audited_change_at_the_applying_time() {
     }
 }
 
-fn unchanged_receipt(decided: &Decided<WorkspaceAllowanceAnswer>) -> &MachineAllowanceChange {
+pub(super) fn unchanged_receipt(
+    decided: &Decided<WorkspaceAllowanceAnswer>,
+) -> &MachineAllowanceChange {
     let [EnrollmentChange::RecordUnchangedAllowance(record)] = decided.changes.as_slice() else {
         panic!(
             "expected one unchanged-pair receipt, got {:?}",
@@ -182,9 +220,10 @@ fn a_pair_already_in_the_requested_state_records_only_the_operations_receipt() {
         assert_eq!(record.workspace_id.as_str(), workspace(50).as_str());
         assert_eq!(record.origin, person_origin(state));
         assert_eq!(record.created_at_millis.0, NOW_MS);
+        // A receipt is keyed apart from a change, so the audit feed can leave it out.
         assert_eq!(
             record.request_id,
-            ChangeRequestId::try_from(format!("{OPERATION}:machineAllowanceChanged")).unwrap()
+            ChangeRequestId::try_from(format!("{OPERATION}:machineAllowanceUnchanged")).unwrap()
         );
     }
 }
@@ -219,15 +258,64 @@ fn a_repeat_of_an_unchanged_operation_after_another_operation_flipped_the_pair_r
             &WorkspaceAllowanceFacts {
                 enrollment: &enrolled_facts(Some(flipped)),
                 workspace: Some(WorkspaceState::Active),
-                recorded: &[StoredOrganizationChange::MachineAllowanceChanged(receipt)],
+                recorded: &[StoredOrganizationChange::MachineAllowanceUnchanged(
+                    receipt.clone(),
+                )],
+                active_allowances: 1,
             },
             time(NOW_MS + 60_000),
             &CountingIds::new(),
         )
         .unwrap();
+        // The same id reused for the other state conflicts without writing.
+        let other_state = match state {
+            MachineAllowanceState::Active => MachineAllowanceState::Withdrawn,
+            MachineAllowanceState::Withdrawn => MachineAllowanceState::Active,
+        };
+        let reused = decide(
+            &enrolled_facts(Some(flipped)),
+            Some(WorkspaceState::Active),
+            &[StoredOrganizationChange::MachineAllowanceUnchanged(receipt)],
+            other_state,
+        );
 
         // Assert: A answers its first result and leaves B's pair alone.
         assert_eq!(replay, Decided::unchanged(first.answer));
+        assert_eq!(reused, conflict());
+    }
+}
+
+#[test]
+fn a_receipt_under_a_change_key_or_a_change_under_a_receipt_key_conflicts() {
+    // Arrange: a stored record whose kind and key disagree.
+    let first = decide(
+        &enrolled_facts(Some(StoredAllowanceState::Active)),
+        Some(WorkspaceState::Active),
+        &[],
+        MachineAllowanceState::Active,
+    );
+    let receipt = unchanged_receipt(&first).clone();
+    let mut change_keyed = receipt.clone();
+    change_keyed.request_id =
+        ChangeRequestId::try_from(format!("{OPERATION}:machineAllowanceChanged")).unwrap();
+
+    // Act
+    let decided = [
+        StoredOrganizationChange::MachineAllowanceUnchanged(change_keyed),
+        StoredOrganizationChange::MachineAllowanceChanged(receipt),
+    ]
+    .map(|recorded| {
+        decide(
+            &enrolled_facts(Some(StoredAllowanceState::Active)),
+            Some(WorkspaceState::Active),
+            &[recorded],
+            MachineAllowanceState::Active,
+        )
+    });
+
+    // Assert
+    for decided in decided {
+        assert_eq!(decided, conflict());
     }
 }
 
@@ -359,6 +447,7 @@ fn an_operation_id_reused_for_another_workspace_machine_or_state_conflicts_and_w
             enrollment: &other_machine,
             workspace: Some(WorkspaceState::Active),
             recorded: &recorded,
+            active_allowances: 1,
         },
         time(NOW_MS),
         &CountingIds::new(),

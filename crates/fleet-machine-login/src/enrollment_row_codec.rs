@@ -128,6 +128,9 @@ projected_row!(StoredPageAllowanceRow {
 projected_row!(StoredApprovalHistory {
     has_enrollment: Integer
 });
+projected_row!(StoredActiveAllowanceCount {
+    active_allowances: Integer
+});
 projected_row!(StoredWorkspacePresence {
     workspace_id: OptionalText,
     state: Text

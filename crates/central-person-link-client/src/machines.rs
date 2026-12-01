@@ -1,8 +1,8 @@
 //! Organization machine listings and workspace allowance changes exposed by the person link.
 
 pub use central_link_protocol::person_link_rpc::{
-    MachineAllowanceState, OrganizationMachine, OrganizationMachinePresence,
-    OrganizationMachineState, OrganizationMachineStateFilter,
+    MAX_ACTIVE_ALLOWANCES_PER_MACHINE, MachineAllowanceState, OrganizationMachine,
+    OrganizationMachinePresence, OrganizationMachineState, OrganizationMachineStateFilter,
     OrganizationMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceRefusal,
     SetMachineWorkspaceAllowanceResult,
 };

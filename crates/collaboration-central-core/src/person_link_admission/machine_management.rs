@@ -24,6 +24,12 @@ use fleet_signin::{
 };
 use workspace_model::ResourceName;
 
+// The policy enforces the bound the wire's page budget is sized for.
+const _: () = assert!(
+    central_link_protocol::person_link_rpc::MAX_ACTIVE_ALLOWANCES_PER_MACHINE
+        == fleet_machine_login::policy::MAX_ACTIVE_ALLOWANCES_PER_MACHINE
+);
+
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     /// The caller holds the central turn, so the page and its allowances are
     /// read from one consistent store state.
@@ -47,7 +53,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .collect::<Result<_, _>>()?;
         // The limit bounds machines, not their allowances: a page stops early
         // when the next machine would take its reply past the link's frame.
-        // A machine too large for any page answers `CentralFault`.
+        // The per-machine allowance bound keeps every valid machine within
+        // one page; one that is not anyway answers `CentralFault`.
         OrganizationMachinePage::fill_within(
             machines,
             page.next.is_some(),
@@ -134,7 +141,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     }
 
     /// The wire answer for a decided allowance change, read under the same
-    /// turn as the decision and before its commit.
+    /// turn as the decision and before its commit. The workspace id, state
+    /// and time are the operation's receipt and replay unchanged; the
+    /// workspace name is live display metadata, read from the directory now,
+    /// so a replay after a rename carries the current name.
     async fn project_allowance_answer(
         &self,
         answer: WorkspaceAllowanceAnswer,
@@ -169,6 +179,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     WorkspaceAllowanceRefusal::WorkspaceNotFound => Refusal::WorkspaceNotFound {},
                     WorkspaceAllowanceRefusal::WorkspaceNotActive => Refusal::WorkspaceNotActive {},
                     WorkspaceAllowanceRefusal::Conflict => Refusal::Conflict {},
+                    WorkspaceAllowanceRefusal::AllowanceLimitReached => {
+                        Refusal::AllowanceLimitReached {}
+                    }
                 },
             },
         })

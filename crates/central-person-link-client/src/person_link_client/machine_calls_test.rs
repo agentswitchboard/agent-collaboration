@@ -6,7 +6,9 @@ use std::{
 use central_link_protocol::{
     CentralCall, CentralLinkRpc, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame,
     TypedCallResult, decode_text, encode_text,
-    person_link_rpc::{ListOrganizationMachinesRpc, OrganizationMachinePage},
+    person_link_rpc::{
+        ListOrganizationMachinesRpc, OrganizationMachinePage, SetMachineWorkspaceAllowanceRefusal,
+    },
 };
 use fleet_rpc::Envelope;
 use router_clock::ManualClock;
@@ -174,6 +176,61 @@ async fn an_allowance_change_central_refused_is_reported_as_that_refusal() {
         refused,
         Err(PersonLinkError::CallRefused(LinkCallRefusal::CentralFault))
     );
+}
+
+fn typed_refusals() -> [SetMachineWorkspaceAllowanceRefusal; 2] {
+    [
+        SetMachineWorkspaceAllowanceRefusal::NotPermitted {},
+        SetMachineWorkspaceAllowanceRefusal::SecondFactorRequired {
+            within_seconds: std::num::NonZeroU32::new(300).unwrap(),
+        },
+    ]
+}
+
+fn answered(
+    result: SetMachineWorkspaceAllowanceResult,
+    write_progress: WriteProgress,
+) -> Result<Answered, CallFailure> {
+    Ok(Answered {
+        reply: PersonReply::MachineAllowance(result),
+        write_progress,
+    })
+}
+
+#[test]
+fn a_typed_refusal_of_a_replay_reports_the_earlier_attempt_as_possibly_applied() {
+    for reason in typed_refusals() {
+        // Arrange: the first attempt was written and its answer lost; the
+        // replay on the new connection is refused before Central looks for
+        // the operation's receipt.
+        let refused = SetMachineWorkspaceAllowanceResult::Refused { reason };
+
+        // Act
+        let after_replay = allowance_outcome(answered(refused.clone(), WriteProgress::Replay));
+        let first_attempt =
+            allowance_outcome(answered(refused.clone(), WriteProgress::FirstAttempt));
+
+        // Assert: only a refusal of the only attempt is definitive.
+        assert_eq!(after_replay, Err(PersonLinkError::AllowanceAnswerLost));
+        assert_eq!(first_attempt, Ok(refused));
+    }
+}
+
+#[test]
+fn an_applied_answer_is_the_operations_answer_on_any_attempt() {
+    // Arrange
+    let applied: SetMachineWorkspaceAllowanceResult = serde_json::from_value(json!({
+        "result":"applied","allowance":{"workspaceId":"019f0000-0000-7000-8000-00000000c9f1",
+        "state":"withdrawn","updatedAtMillis":1}}))
+    .unwrap();
+
+    for progress in [WriteProgress::FirstAttempt, WriteProgress::Replay] {
+        // Act
+        let outcome = allowance_outcome(answered(applied.clone(), progress));
+
+        // Assert
+        assert_eq!(outcome, Ok(applied.clone()));
+    }
 }
 
 #[tokio::test]

@@ -117,8 +117,19 @@ pub fn statements(
                 }
                 statements.push(guard_unchanged_pair(record, &facts.allowances)?);
                 statements.push(
-                    fleet_signin::organization_change::insert_machine_allowance_change(record)?,
+                    fleet_signin::organization_change::insert_machine_allowance_receipt(record)?,
                 );
+            }
+            EnrollmentChange::GuardActiveAllowanceLimit { machine_id, limit } => {
+                let limit = i64::try_from(*limit)
+                    .map_err(|_| corrupt("login_machine_allowances.active_limit"))?;
+                statements.push(checked_statement!(
+                    "src/queries/guard_active_allowance_limit.sql",
+                    [
+                        text(machine_id.as_str()),
+                        integer(limit, "login_machine_allowances.active_limit")?,
+                    ]
+                ));
             }
         }
     }
@@ -545,3 +556,8 @@ fn time_guard(
 #[cfg(test)]
 #[path = "enrollment_writes_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "enrollment_writes_store_test.rs"]
+mod store_tests;

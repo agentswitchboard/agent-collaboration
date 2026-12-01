@@ -14,7 +14,9 @@ use axum::{
 };
 use central_link_protocol::{
     CentralCall, CorrelationId,
-    person_link_rpc::{CreateOrganizationWorkspace, ListOrganizationWorkspaces},
+    person_link_rpc::{
+        CreateOrganizationWorkspace, ListOrganizationWorkspaces, SetMachineWorkspaceAllowance,
+    },
 };
 use router_clock::RuntimeClock;
 use serde::Deserialize;
@@ -31,7 +33,9 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 pub use super::approval_relay_fault::ApprovalRelayFault;
-use super::approval_relay_fault::{approval_reply_with_fault, scripted_approval_reply};
+use super::approval_relay_fault::{
+    approval_reply_with_fault, closes_after_allowance_reply, scripted_approval_reply,
+};
 use super::fixture_authority::{
     ADMIN_AUDIENCE, CLIENT_ID, FixtureCredential, FixturePerson, IssuerKey, authority_claims,
     fleet_claims, fresh_request_id, verify_dpop,
@@ -125,6 +129,13 @@ pub struct ObservedApprovalCall {
     pub request: CentralCall,
 }
 
+#[derive(Clone, Debug)]
+pub struct ObservedAllowanceCall {
+    pub socket: usize,
+    pub correlation: CorrelationId,
+    pub request: SetMachineWorkspaceAllowance,
+}
+
 pub struct SignInEvidence {
     pub refresh_attempts: usize,
     pub refreshes: usize,
@@ -136,6 +147,7 @@ pub struct SignInEvidence {
     pub reads: Vec<ObservedRead>,
     pub workspace_creates: Vec<ObservedWorkspaceCreate>,
     pub approval_calls: Vec<ObservedApprovalCall>,
+    pub allowance_calls: Vec<ObservedAllowanceCall>,
     pub dropped_decisions: usize,
     refresh_expected: String,
     access_issued: Option<String>,
@@ -301,6 +313,7 @@ impl TestSignIn {
                 reads: Vec::new(),
                 workspace_creates: Vec::new(),
                 approval_calls: Vec::new(),
+                allowance_calls: Vec::new(),
                 dropped_decisions: 0,
                 refresh_expected,
                 access_issued: None,

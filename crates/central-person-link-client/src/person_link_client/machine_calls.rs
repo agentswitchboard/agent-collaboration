@@ -6,7 +6,7 @@ use central_link_protocol::person_link_rpc::{
 };
 use workspace_ids::{MachineId, RequestId, WorkspaceId};
 
-use super::{CallFailure, PersonLinkClient};
+use super::{Answered, CallFailure, PersonLinkClient, WriteProgress};
 use crate::{
     PersonLinkError, clock_uuid,
     connection_machine::{PersonCall, PersonReply},
@@ -53,10 +53,10 @@ impl PersonLinkClient {
 
     /// Moves one machine's allowance for one workspace to `state` under a
     /// fresh operation ID. The link replays that same ID while this call
-    /// reconnects. Once the call was sent and no answer came back, the change
-    /// may have been applied: that is `AllowanceAnswerLost`, never a plain
-    /// failure, because a new call would be a new change that could undo a
-    /// newer one made in between.
+    /// reconnects. Once the call was sent and no answer to that first attempt
+    /// came back, the change may have been applied: that is
+    /// `AllowanceAnswerLost`, never a plain failure, because a new call would
+    /// be a new change that could undo a newer one made in between.
     pub async fn set_machine_workspace_allowance(
         &mut self,
         machine_id: MachineId,
@@ -65,7 +65,7 @@ impl PersonLinkClient {
     ) -> Result<SetMachineWorkspaceAllowanceResult, PersonLinkError> {
         let operation_id = self.mint_operation_id()?;
         let reply = self
-            .call(PersonCall::SetMachineWorkspaceAllowance(
+            .call_with_progress(PersonCall::SetMachineWorkspaceAllowance(
                 SetMachineWorkspaceAllowance {
                     operation_id,
                     machine_id,
@@ -74,24 +74,41 @@ impl PersonLinkClient {
                 },
             ))
             .await;
-        match reply {
-            Ok(PersonReply::MachineAllowance(result)) => Ok(result),
-            Ok(_) => Err(PersonLinkError::AllowanceAnswerLost),
-            // Central answered this attempt with a refusal, so nothing changed.
-            Err(CallFailure::AfterFirstWrite(PersonLinkError::CallRefused(reason))) => {
-                Err(PersonLinkError::CallRefused(reason))
-            }
-            // A refusal of a replay says nothing about the attempt before it.
-            Err(CallFailure::AfterFirstWrite(_) | CallFailure::AfterReplay(_)) => {
-                Err(PersonLinkError::AllowanceAnswerLost)
-            }
-            Err(failure @ CallFailure::BeforeWrite(_)) => Err(failure.read_error()),
-        }
+        allowance_outcome(reply)
     }
 
     fn mint_operation_id(&self) -> Result<RequestId, PersonLinkError> {
         RequestId::try_from(clock_uuid(self.clock.now().unix_millis()).to_string())
             .map_err(|_| PersonLinkError::RequestId)
+    }
+}
+
+/// What one allowance call tells the caller. Central checks permission and
+/// second factor before it looks for the operation's receipt, so a typed
+/// refusal of a replay is no answer to the attempt before it, which may have
+/// committed. `Applied` answers the operation on any attempt.
+fn allowance_outcome(
+    reply: Result<Answered, CallFailure>,
+) -> Result<SetMachineWorkspaceAllowanceResult, PersonLinkError> {
+    match reply {
+        Ok(Answered {
+            reply: PersonReply::MachineAllowance(SetMachineWorkspaceAllowanceResult::Refused { .. }),
+            write_progress: WriteProgress::Replay,
+        }) => Err(PersonLinkError::AllowanceAnswerLost),
+        Ok(Answered {
+            reply: PersonReply::MachineAllowance(result),
+            ..
+        }) => Ok(result),
+        Ok(_) => Err(PersonLinkError::AllowanceAnswerLost),
+        // Central answered the only attempt with a refusal, so nothing changed.
+        Err(CallFailure::AfterFirstWrite(PersonLinkError::CallRefused(reason))) => {
+            Err(PersonLinkError::CallRefused(reason))
+        }
+        // A refusal of a replay says nothing about the attempt before it.
+        Err(CallFailure::AfterFirstWrite(_) | CallFailure::AfterReplay(_)) => {
+            Err(PersonLinkError::AllowanceAnswerLost)
+        }
+        Err(failure @ CallFailure::BeforeWrite(_)) => Err(failure.read_error()),
     }
 }
 

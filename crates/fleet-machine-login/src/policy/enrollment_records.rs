@@ -344,9 +344,16 @@ pub enum EnrollmentChange {
         effect: AllowanceEffect,
     },
     /// A person's request found the selected pair already in the requested
-    /// state. Only the audit receipt is written, guarded on the pair exactly as
-    /// it was observed, so the operation id answers this result from now on.
+    /// state. Only the operation's receipt is written, guarded on the pair
+    /// exactly as it was observed, so the operation id answers this result from
+    /// now on. The receipt is not an audited change.
     RecordUnchangedAllowance(MachineAllowanceChange),
+    /// Holds the machine under `limit` active allowances, so the activation
+    /// that follows in the same batch cannot take it past the limit.
+    GuardActiveAllowanceLimit {
+        machine_id: MachineId,
+        limit: usize,
+    },
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Decided<T> {

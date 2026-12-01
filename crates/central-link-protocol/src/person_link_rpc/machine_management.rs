@@ -12,6 +12,11 @@ use workspace_model::ResourceName;
 
 pub const PERSON_MACHINE_PAGE_LIMIT: u16 = 100;
 
+/// The most workspaces one machine may use at once. Central refuses a request
+/// that would allow one more with `AllowanceLimitReached`, so one machine with
+/// every allowance named as long as names go still fits a machine page.
+pub const MAX_ACTIVE_ALLOWANCES_PER_MACHINE: usize = 512;
+
 pub struct ListOrganizationMachinesRpc;
 
 impl IndependentReplyRpc for ListOrganizationMachinesRpc {}
@@ -283,6 +288,11 @@ impl<'de> Deserialize<'de> for SetMachineWorkspaceAllowance {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "result", rename_all = "camelCase", deny_unknown_fields)]
 pub enum SetMachineWorkspaceAllowanceResult {
+    /// `workspaceId`, `state` and `updatedAtMillis` are the operation's
+    /// receipt: a repeat of the same operation id answers them unchanged,
+    /// whatever has happened to the pair since. `workspaceName` is live
+    /// display metadata, read from the workspace directory when the answer is
+    /// sent, so a repeat after a rename shows the new name.
     Applied {
         allowance: OrganizationMachineWorkspaceAllowance,
     },
@@ -300,12 +310,17 @@ pub enum SetMachineWorkspaceAllowanceResult {
 )]
 pub enum SetMachineWorkspaceAllowanceRefusal {
     NotPermitted {},
-    SecondFactorRequired { within_seconds: NonZeroU32 },
+    SecondFactorRequired {
+        within_seconds: NonZeroU32,
+    },
     MachineNotFound {},
     MachineRevoked {},
     WorkspaceNotFound {},
     WorkspaceNotActive {},
     Conflict {},
+    /// The machine already uses `MAX_ACTIVE_ALLOWANCES_PER_MACHINE`
+    /// workspaces. Withdraw one before allowing another.
+    AllowanceLimitReached {},
 }
 
 #[cfg(test)]

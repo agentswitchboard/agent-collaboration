@@ -1,9 +1,6 @@
 //! Sign-in change records share the stamp/effect atomic batch.
-use central_storage::{
-    GuardedStatement, ReadOutcome, SafeInteger, SqlValue, Statement, StoreFailure,
-};
+use central_storage::{GuardedStatement, ReadOutcome, SafeInteger, SqlValue, StoreFailure};
 use fleet_identity_protocol::UnixMillis;
-use fleet_runtime_ports::CentralStore;
 use fleet_runtime_ports::{
     guarded_statements::exact,
     stored_values::{column, string},
@@ -138,6 +135,10 @@ pub struct OrganizationChangeRecord {
 }
 
 pub const MACHINE_ALLOWANCE_CHANGE_KIND: &str = "machineAllowanceChanged";
+/// A person's allowance request that left the pair as it was. The row is the
+/// operation's receipt, so a repeat answers the same result; it is not a pair
+/// transition and never appears in the organization's audit pages.
+pub const MACHINE_ALLOWANCE_UNCHANGED_KIND: &str = "machineAllowanceUnchanged";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -180,6 +181,16 @@ pub struct MachineAllowanceChange {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StoredOrganizationChange {
+    TargetedChange(OrganizationChangeRecord),
+    MachineAllowanceChanged(MachineAllowanceChange),
+    /// The receipt of a request that found the pair already as requested.
+    MachineAllowanceUnchanged(MachineAllowanceChange),
+}
+
+/// One record of the organization's audit feed: an actual change. Receipts of
+/// requests that changed nothing are kept out of it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AuditedOrganizationChange {
     TargetedChange(OrganizationChangeRecord),
     MachineAllowanceChanged(MachineAllowanceChange),
 }
@@ -269,13 +280,27 @@ fn origin_values(origin: &OrganizationChangeOrigin) -> Result<OriginValues<'_>, 
 pub fn insert_machine_allowance_change(
     record: &MachineAllowanceChange,
 ) -> Result<GuardedStatement, StoreFailure> {
+    insert_allowance_record(record, MACHINE_ALLOWANCE_CHANGE_KIND)
+}
+
+/// The receipt of a person's request that left the pair as it was.
+pub fn insert_machine_allowance_receipt(
+    record: &MachineAllowanceChange,
+) -> Result<GuardedStatement, StoreFailure> {
+    insert_allowance_record(record, MACHINE_ALLOWANCE_UNCHANGED_KIND)
+}
+
+fn insert_allowance_record(
+    record: &MachineAllowanceChange,
+    kind: &'static str,
+) -> Result<GuardedStatement, StoreFailure> {
     let id = record.id.to_string();
     private_id(&id)?;
     let (origin, person, permission) = origin_values(&record.origin)?;
     Ok(insert_audit(AuditInput {
         id,
         request: record.request_id.as_str(),
-        kind: MACHINE_ALLOWANCE_CHANGE_KIND,
+        kind,
         origin,
         person,
         permission,
@@ -436,7 +461,8 @@ impl StoredChangeRow {
         if target_id.is_empty() {
             return Err(bad_value("signin_change_records.target_id"));
         }
-        if self.kind == MACHINE_ALLOWANCE_CHANGE_KIND {
+        let unchanged = self.kind == MACHINE_ALLOWANCE_UNCHANGED_KIND;
+        if unchanged || self.kind == MACHINE_ALLOWANCE_CHANGE_KIND {
             let machine_id = target_id
                 .try_into()
                 .map_err(|_| corrupt("target_id", "invalid machine id"))?;
@@ -450,17 +476,20 @@ impl StoredChangeRow {
                     .as_deref()
                     .ok_or_else(|| corrupt("allowance_state", "missing allowance state"))?,
             )?;
-            return Ok(StoredOrganizationChange::MachineAllowanceChanged(
-                MachineAllowanceChange {
-                    id,
-                    request_id,
-                    origin,
-                    machine_id,
-                    workspace_id,
-                    state,
-                    created_at_millis,
-                },
-            ));
+            let change = MachineAllowanceChange {
+                id,
+                request_id,
+                origin,
+                machine_id,
+                workspace_id,
+                state,
+                created_at_millis,
+            };
+            return Ok(if unchanged {
+                StoredOrganizationChange::MachineAllowanceUnchanged(change)
+            } else {
+                StoredOrganizationChange::MachineAllowanceChanged(change)
+            });
         }
         let kind = OrganizationChangeKind::parse(&self.kind)?;
         if self.workspace_id.is_some() {
@@ -481,83 +510,8 @@ impl StoredChangeRow {
         ))
     }
 }
-pub async fn read_page(
-    host: &impl CentralStore,
-    after: Option<Uuid>,
-    limit: u16,
-) -> Result<Vec<StoredOrganizationChange>, StoreFailure> {
-    let cursor = after.map(|id| id.to_string()).unwrap_or_default();
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    let _ = sqlx::query_file_as!(
-        StoredChangeRow,
-        "src/queries/read_change_page.sql",
-        &cursor,
-        i64::from(limit)
-    );
-    let rows = host
-        .read(Statement {
-            sql: include_str!("queries/read_change_page.sql"),
-            args: vec![text(cursor), integer(i64::from(limit))?],
-        })
-        .await?;
-    rows.rows.iter().map(|row| decode(&rows, row)).collect()
-}
-
-/// Find the predecessor ended by this approval's activation, without paging
-/// through unrelated audit history. The operation key already stores this link.
-pub async fn read_machine_supersession(
-    host: &impl CentralStore,
-    originating_request: &str,
-) -> Result<Option<OrganizationChangeRecord>, StoreFailure> {
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    let _ = sqlx::query_file_as!(
-        StoredChangeRow,
-        "src/queries/read_machine_supersession.sql",
-        originating_request,
-    );
-    let rows = host
-        .read(Statement {
-            sql: include_str!("queries/read_machine_supersession.sql"),
-            args: vec![text(originating_request)],
-        })
-        .await?;
-    match rows.rows.as_slice() {
-        [] => Ok(None),
-        [row] => match decode(&rows, row)? {
-            StoredOrganizationChange::TargetedChange(record) => Ok(Some(record)),
-            StoredOrganizationChange::MachineAllowanceChanged(_) => {
-                Err(bad_value("signin_change_records.machine_supersession"))
-            }
-        },
-        _ => Err(bad_value("signin_change_records.machine_supersession")),
-    }
-}
-
-/// Up to two changes whose request id begins with `originating:`, the
-/// changes one operation recorded, whatever their kind or target. One
-/// indexed range read: an empty result means the operation id is unused.
-pub async fn read_operation_changes(
-    host: &impl CentralStore,
-    originating: &str,
-) -> Result<Vec<StoredOrganizationChange>, StoreFailure> {
-    // `;` follows `:`, so this range holds exactly the ids that begin with `originating:`.
-    let first = format!("{originating}:");
-    let past_last = format!("{originating};");
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    let _ = sqlx::query_file_as!(
-        StoredChangeRow,
-        "src/queries/read_operation_changes.sql",
-        &first,
-        &past_last,
-    );
-    let rows = host
-        .read(Statement {
-            sql: include_str!("queries/read_operation_changes.sql"),
-            args: vec![text(first), text(past_last)],
-        })
-        .await?;
-    rows.rows.iter().map(|row| decode(&rows, row)).collect()
-}
+mod change_reads;
+pub use change_reads::{read_machine_supersession, read_operation_changes, read_page};
 
 #[cfg(test)]
 #[path = "organization_change_test.rs"]

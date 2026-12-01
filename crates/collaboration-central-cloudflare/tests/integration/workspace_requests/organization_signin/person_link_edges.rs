@@ -102,7 +102,7 @@ impl PersonLinkEdgeHost for WorkerdEdgeHost {
             .collect()
     }
 
-    async fn execute(&self, sql: &'static str, args: &[&str]) -> Result<()> {
+    async fn execute_changing(&self, sql: &'static str, args: &[&str], rows: u64) -> Result<()> {
         let outcome = self
             .inner
             .runtime()
@@ -116,13 +116,15 @@ impl PersonLinkEdgeHost for WorkerdEdgeHost {
                             .map(|value| SqlValue::Text((*value).to_owned()))
                             .collect(),
                     },
-                    expect: RowExpectation::Exactly(1),
+                    expect: RowExpectation::Exactly(rows),
                 }],
                 alarm: AlarmUpdate::Unchanged,
             })
             .await?;
         if !matches!(outcome, BatchOutcome::Applied { .. }) {
-            return Err(format!("fixture statement did not change one row: {outcome:?}").into());
+            return Err(
+                format!("fixture statement did not change {rows} rows: {outcome:?}").into(),
+            );
         }
         Ok(())
     }
@@ -273,6 +275,14 @@ machine_management_case!(
 machine_management_case!(
     workerd_person_allowance_unchanged_operation_replays_after_another_change,
     UnchangedOperationReplaysAfterAnotherChange
+);
+machine_management_case!(
+    workerd_person_allowance_replay_after_a_rename_shows_the_live_name,
+    ReplayAfterRenameShowsTheLiveName
+);
+machine_management_case!(
+    workerd_person_allowance_refuses_one_more_at_the_limit,
+    RefusedAtTheAllowanceLimit
 );
 machine_management_case!(
     workerd_person_allowance_refuses_an_inactive_workspace,
@@ -438,7 +448,7 @@ impl PersonLinkEdgeHost for UntouchedGateHost<'_> {
         Err("the gate oracle reads no rows".into())
     }
 
-    async fn execute(&self, _sql: &'static str, _args: &[&str]) -> Result<()> {
+    async fn execute_changing(&self, _sql: &'static str, _args: &[&str], _rows: u64) -> Result<()> {
         Err("the gate oracle runs no statements".into())
     }
 

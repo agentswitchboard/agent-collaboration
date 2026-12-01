@@ -6,7 +6,7 @@ use super::super::{NOW_SECONDS, fresh_request_id};
 use super::edge_host::PersonLinkEdgeHost;
 use super::machine_management::MachineManagementCase;
 use super::machine_management_fixture::{
-    ALLOW, FIRST_MACHINE, PERSON_ALLOWANCE_CHANGES, SET_CALL, STORED_PAIRS, WITHDRAW, applied,
+    ALLOW, FIRST_MACHINE, PERSON_ALLOWANCE_RECORDS, SET_CALL, STORED_PAIRS, WITHDRAW, applied,
     change, enroll, expect_rows, manager, open, refused, set_call,
 };
 use super::machine_revocation::revoke;
@@ -70,6 +70,8 @@ pub(super) async fn check_allow_refusal(
         | MachineManagementCase::ListRefusedWithoutView
         | MachineManagementCase::AllowWithdrawReallow
         | MachineManagementCase::UnchangedOperationReplaysAfterAnotherChange
+        | MachineManagementCase::ReplayAfterRenameShowsTheLiveName
+        | MachineManagementCase::RefusedAtTheAllowanceLimit
         | MachineManagementCase::RefusedForInactiveWorkspace
         | MachineManagementCase::WithdrawRefusedWithoutPermission
         | MachineManagementCase::UnreadableReplyFaultsBeforeCommit => {
@@ -86,7 +88,7 @@ pub(super) async fn check_allow_refusal(
         json!({"result":"refused","reason":reason}),
     )
     .await?;
-    expect_rows(host, PERSON_ALLOWANCE_CHANGES, vec![], "a refused change").await?;
+    expect_rows(host, PERSON_ALLOWANCE_RECORDS, vec![], "a refused change").await?;
     expect_rows(host, STORED_PAIRS, vec![], "a refused change").await
 }
 
@@ -115,7 +117,7 @@ pub(super) async fn check_inactive_workspace_refusal(
             refused("workspaceNotActive"),
         )
         .await?;
-        expect_rows(host, PERSON_ALLOWANCE_CHANGES, vec![], state).await?;
+        expect_rows(host, PERSON_ALLOWANCE_RECORDS, vec![], state).await?;
         expect_rows(host, STORED_PAIRS, held.clone(), state).await?;
     }
     let withdraw = fresh_request_id(NOW_SECONDS)?;
@@ -130,7 +132,7 @@ pub(super) async fn check_inactive_workspace_refusal(
     .await?;
     expect_rows(
         host,
-        PERSON_ALLOWANCE_CHANGES,
+        PERSON_ALLOWANCE_RECORDS,
         vec![change(&withdraw, workspace, "withdrawn", WITHDRAW)],
         "a withdrawal from an archived workspace",
     )
@@ -169,7 +171,7 @@ pub(super) async fn check_unreadable_reply_faults_before_commit(
         json!({"kind":"refused","reason":{"kind":"centralFault"}}),
     )
     .await?;
-    expect_rows(host, PERSON_ALLOWANCE_CHANGES, vec![], "a faulted change").await?;
+    expect_rows(host, PERSON_ALLOWANCE_RECORDS, vec![], "a faulted change").await?;
     expect_rows(host, STORED_PAIRS, vec![], "a faulted change").await
 }
 
@@ -204,7 +206,7 @@ pub(super) async fn check_withdraw_refused_without_permission(
     .await?;
     expect_rows(
         host,
-        PERSON_ALLOWANCE_CHANGES,
+        PERSON_ALLOWANCE_RECORDS,
         vec![],
         "a withdrawal without permission",
     )

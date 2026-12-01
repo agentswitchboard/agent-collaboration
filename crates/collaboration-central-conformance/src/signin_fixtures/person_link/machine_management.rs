@@ -5,9 +5,10 @@
 //! through the private sign-in entry, and each answer is compared with the
 //! exact wire JSON the Switchboard UI decodes.
 
-use super::super::{NOW_SECONDS, OWNER, fresh_request_id};
+use super::super::{NOW_SECONDS, fresh_request_id};
 use super::create_workspace::{create, expect_created};
 use super::edge_host::{PersonLinkEdgeHost, install_owner_floors};
+use super::machine_allowance_bounds::{check_allowance_limit, check_renamed_workspace_replay};
 use super::machine_allowance_refusals::{
     check_allow_refusal, check_inactive_workspace_refusal,
     check_unreadable_reply_faults_before_commit, check_withdraw_refused_without_permission,
@@ -17,18 +18,17 @@ use super::machine_link_admission::{
     WorkspaceAdmission::{Admitted, NotAllowed},
 };
 use super::machine_management_fixture::{
-    ALLOW, FIRST_MACHINE, LIST_CALL, PERSON_ALLOWANCE_CHANGES, SECOND_MACHINE, STORED_PAIRS,
-    WITHDRAW, WORKSPACE_NAME, allowance, applied, change, enroll, expect_list, expect_rows,
-    machine_view, manager, open, refused, set_call,
+    ALLOW, FIRST_MACHINE, LIST_CALL, PERSON_ALLOWANCE_RECORDS, SECOND_MACHINE, STORED_PAIRS,
+    WITHDRAW, WORKSPACE_NAME, allowance, applied, audited, audited_person_allowances, change,
+    enroll, expect_list, expect_rows, machine_view, manager, open, receipt, refused, set_call,
 };
 use super::machine_revocation::revoke;
-use super::organization_reads::{answered, call_reply, expect_call};
+use super::organization_reads::{answered, expect_call};
 use crate::ConformanceResult as Result;
 use central_link_protocol::person_link_rpc::RevokeOrganizationMachineEnrollmentResult;
 use reqwest_websocket::WebSocket;
 use serde_json::{Value, json};
 
-const RECORDS_CALL: &str = "readOrganizationChangeRecords";
 const OTHER_WORKSPACE_NAME: &str = "Machine management second workspace";
 const THIRD_MACHINE: &str = "019f0000-0000-7000-8000-00000000fa03";
 
@@ -43,9 +43,16 @@ pub enum MachineManagementCase {
     /// allow again, with the machine's own link admitted or refused after each.
     AllowWithdrawReallow,
     /// An operation that found its pair already in the requested state still
-    /// spends its id: after another operation changes the pair, a repeat
-    /// answers the first result and leaves the newer change in place.
+    /// spends its id through a receipt the audit feed never shows: after
+    /// another operation changes the pair, a repeat answers the first result
+    /// and leaves the newer change in place.
     UnchangedOperationReplaysAfterAnotherChange,
+    /// A repeat after the workspace is renamed answers the same receipt
+    /// fields with the workspace's current name, and writes nothing.
+    ReplayAfterRenameShowsTheLiveName,
+    /// A machine using the most workspaces allowed is refused one more; it
+    /// may still be confirmed in one it uses or withdrawn from one.
+    RefusedAtTheAllowanceLimit,
     RefusedWithoutPermission,
     RefusedWithoutSecondFactor,
     RefusedForRevokedMachine,
@@ -101,6 +108,12 @@ pub async fn check_machine_management(
         MachineManagementCase::UnchangedOperationReplaysAfterAnotherChange => {
             check_unchanged_operation_replay(host, &mut socket, &workspace).await
         }
+        MachineManagementCase::ReplayAfterRenameShowsTheLiveName => {
+            check_renamed_workspace_replay(host, &mut socket, &workspace).await
+        }
+        MachineManagementCase::RefusedAtTheAllowanceLimit => {
+            check_allowance_limit(host, &mut socket, &workspace).await
+        }
         MachineManagementCase::RefusedWithoutPermission
         | MachineManagementCase::RefusedWithoutSecondFactor
         | MachineManagementCase::RefusedForRevokedMachine
@@ -155,6 +168,7 @@ async fn check_unchanged_operation_replay(
         (Some(withdraw), withdraw, allow),
     ];
     let mut recorded = Vec::new();
+    let mut audited_moves = Vec::new();
     for (round, (held, unchanged, moved)) in (0_u16..).zip(rounds) {
         let held_rows: Vec<Value> = held
             .map(|(state, _)| json!([FIRST_MACHINE, workspace, state]))
@@ -174,7 +188,7 @@ async fn check_unchanged_operation_replay(
             applied(workspace, unchanged.0),
         )
         .await?;
-        recorded.push(change(&first, workspace, unchanged.0, unchanged.1));
+        recorded.push(receipt(&first, workspace, unchanged.0, unchanged.1));
         expect_rows(host, STORED_PAIRS, held_rows, "A leaves the pair as it was").await?;
         set(
             socket,
@@ -185,6 +199,7 @@ async fn check_unchanged_operation_replay(
         )
         .await?;
         recorded.push(change(&second, workspace, moved.0, moved.1));
+        audited_moves.push((workspace, moved.0, moved.1));
         let after_second = vec![json!([FIRST_MACHINE, workspace, moved.0])];
         expect_rows(host, STORED_PAIRS, after_second.clone(), "after B").await?;
         // A again, then A's id reused for B's state.
@@ -200,11 +215,16 @@ async fn check_unchanged_operation_replay(
         expect_rows(host, STORED_PAIRS, after_second, "after A is repeated").await?;
         expect_rows(
             host,
-            PERSON_ALLOWANCE_CHANGES,
+            PERSON_ALLOWANCE_RECORDS,
             recorded.clone(),
-            "one receipt per operation, unchanged pairs included",
+            "one record per operation, receipts for unchanged pairs",
         )
         .await?;
+    }
+    // The audit feed shows B's three transitions and none of A's receipts.
+    let shown = audited_person_allowances(socket, 40, organization).await?;
+    if shown != audited(&audited_moves) {
+        return Err(format!("the audit feed shows {shown:?}, expected B's changes only").into());
     }
     Ok(())
 }
@@ -354,7 +374,7 @@ async fn check_allow_withdraw_reallow(
     }
     expect_rows(
         host,
-        PERSON_ALLOWANCE_CHANGES,
+        PERSON_ALLOWANCE_RECORDS,
         vec![change(&allow, workspace, "active", ALLOW)],
         "one allowance change after a replay and four conflicts",
     )
@@ -383,7 +403,7 @@ async fn check_allow_withdraw_reallow(
         .await?;
     expect_rows(
         host,
-        PERSON_ALLOWANCE_CHANGES,
+        PERSON_ALLOWANCE_RECORDS,
         vec![
             change(&allow, workspace, "active", ALLOW),
             change(&withdraw, workspace, "withdrawn", WITHDRAW),
@@ -465,34 +485,12 @@ async fn expect_person_audit(
     organization: &str,
     workspace: &str,
 ) -> Result<()> {
-    let page = call_reply(socket, 21, organization, RECORDS_CALL, json!({"limit":100})).await?;
-    let mut changes: Vec<Value> = page
-        .get("records")
-        .and_then(Value::as_array)
-        .ok_or("expected the audit records")?
-        .iter()
-        .filter(|record| {
-            record.get("kind") == Some(&json!("machineAllowanceChanged"))
-                && record.pointer("/origin/kind") == Some(&json!("person"))
-        })
-        .map(|record| {
-            json!([
-                record.get("machineId"),
-                record.get("workspaceId"),
-                record.get("state"),
-                record.get("origin"),
-            ])
-        })
-        .collect();
-    changes.sort_by_key(Value::to_string);
-    let origin =
-        |permission: &str| json!({"kind":"person","personId":OWNER,"permissionChecked":permission});
-    let mut expected = vec![
-        json!([FIRST_MACHINE, workspace, "active", origin(ALLOW)]),
-        json!([FIRST_MACHINE, workspace, "withdrawn", origin(WITHDRAW)]),
-        json!([FIRST_MACHINE, workspace, "active", origin(ALLOW)]),
-    ];
-    expected.sort_by_key(Value::to_string);
+    let changes = audited_person_allowances(socket, 21, organization).await?;
+    let expected = audited(&[
+        (workspace, "active", ALLOW),
+        (workspace, "withdrawn", WITHDRAW),
+        (workspace, "active", ALLOW),
+    ]);
     if changes != expected {
         return Err(format!("unexpected person allowance audit records: {changes:?}").into());
     }
