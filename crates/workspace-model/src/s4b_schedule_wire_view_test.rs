@@ -1,5 +1,5 @@
-//! Tier 1: a schedule or run page is taken only when its continuation moves forward, never
-//! back to the cursor it came from or into the page itself; and a schedule view has a next due
+//! Tier 1: a schedule or run page is taken only when it keeps ascending id order above the
+//! cursor it came from and its continuation never leads back; and a schedule view has a next due
 //! time on the UTC five-minute grid exactly when it is active, whether it is decoded inside an
 //! answer or built from its parts.
 use super::list_tests::summary;
@@ -20,59 +20,115 @@ fn operation(wire: Value) -> ScheduleOperation {
     serde_json::from_value(wire).unwrap()
 }
 
-/// Pages after A, three items at most: each case names its items and its continuation, and
-/// whether the page may be taken. A continuation that is the cursor it came from repeats the
-/// page forever; one that is an item before the last rewinds into it.
-const CONTINUATIONS: [(&[&str], Option<&str>, bool); 7] = [
-    (&[B], Some(A), false),
-    (&[], Some(A), false),
-    (&[B, C], Some(B), false),
-    (&[B], Some(B), true),
-    (&[B, C], Some(C), true),
-    (&[], Some(B), true),
-    (&[B], None, true),
+/// One page of three items at most: the cursor it continued from, its items, its
+/// continuation, and whether it may be taken.
+struct PageCase {
+    after: Option<&'static str>,
+    items: &'static [&'static str],
+    next: Option<&'static str>,
+    taken: bool,
+}
+
+const fn page_case(
+    after: Option<&'static str>,
+    items: &'static [&'static str],
+    next: Option<&'static str>,
+    taken: bool,
+) -> PageCase {
+    PageCase {
+        after,
+        items,
+        next,
+        taken,
+    }
+}
+
+/// Pages with A < B < C. A page keeps ascending id order above its cursor; its continuation is
+/// at or above its last item, or on an empty page above its cursor. So a page never repeats or
+/// rewinds, and no chain of empty pages loops back (after A to B, then after B back to A).
+const CONTINUATIONS: [PageCase; 16] = [
+    page_case(Some(A), &[B], Some(A), false),
+    page_case(Some(A), &[], Some(A), false),
+    page_case(Some(A), &[B, C], Some(B), false),
+    page_case(Some(A), &[B], Some(B), true),
+    page_case(Some(A), &[B, C], Some(C), true),
+    page_case(Some(A), &[], Some(B), true),
+    page_case(Some(B), &[], Some(A), false),
+    page_case(Some(A), &[B], None, true),
+    page_case(Some(A), &[A], None, false),
+    page_case(Some(B), &[A], None, false),
+    page_case(Some(A), &[C, B], None, false),
+    page_case(Some(A), &[B, B], None, false),
+    page_case(None, &[B, A], None, false),
+    page_case(None, &[A, B], Some(A), false),
+    page_case(None, &[A, B], Some(B), true),
+    page_case(None, &[A, B], Some(C), true),
 ];
 
 #[test]
-fn a_schedule_page_is_taken_only_when_its_continuation_moves_forward() {
+fn a_schedule_page_is_taken_only_when_it_keeps_ascending_order() {
     // Arrange
-    let after_a = operation(json!({"kind": "list", "limit": 3, "afterScheduleId": A})).subject();
     let schedule = |id: &str| summary(id, "provider/a", "active", "provider/c");
 
-    for (items, next, taken) in CONTINUATIONS {
+    for PageCase {
+        after,
+        items,
+        next,
+        taken,
+    } in CONTINUATIONS
+    {
+        let request =
+            operation(json!({"kind": "list", "limit": 3, "afterScheduleId": after})).subject();
+
         // Act
         let page: ScheduleAnswer = serde_json::from_value(json!({
-            "kind": "listed", "limit": 3, "afterScheduleId": A,
+            "kind": "listed", "limit": 3, "afterScheduleId": after,
             "schedules": items.iter().map(|id| schedule(id)).collect::<Vec<_>>(),
             "nextAfterScheduleId": next,
         }))
         .unwrap();
 
         // Assert
-        assert_eq!(page.answers(&after_a), taken, "{items:?} then {next:?}");
+        assert_eq!(
+            page.answers(&request),
+            taken,
+            "after {after:?}: {items:?} then {next:?}"
+        );
     }
 }
 
 #[test]
-fn a_run_page_is_taken_only_when_its_continuation_moves_forward() {
+fn a_run_page_is_taken_only_when_it_keeps_ascending_order() {
     // Arrange
-    let after_a = operation(json!({"kind": "runsList", "limit": 3, "afterRunId": A})).subject();
     let run = |id: &str| {
         let mut view = run_view("due", &[]);
         view["runId"] = json!(id);
         view
     };
 
-    for (items, next, taken) in CONTINUATIONS {
+    for PageCase {
+        after,
+        items,
+        next,
+        taken,
+    } in CONTINUATIONS
+    {
+        let request =
+            operation(json!({"kind": "runsList", "limit": 3, "afterRunId": after})).subject();
+
         // Act
         let page: ScheduleAnswer = serde_json::from_value(json!({
-            "kind": "runsListed", "limit": 3, "afterRunId": A,
+            "kind": "runsListed", "limit": 3, "afterRunId": after,
             "runs": items.iter().map(|id| run(id)).collect::<Vec<_>>(), "nextAfterRunId": next,
         }))
         .unwrap();
 
         // Assert
-        assert_eq!(page.answers(&after_a), taken, "{items:?} then {next:?}");
+        assert_eq!(
+            page.answers(&request),
+            taken,
+            "after {after:?}: {items:?} then {next:?}"
+        );
     }
 }
 

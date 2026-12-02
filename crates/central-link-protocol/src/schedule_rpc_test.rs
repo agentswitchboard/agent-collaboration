@@ -192,8 +192,9 @@ fn a_schedule_page_for_another_session_never_crosses_the_link() {
 
 #[test]
 fn a_schedule_page_for_another_page_or_beyond_its_limit_never_crosses_the_link() {
-    // Arrange: a continuation after SCHEDULE, one schedule per page.
+    // Arrange: a continuation after SCHEDULE, one schedule per page; ids ascend past it.
     let request = command(json!({"kind": "list", "limit": 1, "afterScheduleId": SCHEDULE}));
+    let following = "019f0000-0000-7000-8000-000000000007";
     let next = "019f0000-0000-7000-8000-000000000008";
 
     // Act and assert: only the continuation itself, within its limit, crosses.
@@ -201,7 +202,7 @@ fn a_schedule_page_for_another_page_or_beyond_its_limit_never_crosses_the_link()
         &request,
         1,
         Some(SCHEDULE),
-        vec![listed_schedule(OTHER, "provider/a")],
+        vec![listed_schedule(following, "provider/a")],
     );
     assert_eq!(dispatch_command(request.clone(), own.clone()), Ok(own));
     let first_page = listed_reply(
@@ -219,7 +220,7 @@ fn a_schedule_page_for_another_page_or_beyond_its_limit_never_crosses_the_link()
         1,
         Some(SCHEDULE),
         vec![
-            listed_schedule(OTHER, "provider/a"),
+            listed_schedule(following, "provider/a"),
             listed_schedule(next, "provider/a"),
         ],
     );
@@ -231,8 +232,9 @@ fn a_schedule_page_for_another_page_or_beyond_its_limit_never_crosses_the_link()
 
 #[test]
 fn a_schedule_page_whose_continuation_loops_or_rewinds_never_crosses_the_link() {
-    // Arrange: a continuation after SCHEDULE, two schedules per page.
+    // Arrange: a continuation after SCHEDULE, two schedules per page; ids ascend past it.
     let request = command(json!({"kind": "list", "limit": 2, "afterScheduleId": SCHEDULE}));
+    let following = "019f0000-0000-7000-8000-000000000007";
     let next = "019f0000-0000-7000-8000-000000000008";
     let page = |schedules: Vec<Value>, continuation: Option<&str>| {
         let mut reply = listed_reply(&request, 2, Some(SCHEDULE), schedules);
@@ -246,7 +248,7 @@ fn a_schedule_page_whose_continuation_loops_or_rewinds_never_crosses_the_link() 
     };
     let two = || {
         vec![
-            listed_schedule(OTHER, "provider/a"),
+            listed_schedule(following, "provider/a"),
             listed_schedule(next, "provider/a"),
         ]
     };
@@ -255,9 +257,9 @@ fn a_schedule_page_whose_continuation_loops_or_rewinds_never_crosses_the_link() 
     let ahead = page(two(), Some(next));
     assert_eq!(dispatch_command(request.clone(), ahead.clone()), Ok(ahead));
     for (schedules, continuation) in [
-        (vec![listed_schedule(OTHER, "provider/a")], SCHEDULE),
+        (vec![listed_schedule(following, "provider/a")], SCHEDULE),
         (vec![], SCHEDULE),
-        (two(), OTHER),
+        (two(), following),
     ] {
         assert_eq!(
             dispatch_command(request.clone(), page(schedules, Some(continuation))),
@@ -265,6 +267,31 @@ fn a_schedule_page_whose_continuation_loops_or_rewinds_never_crosses_the_link() 
             "continuation {continuation}"
         );
     }
+}
+
+#[test]
+fn an_empty_page_never_leads_back_to_an_earlier_cursor_across_the_link() {
+    // Arrange: an empty continuation after `later`; SCHEDULE sorts below it, `beyond` above.
+    let later = "019f0000-0000-7000-8000-000000000008";
+    let beyond = "019f0000-0000-7000-8000-000000000009";
+    let request = command(json!({"kind": "list", "limit": 2, "afterScheduleId": later}));
+    let empty_to = |next: &str| {
+        let mut reply = listed_reply(&request, 2, Some(later), vec![]);
+        let ScheduleResult::Answered(listed) = &mut reply.result else {
+            panic!("a schedule page is an answer");
+        };
+        let mut wire = serde_json::to_value(&*listed).unwrap();
+        wire["nextAfterScheduleId"] = json!(next);
+        *listed = serde_json::from_value(wire).unwrap();
+        reply
+    };
+
+    // Act and assert: an empty page may lead on, never back (after SCHEDULE led here).
+    assert!(dispatch_command(request.clone(), empty_to(beyond)).is_ok());
+    assert_eq!(
+        dispatch_command(request.clone(), empty_to(SCHEDULE)),
+        refused(ScheduleReplyMismatch::AnswerDoesNotFit)
+    );
 }
 
 #[test]
