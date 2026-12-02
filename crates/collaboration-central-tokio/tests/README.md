@@ -194,3 +194,10 @@ that bind. `root` is an absolute private directory owned by the running
 account. The machine JWT audience is configured separately under
 `signIn.machineAudience`. The CLI integration target's `central_serve` case
 checks the route boundary and shutdown of the compiled command.
+
+To run `central serve` beside the Node sign-in host on one Mac (example
+configs, LaunchAgents and Tailscale Serve), follow switchboard's
+`packages/sign-in-host-node/README.md`, section "Run the Tokio pair on one
+Mac". Switchboard's `sign-in-node-host-tokio-pair.integration.test.ts` runs
+this binary against the real Node host when `SIGN_IN_PAIR_CENTRAL_BIN` names a
+signed `codex-router`.
