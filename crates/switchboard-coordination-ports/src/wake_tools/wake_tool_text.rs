@@ -138,9 +138,12 @@ fn answer_text(answer: &WakeAnswer) -> String {
             next_due_at,
             expires_at,
             ..
+        // A resend with the same operationId returns this same receipt, possibly after the
+        // wake has fired, so it states only what the arrangement guarantees.
         } => format!(
-            "Arranged wake {wake_id}: first due {}, ends {}. Nothing is delivered yet; each \
-             delivery reports its own state.\nOperation id {}.",
+            "Arranged wake {wake_id}: due {}, ends {}. A creation receipt confirms the \
+             arrangement only, never delivery or acceptance; run wake_show or \
+             wake_delivery_list for current delivery status.\nOperation id {}.",
             next_due_at.to_rfc3339(),
             expires_at.to_rfc3339(),
             operation_id.as_str()

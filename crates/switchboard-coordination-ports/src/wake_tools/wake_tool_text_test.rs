@@ -159,6 +159,41 @@ fn a_cancel_says_what_became_of_the_latest_delivery() {
 }
 
 #[test]
+fn a_creation_receipt_confirms_the_arrangement_and_never_states_delivery() {
+    // Arrange: the receipt a send returns, and returns again for a repeat of that send after
+    // the wake has fired.
+    let created = json!({
+        "kind": "created", "wakeId": WAKE, "operationId": OPERATION, "deliveryMode": "auto",
+        "timing": {"kind": "after", "seconds": 600}, "nextDueAt": "2030-01-01T00:10:00Z",
+        "expiresAt": "2030-01-02T00:10:00Z", "replacedWakeId": null,
+    });
+
+    // Act
+    let receipt = text_of(created);
+
+    // Assert
+    assert!(
+        receipt.starts_with(&format!(
+            "Arranged wake {WAKE}: due 2030-01-01T00:10:00+00:00, ends 2030-01-02T00:10:00+00:00."
+        )),
+        "{receipt}"
+    );
+    assert!(!receipt.contains("Nothing is delivered yet"), "{receipt}");
+    assert!(
+        receipt.contains("confirms the arrangement only, never delivery or acceptance"),
+        "{receipt}"
+    );
+    assert!(
+        receipt.contains("wake_show or wake_delivery_list for current delivery status"),
+        "{receipt}"
+    );
+    assert!(
+        receipt.ends_with(&format!("Operation id {OPERATION}.")),
+        "{receipt}"
+    );
+}
+
+#[test]
 fn an_operation_lookup_says_what_central_recorded() {
     // Arrange
     let lookup = |status: Value| {

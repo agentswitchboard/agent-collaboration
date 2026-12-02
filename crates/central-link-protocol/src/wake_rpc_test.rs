@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
 use workspace_model::s4a_wake_wire::{
-    FirstFireAnswer, FirstFireReply, FirstFireResult, WaitFirstFireRequest, WakeCommand,
-    WakeCommandReply, WakeErrorClass, WakeErrorCode, WakeErrorStage, WakeNextAction,
+    FirstFireAnswer, FirstFireReply, FirstFireResult, NextActionMismatch, WaitFirstFireRequest,
+    WakeCommand, WakeCommandReply, WakeErrorClass, WakeErrorCode, WakeErrorStage, WakeNextAction,
     WakeOperationError, WakeResult,
 };
 
@@ -240,6 +240,51 @@ fn a_list_page_for_another_page_or_beyond_its_limit_never_crosses_the_link() {
 }
 
 #[test]
+fn a_list_page_whose_continuation_loops_or_rewinds_never_crosses_the_link() {
+    // Arrange: a continuation after WAKE, two wakes per page.
+    let request = command(json!({"kind": "list", "limit": 2, "afterWakeId": WAKE}));
+    let third = "019f0000-0000-7000-8000-000000000007";
+    let page = |wakes: Vec<Value>, next: Option<&str>| {
+        let mut reply = listed_reply(&request, 2, Some(WAKE), wakes);
+        let WakeResult::Answered(listed) = &mut reply.result else {
+            panic!("a listed page is an answer");
+        };
+        let mut wire = serde_json::to_value(&*listed).unwrap();
+        wire["nextAfterWakeId"] = json!(next);
+        *listed = serde_json::from_value(wire).unwrap();
+        reply
+    };
+    let refused = Err(CorrelatedDispatchError::InvalidReply(
+        WakeReplyMismatch::AnswerDoesNotFit,
+    ));
+
+    // Act and assert: a continuation that repeats or rewinds the page is refused at the link.
+    let ahead = page(
+        vec![
+            listed_wake(OTHER_WAKE, "provider/a"),
+            listed_wake(third, "provider/a"),
+        ],
+        Some(third),
+    );
+    assert_eq!(
+        dispatch_wake(request.clone(), ahead.clone()).unwrap().body,
+        ahead
+    );
+    let looped = page(vec![listed_wake(OTHER_WAKE, "provider/a")], Some(WAKE));
+    assert_eq!(dispatch_wake(request.clone(), looped), refused);
+    let empty_loop = page(vec![], Some(WAKE));
+    assert_eq!(dispatch_wake(request.clone(), empty_loop), refused);
+    let rewound = page(
+        vec![
+            listed_wake(OTHER_WAKE, "provider/a"),
+            listed_wake(third, "provider/a"),
+        ],
+        Some(OTHER_WAKE),
+    );
+    assert_eq!(dispatch_wake(request, rewound), refused);
+}
+
+#[test]
 fn a_list_page_for_another_session_never_crosses_the_link() {
     // Arrange: a list filtered to session A, answered with session B's wake.
     let request = command(json!({"kind": "list", "target": session("provider/a")}));
@@ -343,9 +388,20 @@ fn a_first_fire_reply_must_answer_the_wait_that_was_sent() {
         WakeErrorCode::WaitLimitReached,
         WakeErrorStage::Link,
         WakeErrorClass::BrieflyUnavailable {},
-        WakeNextAction::RetrySameOperation,
+        WakeNextAction::RetryRequest,
     )
     .unwrap();
+    // A wait records no operation id, so it is never told to resend one.
+    assert_eq!(
+        WakeOperationError::about_wait(
+            &wake_id,
+            WakeErrorCode::WaitLimitReached,
+            WakeErrorStage::Link,
+            WakeErrorClass::BrieflyUnavailable {},
+            WakeNextAction::RetrySameOperation,
+        ),
+        Err(NextActionMismatch::NoOperationToRetry)
+    );
     let mut failed = fired;
     failed.result = FirstFireResult::Failed(error.clone());
     assert!(context().check(failed.clone()).is_ok());

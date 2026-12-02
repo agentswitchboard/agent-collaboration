@@ -239,15 +239,19 @@ fn schemas_state_the_grid_and_the_limits() {
         ]
     );
     assert_eq!(send_variant["additionalProperties"], json!(false));
-    // Seven days bounds when a one-shot is due (it may end a day later) and how long a
-    // repeating wake lives; each hint names the limit it states.
+    // Seven days bounds when a one-shot is due and how long a repeating wake lives; a one-shot
+    // ends at most a day after it is due, so it may end past seven days. Each hint names the
+    // limit it states, and no hint claims one lifetime for both.
     let properties = &send_variant["properties"];
     assert_eq!(
         properties["timing"]["x-maxDueHorizonSeconds"],
         json!(604_800)
     );
     assert!(properties["timing"].get("x-maxLifetimeSeconds").is_none());
-    assert_eq!(properties["expiry"]["x-maxLifetimeSeconds"], json!(604_800));
+    let expiry = &properties["expiry"];
+    assert!(expiry.get("x-maxLifetimeSeconds").is_none(), "{expiry}");
+    assert_eq!(expiry["x-maxOneShotExpiryAfterDueSeconds"], json!(86_400));
+    assert_eq!(expiry["x-maxRepeatingLifetimeSeconds"], json!(604_800));
 }
 
 // Exhaustive, wildcard-free mirrors: a new domain variant stops this test compiling until its

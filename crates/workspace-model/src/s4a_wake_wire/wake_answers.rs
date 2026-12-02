@@ -74,8 +74,10 @@ impl WakeOperationStatus {
     deny_unknown_fields
 )]
 pub enum WakeAnswer {
-    /// The wake is arranged: Central saved it and will fire it at `nextDueAt`. Nothing has
-    /// reached the session; each delivery reports its own state.
+    /// The wake is arranged: Central saved it to fire at `nextDueAt` and end at `expiresAt`.
+    /// The receipt confirms the arrangement only, never delivery or acceptance. A repeat of
+    /// the same send is answered with this recorded receipt, possibly after deliveries have
+    /// already happened; each delivery reports its own state.
     Created {
         wake_id: WakeId,
         operation_id: OperationId,
@@ -161,8 +163,8 @@ impl WakeAnswer {
 
     /// Whether this answer can answer the request the subject names: the same operation kind,
     /// every identity the answer carries matching the request's, a page that echoes the page
-    /// asked for and holds no more than its limit, every listed item inside the request's
-    /// filters, and an operation lookup's status about the operation looked up.
+    /// asked for, holds no more than its limit and continues forward, every listed item inside
+    /// the request's filters, and an operation lookup's status about the operation looked up.
     #[must_use]
     pub fn answers(&self, subject: &WakeRequestSubject) -> bool {
         let operation = |id: &OperationId| subject.operation_id.as_ref() == Some(id);
@@ -178,7 +180,7 @@ impl WakeAnswer {
                 limit,
                 after_wake_id,
                 wakes,
-                ..
+                next_after_wake_id,
             } => {
                 let Some(WakeListPage::Wakes {
                     limit: asked_limit,
@@ -194,6 +196,11 @@ impl WakeAnswer {
                     && wakes
                         .iter()
                         .all(|listed| after_wake_id.as_ref() != Some(&listed.wake_id))
+                    && continues_forward(
+                        after_wake_id.as_ref(),
+                        wakes.iter().map(|listed| &listed.wake_id),
+                        next_after_wake_id.as_ref(),
+                    )
                     && subject
                         .list_filter
                         .as_ref()
@@ -221,7 +228,7 @@ impl WakeAnswer {
                 limit,
                 after_delivery_id,
                 deliveries,
-                ..
+                next_after_delivery_id,
             } => {
                 let Some(WakeListPage::Deliveries {
                     limit: asked_limit,
@@ -239,6 +246,11 @@ impl WakeAnswer {
                         wake(&listed.wake_id)
                             && after_delivery_id.as_ref() != Some(&listed.delivery_id)
                     })
+                    && continues_forward(
+                        after_delivery_id.as_ref(),
+                        deliveries.iter().map(|listed| &listed.delivery_id),
+                        next_after_delivery_id.as_ref(),
+                    )
             }
             Self::DeliveryShown { delivery: shown } => {
                 kind(WakeOperationKind::DeliveryShow) && delivery(&shown.delivery_id)
@@ -267,6 +279,21 @@ impl WakeAnswer {
             }
         }
     }
+}
+
+/// Whether a page's continuation moves forward: it is never the cursor the page continued
+/// from (the same page again, empty or not), and never an item before the page's last (part
+/// of this page again). An empty page may still name a later cursor; the last item may be it.
+fn continues_forward<'page, Cursor: PartialEq + 'page>(
+    after: Option<&Cursor>,
+    items: impl ExactSizeIterator<Item = &'page Cursor>,
+    next: Option<&Cursor>,
+) -> bool {
+    let Some(next) = next else {
+        return true;
+    };
+    let before_last = items.len().saturating_sub(1);
+    after != Some(next) && items.take(before_last).all(|listed| listed != next)
 }
 
 /// A wake operation's outcome: its closed answer or its actionable error.

@@ -1,5 +1,6 @@
 //! An answer is taken only for the request it answers: a list page only when it is the page
-//! asked for, within its limit, and every wake lies inside the filters asked for, and an
+//! asked for, within its limit, continuing forward, and every wake lies inside the filters
+//! asked for, and an
 //! operation lookup only when what it reports is about
 //! the operation looked up. A lost creation is recovered whole from the lookup, and a list
 //! never carries a wake's saved text.
@@ -145,6 +146,68 @@ fn a_delivery_page_is_taken_only_for_the_page_asked_for() {
         "a continuation never repeats the delivery it continues after"
     );
     assert!(!page(2, None, vec![]).answers(&first));
+}
+
+const A: &str = "019f0000-0000-7000-8000-0000000000a1";
+const B: &str = "019f0000-0000-7000-8000-0000000000b2";
+const C: &str = "019f0000-0000-7000-8000-0000000000c3";
+
+/// Pages after A, three items at most: each case names its items and its continuation, and
+/// whether the page may be taken. A continuation that is the cursor it came from repeats the
+/// page forever; one that is an item before the last rewinds into it.
+const CONTINUATIONS: [(&[&str], Option<&str>, bool); 7] = [
+    (&[B], Some(A), false),
+    (&[], Some(A), false),
+    (&[B, C], Some(B), false),
+    (&[B], Some(B), true),
+    (&[B, C], Some(C), true),
+    (&[], Some(B), true),
+    (&[B], None, true),
+];
+
+#[test]
+fn a_wake_page_is_taken_only_when_its_continuation_moves_forward() {
+    // Arrange
+    let after_a = operation(json!({"kind": "list", "limit": 3, "afterWakeId": A})).subject();
+    let wake = |id: &str| summary(id, "provider/session-a", json!({"state": "active"}));
+
+    for (items, next, taken) in CONTINUATIONS {
+        // Act
+        let page = answer(json!({
+            "kind": "listed", "limit": 3, "afterWakeId": A,
+            "wakes": items.iter().map(|id| wake(id)).collect::<Vec<_>>(), "nextAfterWakeId": next,
+        }));
+
+        // Assert
+        assert_eq!(page.answers(&after_a), taken, "{items:?} then {next:?}");
+    }
+}
+
+#[test]
+fn a_delivery_page_is_taken_only_when_its_continuation_moves_forward() {
+    // Arrange
+    let after_a = operation(json!({
+        "kind": "deliveryList", "wakeId": WAKE, "limit": 3, "afterDeliveryId": A,
+    }))
+    .subject();
+    let delivery = |id: &str| {
+        json!({
+            "deliveryId": id, "wakeId": WAKE, "occurrenceId": OTHER_OPERATION,
+            "coveredThroughAt": "2030-01-01T00:15:00Z", "state": "accepted",
+        })
+    };
+
+    for (items, next, taken) in CONTINUATIONS {
+        // Act
+        let page = answer(json!({
+            "kind": "deliveriesListed", "wakeId": WAKE, "limit": 3, "afterDeliveryId": A,
+            "deliveries": items.iter().map(|id| delivery(id)).collect::<Vec<_>>(),
+            "nextAfterDeliveryId": next,
+        }));
+
+        // Assert
+        assert_eq!(page.answers(&after_a), taken, "{items:?} then {next:?}");
+    }
 }
 
 #[test]

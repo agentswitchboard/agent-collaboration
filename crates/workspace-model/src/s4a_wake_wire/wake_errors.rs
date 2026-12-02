@@ -141,7 +141,8 @@ pub enum WakeErrorClass {
     },
     /// The operation id was already used for a different request, or the expected change moved.
     OperationConflict {},
-    /// Central could not take the operation now; nothing changed. Retry the same operation id.
+    /// Central could not take the operation now; nothing changed. Retry a write with the same
+    /// operation id, or send a read or wait again.
     BrieflyUnavailable {},
     /// Some of the operation's effects were saved; show the operation before retrying.
     PartlyApplied {},
@@ -182,23 +183,31 @@ impl WakeErrorClass {
                 Self::OperationConflict {},
                 Next::RefreshThenDecide | Next::ShowOperation | Next::AskOwner,
             )
-            | (Self::BrieflyUnavailable {}, Next::RetrySameOperation)
+            | (Self::BrieflyUnavailable {}, Next::RetrySameOperation | Next::RetryRequest)
             | (Self::PartlyApplied {}, Next::ShowOperation | Next::RefreshThenDecide)
             | (Self::Uncertain {}, Next::ShowOperation) => true,
             (
                 Self::InvalidRequest { .. },
                 Next::RefreshThenDecide
                 | Next::RetrySameOperation
+                | Next::RetryRequest
                 | Next::ShowOperation
                 | Next::NoneNeeded,
             )
             | (
                 Self::PreconditionFailed { .. },
-                Next::FixRequest | Next::RetrySameOperation | Next::ShowOperation,
+                Next::FixRequest
+                | Next::RetrySameOperation
+                | Next::RetryRequest
+                | Next::ShowOperation,
             )
             | (
                 Self::OperationConflict {},
-                Next::FixRequest | Next::RetrySameOperation | Next::UseSchedule | Next::NoneNeeded,
+                Next::FixRequest
+                | Next::RetrySameOperation
+                | Next::RetryRequest
+                | Next::UseSchedule
+                | Next::NoneNeeded,
             )
             | (
                 Self::BrieflyUnavailable {},
@@ -213,6 +222,7 @@ impl WakeErrorClass {
                 Self::PartlyApplied {},
                 Next::FixRequest
                 | Next::RetrySameOperation
+                | Next::RetryRequest
                 | Next::UseSchedule
                 | Next::AskOwner
                 | Next::NoneNeeded,
@@ -222,6 +232,7 @@ impl WakeErrorClass {
                 Next::FixRequest
                 | Next::RefreshThenDecide
                 | Next::RetrySameOperation
+                | Next::RetryRequest
                 | Next::UseSchedule
                 | Next::AskOwner
                 | Next::NoneNeeded,
@@ -240,11 +251,20 @@ pub enum NextActionMismatch {
     /// first-fire wait, record no operation to look up.
     #[error("the next action shows an operation the error does not name")]
     NoOperationToShow,
+    /// The error says to resend with the same operation id but names none: a read, and a
+    /// first-fire wait, carry none.
+    #[error("the next action resends an operation id the error does not name")]
+    NoOperationToRetry,
+    /// The error says to send a read again, but names a write's operation id: a write is
+    /// resent only with that id, so it is never applied twice.
+    #[error("the next action resends a write without its operation id")]
+    WriteNeedsItsOperationId,
 }
 
 impl NextActionMismatch {
     /// Whether `next_action` is a step the caller can take for an error of `class` that names
-    /// `operation_id`: one the class allows, and an operation lookup only for a named operation.
+    /// `operation_id`: one the class allows, an operation lookup or a resend with the same id
+    /// only for a named operation, and a plain resend only for a read or wait, which has none.
     pub fn check(
         class: &WakeErrorClass,
         next_action: WakeNextAction,
@@ -253,10 +273,21 @@ impl NextActionMismatch {
         if !class.allows_next_action(next_action) {
             return Err(Self::ClassForbidsAction);
         }
-        if next_action == WakeNextAction::ShowOperation && operation_id.is_none() {
-            return Err(Self::NoOperationToShow);
+        match (next_action, operation_id) {
+            (WakeNextAction::ShowOperation, None) => Err(Self::NoOperationToShow),
+            (WakeNextAction::RetrySameOperation, None) => Err(Self::NoOperationToRetry),
+            (WakeNextAction::RetryRequest, Some(_)) => Err(Self::WriteNeedsItsOperationId),
+            (WakeNextAction::ShowOperation | WakeNextAction::RetrySameOperation, Some(_))
+            | (WakeNextAction::RetryRequest, None)
+            | (
+                WakeNextAction::FixRequest
+                | WakeNextAction::RefreshThenDecide
+                | WakeNextAction::UseSchedule
+                | WakeNextAction::AskOwner
+                | WakeNextAction::NoneNeeded,
+                Some(_) | None,
+            ) => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -318,8 +349,10 @@ pub enum WakeNextAction {
     FixRequest,
     /// Show the wake or delivery, then decide again with a new operation id.
     RefreshThenDecide,
-    /// Send the same request again with the same operation id.
+    /// Send the same request again with the same operation id; only a write has one.
     RetrySameOperation,
+    /// Send the same read or wait again; it records no operation id.
+    RetryRequest,
     /// Show the operation to learn what it did.
     ShowOperation,
     /// The work outlives a wake (7 days); arrange a schedule instead.
@@ -331,8 +364,9 @@ pub enum WakeNextAction {
 }
 
 /// A failed wake operation, closed and actionable (R12, U11). `whatChanged` is always the
-/// extent its class states and `nextAction` a step its class allows, `showOperation` only when
-/// it names the operation to show; a decoded or built error that says otherwise is refused.
+/// extent its class states and `nextAction` a step its class allows: `showOperation` and
+/// `retrySameOperation` only when it names the operation, `retryRequest` only for a read or a
+/// wait, which has none. A decoded or built error that says otherwise is refused.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WakeOperationError {

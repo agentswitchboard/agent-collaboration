@@ -405,7 +405,12 @@ fn a_wake_unit_answers_through_the_port_and_receipts_say_arranged() {
         ready(port.run(&caller, send.into_operation(|| operation_id(MINTED)))).into();
     let text = wake_answer_text(&result);
     assert!(text.starts_with(&format!("Arranged wake {WAKE}")), "{text}");
-    assert!(text.contains("Nothing is delivered yet"), "{text}");
+    // The receipt is replayed for a repeated send, so it never states delivery status.
+    assert!(!text.contains("Nothing is delivered yet"), "{text}");
+    assert!(
+        text.contains("confirms the arrangement only, never delivery or acceptance"),
+        "{text}"
+    );
     assert!(!text.contains("accepted"), "{text}");
     assert!(text.contains(OPERATION), "{text}");
     assert_eq!(*unit.seen.lock().unwrap(), [WakeOperationKind::Send]);

@@ -175,10 +175,15 @@ pub enum WakeOperation {
         /// timing is refused, never rounded. A one-shot is due within 7 days.
         #[schemars(extend("x-gridSeconds" = 300, "x-maxDueHorizonSeconds" = 604_800))]
         timing: TimingRule,
-        /// Required. A repeating wake names its end, at most 7 days (604800 seconds) after
-        /// creation; longer-lived work uses schedules.
+        /// Required. A one-shot may say `none` and ends 24 hours (86400 seconds) after it is
+        /// due, or names an end at most that long after it is due. A repeating wake names its
+        /// end, at most 7 days (604800 seconds) after creation; longer-lived work uses
+        /// schedules.
         #[schemars(with = "schema_mirrors::ExpiryRuleSchema")]
-        #[schemars(extend("x-maxLifetimeSeconds" = 604_800))]
+        #[schemars(extend(
+            "x-maxOneShotExpiryAfterDueSeconds" = 86_400,
+            "x-maxRepeatingLifetimeSeconds" = 604_800
+        ))]
         expiry: ExpiryRule,
         text: PostText,
         delivery_mode: MessageDelivery,
