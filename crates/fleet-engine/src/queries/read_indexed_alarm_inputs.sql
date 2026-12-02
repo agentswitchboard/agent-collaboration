@@ -3,8 +3,8 @@ WITH workspace_drain_minimum(due_at_ms) AS (
     -- that record exists: a row left behind once the record is gone is ignored, so the
     -- source's own due times drive the alarm again and an idle organization asks for
     -- none. A retired record projects no time and holds its source. A live record's
-    -- projected time no alarm can carry falls back to the record's own next try, and
-    -- then to now.
+    -- projected time no alarm can carry, or a projected time that is missing, falls
+    -- back to the record's own next try, and then to now: a live record always wakes.
     SELECT CASE WHEN EXISTS (
         SELECT 1 FROM engine_due_entries d
         JOIN engine_due_attempt_controls a
@@ -13,7 +13,7 @@ WITH workspace_drain_minimum(due_at_ms) AS (
             AND d.entry_role = 'source_control' AND d.subject_key = d.work_kind
     ) THEN (
         SELECT CASE
-            WHEN d.effective_due_ms IS NULL OR COALESCE(a.retired, 0) = 1 THEN NULL
+            WHEN COALESCE(a.retired, 0) = 1 THEN NULL
             WHEN typeof(d.effective_due_ms) = 'integer'
                 AND d.effective_due_ms BETWEEN -9223372036854 AND 9223372036854
                 THEN d.effective_due_ms
@@ -37,24 +37,49 @@ WITH workspace_drain_minimum(due_at_ms) AS (
 grid_kinds(work_kind) AS (
     SELECT value FROM json_each(?1)
 ),
--- Per kind, the earliest item due time an alarm can be published for. For notice
--- windows alone, whose items each run under their own attempt record, also the
--- earliest due time of an item stored past every time an alarm can carry (above the
--- range, or not a number), exactly the items the notice fallback read takes: its own
--- attempt's next try, or now when it has none; a retired one never wakes Central.
--- Neither can be an unpublishable time, so one damaged item never stops the alarm for
--- the others; every other kind keeps waking on its readable items only. Items whose
--- subject is not text never wake Central.
-grid_candidates(work_kind, readable_due, unreadable_due) AS (
+-- Per kind, the earliest item due time an alarm can be published for. Notice windows,
+-- whose items each run under their own attempt record, wake Central for every item
+-- the due reads take, split into three seeks on engine_due_entries_seek that together
+-- cover every stored time: inside the publishable range, where a fractional time
+-- (only damage leaves one) wakes at the next whole millisecond, the first one at which
+-- the bounded due read takes it; below the range, which that read takes at once; and
+-- above it, or not a number, which the notice fallback read takes. Out of range, an
+-- item is due at its own attempt's next try, or now when it has none, and a retired
+-- one never wakes Central. None of the three can be an unpublishable time, so one
+-- damaged item never stops the alarm for the others; every other kind keeps waking on
+-- its readable items only. Items whose subject is not text never wake Central.
+grid_candidates(work_kind, readable_due, below_range_due, above_range_due) AS (
     SELECT k.work_kind, (
-        SELECT d.effective_due_ms FROM engine_due_entries d
+        SELECT CASE
+            WHEN typeof(d.effective_due_ms) = 'integer' THEN d.effective_due_ms
+            ELSE CAST(d.effective_due_ms AS INTEGER)
+                + CASE WHEN d.effective_due_ms > CAST(d.effective_due_ms AS INTEGER)
+                    THEN 1 ELSE 0 END
+        END FROM engine_due_entries d
         WHERE d.work_kind = k.work_kind AND d.entry_role = 'item'
             AND d.effective_due_ms BETWEEN -9223372036854 AND 9223372036854
-            AND typeof(d.effective_due_ms) = 'integer'
+            AND (typeof(d.effective_due_ms) = 'integer'
+                OR (k.work_kind = 'notice_window' AND typeof(d.effective_due_ms) = 'real'))
             AND typeof(d.subject_key) = 'text'
         ORDER BY d.effective_due_ms, d.subject_key LIMIT 1
     ), (
-        SELECT MIN(CASE WHEN a.uses_subject_attempt = 1 THEN a.due_at_ms ELSE 0 END)
+        SELECT MIN(CASE WHEN a.uses_subject_attempt = 1
+                AND typeof(a.due_at_ms) = 'integer'
+                AND a.due_at_ms BETWEEN -9223372036854 AND 9223372036854
+            THEN a.due_at_ms ELSE 0 END)
+        FROM engine_due_entries d
+        LEFT JOIN engine_due_attempt_controls a
+            ON a.machine_kind = d.work_kind AND a.subject_key = d.subject_key
+        WHERE k.work_kind = 'notice_window'
+            AND d.work_kind = k.work_kind AND d.entry_role = 'item'
+            AND d.effective_due_ms < -9223372036854
+            AND typeof(d.subject_key) = 'text'
+            AND COALESCE(a.retired, 0) = 0
+    ), (
+        SELECT MIN(CASE WHEN a.uses_subject_attempt = 1
+                AND typeof(a.due_at_ms) = 'integer'
+                AND a.due_at_ms BETWEEN -9223372036854 AND 9223372036854
+            THEN a.due_at_ms ELSE 0 END)
         FROM engine_due_entries d
         LEFT JOIN engine_due_attempt_controls a
             ON a.machine_kind = d.work_kind AND a.subject_key = d.subject_key
@@ -74,10 +99,10 @@ grid_minima(due_at_ms) AS (
         WHERE d.work_kind = c.work_kind
             AND d.entry_role = 'source_control' AND d.subject_key = c.work_kind
     ) THEN (
-        -- A live source's time no alarm can carry never wins the minimum as an
-        -- unpublishable time and holds every other kind's alarm.
+        -- A live source's time no alarm can carry, or a missing one, never wins the
+        -- minimum as an unpublishable time and never hides the source's next try.
         SELECT CASE
-            WHEN d.effective_due_ms IS NULL OR COALESCE(a.retired, 0) = 1 THEN NULL
+            WHEN COALESCE(a.retired, 0) = 1 THEN NULL
             WHEN typeof(d.effective_due_ms) = 'integer'
                 AND d.effective_due_ms BETWEEN -9223372036854 AND 9223372036854
                 THEN d.effective_due_ms
@@ -90,9 +115,12 @@ grid_minima(due_at_ms) AS (
             ON a.machine_kind = 'engine_source' AND a.subject_key = d.work_kind
         WHERE d.work_kind = c.work_kind
             AND d.entry_role = 'source_control' AND d.subject_key = c.work_kind
+    -- Each argument leads with a different candidate, so the least of the three is
+    -- the least candidate present, and NULL only when none is.
     ) ELSE MIN(
-        COALESCE(c.readable_due, c.unreadable_due),
-        COALESCE(c.unreadable_due, c.readable_due)
+        COALESCE(c.readable_due, c.below_range_due, c.above_range_due),
+        COALESCE(c.below_range_due, c.above_range_due, c.readable_due),
+        COALESCE(c.above_range_due, c.readable_due, c.below_range_due)
     ) END
     FROM grid_candidates c
 )
