@@ -214,7 +214,9 @@ function enclosingScratch(path: string): string | undefined {
  * live `target` only inside the runner's own scratch root, never inside `target/debug`,
  * and it may never be or contain the live `target`. It defaults to `<scratchRoot>/target`,
  * beside the scratch worktree, and may not sit inside that worktree (which the runner checks
- * out and cleans) or inside another scratch root or runner-owned worktree. Every path is
+ * out and cleans) or inside another scratch root or runner-owned worktree. Its `debug`
+ * profile directory, where Cargo writes, must resolve inside it and may not overlap the live
+ * `target/debug`, the scratch worktree or another scratch root either. Every path is
  * canonicalized (see `canonicalizePath`) before these checks, and the canonical directory is
  * returned. Whichever directory is chosen, a run also locks it (see `buildLockName`), so two
  * runs naming the same build directory by any path contend for one lock.
@@ -230,19 +232,40 @@ export function scratchTargetDirectory(
   // directory it resolves to, and resolve `debug` and the worktree the same way.
   const liveTargetEntry = join(canonicalizePath(repositoryRoot), "target");
   const liveTarget = canonicalizePath(liveTargetEntry);
-  const liveDebug = canonicalizePath(join(liveTarget, "debug"));
+  const liveDebugEntry = join(liveTarget, "debug");
+  const liveDebug = canonicalizePath(liveDebugEntry);
   const worktree = canonicalizePath(join(root, "worktree"));
+  // Cargo writes the witness build's `debug` profile here; a symlink there or at the live
+  // `target/debug` can make the two profiles share artifacts, so both sides are checked.
+  const witnessDebug = canonicalizePath(join(target, "debug"));
   const refusal = (reason: string) => new Error(`refusing build directory ${target}: ${reason}`);
   if (contains(target, liveTarget) || contains(target, liveTargetEntry))
     throw refusal(`it is or contains the live ${liveTarget}`);
-  if (contains(liveDebug, target)) throw refusal(`it is inside the live ${liveDebug}`);
+  if (contains(liveDebug, target) || contains(liveDebugEntry, target))
+    throw refusal(`it is inside the live ${liveDebug}`);
   if (contains(liveTarget, target) && (!contains(root, target) || target === root))
     throw refusal(`it is inside the live ${liveTarget} but outside the scratch root ${root}`);
   if (contains(worktree, target)) throw refusal(`it is inside the scratch worktree ${worktree}`);
-  const enclosing = enclosingScratch(target);
-  if (enclosing !== undefined && enclosing !== root)
-    throw refusal(`it is inside another guard witness scratch root or worktree ${enclosing}`);
+  if (!contains(target, witnessDebug))
+    throw refusal(`its debug profile directory resolves outside it, to ${witnessDebug}`);
+  for (const live of [liveDebug, liveDebugEntry])
+    if (overlaps(target, live) || overlaps(witnessDebug, live))
+      throw refusal(`it or its debug profile directory ${witnessDebug} overlaps the live ${live}`);
+  if (contains(liveTarget, witnessDebug) && !contains(root, witnessDebug))
+    throw refusal(`its debug profile directory ${witnessDebug} is inside the live ${liveTarget}`);
+  if (overlaps(worktree, target) || overlaps(worktree, witnessDebug))
+    throw refusal(`it or its debug profile directory overlaps the scratch worktree ${worktree}`);
+  for (const path of [target, witnessDebug]) {
+    const enclosing = enclosingScratch(path);
+    if (enclosing !== undefined && enclosing !== root)
+      throw refusal(`it is inside another guard witness scratch root or worktree ${enclosing}`);
+  }
   return target;
+}
+
+/** Whether one of the two paths is, or lies inside, the other. */
+function overlaps(left: string, right: string): boolean {
+  return contains(left, right) || contains(right, left);
 }
 
 /** The lock every run takes inside its canonical build directory, whatever path named it. */

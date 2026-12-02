@@ -263,6 +263,72 @@ test("Sol probe: a repository whose own target is a symlink protects the directo
   }
 });
 
+test("Sol probe: a build directory whose debug profile overlaps the live debug is refused", (context) => {
+  // Arrange: each layout makes the witness build's `debug` profile share a directory with
+  // the live `target/debug`, or escape its build directory, through one symlink.
+  const cases: [string, (repository: string, outside: string) => string | undefined, RegExp][] = [
+    [
+      "the live target/debug relocated inside the requested directory",
+      (repository, outside) => {
+        mkdirSync(join(repository, "target"));
+        mkdirSync(join(outside, "relocated-debug"));
+        symlinkSync(join(outside, "relocated-debug"), join(repository, "target/debug"));
+        return outside;
+      },
+      /overlaps the live .*relocated-debug/,
+    ],
+    [
+      "the requested directory's debug pointing at the live target/debug",
+      (repository, outside) => {
+        mkdirSync(join(repository, "target/debug"), { recursive: true });
+        symlinkSync(join(repository, "target/debug"), join(outside, "debug"));
+        return outside;
+      },
+      /its debug profile directory resolves outside it, to .*target\/debug/,
+    ],
+    [
+      "the requested directory's debug pointing outside it",
+      (_, outside) => {
+        const elsewhere = temporaryDirectory(context, "guard-witness-elsewhere-");
+        symlinkSync(elsewhere, join(outside, "debug"));
+        return outside;
+      },
+      /its debug profile directory resolves outside it, to .*guard-witness-elsewhere-/,
+    ],
+    [
+      "the default directory's debug pointing at the live target/debug",
+      (repository) => {
+        mkdirSync(join(repository, "target/debug"), { recursive: true });
+        mkdirSync(join(repository, "target/guard-witness/target"), { recursive: true });
+        symlinkSync(
+          join(repository, "target/debug"),
+          join(repository, "target/guard-witness/target/debug"),
+        );
+        return undefined;
+      },
+      /its debug profile directory resolves outside it, to .*target\/debug/,
+    ],
+  ];
+
+  for (const [name, layout, refusal] of cases) {
+    const outside = temporaryDirectory(context, "guard-witness-requested-");
+    let requested: string | undefined;
+    const run = oneGuardRun(context, (repository) => {
+      requested = layout(repository, outside);
+      return { targetDirectory: requested };
+    });
+
+    // Act
+    const refused = () => run.run();
+
+    // Assert
+    assert.throws(refused, refusal, name);
+    assert.equal(run.calls.length, 0, name);
+    assert.equal(existsSync(join(run.repository, "target/guard-witness/run.lock")), false, name);
+    assert.equal(existsSync(join(outside, buildLockName)), false, name);
+  }
+});
+
 test("a second run refuses while a live run holds the scratch lock, and a dead holder is reclaimed", (context) => {
   // Arrange
   const held = oneGuardRun(context);
