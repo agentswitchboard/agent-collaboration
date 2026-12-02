@@ -219,6 +219,43 @@ test("manifest validation refuses duplicates, disorder, unchanged anchors and un
   assert.throws(() => parseGuardManifest(outOfRange), /outside G01-G96/);
 });
 
+test("manifest validation refuses a signal that cannot name its counterexample", () => {
+  // Arrange
+  const withSignal = (expectedFailureSignal: string) => {
+    const manifest = completeManifest() as { guards: Record<string, unknown>[] };
+    manifest.guards[0] = {
+      id: "G01",
+      title: "x",
+      removals: [removal({ expectedFailureSignal })],
+    };
+    return manifest;
+  };
+  const named = withSignal("a holder from another organization was not refused");
+  const longOperand = withSignal("left: Invalid { reason: WrongKind }");
+  const vague = {
+    location: withSignal("approval_store_guards.rs:178:5"),
+    shortOperand: withSignal("left: 3"),
+    shortRightOperand: withSignal("right: Registered"),
+    tooShort: withSignal("Registered"),
+  };
+
+  // Act
+  const accepted = [parseGuardManifest(named), parseGuardManifest(longOperand)];
+
+  // Assert
+  assert.equal(accepted.length, 2);
+  assert.throws(
+    () => parseGuardManifest(vague.location),
+    /G01 organization check: .* is only a panic location/,
+  );
+  assert.throws(() => parseGuardManifest(vague.shortOperand), /is only a short assertion operand/);
+  assert.throws(
+    () => parseGuardManifest(vague.shortRightOperand),
+    /is only a short assertion operand/,
+  );
+  assert.throws(() => parseGuardManifest(vague.tooShort), /is too short to name a counterexample/);
+});
+
 test("--all refuses a manifest that leaves any guard group unwitnessed", () => {
   // Arrange
   const complete = parseGuardManifest(completeManifest());

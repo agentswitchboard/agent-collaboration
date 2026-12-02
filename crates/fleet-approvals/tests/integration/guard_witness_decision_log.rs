@@ -78,7 +78,9 @@ async fn replay_after(
     )
 }
 
-fn retained_answer_is_corrupt(replay: &Result<ApprovalDecisionReply, ApprovalApplyFailure>) -> bool {
+fn retained_answer_is_corrupt(
+    replay: &Result<ApprovalDecisionReply, ApprovalApplyFailure>,
+) -> bool {
     matches!(
         replay,
         Err(ApprovalApplyFailure::Store(StoreFailure::Corrupt {

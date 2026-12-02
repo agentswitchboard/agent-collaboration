@@ -180,7 +180,8 @@ fn stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop() {
     );
     assert_eq!(
         reply(&run_event(&mut book, stop(provider_stop(&changed)), 0)),
-        ApprovalReceipt::Stop(StopReply::NotVisible {})
+        ApprovalReceipt::Stop(StopReply::NotVisible {}),
+        "a stop with other contents replayed the stop marker"
     );
     assert_eq!(
         reply(&run_event(
@@ -188,7 +189,8 @@ fn stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop() {
             raise_event(&active_run, changed, routing(None)),
             0
         )),
-        ApprovalReceipt::Raise(RaiseReply::ContentsDiffer {})
+        ApprovalReceipt::Raise(RaiseReply::ContentsDiffer {}),
+        "a raise with other contents was answered by the stop marker"
     );
     assert_eq!(
         reply(&run_event(
@@ -210,7 +212,8 @@ fn stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop() {
         reply(&effects),
         ApprovalReceipt::Stop(StopReply::Stands {
             ending: StopReceiptEnding::TimedOut {}
-        })
+        }),
+        "a stop at the deadline did not stand on the timeout"
     );
     assert_eq!(
         closed(&book, &raised).ending.clone().into_ending(),
@@ -384,7 +387,8 @@ fn an_equal_raise_replays_the_first_window_and_changed_contents_leave_the_row_al
     let conflicting = raise_event(&run, provider(&item, &requester, "Changed"), routing(None));
     assert_eq!(
         reply(&run_event(&mut book, conflicting, 1)),
-        ApprovalReceipt::Raise(RaiseReply::ContentsDiffer {})
+        ApprovalReceipt::Raise(RaiseReply::ContentsDiffer {}),
+        "a raise with changed contents replayed the first receipt"
     );
     assert_eq!(book.requests[&item], original);
     assert_eq!(

@@ -39,7 +39,9 @@ async fn passed_on_to_people(fixture: &NativeSessionApprovalFixture) -> PassOnAp
 }
 
 /// The parent decides the request first, then its pass-on is answered AlreadyDecided.
-async fn passed_on_after_a_decision(fixture: &NativeSessionApprovalFixture) -> PassOnApprovalRequest {
+async fn passed_on_after_a_decision(
+    fixture: &NativeSessionApprovalFixture,
+) -> PassOnApprovalRequest {
     let raise = fixture.raise(1).await;
     let (decided, _) = apply_session(fixture, None, async |store, admitted| {
         decide(store, admitted, decision(&raise)).await
@@ -79,7 +81,10 @@ async fn a_pass_on_retained_by_another_caller_is_an_operation_conflict() {
     // Arrange
     let fixture = NativeSessionApprovalFixture::open().await;
     let input = passed_on_to_people(&fixture).await;
-    fixture.store.alter_fixture(RETAINED_BY_ANOTHER_CALLER).await;
+    fixture
+        .store
+        .alter_fixture(RETAINED_BY_ANOTHER_CALLER)
+        .await;
 
     // Act
     let replay = pass_on(&fixture, &input).await;

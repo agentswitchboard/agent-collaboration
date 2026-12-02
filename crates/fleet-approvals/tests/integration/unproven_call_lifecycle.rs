@@ -212,6 +212,7 @@ fn stop_markers_replay_only_inside_their_original_stop_family() {
         assert_eq!(
             reply(&run_event(&mut collection, stop(cross), 1)),
             ObservedReply::Stop(StopReply::NotVisible {}),
+            "a stop from another family replayed the stop marker"
         );
         assert_eq!(collection.requests, prior);
         assert_eq!(reply(&run_event(&mut collection, stop(first), 2)), expected);
@@ -416,7 +417,8 @@ fn local_refusal_markers_reject_the_other_family_even_at_the_same_digest() {
                 raise_event(&run, cross.clone(), routing(None)),
                 2,
             )),
-            ObservedReply::Raise(RaiseReply::ContentsDiffer {})
+            ObservedReply::Raise(RaiseReply::ContentsDiffer {}),
+            "a raise from another family was answered by the stop marker"
         );
         assert_eq!(collection.requests, prior);
         assert_eq!(reply(&run_event(&mut collection, first, 3)), cancelled);

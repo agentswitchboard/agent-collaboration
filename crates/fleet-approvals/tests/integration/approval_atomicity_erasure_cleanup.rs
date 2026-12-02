@@ -244,7 +244,8 @@ async fn retiring_marker_cleanup_rolls_back_a_full_page_and_its_next_due_time() 
             .inspect_rows("SELECT request_id FROM approval_erased_requests")
             .await
             .len(),
-        1
+        1,
+        "a retired-run marker page deleted past its batch bound"
     );
     let next = due_work(&fixture, "retired-run:").await;
     assert_eq!(next.key, due.key);
@@ -305,7 +306,8 @@ async fn enrollment_cleanup_rolls_back_deleting_a_full_page_and_rescheduling_the
                 "SELECT router_run_id FROM approval_router_runs ORDER BY registration_order"
             )
             .await,
-        [router_run(0xb03f).as_str(), latest.run.router_run.as_str()]
+        [router_run(0xb03f).as_str(), latest.run.router_run.as_str()],
+        "an enrollment cleanup page did not keep the runs past its batch bound"
     );
     let next = due_work(&fixture, "ended-enrollment:").await;
     assert_eq!(next.key, due.key);

@@ -133,9 +133,53 @@ export function guardGroupId(index: number): string {
   return `G${String(index).padStart(2, "0")}`;
 }
 
-/** Parses a manifest and refuses duplicate, unordered or duplicate-site guard entries. */
+/** A signal shorter than this cannot name a specific counterexample. */
+const minimumSignalLength = 12;
+/** An assertion operand shorter than this (`left: 3`) can match an unrelated assertion. */
+const minimumOperandLength = 16;
+
+/**
+ * Why an expected failure signal cannot pin its counterexample, or `undefined` when it can.
+ *
+ * A panic location moves with every edit to the test and names no failure; a short
+ * `left:`/`right:` value such as `left: 3` can match an unrelated assertion in the same test;
+ * a very short signal can match almost anything. A signal must name the failure the test
+ * asserts: its message, or a complete typed value.
+ */
+export function vagueSignalReason(signal: string): string | undefined {
+  const trimmed = signal.trim();
+  if (/^[\w./-]+\.rs:\d+(:\d+)?$/.test(trimmed)) return "is only a panic location";
+  const operand = /^(?:left|right):\s*(.*)$/.exec(trimmed)?.[1];
+  if (operand !== undefined && operand.length < minimumOperandLength)
+    return "is only a short assertion operand";
+  if (trimmed.length < minimumSignalLength) return "is too short to name a counterexample";
+  return undefined;
+}
+
+/** Every witnessed site whose expected signal is vague, as `G01 site: reason` lines. */
+export function vagueSignals(manifest: GuardManifest): string[] {
+  return manifest.guards.flatMap((guard) =>
+    guard.removals.flatMap((removal) => {
+      if (isSealedSite(removal)) return [];
+      const reason = vagueSignalReason(removal.expectedFailureSignal);
+      return reason === undefined
+        ? []
+        : [`${guard.id} ${removal.site}: "${removal.expectedFailureSignal}" ${reason}`];
+    }),
+  );
+}
+
+/**
+ * Parses a manifest and refuses duplicate, unordered or duplicate-site guard entries and
+ * vague expected failure signals.
+ */
 export function parseGuardManifest(value: unknown): GuardManifest {
   const manifest = guardManifestSchema.parse(value);
+  const vague = vagueSignals(manifest);
+  if (vague.length > 0)
+    throw new Error(
+      `expected failure signals must name their counterexample:\n${vague.join("\n")}`,
+    );
   let previous = 0;
   for (const guard of manifest.guards) {
     const number = Number(guardIdPattern.exec(guard.id)?.[1]);

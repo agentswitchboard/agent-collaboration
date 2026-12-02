@@ -117,7 +117,10 @@ async fn reopened_store_preserves_the_first_receipt_and_fences_other_holders_and
     let before = snapshot(&fixture).await;
     let (replay, evidence) = raise_and_commit(&fixture, &holder, &first).await;
     assert_eq!(replay, first_reply);
-    assert!(evidence.sql_writes.is_empty() && evidence.session_route_reads.is_empty());
+    assert!(
+        evidence.sql_writes.is_empty() && evidence.session_route_reads.is_empty(),
+        "an exact raise replay wrote or routed again"
+    );
 
     let changed = provider(&request, &requester, "Changed offer");
     let (reply, evidence) = raise_and_commit(&fixture, &holder, &changed).await;
@@ -184,7 +187,11 @@ async fn public_raise_installs_the_recorded_parent_and_unknown_session_writes_no
     let (reply, evidence) = raise_and_commit(&fixture, &holder, &real).await;
     assert!(matches!(reply, RaiseReply::Receipt { .. }));
     assert_eq!(evidence.session_route_reads, std::slice::from_ref(&child));
-    assert_eq!(evidence.session_liveness_reads, [child]);
+    assert_eq!(
+        evidence.session_liveness_reads,
+        [child],
+        "a raise did not check its requester's liveness"
+    );
     assert_eq!(
         fixture.inspect_rows("SELECT session_id FROM approval_request_destinations WHERE raised_notice_at IS NOT NULL").await,
         [parent.session_id.as_str()],
@@ -412,7 +419,11 @@ async fn a_page_times_out_only_its_rows_and_held_alarms_cannot_restore_waiting()
         })
         .await;
     let page = page.unwrap();
-    assert_eq!(page.reply.requests.len(), 2);
+    assert_eq!(
+        page.reply.requests.len(),
+        2,
+        "a People page returned more rows than its page size"
+    );
     assert!(page.reply.next_after.is_some());
     assert_eq!(page.ending_offers.len(), 1);
     assert_eq!(

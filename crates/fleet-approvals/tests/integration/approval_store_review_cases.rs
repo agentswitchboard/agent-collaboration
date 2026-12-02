@@ -261,7 +261,11 @@ async fn missing_healthy_and_malformed_hidden_targets_are_indistinguishable() {
             .await;
         assert!(seen.unwrap().reply.is_none());
         assert!(evidence.sql_writes.is_empty());
-        assert_eq!(evidence.sql_reads.len(), 1);
+        assert_eq!(
+            evidence.sql_reads.len(),
+            1,
+            "a person read of a request routed only to a parent read past the people lookup"
+        );
         for actor in [person(11), AdmittedDecider::Session(other.clone())] {
             let (decision, evidence) = fixture
                 .apply(None, async |store| {

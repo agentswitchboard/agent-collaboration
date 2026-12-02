@@ -13,7 +13,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_guards::a_holder_from_another_organization_is_refused_before_writing",
-          "expectedFailureSignal": "left: Receipt"
+          "expectedFailureSignal": "a holder from another organization was not refused as unregistered"
         }
       ]
     },
@@ -29,7 +29,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_guards::holder_admission_refuses_wrong_or_ended_scope_before_request_and_session_lookup",
-          "expectedFailureSignal": "approval_store_guards.rs:178:5"
+          "expectedFailureSignal": "a raise under an ended enrollment was not refused as ended"
         },
         {
           "site": "unavailable enrollment refusal",
@@ -39,7 +39,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_guards::a_registered_run_with_unavailable_enrollment_is_refused_before_writing",
-          "expectedFailureSignal": "approval_store_guards.rs:56:5"
+          "expectedFailureSignal": "a run whose enrollment standing is unavailable was not refused as unregistered"
         }
       ]
     },
@@ -55,7 +55,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_guards::holder_admission_refuses_wrong_or_ended_scope_before_request_and_session_lookup",
-          "expectedFailureSignal": "approval_store_guards.rs:167:5"
+          "expectedFailureSignal": "a raise bound to another run was not refused as retired"
         },
         {
           "site": "stop binding",
@@ -65,7 +65,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_guards::a_stop_naming_a_different_run_is_refused_before_writing",
-          "expectedFailureSignal": "approval_store_guards.rs:91:5"
+          "expectedFailureSignal": "a stop naming another run was not refused as retired"
         },
         {
           "site": "fence binding refusal",
@@ -75,7 +75,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_guards::a_stop_naming_a_different_run_is_refused_before_writing",
-          "expectedFailureSignal": "approval_store_guards.rs:91:5"
+          "expectedFailureSignal": "a stop naming another run was not refused as retired"
         }
       ]
     },
@@ -91,7 +91,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_guards::holder_admission_refuses_wrong_or_ended_scope_before_request_and_session_lookup",
-          "expectedFailureSignal": "approval_store_guards.rs:153:5"
+          "expectedFailureSignal": "a holder whose scope differs from the registered run was not refused as unregistered"
         }
       ]
     },
@@ -107,7 +107,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_atomicity::first_raise_forward_decide_delivery_and_run_replacement_roll_back_at_every_write",
-          "expectedFailureSignal": "approval_store_atomicity.rs:130:5"
+          "expectedFailureSignal": "a raise by a replaced run was not refused as retired"
         }
       ]
     },
@@ -123,7 +123,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_cases::reopened_store_preserves_the_first_receipt_and_fences_other_holders_and_contents",
-          "expectedFailureSignal": "approval_store_cases.rs:90:54"
+          "expectedFailureSignal": "Store(Corrupt { reason: BadValue { column: \"approval_requests.request_kind\" } })"
         },
         {
           "site": "holder read other holder",
@@ -133,7 +133,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_cases::reopened_store_preserves_the_first_receipt_and_fences_other_holders_and_contents",
-          "expectedFailureSignal": "approval_store_cases.rs:90:54"
+          "expectedFailureSignal": "Store(Corrupt { reason: BadValue { column: \"approval_requests.request_kind\" } })"
         }
       ]
     },
@@ -277,7 +277,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "lifecycle::an_equal_raise_replays_the_first_window_and_changed_contents_leave_the_row_alone",
-          "expectedFailureSignal": "lifecycle.rs:385:5"
+          "expectedFailureSignal": "a raise with changed contents replayed the first receipt"
         }
       ]
     },
@@ -293,7 +293,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_cases::reopened_store_preserves_the_first_receipt_and_fences_other_holders_and_contents",
-          "expectedFailureSignal": "approval_store_cases.rs:120:5"
+          "expectedFailureSignal": "an exact raise replay wrote or routed again"
         }
       ]
     },
@@ -329,7 +329,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_cases::public_raise_installs_the_recorded_parent_and_unknown_session_writes_nothing",
-          "expectedFailureSignal": "approval_store_cases.rs:187:5"
+          "expectedFailureSignal": "a raise did not check its requester's liveness"
         },
         {
           "site": "initial route liveness",
@@ -365,7 +365,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_guards::an_ended_parent_remains_destination_but_cannot_act",
-          "expectedFailureSignal": "approval_store_guards.rs:205:5"
+          "expectedFailureSignal": "a raise routed to an ended parent was not refused as session ended"
         },
         {
           "site": "unproven call with a provider session availability",
@@ -411,7 +411,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "review::delegate_starts_with_only_its_exact_parent_and_only_first_raise_notifies",
-          "expectedFailureSignal": "review.rs:25:9"
+          "expectedFailureSignal": "a requester routed to itself as parent was not refused as an invalid route"
         }
       ]
     },
@@ -427,7 +427,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "scope::capacity_counts_waiting_plus_unpaid_and_never_rejects_an_exact_replay",
-          "expectedFailureSignal": "scope.rs:134:5"
+          "expectedFailureSignal": "the reducer admitted a raise over the outstanding bound"
         },
         {
           "site": "count waiting arm organization",
@@ -557,7 +557,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_atomicity::retirement_at_capacity_commits_the_fence_endings_and_retention_due_work_together",
-          "expectedFailureSignal": "approval_store_atomicity.rs:151:5"
+          "expectedFailureSignal": "a raise over the outstanding bound was not refused"
         }
       ]
     },
@@ -573,7 +573,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "review::a_first_save_rejects_out_of_range_time_without_affecting_the_next_raise",
-          "expectedFailureSignal": "review.rs:230:5"
+          "expectedFailureSignal": "an applying time past supported time was not refused as out of range"
         },
         {
           "site": "deadline range",
@@ -583,7 +583,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "review::a_first_save_rejects_out_of_range_time_without_affecting_the_next_raise",
-          "expectedFailureSignal": "review.rs:244:5"
+          "expectedFailureSignal": "a deadline past supported time was not refused as out of range"
         }
       ]
     },
@@ -615,7 +615,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop",
-          "expectedFailureSignal": "lifecycle.rs:185:5"
+          "expectedFailureSignal": "a raise with other contents was answered by the stop marker"
         },
         {
           "site": "marker raise family",
@@ -625,7 +625,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "unproven_call_lifecycle::local_refusal_markers_reject_the_other_family_even_at_the_same_digest",
-          "expectedFailureSignal": "unproven_call_lifecycle.rs:413:9"
+          "expectedFailureSignal": "a raise from another family was answered by the stop marker"
         },
         {
           "site": "raise family function",
@@ -635,7 +635,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "unproven_call_lifecycle::local_refusal_markers_reject_the_other_family_even_at_the_same_digest",
-          "expectedFailureSignal": "unproven_call_lifecycle.rs:413:9"
+          "expectedFailureSignal": "a raise from another family was answered by the stop marker"
         },
         {
           "site": "marker cause function",
@@ -645,7 +645,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "unproven_call_lifecycle::stop_markers_replay_only_inside_their_original_stop_family",
-          "expectedFailureSignal": "unproven_call_lifecycle.rs:212:9"
+          "expectedFailureSignal": "a stop from another family replayed the stop marker"
         }
       ]
     },
@@ -707,7 +707,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop",
-          "expectedFailureSignal": "lifecycle.rs:181:5"
+          "expectedFailureSignal": "a stop with other contents replayed the stop marker"
         }
       ]
     },
@@ -723,7 +723,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop",
-          "expectedFailureSignal": "lifecycle.rs:181:5"
+          "expectedFailureSignal": "a stop with other contents replayed the stop marker"
         },
         {
           "site": "marker stop family",
@@ -733,7 +733,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "unproven_call_lifecycle::stop_markers_replay_only_inside_their_original_stop_family",
-          "expectedFailureSignal": "unproven_call_lifecycle.rs:212:9"
+          "expectedFailureSignal": "a stop from another family replayed the stop marker"
         }
       ]
     },
@@ -769,7 +769,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop",
-          "expectedFailureSignal": "lifecycle.rs:209:5"
+          "expectedFailureSignal": "a stop at the deadline did not stand on the timeout"
         }
       ]
     },
@@ -805,7 +805,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "delivery::a_standing_stop_closes_only_unpaid_delivery_and_keeps_the_original_ending",
-          "expectedFailureSignal": "delivery.rs:176:9"
+          "expectedFailureSignal": "a standing stop did not close only the unpaid delivery"
         }
       ]
     },
@@ -851,7 +851,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "delivery::holder_delivery_settles_only_on_exact_received_or_authoritative_not_held",
-          "expectedFailureSignal": "delivery.rs:79:9"
+          "expectedFailureSignal": "a delivery reply for another ending, contents or request settled the ending"
         }
       ]
     },
@@ -889,7 +889,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_stop_markers::stop_after_raise_persists_the_typed_local_refusal_and_replays_it",
-          "expectedFailureSignal": "approval_store_stop_markers.rs:127:9"
+          "expectedFailureSignal": "a stop replay that changes no state wrote to the store"
         }
       ]
     },
@@ -941,7 +941,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "delivery::holder_delivery_settles_only_on_exact_received_or_authoritative_not_held",
-          "expectedFailureSignal": "delivery.rs:95:5"
+          "expectedFailureSignal": "an authoritative not-held reply did not close the delivery"
         }
       ]
     },
@@ -1135,7 +1135,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "delivery::holder_delivery_settles_only_on_exact_received_or_authoritative_not_held",
-          "expectedFailureSignal": "delivery.rs:99:5"
+          "expectedFailureSignal": "a reoffer of a closed delivery offered the ending again"
         },
         {
           "site": "reoffer due waiting",
@@ -1199,7 +1199,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_review_cases::missing_healthy_and_malformed_hidden_targets_are_indistinguishable",
-          "expectedFailureSignal": "approval_store_review_cases.rs:264:9"
+          "expectedFailureSignal": "a person read of a request routed only to a parent read past the people lookup"
         },
         {
           "site": "people lookup destination organization",
@@ -1449,7 +1449,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_atomicity_person::a_late_person_decision_rolls_back_its_timeout_and_retained_reply",
-          "expectedFailureSignal": "left: 3"
+          "expectedFailureSignal": "an apply interrupted at write 4 attempted 3 writes"
         }
       ]
     },
@@ -2172,7 +2172,7 @@
           "package": "collaboration-central-tokio",
           "testTarget": "integration",
           "testSelector": "workspace_link::approval_calls::approval_erasure_cases::tokio_session_page_and_durable_cutoff",
-          "expectedFailureSignal": "left: 101"
+          "expectedFailureSignal": "a session page returned more rows than its page size"
         },
         {
           "site": "people page organization",
@@ -2202,7 +2202,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_cases::a_page_times_out_only_its_rows_and_held_alarms_cannot_restore_waiting",
-          "expectedFailureSignal": "left: 3"
+          "expectedFailureSignal": "a People page returned more rows than its page size"
         }
       ]
     },
@@ -2543,7 +2543,7 @@
           "package": "collaboration-central-tokio",
           "testTarget": "integration",
           "testSelector": "workspace_link::approval_calls::approval_erasure_cases::tokio_approval_cutoff_and_marker_on_the_real_link",
-          "expectedFailureSignal": "left: Registered"
+          "expectedFailureSignal": "a replaced run registering again was not refused as retired"
         }
       ]
     },
@@ -2780,7 +2780,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_atomicity::session_end_enrollment_end_alarm_and_waiting_stop_roll_back_after_each_write",
-          "expectedFailureSignal": "left: 6"
+          "expectedFailureSignal": "the committed apply made 6 writes where 3 were expected"
         },
         {
           "site": "waiting session rows state filter",
@@ -3046,7 +3046,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_atomicity_erasure_cleanup::retiring_marker_cleanup_rolls_back_a_full_page_and_its_next_due_time",
-          "expectedFailureSignal": "left: 0"
+          "expectedFailureSignal": "a retired-run marker page deleted past its batch bound"
         }
       ]
     },
@@ -3128,7 +3128,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_atomicity_erasure_cleanup::enrollment_cleanup_rolls_back_deleting_a_full_page_and_rescheduling_the_rest",
-          "expectedFailureSignal": "left: []"
+          "expectedFailureSignal": "an enrollment cleanup page did not keep the runs past its batch bound"
         }
       ]
     },
@@ -3196,7 +3196,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_atomicity_delivery_recovery::the_approval_time_writer_rolls_back_an_advance_and_keeps_the_prior_floor",
-          "expectedFailureSignal": "left: 150"
+          "expectedFailureSignal": "an earlier clock sample moved the approval time back"
         },
         {
           "site": "advance writes at most one row",
@@ -3268,7 +3268,7 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_atomicity_person::an_invalid_person_answer_rolls_back_its_result_without_ending_the_request",
-          "expectedFailureSignal": "left: 4"
+          "expectedFailureSignal": "the committed apply made 4 writes where 3 were expected"
         }
       ]
     },
@@ -4028,7 +4028,7 @@
           "package": "collaboration-central-tokio",
           "testTarget": "integration",
           "testSelector": "workspace_link::approval_calls::approval_erasure_cases::tokio_session_page_and_durable_cutoff",
-          "expectedFailureSignal": "left: 100"
+          "expectedFailureSignal": "a session page after a cursor listed rows at or before the cursor"
         },
         {
           "site": "session page destination organization",

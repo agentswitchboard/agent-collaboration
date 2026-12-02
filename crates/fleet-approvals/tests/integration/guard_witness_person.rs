@@ -224,7 +224,9 @@ async fn a_retained_decision_for_another_answer_is_corrupt() {
         .inspect_rows("SELECT ending_json FROM approval_requests")
         .await;
     assert!(
-        retained.iter().all(|answer| answer.contains(r#""optionId":2"#))
+        retained
+            .iter()
+            .all(|answer| answer.contains(r#""optionId":2"#))
             && ending
                 .iter()
                 .all(|ending| ending.contains(r#""kind":"decided","answer":2,"#)),

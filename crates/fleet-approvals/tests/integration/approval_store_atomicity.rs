@@ -131,7 +131,8 @@ async fn first_raise_forward_decide_delivery_and_run_replacement_roll_back_at_ev
         reply,
         RaiseReply::AuthorityRefused {
             refusal: RunRefusal::RunRetired {}
-        }
+        },
+        "a raise by a replaced run was not refused as retired"
     );
     assert!(evidence.sql_writes.is_empty() && evidence.session_route_reads.is_empty());
 }
@@ -148,7 +149,11 @@ async fn retirement_at_capacity_commits_the_fence_endings_and_retention_due_work
     }
     let over = provider(&key(&holder.run, 257), &requester, "Over capacity");
     let (reply, evidence) = raise_and_commit(&fixture, &holder, &over).await;
-    assert_eq!(reply, RaiseReply::TooManyOutstanding {});
+    assert_eq!(
+        reply,
+        RaiseReply::TooManyOutstanding {},
+        "a raise over the outstanding bound was not refused"
+    );
     assert!(evidence.sql_writes.is_empty());
 
     let (retired, evidence) = fixture
@@ -360,7 +365,11 @@ pub(super) async fn assert_loan_rollback_each_write<Output>(
             ),
             "write {ordinal} must return the injected store failure"
         );
-        assert_eq!(evidence.sql_writes.len(), ordinal);
+        let attempted = evidence.sql_writes.len();
+        assert_eq!(
+            attempted, ordinal,
+            "an apply interrupted at write {ordinal} attempted {attempted} writes"
+        );
         interrupted_writes.push(evidence.sql_writes);
         assert_eq!(
             snapshot(fixture).await,
@@ -380,7 +389,11 @@ pub(super) async fn assert_loan_rollback_each_write<Output>(
                 .join(" ")
         })
         .collect();
-    assert_eq!(evidence.sql_writes.len(), expected_writes, "{write_set:?}");
+    let made = evidence.sql_writes.len();
+    assert_eq!(
+        made, expected_writes,
+        "the committed apply made {made} writes where {expected_writes} were expected: {write_set:?}"
+    );
     for writes in interrupted_writes {
         assert_eq!(writes, evidence.sql_writes[..writes.len()]);
     }

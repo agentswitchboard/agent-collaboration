@@ -36,7 +36,8 @@ async fn a_holder_from_another_organization_is_refused_before_writing() {
         reply,
         RaiseReply::AuthorityRefused {
             refusal: RunRefusal::RunNotRegistered {},
-        }
+        },
+        "a holder from another organization was not refused as unregistered"
     );
     assert!(evidence.sql_writes.is_empty());
     assert_eq!(snapshot(&fixture).await, before);
@@ -57,7 +58,8 @@ async fn a_registered_run_with_unavailable_enrollment_is_refused_before_writing(
         reply,
         RaiseReply::AuthorityRefused {
             refusal: RunRefusal::RunNotRegistered {},
-        }
+        },
+        "a run whose enrollment standing is unavailable was not refused as unregistered"
     );
     assert!(evidence.sql_writes.is_empty());
     assert_eq!(snapshot(&fixture).await, before);
@@ -92,7 +94,8 @@ async fn a_stop_naming_a_different_run_is_refused_before_writing() {
         reply.unwrap().reply,
         ApprovalHolderReply::Stopped(StopReply::AuthorityRefused {
             refusal: RunRefusal::RunRetired {},
-        })
+        }),
+        "a stop naming another run was not refused as retired"
     );
     assert!(evidence.sql_writes.is_empty());
     assert_eq!(snapshot(&fixture).await, before);
@@ -155,6 +158,7 @@ async fn holder_admission_refuses_wrong_or_ended_scope_before_request_and_sessio
         RaiseReply::AuthorityRefused {
             refusal: RunRefusal::RunNotRegistered {}
         },
+        "a holder whose scope differs from the registered run was not refused as unregistered"
     );
     assert!(evidence.session_route_reads.is_empty() && evidence.sql_writes.is_empty());
 
@@ -169,6 +173,7 @@ async fn holder_admission_refuses_wrong_or_ended_scope_before_request_and_sessio
         RaiseReply::AuthorityRefused {
             refusal: RunRefusal::RunRetired {}
         },
+        "a raise bound to another run was not refused as retired"
     );
     assert!(evidence.session_route_reads.is_empty() && evidence.sql_writes.is_empty());
 
@@ -180,6 +185,7 @@ async fn holder_admission_refuses_wrong_or_ended_scope_before_request_and_sessio
         RaiseReply::AuthorityRefused {
             refusal: RunRefusal::EnrollmentEnded {}
         },
+        "a raise under an ended enrollment was not refused as ended"
     );
     assert!(evidence.sql_reads.is_empty() && evidence.sql_writes.is_empty());
     assert!(evidence.session_route_reads.is_empty());
@@ -202,7 +208,11 @@ async fn an_ended_parent_remains_destination_but_cannot_act() {
     let request = provider(&key(&holder.run, 1), &requester, "Parent liveness");
 
     let (reply, evidence) = raise_and_commit(&fixture, &holder, &request).await;
-    assert_eq!(reply, RaiseReply::SessionEnded {});
+    assert_eq!(
+        reply,
+        RaiseReply::SessionEnded {},
+        "a raise routed to an ended parent was not refused as session ended"
+    );
     assert!(evidence.sql_writes.is_empty());
 
     fixture
