@@ -1363,6 +1363,7 @@ dependencies = [
  "axum",
  "central-link-client",
  "central-link-protocol",
+ "central-storage",
  "central-tool-port",
  "chrono",
  "claude-code-peer-messaging",

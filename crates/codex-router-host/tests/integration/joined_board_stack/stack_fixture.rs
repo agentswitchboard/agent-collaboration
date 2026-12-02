@@ -246,6 +246,28 @@ impl JoinedBoardStack {
         }
     }
 
+    /// Reads Central's own organization store, for evidence no tool returns.
+    pub(super) async fn read_central(
+        &self,
+        sql: &'static str,
+    ) -> Vec<Vec<central_storage::SqlValue>> {
+        let Some(central) = self.central.as_ref() else {
+            panic!("Central was stopped");
+        };
+        let runtime = central
+            .host
+            .central(&central.organization_id)
+            .await
+            .unwrap();
+        runtime
+            .runtime()
+            .statement_host()
+            .read(central_storage::Statement { sql, args: vec![] })
+            .await
+            .unwrap()
+            .rows
+    }
+
     /// Moves the clock to this Mac's wake for `mark` and answers the flush custody reports.
     pub(super) async fn flush_at(&mut self, mark: SyncTime) -> FlushReport {
         let wake = wake_for_mark(
