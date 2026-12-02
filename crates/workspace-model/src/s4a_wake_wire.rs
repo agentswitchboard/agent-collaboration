@@ -1,0 +1,318 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+//! The S4a wake wire (P6, P7, P8): every wake operation a session, the owner or a Router sends
+//! to Central, the first-fire wait, and the closed answers and actionable errors Central returns.
+//!
+//! The wire carries each request whole. Central's wake admission alone applies the timing rules
+//! (UTC five-minute grid, seven-day limit) and refuses what breaks them; nothing is rounded.
+//! A creation answer means the wake is arranged, never that a session accepted anything.
+use crate::PostText;
+use crate::automation_timing::{DeliveryId, ExpiryRule, TimingRule};
+use crate::central_mail::MessageDelivery;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use workspace_ids::{CentralSessionId, ChangeId, PersonId, SessionRef, WakeId};
+
+mod schema_mirrors;
+mod wake_answers;
+mod wake_errors;
+mod wake_wire_values;
+
+pub use agent_automation::OperationId;
+pub use schema_mirrors::{ExpiryRuleSchema, FinishReasonSchema, WakeStateSchema};
+pub use wake_answers::{
+    DeliveryEvidence, FirstFireAnswer, FirstFireReply, FirstFireResult, FirstFireView, WakeAnswer,
+    WakeCommandReply, WakeDeliveryState, WakeDeliveryView, WakeOperationStatus, WakeResult,
+    WakeView,
+};
+pub use wake_errors::{
+    WakeChangeExtent, WakeErrorClass, WakeErrorCode, WakeErrorStage, WakeFieldName, WakeNextAction,
+    WakeObservedState, WakeOperationError,
+};
+pub use wake_wire_values::{
+    DEFAULT_FIRST_FIRE_WAIT_SECONDS, DEFAULT_WAKE_PAGE_LIMIT, FirstFireCursor,
+    FirstFireWaitSeconds, MAX_FIRST_FIRE_CURSOR_BYTES, MAX_FIRST_FIRE_WAIT_SECONDS,
+    MAX_WAKE_PAGE_LIMIT, WakePageLimit, WakeWireValueError,
+};
+
+/// Every wake due time sits on a UTC mark this many seconds apart; off-grid is refused.
+pub const WAKE_GRID_SECONDS: u32 = 300;
+/// The longest a wake may run (seven days). Longer-lived work uses schedules.
+pub const WAKE_MAX_LIFETIME_SECONDS: u32 = 604_800;
+
+/// Who sends a wake request, or who made a wake: an agent session or the organization owner.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum WakeActor {
+    Session { session: SessionRef },
+    Owner { person_id: PersonId },
+}
+
+/// What a send does when its target session already holds a wake (one wake per session).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum OnExistingWake {
+    /// Refuse with `wakeExists`, naming the existing wake.
+    Refuse,
+    /// Cancel the existing wake and arrange this one, when the caller may manage it.
+    Replace,
+}
+
+/// A wake list filter on where each wake is in its life.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum WakeStateFilter {
+    Active,
+    Paused,
+    Cancelled,
+    Finished,
+}
+
+/// One wake request as it crosses to Central: the proven caller and the operation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WakeCommand {
+    pub caller: WakeActor,
+    pub operation: WakeOperation,
+}
+
+/// The eleven S4a wake operations (P6, P8). Every write names the caller's UUIDv7
+/// `operationId`, so a repeat is recognised and answered once.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum WakeOperation {
+    /// Arrange a wake that delivers `text` to `target` as an ordinary message.
+    Send {
+        operation_id: OperationId,
+        target: SessionRef,
+        /// Due times sit on the UTC 5-minute grid (300 seconds): `at` is a 5-minute mark,
+        /// `seconds` a positive multiple of 300, cron selects only 5-minute marks. Off-grid
+        /// timing is refused, never rounded. A one-shot is due within 7 days.
+        #[schemars(extend("x-gridSeconds" = 300, "x-maxLifetimeSeconds" = 604_800))]
+        timing: TimingRule,
+        /// Required. A repeating wake names its end, at most 7 days (604800 seconds) after
+        /// creation; longer-lived work uses schedules.
+        #[schemars(with = "schema_mirrors::ExpiryRuleSchema")]
+        #[schemars(extend("x-maxLifetimeSeconds" = 604_800))]
+        expiry: ExpiryRule,
+        text: PostText,
+        delivery_mode: MessageDelivery,
+        /// The session incarnation the message must reach; absent reaches whichever holds it.
+        #[serde(default)]
+        generation_guard: Option<CentralSessionId>,
+        on_existing: OnExistingWake,
+    },
+    List {
+        #[serde(default)]
+        state: Option<WakeStateFilter>,
+        #[serde(default)]
+        target: Option<SessionRef>,
+        #[serde(default)]
+        limit: WakePageLimit,
+        /// Continue after this wake, from the previous page's `nextAfterWakeId`.
+        #[serde(default)]
+        after_wake_id: Option<WakeId>,
+    },
+    Show {
+        wake_id: WakeId,
+    },
+    Cancel {
+        operation_id: OperationId,
+        wake_id: WakeId,
+        /// Refuse unless the wake's latest change is still this one.
+        #[serde(default)]
+        expected_change_id: Option<ChangeId>,
+    },
+    Pause {
+        operation_id: OperationId,
+        wake_id: WakeId,
+        #[serde(default)]
+        expected_change_id: Option<ChangeId>,
+    },
+    Resume {
+        operation_id: OperationId,
+        wake_id: WakeId,
+        #[serde(default)]
+        expected_change_id: Option<ChangeId>,
+    },
+    DeliveryList {
+        wake_id: WakeId,
+        #[serde(default)]
+        limit: WakePageLimit,
+        #[serde(default)]
+        after_delivery_id: Option<DeliveryId>,
+    },
+    DeliveryShow {
+        delivery_id: DeliveryId,
+    },
+    /// Settle an uncertain delivery from evidence Central reads; no caller marks it delivered.
+    DeliveryReconcile {
+        operation_id: OperationId,
+        delivery_id: DeliveryId,
+    },
+    /// Discard a retired delivery so it is never handed off.
+    DeliveryDiscard {
+        operation_id: OperationId,
+        delivery_id: DeliveryId,
+    },
+    OperationShow {
+        operation_id: OperationId,
+    },
+}
+
+/// The kind of a wake operation, named in its reply's subject.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum WakeOperationKind {
+    Send,
+    List,
+    Show,
+    Cancel,
+    Pause,
+    Resume,
+    DeliveryList,
+    DeliveryShow,
+    DeliveryReconcile,
+    DeliveryDiscard,
+    OperationShow,
+}
+
+/// What one wake request is about. Central echoes it whole in the reply, so the link refuses
+/// an answer that belongs to another request.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WakeRequestSubject {
+    pub kind: WakeOperationKind,
+    pub operation_id: Option<OperationId>,
+    pub wake_id: Option<WakeId>,
+    pub delivery_id: Option<DeliveryId>,
+}
+
+impl WakeOperation {
+    #[must_use]
+    pub fn kind(&self) -> WakeOperationKind {
+        match self {
+            Self::Send { .. } => WakeOperationKind::Send,
+            Self::List { .. } => WakeOperationKind::List,
+            Self::Show { .. } => WakeOperationKind::Show,
+            Self::Cancel { .. } => WakeOperationKind::Cancel,
+            Self::Pause { .. } => WakeOperationKind::Pause,
+            Self::Resume { .. } => WakeOperationKind::Resume,
+            Self::DeliveryList { .. } => WakeOperationKind::DeliveryList,
+            Self::DeliveryShow { .. } => WakeOperationKind::DeliveryShow,
+            Self::DeliveryReconcile { .. } => WakeOperationKind::DeliveryReconcile,
+            Self::DeliveryDiscard { .. } => WakeOperationKind::DeliveryDiscard,
+            Self::OperationShow { .. } => WakeOperationKind::OperationShow,
+        }
+    }
+
+    /// The caller's operation identity: on every write, and on the operation lookup.
+    #[must_use]
+    pub fn operation_id(&self) -> Option<&OperationId> {
+        match self {
+            Self::Send { operation_id, .. }
+            | Self::Cancel { operation_id, .. }
+            | Self::Pause { operation_id, .. }
+            | Self::Resume { operation_id, .. }
+            | Self::DeliveryReconcile { operation_id, .. }
+            | Self::DeliveryDiscard { operation_id, .. }
+            | Self::OperationShow { operation_id } => Some(operation_id),
+            Self::List { .. }
+            | Self::Show { .. }
+            | Self::DeliveryList { .. }
+            | Self::DeliveryShow { .. } => None,
+        }
+    }
+
+    /// The wake the request names, when it names one.
+    #[must_use]
+    pub fn wake_id(&self) -> Option<&WakeId> {
+        match self {
+            Self::Show { wake_id }
+            | Self::Cancel { wake_id, .. }
+            | Self::Pause { wake_id, .. }
+            | Self::Resume { wake_id, .. }
+            | Self::DeliveryList { wake_id, .. } => Some(wake_id),
+            Self::Send { .. }
+            | Self::List { .. }
+            | Self::DeliveryShow { .. }
+            | Self::DeliveryReconcile { .. }
+            | Self::DeliveryDiscard { .. }
+            | Self::OperationShow { .. } => None,
+        }
+    }
+
+    /// The delivery the request names, when it names one.
+    #[must_use]
+    pub fn delivery_id(&self) -> Option<&DeliveryId> {
+        match self {
+            Self::DeliveryShow { delivery_id }
+            | Self::DeliveryReconcile { delivery_id, .. }
+            | Self::DeliveryDiscard { delivery_id, .. } => Some(delivery_id),
+            Self::Send { .. }
+            | Self::List { .. }
+            | Self::Show { .. }
+            | Self::Cancel { .. }
+            | Self::Pause { .. }
+            | Self::Resume { .. }
+            | Self::DeliveryList { .. }
+            | Self::OperationShow { .. } => None,
+        }
+    }
+
+    /// Whether the operation changes Central's state (and so is recorded by `operationId`).
+    #[must_use]
+    pub fn is_write(&self) -> bool {
+        match self.kind() {
+            WakeOperationKind::Send
+            | WakeOperationKind::Cancel
+            | WakeOperationKind::Pause
+            | WakeOperationKind::Resume
+            | WakeOperationKind::DeliveryReconcile
+            | WakeOperationKind::DeliveryDiscard => true,
+            WakeOperationKind::List
+            | WakeOperationKind::Show
+            | WakeOperationKind::DeliveryList
+            | WakeOperationKind::DeliveryShow
+            | WakeOperationKind::OperationShow => false,
+        }
+    }
+
+    #[must_use]
+    pub fn subject(&self) -> WakeRequestSubject {
+        WakeRequestSubject {
+            kind: self.kind(),
+            operation_id: self.operation_id().cloned(),
+            wake_id: self.wake_id().cloned(),
+            delivery_id: self.delivery_id().cloned(),
+        }
+    }
+}
+
+/// Wait until a wake first fires (P7). Firing is not delivery: the answer never says the
+/// session accepted the message.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WaitFirstFireRequest {
+    pub caller: WakeActor,
+    pub wake_id: WakeId,
+    #[serde(default)]
+    pub timeout_seconds: FirstFireWaitSeconds,
+    /// The cursor a previous `timedOut` answer returned, to continue that wait.
+    #[serde(default)]
+    pub cursor: Option<FirstFireCursor>,
+}
+
+#[cfg(test)]
+#[path = "s4a_wake_wire_test.rs"]
+mod tests;
