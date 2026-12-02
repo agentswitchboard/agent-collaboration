@@ -205,7 +205,9 @@ fn any_daily_cron_lands_on_its_local_time_or_the_end_of_the_spring_gap(case: heg
         due - start <= chrono::Duration::days(2),
         "{due} is more than two days after {start}"
     );
-    let zone = jiff::tz::TimeZone::get("America/Toronto").expect("zone");
+    // The same embedded database the seam reads; jiff here reads no host zoneinfo.
+    let (name, tzif) = jiff_tzdb::get("America/Toronto").expect("zone");
+    let zone = jiff::tz::TimeZone::tzif(name, tzif).expect("zone");
     let local = jiff::Timestamp::from_second(due.timestamp())
         .expect("instant")
         .to_zoned_datetime(zone.clone())

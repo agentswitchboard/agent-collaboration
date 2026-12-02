@@ -1,13 +1,13 @@
 //! The one place croner's jiff 0.2 types appear.
 //!
 //! croner's `jiff` feature is built on jiff 0.2, while our code uses jiff 1.x.
-//! The two versions exchange Unix timestamp parts and the input IANA zone name.
+//! The two versions exchange Unix timestamp parts and one zone's TZif bytes, read
+//! once from the embedded `jiff-tzdb`; neither line reads the host's zoneinfo.
 //! When croner ships a jiff-1 feature, this module and the `jiff-croner`
 //! dependency go.
 use super::TimingError;
 use chrono::{DateTime, Utc};
 use croner::parser::{CronParser, Seconds, Year};
-use jiff::tz::TimeZone;
 
 /// Finds the first scheduled instant strictly after the supplied UTC boundary.
 pub(super) fn next_occurrence(
@@ -19,11 +19,15 @@ pub(super) fn next_occurrence(
         return Err(TimingError::InvalidCron);
     }
 
-    let validated_zone = TimeZone::get(zone_name).map_err(|_| TimingError::InvalidTimezone)?;
-    // Preserve exact IANA spelling and reject Jiff's unknown-zone placeholder.
-    if validated_zone.iana_name() != Some(zone_name) {
+    let (canonical_name, tzif) = jiff_tzdb::get(zone_name).ok_or(TimingError::InvalidTimezone)?;
+    // jiff_tzdb::get matches ASCII case-insensitively; require exact IANA spelling.
+    if canonical_name != zone_name {
         return Err(TimingError::InvalidTimezone);
     }
+    // Both jiff lines read the same bytes, so both agree on the zone's rules.
+    jiff::tz::TimeZone::tzif(canonical_name, tzif).map_err(|_| TimingError::InvalidTimezone)?;
+    let croner_zone = jiff_croner::tz::TimeZone::tzif(canonical_name, tzif)
+        .map_err(|_| TimingError::InvalidTimezone)?;
     let cron = CronParser::builder()
         .seconds(Seconds::Disallowed)
         .year(Year::Disallowed)
@@ -31,8 +35,6 @@ pub(super) fn next_occurrence(
         .parse(expression)
         .map_err(|_| TimingError::InvalidCron)?;
 
-    let croner_zone =
-        jiff_croner::tz::TimeZone::get(zone_name).map_err(|_| TimingError::InvalidTimezone)?;
     let start = to_croner(timestamp(start)?)?.to_zoned(croner_zone);
     let due = cron
         .find_next_occurrence(&start, false)
