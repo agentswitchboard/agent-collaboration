@@ -11,17 +11,18 @@ pub enum DueKind {
     SystemMessageExpiry,
     ApprovalRequestExpiry,
     DirectMessage,
-    LegacyNoticeWindows,
+    NoticeWindow,
     LegacyWorkspaceDrains,
 }
 
 impl DueKind {
-    pub const GRID: [Self; 5] = [
+    pub const GRID: [Self; 6] = [
         Self::WakeTimer,
         Self::AutomationTimer,
         Self::SystemMessageExpiry,
         Self::ApprovalRequestExpiry,
         Self::DirectMessage,
+        Self::NoticeWindow,
     ];
 
     pub const fn tag(self) -> &'static str {
@@ -31,7 +32,7 @@ impl DueKind {
             Self::SystemMessageExpiry => "system_message_expiry",
             Self::ApprovalRequestExpiry => "approval_request",
             Self::DirectMessage => "direct_message",
-            Self::LegacyNoticeWindows => "legacy_notice_windows",
+            Self::NoticeWindow => "notice_window",
             Self::LegacyWorkspaceDrains => "legacy_workspace_drains",
         }
     }
@@ -43,7 +44,7 @@ impl DueKind {
             "system_message_expiry" => Some(Self::SystemMessageExpiry),
             "approval_request" => Some(Self::ApprovalRequestExpiry),
             "direct_message" => Some(Self::DirectMessage),
-            "legacy_notice_windows" => Some(Self::LegacyNoticeWindows),
+            "notice_window" => Some(Self::NoticeWindow),
             "legacy_workspace_drains" => Some(Self::LegacyWorkspaceDrains),
             _ => None,
         }
@@ -55,8 +56,9 @@ impl DueKind {
             | Self::AutomationTimer
             | Self::SystemMessageExpiry
             | Self::ApprovalRequestExpiry
-            | Self::DirectMessage => DueLane::OnGrid,
-            Self::LegacyNoticeWindows | Self::LegacyWorkspaceDrains => DueLane::Legacy,
+            | Self::DirectMessage
+            | Self::NoticeWindow => DueLane::OnGrid,
+            Self::LegacyWorkspaceDrains => DueLane::Legacy,
         }
     }
 }

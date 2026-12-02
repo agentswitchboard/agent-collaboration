@@ -4,7 +4,7 @@ use crate::{
     notice_actor::route_notice_actor,
     notice_recipients::targeted_recipients,
     recipient_cadence::notice_due,
-    window_rows::{NotificationWindow, notification_windows},
+    window_rows::NotificationWindow,
     window_statements::{delete_empty_windows, delete_window_items_for_thread, window_statements},
 };
 use central_storage::{GuardedStatement, StoreFailure};
@@ -36,7 +36,10 @@ pub async fn plan_workspace_notices_held<Host: CentralStore, Stores: WorkspaceSt
     let mut cancellations = Vec::new();
     let host = execution.statement_host();
     let access = WorkspaceAccess::new(execution);
-    let mut windows = notification_windows(host).await?;
+    // Windows this drain may open, one per recipient. A recipient's existing
+    // window is never read here: its items attach by recipient, so a damaged
+    // window cannot stop this drain for anyone (O2).
+    let mut windows: Vec<NotificationWindow> = Vec::new();
     let mut plan = WorkspaceNoticePlan {
         statements: Vec::new(),
         window_items_added: 0,
@@ -113,7 +116,7 @@ pub async fn plan_workspace_notices_held<Host: CentralStore, Stores: WorkspaceSt
                 &change.change_id,
                 execution.mint()?,
                 now,
-            ));
+            )?);
             plan.window_items_added += 1;
         }
     }
@@ -122,6 +125,6 @@ pub async fn plan_workspace_notices_held<Host: CentralStore, Stores: WorkspaceSt
             .plan_cancel_queued_notices_held(workspace, &cancellations, now)
             .await?,
     );
-    plan.statements.push(delete_empty_windows());
+    plan.statements.extend(delete_empty_windows());
     Ok(plan)
 }

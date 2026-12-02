@@ -59,7 +59,7 @@ impl<H: CentralStore, S: WorkspaceStores> EngineHost for WorkspaceRuntime<H, S> 
         finish_registered_discard(discard).await
     }
     fn ordered_whole_units(&self) -> &'static [WholeKind] {
-        &[WholeKind::Windows, WholeKind::Drains]
+        &[WholeKind::Drains]
     }
     fn whole_unit(&self, kind: WholeKind) -> WholeDueUnitControl {
         kind.description()

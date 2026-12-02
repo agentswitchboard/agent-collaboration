@@ -78,7 +78,7 @@ async fn health_lists_every_kind_and_the_retired_list_pages_in_attempt_order() {
             "automation_timer",
             "direct_message",
             "system_message_expiry",
-            "legacy_notice_windows",
+            "notice_window",
             "legacy_workspace_drains",
             "engine_source"
         ],
@@ -98,7 +98,7 @@ async fn health_lists_every_kind_and_the_retired_list_pages_in_attempt_order() {
     assert_eq!(oldest, first, "the oldest first failure is the first pass");
     for kind in [
         "automation_timer",
-        "legacy_notice_windows",
+        "notice_window",
         "legacy_workspace_drains",
         "engine_source",
     ] {

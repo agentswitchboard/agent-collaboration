@@ -1,6 +1,7 @@
-//! V2 notice units and engine_source on the workerd host, through the real admin
-//! route: a whole unit fails, recovers by itself, restarts its 60-day period,
-//! retires at 60 days, stays stopped, and comes back only by EngineRetry.
+//! V2 for the workspace drain unit and engine_source on the workerd host,
+//! through the real admin route: a whole unit fails, recovers by itself,
+//! restarts its 60-day period, retires at 60 days, stays stopped, and comes back
+//! only by EngineRetry. One notice window's own cycle is in `engine_window_revival`.
 use super::super::engine_evidence::{
     assert_every_written_attempt_id_is_uuid_v7, install_attempt_id_witness,
 };
@@ -10,22 +11,13 @@ use fleet_runtime::EngineReadFault;
 use serde_json::json;
 use workspace_model as m;
 
-const WINDOWS: &str = "legacy_notice_windows";
 const DRAINS: &str = "legacy_workspace_drains";
 
-fn days(count: i64) -> chrono::Duration {
+pub(super) fn days(count: i64) -> chrono::Duration {
     chrono::Duration::days(count)
 }
 
-async fn notices(engine: &EngineOrg, recipient: &m::ActorIdentityId) -> i64 {
-    engine
-        .count(
-            "SELECT COUNT(*) FROM mail_messages WHERE message_kind='notice' AND recipient_actor=?",
-            vec![text(recipient)],
-        )
-        .await
-}
-async fn automation_messages(engine: &EngineOrg, automation: &str) -> i64 {
+pub(super) async fn automation_messages(engine: &EngineOrg, automation: &str) -> i64 {
     engine
         .count(
             "SELECT COUNT(*) FROM mail_messages WHERE message_kind='automation' AND json_extract(body,'$.automationId')=?",
@@ -33,45 +25,10 @@ async fn automation_messages(engine: &EngineOrg, automation: &str) -> i64 {
         )
         .await
 }
-/// The recipient's open window and its due time.
-async fn open_window(engine: &EngineOrg, recipient: &m::ActorIdentityId) -> (String, Time) {
-    let rows = engine
-        .rows(
-            "SELECT window_id,due_at FROM mail_notification_windows WHERE recipient_actor=?",
-            vec![text(recipient)],
-        )
-        .await;
-    let [SqlValue::Text(window), SqlValue::Text(due)] = rows[0].as_slice() else {
-        panic!("window shape: {rows:?}")
-    };
-    (window.clone(), due.parse().unwrap())
-}
-/// Corrupts one window by removing its items; returns them for the repair.
-async fn break_window(engine: &EngineOrg, window: &str) -> Vec<Vec<SqlValue>> {
-    let items = engine
-        .rows(
-            "SELECT window_item_id,window_id,workspace_id,thread_id,change_id,created_at,updated_at FROM mail_notification_window_items WHERE window_id=?",
-            vec![text(window)],
-        )
-        .await;
-    assert!(!items.is_empty());
-    engine
-        .raw(
-            "DELETE FROM mail_notification_window_items WHERE window_id=?",
-            vec![text(window)],
-        )
-        .await;
-    items
-}
-async fn repair_window(engine: &EngineOrg, items: Vec<Vec<SqlValue>>) {
-    for row in items {
-        engine.raw("INSERT INTO mail_notification_window_items(window_item_id,window_id,workspace_id,thread_id,change_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?)", row).await;
-    }
-}
 async fn unit_record(engine: &EngineOrg, kind: &str) -> Vec<Vec<SqlValue>> {
     engine.record(kind, "all").await
 }
-fn failing(count: i64, next: Time) -> Vec<Vec<SqlValue>> {
+pub(super) fn failing(count: i64, next: Time) -> Vec<Vec<SqlValue>> {
     vec![vec![
         text("failing"),
         integer(count),
@@ -90,138 +47,6 @@ async fn assert_source_retry_projection(engine: &EngineOrg, kind: &str, retry: T
         [[integer(retry.timestamp_millis())]],
         "{kind} source projection must carry the retry mark"
     );
-}
-
-#[tokio::test]
-async fn the_window_unit_recovers_restarts_its_period_retires_at_60_days_and_returns_by_retry() {
-    let engine = EngineOrg::new().await;
-    install_attempt_id_witness(engine.runtime().await.statement_host()).await;
-    let thread = engine.thread().await;
-    let recipient = engine.observer(&thread).await;
-    engine.post(&thread).await;
-    let (window, due) = open_window(&engine, &recipient).await;
-    let wake = engine.wake(due, "healthy wake").await;
-    let automation = engine.automation(due, "healthy automation").await;
-    let items = break_window(&engine, &window).await;
-    let base = engine.invocations().await.windows;
-
-    engine.set(due);
-    engine.after_event().await;
-
-    assert_eq!(engine.wake_messages(&wake).await, 1);
-    assert_eq!(automation_messages(&engine, &automation).await, 1);
-    assert_eq!(
-        unit_record(&engine, WINDOWS).await,
-        failing(1, due + minutes(5))
-    );
-    assert_source_retry_projection(&engine, WINDOWS, due + minutes(5)).await;
-    assert_eq!(notices(&engine, &recipient).await, 0, "no window delivered");
-    for count in 2..=3 {
-        engine.set(due + minutes(5 * (count - 1)));
-        engine.after_event().await;
-        assert_eq!(
-            unit_record(&engine, WINDOWS).await,
-            failing(count, due + minutes(5 * count))
-        );
-    }
-    assert_eq!(engine.invocations().await.windows, base + 3);
-
-    // Automatic recovery before retirement.
-    repair_window(&engine, items).await;
-    engine.set(due + minutes(15));
-    engine.after_event().await;
-    assert!(
-        unit_record(&engine, WINDOWS).await.is_empty(),
-        "record deleted"
-    );
-    assert_eq!(
-        notices(&engine, &recipient).await,
-        1,
-        "the Notice goes out once"
-    );
-
-    // Broken again: a new record at count 1 restarts the 60-day period.
-    engine.post(&thread).await;
-    let (window, first_failure) = open_window(&engine, &recipient).await;
-    let items = break_window(&engine, &window).await;
-    engine.set(first_failure);
-    engine.after_event().await;
-    assert_eq!(
-        unit_record(&engine, WINDOWS).await,
-        failing(1, first_failure + minutes(5))
-    );
-    let before_sixty = first_failure + days(60) - minutes(5);
-    engine.set(before_sixty);
-    engine.after_event().await;
-    assert_eq!(
-        unit_record(&engine, WINDOWS).await,
-        failing(2, first_failure + days(60)),
-        "one mark before 60 days: still failing"
-    );
-    engine.set(first_failure + days(60));
-    engine.after_event().await;
-    let retired = unit_record(&engine, WINDOWS).await;
-    assert_eq!(
-        retired[0][..3],
-        [text("retired"), integer(3), SqlValue::Null],
-        "at 60 days: retired"
-    );
-    let attempt = engine.attempt_id(WINDOWS, "all").await;
-    assert_eq!(
-        engine.discard(&attempt).await,
-        refused("discardUnsupported")
-    );
-    let health = engine.health().await;
-    assert_eq!(kind_health(&health, WINDOWS)["retired"], 1);
-
-    // Retired stays retired, even repaired.
-    repair_window(&engine, items).await;
-    let stopped = engine.invocations().await.windows;
-    let mut last = first_failure + days(60);
-    for step in 1..=4 {
-        last = first_failure + days(60) + minutes(5 * step);
-        engine.set(last);
-        engine.after_event().await;
-    }
-    assert_eq!(
-        engine.invocations().await.windows,
-        stopped,
-        "invoked zero times"
-    );
-    assert_eq!(notices(&engine, &recipient).await, 1, "no Notice");
-
-    // Admin revival.
-    assert_eq!(
-        engine.retry(&attempt).await,
-        json!({"result":"engineRetried"})
-    );
-    assert!(unit_record(&engine, WINDOWS).await.is_empty());
-    let alarm = engine.alarm_ms().await.expect("the alarm is published");
-    assert_eq!(
-        alarm,
-        (last + chrono::Duration::seconds(30)).timestamp_millis(),
-        "P4 floor after the last batch"
-    );
-    assert_eq!(engine.invocations().await.windows, stopped);
-    engine.set(chrono::DateTime::from_timestamp_millis(alarm).unwrap());
-    engine.after_event().await;
-    assert_eq!(engine.invocations().await.windows, stopped + 1, "runs once");
-    assert_eq!(
-        notices(&engine, &recipient).await,
-        2,
-        "the Notice goes out once"
-    );
-    assert!(
-        unit_record(&engine, WINDOWS).await.is_empty(),
-        "no record remains"
-    );
-    assert_every_written_attempt_id_is_uuid_v7(
-        engine.runtime().await.statement_host(),
-        "the_window_unit_recovers_restarts_its_period_retires_at_60_days_and_returns_by_retry",
-        &[],
-    )
-    .await;
-    engine.close().await;
 }
 
 /// A committed post the drain has not taken yet: a seeded future gate skips the

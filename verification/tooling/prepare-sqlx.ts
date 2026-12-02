@@ -72,6 +72,11 @@ export const sqlitePreparationTargets: readonly SqlitePreparationTarget[] = [
     databaseFilename: "fleet-mail-central-schema.sqlite",
   },
   {
+    packageName: "fleet-notices",
+    migrationSources: [centralMigrationSource],
+    databaseFilename: "fleet-notices-central-schema.sqlite",
+  },
+  {
     packageName: "fleet-request-log",
     migrationSources: [centralMigrationSource],
     databaseFilename: "fleet-request-log-central-schema.sqlite",

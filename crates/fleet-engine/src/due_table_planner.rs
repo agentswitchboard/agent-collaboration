@@ -105,7 +105,7 @@ pub fn due_change_for_attempt(subject: &EngineSubject) -> Option<DueTableChange>
         ("engine_source", tag) => DueKind::from_tag(tag)
             .filter(|kind| kind.lane() == DueLane::OnGrid)
             .map(DueEntryKey::SourceControl),
-        (tag @ ("legacy_notice_windows" | "legacy_workspace_drains"), "all") => {
+        (tag @ "legacy_workspace_drains", "all") => {
             DueKind::from_tag(tag).map(DueEntryKey::SourceControl)
         }
         (tag, _) => DueKind::from_tag(tag)

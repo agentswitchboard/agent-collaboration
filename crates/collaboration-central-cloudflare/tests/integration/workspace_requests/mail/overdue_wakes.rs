@@ -32,7 +32,10 @@ async fn admitted_wake_committed_after_due_fires_inside_request_spacing() {
     set_now(&fixture, preceding_batch);
     let future = set_wake(&fixture, 45351, next_mark).await;
     let after_batch = central.legacy_unit_invocations().await;
-    assert_eq!(after_batch.windows, before_batch.windows + 1);
+    assert_eq!(
+        after_batch.windows, before_batch.windows,
+        "no notice window is open"
+    );
     assert_eq!(after_batch.drains, before_batch.drains + 1);
     assert_eq!(alarm_ms(&central).await, ms(next_mark));
     let callbacks_before = callbacks(&central).await;

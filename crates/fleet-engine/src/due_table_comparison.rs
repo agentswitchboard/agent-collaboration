@@ -97,8 +97,6 @@ pub enum DueTableDifference {
 
 #[derive(Default, sqlx::FromRow)]
 struct ReferenceLegacyInputs {
-    #[sqlx(rename = "notice_window_due?: i64")]
-    notice_window_due: Option<i64>,
     #[sqlx(rename = "workspace_drain_due?: i64")]
     workspace_drain_due: Option<i64>,
 }
@@ -409,6 +407,7 @@ where
             DueKind::ApprovalRequestExpiry,
             DueListKind::ApprovalExpiries,
         ),
+        (DueKind::NoticeWindow, DueListKind::NoticeWindows),
     ] {
         let query =
             due_list_query(list_kind, horizon, cap).map_err(|_| StoreFailure::Unavailable)?;
@@ -453,10 +452,11 @@ where
     let projected_snapshot = read_alarm_snapshot(transaction).await;
     match projected_snapshot {
         Ok(snapshot) => {
-            for ((kind, projected), reference) in snapshot.legacy_by_kind.into_iter().zip([
-                legacy_alarm.notice_window_due,
-                legacy_alarm.workspace_drain_due,
-            ]) {
+            for ((kind, projected), reference) in snapshot
+                .legacy_by_kind
+                .into_iter()
+                .zip([legacy_alarm.workspace_drain_due])
+            {
                 if reference != projected {
                     differences.push(DueTableDifference::WrongLegacyContribution {
                         kind,

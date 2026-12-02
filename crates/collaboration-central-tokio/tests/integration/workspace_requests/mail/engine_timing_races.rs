@@ -20,12 +20,18 @@ fn set(time: Time) -> AlarmPublication {
     }
 }
 
-/// Moves the observer's open window to `due`, keeping its items.
+/// Moves the observer's open window and its due entry to `due`, keeping its items.
 async fn window_due_at(central_service: &Runtime, due: Time) {
     raw(
         central_service,
         "UPDATE mail_notification_windows SET due_at=?",
         vec![stamp(due)],
+    )
+    .await;
+    raw(
+        central_service,
+        "UPDATE engine_due_entries SET occurrence_ms=?1,base_due_ms=?1,effective_due_ms=?1 WHERE work_kind='notice_window' AND entry_role='item'",
+        vec![integer(due.timestamp_millis())],
     )
     .await;
 }
@@ -339,8 +345,8 @@ async fn two_events_released_together_run_exactly_one_due_batch() {
     let after = central_service.runtime().legacy_unit_invocations();
     assert_eq!(
         (after.windows - before.windows, after.drains - before.drains),
-        (1, 1),
-        "exactly one due batch ran its notice units"
+        (0, 1),
+        "exactly one due batch ran its whole drain unit; no window was due"
     );
     assert_eq!(
         central_service

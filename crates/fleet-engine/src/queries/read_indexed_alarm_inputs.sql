@@ -1,21 +1,4 @@
-WITH notice_window_minimum(due_at_ms) AS (
-    SELECT CASE WHEN EXISTS (
-        SELECT 1 FROM engine_due_entries
-        WHERE work_kind = 'legacy_notice_windows'
-            AND entry_role = 'source_control' AND subject_key = work_kind
-    ) THEN (
-        SELECT effective_due_ms FROM engine_due_entries
-        WHERE work_kind = 'legacy_notice_windows'
-            AND entry_role = 'source_control' AND subject_key = work_kind
-    ) ELSE (
-        SELECT CASE WHEN unixepoch(due_at) IS NULL
-             OR abs(unixepoch(due_at)*1000+CAST(substr(strftime('%f',due_at),4,3) AS INTEGER)) > 9223372036854
-             THEN 0 ELSE unixepoch(due_at)*1000+CAST(substr(strftime('%f',due_at),4,3) AS INTEGER) END
-        FROM mail_notification_windows INDEXED BY notification_windows_due
-        WHERE due_at IS NOT NULL ORDER BY due_at LIMIT 1
-    ) END
-),
-workspace_drain_minimum(due_at_ms) AS (
+WITH workspace_drain_minimum(due_at_ms) AS (
     SELECT CASE WHEN EXISTS (
         SELECT 1 FROM engine_due_entries
         WHERE work_kind = 'legacy_workspace_drains'
@@ -54,6 +37,5 @@ grid_minima(due_at_ms) AS (
 )
 SELECT
     (SELECT MIN(due_at_ms) FROM grid_minima) AS "on_grid_due?: i64",
-    (SELECT due_at_ms FROM notice_window_minimum) AS "notice_window_due?: i64",
     (SELECT due_at_ms FROM workspace_drain_minimum) AS "workspace_drain_due?: i64"
 WHERE EXISTS (SELECT 1 FROM signin_provisioned_for_engine)

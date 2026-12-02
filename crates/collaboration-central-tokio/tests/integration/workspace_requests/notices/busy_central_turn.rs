@@ -27,7 +27,7 @@ type Runtime = std::sync::Arc<
 const NOTICES: &str = "SELECT COUNT(*) FROM mail_messages WHERE message_kind='notice'";
 const WINDOWS: &str = "SELECT COUNT(*) FROM mail_notification_windows";
 const WINDOW_RECORDS: &str =
-    "SELECT COUNT(*) FROM engine_work_attempts WHERE machine_kind='legacy_notice_windows'";
+    "SELECT COUNT(*) FROM engine_work_attempts WHERE machine_kind='notice_window'";
 fn integer(value: i64) -> SqlValue {
     SqlValue::Integer(value.try_into().unwrap())
 }
@@ -133,16 +133,11 @@ async fn a_held_window_unit_never_delays_another_instances_engine_request() {
         "a skipped window unit is not a failure"
     );
 
-    // Released, A delivers the window once; a later batch finds nothing.
-    let mut committed = runtime
-        .runtime()
-        .pause_points()
-        .hold_central(PausePoint::AfterTimerCommit);
+    // Released, A delivers each window once, one window after another; a later
+    // batch finds nothing.
     held.release();
-    committed.until_held().await;
-    assert_eq!(count(&runtime, NOTICES).await, windows);
-    committed.release();
     batch.await.unwrap().unwrap();
+    assert_eq!(count(&runtime, NOTICES).await, windows);
     f.set_utc(due + chrono::Duration::seconds(65)).await;
     runtime.after_event().await.unwrap();
     assert_eq!(count(&runtime, NOTICES).await, windows, "no duplicate");

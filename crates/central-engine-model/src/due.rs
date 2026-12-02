@@ -33,6 +33,7 @@ pub enum DueListKind {
     DirectMessages,
     SystemExpiries,
     ApprovalExpiries,
+    NoticeWindows,
     #[cfg(feature = "test-support")]
     Probes,
 }
@@ -45,6 +46,7 @@ impl DueListKind {
             Self::DirectMessages => "direct_message",
             Self::SystemExpiries => "system_message_expiry",
             Self::ApprovalExpiries => "approval_request",
+            Self::NoticeWindows => "notice_window",
             #[cfg(feature = "test-support")]
             Self::Probes => "engine_probe",
         }

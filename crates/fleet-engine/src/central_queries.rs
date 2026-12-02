@@ -17,15 +17,13 @@ struct StoredAlarmInputs {
 struct StoredIndexedAlarmInputs {
     #[sqlx(rename = "on_grid_due?: i64")]
     on_grid_due: Option<i64>,
-    #[sqlx(rename = "notice_window_due?: i64")]
-    notice_window_due: Option<i64>,
     #[sqlx(rename = "workspace_drain_due?: i64")]
     workspace_drain_due: Option<i64>,
 }
 
 struct IndexedAlarmSnapshot {
     times: EngineAlarmTimes,
-    legacy_by_kind: [(DueKind, Option<i64>); 2],
+    legacy_by_kind: [(DueKind, Option<i64>); 1],
 }
 
 macro_rules! indexed_alarm_query {
@@ -137,16 +135,10 @@ where
             on_grid_due
         }
     };
-    let legacy_by_kind = [
-        (
-            DueKind::LegacyNoticeWindows,
-            validate_optional_alarm_millis(row.notice_window_due, "notice window alarm input")?,
-        ),
-        (
-            DueKind::LegacyWorkspaceDrains,
-            validate_optional_alarm_millis(row.workspace_drain_due, "workspace drain alarm input")?,
-        ),
-    ];
+    let legacy_by_kind = [(
+        DueKind::LegacyWorkspaceDrains,
+        validate_optional_alarm_millis(row.workspace_drain_due, "workspace drain alarm input")?,
+    )];
     let times = EngineAlarmTimes {
         earliest_on_grid_due_unix_millis: validate_optional_alarm_millis(
             on_grid_due,
@@ -244,6 +236,7 @@ declare_timed_due_lists! {
     DirectMessages, direct_message_list, "../fleet-mail/src/queries/read_due_direct_messages.sql";
     SystemExpiries, system_expiry_list, "../fleet-mail/src/queries/read_due_system_expiries.sql";
     ApprovalExpiries, approval_expiry_list, "../fleet-approvals/src/queries/read_approval_deadline_reference.sql";
+    NoticeWindows, notice_window_list, "../fleet-notices/src/queries/read_due_notice_windows.sql";
     #[cfg(feature = "test-support")]
     Probes, probe_list, "../collaboration-central-core/src/engine/queries/read_due_probes.sql";
 }
@@ -283,6 +276,7 @@ where
         DueListKind::DirectMessages => DueKind::DirectMessage,
         DueListKind::SystemExpiries => DueKind::SystemMessageExpiry,
         DueListKind::ApprovalExpiries => DueKind::ApprovalRequestExpiry,
+        DueListKind::NoticeWindows => DueKind::NoticeWindow,
         #[cfg(feature = "test-support")]
         DueListKind::Probes => return read_due_list(transaction, query, None).await,
     };
