@@ -1,0 +1,277 @@
+//! Tier 1: each schedule RPC accepts only the reply that answers its own request. A schedule
+//! command's reply must echo its subject, answer its operation and, when it fails, repeat every
+//! identity the request named; a run start and a run report are answered only for their own run
+//! and try. A start always opens an unloaded session, and every message refuses unknown fields.
+use super::{
+    ReportScheduleRunOutcome, ReportScheduleRunOutcomeRpc, ScheduleCommandRpc,
+    ScheduleReplyMismatch, ScheduleRunOutcome, ScheduleRunReportReply, ScheduleRunReportResult,
+    ScheduleRunTarget, StartScheduleRun, StartScheduleRunReceipt, StartScheduleRunRpc,
+};
+use fleet_identity_protocol::OrganizationId;
+use fleet_rpc::{CorrelatedDispatchError, CorrelatedRpc, Envelope, dispatch_correlated};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+use workspace_model::s4b_schedule_wire::{
+    ScheduleAnswer, ScheduleCommand, ScheduleCommandReply, ScheduleErrorClass, ScheduleErrorCode,
+    ScheduleErrorStage, ScheduleNextAction, ScheduleOperationError, ScheduleResult,
+};
+
+const ORGANIZATION: &str = "019f0000-0000-7000-8000-0000000000a1";
+const OTHER_ORGANIZATION: &str = "019f0000-0000-7000-8000-0000000000a2";
+const OPERATION: &str = "019f0000-0000-7000-8000-000000000001";
+const OTHER: &str = "019f0000-0000-7000-8000-000000000002";
+const SCHEDULE: &str = "019f0000-0000-7000-8000-000000000003";
+const RUN: &str = "019f0000-0000-7000-8000-000000000005";
+const MACHINE: &str = "019f0000-0000-7000-8000-000000000006";
+
+fn organization(id: &str) -> OrganizationId {
+    serde_json::from_value(json!(id)).unwrap()
+}
+
+/// Polls a future that performs no I/O and is ready at its first poll.
+fn ready<Output>(future: impl Future<Output = Output>) -> Output {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    match future.as_mut().poll(&mut context) {
+        std::task::Poll::Ready(output) => output,
+        std::task::Poll::Pending => panic!("a test exchange performs no I/O"),
+    }
+}
+
+fn command(operation: Value) -> ScheduleCommand {
+    serde_json::from_value(json!({
+        "caller": {"kind": "session", "session": {"machineId": MACHINE, "sessionId": "provider/session-1"}},
+        "operation": operation,
+    }))
+    .unwrap()
+}
+
+fn disable() -> ScheduleCommand {
+    command(json!({"kind": "disable", "operationId": OPERATION, "scheduleId": SCHEDULE}))
+}
+
+fn disabled_answer(schedule_id: &str) -> ScheduleAnswer {
+    serde_json::from_value(json!({
+        "kind": "disabled", "operationId": OPERATION,
+        "schedule": {
+            "scheduleId": schedule_id,
+            "target": {"machineId": MACHINE, "sessionId": "provider/session-1"},
+            "threadOwnership": "ownThread", "timing": {"kind": "interval", "seconds": 900},
+            "instruction": "x", "runTimeoutSeconds": 3600, "state": "disabled",
+            "creator": {"kind": "session", "session": {"machineId": MACHINE, "sessionId": "provider/session-1"}},
+            "createdAt": "2030-01-01T10:00:00Z", "anchorAt": "2030-01-01T10:00:00Z",
+            "nextDueAt": null, "endsAt": {"kind": "none"}, "updatedAt": "2030-01-01T10:00:00Z",
+        },
+    }))
+    .unwrap()
+}
+
+fn unavailable(request: &ScheduleCommand) -> ScheduleOperationError {
+    ScheduleOperationError::about(
+        &request.operation,
+        ScheduleErrorCode::CentralUnavailable,
+        ScheduleErrorStage::Link,
+        ScheduleErrorClass::BrieflyUnavailable {},
+        ScheduleNextAction::RetrySameOperation,
+    )
+}
+
+fn dispatch_command(
+    request: ScheduleCommand,
+    reply: ScheduleCommandReply,
+) -> Result<ScheduleCommandReply, CorrelatedDispatchError<ScheduleReplyMismatch>> {
+    ready(dispatch_correlated::<ScheduleCommandRpc, _, _>(
+        &organization(ORGANIZATION),
+        Envelope {
+            target: organization(ORGANIZATION),
+            body: request,
+        },
+        |_| async { reply },
+    ))
+    .map(|envelope| envelope.body)
+}
+
+fn refused(
+    mismatch: ScheduleReplyMismatch,
+) -> Result<ScheduleCommandReply, CorrelatedDispatchError<ScheduleReplyMismatch>> {
+    Err(CorrelatedDispatchError::InvalidReply(mismatch))
+}
+
+#[test]
+fn a_command_reply_is_accepted_only_when_it_answers_its_request() {
+    let request = disable();
+    let subject = request.operation.subject();
+    let reply = |result| ScheduleCommandReply {
+        subject: subject.clone(),
+        result,
+    };
+
+    let answered = reply(ScheduleResult::Answered(disabled_answer(SCHEDULE)));
+    assert_eq!(
+        dispatch_command(request.clone(), answered.clone()),
+        Ok(answered)
+    );
+    let failed = reply(ScheduleResult::Failed(unavailable(&request)));
+    assert_eq!(
+        dispatch_command(request.clone(), failed.clone()),
+        Ok(failed)
+    );
+
+    let other_subject =
+        command(json!({"kind": "disable", "operationId": OTHER, "scheduleId": SCHEDULE}))
+            .operation
+            .subject();
+    let mut echoes_other = reply(ScheduleResult::Answered(disabled_answer(SCHEDULE)));
+    echoes_other.subject = other_subject;
+    assert_eq!(
+        dispatch_command(request.clone(), echoes_other),
+        refused(ScheduleReplyMismatch::OtherRequest)
+    );
+    assert_eq!(
+        dispatch_command(
+            request.clone(),
+            reply(ScheduleResult::Answered(disabled_answer(OTHER)))
+        ),
+        refused(ScheduleReplyMismatch::AnswerDoesNotFit)
+    );
+    let mut forgets_schedule = unavailable(&request);
+    forgets_schedule.schedule_id = None;
+    assert_eq!(
+        dispatch_command(request, reply(ScheduleResult::Failed(forgets_schedule))),
+        refused(ScheduleReplyMismatch::ErrorConcernsOtherRequest)
+    );
+}
+
+#[test]
+fn a_command_for_another_organization_never_reaches_its_route() {
+    let routed = AtomicBool::new(false);
+    let request = disable();
+    let reply = ScheduleCommandReply {
+        subject: request.operation.subject(),
+        result: ScheduleResult::Failed(unavailable(&request)),
+    };
+    let dispatched = ready(dispatch_correlated::<ScheduleCommandRpc, _, _>(
+        &organization(ORGANIZATION),
+        Envelope {
+            target: organization(OTHER_ORGANIZATION),
+            body: request,
+        },
+        |_| async {
+            routed.store(true, Ordering::SeqCst);
+            reply
+        },
+    ));
+    assert!(matches!(
+        dispatched,
+        Err(CorrelatedDispatchError::TargetMismatch)
+    ));
+    assert!(!routed.load(Ordering::SeqCst));
+}
+
+fn start_wire() -> Value {
+    json!({
+        "runId": RUN, "scheduleId": SCHEDULE, "attempt": 0, "dueAt": "2030-01-01T10:00:00Z",
+        "machineId": MACHINE, "sessionId": "provider/session-1",
+        "frozenInstruction": "summarise yesterday's merges", "openIfUnloaded": true,
+    })
+}
+
+#[test]
+fn a_run_start_always_opens_an_unloaded_session_and_refuses_unknown_fields() {
+    let start: StartScheduleRun = serde_json::from_value(start_wire()).unwrap();
+    assert_eq!(serde_json::to_value(&start).unwrap(), start_wire());
+    let target: ScheduleRunTarget =
+        serde_json::from_value(json!({"organizationId": ORGANIZATION, "machineId": MACHINE}))
+            .unwrap();
+    assert!(start.is_addressed_to(&target));
+
+    let mut stays_closed = start_wire();
+    stays_closed["openIfUnloaded"] = json!(false);
+    let mut silent = start_wire();
+    silent.as_object_mut().unwrap().remove("openIfUnloaded");
+    let mut extra = start_wire();
+    extra["deliverNow"] = json!(true);
+    let mut fifth_try = start_wire();
+    fifth_try["attempt"] = json!(4);
+    for refused in [stays_closed, silent, extra, fifth_try] {
+        assert!(
+            serde_json::from_value::<StartScheduleRun>(refused.clone()).is_err(),
+            "{refused}"
+        );
+    }
+
+    let schema = serde_json::to_value(schemars::schema_for!(StartScheduleRun)).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&start_wire()));
+    let mut closed = start_wire();
+    closed["openIfUnloaded"] = json!(false);
+    assert!(!validator.is_valid(&closed));
+}
+
+#[test]
+fn a_run_start_receipt_is_accepted_only_for_its_own_run_and_try() {
+    let start: StartScheduleRun = serde_json::from_value(start_wire()).unwrap();
+    let context = StartScheduleRunRpc::reply_context(&start);
+    let receipt = |run: &str, attempt: u8| -> StartScheduleRunReceipt {
+        serde_json::from_value(json!({"runId": run, "attempt": attempt})).unwrap()
+    };
+    assert_eq!(
+        StartScheduleRunRpc::check_reply(context.clone(), receipt(RUN, 0)),
+        Ok(receipt(RUN, 0))
+    );
+    assert_eq!(
+        StartScheduleRunRpc::check_reply(context.clone(), receipt(RUN, 1)),
+        Err(ScheduleReplyMismatch::OtherRun)
+    );
+    assert_eq!(
+        StartScheduleRunRpc::check_reply(context, receipt(OTHER, 0)),
+        Err(ScheduleReplyMismatch::OtherRun)
+    );
+}
+
+#[test]
+fn every_run_outcome_round_trips_and_a_report_is_answered_only_for_its_try() {
+    let outcomes = [
+        json!({"kind": "turnAccepted", "acceptedAt": "2030-01-01T10:00:05Z"}),
+        json!({"kind": "startFailed", "reason": "sessionBusy"}),
+        json!({"kind": "turnFinished"}),
+        json!({"kind": "turnFailed", "summary": "the model refused"}),
+    ];
+    for outcome in outcomes {
+        let wire = json!({"runId": RUN, "attempt": 2, "outcome": outcome});
+        let report: ReportScheduleRunOutcome = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&report).unwrap(), wire);
+        let mut extra = outcome.clone();
+        extra["retryAt"] = json!("2030-01-01T10:05:00Z");
+        assert!(serde_json::from_value::<ScheduleRunOutcome>(extra).is_err());
+    }
+    assert!(
+        serde_json::from_value::<ScheduleRunOutcome>(json!({"kind": "turnFailed", "summary": ""}))
+            .is_err()
+    );
+
+    let report: ReportScheduleRunOutcome = serde_json::from_value(
+        json!({"runId": RUN, "attempt": 2, "outcome": {"kind": "turnFinished"}}),
+    )
+    .unwrap();
+    let context = ReportScheduleRunOutcomeRpc::reply_context(&report);
+    let reply = |attempt: u8| ScheduleRunReportReply {
+        run_id: report.run_id.clone(),
+        attempt: serde_json::from_value(json!(attempt)).unwrap(),
+        result: ScheduleRunReportResult::Recorded {},
+    };
+    assert_eq!(
+        ReportScheduleRunOutcomeRpc::check_reply(context.clone(), reply(2)),
+        Ok(reply(2))
+    );
+    assert_eq!(
+        ReportScheduleRunOutcomeRpc::check_reply(context, reply(3)),
+        Err(ScheduleReplyMismatch::OtherRun)
+    );
+    assert!(
+        serde_json::from_value::<ScheduleRunReportReply>(json!({
+            "runId": RUN, "attempt": 2, "result": {"kind": "recorded", "note": "x"},
+        }))
+        .is_err()
+    );
+}

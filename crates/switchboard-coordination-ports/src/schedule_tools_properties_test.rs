@@ -1,0 +1,344 @@
+//! Tier 2: properties of the schedule wire the tools carry, over generated inputs. Every
+//! operation survives JSON both ways inside a command; an error made for an operation concerns
+//! it and stops concerning it once it drops an identity the request named or names another
+//! operation; a lifecycle answer answers only its own operation and schedule; an error decodes
+//! only when `whatChanged` is the extent its class states; and a run view decodes exactly when
+//! its fields agree with its state and its times are in order. Each oracle is restated here
+//! from the schedules page rather than read from the code under test.
+use hegel::generators as gs;
+use serde_json::{Value, json};
+
+use super::{
+    ScheduleAnswer, ScheduleErrorClass, ScheduleErrorCode, ScheduleErrorStage, ScheduleNextAction,
+    ScheduleOperation, ScheduleOperationError, ScheduleRunView,
+};
+use workspace_model::s4b_schedule_wire::ScheduleCommand;
+
+const OTHER_OPERATION: &str = "019f0000-0000-7000-8000-ffffffffffff";
+const MACHINE: &str = "019f0000-0000-7000-8000-000000000006";
+
+/// A UUIDv7 with a drawn tail; never [`OTHER_OPERATION`].
+fn draw_id(case: &hegel::TestCase) -> String {
+    let tail = case.draw(
+        gs::integers::<u64>()
+            .min_value(0)
+            .max_value(0xffff_ffff_fffe),
+    );
+    format!("019f0000-0000-7000-8000-{tail:012x}")
+}
+
+fn draw_index(case: &hegel::TestCase, last: usize) -> usize {
+    case.draw(gs::integers::<usize>().min_value(0).max_value(last))
+}
+
+fn draw_optional(case: &hegel::TestCase, value: Value) -> Value {
+    if case.draw(gs::booleans()) {
+        value
+    } else {
+        Value::Null
+    }
+}
+
+fn target() -> Value {
+    json!({"machineId": MACHINE, "sessionId": "provider/session-1"})
+}
+
+const LIFECYCLE: [&str; 3] = ["active", "disabled", "finished"];
+const RUN_STATES: [&str; 8] = [
+    "due", "starting", "retrying", "running", "finished", "timedOut", "failed", "missed",
+];
+
+/// One of the nine operations, with drawn identities and bounded values.
+fn draw_operation(case: &hegel::TestCase) -> Value {
+    let operation_id = draw_id(case);
+    let schedule_id = draw_id(case);
+    let limit = case.draw(gs::integers::<u16>().min_value(1).max_value(100));
+    match draw_index(case, 8) {
+        0 => json!({
+            "kind": "create", "operationId": operation_id, "target": target(),
+            "threadOwnership": if case.draw(gs::booleans()) { "ownThread" } else { "existingSession" },
+            "timing": {"kind": "interval",
+                       "seconds": 300 * case.draw(gs::integers::<u32>().min_value(1).max_value(288))},
+            "endsAt": if case.draw(gs::booleans()) { json!({"kind": "none"}) }
+                      else { json!({"kind": "at", "at": "2030-02-01T00:00:00Z"}) },
+            "instruction": format!("instruction {}", draw_index(case, 9_999)),
+            "runTimeoutSeconds": case.draw(gs::integers::<u32>().min_value(1).max_value(604_800)),
+        }),
+        1 => json!({
+            "kind": "list",
+            "state": draw_optional(case, json!(LIFECYCLE[draw_index(case, 2)])),
+            "target": draw_optional(case, target()),
+            "limit": limit,
+            "afterScheduleId": draw_optional(case, json!(schedule_id)),
+        }),
+        2 => json!({"kind": "show", "scheduleId": schedule_id}),
+        3 => json!({"kind": "updateInstruction", "operationId": operation_id,
+                    "scheduleId": schedule_id, "instruction": "later text"}),
+        4 => {
+            json!({"kind": "updateTimeout", "operationId": operation_id, "scheduleId": schedule_id,
+                    "runTimeoutSeconds": case.draw(gs::integers::<u32>().min_value(1).max_value(604_800))})
+        }
+        5 => json!({"kind": "disable", "operationId": operation_id, "scheduleId": schedule_id}),
+        6 => json!({"kind": "enable", "operationId": operation_id, "scheduleId": schedule_id}),
+        7 => json!({
+            "kind": "runsList",
+            "scheduleId": draw_optional(case, json!(schedule_id)),
+            "state": draw_optional(case, json!(RUN_STATES[draw_index(case, 7)])),
+            "limit": limit,
+            "afterRunId": draw_optional(case, json!(draw_id(case))),
+        }),
+        _ => json!({"kind": "runShow", "runId": draw_id(case)}),
+    }
+}
+
+#[hegel::test(test_cases = 200)]
+fn every_operation_survives_json_both_ways_inside_a_command(case: hegel::TestCase) {
+    // Arrange
+    let wire = json!({
+        "caller": {"kind": "session", "session": target()},
+        "operation": draw_operation(&case),
+    });
+
+    // Act
+    let command: ScheduleCommand = serde_json::from_value(wire.clone()).unwrap();
+    let again: ScheduleCommand =
+        serde_json::from_value(serde_json::to_value(&command).unwrap()).unwrap();
+
+    // Assert: nothing is lost or invented, and the subject names what the wire named.
+    assert_eq!(again, command);
+    let subject = command.operation.subject();
+    let named = |field: &str| wire["operation"][field].as_str().map(str::to_owned);
+    assert_eq!(
+        subject.operation_id.map(|id| id.as_str().to_owned()),
+        named("operationId")
+    );
+    assert_eq!(
+        subject.schedule_id.map(|id| id.to_string()),
+        named("scheduleId")
+    );
+    assert_eq!(
+        subject.run_id.map(|id| id.as_str().to_owned()),
+        named("runId")
+    );
+}
+
+#[hegel::test(test_cases = 200)]
+fn an_error_concerns_its_request_until_it_drops_or_swaps_an_identity(case: hegel::TestCase) {
+    // Arrange
+    let operation: ScheduleOperation = serde_json::from_value(draw_operation(&case)).unwrap();
+    let subject = operation.subject();
+    let error = ScheduleOperationError::about(
+        &operation,
+        ScheduleErrorCode::CentralUnavailable,
+        ScheduleErrorStage::Link,
+        ScheduleErrorClass::BrieflyUnavailable {},
+        ScheduleNextAction::RetrySameOperation,
+    );
+    let mut without_schedule = error.clone();
+    without_schedule.schedule_id = None;
+    let mut without_run = error.clone();
+    without_run.run_id = None;
+    let mut other_operation = error.clone();
+    other_operation.operation_id = Some(OTHER_OPERATION.to_owned().try_into().unwrap());
+    let mut extra_schedule = error.clone();
+    extra_schedule.schedule_id = Some(draw_id(&case).try_into().unwrap());
+
+    // Act and assert
+    assert!(error.concerns(&subject));
+    assert_eq!(
+        without_schedule.concerns(&subject),
+        subject.schedule_id.is_none()
+    );
+    assert_eq!(without_run.concerns(&subject), subject.run_id.is_none());
+    assert!(!other_operation.concerns(&subject));
+    // An unnamed schedule may be added (a refused create names the thread's holder); a named
+    // one must be the one asked about.
+    let same = subject.schedule_id.as_ref() == extra_schedule.schedule_id.as_ref();
+    assert_eq!(
+        extra_schedule.concerns(&subject),
+        subject.schedule_id.is_none() || same
+    );
+}
+
+const CHANGES: [(&str, &str); 4] = [
+    ("updateInstruction", "instructionUpdated"),
+    ("updateTimeout", "timeoutUpdated"),
+    ("disable", "disabled"),
+    ("enable", "enabled"),
+];
+
+fn schedule_view(schedule_id: &str) -> Value {
+    json!({
+        "scheduleId": schedule_id, "target": target(), "threadOwnership": "ownThread",
+        "timing": {"kind": "interval", "seconds": 900}, "instruction": "x",
+        "runTimeoutSeconds": 3600, "state": "disabled",
+        "creator": {"kind": "session", "session": target()},
+        "createdAt": "2030-01-01T10:00:00Z", "anchorAt": "2030-01-01T10:00:00Z",
+        "nextDueAt": null, "endsAt": {"kind": "none"}, "updatedAt": "2030-01-01T10:00:00Z",
+    })
+}
+
+#[hegel::test(test_cases = 200)]
+fn a_lifecycle_answer_answers_only_its_own_operation_and_schedule(case: hegel::TestCase) {
+    // Arrange: a change request, and an answer of a drawn kind for a drawn or the same id.
+    let (asked_kind, _) = CHANGES[draw_index(&case, 3)];
+    let (_, answer_kind) = CHANGES[draw_index(&case, 3)];
+    let operation_id = draw_id(&case);
+    let schedule_id = draw_id(&case);
+    let mut request =
+        json!({"kind": asked_kind, "operationId": operation_id, "scheduleId": schedule_id});
+    match asked_kind {
+        "updateInstruction" => request["instruction"] = json!("later text"),
+        "updateTimeout" => request["runTimeoutSeconds"] = json!(600),
+        _ => {}
+    }
+    let operation: ScheduleOperation = serde_json::from_value(request).unwrap();
+    let same_operation = case.draw(gs::booleans());
+    let same_schedule = case.draw(gs::booleans());
+    let answered_operation = if same_operation {
+        operation_id
+    } else {
+        draw_id(&case)
+    };
+    let answered_schedule = if same_schedule {
+        schedule_id.clone()
+    } else {
+        draw_id(&case)
+    };
+    let answer: ScheduleAnswer = serde_json::from_value(json!({
+        "kind": answer_kind, "operationId": answered_operation,
+        "schedule": schedule_view(&answered_schedule),
+    }))
+    .unwrap();
+
+    // Act
+    let answers = answer.answers(&operation.subject());
+
+    // Assert: the kind must pair with the request, and both identities must be echoed.
+    let paired = CHANGES.contains(&(asked_kind, answer_kind));
+    let operation_echoed =
+        operation.operation_id().map(|id| id.as_str()) == Some(answered_operation.as_str());
+    let schedule_echoed = answered_schedule == schedule_id;
+    assert_eq!(answers, paired && operation_echoed && schedule_echoed);
+}
+
+const CLASSES: [&str; 8] = [
+    "invalidRequest",
+    "notFound",
+    "notPermitted",
+    "preconditionFailed",
+    "operationConflict",
+    "brieflyUnavailable",
+    "partlyApplied",
+    "uncertain",
+];
+const EXTENTS: [&str; 3] = ["nothing", "someApplied", "unknown"];
+
+/// The schedules page's rule: only a partly applied error changed something, and only an
+/// uncertain one does not know.
+fn stated_extent(class: &str) -> &'static str {
+    match class {
+        "partlyApplied" => "someApplied",
+        "uncertain" => "unknown",
+        _ => "nothing",
+    }
+}
+
+#[hegel::test(test_cases = 200)]
+fn an_error_decodes_only_with_the_extent_its_class_states(case: hegel::TestCase) {
+    // Arrange
+    let class_kind = CLASSES[draw_index(&case, 7)];
+    let extent = EXTENTS[draw_index(&case, 2)];
+    let mut class = json!({"kind": class_kind});
+    match class_kind {
+        "invalidRequest" => class["field"] = json!("timing.seconds"),
+        "preconditionFailed" => {
+            class["currentState"] = json!("finished");
+            class["requiredState"] = json!("disabled");
+        }
+        _ => {}
+    }
+    let wire = json!({
+        "code": "centralUnavailable", "stage": "link", "class": class,
+        "scheduleId": draw_id(&case), "runId": null, "operationId": draw_id(&case),
+        "whatChanged": extent, "nextAction": "retrySameOperation",
+    });
+
+    // Act
+    let decoded = serde_json::from_value::<ScheduleOperationError>(wire);
+
+    // Assert
+    assert_eq!(decoded.is_ok(), stated_extent(class_kind) == extent);
+}
+
+/// The fields each run state carries (schedules page, the run machine): started, ended,
+/// missed reason, failure summary.
+fn stated_fields(state: &str) -> [bool; 4] {
+    match state {
+        "running" => [true, false, false, false],
+        "finished" | "timedOut" => [true, true, false, false],
+        "failed" => [true, true, false, true],
+        "missed" => [false, true, true, false],
+        _ => [false, false, false, false],
+    }
+}
+
+fn clock(minutes: i64) -> String {
+    format!(
+        "2030-01-01T{:02}:{:02}:00Z",
+        minutes.div_euclid(60),
+        minutes.rem_euclid(60)
+    )
+}
+
+#[hegel::test(test_cases = 300)]
+fn a_run_view_decodes_exactly_when_it_agrees_with_its_state_and_its_times_are_in_order(
+    case: hegel::TestCase,
+) {
+    // Arrange: a state, either its own fields or drawn ones, a try count and drawn time steps.
+    let state = RUN_STATES[draw_index(&case, 7)];
+    let fields = if case.draw(gs::booleans()) {
+        stated_fields(state)
+    } else {
+        [(); 4].map(|()| case.draw(gs::booleans()))
+    };
+    let retries = case.draw(gs::integers::<u8>().min_value(0).max_value(3));
+    let step =
+        |case: &hegel::TestCase| case.draw(gs::integers::<i64>().min_value(-5).max_value(60));
+    let due = 600 + step(&case);
+    let started = due + step(&case);
+    let finished = (if fields[0] { started } else { due }) + step(&case);
+    let latest = if fields[1] {
+        finished
+    } else if fields[0] {
+        started
+    } else {
+        due
+    };
+    let updated = latest + step(&case);
+    let present = |on: bool, value: Value| if on { value } else { Value::Null };
+    let wire = json!({
+        "runId": draw_id(&case), "scheduleId": draw_id(&case), "frozenInstruction": "summarise",
+        "machineId": MACHINE, "sessionId": "provider/session-1", "state": state,
+        "retryCount": retries, "dueAt": clock(due),
+        "startedAt": present(fields[0], json!(clock(started))),
+        "finishedAt": present(fields[1], json!(clock(finished))),
+        "missedReason": present(fields[2], json!("sessionBusy")),
+        "failureSummary": present(fields[3], json!("the model refused")),
+        "updatedAt": clock(updated),
+    });
+
+    // Act
+    let decoded = serde_json::from_value::<ScheduleRunView>(wire.clone());
+
+    // Assert
+    let agrees = fields == stated_fields(state)
+        && (state != "due" || retries == 0)
+        && (!fields[0] || started >= due)
+        && (!fields[1] || finished >= if fields[0] { started } else { due })
+        && updated >= latest;
+    assert_eq!(decoded.is_ok(), agrees, "{wire}");
+    if let Ok(view) = decoded {
+        assert_eq!(serde_json::to_value(&view).unwrap(), wire);
+    }
+}
