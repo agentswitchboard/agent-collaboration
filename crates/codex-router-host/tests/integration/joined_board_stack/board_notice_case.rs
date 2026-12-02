@@ -158,6 +158,22 @@ async fn delivered(stack: &JoinedBoardStack) -> bool {
         .any(|notice| notice.state == "delivered")
 }
 
+/// The session took the notice and this Mac committed that settlement: no board notice is
+/// left waiting or being written in its store. The writer reports the handover before the
+/// settlement commits, so the session's record alone is not enough.
+async fn handed_and_settled(stack: &JoinedBoardStack, handed: &Mutex<Vec<HandedNotice>>) -> bool {
+    if handed.lock().unwrap().is_empty() {
+        return false;
+    }
+    let unfinished = stack
+        .mac_inbox()
+        .await
+        .scan_board_notice_handoffs()
+        .await
+        .unwrap();
+    unfinished.healthy.is_empty() && unfinished.corrupt_rows.is_empty()
+}
+
 /// Renews this Mac's bearer, moves the shared clock to the minute `mark`, then lets Central and
 /// this Mac run until they show what the mark made due, so the clock never moves on while that
 /// work is still in flight.
@@ -181,7 +197,7 @@ async fn step_to(
         let shown = match awaited {
             AfterMark::NothingDue => round >= NOTHING_DUE_ROUNDS,
             AfterMark::Delivered => delivered(stack).await,
-            AfterMark::Handed => !handed.lock().unwrap().is_empty() && delivered(stack).await,
+            AfterMark::Handed => handed_and_settled(stack, handed).await && delivered(stack).await,
         };
         if shown {
             return;
@@ -258,7 +274,7 @@ async fn a_session_s_board_notice_comes_at_its_cadence_and_is_handed_to_it() {
         if mark == default.timestamp() + 60 {
             at_default = Some(central_notices(&stack).await);
         }
-        if delivered(&stack).await && !handed.lock().unwrap().is_empty() {
+        if delivered(&stack).await && handed_and_settled(&stack, &handed).await {
             break;
         }
         mark += 60;
