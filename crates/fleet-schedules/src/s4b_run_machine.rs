@@ -7,7 +7,7 @@
 //! the context; sending and alarms are effects the driver performs.
 use crate::s4b_run_model::{
     MissedReason, RunFailureSummary, ScheduleRunId, ScheduleRunRecord, ScheduleRunState,
-    StartAttempt, StartFailureReason, retry_at_mark, retry_window_end,
+    StartAttempt, StartFailureReason, retry_at_mark, retry_takeup_deadline,
 };
 use crate::s4b_schedule_model::ScheduleRefusal;
 use central_engine_model::{
@@ -290,9 +290,12 @@ fn domain(refusal: ScheduleRefusal) -> TransitionError<ScheduleRefusal> {
     TransitionError::Domain(refusal)
 }
 
-/// One try at `attempt`: missed for `too_late` when it is taken up after the run's mark plus
-/// fifteen minutes, whether or not the Mac is connected (a start is never sent then);
-/// otherwise sent when the Mac is connected, or counted as a failed try when it is offline.
+/// One try at `attempt`. Taken up after the take-up deadline (`due_at + 15m50s`), it is missed
+/// for `too_late` whether or not the Mac is connected, and no start is sent: the Mac is not even
+/// asked, so a late `RetryDue` records the previous try's reason. Within the deadline, which
+/// covers the Engine's normal lateness after a mark, the try runs: sent when the Mac is
+/// connected, or counted as a failed try when it is offline (so the third retry taken up at
+/// 10:15:30 with the Mac offline is missed as `MacOffline`).
 fn try_start(
     run: &ScheduleRunRecord,
     attempt: StartAttempt,
@@ -300,9 +303,9 @@ fn try_start(
     now: EngineTime,
     too_late: MissedReason,
 ) -> Result<Moved, TransitionError<ScheduleRefusal>> {
-    let window_end = retry_window_end(run.due_at)
+    let takeup_deadline = retry_takeup_deadline(run.due_at)
         .ok_or_else(|| domain(ScheduleRefusal::out_of_range("dueAt")))?;
-    if now > window_end {
+    if now > takeup_deadline {
         return Ok((
             ScheduleRunState::Missed {
                 missed_at: now,

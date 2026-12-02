@@ -191,7 +191,9 @@ fn a_mac_offline_at_the_last_retry_misses_the_run() {
             mark: at("2026-12-02T10:15:00Z"),
             mac: MacConnection::Offline,
         },
-        "2026-12-02T10:15:00Z",
+        // The Engine takes the 10:15 retry up thirty seconds late, within its take-up grace:
+        // the try runs, finds the Mac offline, and no mark is left.
+        "2026-12-02T10:15:30Z",
     )
     .unwrap();
     let offline_again = step(
@@ -208,7 +210,7 @@ fn a_mac_offline_at_the_last_retry_misses_the_run() {
     assert_eq!(
         missed.state,
         ScheduleRunState::Missed {
-            missed_at: at("2026-12-02T10:15:00Z"),
+            missed_at: at("2026-12-02T10:15:30Z"),
             reason: MissedReason::MacOffline,
         }
     );

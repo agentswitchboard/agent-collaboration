@@ -1,10 +1,11 @@
 //! Hegel properties over arbitrary run event sequences, stale reports, late reports and alarms
-//! included: at most the mark and three retries are sent, no retry is ever set after the
-//! run's mark plus fifteen minutes, the run starts when the Mac accepted the turn and its
+//! included, taken up late after their marks: at most the mark and three retries are sent, no
+//! retry is ever set after the run's mark plus fifteen minutes, no start is sent after the
+//! take-up deadline (fifty seconds later), the run starts when the Mac accepted the turn and its
 //! timeout counts from then, a stale report changes nothing, an ended run never moves, the
 //! frozen instruction and timeout never change, and a timeout never stops the session.
 use super::*;
-use crate::s4b_run_model::RETRY_WINDOW_SECONDS;
+use crate::s4b_run_model::{RETRY_TAKEUP_GRACE, RETRY_WINDOW_SECONDS};
 use crate::s4b_schedule_model::RunTimeoutSeconds;
 use crate::s4b_test_fixtures::{at, five_minutely, run_of};
 use central_engine_test_support::checked_step;
@@ -59,8 +60,13 @@ fn run_sequences_keep_every_s4b_run_invariant(case: hegel::TestCase) {
         // Mostly the event the run waits for, at its alarm; otherwise any event, often stale.
         let faithful = case.draw(gs::integers::<u8>().max_value(3)) != 0;
         let (off_by, nudge) = if faithful {
+            // The Engine takes a due try up after its mark, by up to two minutes (batch
+            // spacing, run loading, a slow alarm), so takeups land on both sides of the deadline.
             if let Some(alarm) = alarm {
-                now = now.max(alarm);
+                let takeup_delay = Duration::milliseconds(
+                    case.draw(gs::integers::<i64>().min_value(0).max_value(120_000)),
+                );
+                now = now.max(alarm + takeup_delay);
             }
             (Duration::zero(), 0)
         } else {
@@ -167,6 +173,8 @@ fn run_sequences_keep_every_s4b_run_invariant(case: hegel::TestCase) {
             "retries only add up"
         );
         let retry_window_end = frozen.due_at + Duration::seconds(RETRY_WINDOW_SECONDS);
+        let takeup_deadline = retry_window_end + RETRY_TAKEUP_GRACE;
+        assert_eq!(retry_takeup_deadline(frozen.due_at), Some(takeup_deadline));
         if let ScheduleRunState::Retrying {
             retries_used,
             next_retry_at,
@@ -213,8 +221,8 @@ fn run_sequences_keep_every_s4b_run_invariant(case: hegel::TestCase) {
             if let ScheduleRunEffect::SendStartToMac(start) = effect {
                 assert_eq!(start.instruction_text, frozen.instruction_text);
                 assert!(
-                    now <= retry_window_end,
-                    "no start is ever sent after the run's mark plus fifteen minutes: {now}"
+                    now <= takeup_deadline,
+                    "no start is ever sent after the take-up deadline (mark + 15m50s): {now}"
                 );
                 sent.push(start.attempt);
             }

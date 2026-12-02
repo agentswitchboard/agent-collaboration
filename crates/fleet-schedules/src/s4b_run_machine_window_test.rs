@@ -158,7 +158,8 @@ fn a_connected_mac_is_never_sent_a_start_after_the_window_and_is_at_its_end() {
     let dispatch_at_end = step(&due, connected, "2026-12-02T10:15:00Z").unwrap();
     let retry_at_end = step(&last_retry, retry_connected, "2026-12-02T10:15:00Z").unwrap();
 
-    // Assert: after 10:15 the run is missed and nothing is sent; at 10:15 it is still tried.
+    // Assert: at 10:16, past the take-up deadline, the run is missed and nothing is sent; at
+    // 10:15 it is still tried.
     assert_eq!(
         late_dispatch,
         (
@@ -197,6 +198,67 @@ fn a_connected_mac_is_never_sent_a_start_after_the_window_and_is_at_its_end() {
             attempt: attempt(3)
         }
     );
+}
+
+#[test]
+fn the_third_retry_taken_up_late_within_the_grace_is_still_sent_and_never_after_it() {
+    // Arrange: a 10:00 run whose last retry is due at 10:15, with its Mac connected. The Engine
+    // takes it up after the mark: milliseconds late, a batch late, at the 50-second grace, and
+    // past it.
+    let mut last_retry = run_of(&five_minutely(), ScheduleRunState::Due {});
+    last_retry.retry_count = attempt(3);
+    last_retry.state = ScheduleRunState::Retrying {
+        retries_used: attempt(3),
+        next_retry_at: at("2026-12-02T10:15:00Z"),
+        last_reason: StartFailureReason::SessionBusy,
+    };
+    let retry = || ScheduleRunEvent::RetryDue {
+        mark: at("2026-12-02T10:15:00Z"),
+        mac: MacConnection::Connected,
+    };
+    assert_eq!(
+        retry_takeup_deadline(last_retry.due_at),
+        Some(at("2026-12-02T10:15:50Z")),
+        "the take-up deadline is the window's end plus the batch look-ahead"
+    );
+
+    for within in [
+        "2026-12-02T10:15:00.040Z",
+        "2026-12-02T10:15:30Z",
+        "2026-12-02T10:15:50Z",
+    ] {
+        // Act
+        let (taken_up, effects) = step(&last_retry, retry(), within).unwrap();
+
+        // Assert: the third retry runs and its start is sent.
+        assert_eq!(
+            taken_up.state,
+            ScheduleRunState::Starting {
+                attempt: attempt(3)
+            },
+            "taken up at {within}"
+        );
+        assert!(
+            matches!(effects.as_slice(), [ScheduleRunEffect::SendStartToMac(start)] if start.attempt == attempt(3)),
+            "taken up at {within}: {effects:?}"
+        );
+    }
+
+    for past in ["2026-12-02T10:15:51Z", "2026-12-02T10:16:00Z"] {
+        // Act
+        let (missed, effects) = step(&last_retry, retry(), past).unwrap();
+
+        // Assert: too late to count as the 10:15 try; nothing is sent.
+        assert_eq!(
+            missed.state,
+            ScheduleRunState::Missed {
+                missed_at: at(past),
+                reason: MissedReason::SessionBusy,
+            },
+            "taken up at {past}"
+        );
+        assert_eq!(effects, vec![ScheduleRunEffect::ClearSchedule], "{past}");
+    }
 }
 
 #[test]

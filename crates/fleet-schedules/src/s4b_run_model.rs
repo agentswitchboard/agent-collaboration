@@ -104,11 +104,27 @@ impl StartAttempt {
 /// The run's mark and its three retries span fifteen minutes; the last retry is at its end.
 pub const RETRY_WINDOW_SECONDS: i64 = 900;
 
-/// The inclusive end of a run's tries: its mark plus fifteen minutes. A try taken up after it
-/// is never sent.
+/// The inclusive end of a run's scheduled tries: its mark plus fifteen minutes. No retry is
+/// ever scheduled after it; the last one is at it.
 #[must_use]
 pub fn retry_window_end(due_at: EngineTime) -> Option<EngineTime> {
     due_at.checked_add_signed(chrono::Duration::seconds(RETRY_WINDOW_SECONDS))
+}
+
+/// How late the Engine may take up a try and still count it as the try at its mark: the due
+/// batch look-ahead (50 seconds), which covers one batch spacing (30 seconds) plus the time to
+/// load the run before its transition, and stays under a minute.
+pub const RETRY_TAKEUP_GRACE: chrono::Duration =
+    central_engine_model::DueBatchPolicy::DEFAULT.look_ahead;
+
+/// The latest `now` at which a try may still be sent: the end of the scheduled tries plus the
+/// take-up grace (`due_at + 15m50s`). The Engine reads `now` after its alarm fires and the run
+/// loads, so the third retry at `due_at + 15m` reaches the machine a little after its mark; it is
+/// still that retry. A run first taken up later (10:16 for a 10:00 run, or after downtime) is
+/// missed and never sent.
+#[must_use]
+pub fn retry_takeup_deadline(due_at: EngineTime) -> Option<EngineTime> {
+    retry_window_end(due_at)?.checked_add_signed(RETRY_TAKEUP_GRACE)
 }
 
 /// Which of the three retries the five-minute `mark` is for a run due at `due_at`: its
