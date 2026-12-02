@@ -231,48 +231,63 @@ fn schemas_state_the_grid_and_the_limits() {
     assert_eq!(send_variant["additionalProperties"], json!(false));
 }
 
+// Exhaustive, wildcard-free mirrors: a new domain variant stops this test compiling until its
+// schema mirror (and the sample list below) is updated with it.
+fn finish_reason_mirror(reason: FinishReason) -> FinishReasonSchema {
+    match reason {
+        FinishReason::Completed => FinishReasonSchema::Completed,
+        FinishReason::TimeLimit => FinishReasonSchema::TimeLimit,
+    }
+}
+
+fn wake_state_mirror(state: WakeState) -> WakeStateSchema {
+    match state {
+        WakeState::Active => WakeStateSchema::Active {},
+        WakeState::Paused => WakeStateSchema::Paused {},
+        WakeState::Cancelled => WakeStateSchema::Cancelled {},
+        WakeState::Finished { reason } => WakeStateSchema::Finished {
+            reason: finish_reason_mirror(reason),
+        },
+    }
+}
+
+fn expiry_mirror(rule: &ExpiryRule) -> ExpiryRuleSchema {
+    match rule {
+        ExpiryRule::None => ExpiryRuleSchema::None,
+        ExpiryRule::At { at } => ExpiryRuleSchema::At { at: *at },
+        ExpiryRule::After { seconds } => ExpiryRuleSchema::After { seconds: *seconds },
+    }
+}
+
 #[test]
 fn schema_mirrors_serialize_exactly_as_the_domain_types() {
     let states = [
-        (WakeState::Active, WakeStateSchema::Active {}),
-        (WakeState::Paused, WakeStateSchema::Paused {}),
-        (WakeState::Cancelled, WakeStateSchema::Cancelled {}),
-        (
-            WakeState::Finished {
-                reason: FinishReason::Completed,
-            },
-            WakeStateSchema::Finished {
-                reason: FinishReasonSchema::Completed,
-            },
-        ),
-        (
-            WakeState::Finished {
-                reason: FinishReason::TimeLimit,
-            },
-            WakeStateSchema::Finished {
-                reason: FinishReasonSchema::TimeLimit,
-            },
-        ),
+        WakeState::Active,
+        WakeState::Paused,
+        WakeState::Cancelled,
+        WakeState::Finished {
+            reason: FinishReason::Completed,
+        },
+        WakeState::Finished {
+            reason: FinishReason::TimeLimit,
+        },
     ];
-    for (domain, mirror) in states {
+    for domain in states {
         assert_eq!(
             serde_json::to_value(domain).unwrap(),
-            serde_json::to_value(mirror).unwrap()
+            serde_json::to_value(wake_state_mirror(domain)).unwrap()
         );
     }
     let at = "2030-01-01T00:05:00Z".parse().unwrap();
     let expiries = [
-        (ExpiryRule::None, ExpiryRuleSchema::None),
-        (ExpiryRule::At { at }, ExpiryRuleSchema::At { at }),
-        (
-            ExpiryRule::After { seconds: 600 },
-            ExpiryRuleSchema::After { seconds: 600 },
-        ),
+        ExpiryRule::None,
+        ExpiryRule::At { at },
+        ExpiryRule::After { seconds: 600 },
     ];
-    for (domain, mirror) in expiries {
+    for domain in expiries {
         assert_eq!(
-            serde_json::to_value(domain).unwrap(),
-            serde_json::to_value(mirror).unwrap()
+            serde_json::to_value(&domain).unwrap(),
+            serde_json::to_value(expiry_mirror(&domain)).unwrap()
         );
     }
 }

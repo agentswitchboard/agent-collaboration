@@ -92,6 +92,19 @@ pub enum DeliveryEvidence {
     NoEvidence {},
 }
 
+impl DeliveryEvidence {
+    /// The state the delivery is left in. The evidence alone decides it, so a reconcile answer
+    /// cannot pair evidence of acceptance with an undelivered state, or the reverse.
+    #[must_use]
+    pub fn resulting_state(&self) -> WakeDeliveryState {
+        match self {
+            Self::AcceptedBySession { .. } => WakeDeliveryState::Accepted,
+            Self::NotDelivered {} => WakeDeliveryState::NotDelivered,
+            Self::NoEvidence {} => WakeDeliveryState::Uncertain,
+        }
+    }
+}
+
 /// What Central recorded for one operation id.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
@@ -155,11 +168,12 @@ pub enum WakeAnswer {
     DeliveryShown {
         delivery: WakeDeliveryView,
     },
+    /// The delivery's state afterwards is `evidence.resulting_state()`; it is not sent
+    /// separately, so the two can never disagree.
     DeliveryReconciled {
         operation_id: OperationId,
         delivery_id: DeliveryId,
         evidence: DeliveryEvidence,
-        state: WakeDeliveryState,
     },
     DeliveryDiscarded {
         operation_id: OperationId,

@@ -2,7 +2,9 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! The wake tools' wording (R16): every description states the grid, the seven-day limit,
 //! that a receipt means arranged and never accepted, and that wakes are not prompt-cache
-//! keep-warm. Rendered answers and refusals name identities and states, never request text.
+//! keep-warm. Refusals and errors name codes, fields, identities and states only: they never
+//! echo a message's text or a secret. The one rendering that shows a wake's saved text is
+//! `WakeAnswer::Shown`, returned only to a caller Central allowed to see that wake.
 use super::{MessageCallerRefusal, MessageFrontRefusal, WakeToolRefusal, WakeToolResult};
 use workspace_model::s4a_wake_wire::{
     DeliveryEvidence, FirstFireAnswer, WakeAnswer, WakeDeliveryState, WakeOperationStatus,
@@ -170,13 +172,12 @@ pub fn wake_answer_text(result: &WakeToolResult<WakeAnswer>) -> String {
         WakeAnswer::DeliveryReconciled {
             delivery_id,
             evidence,
-            state,
             ..
         } => format!(
             "Delivery {}: {}; now {}.",
             delivery_id.as_str(),
             evidence_text(evidence),
-            delivery_state_text(*state)
+            delivery_state_text(evidence.resulting_state())
         ),
         WakeAnswer::DeliveryDiscarded { delivery_id, .. } => {
             format!("Discarded delivery {}.", delivery_id.as_str())

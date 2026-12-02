@@ -236,10 +236,40 @@ fn a_first_fire_reply_must_name_the_wake_that_was_waited_on() {
     let mut failed = fired;
     failed.result = FirstFireResult::Failed(error.clone());
     assert!(context().check(failed.clone()).is_ok());
+    let mut unnamed = error.clone();
+    unnamed.wake_id = None;
+    let mut unnamed_reply = failed.clone();
+    unnamed_reply.result = FirstFireResult::Failed(unnamed);
+    assert_eq!(
+        context().check(unnamed_reply),
+        Err(WakeReplyMismatch::ErrorConcernsOtherRequest),
+        "an error that omits the waited-on wake is refused"
+    );
     error.wake_id = Some(serde_json::from_value(json!(OTHER_WAKE)).unwrap());
     failed.result = FirstFireResult::Failed(error);
     assert_eq!(
         FirstFireExpectation::check(context(), failed),
+        Err(WakeReplyMismatch::ErrorConcernsOtherRequest)
+    );
+}
+
+#[test]
+fn a_command_error_that_omits_the_wake_it_was_asked_about_is_refused() {
+    let request = command(cancel(OPERATION, WAKE));
+    let mut error = WakeOperationError::about(
+        &request.operation,
+        WakeErrorCode::CentralUnavailable,
+        WakeErrorStage::Link,
+        WakeErrorClass::BrieflyUnavailable {},
+        WakeNextAction::RetrySameOperation,
+    );
+    error.wake_id = None;
+    let reply = WakeCommandReply {
+        subject: request.operation.subject(),
+        result: WakeResult::Failed(error),
+    };
+    assert_eq!(
+        WakeCommandRpc::check_reply(WakeReplyExpectation::from_command(&request), reply),
         Err(WakeReplyMismatch::ErrorConcernsOtherRequest)
     );
 }

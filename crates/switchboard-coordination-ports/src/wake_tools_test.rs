@@ -159,6 +159,9 @@ fn arguments_refuse_unknown_fields_and_keep_or_mint_operation_ids() {
     let mut without_expiry = send_arguments("hello");
     without_expiry.as_object_mut().unwrap().remove("expiry");
     assert!(serde_json::from_value::<WakeSendArguments>(without_expiry).is_err());
+    let mut marked_expiry = send_arguments("hello");
+    marked_expiry["expiry"] = json!({"kind": "none", "markDelivered": true});
+    assert!(serde_json::from_value::<WakeSendArguments>(marked_expiry).is_err());
 
     let lifecycle: WakeLifecycleArguments =
         serde_json::from_value(json!({"callerSessionId": null, "wakeId": WAKE})).unwrap();

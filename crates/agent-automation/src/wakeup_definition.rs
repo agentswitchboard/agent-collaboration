@@ -4,11 +4,46 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(from = "ExpiryRuleWire", into = "ExpiryRuleWire")]
 pub enum ExpiryRule {
     None,
     At { at: DateTime<Utc> },
     After { seconds: u32 },
+}
+
+/// `ExpiryRule` on the wire. serde lets an internally tagged unit variant carry any extra
+/// field, so `none` is an empty struct variant here and every unknown field is refused.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum ExpiryRuleWire {
+    None {},
+    At { at: DateTime<Utc> },
+    After { seconds: u32 },
+}
+
+impl From<ExpiryRuleWire> for ExpiryRule {
+    fn from(wire: ExpiryRuleWire) -> Self {
+        match wire {
+            ExpiryRuleWire::None {} => Self::None,
+            ExpiryRuleWire::At { at } => Self::At { at },
+            ExpiryRuleWire::After { seconds } => Self::After { seconds },
+        }
+    }
+}
+
+impl From<ExpiryRule> for ExpiryRuleWire {
+    fn from(rule: ExpiryRule) -> Self {
+        match rule {
+            ExpiryRule::None => Self::None {},
+            ExpiryRule::At { at } => Self::At { at },
+            ExpiryRule::After { seconds } => Self::After { seconds },
+        }
+    }
 }
 impl ExpiryRule {
     pub fn resolve(&self, anchor: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, TimingError> {

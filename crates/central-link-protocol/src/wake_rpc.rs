@@ -170,10 +170,8 @@ impl FirstFireExpectation {
         match &reply.result {
             FirstFireResult::Answered(_) => {}
             FirstFireResult::Failed(error) => {
-                let about_this_wake = error
-                    .wake_id
-                    .as_ref()
-                    .is_none_or(|named| *named == self.wake_id);
+                // `WakeOperationError::about_wait` always names the wake waited on.
+                let about_this_wake = error.wake_id.as_ref() == Some(&self.wake_id);
                 if !about_this_wake || error.operation_id.is_some() || error.delivery_id.is_some() {
                     return Err(WakeReplyMismatch::ErrorConcernsOtherRequest);
                 }

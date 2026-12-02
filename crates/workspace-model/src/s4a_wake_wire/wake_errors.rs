@@ -196,8 +196,9 @@ pub enum WakeNextAction {
     NoneNeeded,
 }
 
-/// A failed wake operation, closed and actionable (R12, U11).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// A failed wake operation, closed and actionable (R12, U11). `whatChanged` is always the
+/// extent its class states; a decoded error that says otherwise is refused.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WakeOperationError {
     pub code: WakeErrorCode,
@@ -208,6 +209,41 @@ pub struct WakeOperationError {
     pub operation_id: Option<OperationId>,
     pub what_changed: WakeChangeExtent,
     pub next_action: WakeNextAction,
+}
+
+/// The error's fields before the class and extent are checked against each other.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WakeOperationErrorFields {
+    code: WakeErrorCode,
+    stage: WakeErrorStage,
+    class: WakeErrorClass,
+    wake_id: Option<WakeId>,
+    delivery_id: Option<DeliveryId>,
+    operation_id: Option<OperationId>,
+    what_changed: WakeChangeExtent,
+    next_action: WakeNextAction,
+}
+
+impl<'de> Deserialize<'de> for WakeOperationError {
+    fn deserialize<Input: serde::Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
+        let fields = WakeOperationErrorFields::deserialize(input)?;
+        if fields.what_changed != fields.class.what_changed() {
+            return Err(serde::de::Error::custom(
+                "whatChanged contradicts the error class",
+            ));
+        }
+        Ok(Self {
+            code: fields.code,
+            stage: fields.stage,
+            class: fields.class,
+            wake_id: fields.wake_id,
+            delivery_id: fields.delivery_id,
+            operation_id: fields.operation_id,
+            what_changed: fields.what_changed,
+            next_action: fields.next_action,
+        })
+    }
 }
 
 impl WakeOperationError {
@@ -254,13 +290,15 @@ impl WakeOperationError {
     }
 
     /// Whether the error concerns the request the subject names: it repeats the request's
-    /// operation id exactly, and any wake or delivery both name is the same one. (A refused
-    /// send may name the existing wake that holds the target's slot.)
+    /// operation id exactly, and every wake or delivery the request named, as [`Self::about`]
+    /// always does. Only an identity the request did not name may be added (a refused send
+    /// names the existing wake that holds the target's slot).
     #[must_use]
     pub fn concerns(&self, subject: &WakeRequestSubject) -> bool {
         let agrees = |named: Option<&str>, asked: Option<&str>| match (named, asked) {
             (Some(named), Some(asked)) => named == asked,
-            (Some(_) | None, None) | (None, Some(_)) => true,
+            (None, Some(_)) => false,
+            (Some(_) | None, None) => true,
         };
         self.operation_id == subject.operation_id
             && agrees(

@@ -316,3 +316,7 @@ pub struct WaitFirstFireRequest {
 #[cfg(test)]
 #[path = "s4a_wake_wire_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "s4a_wake_wire_consistency_test.rs"]
+mod consistency_tests;
