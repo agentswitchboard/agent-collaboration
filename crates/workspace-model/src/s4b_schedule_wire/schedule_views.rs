@@ -160,8 +160,26 @@ impl TryFrom<ScheduleRunSummaryParts> for ScheduleRunSummaryView {
                 return mismatch(field);
             }
         }
-        if parts.state == ScheduleRunStateKind::Due && parts.retry_count != StartAttempt::AT_MARK {
+        // A due run has made no try yet; a retrying one is waiting for a retry, 1 to 3.
+        let retries_agree = match parts.state {
+            ScheduleRunStateKind::Due => parts.retry_count == StartAttempt::AT_MARK,
+            ScheduleRunStateKind::Retrying => parts.retry_count > StartAttempt::AT_MARK,
+            ScheduleRunStateKind::Starting
+            | ScheduleRunStateKind::Running
+            | ScheduleRunStateKind::Finished
+            | ScheduleRunStateKind::TimedOut
+            | ScheduleRunStateKind::Failed
+            | ScheduleRunStateKind::Missed => true,
+        };
+        if !retries_agree {
             return mismatch("retryCount");
+        }
+        // Every occurrence a run is recorded for is a mark on the UTC five-minute grid.
+        let grid = i64::from(super::SCHEDULE_GRID_SECONDS);
+        if parts.due_at.timestamp().rem_euclid(grid) != 0
+            || parts.due_at.timestamp_subsec_nanos() != 0
+        {
+            return mismatch("dueAt");
         }
         if parts
             .started_at

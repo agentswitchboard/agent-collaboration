@@ -111,7 +111,8 @@ pub enum ScheduleErrorClass {
     },
     /// The thread is held by another schedule, or the operation id was used for another request.
     OperationConflict {},
-    /// Central could not take the operation now; nothing changed. Retry the same operation id.
+    /// Central could not take the operation now; nothing changed. Retry a write with the same
+    /// operation id, or send a read again.
     BrieflyUnavailable {},
     /// Some of the operation's effects were saved; show the schedule before retrying.
     PartlyApplied {},
@@ -147,12 +148,13 @@ impl ScheduleErrorClass {
             | (Self::NotPermitted {}, Next::AskOwner)
             | (Self::PreconditionFailed { .. }, Next::RefreshThenDecide | Next::NoneNeeded)
             | (Self::OperationConflict {}, Next::ChooseAnotherThread | Next::RefreshThenDecide)
-            | (Self::BrieflyUnavailable {}, Next::RetrySameOperation)
+            | (Self::BrieflyUnavailable {}, Next::RetrySameOperation | Next::RetryRequest)
             | (Self::PartlyApplied {} | Self::Uncertain {}, Next::RefreshThenDecide) => true,
             (
                 Self::InvalidRequest { .. },
                 Next::RefreshThenDecide
                 | Next::RetrySameOperation
+                | Next::RetryRequest
                 | Next::ChooseAnotherThread
                 | Next::AskOwner
                 | Next::NoneNeeded,
@@ -160,6 +162,7 @@ impl ScheduleErrorClass {
             | (
                 Self::NotFound {},
                 Next::RetrySameOperation
+                | Next::RetryRequest
                 | Next::ChooseAnotherThread
                 | Next::AskOwner
                 | Next::NoneNeeded,
@@ -169,6 +172,7 @@ impl ScheduleErrorClass {
                 Next::FixRequest
                 | Next::RefreshThenDecide
                 | Next::RetrySameOperation
+                | Next::RetryRequest
                 | Next::ChooseAnotherThread
                 | Next::NoneNeeded,
             )
@@ -176,12 +180,17 @@ impl ScheduleErrorClass {
                 Self::PreconditionFailed { .. },
                 Next::FixRequest
                 | Next::RetrySameOperation
+                | Next::RetryRequest
                 | Next::ChooseAnotherThread
                 | Next::AskOwner,
             )
             | (
                 Self::OperationConflict {},
-                Next::FixRequest | Next::RetrySameOperation | Next::AskOwner | Next::NoneNeeded,
+                Next::FixRequest
+                | Next::RetrySameOperation
+                | Next::RetryRequest
+                | Next::AskOwner
+                | Next::NoneNeeded,
             )
             | (
                 Self::BrieflyUnavailable {},
@@ -195,6 +204,7 @@ impl ScheduleErrorClass {
                 Self::PartlyApplied {} | Self::Uncertain {},
                 Next::FixRequest
                 | Next::RetrySameOperation
+                | Next::RetryRequest
                 | Next::ChooseAnotherThread
                 | Next::AskOwner
                 | Next::NoneNeeded,
@@ -203,10 +213,49 @@ impl ScheduleErrorClass {
     }
 }
 
-/// An error whose next action its class does not allow, such as retrying an uncertain write.
+/// An error whose next action the caller could not take.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("the next action contradicts the error class")]
-pub struct NextActionMismatch;
+pub enum NextActionMismatch {
+    /// The class does not allow the action, such as retrying an uncertain write.
+    #[error("the next action contradicts the error class")]
+    ClassForbidsAction,
+    /// The error says to resend with the same operation id but names none: a read has none.
+    #[error("the next action resends an operation id the error does not name")]
+    NoOperationToRetry,
+    /// The error says to resend a read, but names a write's operation id: a write is resent
+    /// only with that id, so it is never applied twice.
+    #[error("the next action resends a write without its operation id")]
+    WriteNeedsItsOperationId,
+}
+
+impl NextActionMismatch {
+    /// Whether `next_action` is a step the caller can take for an error of `class` that names
+    /// `operation_id`: one the class allows, a resend with the same id only for a write that
+    /// has one, and a plain resend only for a read.
+    pub fn check(
+        class: &ScheduleErrorClass,
+        next_action: ScheduleNextAction,
+        operation_id: Option<&OperationId>,
+    ) -> Result<(), Self> {
+        if !class.allows_next_action(next_action) {
+            return Err(Self::ClassForbidsAction);
+        }
+        match (next_action, operation_id) {
+            (ScheduleNextAction::RetrySameOperation, None) => Err(Self::NoOperationToRetry),
+            (ScheduleNextAction::RetryRequest, Some(_)) => Err(Self::WriteNeedsItsOperationId),
+            (ScheduleNextAction::RetrySameOperation, Some(_))
+            | (ScheduleNextAction::RetryRequest, None)
+            | (
+                ScheduleNextAction::FixRequest
+                | ScheduleNextAction::RefreshThenDecide
+                | ScheduleNextAction::ChooseAnotherThread
+                | ScheduleNextAction::AskOwner
+                | ScheduleNextAction::NoneNeeded,
+                Some(_) | None,
+            ) => Ok(()),
+        }
+    }
+}
 
 /// Stable machine codes; their spelling never changes once released.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -261,8 +310,10 @@ pub enum ScheduleNextAction {
     FixRequest,
     /// Show the schedule, then decide again with a new operation id.
     RefreshThenDecide,
-    /// Send the same request again with the same operation id.
+    /// Send the same request again with the same operation id; only a write has one.
     RetrySameOperation,
+    /// Send the same read again; a read records nothing and carries no operation id.
+    RetryRequest,
     /// Target another session, or use the schedule that owns the thread.
     ChooseAnotherThread,
     /// Only the creator, the target session or the owner may do this.
@@ -272,8 +323,9 @@ pub enum ScheduleNextAction {
 }
 
 /// A failed schedule operation, closed and actionable. `whatChanged` is always the extent its
-/// class states and `nextAction` a step its class allows; a decoded or built error that says
-/// otherwise is refused.
+/// class states and `nextAction` a step its class allows: `retrySameOperation` only when it
+/// names the operation id, `retryRequest` only for a read, which has none. A decoded or built
+/// error that says otherwise is refused.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduleOperationError {
@@ -309,9 +361,12 @@ impl<'de> Deserialize<'de> for ScheduleOperationError {
                 "whatChanged contradicts the error class",
             ));
         }
-        if !fields.class.allows_next_action(fields.next_action) {
-            return Err(serde::de::Error::custom(NextActionMismatch));
-        }
+        NextActionMismatch::check(
+            &fields.class,
+            fields.next_action,
+            fields.operation_id.as_ref(),
+        )
+        .map_err(serde::de::Error::custom)?;
         Ok(Self {
             code: fields.code,
             stage: fields.stage,
@@ -327,7 +382,7 @@ impl<'de> Deserialize<'de> for ScheduleOperationError {
 
 impl ScheduleOperationError {
     /// The error for one operation, naming exactly the identities that operation carries; an
-    /// error whose next action its class does not allow cannot be built.
+    /// error whose next action the caller could not take cannot be built.
     pub fn about(
         operation: &ScheduleOperation,
         code: ScheduleErrorCode,
@@ -335,9 +390,7 @@ impl ScheduleOperationError {
         class: ScheduleErrorClass,
         next_action: ScheduleNextAction,
     ) -> Result<Self, NextActionMismatch> {
-        if !class.allows_next_action(next_action) {
-            return Err(NextActionMismatch);
-        }
+        NextActionMismatch::check(&class, next_action, operation.operation_id())?;
         Ok(Self {
             code,
             stage,

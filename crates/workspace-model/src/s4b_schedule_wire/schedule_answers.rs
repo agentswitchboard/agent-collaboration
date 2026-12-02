@@ -3,10 +3,12 @@
 //! The closed schedule answers. Each reports what Central recorded; a run's own state says
 //! whether its session accepted the turn. Lists and write answers carry summaries only: the
 //! instruction text is returned by `show` and `runShow` alone. An answer is accepted only for
-//! the request it answers, every listed item inside the filters that request named.
+//! the request it answers: a change only in a state that change can leave, a page only when it
+//! is the page asked for, and every listed item inside the filters that request named.
 use super::{
-    OperationId, ScheduleOperationError, ScheduleOperationKind, ScheduleRequestSubject,
-    ScheduleRunId, ScheduleRunSummaryView, ScheduleSummaryView,
+    OperationId, ScheduleLifecycleState, ScheduleListPage, ScheduleOperationError,
+    ScheduleOperationKind, SchedulePageLimit, ScheduleRequestSubject, ScheduleRunId,
+    ScheduleRunSummaryView, ScheduleSummaryView,
 };
 use crate::PostText;
 use schemars::JsonSchema;
@@ -27,8 +29,11 @@ pub enum ScheduleAnswer {
         operation_id: OperationId,
         schedule: Box<ScheduleSummaryView>,
     },
-    /// One page of schedules, without their instructions.
+    /// One page of schedules, without their instructions, echoing the page it answers: at most
+    /// `limit` schedules after `afterScheduleId`.
     Listed {
+        limit: SchedulePageLimit,
+        after_schedule_id: Option<AutomationId>,
         schedules: Vec<ScheduleSummaryView>,
         next_after_schedule_id: Option<AutomationId>,
     },
@@ -53,8 +58,11 @@ pub enum ScheduleAnswer {
         operation_id: OperationId,
         schedule: Box<ScheduleSummaryView>,
     },
-    /// One page of the run log, without the instructions the runs froze.
+    /// One page of the run log, without the instructions the runs froze, echoing the page it
+    /// answers: at most `limit` runs after `afterRunId`.
     RunsListed {
+        limit: SchedulePageLimit,
+        after_run_id: Option<ScheduleRunId>,
         runs: Vec<ScheduleRunSummaryView>,
         next_after_run_id: Option<ScheduleRunId>,
     },
@@ -67,23 +75,50 @@ pub enum ScheduleAnswer {
 
 impl ScheduleAnswer {
     /// Whether this answer can answer the request the subject names: the same operation kind,
-    /// the request's operation id, every schedule or run the request named, and every listed
-    /// item inside the request's filters.
+    /// the request's operation id, every schedule or run the request named, a lifecycle state
+    /// the change can leave, a page that echoes the page asked for and holds no more than its
+    /// limit, and every listed item inside the request's filters.
     #[must_use]
     pub fn answers(&self, subject: &ScheduleRequestSubject) -> bool {
+        use ScheduleLifecycleState as State;
         let operation = |id: &OperationId| subject.operation_id.as_ref() == Some(id);
         let schedule = |id: &AutomationId| subject.schedule_id.as_ref() == Some(id);
         let kind = |expected: ScheduleOperationKind| subject.kind == expected;
         let changed = |expected, operation_id: &OperationId, view: &ScheduleSummaryView| {
             kind(expected) && operation(operation_id) && schedule(&view.schedule_id)
         };
+        let within = |limit: &SchedulePageLimit, count: usize| count <= usize::from(limit.get());
         match self {
+            // A new schedule is active; a disable leaves it disabled; an enable leaves it active,
+            // or finished when it was enabled past its last occurrence.
             Self::Created {
                 operation_id,
-                schedule: _,
-            } => kind(ScheduleOperationKind::Create) && operation(operation_id),
-            Self::Listed { schedules, .. } => {
+                schedule: created,
+            } => {
+                kind(ScheduleOperationKind::Create)
+                    && operation(operation_id)
+                    && created.state == State::Active
+            }
+            Self::Listed {
+                limit,
+                after_schedule_id,
+                schedules,
+                ..
+            } => {
+                let Some(ScheduleListPage::Schedules {
+                    limit: asked_limit,
+                    after_schedule_id: asked_after,
+                }) = &subject.page
+                else {
+                    return false;
+                };
                 kind(ScheduleOperationKind::List)
+                    && asked_after == after_schedule_id
+                    && asked_limit == limit
+                    && within(limit, schedules.len())
+                    && schedules
+                        .iter()
+                        .all(|listed| after_schedule_id.as_ref() != Some(&listed.schedule_id))
                     && subject
                         .list_filter
                         .as_ref()
@@ -107,16 +142,41 @@ impl ScheduleAnswer {
             Self::Disabled {
                 operation_id,
                 schedule,
-            } => changed(ScheduleOperationKind::Disable, operation_id, schedule),
+            } => {
+                changed(ScheduleOperationKind::Disable, operation_id, schedule)
+                    && schedule.state == State::Disabled
+            }
             Self::Enabled {
                 operation_id,
                 schedule,
-            } => changed(ScheduleOperationKind::Enable, operation_id, schedule),
-            Self::RunsListed { runs, .. } => {
+            } => {
+                changed(ScheduleOperationKind::Enable, operation_id, schedule)
+                    && match schedule.state {
+                        State::Active | State::Finished => true,
+                        State::Disabled => false,
+                    }
+            }
+            Self::RunsListed {
+                limit,
+                after_run_id,
+                runs,
+                ..
+            } => {
+                let Some(ScheduleListPage::Runs {
+                    limit: asked_limit,
+                    after_run_id: asked_after,
+                }) = &subject.page
+                else {
+                    return false;
+                };
                 kind(ScheduleOperationKind::RunsList)
+                    && asked_after == after_run_id
+                    && asked_limit == limit
+                    && within(limit, runs.len())
                     && subject.run_filter.as_ref().is_some_and(|filter| {
                         runs.iter().all(|run| {
                             filter.admits(run)
+                                && after_run_id.as_ref() != Some(run.run_id())
                                 && subject
                                     .schedule_id
                                     .as_ref()

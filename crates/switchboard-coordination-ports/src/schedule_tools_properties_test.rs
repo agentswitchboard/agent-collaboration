@@ -1,11 +1,13 @@
 //! Tier 2: properties of the schedule wire the tools carry, over generated inputs. Every
-//! operation survives JSON both ways inside a command; an error made for an operation concerns
-//! it and stops concerning it once it drops an identity the request named or names another
-//! operation; a lifecycle answer answers only its own operation and schedule; an error decodes
-//! only when `whatChanged` is the extent its class states and `nextAction` a step its class
-//! allows; and a run view, listed or shown, decodes exactly when its fields agree with its
-//! state and its times are in order. Each oracle is restated here from the schedules page
-//! rather than read from the code under test.
+//! operation, built as a Rust value, decodes back to exactly that value inside a command; an
+//! error made for an operation concerns it and stops concerning it once it drops an identity
+//! the request named or names another operation; a lifecycle answer answers only its own
+//! operation and schedule, in a state its change can leave; an error decodes only when
+//! `whatChanged` is the extent its class states and `nextAction` a step its class allows, in a
+//! form the request can be resent; and a run view, listed or shown, decodes exactly when its
+//! fields and try count agree with its state, its mark is on the grid and its times are in
+//! order. Each oracle is restated here from the schedules page rather than read from the code
+//! under test.
 use hegel::generators as gs;
 use serde_json::{Value, json};
 
@@ -13,7 +15,12 @@ use super::{
     ScheduleAnswer, ScheduleErrorClass, ScheduleErrorCode, ScheduleErrorStage, ScheduleNextAction,
     ScheduleOperation, ScheduleOperationError, ScheduleRunSummaryView,
 };
-use workspace_model::s4b_schedule_wire::ScheduleCommand;
+use workspace_ids::AutomationId;
+use workspace_model::automation_timing::TimingRule;
+use workspace_model::s4b_schedule_wire::{
+    OperationId, RunTimeoutSeconds, ScheduleCommand, ScheduleEnd, ScheduleLifecycleState,
+    SchedulePageLimit, ThreadOwnership,
+};
 
 const OTHER_OPERATION: &str = "019f0000-0000-7000-8000-ffffffffffff";
 const MACHINE: &str = "019f0000-0000-7000-8000-000000000006";
@@ -32,81 +39,120 @@ fn draw_index(case: &hegel::TestCase, last: usize) -> usize {
     case.draw(gs::integers::<usize>().min_value(0).max_value(last))
 }
 
-fn draw_optional(case: &hegel::TestCase, value: Value) -> Value {
-    if case.draw(gs::booleans()) {
-        value
-    } else {
-        Value::Null
-    }
-}
-
 fn target() -> Value {
     json!({"machineId": MACHINE, "sessionId": "provider/session-1"})
 }
 
 const LIFECYCLE: [&str; 3] = ["active", "disabled", "finished"];
+const LIFECYCLE_STATES: [ScheduleLifecycleState; 3] = [
+    ScheduleLifecycleState::Active,
+    ScheduleLifecycleState::Disabled,
+    ScheduleLifecycleState::Finished,
+];
 const RUN_STATES: [&str; 8] = [
     "due", "starting", "retrying", "running", "finished", "timedOut", "failed", "missed",
 ];
 
-/// One of the nine operations, with drawn identities and bounded values.
-fn draw_operation(case: &hegel::TestCase) -> Value {
-    let operation_id = draw_id(case);
-    let schedule_id = draw_id(case);
-    let limit = case.draw(gs::integers::<u16>().min_value(1).max_value(100));
+/// One value of a leaf type (an id, a session, a text) read from its wire form.
+fn leaf<Leaf: serde::de::DeserializeOwned>(wire: Value) -> Leaf {
+    serde_json::from_value(wire).unwrap()
+}
+
+fn draw_some<Item>(case: &hegel::TestCase, item: impl FnOnce() -> Item) -> Option<Item> {
+    case.draw(gs::booleans()).then(item)
+}
+
+fn draw_timeout(case: &hegel::TestCase) -> RunTimeoutSeconds {
+    RunTimeoutSeconds::new(case.draw(gs::integers::<u32>().min_value(1).max_value(604_800)))
+        .unwrap()
+}
+
+/// One of the nine operations, built as the Rust value, with drawn identities and bounded
+/// values.
+fn draw_operation(case: &hegel::TestCase) -> ScheduleOperation {
+    let operation_id: OperationId = leaf(json!(draw_id(case)));
+    let schedule_id: AutomationId = leaf(json!(draw_id(case)));
+    let limit =
+        SchedulePageLimit::new(case.draw(gs::integers::<u16>().min_value(1).max_value(100)))
+            .unwrap();
     match draw_index(case, 8) {
-        0 => json!({
-            "kind": "create", "operationId": operation_id, "target": target(),
-            "threadOwnership": if case.draw(gs::booleans()) { "ownThread" } else { "existingSession" },
-            "timing": {"kind": "interval",
-                       "seconds": 300 * case.draw(gs::integers::<u32>().min_value(1).max_value(288))},
-            "endsAt": if case.draw(gs::booleans()) { json!({"kind": "none"}) }
-                      else { json!({"kind": "at", "at": "2030-02-01T00:00:00Z"}) },
-            "instruction": format!("instruction {}", draw_index(case, 9_999)),
-            "runTimeoutSeconds": case.draw(gs::integers::<u32>().min_value(1).max_value(604_800)),
-        }),
-        1 => json!({
-            "kind": "list",
-            "state": draw_optional(case, json!(LIFECYCLE[draw_index(case, 2)])),
-            "target": draw_optional(case, target()),
-            "limit": limit,
-            "afterScheduleId": draw_optional(case, json!(schedule_id)),
-        }),
-        2 => json!({"kind": "show", "scheduleId": schedule_id}),
-        3 => json!({"kind": "updateInstruction", "operationId": operation_id,
-                    "scheduleId": schedule_id, "instruction": "later text"}),
-        4 => {
-            json!({"kind": "updateTimeout", "operationId": operation_id, "scheduleId": schedule_id,
-                    "runTimeoutSeconds": case.draw(gs::integers::<u32>().min_value(1).max_value(604_800))})
-        }
-        5 => json!({"kind": "disable", "operationId": operation_id, "scheduleId": schedule_id}),
-        6 => json!({"kind": "enable", "operationId": operation_id, "scheduleId": schedule_id}),
-        7 => json!({
-            "kind": "runsList",
-            "scheduleId": draw_optional(case, json!(schedule_id)),
-            "state": draw_optional(case, json!(RUN_STATES[draw_index(case, 7)])),
-            "limit": limit,
-            "afterRunId": draw_optional(case, json!(draw_id(case))),
-        }),
-        _ => json!({"kind": "runShow", "runId": draw_id(case)}),
+        0 => ScheduleOperation::Create {
+            operation_id,
+            target: leaf(target()),
+            thread_ownership: if case.draw(gs::booleans()) {
+                ThreadOwnership::OwnThread
+            } else {
+                ThreadOwnership::ExistingSession
+            },
+            timing: TimingRule::Interval {
+                seconds: 300 * case.draw(gs::integers::<u32>().min_value(1).max_value(288)),
+            },
+            ends_at: if case.draw(gs::booleans()) {
+                ScheduleEnd::None {}
+            } else {
+                ScheduleEnd::At {
+                    at: leaf(json!("2030-02-01T00:00:00Z")),
+                }
+            },
+            instruction: leaf(json!(format!("instruction {}", draw_index(case, 9_999)))),
+            run_timeout_seconds: draw_timeout(case),
+        },
+        1 => ScheduleOperation::List {
+            state: draw_some(case, || LIFECYCLE_STATES[draw_index(case, 2)]),
+            target: draw_some(case, || leaf(target())),
+            creator: draw_some(case, || {
+                leaf(json!({"kind": "session", "session": target()}))
+            }),
+            limit,
+            after_schedule_id: draw_some(case, || schedule_id),
+        },
+        2 => ScheduleOperation::Show { schedule_id },
+        3 => ScheduleOperation::UpdateInstruction {
+            operation_id,
+            schedule_id,
+            instruction: leaf(json!("later text")),
+        },
+        4 => ScheduleOperation::UpdateTimeout {
+            operation_id,
+            schedule_id,
+            run_timeout_seconds: draw_timeout(case),
+        },
+        5 => ScheduleOperation::Disable {
+            operation_id,
+            schedule_id,
+        },
+        6 => ScheduleOperation::Enable {
+            operation_id,
+            schedule_id,
+        },
+        7 => ScheduleOperation::RunsList {
+            schedule_id: draw_some(case, || schedule_id),
+            state: draw_some(case, || leaf(json!(RUN_STATES[draw_index(case, 7)]))),
+            limit,
+            after_run_id: draw_some(case, || leaf(json!(draw_id(case)))),
+        },
+        _ => ScheduleOperation::RunShow {
+            run_id: leaf(json!(draw_id(case))),
+        },
     }
 }
 
 #[hegel::test(test_cases = 200)]
 fn every_operation_survives_json_both_ways_inside_a_command(case: hegel::TestCase) {
-    // Arrange
-    let wire = json!({
-        "caller": {"kind": "session", "session": target()},
-        "operation": draw_operation(&case),
-    });
+    // Arrange: the command as built, before any wire form exists.
+    let built = ScheduleCommand {
+        caller: leaf(json!({"kind": "session", "session": target()})),
+        operation: draw_operation(&case),
+    };
 
     // Act
-    let command: ScheduleCommand = serde_json::from_value(wire.clone()).unwrap();
-    let again: ScheduleCommand =
-        serde_json::from_value(serde_json::to_value(&command).unwrap()).unwrap();
+    let wire = serde_json::to_value(&built).unwrap();
+    let decoded: ScheduleCommand = serde_json::from_value(wire.clone()).unwrap();
 
-    // Assert: nothing is lost or invented, and the subject names what the wire named.
-    assert_eq!(again, command);
+    // Assert: decoding gives back exactly what was built, so no field is lost on the way, and
+    // the subject names what the wire named.
+    assert_eq!(decoded, built);
+    let command = decoded;
     let subject = command.operation.subject();
     let named = |field: &str| wire["operation"][field].as_str().map(str::to_owned);
     assert_eq!(
@@ -125,15 +171,20 @@ fn every_operation_survives_json_both_ways_inside_a_command(case: hegel::TestCas
 
 #[hegel::test(test_cases = 200)]
 fn an_error_concerns_its_request_until_it_drops_or_swaps_an_identity(case: hegel::TestCase) {
-    // Arrange
-    let operation: ScheduleOperation = serde_json::from_value(draw_operation(&case)).unwrap();
+    // Arrange: a passing outage; a write is resent with its operation id, a read as it is.
+    let operation = draw_operation(&case);
     let subject = operation.subject();
+    let retry = if operation.is_write() {
+        ScheduleNextAction::RetrySameOperation
+    } else {
+        ScheduleNextAction::RetryRequest
+    };
     let error = ScheduleOperationError::about(
         &operation,
         ScheduleErrorCode::CentralUnavailable,
         ScheduleErrorStage::Link,
         ScheduleErrorClass::BrieflyUnavailable {},
-        ScheduleNextAction::RetrySameOperation,
+        retry,
     )
     .unwrap();
     let mut without_schedule = error.clone();
@@ -169,22 +220,29 @@ const CHANGES: [(&str, &str); 4] = [
     ("enable", "enabled"),
 ];
 
-fn schedule_view(schedule_id: &str) -> Value {
+fn schedule_view(schedule_id: &str, state: &str) -> Value {
     json!({
         "scheduleId": schedule_id, "target": target(), "threadOwnership": "ownThread",
         "timing": {"kind": "interval", "seconds": 900},
-        "runTimeoutSeconds": 3600, "state": "disabled",
+        "runTimeoutSeconds": 3600, "state": state,
         "creator": {"kind": "session", "session": target()},
         "createdAt": "2030-01-01T10:00:00Z", "anchorAt": "2030-01-01T10:00:00Z",
         "nextDueAt": null, "endsAt": {"kind": "none"}, "updatedAt": "2030-01-01T10:00:00Z",
     })
 }
 
-#[hegel::test(test_cases = 200)]
+#[hegel::test(test_cases = 300)]
 fn a_lifecycle_answer_answers_only_its_own_operation_and_schedule(case: hegel::TestCase) {
-    // Arrange: a change request, and an answer of a drawn kind for a drawn or the same id.
-    let (asked_kind, _) = CHANGES[draw_index(&case, 3)];
-    let (_, answer_kind) = CHANGES[draw_index(&case, 3)];
+    // Arrange: a change request, and an answer that is mostly its own (so the state rule is
+    // reached often) and otherwise of a drawn kind for a drawn or the same id.
+    let asked = draw_index(&case, 3);
+    let (asked_kind, _) = CHANGES[asked];
+    let own_answer = case.draw(gs::booleans());
+    let (_, answer_kind) = CHANGES[if own_answer {
+        asked
+    } else {
+        draw_index(&case, 3)
+    }];
     let operation_id = draw_id(&case);
     let schedule_id = draw_id(&case);
     let mut request =
@@ -195,8 +253,8 @@ fn a_lifecycle_answer_answers_only_its_own_operation_and_schedule(case: hegel::T
         _ => {}
     }
     let operation: ScheduleOperation = serde_json::from_value(request).unwrap();
-    let same_operation = case.draw(gs::booleans());
-    let same_schedule = case.draw(gs::booleans());
+    let same_operation = own_answer || case.draw(gs::booleans());
+    let same_schedule = own_answer || case.draw(gs::booleans());
     let answered_operation = if same_operation {
         operation_id
     } else {
@@ -207,21 +265,33 @@ fn a_lifecycle_answer_answers_only_its_own_operation_and_schedule(case: hegel::T
     } else {
         draw_id(&case)
     };
+    let state = LIFECYCLE[draw_index(&case, 2)];
     let answer: ScheduleAnswer = serde_json::from_value(json!({
         "kind": answer_kind, "operationId": answered_operation,
-        "schedule": schedule_view(&answered_schedule),
+        "schedule": schedule_view(&answered_schedule, state),
     }))
     .unwrap();
 
     // Act
     let answers = answer.answers(&operation.subject());
 
-    // Assert: the kind must pair with the request, and both identities must be echoed.
+    // Assert: the kind must pair with the request, both identities must be echoed, and the
+    // schedule must be in a state the change can leave (schedules page: a disable leaves it
+    // disabled; an enable leaves it active, or finished past its last occurrence).
     let paired = CHANGES.contains(&(asked_kind, answer_kind));
     let operation_echoed =
         operation.operation_id().map(|id| id.as_str()) == Some(answered_operation.as_str());
     let schedule_echoed = answered_schedule == schedule_id;
-    assert_eq!(answers, paired && operation_echoed && schedule_echoed);
+    let state_fits = match answer_kind {
+        "disabled" => state == "disabled",
+        "enabled" => state != "disabled",
+        _ => true,
+    };
+    assert_eq!(
+        answers,
+        paired && operation_echoed && schedule_echoed && state_fits,
+        "{asked_kind} answered by {answer_kind} with a {state} schedule"
+    );
 }
 
 const CLASSES: [&str; 8] = [
@@ -246,10 +316,11 @@ fn stated_extent(class: &str) -> &'static str {
     }
 }
 
-const NEXT_ACTIONS: [&str; 6] = [
+const NEXT_ACTIONS: [&str; 7] = [
     "fixRequest",
     "refreshThenDecide",
     "retrySameOperation",
+    "retryRequest",
     "chooseAnotherThread",
     "askOwner",
     "noneNeeded",
@@ -264,8 +335,18 @@ fn stated_next_actions(class: &str) -> &'static [&'static str] {
         "notPermitted" => &["askOwner"],
         "preconditionFailed" => &["refreshThenDecide", "noneNeeded"],
         "operationConflict" => &["chooseAnotherThread", "refreshThenDecide"],
-        "brieflyUnavailable" => &["retrySameOperation"],
+        "brieflyUnavailable" => &["retrySameOperation", "retryRequest"],
         _ => &["refreshThenDecide"],
+    }
+}
+
+/// A resend the caller can make with what the error names: with the same operation id only
+/// when it names one (a write), and as a plain resend only when it names none (a read).
+fn stated_resend_fits(next_action: &str, names_operation: bool) -> bool {
+    match next_action {
+        "retrySameOperation" => names_operation,
+        "retryRequest" => !names_operation,
+        _ => true,
     }
 }
 
@@ -274,7 +355,8 @@ fn an_error_decodes_only_with_its_class_extent_and_an_allowed_next_action(case: 
     // Arrange
     let class_kind = CLASSES[draw_index(&case, 7)];
     let extent = EXTENTS[draw_index(&case, 2)];
-    let next_action = NEXT_ACTIONS[draw_index(&case, 5)];
+    let next_action = NEXT_ACTIONS[draw_index(&case, 6)];
+    let names_operation = case.draw(gs::booleans());
     let mut class = json!({"kind": class_kind});
     match class_kind {
         "invalidRequest" => class["field"] = json!("timing.seconds"),
@@ -284,9 +366,14 @@ fn an_error_decodes_only_with_its_class_extent_and_an_allowed_next_action(case: 
         }
         _ => {}
     }
+    let operation_id = if names_operation {
+        json!(draw_id(&case))
+    } else {
+        Value::Null
+    };
     let wire = json!({
         "code": "centralUnavailable", "stage": "link", "class": class,
-        "scheduleId": draw_id(&case), "runId": null, "operationId": draw_id(&case),
+        "scheduleId": draw_id(&case), "runId": null, "operationId": operation_id,
         "whatChanged": extent, "nextAction": next_action,
     });
 
@@ -297,8 +384,9 @@ fn an_error_decodes_only_with_its_class_extent_and_an_allowed_next_action(case: 
     assert_eq!(
         decoded.is_ok(),
         stated_extent(class_kind) == extent
-            && stated_next_actions(class_kind).contains(&next_action),
-        "{class_kind} {extent} {next_action}"
+            && stated_next_actions(class_kind).contains(&next_action)
+            && stated_resend_fits(next_action, names_operation),
+        "{class_kind} {extent} {next_action} names operation {names_operation}"
     );
 }
 
@@ -336,7 +424,12 @@ fn a_run_view_decodes_exactly_when_it_agrees_with_its_state_and_its_times_are_in
     let retries = case.draw(gs::integers::<u8>().min_value(0).max_value(3));
     let step =
         |case: &hegel::TestCase| case.draw(gs::integers::<i64>().min_value(-5).max_value(60));
-    let due = 600 + step(&case);
+    // Half the time a mark on the five-minute grid, otherwise any minute.
+    let due = if case.draw(gs::booleans()) {
+        600 + 5 * case.draw(gs::integers::<i64>().min_value(-1).max_value(12))
+    } else {
+        600 + step(&case)
+    };
     let started = due + step(&case);
     let finished = (if fields[0] { started } else { due }) + step(&case);
     let latest = if fields[1] {
@@ -365,9 +458,12 @@ fn a_run_view_decodes_exactly_when_it_agrees_with_its_state_and_its_times_are_in
     let decoded = serde_json::from_value::<ScheduleRunSummaryView>(wire.clone());
     let decoded_shown = serde_json::from_value::<ScheduleAnswer>(shown.clone());
 
-    // Assert
+    // Assert (schedules page, the run machine): a due run has made no try, a retrying one
+    // waits for a retry (1 to 3), and every run is recorded for a mark on the 5-minute grid.
     let agrees = fields == stated_fields(state)
         && (state != "due" || retries == 0)
+        && (state != "retrying" || retries >= 1)
+        && due.rem_euclid(5) == 0
         && (!fields[0] || started >= due)
         && (!fields[1] || finished >= if fields[0] { started } else { due })
         && updated >= latest;

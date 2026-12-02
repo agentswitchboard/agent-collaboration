@@ -188,6 +188,18 @@ fn a_run_view_decodes_only_when_its_fields_agree_with_its_state() {
             "finished",
             &[started, ended, ("updatedAt", json!("2030-01-01T10:10:00Z"))],
         ),
+        // A retrying run waits for a retry, 1 to 3; the try at the mark is 0.
+        run_view("retrying", &[("retryCount", json!(0))]),
+        // Every run is recorded for a mark on the UTC five-minute grid.
+        run_view("due", &[("dueAt", json!("2030-01-01T10:02:00Z"))]),
+        run_view(
+            "missed",
+            &[
+                ("dueAt", json!("2030-01-01T10:00:01Z")),
+                ("finishedAt", json!("2030-01-01T10:30:00Z")),
+                missed,
+            ],
+        ),
     ];
     for wire in contradictory {
         assert!(
@@ -252,13 +264,19 @@ fn an_error_whose_what_changed_contradicts_its_class_is_refused() {
     );
 }
 
+/// A passing outage: a write is resent with its operation id, a read is simply sent again.
 fn unavailable(about: &ScheduleOperation) -> ScheduleOperationError {
+    let retry = if about.is_write() {
+        ScheduleNextAction::RetrySameOperation
+    } else {
+        ScheduleNextAction::RetryRequest
+    };
     ScheduleOperationError::about(
         about,
         ScheduleErrorCode::CentralUnavailable,
         ScheduleErrorStage::Link,
         ScheduleErrorClass::BrieflyUnavailable {},
-        ScheduleNextAction::RetrySameOperation,
+        retry,
     )
     .unwrap()
 }
@@ -349,8 +367,11 @@ fn an_answer_fits_only_the_request_it_answers() {
     let mut other_run = run_view("due", &[]);
     other_run["scheduleId"] = json!(HOLDER);
     let listed = |run: Value| -> ScheduleAnswer {
-        serde_json::from_value(json!({"kind": "runsListed", "runs": [run], "nextAfterRunId": null}))
-            .unwrap()
+        serde_json::from_value(json!({
+            "kind": "runsListed", "limit": 50, "afterRunId": null, "runs": [run],
+            "nextAfterRunId": null,
+        }))
+        .unwrap()
     };
     assert!(listed(run_view("due", &[])).answers(&runs.subject()));
     assert!(!listed(other_run).answers(&runs.subject()));

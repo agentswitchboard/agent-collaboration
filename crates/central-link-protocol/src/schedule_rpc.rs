@@ -5,9 +5,10 @@
 //! start to finish"). Each reply is accepted only when it answers the request it correlates
 //! with; anything else is a lost answer at the link boundary.
 use fleet_identity_protocol::OrganizationId;
-use fleet_rpc::{CorrelatedRpc, Rpc};
+use fleet_rpc::{CorrelatedDispatchError, CorrelatedRpc, Envelope, Rpc, dispatch_correlated};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::future::Future;
 use workspace_ids::{AutomationId, MachineId, SessionId};
 use workspace_model::PostText;
 use workspace_model::s4b_schedule_wire::{
@@ -26,6 +27,8 @@ pub enum ScheduleReplyMismatch {
     ErrorConcernsOtherRequest,
     #[error("the reply names a different run or attempt")]
     OtherRun,
+    #[error("the reply acknowledges a different report for the same run and attempt")]
+    OtherReport,
 }
 
 /// One schedule or run-log operation, answered by Central's schedule service.
@@ -175,6 +178,45 @@ impl StartScheduleRun {
     }
 }
 
+/// Why a Mac did not hand a start to its handler, or refused the receipt the handler made.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum StartDispatchRefusal {
+    #[error("the start's envelope is addressed to another organization or Mac")]
+    TargetMismatch,
+    #[error("the start's session is on another Mac than the one its envelope addresses")]
+    AddressedToAnotherMac,
+    #[error("the handler's receipt names another run or try")]
+    InvalidReceipt(ScheduleReplyMismatch),
+}
+
+/// The Mac's one way to take a start: the envelope must address this Mac, and the start must
+/// name a session on the Mac the envelope addresses, before the handler sees it; the handler's
+/// receipt must then name the start's own run and try.
+pub async fn dispatch_start_schedule_run<Route, Handled>(
+    this_mac: &ScheduleRunTarget,
+    request: Envelope<ScheduleRunTarget, StartScheduleRun>,
+    route: Route,
+) -> Result<Envelope<ScheduleRunTarget, StartScheduleRunReceipt>, StartDispatchRefusal>
+where
+    Route: FnOnce(StartScheduleRun) -> Handled,
+    Handled: Future<Output = StartScheduleRunReceipt>,
+{
+    if &request.target != this_mac {
+        return Err(StartDispatchRefusal::TargetMismatch);
+    }
+    if !request.body.is_addressed_to(&request.target) {
+        return Err(StartDispatchRefusal::AddressedToAnotherMac);
+    }
+    dispatch_correlated::<StartScheduleRunRpc, _, _>(this_mac, request, route)
+        .await
+        .map_err(|refusal| match refusal {
+            CorrelatedDispatchError::TargetMismatch => StartDispatchRefusal::TargetMismatch,
+            CorrelatedDispatchError::InvalidReply(mismatch) => {
+                StartDispatchRefusal::InvalidReceipt(mismatch)
+            }
+        })
+}
+
 /// The Mac received the start for this try; how it went comes in its report.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -261,6 +303,30 @@ pub enum ScheduleRunOutcome {
     TurnFailed { summary: RunFailureSummary },
 }
 
+impl ScheduleRunOutcome {
+    /// Which report this is, as its acknowledgement echoes it.
+    #[must_use]
+    pub fn kind(&self) -> ScheduleRunReportKind {
+        match self {
+            Self::TurnAccepted { .. } => ScheduleRunReportKind::TurnAccepted,
+            Self::StartFailed { .. } => ScheduleRunReportKind::StartFailed,
+            Self::TurnFinished {} => ScheduleRunReportKind::TurnFinished,
+            Self::TurnFailed { .. } => ScheduleRunReportKind::TurnFailed,
+        }
+    }
+}
+
+/// Which report an acknowledgement is for. One try is reported more than once (accepted, then
+/// finished or failed), so the run and try alone do not say which report was acknowledged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleRunReportKind {
+    TurnAccepted,
+    StartFailed,
+    TurnFinished,
+    TurnFailed,
+}
+
 /// The Mac's report on one try of one run.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -287,13 +353,21 @@ pub enum ScheduleRunReportResult {
     UnknownRun {},
 }
 
-/// Central's acknowledgement of one report, echoing its run and try.
+/// Central's acknowledgement of one report, echoing its run, try and which report it was.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduleRunReportReply {
     pub run_id: ScheduleRunId,
     pub attempt: StartAttempt,
+    pub report_kind: ScheduleRunReportKind,
     pub result: ScheduleRunReportResult,
+}
+
+/// The one report an acknowledgement must answer: its run, its try and which report it was.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RunReportExpectation {
+    attempt: RunAttemptExpectation,
+    report_kind: ScheduleRunReportKind,
 }
 
 /// The Mac's report on one try, answered by Central.
@@ -313,14 +387,17 @@ impl Rpc for ReportScheduleRunOutcomeRpc {
 }
 
 impl CorrelatedRpc for ReportScheduleRunOutcomeRpc {
-    type ReplyContext = RunAttemptExpectation;
+    type ReplyContext = RunReportExpectation;
     type CheckedReply = ScheduleRunReportReply;
     type InvalidReply = ScheduleReplyMismatch;
 
     fn reply_context(request: &Self::Request) -> Self::ReplyContext {
-        RunAttemptExpectation {
-            run_id: request.run_id.clone(),
-            attempt: request.attempt,
+        RunReportExpectation {
+            attempt: RunAttemptExpectation {
+                run_id: request.run_id.clone(),
+                attempt: request.attempt,
+            },
+            report_kind: request.outcome.kind(),
         }
     }
 
@@ -328,11 +405,13 @@ impl CorrelatedRpc for ReportScheduleRunOutcomeRpc {
         context: Self::ReplyContext,
         reply: Self::Reply,
     ) -> Result<Self::CheckedReply, Self::InvalidReply> {
-        if context.matches(&reply.run_id, reply.attempt) {
-            Ok(reply)
-        } else {
-            Err(ScheduleReplyMismatch::OtherRun)
+        if !context.attempt.matches(&reply.run_id, reply.attempt) {
+            return Err(ScheduleReplyMismatch::OtherRun);
         }
+        if reply.report_kind != context.report_kind {
+            return Err(ScheduleReplyMismatch::OtherReport);
+        }
+        Ok(reply)
     }
 
     fn into_wire(checked: Self::CheckedReply) -> Self::Reply {

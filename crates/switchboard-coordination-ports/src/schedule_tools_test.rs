@@ -365,7 +365,7 @@ fn run_view(state: &str, optional: &[(&str, Value)]) -> Value {
 fn the_run_log_words_each_state_and_keeps_the_instruction_to_run_show() {
     let ended = ("finishedAt", json!("2030-01-01T10:15:00Z"));
     let listed = answer_text(json!({
-        "kind": "runsListed",
+        "kind": "runsListed", "limit": 50, "afterRunId": null,
         "runs": [
             run_view("missed", &[ended.clone(), ("retryCount", json!(3)),
                                   ("missedReason", json!("sessionBusy"))]),
@@ -375,7 +375,17 @@ fn the_run_log_words_each_state_and_keeps_the_instruction_to_run_show() {
         "nextAfterRunId": RUN,
     }));
     assert!(listed.contains("missed · retries used 3"), "{listed}");
-    assert!(listed.contains("busy at every try"), "{listed}");
+    // A miss names only its last try's reason; earlier tries may have failed otherwise.
+    assert!(listed.contains("last try failed: session busy"), "{listed}");
+    assert!(!listed.contains("every try"), "{listed}");
+    // Each row names where the run ran.
+    assert_eq!(
+        listed
+            .matches(&format!("session provider/session-1 on machine {MACHINE}"))
+            .count(),
+        3,
+        "{listed}"
+    );
     assert!(listed.contains("the session was not stopped"), "{listed}");
     assert!(
         listed.contains("retrying at the next 5-minute mark"),
@@ -394,11 +404,127 @@ fn the_run_log_words_each_state_and_keeps_the_instruction_to_run_show() {
         "frozenInstruction": "summarise",
     }));
     assert!(shown.contains("failed"), "{shown}");
+    assert!(
+        shown.contains(&format!("session provider/session-1 on machine {MACHINE}")),
+        "{shown}"
+    );
     assert!(shown.contains("Failure: the model refused"), "{shown}");
     assert!(shown.ends_with("Instruction:\nsummarise"), "{shown}");
     assert_eq!(
-        answer_text(json!({"kind": "runsListed", "runs": [], "nextAfterRunId": null})),
+        answer_text(json!({
+            "kind": "runsListed", "limit": 50, "afterRunId": null, "runs": [],
+            "nextAfterRunId": null,
+        })),
         "No runs."
+    );
+}
+
+#[test]
+fn an_empty_page_still_names_how_to_continue() {
+    // Act: pages with nothing on them, but more after them.
+    let schedules = answer_text(json!({
+        "kind": "listed", "limit": 1, "afterScheduleId": null, "schedules": [],
+        "nextAfterScheduleId": SCHEDULE,
+    }));
+    let runs = answer_text(json!({
+        "kind": "runsListed", "limit": 1, "afterRunId": null, "runs": [],
+        "nextAfterRunId": RUN,
+    }));
+
+    // Assert
+    assert_eq!(
+        schedules,
+        format!("No schedules.\nMore: continue with afterScheduleId {SCHEDULE}.")
+    );
+    assert_eq!(
+        runs,
+        format!("No runs.\nMore: continue with afterRunId {RUN}.")
+    );
+}
+
+#[test]
+fn an_enable_past_the_last_occurrence_says_the_schedule_is_finished() {
+    // Act
+    let enabled = |state: &str| {
+        answer_text(json!({
+            "kind": "enabled", "operationId": OPERATION, "schedule": schedule_view(state, "ownThread"),
+        }))
+    };
+    let active = enabled("active");
+    let finished = enabled("finished");
+
+    // Assert
+    assert!(active.contains("next run 2030-01-01T10:15:00"), "{active}");
+    assert!(finished.contains("past its last occurrence"), "{finished}");
+    assert!(finished.contains("never fires again"), "{finished}");
+    assert!(!finished.contains("no next run"), "{finished}");
+}
+
+#[test]
+fn an_error_says_a_next_step_the_caller_can_take_with_what_it_holds() {
+    // Arrange: an uncertain create names no schedule; a read has no operation id.
+    let create: ScheduleOperation = serde_json::from_value(json!({
+        "kind": "create", "operationId": OPERATION, "target": target(),
+        "threadOwnership": "ownThread", "timing": {"kind": "interval", "seconds": 900},
+        "endsAt": {"kind": "none"}, "instruction": "summarise",
+    }))
+    .unwrap();
+    let disable: ScheduleOperation = serde_json::from_value(
+        json!({"kind": "disable", "operationId": OPERATION, "scheduleId": SCHEDULE}),
+    )
+    .unwrap();
+    let run_show: ScheduleOperation =
+        serde_json::from_value(json!({"kind": "runShow", "runId": RUN})).unwrap();
+    let text = |operation: &ScheduleOperation, class, action| {
+        let error = ScheduleOperationError::about(
+            operation,
+            ScheduleErrorCode::OutcomeUnknown,
+            ScheduleErrorStage::Link,
+            class,
+            action,
+        )
+        .unwrap();
+        schedule_answer_text(&ScheduleToolResult::from(ScheduleResult::Failed(error)))
+    };
+
+    // Act
+    let uncertain_create = text(
+        &create,
+        ScheduleErrorClass::Uncertain {},
+        ScheduleNextAction::RefreshThenDecide,
+    );
+    let uncertain_disable = text(
+        &disable,
+        ScheduleErrorClass::Uncertain {},
+        ScheduleNextAction::RefreshThenDecide,
+    );
+    let unavailable_read = text(
+        &run_show,
+        ScheduleErrorClass::BrieflyUnavailable {},
+        ScheduleNextAction::RetryRequest,
+    );
+
+    // Assert: a create that may have happened is looked for in the list, never shown by an
+    // id the caller never received; a read is simply sent again.
+    assert!(
+        uncertain_create.contains("schedule_list"),
+        "{uncertain_create}"
+    );
+    assert!(
+        !uncertain_create.contains("schedule_show"),
+        "{uncertain_create}"
+    );
+    assert!(
+        uncertain_disable.contains(&format!("schedule_show for schedule {SCHEDULE}")),
+        "{uncertain_disable}"
+    );
+    assert!(
+        unavailable_read.ends_with("Send the same request again."),
+        "{unavailable_read}"
+    );
+    assert!(
+        !unavailable_read.contains("operationId"),
+        "{unavailable_read}"
     );
 }
 

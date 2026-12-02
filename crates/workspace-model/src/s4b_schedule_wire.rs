@@ -202,8 +202,8 @@ pub enum ScheduleOperationKind {
 }
 
 /// What one schedule request is about. Central echoes it whole in the reply, so the link
-/// refuses an answer that belongs to another request, or a list page outside the filters the
-/// request asked for.
+/// refuses an answer that belongs to another request, or a list page outside the filters or
+/// the page the request asked for.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduleRequestSubject {
@@ -216,6 +216,29 @@ pub struct ScheduleRequestSubject {
     pub list_filter: Option<ScheduleListFilter>,
     /// A run-log list's state filter; present exactly on a run-log list.
     pub run_filter: Option<RunListFilter>,
+    /// The page a schedule list or a run-log list asked for; present exactly on those two.
+    pub page: Option<ScheduleListPage>,
+}
+
+/// The page a list asked for: at most `limit` items, after the cursor it continues from.
+/// Echoed in the reply's subject and in the page itself, so a first page is never taken for a
+/// continuation, one continuation for another, or a page longer than the caller asked for.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "of",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ScheduleListPage {
+    Schedules {
+        limit: SchedulePageLimit,
+        after_schedule_id: Option<AutomationId>,
+    },
+    Runs {
+        limit: SchedulePageLimit,
+        after_run_id: Option<ScheduleRunId>,
+    },
 }
 
 /// The filters a schedule list asked for. Every listed schedule must lie inside each one.
@@ -329,12 +352,13 @@ impl ScheduleOperation {
 
     #[must_use]
     pub fn subject(&self) -> ScheduleRequestSubject {
-        let (list_filter, run_filter) = match self {
+        let (list_filter, run_filter, page) = match self {
             Self::List {
                 state,
                 target,
                 creator,
-                ..
+                limit,
+                after_schedule_id,
             } => (
                 Some(ScheduleListFilter {
                     state: *state,
@@ -342,15 +366,31 @@ impl ScheduleOperation {
                     creator: creator.clone(),
                 }),
                 None,
+                Some(ScheduleListPage::Schedules {
+                    limit: *limit,
+                    after_schedule_id: after_schedule_id.clone(),
+                }),
             ),
-            Self::RunsList { state, .. } => (None, Some(RunListFilter { state: *state })),
+            Self::RunsList {
+                state,
+                limit,
+                after_run_id,
+                ..
+            } => (
+                None,
+                Some(RunListFilter { state: *state }),
+                Some(ScheduleListPage::Runs {
+                    limit: *limit,
+                    after_run_id: after_run_id.clone(),
+                }),
+            ),
             Self::Create { .. }
             | Self::Show { .. }
             | Self::UpdateInstruction { .. }
             | Self::UpdateTimeout { .. }
             | Self::Disable { .. }
             | Self::Enable { .. }
-            | Self::RunShow { .. } => (None, None),
+            | Self::RunShow { .. } => (None, None, None),
         };
         ScheduleRequestSubject {
             kind: self.kind(),
@@ -359,6 +399,7 @@ impl ScheduleOperation {
             run_id: self.run_id().cloned(),
             list_filter,
             run_filter,
+            page,
         }
     }
 }

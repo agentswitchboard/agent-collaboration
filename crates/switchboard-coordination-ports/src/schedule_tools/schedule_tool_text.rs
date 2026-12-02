@@ -14,7 +14,8 @@ use serde::Serialize;
 use workspace_model::Timestamp;
 use workspace_model::s4b_schedule_wire::{
     MissedReason, ScheduleAnswer, ScheduleEnd, ScheduleLifecycleState, ScheduleNextAction,
-    ScheduleRunStateKind, ScheduleRunSummaryView, ScheduleSummaryView, ThreadOwnership,
+    ScheduleOperationError, ScheduleRunStateKind, ScheduleRunSummaryView, ScheduleSummaryView,
+    ThreadOwnership,
 };
 
 macro_rules! schedule_rules {
@@ -128,29 +129,24 @@ pub fn schedule_answer_text(result: &ScheduleToolResult<ScheduleAnswer>) -> Stri
             schedule_text(schedule),
             operation_id.as_str()
         ),
-        ScheduleAnswer::Listed { schedules, .. } if schedules.is_empty() => {
-            "No schedules.".to_owned()
-        }
         ScheduleAnswer::Listed {
             schedules,
             next_after_schedule_id,
-        } => {
-            let mut lines: Vec<String> = schedules
-                .iter()
-                .map(|schedule| {
-                    format!(
-                        "{} · {} · {}",
-                        schedule.schedule_id,
-                        lifecycle_text(schedule.state),
-                        due_text(schedule.next_due_at.as_ref())
-                    )
-                })
-                .collect();
-            if let Some(after) = next_after_schedule_id {
-                lines.push(format!("More: continue with afterScheduleId {after}."));
-            }
-            lines.join("\n")
-        }
+            ..
+        } => page_text(
+            schedules.iter().map(|schedule| {
+                format!(
+                    "{} · {} · {}",
+                    schedule.schedule_id,
+                    lifecycle_text(schedule.state),
+                    due_text(schedule.next_due_at.as_ref())
+                )
+            }),
+            "No schedules.",
+            next_after_schedule_id
+                .as_ref()
+                .map(|after| format!("More: continue with afterScheduleId {after}.")),
+        ),
         ScheduleAnswer::Shown {
             schedule,
             instruction,
@@ -178,36 +174,53 @@ pub fn schedule_answer_text(result: &ScheduleToolResult<ScheduleAnswer>) -> Stri
                 schedule.schedule_id
             )
         }
-        ScheduleAnswer::Enabled { schedule, .. } => format!(
-            "Enabled schedule {} · {}.",
-            schedule.schedule_id,
-            due_text(schedule.next_due_at.as_ref())
-        ),
-        ScheduleAnswer::RunsListed { runs, .. } if runs.is_empty() => "No runs.".to_owned(),
+        ScheduleAnswer::Enabled { schedule, .. } => match schedule.state {
+            ScheduleLifecycleState::Finished => format!(
+                "Enabled schedule {}, but it was past its last occurrence: it is finished and \
+                 never fires again.",
+                schedule.schedule_id
+            ),
+            ScheduleLifecycleState::Active | ScheduleLifecycleState::Disabled => format!(
+                "Enabled schedule {} · {}.",
+                schedule.schedule_id,
+                due_text(schedule.next_due_at.as_ref())
+            ),
+        },
         ScheduleAnswer::RunsListed {
             runs,
             next_after_run_id,
-        } => {
-            let mut lines: Vec<String> = runs.iter().map(run_line).collect();
-            if let Some(after) = next_after_run_id {
-                lines.push(format!(
-                    "More: continue with afterRunId {}.",
-                    after.as_str()
-                ));
-            }
-            lines.join("\n")
-        }
+            ..
+        } => page_text(
+            runs.iter().map(run_line),
+            "No runs.",
+            next_after_run_id
+                .as_ref()
+                .map(|after| format!("More: continue with afterRunId {}.", after.as_str())),
+        ),
         ScheduleAnswer::RunShown {
             run,
             frozen_instruction,
         } => format!(
-            "{}\nSession {} on machine {}.\nInstruction:\n{}",
+            "{}\nInstruction:\n{}",
             run_line(run),
-            run.session_id(),
-            run.machine_id(),
             frozen_instruction.as_str()
         ),
     }
+}
+
+/// A page's rows, or its empty line, then the continuation whenever Central named one: an
+/// empty page can still have more after it.
+fn page_text(
+    rows: impl Iterator<Item = String>,
+    empty: &str,
+    continuation: Option<String>,
+) -> String {
+    let mut lines: Vec<String> = rows.collect();
+    if lines.is_empty() {
+        lines.push(empty.to_owned());
+    }
+    lines.extend(continuation);
+    lines.join("\n")
 }
 
 /// One schedule's summary; only `show` adds its instruction.
@@ -232,7 +245,7 @@ fn schedule_text(schedule: &ScheduleSummaryView) -> String {
     )
 }
 
-/// One run's state line; it never carries the frozen instruction.
+/// One run's state line, naming where it ran; it never carries the frozen instruction.
 fn run_line(run: &ScheduleRunSummaryView) -> String {
     let retries = run.retry_count().get();
     let parts: Vec<String> = [
@@ -240,6 +253,11 @@ fn run_line(run: &ScheduleRunSummaryView) -> String {
             "Run {} of schedule {}",
             run.run_id().as_str(),
             run.schedule_id()
+        )),
+        Some(format!(
+            "session {} on machine {}",
+            run.session_id(),
+            run.machine_id()
         )),
         Some(format!("due {}", run.due_at().to_rfc3339())),
         Some(run_state_text(run.state()).to_owned()),
@@ -293,35 +311,47 @@ fn run_state_text(state: ScheduleRunStateKind) -> &'static str {
     }
 }
 
+/// Why a run was missed. A start-failure reason is the last try's: earlier tries may have
+/// failed for another reason, so none is said to hold at every try.
 fn missed_text(reason: MissedReason) -> &'static str {
     match reason {
-        MissedReason::MacOffline => "the Mac was offline at every try",
-        MissedReason::SessionBusy => "the session was busy at every try",
-        MissedReason::SessionBlocked => "the session was blocked at every try",
-        MissedReason::SessionGone => "the session is gone",
+        MissedReason::MacOffline => "last try failed: Mac offline",
+        MissedReason::SessionBusy => "last try failed: session busy",
+        MissedReason::SessionBlocked => "last try failed: session blocked",
+        MissedReason::SessionGone => "last try failed: session gone",
         MissedReason::PreviousRunStillRunning => "the previous run was still running",
         MissedReason::RetryWindowExpired => "taken up after its 15-minute retry window",
     }
 }
 
-fn next_action_text(action: ScheduleNextAction) -> &'static str {
-    match action {
+/// The one step the error names, said as something the caller can do with what it holds: a
+/// schedule it can show only when the error names one (an uncertain create names none, so the
+/// caller lists schedules to learn whether it was made).
+fn next_action_text(error: &ScheduleOperationError) -> String {
+    match error.next_action {
         ScheduleNextAction::FixRequest => {
-            "Correct the named field and send again with a new operationId."
+            "Correct the named field and send again with a new operationId.".to_owned()
         }
-        ScheduleNextAction::RefreshThenDecide => {
-            "Show the schedule, then decide again with a new operationId."
-        }
+        ScheduleNextAction::RefreshThenDecide => match &error.schedule_id {
+            Some(schedule_id) => format!(
+                "Run schedule_show for schedule {schedule_id}, then decide again with a new \
+                 operationId."
+            ),
+            None => "Run schedule_list to see whether the schedule exists, then decide again \
+                     with a new operationId."
+                .to_owned(),
+        },
         ScheduleNextAction::RetrySameOperation => {
-            "Send the same request again with the same operationId."
+            "Send the same request again with the same operationId.".to_owned()
         }
+        ScheduleNextAction::RetryRequest => "Send the same request again.".to_owned(),
         ScheduleNextAction::ChooseAnotherThread => {
-            "Target another session, or use the schedule that owns this thread."
+            "Target another session, or use the schedule that owns this thread.".to_owned()
         }
         ScheduleNextAction::AskOwner => {
-            "Only the schedule's creator, its target session or the owner may do this."
+            "Only the schedule's creator, its target session or the owner may do this.".to_owned()
         }
-        ScheduleNextAction::NoneNeeded => "Nothing to do.",
+        ScheduleNextAction::NoneNeeded => "Nothing to do.".to_owned(),
     }
 }
 
@@ -386,11 +416,7 @@ impl std::fmt::Display for ScheduleToolRefusal {
             }
             Self::TransportUnavailable => "The Router's schedule tool reply is unavailable.",
             Self::Operation(error) => {
-                return write!(
-                    formatter,
-                    "{error}.\n{}",
-                    next_action_text(error.next_action)
-                );
+                return write!(formatter, "{error}.\n{}", next_action_text(error));
             }
         };
         formatter.write_str(message)
