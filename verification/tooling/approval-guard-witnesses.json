@@ -194,8 +194,8 @@
           "replace": "        if let Some(cutoff) = self.cutoff\n            && false\n        {",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "approval_atomicity_erasure_cleanup::passing_the_cutoff_rolls_back_the_floor_without_erasing_the_request",
-          "expectedFailureSignal": "write 1 must return the injected store failure"
+          "testSelector": "guard_witness_pages::a_visible_selection_past_its_cutoff_is_corrupt",
+          "expectedFailureSignal": "a page was built from a visible selection past its cutoff"
         }
       ]
     },
@@ -3090,6 +3090,16 @@
       "id": "G70",
       "title": "enrollment cleanup park or drain",
       "removals": [
+        {
+          "site": "final anchor deletion changes exactly one row",
+          "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
+          "find": "        self.execute_guarded_write(guarded(last, RowExpectation::Exactly(1)))",
+          "replace": "        self.execute_guarded_write(guarded(last, RowExpectation::Any))",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_cleanup::deleting_the_last_run_needs_its_stored_occurrence",
+          "expectedFailureSignal": "the last run was deleted at an occurrence it does not store"
+        },
         {
           "site": "park while markers remain",
           "file": "crates/fleet-approvals/src/approval_store_erasure.rs",
