@@ -4,10 +4,11 @@
 //! the request named or names another operation; a lifecycle answer answers only its own
 //! operation and schedule, in a state its change can leave; an error decodes only when
 //! `whatChanged` is the extent its class states and `nextAction` a step its class allows, in a
-//! form the request can be resent; and a run view, listed or shown, decodes exactly when its
-//! fields and try count agree with its state, its mark is on the grid and its times are in
-//! order. Each oracle is restated here from the schedules page rather than read from the code
-//! under test.
+//! form the request can be resent; a schedule view decodes and builds exactly when it has a
+//! next due time on the grid if and only if it is active; and a run view, listed or shown,
+//! decodes exactly when its fields and try count agree with its state, its mark is on the grid
+//! and its times are in order. Each oracle is restated here from the schedules page rather
+//! than read from the code under test.
 use hegel::generators as gs;
 use serde_json::{Value, json};
 
@@ -19,7 +20,7 @@ use workspace_ids::AutomationId;
 use workspace_model::automation_timing::TimingRule;
 use workspace_model::s4b_schedule_wire::{
     OperationId, RunTimeoutSeconds, ScheduleCommand, ScheduleEnd, ScheduleLifecycleState,
-    SchedulePageLimit, ThreadOwnership,
+    SchedulePageLimit, ScheduleSummaryParts, ScheduleSummaryView, ThreadOwnership,
 };
 
 const OTHER_OPERATION: &str = "019f0000-0000-7000-8000-ffffffffffff";
@@ -220,15 +221,63 @@ const CHANGES: [(&str, &str); 4] = [
     ("enable", "enabled"),
 ];
 
-fn schedule_view(schedule_id: &str, state: &str) -> Value {
+/// A schedule in `state` whose next due time is `next_due`.
+fn schedule_view_due(schedule_id: &str, state: &str, next_due: Value) -> Value {
     json!({
         "scheduleId": schedule_id, "target": target(), "threadOwnership": "ownThread",
         "timing": {"kind": "interval", "seconds": 900},
         "runTimeoutSeconds": 3600, "state": state,
         "creator": {"kind": "session", "session": target()},
         "createdAt": "2030-01-01T10:00:00Z", "anchorAt": "2030-01-01T10:00:00Z",
-        "nextDueAt": null, "endsAt": {"kind": "none"}, "updatedAt": "2030-01-01T10:00:00Z",
+        "nextDueAt": next_due, "endsAt": {"kind": "none"}, "updatedAt": "2030-01-01T10:00:00Z",
     })
+}
+
+/// A schedule in `state` as the schedule machine leaves it: an active one has its next
+/// occurrence on the grid, a disabled or finished one has none.
+fn schedule_view(schedule_id: &str, state: &str) -> Value {
+    let next_due = if state == "active" {
+        json!("2030-01-01T10:15:00Z")
+    } else {
+        Value::Null
+    };
+    schedule_view_due(schedule_id, state, next_due)
+}
+
+#[hegel::test(test_cases = 300)]
+fn a_schedule_view_has_a_next_due_time_on_the_grid_exactly_when_it_is_active(
+    case: hegel::TestCase,
+) {
+    // Arrange: a drawn state beside no due time, a grid mark, an off-grid minute or a time
+    // with a fraction of a second.
+    let state = LIFECYCLE[draw_index(&case, 2)];
+    let minute = case.draw(gs::integers::<i64>().min_value(0).max_value(59));
+    let (next_due, on_grid) = match draw_index(&case, 2) {
+        0 => (Value::Null, false),
+        1 => (
+            json!(format!("2030-01-01T10:{minute:02}:00Z")),
+            minute % 5 == 0,
+        ),
+        _ => (json!(format!("2030-01-01T10:{minute:02}:00.250Z")), false),
+    };
+    let wire = schedule_view_due(OTHER_OPERATION, state, next_due.clone());
+
+    // Act: decoded whole, and built from its checked parts.
+    let decoded = serde_json::from_value::<ScheduleSummaryView>(wire.clone());
+    let parts: ScheduleSummaryParts = serde_json::from_value(wire.clone()).unwrap();
+    let built = ScheduleSummaryView::try_from(parts);
+
+    // Assert (schedules page, the schedule machine): an active schedule always has its next
+    // occurrence on the UTC 5-minute grid; a disabled or finished one never has one.
+    let agrees = match state {
+        "active" => on_grid,
+        _ => next_due.is_null(),
+    };
+    assert_eq!(decoded.is_ok(), agrees, "{wire}");
+    assert_eq!(built.is_ok(), agrees, "{wire}");
+    if let Ok(view) = decoded {
+        assert_eq!(serde_json::to_value(&view).unwrap(), wire);
+    }
 }
 
 #[hegel::test(test_cases = 300)]

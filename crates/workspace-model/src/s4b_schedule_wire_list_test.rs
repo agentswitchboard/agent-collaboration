@@ -22,15 +22,21 @@ fn session(name: &str) -> Value {
     json!({"machineId": MACHINE, "sessionId": name})
 }
 
-/// A schedule as a list carries it, without its instruction.
-fn summary(id: &str, target: &str, state: &str, creator: &str) -> Value {
+/// A schedule as a list carries it, without its instruction: an active one has its next
+/// occurrence on the grid, a disabled or finished one has none.
+pub(super) fn summary(id: &str, target: &str, state: &str, creator: &str) -> Value {
+    let next_due = if state == "active" {
+        json!("2030-01-01T10:15:00Z")
+    } else {
+        Value::Null
+    };
     json!({
         "scheduleId": id, "target": session(target), "threadOwnership": "ownThread",
         "timing": {"kind": "interval", "seconds": 900},
         "runTimeoutSeconds": 3600, "state": state,
         "creator": {"kind": "session", "session": session(creator)},
         "createdAt": "2030-01-01T10:00:00Z", "anchorAt": "2030-01-01T10:00:00Z",
-        "nextDueAt": null, "endsAt": {"kind": "none"}, "updatedAt": "2030-01-01T10:00:00Z",
+        "nextDueAt": next_due, "endsAt": {"kind": "none"}, "updatedAt": "2030-01-01T10:00:00Z",
     })
 }
 

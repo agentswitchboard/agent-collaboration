@@ -14,10 +14,29 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use workspace_ids::{AutomationId, MachineId, SessionId, SessionRef};
 
-/// One schedule as Central holds it, without its instruction text.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// Whether `at` is a mark on the UTC five-minute grid, with nothing past the second.
+fn on_grid(at: Timestamp) -> bool {
+    at.timestamp()
+        .rem_euclid(i64::from(super::SCHEDULE_GRID_SECONDS))
+        == 0
+        && at.timestamp_subsec_nanos() == 0
+}
+
+/// A schedule view's next due time contradicts its life state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ScheduleViewMismatch {
+    /// An active schedule always has its next occurrence, on the five-minute grid.
+    #[error("an active schedule's nextDueAt must be a mark on the UTC five-minute grid")]
+    ActiveWithoutGridDue,
+    /// A disabled or finished schedule fires no more, so it has no next occurrence.
+    #[error("a disabled or finished schedule has no nextDueAt")]
+    StoppedWithDue,
+}
+
+/// The fields of a schedule view, before its next due time is checked against its state.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ScheduleSummaryView {
+pub struct ScheduleSummaryParts {
     pub schedule_id: AutomationId,
     pub target: SessionRef,
     pub thread_ownership: ThreadOwnership,
@@ -26,12 +45,121 @@ pub struct ScheduleSummaryView {
     pub state: ScheduleLifecycleState,
     pub creator: ScheduleCreatorView,
     pub created_at: Timestamp,
-    /// The first five-minute mark at or after creation; every occurrence counts from it.
     pub anchor_at: Timestamp,
-    /// The next occurrence to fire; only an active schedule has one.
     pub next_due_at: Option<Timestamp>,
     pub ends_at: ScheduleEnd,
     pub updated_at: Timestamp,
+}
+
+/// One schedule as Central holds it, without its instruction text. Its next due time always
+/// agrees with its state (the schedule machine): an active schedule has its next occurrence,
+/// on the UTC five-minute grid; a disabled or finished one has none. One cannot be built or
+/// decoded otherwise.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduleSummaryView {
+    schedule_id: AutomationId,
+    target: SessionRef,
+    thread_ownership: ThreadOwnership,
+    timing: TimingRule,
+    run_timeout_seconds: RunTimeoutSeconds,
+    state: ScheduleLifecycleState,
+    creator: ScheduleCreatorView,
+    created_at: Timestamp,
+    /// The first five-minute mark at or after creation; every occurrence counts from it.
+    anchor_at: Timestamp,
+    /// The next occurrence to fire: present, on the grid, exactly when the schedule is active.
+    next_due_at: Option<Timestamp>,
+    ends_at: ScheduleEnd,
+    updated_at: Timestamp,
+}
+
+impl TryFrom<ScheduleSummaryParts> for ScheduleSummaryView {
+    type Error = ScheduleViewMismatch;
+    fn try_from(parts: ScheduleSummaryParts) -> Result<Self, Self::Error> {
+        match (parts.state, parts.next_due_at) {
+            (ScheduleLifecycleState::Active, Some(due)) if on_grid(due) => {}
+            (ScheduleLifecycleState::Active, Some(_) | None) => {
+                return Err(ScheduleViewMismatch::ActiveWithoutGridDue);
+            }
+            (ScheduleLifecycleState::Disabled | ScheduleLifecycleState::Finished, None) => {}
+            (ScheduleLifecycleState::Disabled | ScheduleLifecycleState::Finished, Some(_)) => {
+                return Err(ScheduleViewMismatch::StoppedWithDue);
+            }
+        }
+        Ok(Self {
+            schedule_id: parts.schedule_id,
+            target: parts.target,
+            thread_ownership: parts.thread_ownership,
+            timing: parts.timing,
+            run_timeout_seconds: parts.run_timeout_seconds,
+            state: parts.state,
+            creator: parts.creator,
+            created_at: parts.created_at,
+            anchor_at: parts.anchor_at,
+            next_due_at: parts.next_due_at,
+            ends_at: parts.ends_at,
+            updated_at: parts.updated_at,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ScheduleSummaryView {
+    fn deserialize<Input: serde::Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
+        let parts = ScheduleSummaryParts::deserialize(input)?;
+        Self::try_from(parts).map_err(serde::de::Error::custom)
+    }
+}
+
+impl ScheduleSummaryView {
+    #[must_use]
+    pub fn schedule_id(&self) -> &AutomationId {
+        &self.schedule_id
+    }
+    #[must_use]
+    pub fn target(&self) -> &SessionRef {
+        &self.target
+    }
+    #[must_use]
+    pub fn thread_ownership(&self) -> ThreadOwnership {
+        self.thread_ownership
+    }
+    #[must_use]
+    pub fn timing(&self) -> &TimingRule {
+        &self.timing
+    }
+    #[must_use]
+    pub fn run_timeout_seconds(&self) -> RunTimeoutSeconds {
+        self.run_timeout_seconds
+    }
+    #[must_use]
+    pub fn state(&self) -> ScheduleLifecycleState {
+        self.state
+    }
+    #[must_use]
+    pub fn creator(&self) -> &ScheduleCreatorView {
+        &self.creator
+    }
+    #[must_use]
+    pub fn created_at(&self) -> Timestamp {
+        self.created_at
+    }
+    #[must_use]
+    pub fn anchor_at(&self) -> Timestamp {
+        self.anchor_at
+    }
+    #[must_use]
+    pub fn next_due_at(&self) -> Option<Timestamp> {
+        self.next_due_at
+    }
+    #[must_use]
+    pub fn ends_at(&self) -> &ScheduleEnd {
+        &self.ends_at
+    }
+    #[must_use]
+    pub fn updated_at(&self) -> Timestamp {
+        self.updated_at
+    }
 }
 
 /// Where a run is (the run machine on the schedules page).
@@ -175,10 +303,7 @@ impl TryFrom<ScheduleRunSummaryParts> for ScheduleRunSummaryView {
             return mismatch("retryCount");
         }
         // Every occurrence a run is recorded for is a mark on the UTC five-minute grid.
-        let grid = i64::from(super::SCHEDULE_GRID_SECONDS);
-        if parts.due_at.timestamp().rem_euclid(grid) != 0
-            || parts.due_at.timestamp_subsec_nanos() != 0
-        {
+        if !on_grid(parts.due_at) {
             return mismatch("dueAt");
         }
         if parts

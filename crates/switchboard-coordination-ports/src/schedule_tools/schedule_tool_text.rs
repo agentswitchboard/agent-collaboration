@@ -125,7 +125,7 @@ pub fn schedule_answer_text(result: &ScheduleToolResult<ScheduleAnswer>) -> Stri
             schedule,
         } => format!(
             "Created schedule {}.\n{}\nOperation id {}.",
-            schedule.schedule_id,
+            schedule.schedule_id(),
             schedule_text(schedule),
             operation_id.as_str()
         ),
@@ -137,9 +137,9 @@ pub fn schedule_answer_text(result: &ScheduleToolResult<ScheduleAnswer>) -> Stri
             schedules.iter().map(|schedule| {
                 format!(
                     "{} · {} · {}",
-                    schedule.schedule_id,
-                    lifecycle_text(schedule.state),
-                    due_text(schedule.next_due_at.as_ref())
+                    schedule.schedule_id(),
+                    lifecycle_text(schedule.state()),
+                    due_text(schedule.next_due_at().as_ref())
                 )
             }),
             "No schedules.",
@@ -161,29 +161,29 @@ pub fn schedule_answer_text(result: &ScheduleToolResult<ScheduleAnswer>) -> Stri
         ),
         ScheduleAnswer::TimeoutUpdated { schedule, .. } => format!(
             "Run timeout updated to {} seconds for later runs.\n{}",
-            schedule.run_timeout_seconds.seconds(),
+            schedule.run_timeout_seconds().seconds(),
             schedule_text(schedule)
         ),
         ScheduleAnswer::Disabled { schedule, .. } => {
-            let thread = match schedule.thread_ownership {
+            let thread = match schedule.thread_ownership() {
                 ThreadOwnership::OwnThread => " It still owns its thread.",
                 ThreadOwnership::ExistingSession => "",
             };
             format!(
                 "Disabled schedule {}: it fires no more until enabled.{thread}",
-                schedule.schedule_id
+                schedule.schedule_id()
             )
         }
-        ScheduleAnswer::Enabled { schedule, .. } => match schedule.state {
+        ScheduleAnswer::Enabled { schedule, .. } => match schedule.state() {
             ScheduleLifecycleState::Finished => format!(
                 "Enabled schedule {}, but it was past its last occurrence: it is finished and \
                  never fires again.",
-                schedule.schedule_id
+                schedule.schedule_id()
             ),
             ScheduleLifecycleState::Active | ScheduleLifecycleState::Disabled => format!(
                 "Enabled schedule {} · {}.",
-                schedule.schedule_id,
-                due_text(schedule.next_due_at.as_ref())
+                schedule.schedule_id(),
+                due_text(schedule.next_due_at().as_ref())
             ),
         },
         ScheduleAnswer::RunsListed {
@@ -225,23 +225,23 @@ fn page_text(
 
 /// One schedule's summary; only `show` adds its instruction.
 fn schedule_text(schedule: &ScheduleSummaryView) -> String {
-    let ownership = match schedule.thread_ownership {
+    let ownership = match schedule.thread_ownership() {
         ThreadOwnership::OwnThread => "its own thread",
         ThreadOwnership::ExistingSession => "an existing session",
     };
-    let ends = match &schedule.ends_at {
+    let ends = match schedule.ends_at() {
         ScheduleEnd::None {} => "never ends".to_owned(),
         ScheduleEnd::At { at } => format!("ends {}", at.to_rfc3339()),
     };
     format!(
         "Schedule {} · {} · {}\nTarget session {} on machine {}, in {ownership}.\nTiming {} · {ends} · run timeout {} seconds.",
-        schedule.schedule_id,
-        lifecycle_text(schedule.state),
-        due_text(schedule.next_due_at.as_ref()),
-        schedule.target.session_id,
-        schedule.target.machine_id,
-        wire_text(&schedule.timing),
-        schedule.run_timeout_seconds.seconds(),
+        schedule.schedule_id(),
+        lifecycle_text(schedule.state()),
+        due_text(schedule.next_due_at().as_ref()),
+        schedule.target().session_id,
+        schedule.target().machine_id,
+        wire_text(schedule.timing()),
+        schedule.run_timeout_seconds().seconds(),
     )
 }
 
@@ -311,22 +311,24 @@ fn run_state_text(state: ScheduleRunStateKind) -> &'static str {
     }
 }
 
-/// Why a run was missed. A start-failure reason is the last try's: earlier tries may have
-/// failed for another reason, so none is said to hold at every try.
+/// Why a run was missed. A start-condition reason is the condition Central last saw, which
+/// may be at the first pickup after the retry window with no try ever made, so none is said to
+/// be a try's result, or to hold at every try.
 fn missed_text(reason: MissedReason) -> &'static str {
     match reason {
-        MissedReason::MacOffline => "last try failed: Mac offline",
-        MissedReason::SessionBusy => "last try failed: session busy",
-        MissedReason::SessionBlocked => "last try failed: session blocked",
-        MissedReason::SessionGone => "last try failed: session gone",
+        MissedReason::MacOffline => "Mac offline",
+        MissedReason::SessionBusy => "session busy",
+        MissedReason::SessionBlocked => "session blocked",
+        MissedReason::SessionGone => "session gone",
         MissedReason::PreviousRunStillRunning => "the previous run was still running",
         MissedReason::RetryWindowExpired => "taken up after its 15-minute retry window",
     }
 }
 
 /// The one step the error names, said as something the caller can do with what it holds: a
-/// schedule it can show only when the error names one (an uncertain create names none, so the
-/// caller lists schedules to learn whether it was made).
+/// schedule it can show only when the error names one. An uncertain create names none, and a
+/// list row carries no operationId, so the list cannot prove whether that create was made: the
+/// caller is never told to repeat it under a new operationId, which could make it twice.
 fn next_action_text(error: &ScheduleOperationError) -> String {
     match error.next_action {
         ScheduleNextAction::FixRequest => {
@@ -337,8 +339,10 @@ fn next_action_text(error: &ScheduleOperationError) -> String {
                 "Run schedule_show for schedule {schedule_id}, then decide again with a new \
                  operationId."
             ),
-            None => "Run schedule_list to see whether the schedule exists, then decide again \
-                     with a new operationId."
+            None => "Run schedule_list (filtered by target) to inspect existing schedules. List \
+                     rows do not carry operationId, so do not repeat schedule_create with a new \
+                     operationId unless you confirm the schedule is absent; if unsure, ask the \
+                     owner."
                 .to_owned(),
         },
         ScheduleNextAction::RetrySameOperation => {
@@ -354,6 +358,10 @@ fn next_action_text(error: &ScheduleOperationError) -> String {
         ScheduleNextAction::NoneNeeded => "Nothing to do.".to_owned(),
     }
 }
+
+#[cfg(test)]
+#[path = "schedule_tool_text_test.rs"]
+mod tests;
 
 impl std::error::Error for ScheduleToolRefusal {}
 

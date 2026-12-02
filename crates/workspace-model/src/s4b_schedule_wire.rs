@@ -32,7 +32,8 @@ pub use schedule_values::{
 };
 pub use schedule_views::{
     MissedReason, RunViewMismatch, ScheduleRunStateKind, ScheduleRunSummaryParts,
-    ScheduleRunSummaryView, ScheduleSummaryView, StartFailureReason,
+    ScheduleRunSummaryView, ScheduleSummaryParts, ScheduleSummaryView, ScheduleViewMismatch,
+    StartFailureReason,
 };
 
 /// Every schedule time sits on a UTC mark this many seconds apart; off-grid is refused.
@@ -254,15 +255,15 @@ impl ScheduleListFilter {
     /// Whether `schedule` lies inside every filter the list named.
     #[must_use]
     pub fn admits(&self, schedule: &ScheduleSummaryView) -> bool {
-        self.state.is_none_or(|state| state == schedule.state)
+        self.state.is_none_or(|state| state == schedule.state())
             && self
                 .target
                 .as_ref()
-                .is_none_or(|target| target == &schedule.target)
+                .is_none_or(|target| target == schedule.target())
             && self
                 .creator
                 .as_ref()
-                .is_none_or(|creator| creator == &schedule.creator)
+                .is_none_or(|creator| creator == schedule.creator())
     }
 }
 
@@ -411,3 +412,7 @@ mod tests;
 #[cfg(test)]
 #[path = "s4b_schedule_wire_list_test.rs"]
 mod list_tests;
+
+#[cfg(test)]
+#[path = "s4b_schedule_wire_view_test.rs"]
+mod view_tests;

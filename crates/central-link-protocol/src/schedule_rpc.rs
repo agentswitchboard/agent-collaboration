@@ -189,9 +189,38 @@ pub enum StartDispatchRefusal {
     InvalidReceipt(ScheduleReplyMismatch),
 }
 
+/// Central's envelope for one start: addressed to the Mac that holds the start's session, so a
+/// sender can never address it to another Mac.
+#[must_use]
+pub fn start_schedule_run_envelope(
+    organization_id: OrganizationId,
+    start: StartScheduleRun,
+) -> Envelope<ScheduleRunTarget, StartScheduleRun> {
+    Envelope {
+        target: ScheduleRunTarget {
+            organization_id,
+            machine_id: start.machine_id.clone(),
+        },
+        body: start,
+    }
+}
+
+/// What the receipt for `start` must name, for the sender to check the Mac's answer.
+#[must_use]
+pub fn expect_start_schedule_run_receipt(start: &StartScheduleRun) -> RunAttemptExpectation {
+    StartScheduleRunRpc::reply_context(start)
+}
+
 /// The Mac's one way to take a start: the envelope must address this Mac, and the start must
 /// name a session on the Mac the envelope addresses, before the handler sees it; the handler's
 /// receipt must then name the start's own run and try.
+///
+/// The start's RPC is private to this module, so nothing outside it can hand a start to the
+/// generic dispatch and skip the address check:
+///
+/// ```compile_fail,E0603
+/// use central_link_protocol::schedule_rpc::StartScheduleRunRpc;
+/// ```
 pub async fn dispatch_start_schedule_run<Route, Handled>(
     this_mac: &ScheduleRunTarget,
     request: Envelope<ScheduleRunTarget, StartScheduleRun>,
@@ -236,17 +265,21 @@ impl RunAttemptExpectation {
     fn matches(&self, run_id: &ScheduleRunId, attempt: StartAttempt) -> bool {
         &self.run_id == run_id && self.attempt == attempt
     }
+
+    /// The Mac's receipt, accepted only when it names the start's own run and try.
+    pub fn check_receipt(
+        self,
+        receipt: StartScheduleRunReceipt,
+    ) -> Result<StartScheduleRunReceipt, ScheduleReplyMismatch> {
+        StartScheduleRunRpc::check_reply(self, receipt)
+    }
 }
 
-/// Central's start for one try of one run, sent to the run's Mac.
-///
-/// ```compile_fail,E0277
-/// use central_link_protocol::schedule_rpc::StartScheduleRunRpc;
-/// use fleet_rpc::IndependentReplyRpc;
-/// fn accepts_independent_reply<Call: IndependentReplyRpc>() {}
-/// accepts_independent_reply::<StartScheduleRunRpc>();
-/// ```
-pub struct StartScheduleRunRpc;
+// Central's start for one try of one run, sent to the run's Mac. Private to this module: the
+// only ways in are `start_schedule_run_envelope`, `dispatch_start_schedule_run` and
+// `expect_start_schedule_run_receipt`, so the generic dispatch can never skip the check that
+// the start's session is on the addressed Mac. It is correlated, never an independent reply.
+struct StartScheduleRunRpc;
 
 impl Rpc for StartScheduleRunRpc {
     type Target = ScheduleRunTarget;
@@ -422,3 +455,7 @@ impl CorrelatedRpc for ReportScheduleRunOutcomeRpc {
 #[cfg(test)]
 #[path = "schedule_rpc_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "schedule_rpc_run_test.rs"]
+mod run_tests;

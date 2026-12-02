@@ -1,17 +1,10 @@
-//! Tier 1: each schedule RPC accepts only the reply that answers its own request. A schedule
-//! command's reply must echo its subject, answer its operation and, when it fails, repeat every
-//! identity the request named, and a page only for the page asked for; a run start is handled
-//! only by the Mac its session is on and answered only for its own run and try; a report is
-//! acknowledged only for its own run, try and kind. A start always opens an unloaded session,
-//! and every message refuses unknown fields.
-use super::{
-    ReportScheduleRunOutcome, ReportScheduleRunOutcomeRpc, ScheduleCommandRpc,
-    ScheduleReplyMismatch, ScheduleRunOutcome, ScheduleRunReportKind, ScheduleRunReportReply,
-    ScheduleRunReportResult, ScheduleRunTarget, StartDispatchRefusal, StartScheduleRun,
-    StartScheduleRunReceipt, StartScheduleRunRpc, dispatch_start_schedule_run,
-};
+//! Tier 1: a schedule command crosses the link only with the reply that answers it. Its reply
+//! must echo its subject, answer its operation and, when it fails, repeat every identity the
+//! request named; a page crosses only for the page asked for, within its limit, with a
+//! continuation that moves forward. Run starts and reports are covered in `run_tests`.
+use super::{ScheduleCommandRpc, ScheduleReplyMismatch};
 use fleet_identity_protocol::OrganizationId;
-use fleet_rpc::{CorrelatedDispatchError, CorrelatedRpc, Envelope, dispatch_correlated};
+use fleet_rpc::{CorrelatedDispatchError, Envelope, dispatch_correlated};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use workspace_model::s4b_schedule_wire::{
@@ -24,9 +17,7 @@ const OTHER_ORGANIZATION: &str = "019f0000-0000-7000-8000-0000000000a2";
 const OPERATION: &str = "019f0000-0000-7000-8000-000000000001";
 const OTHER: &str = "019f0000-0000-7000-8000-000000000002";
 const SCHEDULE: &str = "019f0000-0000-7000-8000-000000000003";
-const RUN: &str = "019f0000-0000-7000-8000-000000000005";
 const MACHINE: &str = "019f0000-0000-7000-8000-000000000006";
-const OTHER_MACHINE: &str = "019f0000-0000-7000-8000-000000000007";
 
 fn organization(id: &str) -> OrganizationId {
     serde_json::from_value(json!(id)).unwrap()
@@ -160,7 +151,7 @@ fn listed_schedule(schedule_id: &str, target: &str) -> Value {
         "runTimeoutSeconds": 3600, "state": "active",
         "creator": {"kind": "session", "session": session("provider/a")},
         "createdAt": "2030-01-01T10:00:00Z", "anchorAt": "2030-01-01T10:00:00Z",
-        "nextDueAt": null, "endsAt": {"kind": "none"},
+        "nextDueAt": "2030-01-01T10:15:00Z", "endsAt": {"kind": "none"},
         "updatedAt": "2030-01-01T10:00:00Z",
     })
 }
@@ -239,6 +230,44 @@ fn a_schedule_page_for_another_page_or_beyond_its_limit_never_crosses_the_link()
 }
 
 #[test]
+fn a_schedule_page_whose_continuation_loops_or_rewinds_never_crosses_the_link() {
+    // Arrange: a continuation after SCHEDULE, two schedules per page.
+    let request = command(json!({"kind": "list", "limit": 2, "afterScheduleId": SCHEDULE}));
+    let next = "019f0000-0000-7000-8000-000000000008";
+    let page = |schedules: Vec<Value>, continuation: Option<&str>| {
+        let mut reply = listed_reply(&request, 2, Some(SCHEDULE), schedules);
+        let ScheduleResult::Answered(listed) = &mut reply.result else {
+            panic!("a schedule page is an answer");
+        };
+        let mut wire = serde_json::to_value(&*listed).unwrap();
+        wire["nextAfterScheduleId"] = json!(continuation);
+        *listed = serde_json::from_value(wire).unwrap();
+        reply
+    };
+    let two = || {
+        vec![
+            listed_schedule(OTHER, "provider/a"),
+            listed_schedule(next, "provider/a"),
+        ]
+    };
+
+    // Act and assert: a continuation that repeats or rewinds the page is refused at the link.
+    let ahead = page(two(), Some(next));
+    assert_eq!(dispatch_command(request.clone(), ahead.clone()), Ok(ahead));
+    for (schedules, continuation) in [
+        (vec![listed_schedule(OTHER, "provider/a")], SCHEDULE),
+        (vec![], SCHEDULE),
+        (two(), OTHER),
+    ] {
+        assert_eq!(
+            dispatch_command(request.clone(), page(schedules, Some(continuation))),
+            refused(ScheduleReplyMismatch::AnswerDoesNotFit),
+            "continuation {continuation}"
+        );
+    }
+}
+
+#[test]
 fn a_command_for_another_organization_never_reaches_its_route() {
     let routed = AtomicBool::new(false);
     let request = disable();
@@ -262,228 +291,4 @@ fn a_command_for_another_organization_never_reaches_its_route() {
         Err(CorrelatedDispatchError::TargetMismatch)
     ));
     assert!(!routed.load(Ordering::SeqCst));
-}
-
-fn start_wire() -> Value {
-    json!({
-        "runId": RUN, "scheduleId": SCHEDULE, "attempt": 0, "dueAt": "2030-01-01T10:00:00Z",
-        "machineId": MACHINE, "sessionId": "provider/session-1",
-        "frozenInstruction": "summarise yesterday's merges", "openIfUnloaded": true,
-    })
-}
-
-#[test]
-fn a_run_start_always_opens_an_unloaded_session_and_refuses_unknown_fields() {
-    let start: StartScheduleRun = serde_json::from_value(start_wire()).unwrap();
-    assert_eq!(serde_json::to_value(&start).unwrap(), start_wire());
-    let target: ScheduleRunTarget =
-        serde_json::from_value(json!({"organizationId": ORGANIZATION, "machineId": MACHINE}))
-            .unwrap();
-    assert!(start.is_addressed_to(&target));
-
-    let mut stays_closed = start_wire();
-    stays_closed["openIfUnloaded"] = json!(false);
-    let mut silent = start_wire();
-    silent.as_object_mut().unwrap().remove("openIfUnloaded");
-    let mut extra = start_wire();
-    extra["deliverNow"] = json!(true);
-    let mut fifth_try = start_wire();
-    fifth_try["attempt"] = json!(4);
-    for refused in [stays_closed, silent, extra, fifth_try] {
-        assert!(
-            serde_json::from_value::<StartScheduleRun>(refused.clone()).is_err(),
-            "{refused}"
-        );
-    }
-
-    let schema = serde_json::to_value(schemars::schema_for!(StartScheduleRun)).unwrap();
-    let validator = jsonschema::validator_for(&schema).unwrap();
-    assert!(validator.is_valid(&start_wire()));
-    let mut closed = start_wire();
-    closed["openIfUnloaded"] = json!(false);
-    assert!(!validator.is_valid(&closed));
-}
-
-#[test]
-fn a_run_start_receipt_is_accepted_only_for_its_own_run_and_try() {
-    let start: StartScheduleRun = serde_json::from_value(start_wire()).unwrap();
-    let context = StartScheduleRunRpc::reply_context(&start);
-    let receipt = |run: &str, attempt: u8| -> StartScheduleRunReceipt {
-        serde_json::from_value(json!({"runId": run, "attempt": attempt})).unwrap()
-    };
-    assert_eq!(
-        StartScheduleRunRpc::check_reply(context.clone(), receipt(RUN, 0)),
-        Ok(receipt(RUN, 0))
-    );
-    assert_eq!(
-        StartScheduleRunRpc::check_reply(context.clone(), receipt(RUN, 1)),
-        Err(ScheduleReplyMismatch::OtherRun)
-    );
-    assert_eq!(
-        StartScheduleRunRpc::check_reply(context, receipt(OTHER, 0)),
-        Err(ScheduleReplyMismatch::OtherRun)
-    );
-}
-
-#[test]
-fn every_run_outcome_round_trips_and_a_report_is_answered_only_for_its_try() {
-    let outcomes = [
-        json!({"kind": "turnAccepted", "acceptedAt": "2030-01-01T10:00:05Z"}),
-        json!({"kind": "startFailed", "reason": "sessionBusy"}),
-        json!({"kind": "turnFinished"}),
-        json!({"kind": "turnFailed", "summary": "the model refused"}),
-    ];
-    for outcome in outcomes {
-        let wire = json!({"runId": RUN, "attempt": 2, "outcome": outcome});
-        let report: ReportScheduleRunOutcome = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&report).unwrap(), wire);
-        let mut extra = outcome.clone();
-        extra["retryAt"] = json!("2030-01-01T10:05:00Z");
-        assert!(serde_json::from_value::<ScheduleRunOutcome>(extra).is_err());
-    }
-    assert!(
-        serde_json::from_value::<ScheduleRunOutcome>(json!({"kind": "turnFailed", "summary": ""}))
-            .is_err()
-    );
-
-    let report: ReportScheduleRunOutcome = serde_json::from_value(
-        json!({"runId": RUN, "attempt": 2, "outcome": {"kind": "turnFinished"}}),
-    )
-    .unwrap();
-    let context = ReportScheduleRunOutcomeRpc::reply_context(&report);
-    let reply = |attempt: u8| ScheduleRunReportReply {
-        run_id: report.run_id.clone(),
-        attempt: serde_json::from_value(json!(attempt)).unwrap(),
-        report_kind: ScheduleRunReportKind::TurnFinished,
-        result: ScheduleRunReportResult::Recorded {},
-    };
-    assert_eq!(
-        ReportScheduleRunOutcomeRpc::check_reply(context.clone(), reply(2)),
-        Ok(reply(2))
-    );
-    assert_eq!(
-        ReportScheduleRunOutcomeRpc::check_reply(context, reply(3)),
-        Err(ScheduleReplyMismatch::OtherRun)
-    );
-    assert!(
-        serde_json::from_value::<ScheduleRunReportReply>(json!({
-            "runId": RUN, "attempt": 2, "reportKind": "turnFinished",
-            "result": {"kind": "recorded", "note": "x"},
-        }))
-        .is_err()
-    );
-    assert!(
-        serde_json::from_value::<ScheduleRunReportReply>(json!({
-            "runId": RUN, "attempt": 2, "result": {"kind": "recorded"},
-        }))
-        .is_err(),
-        "an acknowledgement always names which report it is for"
-    );
-}
-
-#[test]
-fn an_acknowledgement_for_one_report_never_answers_another_report_of_the_same_try() {
-    // Arrange: the Mac reported the turn accepted, then reports it finished, for one try.
-    let finished: ReportScheduleRunOutcome = serde_json::from_value(
-        json!({"runId": RUN, "attempt": 1, "outcome": {"kind": "turnFinished"}}),
-    )
-    .unwrap();
-    let acknowledgement = |kind: &str, result: &str| -> ScheduleRunReportReply {
-        serde_json::from_value(json!({
-            "runId": RUN, "attempt": 1, "reportKind": kind, "result": {"kind": result},
-        }))
-        .unwrap()
-    };
-
-    // Act
-    let context = || ReportScheduleRunOutcomeRpc::reply_context(&finished);
-    let for_acceptance = ReportScheduleRunOutcomeRpc::check_reply(
-        context(),
-        acknowledgement("turnAccepted", "alreadyRecorded"),
-    );
-    let for_finish = ReportScheduleRunOutcomeRpc::check_reply(
-        context(),
-        acknowledgement("turnFinished", "alreadyRecorded"),
-    );
-
-    // Assert: only the finish's own acknowledgement settles the finish report.
-    assert_eq!(for_acceptance, Err(ScheduleReplyMismatch::OtherReport));
-    assert_eq!(
-        for_finish,
-        Ok(acknowledgement("turnFinished", "alreadyRecorded"))
-    );
-    for (outcome, kind) in [
-        (
-            json!({"kind": "turnAccepted", "acceptedAt": "2030-01-01T10:00:05Z"}),
-            ScheduleRunReportKind::TurnAccepted,
-        ),
-        (
-            json!({"kind": "startFailed", "reason": "macOffline"}),
-            ScheduleRunReportKind::StartFailed,
-        ),
-        (
-            json!({"kind": "turnFinished"}),
-            ScheduleRunReportKind::TurnFinished,
-        ),
-        (
-            json!({"kind": "turnFailed", "summary": "the model refused"}),
-            ScheduleRunReportKind::TurnFailed,
-        ),
-    ] {
-        let decoded: ScheduleRunOutcome = serde_json::from_value(outcome).unwrap();
-        assert_eq!(decoded.kind(), kind);
-    }
-}
-
-fn this_mac(machine: &str) -> ScheduleRunTarget {
-    serde_json::from_value(json!({"organizationId": ORGANIZATION, "machineId": machine})).unwrap()
-}
-
-#[test]
-fn a_start_for_a_session_on_another_mac_never_reaches_the_handler() {
-    // Arrange: Mac A takes starts; one envelope to Mac A carries a start for Mac B's session.
-    let mac_a = this_mac(MACHINE);
-    let own: StartScheduleRun = serde_json::from_value(start_wire()).unwrap();
-    let mut wire_for_b = start_wire();
-    wire_for_b["machineId"] = json!(OTHER_MACHINE);
-    let for_b: StartScheduleRun = serde_json::from_value(wire_for_b).unwrap();
-    let receipt: StartScheduleRunReceipt =
-        serde_json::from_value(json!({"runId": RUN, "attempt": 0})).unwrap();
-    let take = |start: StartScheduleRun, target: ScheduleRunTarget| {
-        let handled = AtomicBool::new(false);
-        let outcome = ready(dispatch_start_schedule_run(
-            &mac_a,
-            Envelope {
-                target,
-                body: start,
-            },
-            |_| async {
-                handled.store(true, Ordering::SeqCst);
-                receipt.clone()
-            },
-        ));
-        (outcome, handled.load(Ordering::SeqCst))
-    };
-
-    // Act
-    let (taken, own_handled) = take(own.clone(), mac_a.clone());
-    let (crossed, crossed_handled) = take(for_b, mac_a.clone());
-    let (elsewhere, elsewhere_handled) = take(own, this_mac(OTHER_MACHINE));
-
-    // Assert: only a start for this Mac's own session is handled.
-    assert_eq!(
-        taken,
-        Ok(Envelope {
-            target: mac_a,
-            body: receipt.clone()
-        })
-    );
-    assert!(own_handled);
-    assert_eq!(crossed, Err(StartDispatchRefusal::AddressedToAnotherMac));
-    assert!(
-        !crossed_handled,
-        "the handler never sees another Mac's start"
-    );
-    assert_eq!(elsewhere, Err(StartDispatchRefusal::TargetMismatch));
-    assert!(!elsewhere_handled);
 }

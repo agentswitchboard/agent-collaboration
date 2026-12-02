@@ -76,8 +76,8 @@ pub enum ScheduleAnswer {
 impl ScheduleAnswer {
     /// Whether this answer can answer the request the subject names: the same operation kind,
     /// the request's operation id, every schedule or run the request named, a lifecycle state
-    /// the change can leave, a page that echoes the page asked for and holds no more than its
-    /// limit, and every listed item inside the request's filters.
+    /// the change can leave, a page that echoes the page asked for, holds no more than its
+    /// limit and continues forward, and every listed item inside the request's filters.
     #[must_use]
     pub fn answers(&self, subject: &ScheduleRequestSubject) -> bool {
         use ScheduleLifecycleState as State;
@@ -85,7 +85,7 @@ impl ScheduleAnswer {
         let schedule = |id: &AutomationId| subject.schedule_id.as_ref() == Some(id);
         let kind = |expected: ScheduleOperationKind| subject.kind == expected;
         let changed = |expected, operation_id: &OperationId, view: &ScheduleSummaryView| {
-            kind(expected) && operation(operation_id) && schedule(&view.schedule_id)
+            kind(expected) && operation(operation_id) && schedule(view.schedule_id())
         };
         let within = |limit: &SchedulePageLimit, count: usize| count <= usize::from(limit.get());
         match self {
@@ -97,13 +97,13 @@ impl ScheduleAnswer {
             } => {
                 kind(ScheduleOperationKind::Create)
                     && operation(operation_id)
-                    && created.state == State::Active
+                    && created.state() == State::Active
             }
             Self::Listed {
                 limit,
                 after_schedule_id,
                 schedules,
-                ..
+                next_after_schedule_id,
             } => {
                 let Some(ScheduleListPage::Schedules {
                     limit: asked_limit,
@@ -118,7 +118,12 @@ impl ScheduleAnswer {
                     && within(limit, schedules.len())
                     && schedules
                         .iter()
-                        .all(|listed| after_schedule_id.as_ref() != Some(&listed.schedule_id))
+                        .all(|listed| after_schedule_id.as_ref() != Some(listed.schedule_id()))
+                    && continues_forward(
+                        after_schedule_id.as_ref(),
+                        schedules.iter().map(ScheduleSummaryView::schedule_id),
+                        next_after_schedule_id.as_ref(),
+                    )
                     && subject
                         .list_filter
                         .as_ref()
@@ -126,7 +131,7 @@ impl ScheduleAnswer {
             }
             Self::Shown {
                 schedule: shown, ..
-            } => kind(ScheduleOperationKind::Show) && schedule(&shown.schedule_id),
+            } => kind(ScheduleOperationKind::Show) && schedule(shown.schedule_id()),
             Self::InstructionUpdated {
                 operation_id,
                 schedule,
@@ -144,14 +149,14 @@ impl ScheduleAnswer {
                 schedule,
             } => {
                 changed(ScheduleOperationKind::Disable, operation_id, schedule)
-                    && schedule.state == State::Disabled
+                    && schedule.state() == State::Disabled
             }
             Self::Enabled {
                 operation_id,
                 schedule,
             } => {
                 changed(ScheduleOperationKind::Enable, operation_id, schedule)
-                    && match schedule.state {
+                    && match schedule.state() {
                         State::Active | State::Finished => true,
                         State::Disabled => false,
                     }
@@ -160,7 +165,7 @@ impl ScheduleAnswer {
                 limit,
                 after_run_id,
                 runs,
-                ..
+                next_after_run_id,
             } => {
                 let Some(ScheduleListPage::Runs {
                     limit: asked_limit,
@@ -173,6 +178,11 @@ impl ScheduleAnswer {
                     && asked_after == after_run_id
                     && asked_limit == limit
                     && within(limit, runs.len())
+                    && continues_forward(
+                        after_run_id.as_ref(),
+                        runs.iter().map(ScheduleRunSummaryView::run_id),
+                        next_after_run_id.as_ref(),
+                    )
                     && subject.run_filter.as_ref().is_some_and(|filter| {
                         runs.iter().all(|run| {
                             filter.admits(run)
@@ -190,6 +200,21 @@ impl ScheduleAnswer {
             }
         }
     }
+}
+
+/// Whether a page's continuation moves forward: it is never the cursor the page continued
+/// from (the same page again, empty or not), and never an item before the page's last (part
+/// of this page again). An empty page may still name a later cursor; the last item may be it.
+fn continues_forward<'page, Cursor: PartialEq + 'page>(
+    after: Option<&Cursor>,
+    items: impl ExactSizeIterator<Item = &'page Cursor>,
+    next: Option<&Cursor>,
+) -> bool {
+    let Some(next) = next else {
+        return true;
+    };
+    let before_last = items.len().saturating_sub(1);
+    after != Some(next) && items.take(before_last).all(|listed| listed != next)
 }
 
 /// A schedule operation's outcome: its closed answer or its actionable error.
