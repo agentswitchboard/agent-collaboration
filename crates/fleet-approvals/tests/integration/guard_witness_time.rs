@@ -6,7 +6,10 @@
 //! clock, a read or a refused command that only the guard under test handles.
 use approval_request_protocol::RaiseReply;
 use central_storage::{CorruptReason, SafeInteger, SqlValue, StoreFailure};
-use fleet_approvals::{ApprovalApplyFailure, ApprovalApplyingTime, ApprovalHolderAdmission};
+use fleet_approvals::{
+    ActorApprovalSessionFacts, ApprovalApplyFailure, ApprovalApplyingStore, ApprovalApplyingTime,
+    ApprovalHolderAdmission,
+};
 use fleet_runtime_ports::Clock;
 
 use super::{
@@ -14,6 +17,7 @@ use super::{
     approval_store_cases::{first_holder, raise_and_commit, register},
     fixtures::{HOUR, key, provider, session},
     native_approval_store::{NativeApprovalStoreFixture, ReadCellFault},
+    tampered_loan::TamperedLoan,
 };
 
 const FLOOR: &str = include_str!("../../src/queries/read_approval_applying_time.sql");
@@ -134,6 +138,48 @@ async fn an_owed_ending_observed_before_its_cutoff_is_corrupt() {
     assert!(
         corrupt_column(&recovered, "approval_requests.owed_cutoff"),
         "an owed ending observed before its cutoff was accepted: {recovered:?}"
+    );
+}
+
+#[tokio::test]
+async fn two_latest_owed_cutoff_rows_are_corrupt() {
+    // Arrange: an owed timeout past its cutoff, whose observation returns its row twice.
+    let (fixture, holder, _, _, _) = waiting_approval("Two latest owed").await;
+    let admission = ApprovalHolderAdmission::for_fixture_scope(&holder);
+    fixture.clock.set_millis(HOUR);
+    let (recovered, _) = fixture
+        .apply(None, async |store| {
+            store.recover_owed_approval_endings(&admission).await
+        })
+        .await;
+    assert_eq!(recovered.unwrap().ending_offers.len(), 1);
+    fixture.clock.set_millis(HOUR + RETENTION_MILLIS + 1);
+
+    // Act
+    let (observed, _) = fixture
+        .apply_on_loan(None, async |loan, commit, ids| {
+            let mut tampered = TamperedLoan::new(loan).repeating_last_row(LATEST_OWED, 0);
+            let mut store = ApprovalApplyingStore::new(
+                &commit,
+                &mut tampered,
+                &ActorApprovalSessionFacts,
+                &fixture.clock,
+                ids,
+            );
+            let recovered = store
+                .recover_owed_approval_endings(&admission)
+                .await
+                .map(|_| ());
+            drop(store.finish_effects());
+            Ok(recovered)
+        })
+        .await;
+
+    // Assert
+    let observed = observed.and_then(|(_, recovered)| recovered);
+    assert!(
+        corrupt_column(&observed, "approval_requests.owed_cutoff"),
+        "two latest owed cutoff rows were accepted: {observed:?}"
     );
 }
 

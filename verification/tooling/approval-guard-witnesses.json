@@ -3215,6 +3215,16 @@
       "title": "cutoff observation persists minimum",
       "removals": [
         {
+          "site": "more than one latest owed cutoff row is corrupt",
+          "file": "crates/fleet-approvals/src/approval_lookup.rs",
+          "find": "        _ => return Err(corrupt(\"approval_requests.owed_cutoff\")),\n    }\n    Ok(())",
+          "replace": "        _ => {}\n    }\n    Ok(())",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_time::two_latest_owed_cutoff_rows_are_corrupt",
+          "expectedFailureSignal": "two latest owed cutoff rows were accepted"
+        },
+        {
           "site": "past cutoff persists the floor",
           "file": "crates/fleet-approvals/src/approval_lookup.rs",
           "find": "            ApprovalApplyingTime::read(\n                transaction,\n                SyncTime::from_unix_millis(cutoff.timestamp_millis()),\n            )\n            .await?\n            .persist(transaction)\n            .await?;\n",
