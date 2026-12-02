@@ -215,6 +215,54 @@ test("Sol probe: a build directory reached through a symlink is refused before a
   }
 });
 
+test("Sol probe: a repository whose own target is a symlink protects the directory it names", (context) => {
+  // Arrange: the repository's `target` is a symlink to an external directory holding `debug`;
+  // one case is a dangling symlink into the live target, naming a directory not yet made.
+  const links = temporaryDirectory(context, "guard-witness-links-");
+  const cases: [string, (repository: string, realTarget: string) => string, RegExp][] = [
+    ["the real target", (_, realTarget) => realTarget, /is or contains the live/],
+    [
+      "the real target/debug",
+      (_, realTarget) => join(realTarget, "debug"),
+      /inside the live .*debug/,
+    ],
+    [
+      "the repository's target/debug",
+      (repository) => join(repository, "target/debug"),
+      /inside the live .*debug/,
+    ],
+    [
+      "a dangling symlink into the live target",
+      (repository) => {
+        const link = join(links, "dangling");
+        symlinkSync(join(repository, "target/not-built-yet"), link);
+        return link;
+      },
+      /inside the live .*but outside the scratch root/,
+    ],
+  ];
+
+  for (const [name, requested, refusal] of cases) {
+    const realTarget = temporaryDirectory(context, "guard-witness-real-target-");
+    mkdirSync(join(realTarget, "debug"));
+    let target = "";
+    const run = oneGuardRun(context, (repository) => {
+      symlinkSync(realTarget, join(repository, "target"));
+      target = requested(repository, realTarget);
+      return { targetDirectory: target };
+    });
+
+    // Act
+    const refused = () => run.run();
+
+    // Assert
+    assert.throws(refused, refusal, name);
+    assert.equal(run.calls.length, 0, name);
+    assert.equal(existsSync(join(realTarget, "guard-witness")), false, name);
+    assert.equal(existsSync(join(realTarget, "not-built-yet")), false, name);
+  }
+});
+
 test("a second run refuses while a live run holds the scratch lock, and a dead holder is reclaimed", (context) => {
   // Arrange
   const held = oneGuardRun(context);

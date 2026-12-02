@@ -226,15 +226,19 @@ export function scratchTargetDirectory(
 ): string {
   const root = canonicalizePath(scratchRoot);
   const target = canonicalizePath(requested ?? join(root, "target"));
-  const liveTarget = join(canonicalizePath(repositoryRoot), "target");
-  const liveDebug = join(liveTarget, "debug");
+  // The repository's `target` entry may itself be a symlink: check both the entry and the
+  // directory it resolves to, and resolve `debug` and the worktree the same way.
+  const liveTargetEntry = join(canonicalizePath(repositoryRoot), "target");
+  const liveTarget = canonicalizePath(liveTargetEntry);
+  const liveDebug = canonicalizePath(join(liveTarget, "debug"));
+  const worktree = canonicalizePath(join(root, "worktree"));
   const refusal = (reason: string) => new Error(`refusing build directory ${target}: ${reason}`);
-  if (contains(target, liveTarget)) throw refusal(`it is or contains the live ${liveTarget}`);
+  if (contains(target, liveTarget) || contains(target, liveTargetEntry))
+    throw refusal(`it is or contains the live ${liveTarget}`);
   if (contains(liveDebug, target)) throw refusal(`it is inside the live ${liveDebug}`);
   if (contains(liveTarget, target) && (!contains(root, target) || target === root))
     throw refusal(`it is inside the live ${liveTarget} but outside the scratch root ${root}`);
-  if (contains(join(root, "worktree"), target))
-    throw refusal(`it is inside the scratch worktree ${join(root, "worktree")}`);
+  if (contains(worktree, target)) throw refusal(`it is inside the scratch worktree ${worktree}`);
   const enclosing = enclosingScratch(target);
   if (enclosing !== undefined && enclosing !== root)
     throw refusal(`it is inside another guard witness scratch root or worktree ${enclosing}`);
