@@ -1,5 +1,36 @@
-use super::{FinishReason, WakeState};
+use super::{ExpiryRule, FinishReason, WakeState};
 use serde_json::json;
+
+#[test]
+fn an_expiry_keeps_its_closed_shape_and_refuses_any_other_field() {
+    let at = "2030-01-01T00:05:00Z".parse().unwrap();
+    for (rule, wire) in [
+        (ExpiryRule::None, json!({"kind": "none"})),
+        (
+            ExpiryRule::At { at },
+            json!({"kind": "at", "at": "2030-01-01T00:05:00Z"}),
+        ),
+        (
+            ExpiryRule::After { seconds: 600 },
+            json!({"kind": "after", "seconds": 600}),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(&rule).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<ExpiryRule>(wire).unwrap(), rule);
+    }
+    for refused in [
+        json!({"kind": "none", "markDelivered": true}),
+        json!({"kind": "none", "at": "2030-01-01T00:05:00Z"}),
+        json!({"kind": "after", "seconds": 600, "extra": 1}),
+        json!({"kind": "never"}),
+        json!("none"),
+    ] {
+        assert!(
+            serde_json::from_value::<ExpiryRule>(refused.clone()).is_err(),
+            "{refused} must be refused"
+        );
+    }
+}
 
 #[test]
 fn a_finished_wake_carries_its_reason_on_a_closed_tag() {

@@ -86,7 +86,8 @@ pub enum DeliveryState {
 }
 
 impl DeliveryState {
-    /// What the wake machine learns about this delivery.
+    /// What the wake machine learns about this delivery. A discard after a lost hand-off keeps
+    /// saying the session may have the message, so a later cancel never calls it undelivered.
     #[must_use]
     pub fn wake_view(&self) -> DeliveryView {
         match self {
@@ -94,9 +95,14 @@ impl DeliveryState {
             Self::Dispatching { .. } => DeliveryView::Dispatching,
             Self::Uncertain { .. } => DeliveryView::Uncertain,
             Self::Accepted { .. } => DeliveryView::Accepted,
-            Self::Failed { .. } | Self::Retired { .. } | Self::Discarded { .. } => {
-                DeliveryView::NotDelivered
-            }
+            Self::Discarded {
+                possibly_delivered: true,
+            } => DeliveryView::DiscardedPossiblyDelivered,
+            Self::Failed { .. }
+            | Self::Retired { .. }
+            | Self::Discarded {
+                possibly_delivered: false,
+            } => DeliveryView::NotDelivered,
         }
     }
 }
@@ -469,3 +475,7 @@ mod tests;
 #[cfg(test)]
 #[path = "s4a_delivery_machine_property_test.rs"]
 mod property_tests;
+
+#[cfg(test)]
+#[path = "s4a_delivery_wire_alignment_test.rs"]
+mod wire_alignment_tests;

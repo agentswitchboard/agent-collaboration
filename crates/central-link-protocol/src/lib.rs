@@ -23,6 +23,7 @@ pub mod session_lifecycle_rpc;
 mod socket_direct_mail;
 mod socket_mac_call_capabilities;
 mod typed_call_correlations;
+pub mod wake_rpc;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use link_typed_calls::test_calls;

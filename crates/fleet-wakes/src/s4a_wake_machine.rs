@@ -112,6 +112,8 @@ pub enum DeliveryReport {
     /// The session already accepted it; it stays with the session.
     Accepted,
     NotDelivered,
+    /// It was discarded after a hand-off whose result was lost: the session may already have it.
+    DiscardedPossiblyDelivered,
 }
 
 /// The answer to pause, resume, cancel and replace.
@@ -405,6 +407,9 @@ fn stop_open_delivery(wake: &mut TrackedWake, effects: &mut Vec<WakeEffect>) -> 
         DeliveryView::Uncertain => DeliveryReport::Uncertain,
         DeliveryView::Accepted => return DeliveryReport::Accepted,
         DeliveryView::NotDelivered => return DeliveryReport::NotDelivered,
+        DeliveryView::DiscardedPossiblyDelivered => {
+            return DeliveryReport::DiscardedPossiblyDelivered;
+        }
     };
     effects.push(WakeEffect::StopDelivery {
         delivery_id: link.delivery_id.clone(),
@@ -420,6 +425,9 @@ fn delivery_report(wake: &TrackedWake) -> DeliveryReport {
         Some(DeliveryView::Uncertain) => DeliveryReport::Uncertain,
         Some(DeliveryView::Accepted) => DeliveryReport::Accepted,
         Some(DeliveryView::NotDelivered) => DeliveryReport::NotDelivered,
+        Some(DeliveryView::DiscardedPossiblyDelivered) => {
+            DeliveryReport::DiscardedPossiblyDelivered
+        }
     }
 }
 
