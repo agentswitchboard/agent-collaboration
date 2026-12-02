@@ -47,6 +47,8 @@ use own_pending_posts::{OwnPostsInRead, own_pending_posts};
 mod board_writes;
 #[path = "link_tool_requests.rs"]
 mod link_tool_requests;
+#[path = "link_tool_notice_cadence.rs"]
+mod notice_cadence;
 #[path = "link_tool_own_posts.rs"]
 mod own_pending_posts;
 
@@ -421,6 +423,9 @@ mod inbox_tests;
 #[cfg(test)]
 #[path = "link_tool_list_test.rs"]
 mod list_tests;
+#[cfg(test)]
+#[path = "link_tool_notice_cadence_test.rs"]
+mod notice_cadence_tests;
 #[cfg(test)]
 #[path = "link_tool_own_posts_test.rs"]
 mod own_posts_tests;

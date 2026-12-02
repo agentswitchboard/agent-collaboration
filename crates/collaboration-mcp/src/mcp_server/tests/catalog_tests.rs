@@ -267,14 +267,15 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer_on_every_endpoint(
 #[test]
 fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     let tools = CollaborationMcpServer::every_endpoint_tools();
-    assert_eq!(tools.len(), 52);
+    assert_eq!(tools.len(), 53);
     let mut names = tools
         .iter()
         .map(|tool| tool.name.as_ref())
         .collect::<Vec<_>>();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 52);
+    assert_eq!(names.len(), 53);
+    assert!(names.contains(&"notice_cadence_set"));
     for board_write in [
         "area_update",
         "area_archive",

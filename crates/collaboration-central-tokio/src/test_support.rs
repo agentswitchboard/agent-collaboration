@@ -31,11 +31,49 @@ pub struct MachineLinkFixture {
     pub enrollment_id: EnrollmentId,
     pub organization_id: OrganizationId,
     pub signin_socket: std::path::PathBuf,
-    signin_link: OrganizationSignInLink,
+    signin_link: Option<OrganizationSignInLink>,
     address: std::net::SocketAddr,
     served: Option<ServedLink>,
     keys: signed::SignInKeys,
+    /// Whether the host serves the fixture's link-call table, kept for a restart.
+    fixture_link_calls: bool,
     _root: tempfile::TempDir,
+}
+
+/// Opens Central's host over the stores under `root`, reopening any organization already on
+/// disk, with the fixture's sign-in trust.
+async fn open_host(
+    root: &std::path::Path,
+    clock: Arc<ManualClock>,
+    keys: &signed::SignInKeys,
+    fixture_link_calls: bool,
+) -> Result<Arc<TokioWorkspaceHost>> {
+    let host = TokioWorkspaceHost::open_with_signin(
+        &root.join("modern"),
+        clock,
+        SignInTrustSettings {
+            issuer: signed::ISSUER.into(),
+            audience: signed::AUDIENCE.into(),
+            admin_audience: signed::ADMIN_AUDIENCE.into(),
+            web_link_audience: signed::WEB_LINK_AUDIENCE.into(),
+            cli_link_audience: signed::CLI_LINK_AUDIENCE.into(),
+            allowed_web_origin: signed::ALLOWED_WEB_ORIGIN.into(),
+            machine_audience: signed::MACHINE_AUDIENCE.into(),
+            public_origin: signed::PUBLIC_ORIGIN.into(),
+            jwks_url: keys.url.clone(),
+            service_id: Some(
+                "019f0000-0000-7000-8000-00000000ce05"
+                    .to_owned()
+                    .try_into()?,
+            ),
+        },
+    )
+    .await?;
+    Ok(Arc::new(if fixture_link_calls {
+        host.with_fixture_link_calls()
+    } else {
+        host
+    }))
 }
 
 /// Start a real Tokio Central using the caller's clock and isolated fixture sign-in.
@@ -77,32 +115,7 @@ async fn open_machine_link_fixture(
         .tempdir()?;
     let now_seconds = clock.utc_now().timestamp();
     let keys = signed::SignInKeys::start().await?;
-    let host = TokioWorkspaceHost::open_with_signin(
-        &root.path().join("modern"),
-        clock.clone(),
-        SignInTrustSettings {
-            issuer: signed::ISSUER.into(),
-            audience: signed::AUDIENCE.into(),
-            admin_audience: signed::ADMIN_AUDIENCE.into(),
-            web_link_audience: signed::WEB_LINK_AUDIENCE.into(),
-            cli_link_audience: signed::CLI_LINK_AUDIENCE.into(),
-            allowed_web_origin: signed::ALLOWED_WEB_ORIGIN.into(),
-            machine_audience: signed::MACHINE_AUDIENCE.into(),
-            public_origin: signed::PUBLIC_ORIGIN.into(),
-            jwks_url: keys.url.clone(),
-            service_id: Some(
-                "019f0000-0000-7000-8000-00000000ce05"
-                    .to_owned()
-                    .try_into()?,
-            ),
-        },
-    )
-    .await?;
-    let host = Arc::new(if fixture_link_calls {
-        host.with_fixture_link_calls()
-    } else {
-        host
-    });
+    let host = open_host(root.path(), clock.clone(), &keys, fixture_link_calls).await?;
     let organization: OrganizationId = signed::ORGANIZATION.to_owned().try_into()?;
     let runtime = host.central(&organization).await?;
     runtime
@@ -138,10 +151,11 @@ async fn open_machine_link_fixture(
         enrollment_id,
         organization_id: organization,
         signin_socket,
-        signin_link,
+        signin_link: Some(signin_link),
         address,
         served: Some(served),
         keys,
+        fixture_link_calls,
         _root: root,
     })
 }
@@ -228,12 +242,44 @@ impl MachineLinkFixture {
         Ok(())
     }
 
+    /// Restarts Central from disk, as a process restart would: the machine link and the private
+    /// sign-in listener stop, the host closes its runtime and every store, and a new host opens
+    /// over the same SQLite files and serves the link again at the same address. Nothing held
+    /// in the old host's memory survives.
+    pub async fn restart_host(&mut self) -> Result<()> {
+        if let Some(served) = self.served.take() {
+            served.stop().await?;
+        }
+        if let Some(signin) = self.signin_link.take() {
+            signin.shutdown().await?;
+        }
+        self.host.close().await;
+        let host = open_host(
+            self._root.path(),
+            self.clock.clone(),
+            &self.keys,
+            self.fixture_link_calls,
+        )
+        .await?;
+        self.signin_link = Some(OrganizationSignInLink::start(
+            host.clone(),
+            &self.signin_socket,
+        )?);
+        let listener = tokio::net::TcpListener::bind(self.address).await?;
+        self.served = Some(ServedLink::serve(host.clone(), listener));
+        self.host = host;
+        Ok(())
+    }
+
     pub async fn close(mut self) -> Result<()> {
         let serving = match self.served.take() {
             Some(served) => served.stop().await,
             None => Ok(()),
         };
-        let signin = self.signin_link.shutdown().await;
+        let signin = match self.signin_link.take() {
+            Some(signin) => signin.shutdown().await,
+            None => Ok(()),
+        };
         self.host.close().await;
         let keys = self.keys.shutdown().await;
         serving?;

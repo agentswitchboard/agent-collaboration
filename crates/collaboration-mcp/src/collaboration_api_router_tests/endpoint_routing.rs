@@ -54,13 +54,18 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
 
     // Assert
     assert_eq!(session.len(), 21, "{session:?}");
-    assert_eq!(coordination.len(), 3, "{coordination:?}");
+    assert_eq!(coordination.len(), 4, "{coordination:?}");
     assert_eq!(workspace.len(), 28, "{workspace:?}");
     assert_eq!(
         coordination,
-        ["message_inbox", "message_send", "message_status"]
-            .map(str::to_owned)
-            .into(),
+        [
+            "message_inbox",
+            "message_send",
+            "message_status",
+            "notice_cadence_set"
+        ]
+        .map(str::to_owned)
+        .into(),
     );
     assert!(session.is_disjoint(&coordination));
     assert!(session.is_disjoint(&workspace));
@@ -108,6 +113,8 @@ async fn a_tool_called_on_another_group_s_endpoint_is_an_unknown_tool() {
         (McpEndpoint::Session, "message_send"),
         (McpEndpoint::Workspace, "endpoints_list"),
         (McpEndpoint::Coordination, "request_status"),
+        (McpEndpoint::Session, "notice_cadence_set"),
+        (McpEndpoint::Workspace, "notice_cadence_set"),
     ]
     .into_iter()
     .chain(board_writes.into_iter().flat_map(|tool| {

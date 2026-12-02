@@ -15,10 +15,7 @@ use switchboard_message_custody::{
     recipient_inbox::RecipientInbox,
 };
 use tokio::sync::mpsc;
-use workspace_model::{
-    Caller, ChangePosition, Timestamp,
-    central_mail::{MessageBody, MessageRecord},
-};
+use workspace_model::{Caller, ChangePosition, Timestamp, central_mail::MessageRecord};
 
 use super::{
     batch_limits::limits_fixture,
@@ -67,7 +64,7 @@ async fn offline_inbox_retention_prunes_only_healthy_confirmed_rows() {
         MessageRecord::queued_central(
             id.parse().unwrap(),
             session.clone(),
-            MessageBody::Notice { items: Vec::new() },
+            super::board_notice_fixtures::board_notice_body(),
             Timestamp::from_timestamp_millis(arrived_ms).unwrap(),
         )
     };

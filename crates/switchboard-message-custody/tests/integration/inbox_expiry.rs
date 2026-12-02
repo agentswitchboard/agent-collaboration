@@ -203,7 +203,7 @@ async fn system_notices_and_outcomes_are_saved_with_null_expiry() {
     for (key, body) in [
         (
             "019f0000-0000-7000-8000-000000000c42",
-            MessageBody::Notice { items: Vec::new() },
+            super::board_notice_fixtures::board_notice_body(),
         ),
         (
             "019f0000-0000-7000-8000-000000000c43",

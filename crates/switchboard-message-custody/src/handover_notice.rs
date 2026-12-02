@@ -6,8 +6,10 @@ use router_clock::{ClockInstant, RuntimeClock};
 #[cfg(debug_assertions)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{future::Future, pin::Pin, sync::Arc};
+use switchboard_machine_core_store::BoardNoticeHandoffRow;
 pub use switchboard_machine_core_store::NoticeAttemptId;
 use tokio::sync::watch;
+use workspace_ids::WorkspaceId;
 pub use workspace_ids::{MachineId, MessageId, SessionRef};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,13 +87,27 @@ impl Default for NoticeAuthority {
     }
 }
 
-/// One durable claim for one session. The notice derives only from its count.
+/// What a claimed notice writes into its session.
+enum NoticeContents {
+    /// Direct messages waiting in the inbox; the notice names only their count.
+    WaitingMessages(Vec<MessageId>),
+    /// Board notices Central wrote at the session's cadence; the notice names how many board
+    /// changes they carry and in which workspaces.
+    BoardChanges {
+        notices: Vec<MessageId>,
+        changes: usize,
+        workspaces: Vec<WorkspaceId>,
+    },
+}
+
+/// One durable claim for one session.
 pub struct ClaimedNotice {
     target: SessionRef,
     attempt: NoticeAttemptId,
-    messages: Vec<MessageId>,
+    contents: NoticeContents,
     not_after: ClockInstant,
-    expires_at: workspace_model::Timestamp,
+    /// A direct message's delivery cutoff. A board notice has none.
+    expires_at: Option<workspace_model::Timestamp>,
     authority: Arc<NoticeAuthority>,
 }
 
@@ -110,9 +126,45 @@ impl ClaimedNotice {
         Ok(Self {
             target,
             attempt,
-            messages,
+            contents: NoticeContents::WaitingMessages(messages),
             not_after,
-            expires_at,
+            expires_at: Some(expires_at),
+            authority,
+        })
+    }
+
+    /// A claim that tells its session about the board notices claimed for it, as one notice.
+    /// A board notice without changes is not a notice: Central never writes one, so a claim
+    /// holding one is refused rather than told as activity that has no changes behind it.
+    pub fn board(
+        target: SessionRef,
+        attempt: NoticeAttemptId,
+        notices: &[BoardNoticeHandoffRow],
+        not_after: ClockInstant,
+        authority: Arc<NoticeAuthority>,
+    ) -> Result<Self, EmptyNoticeClaim> {
+        if notices.is_empty() || notices.iter().any(|notice| notice.items.is_empty()) {
+            return Err(EmptyNoticeClaim);
+        }
+        let mut workspaces: Vec<WorkspaceId> = Vec::new();
+        for item in notices.iter().flat_map(|notice| &notice.items) {
+            if !workspaces.contains(&item.workspace_id) {
+                workspaces.push(item.workspace_id.clone());
+            }
+        }
+        Ok(Self {
+            target,
+            attempt,
+            contents: NoticeContents::BoardChanges {
+                notices: notices
+                    .iter()
+                    .map(|notice| notice.message_id.clone())
+                    .collect(),
+                changes: notices.iter().map(|notice| notice.items.len()).sum(),
+                workspaces,
+            },
+            not_after,
+            expires_at: None,
             authority,
         })
     }
@@ -125,14 +177,35 @@ impl ClaimedNotice {
         self.attempt
     }
 
+    /// How many inbox messages the claim covers.
     pub fn count(&self) -> usize {
-        self.messages.len()
+        match &self.contents {
+            NoticeContents::WaitingMessages(messages) => messages.len(),
+            NoticeContents::BoardChanges { notices, .. } => notices.len(),
+        }
+    }
+
+    /// The board notices this claim covers, when it is a board notice.
+    pub fn board_notices(&self) -> &[MessageId] {
+        match &self.contents {
+            NoticeContents::BoardChanges { notices, .. } => notices,
+            NoticeContents::WaitingMessages(_) => &[],
+        }
     }
 
     pub fn text(&self) -> String {
-        let count = self.count();
-        let noun = if count == 1 { "message" } else { "messages" };
-        format!("You have {count} new {noun}. Read them with message_inbox.")
+        match &self.contents {
+            NoticeContents::WaitingMessages(messages) => {
+                let count = messages.len();
+                let noun = if count == 1 { "message" } else { "messages" };
+                format!("You have {count} new {noun}. Read them with message_inbox.")
+            }
+            NoticeContents::BoardChanges {
+                changes,
+                workspaces,
+                ..
+            } => board_notice_text(*changes, workspaces),
+        }
     }
 
     pub fn not_after(&self) -> ClockInstant {
@@ -144,7 +217,10 @@ impl ClaimedNotice {
         clock: &dyn RuntimeClock,
         taken_at: workspace_model::Timestamp,
     ) -> bool {
-        clock.monotonic_now() < self.not_after && taken_at < self.expires_at
+        clock.monotonic_now() < self.not_after
+            && self
+                .expires_at
+                .is_none_or(|expires_at| taken_at < expires_at)
     }
 
     /// Run the synchronous writer operation only while the custody unit
@@ -159,3 +235,30 @@ impl ClaimedNotice {
         Some(take())
     }
 }
+
+/// The words a session reads for its board notices: how many changes, where, and the tool that
+/// lists them.
+fn board_notice_text(changes: usize, workspaces: &[WorkspaceId]) -> String {
+    let read = "Read them with inbox_fetch.";
+    let place = match workspaces {
+        [] => String::new(),
+        [workspace] => format!(" in workspace {workspace}"),
+        several => format!(
+            " in workspaces {}",
+            several
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    // A claim always carries at least one change (see `ClaimedNotice::board`).
+    match changes {
+        1 => format!("You have 1 new board change{place}. {read}"),
+        many => format!("You have {many} new board changes{place}. {read}"),
+    }
+}
+
+#[cfg(test)]
+#[path = "handover_notice_test.rs"]
+mod tests;

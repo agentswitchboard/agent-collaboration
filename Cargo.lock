@@ -1035,6 +1035,7 @@ dependencies = [
  "central-link-protocol",
  "schemars 1.2.2",
  "serde",
+ "serde_json",
  "workspace-ids",
  "workspace-model",
 ]
@@ -1365,6 +1366,7 @@ dependencies = [
  "axum",
  "central-link-client",
  "central-link-protocol",
+ "central-storage",
  "central-tool-port",
  "chrono",
  "claude-code-peer-messaging",
@@ -6208,6 +6210,7 @@ version = "0.1.179"
 dependencies = [
  "base64 0.22.1",
  "central-tool-port",
+ "hegeltest",
  "schemars 1.2.2",
  "serde",
  "serde_json",

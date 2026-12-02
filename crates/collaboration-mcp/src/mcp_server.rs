@@ -46,6 +46,7 @@ mod conversation_tool_results;
 mod interaction_tools;
 mod link_tools;
 mod message_tools;
+mod notice_tools;
 #[cfg(test)]
 #[path = "mcp_server/provider_observation_schema_test.rs"]
 mod provider_observation_schema_test;
@@ -122,7 +123,10 @@ fn endpoint_tool_router(endpoint: McpEndpoint) -> ToolRouter<CollaborationMcpSer
             register_conversation_operation_tools(&mut router);
             router
         }
-        McpEndpoint::Coordination => CollaborationMcpServer::message_tool_router(),
+        McpEndpoint::Coordination => {
+            CollaborationMcpServer::message_tool_router()
+                + CollaborationMcpServer::notice_tool_router()
+        }
         McpEndpoint::Workspace => CollaborationMcpServer::link_tool_router(),
     }
 }

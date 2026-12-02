@@ -27,7 +27,7 @@ use switchboard_message_custody::{
 use tokio::sync::{mpsc, watch};
 
 use super::{
-    FixtureDiscovery, FixtureRefresh, LinkFixture, RecordCustody, start_with_link_fixture,
+    FixtureDiscovery, LinkFixture, RecordCustody, RenewableFixtureRefresh, start_with_link_fixture,
 };
 use crate::{MessageFront, MessageRoots, MessageSystem, MessageSystemEvents, MessageSystemStatus};
 
@@ -36,14 +36,16 @@ pub struct EnrolledFixtureMac {
     root: PathBuf,
     /// The Mac's machine ID and the session named after the fixture.
     pub address: SessionRef,
-    refresh: FixtureRefresh,
+    refresh: RenewableFixtureRefresh,
 }
 
-/// A running fixture Mac: its message system, front and custody events.
+/// A running fixture Mac: its message system, front and custody events, and the refresh source
+/// a journey renews when it runs past the bearer's lifetime.
 pub struct RunningFixtureMac {
     pub system: MessageSystem,
     pub front: MessageFront,
     pub events: mpsc::UnboundedReceiver<CustodyTaskEvent>,
+    pub refresh: RenewableFixtureRefresh,
 }
 
 impl EnrolledFixtureMac {
@@ -94,10 +96,7 @@ impl EnrolledFixtureMac {
         Self {
             root,
             address,
-            refresh: FixtureRefresh {
-                enrollment_id,
-                bearer,
-            },
+            refresh: RenewableFixtureRefresh::new(enrollment_id, bearer),
         }
     }
 
@@ -163,6 +162,7 @@ impl EnrolledFixtureMac {
             system,
             front,
             events: observed,
+            refresh: self.refresh.clone(),
         }
     }
 }

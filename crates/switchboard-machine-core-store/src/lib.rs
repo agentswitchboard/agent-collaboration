@@ -32,6 +32,7 @@ pub use enrollment_row::{
 };
 pub use enrollment_row_store::{EnrollmentRowChange, EnrollmentRowStoreError, EnrollmentRowWrite};
 pub use inbox_store::{
+    BoardNoticeHandoff, BoardNoticeHandoffChange, BoardNoticeHandoffRow, BoardNoticeSettlement,
     DirectHandoff, DirectHandoffChange, DirectHandoffRow, HandoffCommit, HandoffReceiptRejection,
     HandoffReceiptState, InboxDecision, InboxOfferExpiry, InboxReceipt, InboxRefusalReason,
     InboxStore, InboxStoreError, InvalidNoticeAttemptId, MAX_INBOX_DELIVERY_WINDOW_MS,

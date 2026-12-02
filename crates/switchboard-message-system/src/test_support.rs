@@ -26,7 +26,8 @@ mod enrolled_fixture_mac;
 mod fixture_ports;
 pub use enrolled_fixture_mac::{EnrolledFixtureMac, RunningFixtureMac};
 pub use fixture_ports::{
-    EPOCH, FixtureDiscovery, FixtureRefresh, KnownRecipient, RecordCustody, next_flush,
+    EPOCH, FixtureDiscovery, FixtureRefresh, KnownRecipient, RecordCustody,
+    RenewableFixtureRefresh, next_flush,
 };
 
 impl MessageSystemEvents {

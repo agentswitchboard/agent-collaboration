@@ -164,7 +164,13 @@ enum HandoffState {
     Pending,
     Completed,
     NotRequired,
-    Direct { state: DirectHandoff },
+    Direct {
+        state: DirectHandoff,
+    },
+    /// A board notice a writer is taking, or may have taken.
+    BoardNotice {
+        state: inbox_board_notice_handoff::BoardNoticeWrite,
+    },
 }
 
 struct StoredDelivery {
@@ -293,6 +299,11 @@ impl InboxRow {
                 InboxOfferFamily::Direct,
                 true
             ) | (
+                InboxDecision::Accepted,
+                HandoffState::BoardNotice { .. },
+                InboxOfferFamily::System,
+                true
+            ) | (
                 InboxDecision::Refused { .. },
                 HandoffState::NotRequired,
                 InboxOfferFamily::Direct | InboxOfferFamily::System,
@@ -321,9 +332,21 @@ impl InboxRow {
             if message.message_id != header.message_id {
                 return Err(self.fault("message_json.message_id", RowCorruptionReason::KeyMismatch));
             }
-            if !header.state.family.matches_payload(&message.body) {
+            if !header.state.family.matches_payload(&message.body)
+                || inbox_board_notice_handoff::violates_board_notice_row(
+                    header.state.handoff,
+                    &message.body,
+                )
+            {
                 return Err(self.fault(
                     "message_json.body.kind",
+                    RowCorruptionReason::InconsistentState,
+                ));
+            }
+            // Central never writes a board notice without changes; a stored one is damaged.
+            if matches!(&message.body, MessageBody::Notice { items } if items.is_empty()) {
+                return Err(self.fault(
+                    "message_json.body.items",
                     RowCorruptionReason::InconsistentState,
                 ));
             }
@@ -514,6 +537,27 @@ impl InboxStore {
     pub async fn pending_handoffs(
         &mut self,
     ) -> Result<StoreScan<Vec<MessageRecord>>, InboxStoreError> {
+        Ok(self.unfinished_handoff_rows().await?.map_healthy(|rows| {
+            rows.into_iter()
+                .filter(|delivery| {
+                    matches!(
+                        delivery.state.handoff,
+                        HandoffState::Pending
+                            | HandoffState::Direct {
+                                state: DirectHandoff::Waiting | DirectHandoff::NotKnown,
+                            }
+                    )
+                })
+                .filter_map(|delivery| delivery.message)
+                .collect()
+        }))
+    }
+
+    /// Every row whose handover has not completed and that still holds what it owes, in
+    /// arrival order. A row whose state cannot be read is included, so its scan reports it.
+    async fn unfinished_handoff_rows(
+        &mut self,
+    ) -> Result<StoreScan<Vec<StoredDelivery>>, InboxStoreError> {
         let rows = select_inbox_rows!(
             "message_json",
             r#"WHERE CASE WHEN json_valid(delivery_state_json)
@@ -525,24 +569,7 @@ impl InboxStore {
         )
         .fetch_all(&mut self.store.connection)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(InboxRow::decode)
-            .collect::<StoreScan<Vec<_>>>()
-            .map_healthy(|rows| {
-                rows.into_iter()
-                    .filter(|delivery| {
-                        matches!(
-                            delivery.state.handoff,
-                            HandoffState::Pending
-                                | HandoffState::Direct {
-                                    state: DirectHandoff::Waiting | DirectHandoff::NotKnown,
-                                }
-                        )
-                    })
-                    .filter_map(|delivery| delivery.message)
-                    .collect()
-            }))
+        Ok(rows.into_iter().map(InboxRow::decode).collect())
     }
 
     /// Decisions still awaiting confirmation, in first-receipt order.
@@ -715,6 +742,12 @@ fn unexpected(message_id: &MessageId, expected: &'static str) -> InboxStoreError
 
 #[path = "inbox_handoff.rs"]
 mod inbox_handoff;
+
+#[path = "inbox_board_notice_handoff.rs"]
+mod inbox_board_notice_handoff;
+pub use inbox_board_notice_handoff::{
+    BoardNoticeHandoff, BoardNoticeHandoffChange, BoardNoticeHandoffRow, BoardNoticeSettlement,
+};
 
 #[cfg(test)]
 #[path = "inbox_store_test.rs"]
