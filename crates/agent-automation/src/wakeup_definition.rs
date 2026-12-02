@@ -27,14 +27,74 @@ impl ExpiryRule {
         }
     }
 }
+/// Why a wake stopped on its own: it ran out of occurrences, or reached its end time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum FinishReason {
+    /// A one-shot fired, finished without firing, or a repeating wake has no occurrence
+    /// before its end time.
+    Completed,
+    /// The wake reached its exclusive end time.
+    TimeLimit,
+}
+
+/// Where a wake is in its life; a finished wake names why it finished.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(from = "WakeStateWire", into = "WakeStateWire")]
 pub enum WakeState {
     Active,
     Paused,
     Cancelled,
-    Expired,
-    Finished,
+    Finished { reason: FinishReason },
+}
+
+/// `WakeState` on the wire. serde lets an internally tagged unit variant carry any extra
+/// field, so each variant is a struct variant here and every unknown field is refused.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum WakeStateWire {
+    Active {},
+    Paused {},
+    Cancelled {},
+    Finished { reason: FinishReason },
+}
+
+impl From<WakeStateWire> for WakeState {
+    fn from(wire: WakeStateWire) -> Self {
+        match wire {
+            WakeStateWire::Active {} => Self::Active,
+            WakeStateWire::Paused {} => Self::Paused,
+            WakeStateWire::Cancelled {} => Self::Cancelled,
+            WakeStateWire::Finished { reason } => Self::Finished { reason },
+        }
+    }
+}
+
+impl From<WakeState> for WakeStateWire {
+    fn from(state: WakeState) -> Self {
+        match state {
+            WakeState::Active => Self::Active {},
+            WakeState::Paused => Self::Paused {},
+            WakeState::Cancelled => Self::Cancelled {},
+            WakeState::Finished { reason } => Self::Finished { reason },
+        }
+    }
+}
+
+impl WakeState {
+    /// Active and paused wakes hold their target session's one wake slot.
+    #[must_use]
+    pub fn holds_slot(&self) -> bool {
+        match self {
+            Self::Active | Self::Paused => true,
+            Self::Cancelled | Self::Finished { .. } => false,
+        }
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -66,6 +126,10 @@ pub struct WakeRecord<TMessage, TCreator> {
     pub pending_delivery_id: Option<DeliveryId>,
     pub latest_event_sequence: i64,
 }
+
+#[cfg(test)]
+#[path = "wakeup_definition_test.rs"]
+mod tests;
 
 /// Adapters expose existing message fields without coupling the timing domain to JSON-RPC.
 pub trait DurableMessage: Clone + Serialize {

@@ -8,6 +8,13 @@ mod keep_warm;
 mod keep_warm_service;
 mod keep_warm_store;
 mod request_plan;
+mod s4a_delivery_machine;
+mod s4a_handoff;
+#[cfg(test)]
+mod s4a_test_fixtures;
+mod s4a_wake_machine;
+mod s4a_wake_model;
+mod s4a_wake_rules;
 mod stored_rows;
 mod timed_store;
 mod timing;
@@ -26,6 +33,24 @@ pub use keep_warm_service::{
     KeepWarmPageSize, KeepWarmService, KeepWarmServiceError,
 };
 pub use request_plan::{cancel_wake_read, plan_cancel_wake, plan_set_wake};
+pub use s4a_delivery_machine::{
+    DeliveryEffect, DeliveryEvent, DeliveryState, WakeDelivery, WakeDeliveryMachine,
+};
+pub use s4a_handoff::{
+    HandoffOutcome, HandoffReceipt, HandoffRequest, PermanentFailure, TemporaryFailure, WakeOrigin,
+};
+pub use s4a_wake_machine::{
+    DeliveryReport, NewWakeDelivery, WaitOutcome, WakeEffect, WakeEvent, WakeMachine, WakeReport,
+};
+pub use s4a_wake_model::{
+    AdmittedWake, DeliveryView, OnExistingWake, SavedWakeMessage, TrackedWake,
+    WakeAdmissionRequest, WakeCaller, WakeCreator, WakeDeliveryLink, WakeFirstFire, WakeRefusal,
+    WakeRepetition,
+};
+pub use s4a_wake_rules::{
+    GRID_SECONDS, ONE_SHOT_GRACE_SECONDS, ONE_SHOT_HORIZON_SECONDS, REPEATING_LIFETIME_SECONDS,
+    WakeAdmission, WakeSlotHolder, admit_timing, admit_wake,
+};
 pub use stored_rows::WakeRow;
 pub use timed_store::WakeStore;
 pub use timing::FreshWakeCommand;
