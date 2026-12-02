@@ -1,26 +1,25 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   approvalGuardGroupCount,
+  approvalGuardSiteInventory,
   guardGroupId,
+  inventorySiteCount,
+  loadGuardManifest,
   parseGuardManifest,
   selectGuards,
   type FaultModelRemoval,
   type SealedSite,
-  type WitnessedRemoval,
 } from "./approval-guard-manifest.ts";
-import { acquireRunLock, isProcessAlive } from "./approval-guard-run-lock.ts";
 import {
-  parsePorcelainStatus,
-  prepareScratch,
-  scratchOwnerMarkerName,
-  scratchTargetDirectory,
-  verifyScratchUnchanged,
-} from "./approval-guard-scratch.ts";
+  guardedSource,
+  guardSelector as selector,
+  temporaryDirectory,
+  witnessedRemoval as removal,
+} from "./approval-guard-test-fixtures.ts";
 import {
   checkSealedSite,
   discoverRemoval,
@@ -33,33 +32,9 @@ import {
   type WitnessWorkspace,
 } from "./approval-guard-witness.ts";
 import type { CommandOptions, CommandResult, CommandRunner } from "./process-command.ts";
-import { runProcess } from "./process-command.ts";
-import {
-  buildReceipt,
-  cargoEnvironment,
-  parseArguments,
-  runExitCode,
-  runGuards,
-  type GuardRunOptions,
-} from "./verify-approval-guards.ts";
+import { buildReceipt, parseArguments, runExitCode } from "./verify-approval-guards.ts";
 
-const guardedSource = "fn admit(organization: u8) -> bool {\n    organization == 1\n}\n";
-const selector = "scope::other_organization_is_refused";
 const identity = `fleet-approvals::integration ${selector}`;
-
-function removal(overrides: Partial<WitnessedRemoval> = {}): WitnessedRemoval {
-  return {
-    site: "organization check",
-    file: "src/guard.rs",
-    find: "organization == 1",
-    replace: "true",
-    package: "fleet-approvals",
-    testTarget: "integration",
-    testSelector: selector,
-    expectedFailureSignal: "RunNotRegistered",
-    ...overrides,
-  };
-}
 
 function faultModel(overrides: Partial<FaultModelRemoval> = {}): FaultModelRemoval {
   return {
@@ -138,12 +113,6 @@ function scriptedRunner(root: string, answers: readonly (CommandResult | Error)[
     return answer;
   };
   return { runner, calls };
-}
-
-function temporaryDirectory(context: TestContext, prefix: string): string {
-  const path = mkdtempSync(join(tmpdir(), prefix));
-  context.after(() => rmSync(path, { recursive: true, force: true }));
-  return path;
 }
 
 function workspaceFixture(context: TestContext, source: string = guardedSource): string {
@@ -265,7 +234,7 @@ test("--all refuses a manifest that leaves any guard group unwitnessed", () => {
   });
 
   // Act
-  const all = selectGuards(complete, { kind: "all" });
+  const all = selectGuards(complete, { kind: "all" }, oneSitePerGroup());
 
   // Assert
   assert.equal(all.length, approvalGuardGroupCount);
@@ -277,6 +246,41 @@ test("--all refuses a manifest that leaves any guard group unwitnessed", () => {
   assert.deepEqual(
     selectGuards(partial, { kind: "ids", ids: ["G02"] }).map((guard) => guard.id),
     ["G02"],
+  );
+});
+
+/** An inventory expecting the one site `completeManifest` gives each group. */
+function oneSitePerGroup(): Record<string, number> {
+  return Object.fromEntries(
+    Array.from({ length: approvalGuardGroupCount }, (_, index) => [guardGroupId(index + 1), 1]),
+  );
+}
+
+test("Sol probe: --all refuses the checked-in manifest with one G95 site deleted", () => {
+  // Arrange: the checked-in manifest, and the same manifest with G95's second site removed.
+  const checkedIn = loadGuardManifest(
+    fileURLToPath(new URL("./approval-guard-witnesses.json", import.meta.url)),
+  );
+  const shortened = structuredClone(checkedIn);
+  const g95 = shortened.guards.find((guard) => guard.id === "G95")!;
+  g95.removals = g95.removals.slice(0, 1);
+
+  // Act
+  const all = selectGuards(checkedIn, { kind: "all" });
+
+  // Assert
+  assert.equal(all.length, approvalGuardGroupCount);
+  assert.equal(
+    all.reduce((sum, guard) => sum + guard.removals.length, 0),
+    inventorySiteCount(approvalGuardSiteInventory),
+  );
+  assert.throws(
+    () => selectGuards(shortened, { kind: "all" }),
+    /full site inventory of \d+ sites:\nG95 declares 1 sites; the inventory expects 2/,
+  );
+  assert.deepEqual(
+    selectGuards(shortened, { kind: "ids", ids: ["G95"] }).map((guard) => guard.id),
+    ["G95"],
   );
 });
 
@@ -751,229 +755,4 @@ test("a discovery filter narrows the run and is refused outside discovery", (con
     () => parseArguments(["--guard", "G01", "--discover-filter", "test(/x/)"]),
     /--discover-filter needs --discover/,
   );
-});
-
-test("the scratch build always names its checked directory and never inherits the C compilers", () => {
-  // Arrange
-  const live = { CARGO_TARGET_DIR: "/live/target", CC: "cc", CXX: "c++", PATH: "/bin" };
-
-  // Act
-  const env = cargoEnvironment(live, "/scratch/worktree/target");
-
-  // Assert
-  assert.equal(env.CARGO_TARGET_DIR, "/scratch/worktree/target");
-  assert.equal(env.CC, undefined);
-  assert.equal(env.CXX, undefined);
-  assert.equal(env.PATH, "/bin");
-});
-
-test("a build directory that is, holds or sits beside the live target is refused", (context) => {
-  // Arrange
-  const repository = temporaryDirectory(context, "guard-witness-repo-");
-  const scratchRoot = join(repository, "target/guard-witness");
-  const elsewhere = temporaryDirectory(context, "guard-witness-build-");
-  const target = (requested?: string) => scratchTargetDirectory(repository, scratchRoot, requested);
-
-  // Act
-  const defaultTarget = target();
-  const outside = target(elsewhere);
-
-  // Assert
-  assert.equal(defaultTarget, join(scratchRoot, "worktree/target"));
-  assert.equal(outside, elsewhere);
-  assert.throws(() => target(join(repository, "target")), /is or contains the live/);
-  assert.throws(() => target(repository), /is or contains the live/);
-  assert.throws(() => target(join(repository, "target/debug")), /inside the live .*debug/);
-  assert.throws(() => target(join(repository, "target/debug/deps")), /inside the live .*debug/);
-  assert.throws(() => target(join(repository, "target/other")), /outside the scratch root/);
-  assert.throws(() => target(scratchRoot), /outside the scratch root/);
-});
-
-/** A manifest file naming one witnessed guard, for runs that must refuse before testing. */
-function oneGuardRun(
-  context: TestContext,
-  overrides: (repository: string) => Partial<GuardRunOptions> = () => ({}),
-) {
-  const repository = temporaryDirectory(context, "guard-witness-repo-");
-  const manifestPath = join(repository, "manifest.json");
-  writeFileSync(
-    manifestPath,
-    JSON.stringify({ guardMap: "m", guards: [{ id: "G01", title: "x", removals: [removal()] }] }),
-  );
-  const calls: (readonly string[])[] = [];
-  const runner: CommandRunner = (command) => {
-    calls.push(command);
-    throw new Error(`unexpected command ${command.join(" ")}`);
-  };
-  const options: GuardRunOptions = {
-    mode: "run",
-    selection: { kind: "ids", ids: ["G01"] },
-    receiptPath: undefined,
-    scratchRoot: undefined,
-    targetDirectory: undefined,
-    manifestPath,
-    discoverFilter: undefined,
-    ...overrides(repository),
-  };
-  const run = () => runGuards(options, repository, runner, () => new Date(0));
-  return { repository, calls, run };
-}
-
-test("a run refuses an overlapping build directory before touching any checkout or lock", (context) => {
-  // Arrange
-  const liveTarget = oneGuardRun(context, (repository) => ({
-    targetDirectory: join(repository, "target"),
-  }));
-  const liveDebug = oneGuardRun(context, (repository) => ({
-    targetDirectory: join(repository, "target/debug"),
-  }));
-
-  // Act
-  assert.throws(liveTarget.run, /refusing build directory .*: it is or contains the live/);
-  assert.throws(liveDebug.run, /refusing build directory .*: it is inside the live .*debug/);
-
-  // Assert
-  assert.equal(liveTarget.calls.length + liveDebug.calls.length, 0);
-  assert.equal(existsSync(join(liveTarget.repository, "target/guard-witness/run.lock")), false);
-});
-
-test("a second run refuses while a live run holds the scratch lock, and a dead holder is reclaimed", (context) => {
-  // Arrange
-  const held = oneGuardRun(context);
-  const scratchRoot = join(held.repository, "target/guard-witness");
-  mkdirSync(scratchRoot, { recursive: true });
-  const lockPath = join(scratchRoot, "run.lock");
-  const options = { pid: process.pid, now: () => new Date(0), isProcessAlive };
-  const release = acquireRunLock(lockPath, options);
-  const exited = spawnSync("true");
-  const stalePath = join(scratchRoot, "stale.lock");
-  writeFileSync(
-    stalePath,
-    JSON.stringify({ pid: exited.pid, acquiredAt: "1970-01-01T00:00:00.000Z" }),
-  );
-  const unreadablePath = join(scratchRoot, "unreadable.lock");
-  writeFileSync(unreadablePath, "not a lock");
-
-  // Act
-  const concurrentRun = () => held.run();
-  const concurrentLock = () => acquireRunLock(lockPath, { ...options, pid: process.pid + 1 });
-  assert.throws(concurrentRun, new RegExp(`another guard witness run \\(pid ${process.pid}`));
-  assert.throws(concurrentLock, /another guard witness run/);
-  release();
-  const reacquired = acquireRunLock(lockPath, options);
-  const reclaimed = acquireRunLock(stalePath, options);
-
-  // Assert
-  assert.equal(held.calls.length, 0);
-  assert.equal(isProcessAlive(exited.pid), false);
-  assert.equal(JSON.parse(readFileSync(stalePath, "utf8")).pid, process.pid);
-  assert.throws(() => acquireRunLock(unreadablePath, options), /names no guard witness run/);
-  reacquired();
-  reclaimed();
-  assert.equal(existsSync(lockPath), false);
-  assert.equal(existsSync(stalePath), false);
-});
-
-test("porcelain parsing follows renames and marks deletions and untracked files", () => {
-  // Act
-  const changes = parsePorcelainStatus(
-    " M src/a.rs\0R  src/new.rs\0src/old.rs\0 D src/gone.rs\0?? tests/new.rs\0",
-  );
-
-  // Assert
-  assert.deepEqual(changes, [
-    { path: "src/a.rs", deleted: false, untracked: false },
-    { path: "src/new.rs", deleted: false, untracked: false },
-    { path: "src/gone.rs", deleted: true, untracked: false },
-    { path: "tests/new.rs", deleted: false, untracked: true },
-  ]);
-});
-
-function git(root: string, ...arguments_: string[]): void {
-  const result = spawnSync("git", arguments_, {
-    cwd: root,
-    env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 0, result.stderr);
-}
-
-function write(root: string, path: string, contents: string): void {
-  mkdirSync(dirname(join(root, path)), { recursive: true });
-  writeFileSync(join(root, path), contents);
-}
-
-function committedRepository(context: TestContext, prefix: string): string {
-  const live = temporaryDirectory(context, prefix);
-  git(live, "init", "--quiet");
-  write(live, "src/guard.rs", guardedSource);
-  write(live, "src/gone.rs", "fn gone() {}\n");
-  git(live, "add", ".");
-  git(
-    live,
-    "-c",
-    "user.name=t",
-    "-c",
-    "user.email=t@example.invalid",
-    "commit",
-    "--quiet",
-    "-m",
-    "base",
-  );
-  return live;
-}
-
-test("the scratch worktree carries live changes, never writes the live checkout and detects drift", (context) => {
-  // Arrange
-  const live = committedRepository(context, "guard-witness-live-");
-  const scratchRoot = temporaryDirectory(context, "guard-witness-scratch-");
-  write(live, "src/guard.rs", `${guardedSource}// live edit\n`);
-  rmSync(join(live, "src/gone.rs"));
-  write(live, "tests/new_witness.rs", "#[test] fn witness() {}\n");
-
-  // Act
-  const first = prepareScratch(runProcess, live, scratchRoot);
-  rmSync(join(live, "tests/new_witness.rs"));
-  const second = prepareScratch(runProcess, live, scratchRoot);
-  verifyScratchUnchanged(runProcess, second);
-  const scratchGuard = readFileSync(join(second.root, "src/guard.rs"), "utf8");
-  writeFileSync(join(second.root, "src/guard.rs"), guardedSource);
-
-  // Assert
-  assert.deepEqual([...first.overlayPaths].sort(), [
-    "src/gone.rs",
-    "src/guard.rs",
-    "tests/new_witness.rs",
-  ]);
-  assert.ok(existsSync(join(first.root, scratchOwnerMarkerName)));
-  assert.equal(scratchGuard, `${guardedSource}// live edit\n`);
-  assert.equal(existsSync(join(second.root, "src/gone.rs")), false);
-  assert.equal(existsSync(join(second.root, "tests/new_witness.rs")), false);
-  assert.equal(readFileSync(join(live, "src/guard.rs"), "utf8"), `${guardedSource}// live edit\n`);
-  assert.throws(() => verifyScratchUnchanged(runProcess, second), /changed during the guard run/);
-});
-
-test("an existing scratch directory without the runner's owner marker is never checked out or cleaned", (context) => {
-  // Arrange: a Git checkout the runner did not create, then a copied marker in another repository.
-  const live = committedRepository(context, "guard-witness-live-");
-  const scratchRoot = temporaryDirectory(context, "guard-witness-scratch-");
-  const unowned = join(scratchRoot, "worktree");
-  mkdirSync(unowned);
-  git(unowned, "init", "--quiet");
-  write(unowned, "src/guard.rs", "// someone else's work\n");
-  writeFileSync(
-    join(scratchRoot, "overlay.json"),
-    JSON.stringify({ untrackedPaths: ["src/guard.rs"] }),
-  );
-  const forged = { owner: "approval-guard-witness", repositoryRoot: live, worktree: unowned };
-
-  // Act
-  const withoutMarker = () => prepareScratch(runProcess, live, scratchRoot);
-  assert.throws(withoutMarker, /refusing to reuse .*has no \.approval-guard-scratch-owner\.json/);
-  writeFileSync(join(unowned, scratchOwnerMarkerName), JSON.stringify(forged));
-  const withForgedMarker = () => prepareScratch(runProcess, live, scratchRoot);
-
-  // Assert
-  assert.throws(withForgedMarker, /belongs to another repository/);
-  assert.equal(readFileSync(join(unowned, "src/guard.rs"), "utf8"), "// someone else's work\n");
 });

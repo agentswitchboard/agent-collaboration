@@ -4,7 +4,7 @@
 //! checked against the request as it now stands. Each test passes a request on, or passes on a
 //! request a person already decided, then rewrites one stored value so that only the guard under
 //! test can tell the retained answer and the request disagree.
-use approval_request_protocol::{PassOnApprovalReply, PassOnApprovalRequest};
+use approval_request_protocol::{ApprovalDestination, PassOnApprovalReply, PassOnApprovalRequest};
 use central_storage::{CorruptReason, StoreFailure};
 use fleet_approvals::ApprovalApplyFailure;
 
@@ -122,6 +122,41 @@ async fn a_retained_pass_on_to_a_session_on_a_people_request_is_corrupt() {
     assert!(
         pass_on_answer_is_corrupt(&replay),
         "a pass-on retained to a session was replayed for a request passed on to People: {replay:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_retained_pass_on_naming_another_next_session_is_corrupt() {
+    // Arrange: the parent passed the request on to its own parent, but the retained answer
+    // names another next session.
+    let fixture = NativeSessionApprovalFixture::open_with_grandparent().await;
+    let input = forward(&fixture.raise(1).await);
+    assert!(matches!(
+        pass_on(&fixture, &input).await,
+        Ok(PassOnApprovalReply::PassedOn {
+            to: ApprovalDestination::Session { .. }
+        })
+    ));
+    fixture
+        .store
+        .alter_fixture(
+            "UPDATE runtime_request_log
+             SET answer = json_set(answer, '$.to.sessionId', '019ac19f-aa00-7000-8000-00000000a1ef')",
+        )
+        .await;
+    let stored = retained_answer(&fixture).await;
+    assert!(
+        stored[0].contains("00000000a1ef"),
+        "the counterexample must name another next session: {stored:?}"
+    );
+
+    // Act
+    let replay = pass_on(&fixture, &input).await;
+
+    // Assert
+    assert!(
+        pass_on_answer_is_corrupt(&replay),
+        "a pass-on retained to another next session was replayed: {replay:?}"
     );
 }
 

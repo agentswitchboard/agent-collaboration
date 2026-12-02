@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,7 @@ import {
 } from "./approval-guard-manifest.ts";
 import { acquireRunLocks, isProcessAlive } from "./approval-guard-run-lock.ts";
 import {
+  buildLockName,
   prepareScratch,
   scratchTargetDirectory,
   verifyScratchUnchanged,
@@ -272,14 +273,21 @@ function runInScratch(
   return runExitCode(outcomes);
 }
 
-/** The lock files a run holds: its scratch root, and a build directory outside it. */
-function runLockPaths(scratchRoot: string, targetDirectory: string): string[] {
-  const paths = [join(scratchRoot, "run.lock")];
-  if (relative(scratchRoot, targetDirectory).startsWith("..")) {
-    mkdirSync(targetDirectory, { recursive: true });
-    paths.push(join(targetDirectory, ".approval-guard-run.lock"));
-  }
-  return paths;
+/**
+ * The lock files a run holds, in one canonical order: its scratch root's `run.lock` and the
+ * build lock inside its build directory.
+ *
+ * Both directories are created and resolved through symlinks first, so two runs naming the
+ * same scratch root or the same build directory by different paths take the same lock file,
+ * whether the build directory was defaulted or passed with `--target-dir`.
+ */
+export function runLockPaths(scratchRoot: string, targetDirectory: string): string[] {
+  mkdirSync(scratchRoot, { recursive: true });
+  mkdirSync(targetDirectory, { recursive: true });
+  return [
+    join(realpathSync(scratchRoot), "run.lock"),
+    join(realpathSync(targetDirectory), buildLockName),
+  ].sort();
 }
 
 export function runGuards(

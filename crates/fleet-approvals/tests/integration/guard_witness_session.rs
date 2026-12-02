@@ -10,7 +10,7 @@ use fleet_approvals::{ApprovalApplyFailure, ApprovalDecisionReply};
 use super::{
     approval_atomicity_session::{apply_session, forward},
     approval_store_cases::{decide_input, fixture_with_owner, raise_and_commit},
-    fixtures::{key, person, provider},
+    fixtures::{HOUR, key, person, provider},
     native_approval_store::NativeApprovalStoreFixture,
     native_session_approval_fixture::NativeSessionApprovalFixture,
 };
@@ -126,6 +126,43 @@ async fn a_retained_standing_answer_that_no_longer_matches_the_ending_is_corrupt
     assert!(
         corrupt_column(&replay, "runtime_request_log.answer"),
         "a standing answer was replayed after the ending changed: {replay:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_retained_standing_answer_for_a_timed_out_request_is_corrupt() {
+    // Arrange: a late decision times the request out; its retained answer is rewritten to a
+    // standing answer whose view is exactly the timeout's own view.
+    let (fixture, holder, requester) = fixture_with_owner().await;
+    let request = provider(&key(&holder.run, 1), &requester, "Timed out standing");
+    assert!(matches!(
+        raise_and_commit(&fixture, &holder, &request).await.0,
+        RaiseReply::Receipt { .. }
+    ));
+    let organization = &holder.organization_id;
+    fixture.clock.set_millis(HOUR);
+    let late = person_decides(&fixture, organization, request.request_id(), 101, 1).await;
+    assert!(matches!(late, Ok(ApprovalDecisionReply::TooLate {})));
+    fixture
+        .alter_fixture(
+            r#"UPDATE runtime_request_log SET answer = '{"kind":"standing","ending":{"kind":"providerApproval","ending":{"kind":"standing","ending":{"kind":"timedOut"}}}}'"#,
+        )
+        .await;
+    let retained = fixture
+        .inspect_rows("SELECT answer FROM runtime_request_log")
+        .await;
+    assert!(
+        retained.len() == 1 && retained[0].contains(r#""kind":"standing""#),
+        "the counterexample must retain a standing answer: {retained:?}"
+    );
+
+    // Act
+    let replay = person_decides(&fixture, organization, request.request_id(), 101, 1).await;
+
+    // Assert
+    assert!(
+        corrupt_column(&replay, "runtime_request_log.answer"),
+        "a standing answer was replayed for a request that timed out: {replay:?}"
     );
 }
 

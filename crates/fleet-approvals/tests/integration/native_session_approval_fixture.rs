@@ -15,6 +15,7 @@ use fleet_identity_protocol::{
     HarnessKind, PresentedSessionSecret, RegisterFleetSession, RegisterFleetSessionReply,
     RegisterMode, SessionCreator, SessionKind, SessionSecret,
 };
+use fleet_lent_transaction::CentralTransaction;
 use fleet_machine_login::{
     MachineLoginService, link_authority::ValidatedMachineConnection, policy::DecisionTime,
 };
@@ -77,7 +78,18 @@ pub(super) struct NativeSessionApprovalFixture {
 }
 
 impl NativeSessionApprovalFixture {
+    /// The parent session has no recorded parent: it passes requests on to People.
     pub async fn open() -> Self {
+        Self::open_with(false).await
+    }
+
+    /// The parent session is itself a delegate of a grandparent session: it passes
+    /// requests on to that session.
+    pub async fn open_with_grandparent() -> Self {
+        Self::open_with(true).await
+    }
+
+    async fn open_with(with_grandparent: bool) -> Self {
         let store = NativeApprovalStoreFixture::open_fresh().await;
         let holder = first_holder();
         register(&store, &holder).await;
@@ -105,6 +117,21 @@ impl NativeSessionApprovalFixture {
             .apply_on_loan(None, async |loan, _, ids| {
                 let mut service = SessionService::in_transaction(loan);
                 let mut context = Context { now: time(0), ids };
+                let grandparent = if with_grandparent {
+                    let (grandparent, _) = register_session(
+                        &mut service,
+                        &machine,
+                        &mut context,
+                        13,
+                        "approval-grandparent",
+                        SessionCreator::RouterOperator {},
+                        SessionKind::Ordinary {},
+                    )
+                    .await;
+                    Some(grandparent)
+                } else {
+                    None
+                };
                 let (parent, presented) = register_session(
                     &mut service,
                     &machine,
@@ -130,6 +157,9 @@ impl NativeSessionApprovalFixture {
                     },
                 )
                 .await;
+                if let Some(grandparent) = &grandparent {
+                    seed_delegate_edge(loan, &parent, grandparent).await;
+                }
                 Ok((parent, presented, child))
             })
             .await;
@@ -186,6 +216,34 @@ impl NativeSessionApprovalFixture {
             .await?
             .expect("the registered destination session authenticates"))
     }
+}
+
+/// Records `child` as a delegate of `parent`, as the shared conformance chain does: a
+/// delegate cannot register a session itself, so a chain longer than one hop is seeded.
+async fn seed_delegate_edge(
+    loan: &mut NativeApprovalTransaction,
+    child: &CentralSessionId,
+    parent: &CentralSessionId,
+) {
+    sqlx::query(
+        "UPDATE actor_machine_sessions SET session_kind='delegate', creator_kind='session',
+         creator_actor_id=?1 WHERE central_session_id=?2",
+    )
+    .bind(parent.as_str())
+    .bind(child.as_str())
+    .execute(loan.executor())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO actor_delegates (delegate_session_id, parent_session_id, created_at, updated_at)
+         SELECT central_session_id, ?1, created_at, updated_at FROM actor_machine_sessions
+         WHERE central_session_id=?2",
+    )
+    .bind(parent.as_str())
+    .bind(child.as_str())
+    .execute(loan.executor())
+    .await
+    .unwrap();
 }
 
 /// The workspace seeded by `approval_machine_authority.sql`.

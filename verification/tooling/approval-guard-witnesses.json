@@ -1181,9 +1181,18 @@
               "directory": "crates/fleet-signin/src",
               "pattern": "= ApprovalPersonAdmission {",
               "expectedCount": 1
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_store_person_application.rs",
+              "find": "        PersonApprovalAction::Decide(admitted) => {\n            let reply = store\n                .decide_person_request(admitted.identity(), admitted.request().clone(), retained_at)"
+            },
+            {
+              "directory": "crates/fleet-approvals/src",
+              "pattern": "decide_person_request(",
+              "expectedCount": 2
             }
           ],
-          "rationale": "An ApprovalPersonAdmission has private fields and one constructor, in admit_person_link_approval, which takes its organization from the attachment and refuses any operation whose organization differs from that attachment's. The decide request is that same admitted operation, so request.organization always equals admission.organization() when the store runs; no caller can reach this comparison with them different."
+          "rationale": "An ApprovalPersonAdmission has private fields and one constructor, in admit_person_link_approval, which takes its organization from the attachment and refuses any operation whose organization differs from that attachment's. The decide request is that same admitted operation, so request.organization always equals admission.organization() when the store runs; no caller can reach this comparison with them different. decide_person_request has one caller, which passes admitted.identity() and admitted.request() from the same admitted operation; the definition-plus-call count fails the seal when another caller appears."
         }
       ]
     },
@@ -1666,30 +1675,14 @@
           "expectedFailureSignal": "a standing answer was replayed after the ending changed"
         },
         {
-          "kind": "sealed",
           "site": "replayed standing is not a timeout",
           "file": "crates/fleet-approvals/src/approval_decision_log.rs",
-          "find": "                    || matches!(closed.ending.clone().into_ending(), Ending::TimedOut {})\n",
-          "sealedBy": [
-            {
-              "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
-              "find": "        ApprovalState::Ended { closed, .. }\n            if matches!(closed.ending.clone().into_ending(), Ending::TimedOut {}) =>\n        {\n            (state.clone(), Vec::new(), ApprovalDecisionReply::TooLate {})\n        }"
-            },
-            {
-              "file": "crates/fleet-approvals/src/queries/finish_waiting_approval.sql",
-              "find": "AND record_state = 'waiting'"
-            },
-            {
-              "file": "crates/fleet-approvals/src/queries/update_approval_delivery.sql",
-              "find": "SET delivery_state = ?1, updated_at = MAX(updated_at, ?2)"
-            },
-            {
-              "directory": "crates/fleet-approvals/src",
-              "pattern": "\"src/queries/finish_waiting_approval.sql\"",
-              "expectedCount": 1
-            }
-          ],
-          "rationale": "A Standing answer is retained only when a decision meets an ending that is not a timeout: the reducer answers TooLate, never Standing, for a timed-out ending. An ending is written once, by the one statement that ends a waiting row, and afterwards only its delivery changes, so the ending a retained Standing was computed from never becomes a timeout. Observing this check needs a forged row whose ending, compact ending, chronology and retained view were all rewritten together."
+          "find": "                if observed != ending\n                    || matches!(closed.ending.clone().into_ending(), Ending::TimedOut {})\n",
+          "replace": "                if observed != ending\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_session::a_retained_standing_answer_for_a_timed_out_request_is_corrupt",
+          "expectedFailureSignal": "a standing answer was replayed for a request that timed out"
         },
         {
           "site": "replay too late state",
@@ -1814,6 +1807,16 @@
           "testTarget": "integration",
           "testSelector": "guard_witness_pass_on::a_retained_pass_on_to_a_session_on_a_people_request_is_corrupt",
           "expectedFailureSignal": "a pass-on retained to a session was replayed for a request passed on to People"
+        },
+        {
+          "site": "passed-on next session matches",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "find": "                    &next.session_id == session_id\n",
+          "replace": "                    {\n                        let _ = (&next.session_id, session_id);\n                        true\n                    }\n",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_pass_on::a_retained_pass_on_naming_another_next_session_is_corrupt",
+          "expectedFailureSignal": "a pass-on retained to another next session was replayed"
         },
         {
           "site": "passed-on shape mismatch",
@@ -2239,6 +2242,16 @@
           "testTarget": "integration",
           "testSelector": "guard_witness_session_reads::a_session_read_that_times_out_its_request_reports_a_change",
           "expectedFailureSignal": "a session read that timed out its request reported no change"
+        },
+        {
+          "site": "first read marks only the reading session's destination",
+          "file": "crates/fleet-approvals/src/approval_store_parent_reads.rs",
+          "find": "                    destination.session == session && destination.first_read_at.is_none()",
+          "replace": "                    destination.first_read_at.is_none()",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_session_reads::a_second_read_by_a_parent_leaves_the_next_destination_unread",
+          "expectedFailureSignal": "a parent's second read tried to mark another destination's first read"
         },
         {
           "site": "first read cardinality",
@@ -3285,6 +3298,16 @@
           "testTarget": "integration",
           "testSelector": "workspace_link::approval_calls::parent_approval_calls::read_after_lost_reply_preserves_first_read_and_remains_listed",
           "expectedFailureSignal": "left: [[Text(\"2030-03-17T17:46:40.000Z\"), Text(\"2030-03-17T17:46:40.000Z\"), Text(\"waiting\"), Integer(SafeInteger(1900003600000)), Integer(SafeInteger(1900000001000))]]"
+        },
+        {
+          "site": "a decision that needs a person returns before publishing time",
+          "file": "crates/central-link-call-composition/src/parent_session_dispatch.rs",
+          "find": "                    SessionDecisionApply::PersonRequired => {\n                        return Ok(ParentPendingApply::PersonRequired);\n                    }",
+          "replace": "                    SessionDecisionApply::PersonRequired => {\n                        drop(store);\n                        time.persist(loan).await?;\n                        return Ok(ParentPendingApply::PersonRequired);\n                    }",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::parent_approval_calls::decide_requires_person",
+          "expectedFailureSignal": "a session decision that needs a person published approval time or a log row"
         }
       ]
     },
@@ -3325,16 +3348,24 @@
           "find": "            Err(TransitionError::NotAllowed { .. }) => {\n                return Err(corrupt(\"approval_store.transition\").into());\n            }",
           "sealedBy": [
             {
-              "file": "crates/fleet-approvals/src/approval_lifecycle_edges_test.rs",
-              "find": "    check_transitions,\n};"
+              "file": "crates/fleet-approvals/src/approval_applying_store.rs",
+              "find": "        let (next, effects) = match ApprovalLifecycle::transition(prior, event, &mut context) {"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+              "find": "    fn transition(\n        state: &ApprovalState,\n        event: ApprovalEvent,\n        context: &mut Context<'_>,\n    ) -> ApprovalChange {\n        let now = context.now;\n        match event {"
             },
             {
               "directory": "crates/fleet-approvals/src",
-              "pattern": "apply_request_event(",
-              "expectedCount": 15
+              "pattern": "NotAllowed",
+              "expectedCount": 2
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_collection.rs",
+              "find": "            Err(error @ (TransitionError::Domain(_) | TransitionError::NotAllowed { .. })) => {\n                Err(error)\n            }"
             }
           ],
-          "rationale": "Every store path applies an event only from the stored state that admits it (decisions and pass-ons on retained rows, alarms on waiting rows at their deadline, holder commands after their own lookup), and the reducer's declared edge table is checked against the reducer by its model test. A discovery run removing this branch found no store test that reaches it. The caller count fails the seal when a new caller of apply_request_event appears, so the new path must be reviewed."
+          "rationale": "The store calls the approval reducer's own transition directly, with no engine wrapper that checks a declared edge table, so a NotAllowed error could only come from code in fleet-approvals. The two occurrences of NotAllowed in fleet-approvals' sources are both match arms that only receive it: this one, and the collection's pass-through of the same error. The reducer and its event handlers never construct it. The count fails the seal as soon as any other file there names NotAllowed, so a new producer must be reviewed."
         },
         {
           "site": "mint a row only on change",

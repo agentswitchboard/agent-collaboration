@@ -142,33 +142,58 @@ function contains(parent: string, child: string): boolean {
   return path === "" || (!path.startsWith("..") && !isAbsolute(path));
 }
 
+/** Files that mark a directory as some guard witness run's scratch root. */
+const scratchRootMarkers = ["run.lock", "overlay.json", join("worktree", scratchOwnerMarkerName)];
+
+/** The nearest directory at or above `path` that is a scratch root or a runner-owned worktree. */
+function enclosingScratch(path: string): string | undefined {
+  for (let directory = path; ; directory = dirname(directory)) {
+    const marked =
+      scratchRootMarkers.some((marker) => existsSync(join(directory, marker))) ||
+      existsSync(join(directory, scratchOwnerMarkerName));
+    if (marked) return directory;
+    if (dirname(directory) === directory) return undefined;
+  }
+}
+
 /**
  * The build directory a scratch run compiles into, refused when it shares artifacts with
- * the live checkout's own builds.
+ * the live checkout's own builds or with another scratch run.
  *
  * Cargo names workspace-crate artifacts by workspace-relative paths and checks freshness by
  * source mtime, so a build directory shared with the live checkout would let a later live
  * build reuse an artifact compiled with a guard removed. The directory may sit inside the
  * live `target` only inside the runner's own scratch root, never inside `target/debug`,
- * and it may never be or contain the live `target`.
+ * and it may never be or contain the live `target`. It defaults to `<scratchRoot>/target`,
+ * beside the scratch worktree, and may not sit inside that worktree (which the runner checks
+ * out and cleans) or inside another scratch root or runner-owned worktree. Whichever
+ * directory is chosen, a run also locks it (see `buildLockName`), so two runs naming the
+ * same build directory by any path contend for one lock.
  */
 export function scratchTargetDirectory(
   repositoryRoot: string,
   scratchRoot: string,
   requested: string | undefined,
 ): string {
-  const target = resolve(requested ?? join(scratchRoot, "worktree", "target"));
+  const root = resolve(scratchRoot);
+  const target = resolve(requested ?? join(root, "target"));
   const liveTarget = join(repositoryRoot, "target");
   const liveDebug = join(liveTarget, "debug");
   const refusal = (reason: string) => new Error(`refusing build directory ${target}: ${reason}`);
   if (contains(target, liveTarget)) throw refusal(`it is or contains the live ${liveTarget}`);
   if (contains(liveDebug, target)) throw refusal(`it is inside the live ${liveDebug}`);
-  if (contains(liveTarget, target) && (!contains(scratchRoot, target) || target === scratchRoot))
-    throw refusal(
-      `it is inside the live ${liveTarget} but outside the scratch root ${scratchRoot}`,
-    );
+  if (contains(liveTarget, target) && (!contains(root, target) || target === root))
+    throw refusal(`it is inside the live ${liveTarget} but outside the scratch root ${root}`);
+  if (contains(join(root, "worktree"), target))
+    throw refusal(`it is inside the scratch worktree ${join(root, "worktree")}`);
+  const enclosing = enclosingScratch(target);
+  if (enclosing !== undefined && enclosing !== root)
+    throw refusal(`it is inside another guard witness scratch root or worktree ${enclosing}`);
   return target;
 }
+
+/** The lock every run takes inside its canonical build directory, whatever path named it. */
+export const buildLockName = ".approval-guard-build.lock";
 
 /**
  * Creates or refreshes the scratch worktree under `scratchRoot` and overlays live changes.

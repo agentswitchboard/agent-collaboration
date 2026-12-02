@@ -200,6 +200,134 @@ export function loadGuardManifest(path: string): GuardManifest {
   return parseGuardManifest(JSON.parse(readFileSync(path, "utf8")));
 }
 
+/**
+ * How many sites (witnessed, fault-model and sealed) each guard group must declare for an
+ * `--all` run, reconciled predicate by predicate against the guard map.
+ *
+ * It lives apart from the manifest so that dropping a site from the manifest, or the
+ * manifest losing one, fails `--all` admission instead of shrinking what is proven. A change
+ * to a group's sites must change this inventory in the same reviewed diff.
+ */
+export const approvalGuardSiteInventory: Readonly<Record<string, number>> = {
+  G01: 1,
+  G02: 2,
+  G03: 3,
+  G04: 1,
+  G05: 1,
+  G06: 2,
+  G07: 4,
+  G08: 1,
+  G09: 2,
+  G10: 5,
+  G11: 1,
+  G12: 4,
+  G13: 4,
+  G14: 2,
+  G15: 14,
+  G16: 2,
+  G17: 1,
+  G18: 4,
+  G19: 4,
+  G20: 1,
+  G21: 2,
+  G22: 3,
+  G23: 3,
+  G24: 4,
+  G25: 2,
+  G26: 3,
+  G27: 1,
+  G28: 3,
+  G29: 11,
+  G30: 2,
+  G31: 2,
+  G32: 4,
+  G33: 7,
+  G34: 3,
+  G35: 1,
+  G36: 1,
+  G37: 2,
+  G38: 2,
+  G39: 6,
+  G40: 3,
+  G41: 4,
+  G42: 8,
+  G43: 3,
+  G44: 1,
+  G45: 2,
+  G46: 9,
+  G47: 3,
+  G48: 4,
+  G49: 1,
+  G50: 1,
+  G51: 1,
+  G52: 7,
+  G53: 2,
+  G54: 1,
+  G55: 7,
+  G56: 11,
+  G57: 12,
+  G58: 3,
+  G59: 4,
+  G60: 7,
+  G61: 8,
+  G62: 7,
+  G63: 4,
+  G64: 3,
+  G65: 5,
+  G66: 2,
+  G67: 1,
+  G68: 4,
+  G69: 3,
+  G70: 4,
+  G71: 2,
+  G72: 1,
+  G73: 4,
+  G74: 3,
+  G75: 1,
+  G76: 2,
+  G77: 2,
+  G78: 3,
+  G79: 3,
+  G80: 5,
+  G81: 5,
+  G82: 5,
+  G83: 4,
+  G84: 3,
+  G85: 12,
+  G86: 1,
+  G87: 2,
+  G88: 5,
+  G89: 2,
+  G90: 4,
+  G91: 3,
+  G92: 9,
+  G93: 9,
+  G94: 1,
+  G95: 2,
+  G96: 15,
+};
+
+/** The sites an `--all` run must witness or seal in total. */
+export function inventorySiteCount(inventory: Readonly<Record<string, number>>): number {
+  return Object.values(inventory).reduce((sum, count) => sum + count, 0);
+}
+
+/** Every group whose declared site count differs from the inventory, as readable lines. */
+export function inventoryMismatches(
+  manifest: GuardManifest,
+  inventory: Readonly<Record<string, number>>,
+): string[] {
+  const declared = new Map(manifest.guards.map((guard) => [guard.id, guard.removals.length]));
+  const ids = [...new Set([...Object.keys(inventory), ...declared.keys()])].sort();
+  return ids.flatMap((id) => {
+    const expected = inventory[id];
+    const found = declared.get(id) ?? 0;
+    return expected === found
+      ? []
+      : [`${id} declares ${found} sites; the inventory expects ${expected ?? 0}`];
+  });
+}
+
 /** The guard ids the manifest does not yet cover. */
 export function missingGuardIds(manifest: GuardManifest): string[] {
   const present = new Set(manifest.guards.map((guard) => guard.id));
@@ -208,15 +336,24 @@ export function missingGuardIds(manifest: GuardManifest): string[] {
   ).filter((id) => !present.has(id));
 }
 
-/** Selects the requested groups, refusing unknown ids and incomplete `--all` runs. */
+/**
+ * Selects the requested groups, refusing unknown ids and incomplete `--all` runs: an `--all`
+ * run needs every group, each declaring exactly the sites the inventory expects.
+ */
 export function selectGuards(
   manifest: GuardManifest,
   selection: { readonly kind: "all" } | { readonly kind: "ids"; readonly ids: readonly string[] },
+  inventory: Readonly<Record<string, number>> = approvalGuardSiteInventory,
 ): GuardGroup[] {
   if (selection.kind === "all") {
     const missing = missingGuardIds(manifest);
     if (missing.length > 0)
       throw new Error(`--all needs every guard group; missing ${missing.join(",")}`);
+    const mismatches = inventoryMismatches(manifest, inventory);
+    if (mismatches.length > 0)
+      throw new Error(
+        `--all needs the full site inventory of ${inventorySiteCount(inventory)} sites:\n${mismatches.join("\n")}`,
+      );
     return manifest.guards;
   }
   const byId = new Map(manifest.guards.map((guard) => [guard.id, guard]));

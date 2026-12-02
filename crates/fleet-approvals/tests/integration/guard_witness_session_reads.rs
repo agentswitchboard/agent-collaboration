@@ -1,12 +1,16 @@
 //! Store counterexamples for a parent session's reads (guard map G55, G56).
 //!
-//! A session's page reports a next page only when it read more than a page, and a single
-//! read that times out its waiting request reports that it changed the store.
-use approval_request_protocol::ListApprovalsForSessionReply;
+//! A session's page reports a next page only when it read more than a page, a single read
+//! that times out its waiting request reports that it changed the store, and a read marks
+//! only the reading session's own destination.
+use approval_request_protocol::{
+    ApprovalDestination, ListApprovalsForSessionReply, PassOnApprovalReply,
+};
 use fleet_approvals::SessionReadApply;
 
 use super::{
-    approval_atomicity_session::apply_session, fixtures::HOUR,
+    approval_atomicity_session::{apply_session, forward},
+    fixtures::HOUR,
     native_session_approval_fixture::NativeSessionApprovalFixture,
 };
 
@@ -113,5 +117,43 @@ async fn a_session_read_that_times_out_its_request_reports_a_change() {
     assert!(
         matches!(applied, SessionReadApply::Applied(_)),
         "a session read that timed out its request reported no change"
+    );
+}
+
+#[tokio::test]
+async fn a_second_read_by_a_parent_leaves_the_next_destination_unread() {
+    // Arrange: the parent reads the request, then passes it on to the grandparent, whose
+    // destination is still unread.
+    let fixture = NativeSessionApprovalFixture::open_with_grandparent().await;
+    let request = fixture.raise(1).await;
+    let read = async || {
+        apply_session(&fixture, None, async |store, admitted| {
+            store.read_for_session(admitted, &request).await
+        })
+        .await
+    };
+    let (first, _) = read().await;
+    assert!(matches!(first, Ok((_, (SessionReadApply::Applied(_), _)))));
+    let (passed, _) = apply_session(&fixture, None, async |store, admitted| {
+        store.pass_on_as_session(admitted, forward(&request)).await
+    })
+    .await;
+    let (proof, (reply, _)) = passed.unwrap();
+    assert!(matches!(
+        reply.take_fixture_reply(&proof).unwrap(),
+        PassOnApprovalReply::PassedOn {
+            to: ApprovalDestination::Session { .. }
+        }
+    ));
+
+    // Act
+    let (again, evidence) = read().await;
+
+    // Assert
+    assert!(
+        matches!(again, Ok((_, (SessionReadApply::Unchanged(_), _))))
+            && evidence.sql_writes.is_empty(),
+        "a parent's second read tried to mark another destination's first read: {:?}",
+        again.err()
     );
 }

@@ -271,8 +271,15 @@ function failureExcerpt(test: NextestTestResult, signal: string): string {
 }
 
 /**
- * The run with one guard removed must fail exactly the named test, and the expected
- * counterexample must appear in the output nextest captured for that failure.
+ * The only result word a witness can prove with: the test ran to its own assertion failure.
+ * A timeout, a signal (`SIGABRT`, `SIGSEGV`, `SIGKILL`, ...), an abort, a leak or any other
+ * abnormal outcome says the test did not reach its assertion, whatever its output contains.
+ */
+const ordinaryFailure = "FAIL";
+
+/**
+ * The run with one guard removed must fail exactly the named test with an ordinary failure,
+ * and the expected counterexample must appear in the output nextest captured for it.
  */
 export function classifyRemovalRun(
   result: CommandResult,
@@ -287,6 +294,11 @@ export function classifyRemovalRun(
     return { status: "failed_to_catch", excerpt };
   if (result.status !== 100 || test.passed || summary?.run !== 1 || summary.passed !== 0)
     return { status: "runner_error", excerpt: `exit ${result.status}\n${excerpt}` };
+  if (test.result !== ordinaryFailure)
+    return {
+      status: "runner_error",
+      excerpt: `the test ended ${test.result}, not an ordinary ${ordinaryFailure}\n${excerpt}`,
+    };
   const caught = test.capturedOutput.some((line) => line.includes(expectedSignal));
   return { status: caught ? "caught" : "wrong_signal", excerpt };
 }

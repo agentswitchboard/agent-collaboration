@@ -132,6 +132,30 @@ test("the signal outside the failed test's own output is wrong_signal", () => {
   assert.match(verdict.excerpt, /connection reset by peer/);
 });
 
+test("a timeout or signal exit carrying the signal is a runner_error, never caught", () => {
+  // Arrange: the sole test ends abnormally, while its captured output still holds the signal.
+  const abnormal = (result: string) =>
+    soleFailingRun().replace("        FAIL [", `        ${result} [`);
+  const outcomes = ["TIMEOUT", "SIGABRT", "SIGSEGV", "SIGKILL", "LEAK-FAIL"];
+
+  // Act
+  const verdicts = outcomes.map((result) => ({
+    result,
+    verdict: classifyRemovalRun(
+      { status: 100, stdout: "", stderr: abnormal(result) },
+      failingIdentity,
+      signal,
+    ),
+  }));
+
+  // Assert
+  for (const { result, verdict } of verdicts) {
+    assert.equal(verdict.status, "runner_error", result);
+    assert.match(verdict.excerpt, new RegExp(`ended ${result}, not an ordinary FAIL`));
+    assert.match(verdict.excerpt, /another row count was accepted/);
+  }
+});
+
 test("a run reporting two tests is multiple_matches at baseline and after removal", () => {
   // Arrange
   const twoPassing = capturedSample
