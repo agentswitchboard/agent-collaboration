@@ -182,6 +182,11 @@ fn r7_pause_or_cancel_during_dispatch_marks_the_delivery_and_never_recalls_accep
             DeliveryReport::NotDelivered,
             false,
         ),
+        (
+            DeliveryView::DiscardedPossiblyDelivered,
+            DeliveryReport::DiscardedPossiblyDelivered,
+            false,
+        ),
     ] {
         let wake = fired(view);
         for (event, state) in [

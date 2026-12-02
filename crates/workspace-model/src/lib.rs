@@ -8,6 +8,7 @@ mod request_digest;
 mod resolved_sender;
 mod rule_commands;
 mod rule_results;
+pub mod s4a_wake_wire;
 mod validated_values;
 pub use central_mail::NoticeCadence;
 pub use request_contract::*;

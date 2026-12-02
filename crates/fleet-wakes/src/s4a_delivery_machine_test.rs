@@ -457,7 +457,8 @@ fn the_wake_learns_one_view_per_delivery_state() {
             DeliveryView::Accepted,
         ),
         (retired(2), DeliveryView::NotDelivered),
-        (discarded(true), DeliveryView::NotDelivered),
+        (discarded(false), DeliveryView::NotDelivered),
+        (discarded(true), DeliveryView::DiscardedPossiblyDelivered),
     ] {
         assert_eq!(state.wake_view(), view);
     }

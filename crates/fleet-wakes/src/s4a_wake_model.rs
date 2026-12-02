@@ -180,8 +180,12 @@ pub enum DeliveryView {
     Uncertain,
     /// The session accepted it.
     Accepted,
-    /// It ended without reaching the session: failed, retired or discarded.
+    /// It ended without reaching the session: failed, retired, or discarded before any
+    /// hand-off could have reached it.
     NotDelivered,
+    /// It was discarded after a hand-off whose result was lost: the session may already have
+    /// it, so it is never reported as undelivered.
+    DiscardedPossiblyDelivered,
 }
 
 impl DeliveryView {
@@ -190,7 +194,7 @@ impl DeliveryView {
     pub fn is_open(self) -> bool {
         match self {
             Self::Undispatched | Self::Dispatching | Self::Uncertain => true,
-            Self::Accepted | Self::NotDelivered => false,
+            Self::Accepted | Self::NotDelivered | Self::DiscardedPossiblyDelivered => false,
         }
     }
 }
