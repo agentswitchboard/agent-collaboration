@@ -367,10 +367,10 @@ impl ObjectStorage {
         std::mem::replace(&mut *observations, arm.then(Vec::new))
     }
 
-    pub(crate) async fn read_timed_due_rows(
+    pub(crate) async fn read_timed_due_entries(
         &self,
         query: fleet_runtime_ports::DueListQuery,
-    ) -> Result<Vec<fleet_runtime_ports::DueRow>, StoreFailure> {
+    ) -> Result<Vec<fleet_runtime_ports::DueEntry>, StoreFailure> {
         #[cfg(feature = "test-support")]
         if let Some(failure) = self.faults.take_due_read_failure(query.kind()) {
             return Err(failure);
@@ -382,7 +382,7 @@ impl ObjectStorage {
             .acquire()
             .await
             .map_err(|_| StoreFailure::Unavailable)?;
-        fleet_engine::read_timed_due_rows(&mut NativeTransaction(&mut connection), query).await
+        fleet_engine::read_timed_due_entries(&mut NativeTransaction(&mut connection), query).await
     }
 
     async fn read_engine_inputs(

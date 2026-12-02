@@ -58,6 +58,38 @@ async fn joined_observer(
     (observer, actor)
 }
 
+/// Each recipient's window commits on its own. Hold each window commit in turn
+/// until `recipient`'s notice for `thread` exists; the returned pause is held.
+async fn hold_until_notice_fired<
+    H: fleet_runtime_ports::CentralStore,
+    S: fleet_runtime_ports::WorkspaceStores,
+>(
+    runtime: &fleet_runtime::FleetRuntime<H, S>,
+    mut fired: fleet_runtime::HeldPause,
+    recipient: &m::ActorIdentityId,
+    thread: &m::ThreadId,
+) -> fleet_runtime::HeldPause {
+    loop {
+        fired.until_held().await;
+        let queued = runtime
+            .statement_host()
+            .read(Statement {
+                sql: "SELECT COUNT(*) FROM mail_messages WHERE recipient_actor=? AND source_thread_id=? AND message_kind='notice'",
+                args: vec![text(recipient), text(thread)],
+            })
+            .await
+            .unwrap();
+        if queued.rows[0][0] != SqlValue::Integer(0.try_into().unwrap()) {
+            return fired;
+        }
+        let next = runtime
+            .pause_points()
+            .hold_central(PausePoint::AfterTimerCommit);
+        fired.release();
+        fired = next;
+    }
+}
+
 fn post(thread: &m::ThreadId, addressees: Vec<m::Addressee>) -> m::WorkspaceOperation {
     m::WorkspaceOperation::ThreadPost {
         thread_id: thread.clone(),

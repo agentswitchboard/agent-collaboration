@@ -13,12 +13,20 @@ use collaboration_central_core::engine_probe::{EngineRequestOutcome, ProbeEvent}
 use fleet_runtime::PausePoint;
 use workspace_model::central_mail::CentralMailResult;
 
-/// Moves every open window to `due`, keeping its items.
+/// Moves every open window and its due entry to `due`, keeping its items.
 async fn window_due_at(runtime: &Runtime, due: Time) {
     raw(
         runtime,
         "UPDATE mail_notification_windows SET due_at=?",
         vec![stamp(due)],
+    )
+    .await;
+    raw(
+        runtime,
+        "UPDATE engine_due_entries SET occurrence_ms=?1,base_due_ms=?1,effective_due_ms=?1 WHERE work_kind='notice_window' AND entry_role='item'",
+        vec![central_storage::SqlValue::Integer(
+            due.timestamp_millis().try_into().unwrap(),
+        )],
     )
     .await;
 }
@@ -147,8 +155,8 @@ async fn two_simultaneous_requests_run_exactly_one_due_batch() {
     let after = runtime.legacy_unit_invocations().await;
     assert_eq!(
         (after.windows - before.windows, after.drains - before.drains),
-        (1, 1),
-        "exactly one due batch ran its notice units"
+        (0, 1),
+        "exactly one due batch ran its whole drain unit; no window was due"
     );
     fixture.host.close().await;
 }

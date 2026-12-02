@@ -1,3 +1,4 @@
+use super::due_batch_execution::WholeUnitOutcome;
 use super::engine_host_binding::{EngineHost, FleetEngine};
 use super::{
     attempt_statements::plan_observed_attempt_delete,
@@ -6,10 +7,77 @@ use super::{
 };
 use central_engine_model::{AttemptState, RetirementThreshold};
 use central_storage::{AlarmUpdate, StatementBatch, StoreFailure};
-use fleet_contracts::{ControlGate, EngineSubject, FailureOutcome, ObservedControl};
+use fleet_contracts::{
+    AlarmResult, ControlGate, EngineSubject, FailureOutcome, LegacyUnitOutcome, ObservedControl,
+};
 use fleet_runtime_ports::CentralStore as _;
 
 impl<Host: EngineHost> FleetEngine<'_, Host> {
+    /// Runs one unit under its own attempt record: the record gates the run, a
+    /// success clears only the record the gate observed, and a failure charges
+    /// this subject alone, so one failing subject never holds another.
+    /// Returns the work done and whether Central's store failed.
+    pub async fn run_attempt_controlled_unit(
+        &self,
+        subject: &EngineSubject,
+        threshold: RetirementThreshold,
+        run: impl AsyncFnOnce(&ObservedControl) -> Result<WholeUnitOutcome, LegacyUnitOutcome>,
+    ) -> (AlarmResult, bool) {
+        let empty = AlarmResult::default();
+        let observed = match self.check_attempt_control_gate(subject, threshold).await {
+            ControlGate::Run(observed) => observed,
+            ControlGate::Skip | ControlGate::Uncertain => return (empty, false),
+            ControlGate::CentralDown(failure) => {
+                self.observe_engine_store_down(subject, failure);
+                return (empty, true);
+            }
+        };
+        match run(&observed).await {
+            Ok(WholeUnitOutcome::Skipped) => (empty, false),
+            Ok(WholeUnitOutcome::Completed(work)) => {
+                #[cfg(feature = "test-support")]
+                self.engine_test_pause_points()
+                    .reached_engine(
+                        fleet_runtime::PausePoint::BeforeControlClear,
+                        subject.kind.0,
+                    )
+                    .await;
+                match self
+                    .clear_observed_attempt_control(subject, &observed)
+                    .await
+                {
+                    Err(BatchApplyFailure::StorageFailed(_) | BatchApplyFailure::Rejected(_)) => {
+                        (empty, true)
+                    }
+                    Ok(())
+                    | Err(BatchApplyFailure::Superseded | BatchApplyFailure::StorageAnswerLost) => {
+                        (work, false)
+                    }
+                }
+            }
+            Err(LegacyUnitOutcome::CentralDown(failure)) => {
+                self.observe_engine_store_down(subject, failure);
+                (empty, true)
+            }
+            Err(outcome) => match outcome.failure_class() {
+                Some(class) => (
+                    empty,
+                    matches!(
+                        self.record_control_attempt_failure_for_workspaces(
+                            subject,
+                            class,
+                            threshold,
+                            outcome.affected_workspaces(),
+                        )
+                        .await,
+                        FailureOutcome::StoreDown(_)
+                    ),
+                ),
+                None => (empty, false),
+            },
+        }
+    }
+
     pub async fn check_attempt_control_gate(
         &self,
         subject: &EngineSubject,

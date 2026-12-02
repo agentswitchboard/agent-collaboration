@@ -1,6 +1,8 @@
 //! Checked Central alarm and timed-list rows read on the owning executor.
 use crate::DueKind;
-use central_engine_model::{DueListKind, DueListQuery, DueRow, InstanceKey};
+use central_engine_model::{
+    DueEntry, DueListKind, DueListQuery, DueRow, InstanceKey, MAX_ALARM_UNIX_MILLIS,
+};
 use central_storage::{CorruptReason, EngineAlarmTimes, SafeInteger, StoreFailure};
 use fleet_lent_transaction::CentralTransaction;
 use sqlx::{ColumnIndex, Database, Decode, Encode, IntoArguments, Type};
@@ -17,15 +19,13 @@ struct StoredAlarmInputs {
 struct StoredIndexedAlarmInputs {
     #[sqlx(rename = "on_grid_due?: i64")]
     on_grid_due: Option<i64>,
-    #[sqlx(rename = "notice_window_due?: i64")]
-    notice_window_due: Option<i64>,
     #[sqlx(rename = "workspace_drain_due?: i64")]
     workspace_drain_due: Option<i64>,
 }
 
 struct IndexedAlarmSnapshot {
     times: EngineAlarmTimes,
-    legacy_by_kind: [(DueKind, Option<i64>); 2],
+    legacy_by_kind: [(DueKind, Option<i64>); 1],
 }
 
 macro_rules! indexed_alarm_query {
@@ -137,16 +137,10 @@ where
             on_grid_due
         }
     };
-    let legacy_by_kind = [
-        (
-            DueKind::LegacyNoticeWindows,
-            validate_optional_alarm_millis(row.notice_window_due, "notice window alarm input")?,
-        ),
-        (
-            DueKind::LegacyWorkspaceDrains,
-            validate_optional_alarm_millis(row.workspace_drain_due, "workspace drain alarm input")?,
-        ),
-    ];
+    let legacy_by_kind = [(
+        DueKind::LegacyWorkspaceDrains,
+        validate_optional_alarm_millis(row.workspace_drain_due, "workspace drain alarm input")?,
+    )];
     let times = EngineAlarmTimes {
         earliest_on_grid_due_unix_millis: validate_optional_alarm_millis(
             on_grid_due,
@@ -244,6 +238,7 @@ declare_timed_due_lists! {
     DirectMessages, direct_message_list, "../fleet-mail/src/queries/read_due_direct_messages.sql";
     SystemExpiries, system_expiry_list, "../fleet-mail/src/queries/read_due_system_expiries.sql";
     ApprovalExpiries, approval_expiry_list, "../fleet-approvals/src/queries/read_approval_deadline_reference.sql";
+    NoticeWindows, notice_window_list, "../fleet-notices/src/queries/read_due_notice_windows.sql";
     #[cfg(feature = "test-support")]
     Probes, probe_list, "../collaboration-central-core/src/engine/queries/read_due_probes.sql";
 }
@@ -261,11 +256,44 @@ macro_rules! projected_due_query {
     };
 }
 
-/// Reads due rows in dispatch order from the Engine index.
+macro_rules! unpublishable_notice_due_query {
+    ($emit:ident, $horizon:expr, $cap:expr) => {
+        $emit!(
+            "src/queries/read_unpublishable_notice_due_items.sql",
+            $horizon,
+            $cap
+        )
+    };
+}
+
+/// Reads due rows in dispatch order from the Engine index; any unreadable row
+/// fails the whole list.
 pub async fn read_timed_due_rows<CentralTransactionLender: CentralTransaction>(
     transaction: &mut CentralTransactionLender,
     query: DueListQuery,
 ) -> Result<Vec<DueRow>, StoreFailure>
+where
+    <CentralTransactionLender::Database as Database>::Arguments:
+        IntoArguments<CentralTransactionLender::Database>,
+    i64: Type<CentralTransactionLender::Database>
+        + for<'value> Encode<'value, CentralTransactionLender::Database>
+        + for<'row> Decode<'row, CentralTransactionLender::Database>,
+    String: Type<CentralTransactionLender::Database>
+        + for<'q> Encode<'q, CentralTransactionLender::Database>
+        + for<'row> Decode<'row, CentralTransactionLender::Database>,
+    for<'row> &'row str: ColumnIndex<<CentralTransactionLender::Database as Database>::Row>,
+{
+    central_engine_model::readable_due_rows(read_timed_due_entries(transaction, query).await?)
+        .map_err(|reason| StoreFailure::Corrupt { reason })
+}
+
+/// Reads due entries in dispatch order from the Engine index. Each row is decoded
+/// on its own: an unreadable time marks only its row, and a subject that cannot be
+/// read as text marks its row as one no record can be charged for.
+pub async fn read_timed_due_entries<CentralTransactionLender: CentralTransaction>(
+    transaction: &mut CentralTransactionLender,
+    query: DueListQuery,
+) -> Result<Vec<DueEntry>, StoreFailure>
 where
     <CentralTransactionLender::Database as Database>::Arguments:
         IntoArguments<CentralTransactionLender::Database>,
@@ -283,6 +311,7 @@ where
         DueListKind::DirectMessages => DueKind::DirectMessage,
         DueListKind::SystemExpiries => DueKind::SystemMessageExpiry,
         DueListKind::ApprovalExpiries => DueKind::ApprovalRequestExpiry,
+        DueListKind::NoticeWindows => DueKind::NoticeWindow,
         #[cfg(feature = "test-support")]
         DueListKind::Probes => return read_due_list(transaction, query, None).await,
     };
@@ -293,7 +322,7 @@ async fn read_due_list<T: CentralTransaction>(
     transaction: &mut T,
     query: DueListQuery,
     projection: Option<DueKind>,
-) -> Result<Vec<DueRow>, StoreFailure>
+) -> Result<Vec<DueEntry>, StoreFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
@@ -302,38 +331,90 @@ where
 {
     macro_rules! build_timed_due_query {
         ($file:literal, $($arg:expr),+) => {
-            sqlx::query_as::<T::Database, StoredDueRow>(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $file)))
+            sqlx::query::<T::Database>(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $file)))
                 $(.bind($arg))+
         };
     }
-    let timed_due_query = match projection {
-        Some(kind) => {
-            let (horizon, cap) = query.bindings();
-            projected_due_query!(build_timed_due_query, kind.tag().to_owned(), horizon, cap)
-        }
-        None => select_timed_due_list!(build_timed_due_query, query),
-    };
-    timed_due_query
-        .fetch_all(transaction.executor())
-        .await
-        .map_err(map_due_list_read_failure)?
-        .into_iter()
-        .map(|stored| {
-            let subject_key = stored.subject_key.ok_or_else(|| StoreFailure::Corrupt {
+    // Rows are decoded one at a time: a time a store cannot hand back as a
+    // portable integer (the Durable Object reads one past 2^53 as a real) marks
+    // only its own row, and so does a subject that is not text (a blob).
+    let decode_due_entry = |row: &<T::Database as Database>::Row| {
+        let unreadable_subject = || {
+            Ok(DueEntry::UnreadableSubject {
                 reason: CorruptReason::BadValue {
                     column: "subject_key".into(),
                 },
-            })?;
-            Ok(DueRow {
-                key: InstanceKey(subject_key),
-                occurrence_ms: validate_sql_safe_integer(stored.occurrence_ms, "occurrence_ms")?,
-                effective_due_ms: validate_sql_safe_integer(
-                    stored.effective_due_ms,
-                    "effective_due_ms",
-                )?,
             })
+        };
+        let (subject, times) = match <StoredDueRow as sqlx::FromRow<_>>::from_row(row) {
+            Ok(stored) => (
+                stored.subject_key,
+                validate_due_millis(stored.occurrence_ms, "occurrence_ms").and_then(
+                    |occurrence_ms| {
+                        validate_due_millis(stored.effective_due_ms, "effective_due_ms")
+                            .map(|effective_due_ms| (occurrence_ms, effective_due_ms))
+                    },
+                ),
+            ),
+            // Some column the store could not decode. When the subject still
+            // reads as text, the row fails alone under it; when the subject is
+            // stored but not as text (a blob), nothing can be charged for the
+            // row, and it must not fail the others.
+            Err(error) => {
+                match sqlx::Row::try_get::<Option<String>, _>(row, "subject_key?: String") {
+                    Ok(subject) => (subject, Err(map_due_list_read_failure(error))),
+                    Err(sqlx::Error::ColumnDecode { .. }) => return unreadable_subject(),
+                    Err(subject_error) => return Err(map_due_list_read_failure(subject_error)),
+                }
+            }
+        };
+        let Some(key) = subject else {
+            return unreadable_subject();
+        };
+        let key = InstanceKey(key);
+        Ok(match times {
+            Ok((occurrence_ms, effective_due_ms)) => DueEntry::Due(DueRow {
+                key,
+                occurrence_ms,
+                effective_due_ms,
+            }),
+            Err(StoreFailure::Corrupt { reason }) => DueEntry::Unreadable { key, reason },
+            Err(failure) => return Err(failure),
         })
-        .collect()
+    };
+    macro_rules! decode_due_entries {
+        ($query:expr) => {
+            $query
+                .fetch_all(transaction.executor())
+                .await
+                .map_err(map_due_list_read_failure)?
+                .iter()
+                .map(decode_due_entry)
+                .collect::<Result<Vec<DueEntry>, StoreFailure>>()
+        };
+    }
+    let (horizon, cap) = query.bindings();
+    let mut entries = match projection {
+        Some(kind) => decode_due_entries!(projected_due_query!(
+            build_timed_due_query,
+            kind.tag().to_owned(),
+            horizon,
+            cap
+        ))?,
+        None => decode_due_entries!(select_timed_due_list!(build_timed_due_query, query))?,
+    };
+    // Notice windows each run under their own attempt record, so one whose stored
+    // time no alarm can carry is still read, after every readable one and only in
+    // what the bounded seek left of the cap. No other kind ever reads such a row.
+    let remaining = cap.saturating_sub(i64::try_from(entries.len()).unwrap_or(i64::MAX));
+    if projection == Some(DueKind::NoticeWindow) && remaining > 0 {
+        entries.extend(decode_due_entries!(unpublishable_notice_due_query!(
+            build_timed_due_query,
+            horizon,
+            remaining
+        ))?);
+    }
+    Ok(entries)
 }
 
 fn map_due_list_read_failure(error: sqlx::Error) -> StoreFailure {
@@ -359,6 +440,22 @@ fn validate_optional_alarm_millis(
 ) -> Result<Option<i64>, StoreFailure> {
     time.map(|value| validate_sql_safe_integer(value, column))
         .transpose()
+}
+
+/// A due time Central can act on: a portable integer an alarm can be published
+/// for. The alarm query treats any other stored time as unreadable too.
+fn validate_due_millis(value: i64, column: &str) -> Result<i64, StoreFailure> {
+    validate_sql_safe_integer(value, column).and_then(|value| {
+        if (-MAX_ALARM_UNIX_MILLIS..=MAX_ALARM_UNIX_MILLIS).contains(&value) {
+            Ok(value)
+        } else {
+            Err(StoreFailure::Corrupt {
+                reason: CorruptReason::BadValue {
+                    column: column.into(),
+                },
+            })
+        }
+    })
 }
 
 fn validate_sql_safe_integer(value: i64, column: &str) -> Result<i64, StoreFailure> {

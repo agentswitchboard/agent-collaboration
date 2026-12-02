@@ -17,5 +17,12 @@ fleet-engine.workspace = true
 fleet-runtime.workspace = true
 fleet-runtime-ports.workspace = true
 fleet-workspace-access.workspace = true
+serde.workspace = true
 workspace-ids.workspace = true
 workspace-model.workspace = true
+
+[dev-dependencies]
+central-engine-test-support = { workspace = true, features = ["sqlite-fixtures"] }
+sqlx = { workspace = true, features = ["sqlite", "migrate", "macros"] }
+tokio.workspace = true
+uuid.workspace = true

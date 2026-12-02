@@ -201,11 +201,19 @@ impl EngineOrg {
         thread
     }
     pub async fn observer(&self, thread: &m::ThreadId) -> m::ActorIdentityId {
+        self.observer_session(thread, "engine-observer").await
+    }
+    /// Joins the named session as observer and returns its actor identity.
+    pub async fn observer_session(
+        &self,
+        thread: &m::ThreadId,
+        session: &str,
+    ) -> m::ActorIdentityId {
         let mut observer = super::super::support::fresh_auth(&self.f.host, &self.caller);
         let m::Caller::Session(address) = &mut observer.caller else {
             panic!("session caller")
         };
-        address.session_id = "engine-observer".to_owned().try_into().unwrap();
+        address.session_id = session.to_owned().try_into().unwrap();
         let joined = self
             .f
             .host
@@ -235,14 +243,39 @@ impl EngineOrg {
         actors
             .iter()
             .find_map(|row| match (&row[0], &row[1]) {
-                (SqlValue::Text(id), SqlValue::Text(identity))
-                    if identity.contains("engine-observer") =>
-                {
+                (SqlValue::Text(id), SqlValue::Text(identity)) if identity.contains(session) => {
                     Some(id.parse().unwrap())
                 }
                 _ => None,
             })
             .unwrap()
+    }
+    /// The named session leaves the thread, cancelling its notices for it.
+    pub async fn leave(&self, thread: &m::ThreadId, session: &str) {
+        let mut member = super::super::support::fresh_auth(&self.f.host, &self.caller);
+        let m::Caller::Session(address) = &mut member.caller else {
+            panic!("session caller")
+        };
+        address.session_id = session.to_owned().try_into().unwrap();
+        let left = self
+            .f
+            .host
+            .request(
+                &member,
+                m::WorkspaceRequest {
+                    request_id: Some(self.fresh().try_into().unwrap()),
+                    workspace_id: Some(self.workspace.clone()),
+                    operation: m::WorkspaceOperation::LeaveThread {
+                        thread_id: thread.clone(),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(left.result, m::WorkspaceResult::Done(_)),
+            "{left:?}"
+        );
     }
     pub async fn post(&self, thread: &m::ThreadId) {
         self.write(m::WorkspaceOperation::ThreadPost {

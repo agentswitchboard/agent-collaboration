@@ -49,7 +49,7 @@ fn a_due_item_without_a_subject_is_corrupt() {
 fn a_due_item_on_the_legacy_lane_is_corrupt() {
     // Arrange
     let key = DueItemKey {
-        kind: DueKind::LegacyNoticeWindows,
+        kind: DueKind::LegacyWorkspaceDrains,
         subject: InstanceKey("guard-witness-legacy".to_owned()),
     };
 

@@ -264,12 +264,12 @@ async fn unavailable_workspace_does_not_block_wakes_and_recovers_without_duplica
         first_effects.rows,
         vec![vec![
             SqlValue::Integer(1.try_into().unwrap()),
-            SqlValue::Integer(0.try_into().unwrap()),
+            SqlValue::Integer(1.try_into().unwrap()),
             SqlValue::Integer(0.try_into().unwrap())
         ]],
-        "the wake fires; the whole window unit waits for the outage to clear"
+        "the wake and the W2 window fire; only the W1 window waits for the outage to clear"
     );
-    let record = r.statement_host().read(Statement { sql: "SELECT state,last_failure FROM engine_work_attempts WHERE machine_kind='legacy_notice_windows' AND subject_key='all'", args: vec![] }).await.unwrap();
+    let record = r.statement_host().read(Statement { sql: "SELECT state,last_failure FROM engine_work_attempts WHERE machine_kind='notice_window' AND subject_key=(SELECT window_id FROM mail_notification_windows WHERE recipient_actor=?)", args: vec![text(&recipients[0])] }).await.unwrap();
     assert_eq!(
         record.rows,
         vec![vec![text("failing"), text("other_store_unavailable")]]

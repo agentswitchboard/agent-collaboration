@@ -22,7 +22,7 @@ async fn execute(f: &Fixture, sql: &'static str, args: Vec<SqlValue>) {
 }
 
 #[tokio::test]
-async fn invalid_open_window_is_rejected_before_alarm_changes_queue_or_cursor() {
+async fn invalid_open_window_fails_alone_at_its_due_time_without_queue_or_cursor_change() {
     for (sql, expected_column) in [
         (
             "UPDATE mail_notification_windows SET due_at='not-a-timestamp' WHERE recipient_actor=?",
@@ -43,47 +43,46 @@ async fn invalid_open_window_is_rejected_before_alarm_changes_queue_or_cursor() 
         let (_, actor) = joined_observer(&f, &thread).await;
         created(f.call(7502, post(&thread, vec![])).await);
         let runtime = f.host.central(f.caller.organization_id()).await.unwrap();
-        let read = || Statement {
-            sql: "SELECT (SELECT drained_through_position FROM mail_workspace_drains WHERE workspace_id=?),(SELECT COUNT(*) FROM mail_notification_windows WHERE window_id IN (SELECT window_id FROM mail_notification_window_items WHERE thread_id=?)),(SELECT COUNT(*) FROM mail_notification_window_items),(SELECT COUNT(*) FROM mail_messages WHERE message_kind='notice')",
-            args: vec![text(&f.workspace), text(&thread)],
-        };
-        let before = runtime
-            .runtime()
-            .statement_host()
-            .read(read())
+        let store = runtime.runtime().statement_host();
+        let window = store
+            .read(Statement {
+                sql: "SELECT window_id FROM mail_notification_windows WHERE recipient_actor=?",
+                args: vec![text(&actor)],
+            })
             .await
-            .unwrap();
-        assert_eq!(before.rows[0][1], SqlValue::Integer(2.try_into().unwrap()));
-        assert_eq!(before.rows[0][2], SqlValue::Integer(2.try_into().unwrap()));
-        assert_eq!(before.rows[0][3], SqlValue::Integer(0.try_into().unwrap()));
-        let prior_alarm = runtime.runtime().statement_host().alarm();
+            .unwrap()
+            .rows[0][0]
+            .clone();
+        let due = match &store
+            .read(Statement {
+                sql: "SELECT effective_due_ms FROM engine_due_entries WHERE work_kind='notice_window' AND subject_key=?",
+                args: vec![window.clone()],
+            })
+            .await
+            .unwrap()
+            .rows[0][0]
+        {
+            SqlValue::Integer(due) => chrono::DateTime::from_timestamp_millis(due.get()).unwrap(),
+            other => panic!("due entry {other:?}"),
+        };
+        let read = || Statement {
+            sql: "SELECT (SELECT drained_through_position FROM mail_workspace_drains WHERE workspace_id=?),(SELECT COUNT(*) FROM mail_notification_windows WHERE window_id=?),(SELECT COUNT(*) FROM mail_notification_window_items WHERE window_id=?)",
+            args: vec![text(&f.workspace), window.clone(), window.clone()],
+        };
+        let before = store.read(read()).await.unwrap();
+        assert_eq!(before.rows[0][1], SqlValue::Integer(1.try_into().unwrap()));
+        assert_eq!(before.rows[0][2], SqlValue::Integer(1.try_into().unwrap()));
         execute(&f, sql, vec![text(&actor)]).await;
-        // Embedded setup allowance: the fixture's setup claimed the due batch at T0.
-        let start = f.clock.utc_now();
-        f.set_utc(start + chrono::Duration::seconds(30)).await;
-        // Isolation: the window unit fails as a whole with no window, queue or
-        // cursor change; the alarm still re-arms and the failure is the unit's record.
+        f.set_utc(due).await;
+        // Isolation: the damaged window fails alone at its own due time with no
+        // window, queue or cursor change, and its own record re-arms the alarm.
         runtime.after_event().await.unwrap();
+        assert_eq!(store.read(read()).await.unwrap().rows, before.rows);
         assert_eq!(
-            runtime
-                .runtime()
-                .statement_host()
-                .read(read())
-                .await
-                .unwrap()
-                .rows,
-            before.rows
+            store.alarm().map(|time| time.unix_millis()),
+            Some((due + chrono::Duration::minutes(5)).timestamp_millis())
         );
-        let _ = prior_alarm;
-        assert_eq!(
-            runtime
-                .runtime()
-                .statement_host()
-                .alarm()
-                .map(|time| time.unix_millis()),
-            Some((start + chrono::Duration::minutes(5)).timestamp_millis())
-        );
-        let record = runtime.runtime().statement_host().read(Statement { sql: "SELECT state,failure_count,last_failure,last_failure_detail FROM engine_work_attempts WHERE machine_kind='legacy_notice_windows' AND subject_key='all'", args: vec![] }).await.unwrap();
+        let record = store.read(Statement { sql: "SELECT state,failure_count,last_failure,last_failure_detail FROM engine_work_attempts WHERE machine_kind='notice_window' AND subject_key=?", args: vec![window.clone()] }).await.unwrap();
         assert_eq!(
             &record.rows[0][..3],
             &[

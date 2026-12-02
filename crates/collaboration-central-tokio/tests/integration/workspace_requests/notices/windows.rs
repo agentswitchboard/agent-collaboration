@@ -94,7 +94,7 @@ async fn first_activity_deadline_collates_three_ordered_posts_at_fifteen_minutes
             vec![vec![SqlValue::Integer(0.try_into().unwrap())]]
         );
     }
-    let mut fired = runtime
+    let fired = runtime
         .runtime()
         .pause_points()
         .hold_central(PausePoint::AfterTimerCommit);
@@ -102,7 +102,7 @@ async fn first_activity_deadline_collates_three_ordered_posts_at_fifteen_minutes
         .not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(900)))
         .await;
     f.advance(Duration::from_secs(180)).await;
-    fired.until_held().await;
+    let fired = hold_until_notice_fired(runtime.runtime(), fired, &recipient, &thread).await;
     let messages = runtime.runtime().statement_host().read(Statement { sql: "SELECT sender,body,source_change_id FROM mail_messages WHERE recipient_actor=? AND source_thread_id=? AND message_kind='notice' AND state='queued'", args: vec![text(&recipient), text(&thread)] }).await.unwrap();
     assert_eq!(messages.rows.len(), 1);
     let (SqlValue::Text(sender), SqlValue::Text(body)) =

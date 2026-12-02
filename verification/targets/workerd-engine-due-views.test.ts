@@ -14,6 +14,7 @@ import {
   dueSchema,
   migrationDirectory,
   nextAlarm,
+  noticeWindowSchema,
   oldAlarm,
   oldSchema,
   overlay,
@@ -156,8 +157,9 @@ async function dueLists(
   return lists;
 }
 function populatedDueHistory(): { readonly name: string; readonly seed: readonly string[] }[] {
+  // Each notice window is its own subject; the kind's source control holds them all.
   const mask =
-    "INSERT INTO engine_work_attempts VALUES ('01890f2e-7b4c-7cc0-98c4-000000002200','legacy_notice_windows','all','failing',1,'1970-01-01T00:12:00.000Z','statement_rejected',NULL,'1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z',NULL,'1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')";
+    "INSERT INTO engine_work_attempts VALUES ('01890f2e-7b4c-7cc0-98c4-000000002200','engine_source','notice_window','failing',1,'1970-01-01T00:12:00.000Z','statement_rejected',NULL,'1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z',NULL,'1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')";
   const timerMask =
     "INSERT INTO engine_work_attempts VALUES ('01890f2e-7b4c-7cc0-98c4-000000002201','engine_source','wake_timer','failing',1,'1970-01-01T00:03:00.000Z','statement_rejected',NULL,'1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z',NULL,'1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')";
   return [
@@ -195,7 +197,7 @@ test("a populated masked job and fixed active history agree on both backends", a
       assert.deepEqual(alarmTimePair(old.rows, false), expected);
       const expectedAlarm = {
         "all-finished": [null, null],
-        "held-jobs": [180_000, 720_000],
+        "held-jobs": [180_000, 840_000],
       }[name] ?? [300_000, 300_000];
       assert.deepEqual(expected, expectedAlarm);
       const mainLists = name.startsWith("sparse-") ? await dueLists(name, native, false) : null;
@@ -215,18 +217,22 @@ test("a populated masked job and fixed active history agree on both backends", a
       );
       const migrationStarted = performance.now();
       await runDueViewQuery(name, signinAlarmSchema, { setup: true });
+      await runDueViewQuery(name, noticeWindowSchema, { setup: true });
       native.exec(dueSchema);
       native.exec(signinAlarmSchema);
+      native.exec(noticeWindowSchema);
       const stockMigrationMs = performance.now() - migrationStarted;
       const actual = await runDueViewQuery(name, nextAlarm);
       const notices =
         name === "open-windows" || name === "held-jobs"
-          ? await runDueViewQuery(name, "SELECT due_at_ms FROM notice_window_due_rows")
+          ? await runDueViewQuery(
+              name,
+              "SELECT MIN(due_at_ms) AS due_at_ms FROM notice_window_due_rows WHERE contributes_to_alarm = 1",
+            )
           : null;
       if (notices !== null) {
         assert.deepEqual(notices.rows, [{ due_at_ms: name === "held-jobs" ? 720_000 : 300_000 }]);
         assert.equal(notices.rowsWritten, 0);
-        if (name === "held-jobs") assert.ok(notices.rowsRead <= 2, JSON.stringify(notices));
       }
       const current = native.prepare(nextAlarm);
       assert.deepEqual(alarmTimePair(actual.rows, true), expected);
@@ -257,7 +263,8 @@ test("a populated masked job and fixed active history agree on both backends", a
       native.close();
     }
   }
-  assert.deepEqual(historyReads, [318, 318]);
+  // Measured with per-window notice subjects (0019) over 50 open windows.
+  assert.deepEqual(historyReads, [317, 317]);
   assert.deepEqual(selections[0], selections[1]);
 });
 

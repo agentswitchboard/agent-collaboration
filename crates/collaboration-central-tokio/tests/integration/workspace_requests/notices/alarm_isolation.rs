@@ -112,9 +112,8 @@ async fn bad_due_window_does_not_suppress_wakes_or_automations() {
         "a bad window must not fail timers: {outcome:?}"
     );
     let rows = runtime.runtime().statement_host().read(Statement {
-        sql: "SELECT (SELECT COUNT(*) FROM mail_messages WHERE message_kind='wake' AND json_extract(body,'$.wakeId')=?),(SELECT COUNT(*) FROM mail_messages WHERE message_kind='automation' AND json_extract(body,'$.automationId')=?),(SELECT COUNT(*) FROM mail_messages WHERE message_kind='notice')", args: vec![text(&wake_id), text(&automation_id)],
+        sql: "SELECT (SELECT COUNT(*) FROM mail_messages WHERE message_kind='wake' AND json_extract(body,'$.wakeId')=?),(SELECT COUNT(*) FROM mail_messages WHERE message_kind='automation' AND json_extract(body,'$.automationId')=?),(SELECT COUNT(*) FROM mail_messages WHERE message_kind='notice' AND recipient_actor=?)", args: vec![text(&wake_id), text(&automation_id), text(&recipient)],
     }).await.unwrap();
-    // The other-window half of the branch test is deferred: today's whole unit rolls back.
     assert_eq!(
         rows.rows,
         vec![vec![
@@ -131,7 +130,7 @@ async fn bad_due_window_does_not_suppress_wakes_or_automations() {
             runtime.after_event().await.unwrap();
         }
         let record = runtime.runtime().statement_host().read(Statement {
-            sql: "SELECT state,failure_count FROM engine_work_attempts WHERE machine_kind='legacy_notice_windows' AND subject_key='all'", args: vec![],
+            sql: "SELECT state,failure_count FROM engine_work_attempts WHERE machine_kind='notice_window' AND subject_key=?", args: vec![text(window_id)],
         }).await.unwrap();
         assert_eq!(
             record.rows,
@@ -142,8 +141,8 @@ async fn bad_due_window_does_not_suppress_wakes_or_automations() {
         );
     }
     let source = || Statement {
-        sql: "SELECT effective_due_ms FROM engine_due_entries WHERE work_kind='legacy_notice_windows' AND entry_role='source_control'",
-        args: vec![],
+        sql: "SELECT effective_due_ms FROM engine_due_entries WHERE work_kind='notice_window' AND entry_role='item' AND subject_key=?",
+        args: vec![text(window_id)],
     };
     let store = runtime.runtime().statement_host();
     assert_eq!(
@@ -173,10 +172,10 @@ async fn bad_due_window_does_not_suppress_wakes_or_automations() {
     recovering_window.await.unwrap();
     assert!(
         projected_after_window_commit.rows.is_empty(),
-        "the window's own commit releases its source; the later generic clear cannot supply this write"
+        "the window's own commit removes its due entry; the later generic clear cannot supply this write"
     );
     let record = runtime.runtime().statement_host().read(Statement {
-        sql: "SELECT (SELECT COUNT(*) FROM engine_work_attempts WHERE machine_kind='legacy_notice_windows' AND subject_key='all'),(SELECT COUNT(*) FROM mail_messages WHERE message_kind='notice' AND recipient_actor=?)", args: vec![text(&recipient)],
+        sql: "SELECT (SELECT COUNT(*) FROM engine_work_attempts WHERE machine_kind='notice_window' AND subject_key=?),(SELECT COUNT(*) FROM mail_messages WHERE message_kind='notice' AND recipient_actor=?)", args: vec![text(window_id), text(&recipient)],
     }).await.unwrap();
     assert_eq!(
         record.rows,

@@ -36,7 +36,7 @@ pub enum EngineKindName {
     AutomationTimer,
     DirectMessage,
     SystemMessageExpiry,
-    LegacyNoticeWindows,
+    NoticeWindow,
     LegacyWorkspaceDrains,
     EngineSource,
 }

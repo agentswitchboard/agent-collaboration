@@ -144,7 +144,7 @@ async fn due_comparison_identifies_missing_wrong_stale_and_out_of_band_rows() {
         DueTableDifference::ExtraItem { kind: DueKind::WakeTimer, projected } if projected.key.0 == SUBJECT
     )));
     assert!(differences.iter().any(|difference| matches!(difference,
-        DueTableDifference::NonCanonicalLegacyTime { kind: DueKind::LegacyNoticeWindows, key, stored_time }
+        DueTableDifference::NonCanonicalLegacyTime { kind: DueKind::NoticeWindow, key, stored_time }
             if key.ends_with("000003") && stored_time == "not-canonical"
     )));
     sqlx::query("INSERT INTO automation_wakes VALUES (?1,'target','1970-01-01T00:05:00.000Z','wake','active',?2,?2)")
@@ -280,7 +280,7 @@ async fn diagnostic_reports_every_invalid_projection_shape_and_a_hidden_base() {
             Role,
         ),
         (
-            "legacy_notice_windows",
+            "legacy_workspace_drains",
             "item",
             STRAY,
             Some(600_000),
@@ -367,20 +367,46 @@ async fn retired_item_owner_timing_is_compared_before_and_after_retry_restores_t
     )), "{report:?}");
 }
 
-async fn legacy_contributors(window_due: &str, drain_due: &str, masked: Option<DueKind>) {
+const WINDOW: &str = "019f0000-0000-7000-8000-000000000003";
+
+/// A notice window is an on-grid subject whose writer publishes its own due
+/// entry; a workspace drain stays a legacy contribution.
+async fn window_and_drain(window_due: &str, drain_due: &str, masked: Option<DueKind>) {
     let mut connection = migrated().await;
-    sqlx::query("INSERT INTO mail_notification_windows VALUES ('019f0000-0000-7000-8000-000000000003','recipient',?1,?2,?1,?1)")
-        .bind(AT).bind(window_due).execute(&mut connection).await.unwrap();
+    sqlx::query("INSERT INTO mail_notification_windows VALUES (?3,'recipient',?1,?2,?1,?1)")
+        .bind(AT)
+        .bind(window_due)
+        .bind(WINDOW)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let window = DueItemKey {
+        kind: DueKind::NoticeWindow,
+        subject: InstanceKey(WINDOW.to_owned()),
+    };
+    apply_due_table_change(
+        &mut LendingSqlite(&mut connection),
+        &DueTableChange::PublishItem(
+            DueOwnerTiming::at(window.clone(), window_due.parse().unwrap()).unwrap(),
+        ),
+        EngineTime::UNIX_EPOCH,
+    )
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO directory_workspaces VALUES ('019f0000-0000-7000-8000-000000000006','workspace','','active',?1,?1)")
         .bind(AT).execute(&mut connection).await.unwrap();
     sqlx::query("INSERT INTO mail_workspace_drains VALUES ('019f0000-0000-7000-8000-000000000006',0,?1,?2,?2)")
         .bind(drain_due).bind(AT).execute(&mut connection).await.unwrap();
     if let Some(kind) = masked {
-        sqlx::query("INSERT INTO engine_work_attempts VALUES ('019f0000-0000-7000-8000-000000000004',?1,'all','retired',4,NULL,'refused',NULL,?2,?2,?2,?2,?2)")
-            .bind(kind.tag()).bind(AT).execute(&mut connection).await.unwrap();
+        let (subject, entry) = match kind.lane() {
+            crate::DueLane::OnGrid => (WINDOW, DueEntryKey::Item(window)),
+            crate::DueLane::Legacy => ("all", DueEntryKey::SourceControl(kind)),
+        };
+        sqlx::query("INSERT INTO engine_work_attempts VALUES ('019f0000-0000-7000-8000-000000000004',?1,?3,'retired',4,NULL,'refused',NULL,?2,?2,?2,?2,?2)")
+            .bind(kind.tag()).bind(AT).bind(subject).execute(&mut connection).await.unwrap();
         apply_due_table_change(
             &mut LendingSqlite(&mut connection),
-            &DueTableChange::RefreshAttempt(DueEntryKey::SourceControl(kind)),
+            &DueTableChange::RefreshAttempt(entry),
             EngineTime::UNIX_EPOCH,
         )
         .await
@@ -392,17 +418,17 @@ async fn legacy_contributors(window_due: &str, drain_due: &str, masked: Option<D
 
 #[tokio::test]
 async fn window_contribution_remains_visible_behind_an_earlier_drain() {
-    legacy_contributors(AT_5M, AT, None).await;
+    window_and_drain(AT_5M, AT, None).await;
 }
 #[tokio::test]
 async fn drain_contribution_remains_visible_behind_an_earlier_window() {
-    legacy_contributors(AT, AT_5M, None).await;
+    window_and_drain(AT, AT_5M, None).await;
 }
 #[tokio::test]
 async fn isolated_window_contribution_survives_a_null_drain_control() {
-    legacy_contributors(AT_5M, AT, Some(DueKind::LegacyWorkspaceDrains)).await;
+    window_and_drain(AT_5M, AT, Some(DueKind::LegacyWorkspaceDrains)).await;
 }
 #[tokio::test]
-async fn isolated_drain_contribution_survives_a_null_window_control() {
-    legacy_contributors(AT, AT_5M, Some(DueKind::LegacyNoticeWindows)).await;
+async fn drain_contribution_survives_a_retired_window() {
+    window_and_drain(AT, AT_5M, Some(DueKind::NoticeWindow)).await;
 }

@@ -43,7 +43,7 @@ async fn leaving_cancels_the_fired_collated_notice_and_retains_direct_message() 
     else {
         panic!("direct mail")
     };
-    let mut fired = runtime
+    let fired = runtime
         .runtime()
         .pause_points()
         .hold_central(PausePoint::AfterTimerCommit);
@@ -51,7 +51,7 @@ async fn leaving_cancels_the_fired_collated_notice_and_retains_direct_message() 
         .not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(900)))
         .await;
     f.advance(Duration::from_secs(899)).await;
-    fired.until_held().await;
+    let fired = hold_until_notice_fired(runtime.runtime(), fired, &recipient, &thread).await;
     let rows = runtime.runtime().statement_host().read(Statement {
         sql: "SELECT message_id,state,sender,body FROM mail_messages WHERE recipient_actor=? AND source_thread_id=? AND message_kind='notice'",
         args: vec![text(&recipient), text(&thread)],

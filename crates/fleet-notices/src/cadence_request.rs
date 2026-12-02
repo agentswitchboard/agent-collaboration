@@ -1,6 +1,10 @@
 //! Plan the actor and pending-window updates for a cadence request.
-use crate::{recipient_cadence::notice_due_with_cadence, window_rows::notification_windows};
+use crate::{
+    recipient_cadence::notice_due_with_cadence, window_rows::recipient_window_id,
+    window_statements::window_due_key,
+};
 use central_storage::{GuardedStatement, StoreFailure};
+use fleet_engine::{DueOwnerTiming, DueTableChange, plan_due_table_change};
 use fleet_runtime_ports::stored_values::format_utc_millis;
 use fleet_runtime_ports::{
     CentralStore,
@@ -20,22 +24,23 @@ pub async fn plan_notice_cadence_held(
     let mut statements = vec![fleet_workspace_access::plan_notice_cadence(
         actor, cadence, now,
     )?];
-    // Recompute the pending deadline from now on the new epoch cadence;
-    // the actual policy and deadline writes share this request's ledger batch.
-    for window in notification_windows(host)
-        .await?
-        .into_iter()
-        .filter(|window| &window.recipient == actor)
-    {
+    // Recompute the pending deadline from now on the new epoch cadence; the
+    // policy, the window's deadline and its due entry share this request's
+    // ledger batch. Only this actor's own window is read.
+    if let Some(window) = recipient_window_id(host, actor).await? {
         let due = notice_due_with_cadence(now, cadence)?;
         statements.push(exact(
             "UPDATE mail_notification_windows SET due_at=?,updated_at=? WHERE window_id=?",
             vec![
                 text(format_utc_millis(due)),
                 text(format_utc_millis(now)),
-                text(&window.id),
+                text(&window),
             ],
         ));
+        statements.extend(plan_due_table_change(
+            &DueTableChange::PublishItem(DueOwnerTiming::at(window_due_key(&window), due)?),
+            now,
+        )?);
     }
     Ok(statements)
 }

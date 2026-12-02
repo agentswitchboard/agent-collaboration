@@ -242,11 +242,11 @@ impl EngineReadFault {
     }
 }
 
-/// Test-support counts of whole notice-unit runs (V2 control gate).
+/// Test-support counts of notice-unit runs (V2 control gate).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LegacyUnitInvocations {
-    /// The due batch ran the notice-window unit.
+    /// The due batch ran one due notice window under the central turn.
     pub windows: u64,
     /// The due batch ran the workspace-drain unit.
     pub drains: u64,

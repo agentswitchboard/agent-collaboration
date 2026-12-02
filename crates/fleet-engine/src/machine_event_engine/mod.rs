@@ -15,6 +15,7 @@ pub(crate) mod machine_event_execution;
 #[cfg(feature = "test-support")]
 pub(crate) mod machine_request_execution;
 pub(crate) mod machine_store_adapter;
+pub(crate) mod ordered_due_rows;
 #[cfg(any(feature = "test-support", test))]
 pub(crate) mod request_receipt_store;
 pub(crate) mod transition_batch_writes;

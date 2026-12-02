@@ -11,7 +11,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use central_engine_model::{DueRow, EngineTime};
+use central_engine_model::{DueEntry, EngineTime};
 use central_storage::{
     BatchOutcome, EngineAlarmTimes, ReadOutcome, SafeInteger, SqlValue, Statement, StatementBatch,
     StoreFailure,
@@ -144,7 +144,7 @@ impl CentralStore for CompositionStore {
         read_statement(&mut connection, statement).await
     }
 
-    async fn read_timed_due_rows(&self, _: DueListQuery) -> Result<Vec<DueRow>, StoreFailure> {
+    async fn read_timed_due_entries(&self, _: DueListQuery) -> Result<Vec<DueEntry>, StoreFailure> {
         panic!("restoring a machine attachment never reads due work")
     }
 

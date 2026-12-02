@@ -82,7 +82,8 @@ pub const ALARM_INPUT_SCENARIOS: &[AlarmInputScenario] = &[
         expected_without_projection: [None, None],
     },
     AlarmInputScenario {
-        name: "notice window legacy minimum",
+        // A notice window is an on-grid subject; a raw row has no due entry.
+        name: "notice window grid subject",
         writes: &[
             (
                 "UPDATE mail_messages SET state='seen' WHERE message_id='01890f2e-7b4c-7cc0-98c4-000000000005'",
@@ -93,8 +94,8 @@ pub const ALARM_INPUT_SCENARIOS: &[AlarmInputScenario] = &[
                 1,
             ),
         ],
-        expected: [Some(300000), Some(900000)],
-        expected_without_projection: [None, Some(900000)],
+        expected: [Some(300000), None],
+        expected_without_projection: [None, None],
     },
     AlarmInputScenario {
         name: "pending workspace drain legacy minimum",
@@ -160,19 +161,19 @@ pub const CORRUPT_ALARM_INPUT_SCENARIOS: &[AlarmInputScenario] = &[
         expected_without_projection: [None, None],
     },
     AlarmInputScenario {
-        name: "null-ID retired whole-unit control masks its open window",
+        name: "null-ID retired window record masks its open window",
         writes: &[
             (
                 "INSERT INTO mail_notification_windows VALUES ('01890f2e-7b4c-7cc0-98c4-000000000012','recipient','1970-01-01T00:00:00.000Z','1970-01-01T00:04:00.000Z','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')",
                 1,
             ),
             (
-                "INSERT INTO engine_work_attempts VALUES (NULL,'legacy_notice_windows','all','retired',1,NULL,'statement_rejected',NULL,'1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')",
+                "INSERT INTO engine_work_attempts VALUES (NULL,'notice_window','01890f2e-7b4c-7cc0-98c4-000000000012','retired',1,NULL,'statement_rejected',NULL,'1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')",
                 1,
             ),
         ],
         expected: [None, None],
-        expected_without_projection: [None, Some(240_000)],
+        expected_without_projection: [None, None],
     },
     AlarmInputScenario {
         name: "null-ID failing subject keeps its scheduled deadline",
@@ -183,8 +184,8 @@ pub const CORRUPT_ALARM_INPUT_SCENARIOS: &[AlarmInputScenario] = &[
                 1,
             ),
         ],
-        expected: [Some(120_000), Some(240_000)],
-        expected_without_projection: [None, Some(240_000)],
+        expected: [Some(120_000), None],
+        expected_without_projection: [None, None],
     },
     AlarmInputScenario {
         name: "retired subject is excluded even with a null attempt ID",
@@ -192,8 +193,8 @@ pub const CORRUPT_ALARM_INPUT_SCENARIOS: &[AlarmInputScenario] = &[
             "UPDATE engine_work_attempts SET state='retired',next_try_at=NULL,retired_at='1970-01-01T00:00:00.000Z'",
             1,
         )],
-        expected: [None, Some(240_000)],
-        expected_without_projection: [None, Some(240_000)],
+        expected: [Some(240_000), None],
+        expected_without_projection: [None, None],
     },
     AlarmInputScenario {
         name: "corrupt nonterminal still honors a valid subject retry",
@@ -205,8 +206,8 @@ pub const CORRUPT_ALARM_INPUT_SCENARIOS: &[AlarmInputScenario] = &[
                 1,
             ),
         ],
-        expected: [Some(480_000), Some(240_000)],
-        expected_without_projection: [None, Some(240_000)],
+        expected: [Some(240_000), None],
+        expected_without_projection: [None, None],
     },
     AlarmInputScenario {
         name: "reset for the original main parity cases",
