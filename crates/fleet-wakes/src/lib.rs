@@ -9,6 +9,7 @@ mod keep_warm_service;
 mod keep_warm_store;
 mod request_plan;
 mod s4a_delivery_machine;
+mod s4a_delivery_rearm;
 mod s4a_handoff;
 #[cfg(test)]
 mod s4a_test_fixtures;
@@ -36,6 +37,7 @@ pub use request_plan::{cancel_wake_read, plan_cancel_wake, plan_set_wake};
 pub use s4a_delivery_machine::{
     DeliveryEffect, DeliveryEvent, DeliveryState, WakeDelivery, WakeDeliveryMachine,
 };
+pub use s4a_delivery_rearm::{RearmApproval, rearm_retired_delivery};
 pub use s4a_handoff::{
     HandoffOutcome, HandoffReceipt, HandoffRequest, PermanentFailure, TemporaryFailure, WakeOrigin,
 };

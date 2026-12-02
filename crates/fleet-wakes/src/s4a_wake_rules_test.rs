@@ -172,6 +172,18 @@ fn r2_durations_are_whole_five_minute_steps_of_at_least_one() {
 }
 
 #[test]
+fn r2_a_valid_cron_the_calendar_never_satisfies_has_no_occurrence() {
+    // 30 February never comes; schedules answer the same expression with no occurrence.
+    for timezone in ["UTC", "America/New_York"] {
+        assert_eq!(
+            admit(cron("0 9 30 2 *", timezone), until("2026-12-03T10:00:00Z")),
+            Err(WakeRefusal::NoOccurrence),
+            "{timezone}"
+        );
+    }
+}
+
+#[test]
 fn r2_cron_needs_a_valid_expression_an_explicit_timezone_and_marks_only() {
     let expiry = || until("2026-12-03T10:00:00Z");
     let invalid = |field: &str| Err(WakeRefusal::invalid(field));

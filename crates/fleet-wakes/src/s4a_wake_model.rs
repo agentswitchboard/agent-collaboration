@@ -276,6 +276,12 @@ pub enum WakeRefusal {
     StaleAttempt,
     /// The injected identifier source gave something other than a UUIDv7.
     InvalidIdentifier,
+    /// The wake has moved on to a newer delivery; this one can no longer be re-armed.
+    DeliverySuperseded,
+    /// The wake already has a pending, in-flight or uncertain delivery (R6).
+    DeliveryAlreadyOpen,
+    /// The wake has reached its end; nothing is delivered at or after it (CO2).
+    WakeExpired,
 }
 
 impl WakeRefusal {
@@ -311,6 +317,9 @@ impl RefusalTag for WakeRefusal {
             Self::NoOccurrence => "no_occurrence",
             Self::StaleAttempt => "stale_attempt",
             Self::InvalidIdentifier => "invalid_identifier",
+            Self::DeliverySuperseded => "delivery_superseded",
+            Self::DeliveryAlreadyOpen => "delivery_already_open",
+            Self::WakeExpired => "wake_expired",
         }
     }
 }

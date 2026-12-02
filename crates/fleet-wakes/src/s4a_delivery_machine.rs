@@ -2,6 +2,7 @@
 //! The S4a delivery machine (R5, R9, R10, R15; owner D5 and D6): one wake message from
 //! `Pending` to its outcome, with one retry at the next five-minute mark, stale-attempt
 //! fencing, discard after pause or cancel, and honest uncertainty.
+use crate::s4a_delivery_rearm::RearmApproval;
 use crate::s4a_handoff::{
     HandoffOutcome, HandoffReceipt, HandoffRequest, PermanentFailure, TemporaryFailure,
 };
@@ -129,11 +130,17 @@ pub enum DeliveryEvent {
     },
     WakePausedOrCancelled,
     RetryDue,
-    /// A later lookup settled what happened to an uncertain hand-off.
-    Reconciled(HandoffOutcome),
+    /// A later lookup settled what happened to the uncertain hand-off of `attempt`; evidence
+    /// about any other attempt changes nothing.
+    Reconciled {
+        attempt: u32,
+        outcome: HandoffOutcome,
+    },
     /// The owner or the wake's creator gives up on an uncertain delivery.
     DiscardedBy(WakeCaller),
-    AdminRetry(WakeCaller),
+    /// The owner re-arms a retired delivery. Only the coordinated decision against the wake
+    /// (`rearm_retired_delivery`) issues the approval, so the wake keeps one open delivery.
+    AdminRetry(RearmApproval),
     AdminDiscard(WakeCaller),
 }
 
@@ -144,7 +151,7 @@ impl EventTag for DeliveryEvent {
             Self::Outcome { .. } => "outcome",
             Self::WakePausedOrCancelled => "wake_paused_or_cancelled",
             Self::RetryDue => "retry_due",
-            Self::Reconciled(_) => "reconciled",
+            Self::Reconciled { .. } => "reconciled",
             Self::DiscardedBy(_) => "discarded_by",
             Self::AdminRetry(_) => "admin_retry",
             Self::AdminDiscard(_) => "admin_discard",
@@ -260,11 +267,23 @@ impl Machine for WakeDeliveryMachine {
             }
             (
                 DeliveryState::Uncertain {
-                    attempt,
+                    attempt: current,
                     discard_on_failure,
                 },
-                DeliveryEvent::Reconciled(outcome),
-            ) => moved(settle(outcome, *attempt, *discard_on_failure, now)),
+                DeliveryEvent::Reconciled { attempt, outcome },
+            ) if current == attempt => moved(settle(outcome, *attempt, *discard_on_failure, now)),
+            // Fencing: reconciliation for any attempt but the uncertain one changes nothing.
+            (
+                DeliveryState::Pending { .. }
+                | DeliveryState::Dispatching { .. }
+                | DeliveryState::Retryable { .. }
+                | DeliveryState::Accepted { .. }
+                | DeliveryState::Failed { .. }
+                | DeliveryState::Retired { .. }
+                | DeliveryState::Uncertain { .. }
+                | DeliveryState::Discarded { .. },
+                DeliveryEvent::Reconciled { .. },
+            ) => Err(TransitionError::Domain(WakeRefusal::StaleAttempt)),
             (DeliveryState::Uncertain { .. }, DeliveryEvent::DiscardedBy(caller)) => {
                 if !caller.is_owner_or_creator(&delivery.creator) {
                     return Err(TransitionError::Domain(WakeRefusal::NotAuthorized));
@@ -273,9 +292,12 @@ impl Machine for WakeDeliveryMachine {
                     possibly_delivered: true,
                 })
             }
-            (DeliveryState::Retired { attempt, .. }, DeliveryEvent::AdminRetry(caller)) => {
-                if !caller.is_owner() {
+            (DeliveryState::Retired { attempt, .. }, DeliveryEvent::AdminRetry(approval)) => {
+                if !approval.by.is_owner() {
                     return Err(TransitionError::Domain(WakeRefusal::NotAuthorized));
+                }
+                if approval.delivery_id != delivery.delivery_id {
+                    return Err(TransitionError::Domain(WakeRefusal::DeliverySuperseded));
                 }
                 moved(DeliveryState::Pending {
                     next_attempt: attempt.saturating_add(1),
@@ -318,7 +340,7 @@ impl Machine for WakeDeliveryMachine {
                 | DeliveryState::Failed { .. }
                 | DeliveryState::Retired { .. }
                 | DeliveryState::Discarded { .. },
-                DeliveryEvent::Reconciled(_) | DeliveryEvent::DiscardedBy(_),
+                DeliveryEvent::DiscardedBy(_),
             )
             | (
                 DeliveryState::Pending { .. }
@@ -433,3 +455,7 @@ const TRANSITIONS: &[Transition] = edges! {
 #[cfg(test)]
 #[path = "s4a_delivery_machine_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "s4a_delivery_machine_property_test.rs"]
+mod property_tests;

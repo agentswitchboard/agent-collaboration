@@ -8,18 +8,24 @@ use central_engine_model::check_transitions;
 type Outcome = Result<(WakeDelivery, Vec<DeliveryEffect>), TransitionError<WakeRefusal>>;
 
 const NOW: &str = "2026-12-02T10:07:00Z";
+const DELIVERY: &str = "01890f2e-7b4c-7cc0-98c4-0000000000a1";
 
-fn delivery(state: DeliveryState) -> WakeDelivery {
+pub(super) fn delivery(state: DeliveryState) -> WakeDelivery {
     WakeDelivery {
         state,
         ..WakeDelivery::pending(
-            "01890f2e-7b4c-7cc0-98c4-0000000000a1"
-                .to_owned()
-                .try_into()
-                .unwrap(),
+            DELIVERY.to_owned().try_into().unwrap(),
             as_session("creator").as_creator(),
             handoff(),
         )
+    }
+}
+
+/// An approval for the fixture delivery, as the coordinated re-arm decision issues one.
+pub(super) fn approve(by: WakeCaller) -> RearmApproval {
+    RearmApproval {
+        delivery_id: DELIVERY.to_owned().try_into().unwrap(),
+        by,
     }
 }
 
@@ -53,15 +59,19 @@ fn outcome(attempt: u32, outcome: HandoffOutcome) -> DeliveryEvent {
     DeliveryEvent::Outcome { attempt, outcome }
 }
 
-fn accepted() -> HandoffOutcome {
+fn reconciled(attempt: u32, outcome: HandoffOutcome) -> DeliveryEvent {
+    DeliveryEvent::Reconciled { attempt, outcome }
+}
+
+pub(super) fn accepted() -> HandoffOutcome {
     HandoffOutcome::Accepted { receipt: receipt() }
 }
-fn not_connected() -> HandoffOutcome {
+pub(super) fn not_connected() -> HandoffOutcome {
     HandoffOutcome::KnownNotSubmitted {
         reason: TemporaryFailure::MachineNotConnected,
     }
 }
-fn gone() -> HandoffOutcome {
+pub(super) fn gone() -> HandoffOutcome {
     HandoffOutcome::PermanentFailure {
         reason: PermanentFailure::SessionGone,
     }
@@ -83,6 +93,15 @@ fn retry_at(attempt: u32) -> DeliveryState {
         attempt,
         next_retry_at: at("2026-12-02T10:10:00Z"),
     }
+}
+
+fn every_outcome() -> [HandoffOutcome; 4] {
+    [
+        accepted(),
+        not_connected(),
+        gone(),
+        HandoffOutcome::Uncertain,
+    ]
 }
 
 #[test]
@@ -108,18 +127,14 @@ fn every_delivery_state_and_event_pair_matches_the_declared_edges() {
         DeliveryEvent::WakePausedOrCancelled,
         DeliveryEvent::RetryDue,
         DeliveryEvent::DiscardedBy(owner()),
-        DeliveryEvent::AdminRetry(owner()),
+        DeliveryEvent::AdminRetry(approve(owner())),
         DeliveryEvent::AdminDiscard(owner()),
     ];
-    for found in [
-        accepted(),
-        not_connected(),
-        gone(),
-        HandoffOutcome::Uncertain,
-    ] {
-        events.push(outcome(1, found.clone()));
-        events.push(outcome(2, found.clone()));
-        events.push(DeliveryEvent::Reconciled(found));
+    for found in every_outcome() {
+        for attempt in [1, 2] {
+            events.push(outcome(attempt, found.clone()));
+            events.push(reconciled(attempt, found.clone()));
+        }
     }
     let cases = states.iter().flat_map(|state| {
         events
@@ -172,12 +187,7 @@ fn r10_an_outcome_for_any_other_attempt_is_stale_and_changes_nothing() {
         (uncertain(1, false), 1),
         (discarded(false), 1),
     ] {
-        for found in [
-            accepted(),
-            not_connected(),
-            gone(),
-            HandoffOutcome::Uncertain,
-        ] {
+        for found in every_outcome() {
             assert_eq!(
                 step(state.clone(), outcome(attempt, found), NOW),
                 Err(TransitionError::Domain(WakeRefusal::StaleAttempt)),
@@ -188,27 +198,50 @@ fn r10_an_outcome_for_any_other_attempt_is_stale_and_changes_nothing() {
 }
 
 #[test]
+fn r15_reconciliation_for_an_older_attempt_is_stale_and_leaves_the_uncertain_attempt_alone() {
+    // Attempt 1's late negative evidence must not retire or discard uncertain attempt 2.
+    for discard_on_failure in [false, true] {
+        for found in every_outcome() {
+            assert_eq!(
+                step(
+                    uncertain(2, discard_on_failure),
+                    reconciled(1, found.clone()),
+                    NOW
+                ),
+                Err(TransitionError::Domain(WakeRefusal::StaleAttempt)),
+                "{found:?}"
+            );
+            assert_eq!(
+                step(uncertain(1, discard_on_failure), reconciled(2, found), NOW),
+                Err(TransitionError::Domain(WakeRefusal::StaleAttempt))
+            );
+        }
+    }
+    for state in [
+        dispatching(1, false),
+        retry_at(1),
+        retired(2),
+        DeliveryState::Accepted { receipt: receipt() },
+    ] {
+        assert_eq!(
+            step(state, reconciled(1, accepted()), NOW),
+            Err(TransitionError::Domain(WakeRefusal::StaleAttempt)),
+            "only an uncertain attempt is reconciled"
+        );
+    }
+}
+
+#[test]
 fn d5_d6_one_retry_at_the_next_mark_then_retire_and_permanent_refusals_fail_at_once() {
+    let retried = |now| {
+        step(dispatching(1, false), outcome(1, not_connected()), now)
+            .unwrap()
+            .0
+            .state
+    };
+    assert_eq!(retried("2026-12-02T10:07:30Z"), retry_at(1));
     assert_eq!(
-        step(
-            dispatching(1, false),
-            outcome(1, not_connected()),
-            "2026-12-02T10:07:30Z"
-        )
-        .unwrap()
-        .0
-        .state,
-        retry_at(1)
-    );
-    assert_eq!(
-        step(
-            dispatching(1, false),
-            outcome(1, not_connected()),
-            "2026-12-02T10:10:00Z"
-        )
-        .unwrap()
-        .0
-        .state,
+        retried("2026-12-02T10:10:00Z"),
         DeliveryState::Retryable {
             attempt: 1,
             next_retry_at: at("2026-12-02T10:15:00Z"),
@@ -330,38 +363,25 @@ fn r15_uncertain_waits_for_reconciliation_and_never_retries_or_is_marked_deliver
             })
         );
     }
-    let reconcile = |state, found| lands(state, DeliveryEvent::Reconciled(found));
+    let reconcile =
+        |attempt, discard, found| lands(uncertain(attempt, discard), reconciled(attempt, found));
     assert_eq!(
-        reconcile(uncertain(1, false), accepted()),
+        reconcile(1, false, accepted()),
         DeliveryState::Accepted { receipt: receipt() }
     );
     assert_eq!(
-        reconcile(uncertain(1, false), gone()),
+        reconcile(1, false, gone()),
         DeliveryState::Failed {
             reason: PermanentFailure::SessionGone,
         }
     );
-    assert_eq!(reconcile(uncertain(1, false), not_connected()), retry_at(1));
-    assert_eq!(reconcile(uncertain(2, false), not_connected()), retired(2));
+    assert_eq!(reconcile(1, false, not_connected()), retry_at(1));
+    assert_eq!(reconcile(2, false, not_connected()), retired(2));
+    assert_eq!(reconcile(1, true, not_connected()), discarded(false));
+    assert_eq!(reconcile(1, true, gone()), discarded(false));
     assert_eq!(
-        reconcile(uncertain(1, true), not_connected()),
-        discarded(false)
-    );
-    assert_eq!(reconcile(uncertain(1, true), gone()), discarded(false));
-    assert_eq!(
-        reconcile(uncertain(1, true), HandoffOutcome::Uncertain),
+        reconcile(1, true, HandoffOutcome::Uncertain),
         uncertain(1, true)
-    );
-    assert_eq!(
-        step(
-            dispatching(1, false),
-            DeliveryEvent::Reconciled(accepted()),
-            NOW
-        ),
-        Err(TransitionError::NotAllowed {
-            state: "dispatching",
-            event: "reconciled",
-        })
     );
 }
 
@@ -383,9 +403,9 @@ fn r15_only_the_owner_or_the_creator_may_give_up_on_an_uncertain_delivery() {
 }
 
 #[test]
-fn a_retired_delivery_is_re_armed_or_discarded_by_the_owner_alone() {
+fn a_retired_delivery_is_re_armed_with_an_approval_for_it_or_discarded_by_the_owner_alone() {
     assert_eq!(
-        lands(retired(2), DeliveryEvent::AdminRetry(owner())),
+        lands(retired(2), DeliveryEvent::AdminRetry(approve(owner()))),
         DeliveryState::Pending { next_attempt: 3 }
     );
     assert_eq!(
@@ -394,7 +414,7 @@ fn a_retired_delivery_is_re_armed_or_discarded_by_the_owner_alone() {
     );
     for by in [as_session("creator"), as_session("target")] {
         for event in [
-            DeliveryEvent::AdminRetry(by.clone()),
+            DeliveryEvent::AdminRetry(approve(by.clone())),
             DeliveryEvent::AdminDiscard(by),
         ] {
             assert_eq!(
@@ -403,163 +423,23 @@ fn a_retired_delivery_is_re_armed_or_discarded_by_the_owner_alone() {
             );
         }
     }
+    let other = RearmApproval {
+        delivery_id: "01890f2e-7b4c-7cc0-98c4-0000000000a2"
+            .to_owned()
+            .try_into()
+            .unwrap(),
+        by: owner(),
+    };
+    assert_eq!(
+        step(retired(2), DeliveryEvent::AdminRetry(other), NOW),
+        Err(TransitionError::Domain(WakeRefusal::DeliverySuperseded)),
+        "an approval for another delivery re-arms nothing"
+    );
     // A re-armed delivery gets one try: another temporary failure retires it again.
     assert_eq!(
         lands(dispatching(3, false), outcome(3, not_connected())),
         retired(3)
     );
-}
-
-fn drawn_outcome(index: u8) -> HandoffOutcome {
-    match index {
-        0 => accepted(),
-        1 => not_connected(),
-        2 => gone(),
-        _ => HandoffOutcome::Uncertain,
-    }
-}
-
-fn drawn_caller(index: u8) -> WakeCaller {
-    match index {
-        0 => as_session("creator"),
-        1 => as_session("target"),
-        _ => owner(),
-    }
-}
-
-fn marked(state: &DeliveryState) -> bool {
-    match state {
-        DeliveryState::Dispatching {
-            discard_on_failure, ..
-        }
-        | DeliveryState::Uncertain {
-            discard_on_failure, ..
-        } => *discard_on_failure,
-        DeliveryState::Pending { .. }
-        | DeliveryState::Retryable { .. }
-        | DeliveryState::Accepted { .. }
-        | DeliveryState::Failed { .. }
-        | DeliveryState::Retired { .. }
-        | DeliveryState::Discarded { .. } => false,
-    }
-}
-
-fn retried_or_failed(state: &DeliveryState) -> bool {
-    match state {
-        DeliveryState::Pending { .. }
-        | DeliveryState::Retryable { .. }
-        | DeliveryState::Retired { .. }
-        | DeliveryState::Failed { .. } => true,
-        DeliveryState::Dispatching { .. }
-        | DeliveryState::Accepted { .. }
-        | DeliveryState::Uncertain { .. }
-        | DeliveryState::Discarded { .. } => false,
-    }
-}
-
-#[hegel::test]
-fn delivery_sequences_retry_once_fence_stale_attempts_and_keep_uncertainty(case: hegel::TestCase) {
-    use hegel::generators as gs;
-    let mut current = delivery(DeliveryState::Pending { next_attempt: 1 });
-    let mut ever_marked = false;
-    let mut now = at(NOW);
-    for step in 0..case.draw(gs::integers::<u64>().min_value(1).max_value(60)) {
-        now +=
-            chrono::Duration::seconds(case.draw(gs::integers::<i64>().min_value(0).max_value(600)));
-        let current_attempt = match current.state {
-            DeliveryState::Pending { next_attempt } => next_attempt,
-            DeliveryState::Dispatching { attempt, .. }
-            | DeliveryState::Retryable { attempt, .. }
-            | DeliveryState::Retired { attempt, .. }
-            | DeliveryState::Uncertain { attempt, .. } => attempt,
-            DeliveryState::Accepted { .. }
-            | DeliveryState::Failed { .. }
-            | DeliveryState::Discarded { .. } => 1,
-        };
-        // Mostly the attempt in flight, sometimes the one before or after it.
-        let attempt = match case.draw(gs::integers::<u8>().max_value(3)) {
-            0 => current_attempt.saturating_sub(1).max(1),
-            1 => current_attempt + 1,
-            _ => current_attempt,
-        };
-        let event = match case.draw(gs::integers::<u8>().max_value(7)) {
-            0 => DeliveryEvent::Dispatched { attempt },
-            1 => outcome(
-                attempt,
-                drawn_outcome(case.draw(gs::integers::<u8>().max_value(3))),
-            ),
-            2 => DeliveryEvent::WakePausedOrCancelled,
-            3 => DeliveryEvent::RetryDue,
-            4 => DeliveryEvent::Reconciled(drawn_outcome(
-                case.draw(gs::integers::<u8>().max_value(3)),
-            )),
-            5 => DeliveryEvent::DiscardedBy(drawn_caller(
-                case.draw(gs::integers::<u8>().max_value(2)),
-            )),
-            6 => DeliveryEvent::AdminRetry(drawn_caller(
-                case.draw(gs::integers::<u8>().max_value(2)),
-            )),
-            _ => DeliveryEvent::AdminDiscard(drawn_caller(
-                case.draw(gs::integers::<u8>().max_value(2)),
-            )),
-        };
-        let tag = event.event_tag();
-        let before = current.state.clone();
-        let Ok((next, effects)) = central_engine_test_support::checked_step::<WakeDeliveryMachine>(
-            &current,
-            event,
-            now,
-            step * 8,
-        ) else {
-            continue;
-        };
-        match &next.state {
-            DeliveryState::Retryable {
-                attempt,
-                next_retry_at,
-            } => {
-                assert_eq!(*attempt, 1, "only the first attempt is retried");
-                assert!(*next_retry_at > now);
-                assert!(central_engine_model::on_five_minute_grid(*next_retry_at));
-            }
-            DeliveryState::Retired { attempt, .. } => {
-                assert!(*attempt >= 2, "retire after the retry")
-            }
-            DeliveryState::Discarded {
-                possibly_delivered: true,
-            } => assert_eq!(before.wake_view(), DeliveryView::Uncertain),
-            DeliveryState::Pending { .. }
-            | DeliveryState::Dispatching { .. }
-            | DeliveryState::Accepted { .. }
-            | DeliveryState::Failed { .. }
-            | DeliveryState::Uncertain { .. }
-            | DeliveryState::Discarded {
-                possibly_delivered: false,
-            } => {}
-        }
-        if ever_marked {
-            assert!(
-                !retried_or_failed(&next.state),
-                "a marked delivery is never retried: {before:?} -> {:?}",
-                next.state
-            );
-            assert!(
-                marked(&next.state) || next.is_terminal(),
-                "the mark is never cleared"
-            );
-        }
-        if before.wake_view() == DeliveryView::Uncertain
-            && next.state.wake_view() != DeliveryView::Uncertain
-        {
-            assert!(
-                ["reconciled", "discarded_by"].contains(&tag),
-                "uncertainty never resolves itself"
-            );
-        }
-        assert_eq!(effects.is_empty(), tag != "dispatched");
-        ever_marked |= marked(&next.state);
-        current = next;
-    }
 }
 
 #[test]

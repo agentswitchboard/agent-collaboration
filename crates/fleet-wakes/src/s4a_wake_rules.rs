@@ -109,7 +109,7 @@ pub fn admit_timing(
 ) -> Result<(EngineTime, EngineTime), WakeRefusal> {
     let field = timing_field(timing);
     check_timing_shape(timing, created_at)?;
-    let first = first_occurrence(timing, created_at).map_err(|error| refusal(field, &error))?;
+    let first = first_occurrence(timing, created_at).map_err(|error| refusal(timing, &error))?;
     if !supported_time(first) {
         return Err(WakeRefusal::out_of_range(field));
     }
@@ -136,7 +136,7 @@ pub fn admit_timing(
             };
             let expires_at = bounded_end(at, created_at, REPEATING_LIFETIME_SECONDS, expiry_field)?;
             if !every_occurrence_on_grid(timing, created_at, first, expires_at)
-                .map_err(|error| refusal(field, &error))?
+                .map_err(|error| refusal(timing, &error))?
             {
                 return Err(WakeRefusal::timing(
                     field,
@@ -244,14 +244,21 @@ fn timing_field(timing: &TimingRule) -> &'static str {
     }
 }
 
-fn refusal(field: &str, error: &TimingError) -> WakeRefusal {
-    match error {
-        TimingError::InvalidDuration => {
+fn refusal(timing: &TimingRule, error: &TimingError) -> WakeRefusal {
+    let field = timing_field(timing);
+    match (error, timing) {
+        (TimingError::InvalidDuration, _) => {
             WakeRefusal::timing(field, TimingRequirement::FiveMinuteGrid)
         }
-        TimingError::InvalidCron => WakeRefusal::invalid("timing.expression"),
-        TimingError::InvalidTimezone => WakeRefusal::invalid("timing.timezone"),
-        TimingError::OutOfRange => WakeRefusal::out_of_range(field),
+        (TimingError::InvalidCron, _) => WakeRefusal::invalid("timing.expression"),
+        (TimingError::InvalidTimezone, _) => WakeRefusal::invalid("timing.timezone"),
+        // A valid cron the calendar never satisfies (for example 30 February) has no
+        // occurrence, as schedules answer; the cron search reports that as out of range.
+        (TimingError::OutOfRange, TimingRule::Cron { .. }) => WakeRefusal::NoOccurrence,
+        (
+            TimingError::OutOfRange,
+            TimingRule::At { .. } | TimingRule::After { .. } | TimingRule::Interval { .. },
+        ) => WakeRefusal::out_of_range(field),
     }
 }
 

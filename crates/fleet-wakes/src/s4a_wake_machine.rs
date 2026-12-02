@@ -142,28 +142,19 @@ impl Machine for WakeMachine {
     type Error = WakeRefusal;
 
     fn transition(wake: &TrackedWake, event: WakeEvent, context: &mut Context<'_>) -> Step {
+        let now = context.now;
         match event {
-            WakeEvent::Pause { by } => {
-                authorize(wake, &by)?;
-                pause(wake, context.now)
-            }
-            WakeEvent::Resume { by } => {
-                authorize(wake, &by)?;
-                resume(wake, context.now)
-            }
-            WakeEvent::Cancel { by } => {
-                authorize(wake, &by)?;
-                cancel(wake)
-            }
+            WakeEvent::Pause { by } => lifecycle(wake, &by, now, pause),
+            WakeEvent::Resume { by } => lifecycle(wake, &by, now, |wake| resume(wake, now)),
+            WakeEvent::Cancel { by } => lifecycle(wake, &by, now, cancel),
             WakeEvent::Replace { by, replacement: _ } => {
-                authorize(wake, &by)?;
-                match wake.state {
+                lifecycle(wake, &by, now, |wake| match wake.state {
                     WakeState::Active | WakeState::Paused => cancel(wake),
                     // The slot is already free; the admission must read it again.
                     WakeState::Cancelled | WakeState::Finished { .. } => {
                         Err(TransitionError::Stale)
                     }
-                }
+                })
             }
             WakeEvent::DueReached { occurrence } => due_reached(wake, occurrence, context),
             WakeEvent::EndTimeReached => match wake.state {
@@ -211,9 +202,25 @@ fn authorize(wake: &TrackedWake, by: &WakeCaller) -> Result<(), TransitionError<
     }
 }
 
-fn pause(wake: &TrackedWake, now: EngineTime) -> Step {
+/// Pause, resume, cancel and replace: the caller must be allowed, and a wake that still holds
+/// its slot but is already past its end finishes on the time limit first, whichever command
+/// arrives, exactly as if the end-time alarm had run before it. A replacement then finds the
+/// slot free.
+fn lifecycle(
+    wake: &TrackedWake,
+    by: &WakeCaller,
+    now: EngineTime,
+    command: impl FnOnce(&TrackedWake) -> Step,
+) -> Step {
+    authorize(wake, by)?;
+    if wake.state.holds_slot() && now >= wake.definition.expires_at {
+        return Ok(reported_time_limit(wake));
+    }
+    command(wake)
+}
+
+fn pause(wake: &TrackedWake) -> Step {
     match wake.state {
-        WakeState::Active if now >= wake.definition.expires_at => Ok(reported_time_limit(wake)),
         WakeState::Active => {
             let mut next = wake.clone();
             next.state = WakeState::Paused;
@@ -236,7 +243,6 @@ fn pause(wake: &TrackedWake, now: EngineTime) -> Step {
 fn resume(wake: &TrackedWake, now: EngineTime) -> Step {
     match wake.state {
         WakeState::Active => Ok(unchanged(wake)),
-        WakeState::Paused if now >= wake.definition.expires_at => Ok(reported_time_limit(wake)),
         WakeState::Paused => {
             // Paused ticks are skipped, never replayed; anchor, timing and end are unchanged.
             let from = wake.next_due_at.map_or(now, |due| due.max(now));
@@ -304,10 +310,11 @@ fn due_reached(wake: &TrackedWake, occurrence: EngineTime, context: &mut Context
         return Ok(time_limit(wake));
     }
     let no_occurrence = |_| TransitionError::Domain(WakeRefusal::NoOccurrence);
-    // R6: every tick already missed collapses into this one.
+    // R6: every tick already due, the one at this very instant included, collapses into this
+    // one; the next due time is strictly after now.
     let mut covered_through_at = occurrence;
     let mut next_due = occurrence_after(&wake.definition, occurrence).map_err(no_occurrence)?;
-    while let Some(missed) = next_due.filter(|due| *due < now) {
+    while let Some(missed) = next_due.filter(|due| *due <= now) {
         covered_through_at = missed;
         next_due = occurrence_after(&wake.definition, missed).map_err(no_occurrence)?;
     }
@@ -376,7 +383,7 @@ fn time_limit(wake: &TrackedWake) -> (TrackedWake, Vec<WakeEffect>) {
     (next, effects)
 }
 
-/// A pause or resume that finds the wake past its end finishes it and says so.
+/// A lifecycle command that finds the wake past its end finishes it and says so.
 fn reported_time_limit(wake: &TrackedWake) -> (TrackedWake, Vec<WakeEffect>) {
     let (next, mut effects) = time_limit(wake);
     effects.push(report(&next, delivery_report(&next)));
@@ -445,17 +452,23 @@ const TRANSITIONS: &[Transition] = edges! {
     "active" "pause" "paused" false;
     "active" "pause" "finished_time_limit" true;
     "paused" "pause" "paused" false;
+    "paused" "pause" "finished_time_limit" true;
     "active" "resume" "active" false;
+    "active" "resume" "finished_time_limit" true;
     "paused" "resume" "active" false;
     "paused" "resume" "finished_completed" true;
     "paused" "resume" "finished_time_limit" true;
     "active" "cancel" "cancelled" true;
+    "active" "cancel" "finished_time_limit" true;
     "paused" "cancel" "cancelled" true;
+    "paused" "cancel" "finished_time_limit" true;
     "cancelled" "cancel" "cancelled" true;
     "finished_completed" "cancel" "finished_completed" true;
     "finished_time_limit" "cancel" "finished_time_limit" true;
     "active" "replace" "cancelled" true;
+    "active" "replace" "finished_time_limit" true;
     "paused" "replace" "cancelled" true;
+    "paused" "replace" "finished_time_limit" true;
     "active" "due_reached" "active" false;
     "active" "due_reached" "finished_completed" true;
     "active" "due_reached" "finished_time_limit" true;
@@ -476,3 +489,7 @@ mod tests;
 #[cfg(test)]
 #[path = "s4a_wake_machine_property_test.rs"]
 mod property_tests;
+
+#[cfg(test)]
+#[path = "s4a_wake_machine_boundary_test.rs"]
+mod boundary_tests;

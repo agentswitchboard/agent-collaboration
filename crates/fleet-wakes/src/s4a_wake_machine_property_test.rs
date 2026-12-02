@@ -4,6 +4,7 @@ use super::*;
 use crate::s4a_delivery_machine::{
     DeliveryEvent, DeliveryState, WakeDelivery, WakeDeliveryMachine,
 };
+use crate::s4a_delivery_rearm::rearm_retired_delivery;
 use crate::s4a_handoff::{HandoffOutcome, PermanentFailure, TemporaryFailure};
 use crate::s4a_test_fixtures::{
     SequenceIds, admitted, as_session, at, context, every, owner, receipt, request, until,
@@ -156,6 +157,37 @@ impl World {
         });
     }
 
+    /// The owner's coordinated re-arm; a refusal changes nothing.
+    fn rearm(&mut self, index: usize, by: WakeCaller) {
+        let delivery = self.deliveries[index].clone();
+        let mut ids = SequenceIds(self.next_step());
+        let Ok((wake, rearmed)) =
+            rearm_retired_delivery(&self.wake, &delivery, &by, &mut context(self.now, &mut ids))
+        else {
+            return;
+        };
+        assert!(by.is_owner(), "only the owner re-arms");
+        assert_eq!(
+            index,
+            self.deliveries.len() - 1,
+            "only the wake's latest delivery is re-armed"
+        );
+        let was_retired = match delivery.state {
+            DeliveryState::Retired { .. } => true,
+            DeliveryState::Pending { .. }
+            | DeliveryState::Dispatching { .. }
+            | DeliveryState::Retryable { .. }
+            | DeliveryState::Accepted { .. }
+            | DeliveryState::Failed { .. }
+            | DeliveryState::Uncertain { .. }
+            | DeliveryState::Discarded { .. } => false,
+        };
+        assert!(was_retired, "only a retired delivery is re-armed");
+        assert!(self.now < self.wake.definition.expires_at, "CO2");
+        self.wake = wake;
+        self.deliveries[index] = rearmed;
+    }
+
     fn latest(&self) -> Option<WakeDelivery> {
         self.deliveries.last().cloned()
     }
@@ -230,7 +262,7 @@ fn wake_and_delivery_sequences_keep_every_s4a_invariant(case: hegel::TestCase) {
         let seconds = case.draw(gs::integers::<i64>().min_value(0).max_value(420));
         world.now += Duration::seconds(seconds);
         let latest = world.latest();
-        match case.draw(gs::integers::<u8>().max_value(10)) {
+        match case.draw(gs::integers::<u8>().max_value(11)) {
             0 => world.apply_wake(WakeEvent::Pause {
                 by: caller(case.draw(gs::integers::<u8>().max_value(3))),
             }),
@@ -297,11 +329,24 @@ fn wake_and_delivery_sequences_keep_every_s4a_invariant(case: hegel::TestCase) {
             }
             8 => {
                 if let Some(found) = latest {
+                    let uncertain = match found.state {
+                        DeliveryState::Uncertain { attempt, .. } => attempt,
+                        DeliveryState::Pending { .. }
+                        | DeliveryState::Dispatching { .. }
+                        | DeliveryState::Retryable { .. }
+                        | DeliveryState::Accepted { .. }
+                        | DeliveryState::Failed { .. }
+                        | DeliveryState::Retired { .. }
+                        | DeliveryState::Discarded { .. } => 1,
+                    };
                     let event = match case.draw(gs::integers::<u8>().max_value(2)) {
                         0 => DeliveryEvent::RetryDue,
-                        1 => DeliveryEvent::Reconciled(handoff_outcome(
-                            case.draw(gs::integers::<u8>().max_value(3)),
-                        )),
+                        // Sometimes evidence about an attempt that is not the uncertain one.
+                        1 => DeliveryEvent::Reconciled {
+                            attempt: uncertain
+                                + u32::from(case.draw(gs::integers::<u8>().max_value(1))),
+                            outcome: handoff_outcome(case.draw(gs::integers::<u8>().max_value(3))),
+                        },
                         _ => DeliveryEvent::DiscardedBy(caller(
                             case.draw(gs::integers::<u8>().max_value(3)),
                         )),
@@ -314,6 +359,16 @@ fn wake_and_delivery_sequences_keep_every_s4a_invariant(case: hegel::TestCase) {
                 world.apply_wake(WakeEvent::DueReached {
                     occurrence: at(start) + Duration::minutes(minute),
                 });
+            }
+            // The owner, or someone else, re-arms the latest or a superseded delivery.
+            10 if !world.deliveries.is_empty() => {
+                let last = world.deliveries.len() - 1;
+                let index = if case.draw(gs::integers::<u8>().max_value(1)) == 0 {
+                    last
+                } else {
+                    case.draw(gs::integers::<usize>().max_value(last))
+                };
+                world.rearm(index, caller(case.draw(gs::integers::<u8>().max_value(3))));
             }
             _ => world.apply_wake(WakeEvent::EndTimeReached),
         }
