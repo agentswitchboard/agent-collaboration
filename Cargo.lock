@@ -2981,8 +2981,10 @@ dependencies = [
  "fleet-runtime-ports",
  "fleet-timer-policy",
  "hegeltest",
+ "serde",
  "serde_json",
  "sqlx",
+ "uuid",
  "workspace-ids",
  "workspace-model",
 ]
