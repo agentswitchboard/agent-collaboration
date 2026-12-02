@@ -1382,6 +1382,40 @@
       "title": "fresh person log outcome",
       "removals": [
         {
+          "kind": "sealed",
+          "site": "a fresh conflicting decision is corrupt",
+          "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+          "find": "            ApprovalDecideReply::OperationConflict {} => {\n                return Err(corrupt(\"approval_store.fresh_decide_conflict\").into());\n            }",
+          "sealedBy": [
+            {
+              "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+              "find": "            ApprovalState::Unraised | ApprovalState::StoppedBeforeRaise { .. } => Ok(\n                ApprovalTransitionOutput::with_reply(ApprovalDecideReply::NotVisible {}),\n            ),"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+              "find": "                Ok(expired.replace_reply(ApprovalDecideReply::TooLate {}))"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+              "find": "            return Ok(ApprovalTransitionOutput::with_reply(invalid_reply(reason)));"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+              "find": "        Ok(applied.replace_reply(ApprovalDecideReply::SavedDecision { decision }))"
+            },
+            {
+              "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
+              "find": "        Ending::Cancelled { .. } | Ending::TimedOut {} => return ApprovalDecideReply::TooLate {},\n    };\n    ApprovalDecideReply::AlreadyDecided {"
+            },
+            {
+              "directory": "crates/fleet-approvals/src",
+              "pattern": "ApprovalDecideReply::OperationConflict {}",
+              "expectedCount": 3
+            }
+          ],
+          "rationale": "A fresh decision is applied by apply_person_decision, whose every return is NotVisible, TooLate, AlreadyDecided (through ended_reply), Invalid (through invalid_reply) or SavedDecision; it never answers OperationConflict, which only a replay of a retained operation produces. The pattern count fails the seal if a new producer of OperationConflict appears."
+        },
+        {
           "site": "fresh decision log writes",
           "file": "crates/fleet-approvals/src/approval_store_person_decide.rs",
           "find": "                for write in writes {\n                    self.execute_guarded_write(write).await?;\n                }\n",
@@ -2506,6 +2540,27 @@
           "testTarget": "integration",
           "testSelector": "guard_witness_runs::a_replacement_run_takes_the_next_registration_order",
           "expectedFailureSignal": "a replacement run did not take the next registration order"
+        },
+        {
+          "kind": "sealed",
+          "site": "registration order overflow is corrupt",
+          "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
+          "find": "            .checked_add(1)\n            .ok_or_else(|| corrupt(\"approval_router_runs.registration_order\"))?;",
+          "sealedBy": [
+            {
+              "file": "crates/fleet-approvals/src/approval_store_row_decoders.rs",
+              "find": "    let SqlValue::Integer(order) = stored.registration_order.raw() else {\n        return Err(corrupt(\"approval_router_runs.registration_order\"));\n    };"
+            },
+            {
+              "file": "crates/central-storage/src/lib.rs",
+              "find": "pub enum SqlValue {\n    Null,\n    Integer(SafeInteger),"
+            },
+            {
+              "file": "crates/central-storage/src/lib.rs",
+              "find": "    pub const MAX: Self = Self(9_007_199_254_740_991);"
+            }
+          ],
+          "rationale": "The prior run's registration order is decoded only from a stored SqlValue::Integer, which holds a SafeInteger no larger than 2^53 - 1, so adding one to it can never overflow an i64. No stored row can bring an order near i64::MAX."
         },
         {
           "site": "retire only active predecessor",
