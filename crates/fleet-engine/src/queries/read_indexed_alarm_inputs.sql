@@ -100,13 +100,22 @@ grid_candidates(work_kind, readable_due, below_range_due, above_range_due, attem
             AND COALESCE(a.retired, 0) = 0
     ), (
         -- Exactly the windows the first seek leaves to their attempt: a fractional time
-        -- inside the range whose live attempt waits for its next try. An attempt whose
-        -- window has no due entry never wakes Central.
-        SELECT MIN(CASE WHEN typeof(a.due_at_ms) = 'integer'
-                AND a.due_at_ms BETWEEN -9223372036854 AND 9223372036854
-            THEN a.due_at_ms ELSE 0 END)
+        -- inside the range whose live attempt waits for its next try. Each wakes Central at
+        -- that try, or, when its stored time is later, at the first whole millisecond the
+        -- due read takes it, never before a read can find it. An attempt whose window has no
+        -- due entry never wakes Central. The attempts drive the read (CROSS JOIN keeps that
+        -- order) and each window is found by its key (INDEXED BY keeps the range on the due
+        -- time off the probe), so the healthy backlog is never walked.
+        SELECT MIN(MAX(
+            CASE WHEN typeof(a.due_at_ms) = 'integer'
+                    AND a.due_at_ms BETWEEN -9223372036854 AND 9223372036854
+                THEN a.due_at_ms ELSE 0 END,
+            CAST(d.effective_due_ms AS INTEGER)
+                + CASE WHEN d.effective_due_ms > CAST(d.effective_due_ms AS INTEGER)
+                    THEN 1 ELSE 0 END
+        ))
         FROM engine_due_attempt_controls a
-        JOIN engine_due_entries d
+        CROSS JOIN engine_due_entries d INDEXED BY engine_due_entries_kind_role_subject
             ON d.work_kind = a.machine_kind AND d.entry_role = 'item'
             AND d.subject_key = a.subject_key
         WHERE k.work_kind = 'notice_window'

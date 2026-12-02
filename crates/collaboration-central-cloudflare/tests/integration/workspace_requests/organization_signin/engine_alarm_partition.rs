@@ -359,3 +359,27 @@ async fn a_retired_fractional_notice_window_never_wakes_an_idle_organization() {
     assert_eq!(engine.alarm_ms().await, None);
     engine.close().await;
 }
+
+#[tokio::test]
+async fn a_fractional_notice_window_stored_after_its_next_try_wakes_central_when_it_is_read() {
+    // Arrange: a fractional window an hour on, whose attempt's next try is sooner.
+    let engine = EngineOrg::new().await;
+    let base = beyond_look_ahead(&engine);
+    damaged_notice(&engine, "fractional", NOTICE_HALF_AFTER, base + 3_600_000).await;
+    failing_record(
+        &engine,
+        "019f0000-0000-7000-8000-0000000000d3",
+        WINDOW,
+        "fractional",
+        stamp(chrono::DateTime::from_timestamp_millis(base + 600_000).unwrap()),
+    )
+    .await;
+
+    // Act
+    engine.after_event().await;
+
+    // Assert: Central wakes at the first whole millisecond the due read takes the window,
+    // never at the earlier try, when no read can find it.
+    assert_eq!(engine.alarm_ms().await, Some(base + 3_600_001));
+    engine.close().await;
+}

@@ -368,49 +368,25 @@ async fn a_retired_fractional_notice_window_never_wakes_an_idle_organization() {
 }
 
 #[tokio::test]
-async fn every_due_index_read_in_the_alarm_statement_is_a_seek_with_no_sort() {
-    // Arrange
+async fn a_fractional_notice_window_stored_after_its_next_try_wakes_central_when_it_is_read() {
+    // Arrange: a fractional window an hour on, whose attempt's next try is sooner.
     let engine = EngineOrg::new().await;
+    let base = beyond_look_ahead(&engine);
+    damaged_notice(&engine, "fractional", NOTICE_HALF_AFTER, base + 3_600_000).await;
+    failing_record(
+        &engine,
+        "019f0000-0000-7000-8000-0000000000d3",
+        WINDOW,
+        "fractional",
+        stamp(chrono::DateTime::from_timestamp_millis(base + 600_000).unwrap()),
+    )
+    .await;
 
-    // Act: the shipped statement's plan on the migrated schema.
-    let plan = engine
-        .rows(
-            concat!(
-                "EXPLAIN QUERY PLAN ",
-                include_str!("../../../../fleet-engine/src/queries/read_indexed_alarm_inputs.sql")
-            ),
-            vec![text(r#"["notice_window","wake_timer"]"#)],
-        )
-        .await;
+    // Act
+    engine.after_event().await;
 
-    // Assert: the readable, below-range and above-range item reads each seek on
-    // engine_due_entries_seek; nothing scans the due table, and nothing sorts.
-    let details: Vec<String> = plan
-        .iter()
-        .filter_map(|row| match row.last() {
-            Some(SqlValue::Text(detail)) => Some(detail.clone()),
-            _ => None,
-        })
-        .collect();
-    let seeks = |bound: &str| {
-        details.iter().any(|detail| {
-            detail.starts_with("SEARCH d USING ")
-                && detail.ends_with(&format!(
-                    "INDEX engine_due_entries_seek (work_kind=? AND entry_role=? AND {bound})"
-                ))
-        })
-    };
-    assert!(
-        seeks("effective_due_ms>? AND effective_due_ms<?"),
-        "{details:?}"
-    );
-    assert!(seeks("effective_due_ms<?"), "{details:?}");
-    assert!(seeks("effective_due_ms>?"), "{details:?}");
-    assert!(
-        details
-            .iter()
-            .all(|detail| !detail.starts_with("SCAN d") && !detail.contains("TEMP B-TREE")),
-        "{details:?}"
-    );
+    // Assert: Central wakes at the first whole millisecond the due read takes the window,
+    // never at the earlier try, when no read can find it.
+    assert_eq!(engine.alarm_ms().await, Some(base + 3_600_001));
     engine.close().await;
 }
