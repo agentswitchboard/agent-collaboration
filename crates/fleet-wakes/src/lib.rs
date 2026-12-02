@@ -35,9 +35,9 @@ pub use keep_warm_service::{
 };
 pub use request_plan::{cancel_wake_read, plan_cancel_wake, plan_set_wake};
 pub use s4a_delivery_machine::{
-    DeliveryEffect, DeliveryEvent, DeliveryState, WakeDelivery, WakeDeliveryMachine,
+    DeliveryEffect, DeliveryEvent, DeliveryState, RearmApproval, WakeDelivery, WakeDeliveryMachine,
 };
-pub use s4a_delivery_rearm::{RearmApproval, rearm_retired_delivery};
+pub use s4a_delivery_rearm::rearm_retired_delivery;
 pub use s4a_handoff::{
     HandoffOutcome, HandoffReceipt, HandoffRequest, PermanentFailure, TemporaryFailure, WakeOrigin,
 };

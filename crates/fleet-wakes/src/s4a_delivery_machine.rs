@@ -2,7 +2,6 @@
 //! The S4a delivery machine (R5, R9, R10, R15; owner D5 and D6): one wake message from
 //! `Pending` to its outcome, with one retry at the next five-minute mark, stale-attempt
 //! fencing, discard after pause or cancel, and honest uncertainty.
-use crate::s4a_delivery_rearm::RearmApproval;
 use crate::s4a_handoff::{
     HandoffOutcome, HandoffReceipt, HandoffRequest, PermanentFailure, TemporaryFailure,
 };
@@ -15,6 +14,17 @@ use central_engine_model::{
 use workspace_model::automation_timing::DeliveryId;
 
 pub struct WakeDeliveryMachine;
+
+/// Permission to re-arm one retired delivery, held only after its wake allowed it.
+///
+/// Its fields are crate-private, so nothing outside `fleet-wakes` can forge one; inside the
+/// crate only `s4a_delivery_rearm::rearm_retired_delivery` issues it, after checking the wake.
+/// It lives here so the re-arm module depends on this machine and never the reverse.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RearmApproval {
+    pub(crate) delivery_id: DeliveryId,
+    pub(crate) by: WakeCaller,
+}
 
 /// One wake delivery: what it carries, whose wake made it, and where it is.
 #[derive(Clone, Debug, Eq, PartialEq)]

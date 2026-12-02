@@ -3,7 +3,9 @@
 use super::*;
 use crate::s4a_delivery_machine::DeliveryState;
 use crate::s4a_handoff::TemporaryFailure;
-use crate::s4a_test_fixtures::{SequenceIds, admitted, as_session, at, context, owner, repeating};
+use crate::s4a_test_fixtures::{
+    SequenceIds, admitted, as_session, at, context, every, owner, repeating, until,
+};
 use crate::s4a_wake_machine::{WakeEffect, WakeEvent, WakeMachine};
 use crate::s4a_wake_model::DeliveryView;
 use workspace_model::automation_timing::{ExpiryRule, TimingRule};
@@ -167,6 +169,41 @@ fn a_completed_one_shot_s_retired_delivery_may_be_re_armed_before_its_end() {
     let (_, rearmed) = rearm(&wake, &delivery, &owner(), "2026-12-02T12:00:00Z").unwrap();
 
     assert_eq!(rearmed.state, DeliveryState::Pending { next_attempt: 3 });
+}
+
+#[test]
+fn a_completed_repeating_wake_s_final_retired_delivery_may_be_re_armed_until_its_end() {
+    // Every five minutes until 10:10: the 10:05 tick is its last, so firing it completes it.
+    let short = admitted(
+        "creator",
+        every(300),
+        until("2026-12-02T10:10:00Z"),
+        "2026-12-02T10:00:00Z",
+    );
+    let (mut wake, mut delivery) = fire(&short, "10:05", 0x900);
+    assert_eq!(
+        wake.state,
+        WakeState::Finished {
+            reason: FinishReason::Completed
+        },
+        "the final tick completes the repeating wake"
+    );
+    retire(&mut wake, &mut delivery);
+
+    let (wake_after, rearmed) = rearm(&wake, &delivery, &owner(), "2026-12-02T10:09:00Z").unwrap();
+
+    assert_eq!(rearmed.state, DeliveryState::Pending { next_attempt: 3 });
+    assert_eq!(
+        wake_after.delivery.as_ref().unwrap().view,
+        DeliveryView::Undispatched
+    );
+    for now in ["2026-12-02T10:10:00Z", "2026-12-02T10:15:00Z"] {
+        assert_eq!(
+            rearm(&wake, &delivery, &owner(), now),
+            refused(WakeRefusal::WakeExpired),
+            "CO2: nothing is re-armed at or after the end"
+        );
+    }
 }
 
 #[test]

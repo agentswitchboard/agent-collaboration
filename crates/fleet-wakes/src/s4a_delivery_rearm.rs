@@ -5,23 +5,19 @@
 //! Retiring a delivery frees its wake to create a newer one, so the delivery alone cannot
 //! tell whether re-arming it is safe. The delivery machine only re-arms with a
 //! [`RearmApproval`], and only [`rearm_retired_delivery`] issues one.
-use crate::s4a_delivery_machine::{DeliveryEvent, WakeDelivery, WakeDeliveryMachine};
+use crate::s4a_delivery_machine::{
+    DeliveryEvent, RearmApproval, WakeDelivery, WakeDeliveryMachine,
+};
 use crate::s4a_wake_model::{TrackedWake, WakeCaller, WakeRefusal};
 use central_engine_model::{Context, Machine, TransitionError};
-use workspace_model::automation_timing::{DeliveryId, FinishReason, WakeState};
-
-/// Permission to re-arm one retired delivery, held only after its wake allowed it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RearmApproval {
-    pub(crate) delivery_id: DeliveryId,
-    pub(crate) by: WakeCaller,
-}
+use workspace_model::automation_timing::{FinishReason, WakeState};
 
 /// Re-arms `delivery` as `Pending` and shows its wake the delivery waiting again, or refuses.
 ///
-/// Only the owner may re-arm. The wake must still be the one that may deliver: active, or a
-/// one-shot that completed by firing this delivery, and before its end. The delivery must be
-/// the wake's latest, and the wake must have no other open delivery.
+/// Only the owner may re-arm, and only before the wake's `expires_at`. The wake must still be
+/// one that may deliver: active, or finished as completed — a one-shot that completed by
+/// firing this delivery, or a repeating wake whose final tick this delivery was. The delivery
+/// must be the wake's latest, and the wake must have no other open delivery.
 pub fn rearm_retired_delivery(
     wake: &TrackedWake,
     delivery: &WakeDelivery,
