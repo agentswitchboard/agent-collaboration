@@ -176,8 +176,10 @@ fn due(
     if schedule.next_due_at != Some(occurrence) || now < occurrence {
         return Err(TransitionError::Stale);
     }
-    // CO3: an occurrence after the end never fires; the schedule finishes instead.
-    if !schedule.ends_at.allows(occurrence) {
+    // CO3: nothing fires after the end. That covers an occurrence after it, and an occurrence
+    // before it that is only handled after it, when Central was down across the end. The end
+    // itself is inclusive. The schedule finishes instead, with no run.
+    if !schedule.ends_at.allows(occurrence) || !schedule.ends_at.allows(now) {
         let mut next = finished(schedule);
         next.evaluated_through_at = Some(occurrence.max(now));
         return Ok((next, vec![ScheduleEffect::ClearSchedule]));

@@ -4,8 +4,8 @@
 use super::*;
 use crate::s4b_schedule_model::ScheduleEnd;
 use crate::s4b_test_fixtures::{
-    VersionFourIds, admitted, as_session, at, context, every, five_minutely, instruction, owner,
-    until,
+    SequenceIds, VersionFourIds, admitted, as_session, at, context, every, five_minutely,
+    instruction, owner, until,
 };
 use agent_automation::TimingRule;
 use central_engine_test_support::checked_step;
@@ -364,6 +364,127 @@ fn a_stranger_may_not_disable_enable_or_edit() {
             Err(TransitionError::Domain(ScheduleRefusal::NotAuthorized {}))
         );
     }
+}
+
+/// Every five minutes from 09:50, ending at 10:00, with its 09:50 mark fired: next due 09:55.
+fn ending_at_ten() -> ScheduleRecord {
+    let schedule = admitted(
+        every(300),
+        until("2026-12-02T10:00:00Z"),
+        "2026-12-02T09:50:00Z",
+    );
+    step(
+        &schedule,
+        due("2026-12-02T09:50:00Z"),
+        "2026-12-02T09:50:00Z",
+    )
+    .unwrap()
+    .0
+}
+
+#[test]
+fn downtime_past_the_end_finishes_the_schedule_without_a_run() {
+    // Arrange: the 09:55 mark is due, and Central is down until 10:30.
+    let schedule = ending_at_ten();
+    assert_eq!(schedule.next_due_at, Some(at("2026-12-02T09:55:00Z")));
+
+    // Act
+    let (finished, effects) = step(
+        &schedule,
+        due("2026-12-02T09:55:00Z"),
+        "2026-12-02T10:30:00Z",
+    )
+    .unwrap();
+
+    // Assert: CO3, nothing runs after the end.
+    assert_eq!(effects, vec![ScheduleEffect::ClearSchedule]);
+    assert_eq!(finished.state, ScheduleLifecycleState::Finished);
+    assert_eq!(finished.next_due_at, None);
+}
+
+#[test]
+fn a_mark_handled_exactly_at_the_end_still_fires_and_finishes() {
+    // Arrange: the 09:55 mark, handled late at 10:00, the end itself.
+    let schedule = ending_at_ten();
+
+    // Act
+    let (finished, effects) = step(
+        &schedule,
+        due("2026-12-02T09:55:00Z"),
+        "2026-12-02T10:00:00Z",
+    )
+    .unwrap();
+
+    // Assert: the end is inclusive; the 10:00 mark collapses into this firing.
+    assert_eq!(recorded_run(&effects).due_at, at("2026-12-02T09:55:00Z"));
+    assert_eq!(effects.get(1), Some(&ScheduleEffect::ClearSchedule));
+    assert_eq!(finished.state, ScheduleLifecycleState::Finished);
+}
+
+fn disabled(schedule: &ScheduleRecord) -> ScheduleRecord {
+    step(
+        schedule,
+        ScheduleEvent::Disable { by: owner() },
+        "2026-12-02T10:00:00Z",
+    )
+    .unwrap()
+    .0
+}
+
+#[test]
+fn every_schedule_state_event_pair_matches_the_declared_edges() {
+    // Arrange: at 10:00, a schedule that keeps going and one whose 10:00 mark is its last,
+    // each active and disabled, and a finished one.
+    let ongoing = five_minutely();
+    let mut last_mark = ending_at_ten();
+    last_mark = step(
+        &last_mark,
+        due("2026-12-02T09:55:00Z"),
+        "2026-12-02T09:55:00Z",
+    )
+    .unwrap()
+    .0;
+    let finished = step(
+        &last_mark,
+        due("2026-12-02T10:00:00Z"),
+        "2026-12-02T10:00:00Z",
+    )
+    .unwrap()
+    .0;
+    let states = [
+        disabled(&ongoing),
+        disabled(&last_mark),
+        ongoing,
+        last_mark,
+        finished,
+    ];
+    let events = [
+        due("2026-12-02T10:00:00Z"),
+        ScheduleEvent::Disable { by: owner() },
+        ScheduleEvent::Enable { by: owner() },
+        ScheduleEvent::UpdateInstruction {
+            by: owner(),
+            instruction: instruction("an edited instruction"),
+        },
+        ScheduleEvent::UpdateTimeout {
+            by: owner(),
+            timeout: RunTimeoutSeconds::DEFAULT,
+        },
+    ];
+    let cases = states.iter().flat_map(|state| {
+        events
+            .iter()
+            .map(move |event| (state.clone(), event.clone()))
+    });
+
+    // Act
+    let checked = central_engine_model::check_transitions::<ScheduleMachine>(
+        cases,
+        &mut context(at("2026-12-02T10:00:00Z"), &mut SequenceIds(0x500)),
+    );
+
+    // Assert: every edge reached is declared, and every declared edge is reached.
+    assert_eq!(checked, Ok(()));
 }
 
 #[test]

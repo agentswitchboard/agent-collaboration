@@ -91,7 +91,11 @@ impl World {
                 "the stored mark fires"
             );
             if let ScheduleEnd::At { at } = before.ends_at {
-                assert!(run.due_at <= at, "CO3: nothing after the end");
+                assert!(run.due_at <= at, "CO3: no occurrence after the end");
+                assert!(
+                    self.now <= at,
+                    "CO3: nothing is recorded after the end, even after downtime"
+                );
             }
             assert!(run.due_at <= self.now, "never early");
             assert_eq!(run.instruction_text, before.instruction);

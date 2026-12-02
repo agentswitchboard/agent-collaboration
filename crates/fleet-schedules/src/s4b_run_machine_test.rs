@@ -372,6 +372,126 @@ fn an_ended_run_takes_no_event() {
     );
 }
 
+fn with_state(retry_count: u8, state: ScheduleRunState) -> ScheduleRunRecord {
+    let mut run = due_run();
+    run.retry_count = attempt(retry_count);
+    run.state = state;
+    run
+}
+
+#[test]
+fn every_run_state_event_pair_matches_the_declared_edges() {
+    // Arrange: at 10:15, a run in every state, with the tries, retry marks and timeout that let
+    // each declared edge be taken; the run's timeout is ten minutes.
+    let mut schedule = five_minutely();
+    schedule.run_timeout = crate::s4b_schedule_model::RunTimeoutSeconds::try_from(600).unwrap();
+    let running = ScheduleRunState::Running {
+        started_at: at("2026-12-02T10:05:00Z"),
+        timeout_at: at("2026-12-02T10:15:00Z"),
+    };
+    let started_at = at("2026-12-02T10:05:00Z");
+    let states = [
+        due_run(),
+        with_state(
+            0,
+            ScheduleRunState::Starting {
+                attempt: attempt(0),
+            },
+        ),
+        with_state(
+            3,
+            ScheduleRunState::Starting {
+                attempt: attempt(3),
+            },
+        ),
+        retrying(1, "2026-12-02T10:15:00Z"),
+        retrying(3, "2026-12-02T10:15:00Z"),
+        run_of(&schedule, running),
+        with_state(
+            0,
+            ScheduleRunState::Finished {
+                started_at,
+                finished_at: at("2026-12-02T10:10:00Z"),
+            },
+        ),
+        with_state(
+            0,
+            ScheduleRunState::TimedOut {
+                started_at,
+                timed_out_at: at("2026-12-02T11:05:00Z"),
+            },
+        ),
+        with_state(
+            0,
+            ScheduleRunState::Failed {
+                started_at,
+                finished_at: at("2026-12-02T10:10:00Z"),
+                reason: RunFailureSummary::try_from("the turn failed".to_owned()).unwrap(),
+            },
+        ),
+        with_state(
+            3,
+            ScheduleRunState::Missed {
+                missed_at: at("2026-12-02T10:15:00Z"),
+                reason: MissedReason::SessionBusy,
+            },
+        ),
+    ];
+    let mark = at("2026-12-02T10:15:00Z");
+    let events = [
+        ScheduleRunEvent::DispatchAttempt {
+            mac: MacConnection::Connected,
+        },
+        ScheduleRunEvent::DispatchAttempt {
+            mac: MacConnection::Offline,
+        },
+        ScheduleRunEvent::TurnAccepted {
+            attempt: attempt(0),
+        },
+        ScheduleRunEvent::TurnAccepted {
+            attempt: attempt(3),
+        },
+        ScheduleRunEvent::StartRejected {
+            attempt: attempt(0),
+            reason: StartFailureReason::SessionBusy,
+        },
+        ScheduleRunEvent::StartRejected {
+            attempt: attempt(3),
+            reason: StartFailureReason::SessionBusy,
+        },
+        ScheduleRunEvent::RetryDue {
+            mark,
+            mac: MacConnection::Connected,
+        },
+        ScheduleRunEvent::RetryDue {
+            mark,
+            mac: MacConnection::Offline,
+        },
+        ScheduleRunEvent::TurnFinished,
+        ScheduleRunEvent::TurnFailed {
+            reason: RunFailureSummary::try_from("the turn failed".to_owned()).unwrap(),
+        },
+        ScheduleRunEvent::TimeoutDue { at: mark },
+    ];
+    let cases = states.iter().flat_map(|state| {
+        events
+            .iter()
+            .map(move |event| (state.clone(), event.clone()))
+    });
+
+    // Act
+    let checked = central_engine_model::check_transitions::<ScheduleRunMachine>(
+        cases,
+        &mut crate::s4b_test_fixtures::context(
+            mark,
+            &mut crate::s4b_test_fixtures::SequenceIds(0x900),
+        ),
+    );
+
+    // Assert: every edge reached is declared, and every declared edge is reached.
+    assert_eq!(checked, Ok(()));
+}
+
 #[test]
 fn a_dispatch_before_the_mark_or_a_report_in_the_wrong_state_is_stale() {
     // Act
