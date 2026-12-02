@@ -87,6 +87,8 @@ mod guard_witness_schema;
 #[cfg(test)]
 mod guard_witness_session;
 #[cfg(test)]
+mod guard_witness_session_reads;
+#[cfg(test)]
 mod guard_witness_sql_capacity;
 #[cfg(test)]
 mod guard_witness_sql_holder_rows;

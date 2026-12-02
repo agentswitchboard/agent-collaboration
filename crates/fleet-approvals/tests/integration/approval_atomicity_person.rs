@@ -262,7 +262,10 @@ async fn a_people_page_rolls_back_every_timeout_together() {
         panic!("expected a People page");
     };
     let ApprovalListReply::Page { items, next } = reply.take_fixture_reply(&proof).unwrap();
-    assert!(next.is_none());
+    assert!(
+        next.is_none(),
+        "a People page with room to spare reported a next cursor: {next:?}"
+    );
     let ids: Vec<_> = items.iter().map(|item| &item.request_id).collect();
     assert_eq!(ids, [second.request_id(), first.request_id()]);
     assert_eq!(output.effects.release(&proof).unwrap().endings.len(), 2);

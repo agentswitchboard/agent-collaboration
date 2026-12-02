@@ -2111,6 +2111,16 @@
           "expectedFailureSignal": "a People page was listed for another organization than the transaction's"
         },
         {
+          "site": "session page reports more only past a page",
+          "file": "crates/fleet-approvals/src/approval_store_parent_reads.rs",
+          "find": "        let has_more = records.len() > SESSION_APPROVAL_PAGE_SIZE;",
+          "replace": "        let has_more = true;",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_session_reads::a_session_page_with_room_to_spare_reports_no_next_page",
+          "expectedFailureSignal": "a session page with room to spare reported a next page"
+        },
+        {
           "site": "people page truncation",
           "file": "crates/fleet-approvals/src/approval_store_destination_commands.rs",
           "find": "        let next_after = if records.len() > page_size {",
@@ -2145,6 +2155,16 @@
           "testTarget": "integration",
           "testSelector": "approval_atomicity_session::the_first_session_read_rolls_back_settling_its_notice",
           "expectedFailureSignal": "called `Result::unwrap()` on an `Err` value: GuardChanged"
+        },
+        {
+          "site": "a read that times out its request is a change",
+          "file": "crates/fleet-approvals/src/approval_store_parent_reads.rs",
+          "find": "        let mut changed = matches!(&record.state, ApprovalState::Waiting { saved } if at >= saved.window.deadline());",
+          "replace": "        let mut changed = false;",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_session_reads::a_session_read_that_times_out_its_request_reports_a_change",
+          "expectedFailureSignal": "a session read that timed out its request reported no change"
         },
         {
           "site": "first read cardinality",
@@ -4101,6 +4121,16 @@
       "id": "G96",
       "title": "People page organization filter cursor and cutoff",
       "removals": [
+        {
+          "site": "People list reports a next cursor only past a page",
+          "file": "crates/fleet-approvals/src/approval_store_person_commands.rs",
+          "find": "        let next = if records.len() > page_size {",
+          "replace": "        let next = if true {",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_person::a_people_page_rolls_back_every_timeout_together",
+          "expectedFailureSignal": "a People page with room to spare reported a next cursor"
+        },
         {
           "site": "list organization",
           "file": "crates/fleet-approvals/src/approval_store_person_commands.rs",
