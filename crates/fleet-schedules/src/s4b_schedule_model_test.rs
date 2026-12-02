@@ -94,6 +94,61 @@ fn a_next_due_at_or_before_the_evaluated_time_is_refused() {
 }
 
 #[test]
+fn a_stored_next_due_time_the_timing_rule_never_produces_is_refused() {
+    // Arrange: one schedule of each timing form, created at 10:00 with no end, and a next due
+    // time on the grid and after the anchor that its rule does produce, and one it does not.
+    let created = "2026-12-02T10:00:00Z";
+    let cron = TimingRule::Cron {
+        expression: "30 * * * *".to_owned(),
+        timezone: "UTC".to_owned(),
+    };
+    let cases = [
+        (
+            TimingRule::At {
+                at: at("2026-12-02T10:30:00Z"),
+            },
+            "2026-12-02T10:30:00Z",
+            "2026-12-02T10:05:00Z",
+        ),
+        (
+            TimingRule::After { seconds: 600 },
+            "2026-12-02T10:10:00Z",
+            "2026-12-02T10:15:00Z",
+        ),
+        (
+            TimingRule::Interval { seconds: 900 },
+            "2026-12-02T10:15:00Z",
+            "2026-12-02T10:10:00Z",
+        ),
+        (cron, "2026-12-02T11:30:00Z", "2026-12-02T10:35:00Z"),
+    ];
+
+    for (timing, produced, never_produced) in cases {
+        let schedule = crate::s4b_test_fixtures::admitted(timing, ScheduleEnd::None {}, created);
+        let mut valid = stored(&schedule);
+        valid["nextDueAt"] = json!(produced);
+        let mut corrupt = stored(&schedule);
+        corrupt["nextDueAt"] = json!(never_produced);
+
+        // Act
+        let accepted = decode(valid);
+        let refused = decode(corrupt);
+
+        // Assert
+        assert!(
+            accepted.is_ok(),
+            "{:?} produces {produced}",
+            schedule.timing
+        );
+        assert!(
+            refused.is_err(),
+            "{:?} never produces {never_produced}",
+            schedule.timing
+        );
+    }
+}
+
+#[test]
 fn a_run_timeout_is_one_second_to_seven_days_and_defaults_to_one_hour() {
     // Act
     let bounds = [0, 1, 604_800, 604_801].map(|seconds| RunTimeoutSeconds::try_from(seconds).ok());

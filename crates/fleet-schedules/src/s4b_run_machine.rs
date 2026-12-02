@@ -7,12 +7,12 @@
 //! the context; sending and alarms are effects the driver performs.
 use crate::s4b_run_model::{
     MissedReason, RunFailureSummary, ScheduleRunId, ScheduleRunRecord, ScheduleRunState,
-    StartAttempt, StartFailureReason,
+    StartAttempt, StartFailureReason, retry_at_mark,
 };
 use crate::s4b_schedule_model::ScheduleRefusal;
 use central_engine_model::{
     Context, EngineTime, EventTag, Machine, MachineKind, StateTag, Transition, TransitionError,
-    next_five_minute_mark,
+    next_five_minute_mark, supported_time,
 };
 use workspace_ids::{AutomationId, SessionRef};
 use workspace_model::PostText;
@@ -48,8 +48,12 @@ pub enum MacConnection {
 pub enum ScheduleRunEvent {
     /// The driver takes up a newly recorded run.
     DispatchAttempt { mac: MacConnection },
-    /// The Router reports the session accepted the turn for this try.
-    TurnAccepted { attempt: StartAttempt },
+    /// The Router reports the session accepted the turn for this try, at `accepted_at` on the
+    /// Mac's clock; the run's start and timeout count from then, not from when Central hears.
+    TurnAccepted {
+        attempt: StartAttempt,
+        accepted_at: EngineTime,
+    },
     /// The Router reports the turn could not start for this try.
     StartRejected {
         attempt: StartAttempt,
@@ -131,18 +135,31 @@ impl Machine for ScheduleRunMachine {
             }
             (
                 ScheduleRunState::Starting { attempt },
-                ScheduleRunEvent::TurnAccepted { attempt: reported },
+                ScheduleRunEvent::TurnAccepted {
+                    attempt: reported,
+                    accepted_at,
+                },
             ) => {
                 if reported != *attempt {
                     return Err(TransitionError::Stale);
                 }
-                // The timeout counts from acceptance; time spent waiting to start is not charged.
-                let timeout_at = now
+                if !supported_time(accepted_at) {
+                    return Err(domain(ScheduleRefusal::out_of_range("acceptedAt")));
+                }
+                if accepted_at < run.due_at {
+                    return Err(domain(ScheduleRefusal::invalid("acceptedAt")));
+                }
+                // The run starts when the Mac accepted the turn, however late the report reaches
+                // Central; a Mac clock ahead of Central's is clamped to Central's now, as a
+                // message's send time is. The timeout counts from that start. A report so late
+                // that the timeout has already passed schedules the timeout alarm at once.
+                let started_at = accepted_at.min(now);
+                let timeout_at = started_at
                     .checked_add_signed(run.effective_timeout.duration())
                     .ok_or_else(|| domain(ScheduleRefusal::out_of_range("timeoutAt")))?;
                 (
                     ScheduleRunState::Running {
-                        started_at: now,
+                        started_at,
                         timeout_at,
                     },
                     run.retry_count,
@@ -159,7 +176,7 @@ impl Machine for ScheduleRunMachine {
                 if reported != *attempt {
                     return Err(TransitionError::Stale);
                 }
-                retry_or_miss(*attempt, reason, now, now)?
+                retry_or_miss(run, *attempt, reason, now)?
             }
             (
                 ScheduleRunState::Retrying {
@@ -172,7 +189,7 @@ impl Machine for ScheduleRunMachine {
                 if mark != *next_retry_at || now < *next_retry_at {
                     return Err(TransitionError::Stale);
                 }
-                try_start(run, *retries_used, mac, mark.max(now))?
+                try_start(run, *retries_used, mac, now)?
             }
             (ScheduleRunState::Running { started_at, .. }, ScheduleRunEvent::TurnFinished) => (
                 ScheduleRunState::Finished {
@@ -269,7 +286,7 @@ fn try_start(
     run: &ScheduleRunRecord,
     attempt: StartAttempt,
     mac: MacConnection,
-    from: EngineTime,
+    now: EngineTime,
 ) -> Result<Moved, TransitionError<ScheduleRefusal>> {
     match mac {
         MacConnection::Connected => Ok((
@@ -283,43 +300,46 @@ fn try_start(
                 attempt,
             }),
         )),
-        MacConnection::Offline => {
-            retry_or_miss(attempt, StartFailureReason::MacOffline, from, from)
-        }
+        MacConnection::Offline => retry_or_miss(run, attempt, StartFailureReason::MacOffline, now),
     }
 }
 
-/// After the try at `attempt` failed: the next try at the next five-minute mark, or missed
-/// once the three retries are used.
+/// After the try at `attempt` failed at `now`: the next try at the next five-minute mark when
+/// that mark is one of the three after the run's own (owner, 19 November: "Fifteen minutes in
+/// all"), otherwise missed. The retry a mark stands for is its distance from the run's mark, so
+/// a failure at 10:06 for a 10:00 run retries at 10:10 as the second retry, and a failure at
+/// 10:15 or later is missed: no retry is ever set after `due_at + 15 minutes`.
 fn retry_or_miss(
+    run: &ScheduleRunRecord,
     attempt: StartAttempt,
     reason: StartFailureReason,
-    from: EngineTime,
     now: EngineTime,
 ) -> Result<Moved, TransitionError<ScheduleRefusal>> {
-    match attempt.next() {
-        Some(retries_used) => {
-            let next_retry_at = next_five_minute_mark(from)
-                .map_err(|_| domain(ScheduleRefusal::out_of_range("nextRetryAt")))?;
-            Ok((
-                ScheduleRunState::Retrying {
-                    retries_used,
-                    next_retry_at,
-                    last_reason: reason,
-                },
+    let next_mark = next_five_minute_mark(now)
+        .map_err(|_| domain(ScheduleRefusal::out_of_range("nextRetryAt")))?;
+    let retry = match (attempt.next(), retry_at_mark(run.due_at, next_mark)) {
+        (Some(_), Some(retries_used)) if retries_used > attempt => Some(retries_used),
+        (Some(_) | None, Some(_) | None) => None,
+    };
+    Ok(match retry {
+        Some(retries_used) => (
+            ScheduleRunState::Retrying {
                 retries_used,
-                ScheduleRunEffect::ScheduleRetryAt(next_retry_at),
-            ))
-        }
-        None => Ok((
+                next_retry_at: next_mark,
+                last_reason: reason,
+            },
+            retries_used,
+            ScheduleRunEffect::ScheduleRetryAt(next_mark),
+        ),
+        None => (
             ScheduleRunState::Missed {
                 missed_at: now,
                 reason: MissedReason::from(reason),
             },
             attempt,
             ScheduleRunEffect::ClearSchedule,
-        )),
-    }
+        ),
+    })
 }
 
 macro_rules! edges {
@@ -331,6 +351,7 @@ macro_rules! edges {
 const TRANSITIONS: &[Transition] = edges! {
     "due" "dispatch_attempt" "starting" false;
     "due" "dispatch_attempt" "retrying" false;
+    "due" "dispatch_attempt" "missed" true;
     "starting" "turn_accepted" "running" false;
     "starting" "start_rejected" "retrying" false;
     "starting" "start_rejected" "missed" true;
@@ -349,3 +370,7 @@ mod tests;
 #[cfg(test)]
 #[path = "s4b_run_machine_property_test.rs"]
 mod property_tests;
+
+#[cfg(test)]
+#[path = "s4b_run_machine_window_test.rs"]
+mod window_tests;

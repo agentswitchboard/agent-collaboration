@@ -1,8 +1,10 @@
-//! Hegel properties over arbitrary run event sequences, stale reports and alarms included: at
-//! most the mark and three retries are sent before a run is missed, the timeout counts from
-//! acceptance, a stale report changes nothing, an ended run never moves, the frozen
-//! instruction and timeout never change, and a timeout never stops the session.
+//! Hegel properties over arbitrary run event sequences, stale reports, late reports and alarms
+//! included: at most the mark and three retries are sent, no retry is ever set after the
+//! run's mark plus fifteen minutes, the run starts when the Mac accepted the turn and its
+//! timeout counts from then, a stale report changes nothing, an ended run never moves, the
+//! frozen instruction and timeout never change, and a timeout never stops the session.
 use super::*;
+use crate::s4b_run_model::RETRY_WINDOW_SECONDS;
 use crate::s4b_schedule_model::RunTimeoutSeconds;
 use crate::s4b_test_fixtures::{at, five_minutely, run_of};
 use central_engine_test_support::checked_step;
@@ -88,7 +90,15 @@ fn run_sequences_keep_every_s4b_run_invariant(case: hegel::TestCase) {
             0 => ScheduleRunEvent::DispatchAttempt {
                 mac: mac(case.draw(gs::booleans())),
             },
-            1 => ScheduleRunEvent::TurnAccepted { attempt },
+            // The Mac's acceptance time: usually before Central hears of it, sometimes before
+            // the run was due (refused), sometimes ahead on a fast Mac clock (clamped).
+            1 => ScheduleRunEvent::TurnAccepted {
+                attempt,
+                accepted_at: now
+                    + Duration::seconds(
+                        case.draw(gs::integers::<i64>().min_value(-900).max_value(120)),
+                    ),
+            },
             2 => ScheduleRunEvent::StartRejected {
                 attempt,
                 reason: reason(case.draw(gs::integers::<u8>().max_value(3))),
@@ -108,13 +118,21 @@ fn run_sequences_keep_every_s4b_run_invariant(case: hegel::TestCase) {
         let before = run.clone();
         let stale_report = match (&event, &before.state) {
             (
-                ScheduleRunEvent::TurnAccepted { attempt: reported }
+                ScheduleRunEvent::TurnAccepted {
+                    attempt: reported, ..
+                }
                 | ScheduleRunEvent::StartRejected {
                     attempt: reported, ..
                 },
                 ScheduleRunState::Starting { attempt: waiting },
             ) => reported != waiting,
             _ => false,
+        };
+        let reported_acceptance = if let ScheduleRunEvent::TurnAccepted { accepted_at, .. } = event
+        {
+            Some(accepted_at)
+        } else {
+            None
         };
         let timeout_alarm = matches!(event, ScheduleRunEvent::TimeoutDue { .. });
         let (next, effects) =
@@ -148,6 +166,23 @@ fn run_sequences_keep_every_s4b_run_invariant(case: hegel::TestCase) {
             next.retry_count >= before.retry_count,
             "retries only add up"
         );
+        let retry_window_end = frozen.due_at + Duration::seconds(RETRY_WINDOW_SECONDS);
+        if let ScheduleRunState::Retrying {
+            retries_used,
+            next_retry_at,
+            ..
+        } = next.state
+        {
+            assert!(
+                next_retry_at <= retry_window_end,
+                "no retry after the run's mark plus fifteen minutes: {next_retry_at}"
+            );
+            assert_eq!(
+                next_retry_at,
+                frozen.due_at + Duration::minutes(5 * i64::from(retries_used.get())),
+                "a retry is the one its mark stands for"
+            );
+        }
         if let ScheduleRunState::Running {
             started_at,
             timeout_at,
@@ -158,6 +193,17 @@ fn run_sequences_keep_every_s4b_run_invariant(case: hegel::TestCase) {
                 started_at + frozen.effective_timeout.duration(),
                 "the timeout counts from acceptance, whatever the wait to start"
             );
+            if let Some(accepted_at) = reported_acceptance {
+                assert_eq!(
+                    started_at,
+                    accepted_at.min(now),
+                    "the run starts when the Mac accepted, clamped to Central's now"
+                );
+                assert!(
+                    accepted_at >= frozen.due_at,
+                    "a pre-due acceptance is refused"
+                );
+            }
         }
         if matches!(next.state, ScheduleRunState::TimedOut { .. }) {
             assert!(timeout_alarm);
@@ -173,11 +219,10 @@ fn run_sequences_keep_every_s4b_run_invariant(case: hegel::TestCase) {
                 sent.push(start.attempt);
             }
         }
-        if let ScheduleRunState::Missed { reason, .. } = next.state {
-            assert_eq!(
-                next.retry_count,
-                StartAttempt::LAST,
-                "missed only when retries are used"
+        if let ScheduleRunState::Missed { missed_at, reason } = next.state {
+            assert!(
+                next_five_minute_mark(missed_at).unwrap() > retry_window_end,
+                "missed only when no retry mark is left within fifteen minutes"
             );
             assert_ne!(reason, MissedReason::PreviousRunStillRunning);
         }

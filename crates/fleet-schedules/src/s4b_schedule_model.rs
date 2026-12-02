@@ -277,7 +277,41 @@ impl ScheduleRecord {
         {
             return Err(ScheduleRefusal::invalid("nextDueAt"));
         }
+        if let Some(due) = self.next_due_at
+            && !self.is_occurrence(due)?
+        {
+            return Err(ScheduleRefusal::invalid("nextDueAt"));
+        }
         Ok(())
+    }
+
+    /// Whether `due` is an occurrence of the schedule's timing rule, counted from its anchor as
+    /// the schedule machine counts (the same rule `stored_rows` applies to automation rows), so
+    /// a stored next due time the rule never produces cannot fire a run.
+    fn is_occurrence(&self, due: EngineTime) -> Result<bool, ScheduleRefusal> {
+        let timing_invalid = |_| ScheduleRefusal::invalid("timing");
+        Ok(match &self.timing {
+            TimingRule::At { at } => due == *at && *at > self.created_at,
+            TimingRule::After { .. } => {
+                crate::timing::first_due(&self.timing, self.created_at).map_err(timing_invalid)?
+                    == Some(due)
+            }
+            TimingRule::Interval { seconds } => {
+                due.signed_duration_since(self.anchor_at)
+                    .num_seconds()
+                    .checked_rem(i64::from(*seconds))
+                    == Some(0)
+            }
+            TimingRule::Cron { .. } => {
+                let before = due
+                    .checked_sub_signed(chrono::Duration::seconds(1))
+                    .ok_or_else(|| ScheduleRefusal::out_of_range("nextDueAt"))?;
+                self.timing
+                    .next_due(self.anchor_at, Some(before))
+                    .map_err(timing_invalid)?
+                    == Some(due)
+            }
+        })
     }
 }
 

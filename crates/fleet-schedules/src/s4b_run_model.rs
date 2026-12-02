@@ -98,6 +98,24 @@ impl StartAttempt {
     }
 }
 
+/// The run's mark and its three retries span fifteen minutes; the last retry is at its end.
+pub const RETRY_WINDOW_SECONDS: i64 = 900;
+
+/// Which of the three retries the five-minute `mark` is for a run due at `due_at`: its
+/// distance from the run's mark in five-minute steps. `None` when the mark is off the grid, at
+/// or before the run's mark, or later than `due_at + 15 minutes`.
+#[must_use]
+pub fn retry_at_mark(due_at: EngineTime, mark: EngineTime) -> Option<StartAttempt> {
+    let seconds = mark.signed_duration_since(due_at).num_seconds();
+    let grid = i64::from(crate::s4b_schedule_model::GRID_SECONDS);
+    if !on_five_minute_grid(mark) || seconds <= 0 || seconds > RETRY_WINDOW_SECONDS {
+        return None;
+    }
+    u8::try_from(seconds.checked_div(grid)?)
+        .ok()
+        .and_then(|index| StartAttempt::try_from(index).ok())
+}
+
 impl TryFrom<u8> for StartAttempt {
     type Error = ScheduleRefusal;
     fn try_from(value: u8) -> Result<Self, Self::Error> {
@@ -318,10 +336,9 @@ impl ScheduleRunRecord {
                 next_retry_at,
                 ..
             } => {
-                *retries_used > StartAttempt::AT_MARK
-                    && self.retry_count == *retries_used
-                    && on_five_minute_grid(*next_retry_at)
-                    && *next_retry_at > self.due_at
+                // The retry is the one its mark stands for, never after `due_at + 15 minutes`.
+                self.retry_count == *retries_used
+                    && retry_at_mark(self.due_at, *next_retry_at) == Some(*retries_used)
             }
             ScheduleRunState::Running {
                 started_at,

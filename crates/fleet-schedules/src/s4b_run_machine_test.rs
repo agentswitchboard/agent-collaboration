@@ -102,6 +102,7 @@ fn an_accepted_turn_runs_until_its_timeout_counted_from_acceptance() {
         &starting,
         ScheduleRunEvent::TurnAccepted {
             attempt: attempt(2),
+            accepted_at: at("2026-12-02T10:16:00Z"),
         },
         "2026-12-02T10:16:00Z",
     );
@@ -109,6 +110,7 @@ fn an_accepted_turn_runs_until_its_timeout_counted_from_acceptance() {
         &starting,
         ScheduleRunEvent::TurnAccepted {
             attempt: attempt(3),
+            accepted_at: at("2026-12-02T10:16:00Z"),
         },
         "2026-12-02T10:16:00Z",
     )
@@ -379,33 +381,53 @@ fn with_state(retry_count: u8, state: ScheduleRunState) -> ScheduleRunRecord {
     run
 }
 
+/// The fixture run moved to an earlier mark, so at the same instant its retry window is spent.
+fn due_earlier(mut run: ScheduleRunRecord, due: &str) -> ScheduleRunRecord {
+    run.due_at = at(due);
+    run.created_at = at(due);
+    run.updated_at = at(due);
+    run
+}
+
 #[test]
 fn every_run_state_event_pair_matches_the_declared_edges() {
-    // Arrange: at 10:15, a run in every state, with the tries, retry marks and timeout that let
-    // each declared edge be taken; the run's timeout is ten minutes.
+    // Arrange: at 10:10, a run in every state, with the tries, retry marks and timeout that let
+    // each declared edge be taken; the run's timeout is ten minutes. A run due at 09:50 or
+    // 09:55 has no retry mark left at 10:10, so its failures are missed.
     let mut schedule = five_minutely();
     schedule.run_timeout = crate::s4b_schedule_model::RunTimeoutSeconds::try_from(600).unwrap();
     let running = ScheduleRunState::Running {
-        started_at: at("2026-12-02T10:05:00Z"),
-        timeout_at: at("2026-12-02T10:15:00Z"),
+        started_at: at("2026-12-02T10:00:00Z"),
+        timeout_at: at("2026-12-02T10:10:00Z"),
     };
     let started_at = at("2026-12-02T10:05:00Z");
+    let mut last_retry_due = due_earlier(due_run(), "2026-12-02T09:55:00Z");
+    last_retry_due.retry_count = attempt(3);
+    last_retry_due.state = ScheduleRunState::Retrying {
+        retries_used: attempt(3),
+        next_retry_at: at("2026-12-02T10:10:00Z"),
+        last_reason: StartFailureReason::SessionBusy,
+    };
     let states = [
         due_run(),
+        due_earlier(due_run(), "2026-12-02T09:50:00Z"),
         with_state(
             0,
             ScheduleRunState::Starting {
                 attempt: attempt(0),
             },
         ),
-        with_state(
-            3,
-            ScheduleRunState::Starting {
-                attempt: attempt(3),
-            },
+        due_earlier(
+            with_state(
+                3,
+                ScheduleRunState::Starting {
+                    attempt: attempt(3),
+                },
+            ),
+            "2026-12-02T09:55:00Z",
         ),
-        retrying(1, "2026-12-02T10:15:00Z"),
-        retrying(3, "2026-12-02T10:15:00Z"),
+        retrying(2, "2026-12-02T10:10:00Z"),
+        last_retry_due,
         run_of(&schedule, running),
         with_state(
             0,
@@ -437,7 +459,7 @@ fn every_run_state_event_pair_matches_the_declared_edges() {
             },
         ),
     ];
-    let mark = at("2026-12-02T10:15:00Z");
+    let mark = at("2026-12-02T10:10:00Z");
     let events = [
         ScheduleRunEvent::DispatchAttempt {
             mac: MacConnection::Connected,
@@ -447,9 +469,11 @@ fn every_run_state_event_pair_matches_the_declared_edges() {
         },
         ScheduleRunEvent::TurnAccepted {
             attempt: attempt(0),
+            accepted_at: at("2026-12-02T10:06:00Z"),
         },
         ScheduleRunEvent::TurnAccepted {
             attempt: attempt(3),
+            accepted_at: at("2026-12-02T10:06:00Z"),
         },
         ScheduleRunEvent::StartRejected {
             attempt: attempt(0),
@@ -506,6 +530,7 @@ fn a_dispatch_before_the_mark_or_a_report_in_the_wrong_state_is_stale() {
         &due_run(),
         ScheduleRunEvent::TurnAccepted {
             attempt: StartAttempt::AT_MARK,
+            accepted_at: at("2026-12-02T10:00:00Z"),
         },
         "2026-12-02T10:00:00Z",
     );
