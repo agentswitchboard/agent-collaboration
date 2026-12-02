@@ -4,8 +4,8 @@ all-features = true
 [advisories]
 ignore = [
     { id = "RUSTSEC-2026-0459", reason = "Released sqlx-sqlite 0.9.0 caps libsqlite3-sys below 0.38; remove when a released SQLx permits libsqlite3-sys 0.39" },
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained (no vulnerability); about 20 workspace crates use it directly; remove when they move to a maintained time crate" },
-    { id = "RUSTSEC-2026-0555", reason = "chrono-tz is unmaintained (no vulnerability); agent-automation uses it for schedule time zones; remove with the chrono replacement" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained (no vulnerability); still used by rmcp, turso_core/turso_ext, worker (workers-rs), and workspace callers. Remove when those holders and workspace callers no longer depend on chrono" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz is unmaintained (no vulnerability); dev-dependency only; not in any shipped binary. Its only consumer is agent-session-tui's DST grouping tests" },
 ]
 
 [licenses]

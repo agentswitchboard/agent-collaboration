@@ -1,7 +1,8 @@
 //! Occurrence calculation keeps relative intervals distinct from calendar cron.
 use chrono::{DateTime, Duration, Utc};
-use croner::parser::{CronParser, Seconds, Year};
 use serde::{Deserialize, Serialize};
+
+mod croner_seam;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TimingError {
@@ -70,23 +71,8 @@ impl TimingRule {
                 expression,
                 timezone,
             } => {
-                if expression.split_whitespace().count() != 5 {
-                    return Err(TimingError::InvalidCron);
-                }
-                let timezone: chrono_tz::Tz =
-                    timezone.parse().map_err(|_| TimingError::InvalidTimezone)?;
-                let cron = CronParser::builder()
-                    .seconds(Seconds::Disallowed)
-                    .year(Year::Disallowed)
-                    .build()
-                    .parse(expression)
-                    .map_err(|_| TimingError::InvalidCron)?;
-                let start = after
-                    .map_or(anchor, |boundary| boundary.max(anchor))
-                    .with_timezone(&timezone);
-                cron.find_next_occurrence(&start, false)
-                    .map(|due| Some(due.with_timezone(&Utc)))
-                    .map_err(|_| TimingError::OutOfRange)
+                let start = after.map_or(anchor, |boundary| boundary.max(anchor));
+                croner_seam::next_occurrence(expression, start, timezone).map(Some)
             }
         }
     }
