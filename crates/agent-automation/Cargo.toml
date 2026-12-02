@@ -14,13 +14,16 @@ sha2.workspace = true
 serde_json.workspace = true
 schemars = { workspace = true, features = ["chrono04"] }
 chrono = { workspace = true, features = ["serde"] }
-chrono-tz.workspace = true
+jiff.workspace = true
+jiff-croner.workspace = true
+jiff-tzdb.workspace = true
 croner.workspace = true
 uuid.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 
 [[test]]
 name = "integration"

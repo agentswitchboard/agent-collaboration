@@ -552,6 +552,8 @@ async fn exercise_expiry(f: &mut Fixture) {
     assert_eq!(reopened.messages.iter().filter(|message|matches!(&message.body,MessageBody::Automation{automation_id:id,..}if id==&automation_id)).count(),1);
 }
 
+mod daylight_saving;
+
 mod notices;
 
 mod stored_validation;
