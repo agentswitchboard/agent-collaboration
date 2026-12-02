@@ -1,7 +1,6 @@
 //! An answer is taken only for the request it answers: a list page only when it is the page
-//! asked for, within its limit, continuing forward, and every wake lies inside the filters
-//! asked for, and an
-//! operation lookup only when what it reports is about
+//! asked for, within its limit, in ascending id order continuing forward, and every wake lies
+//! inside the filters asked for, and an operation lookup only when what it reports is about
 //! the operation looked up. A lost creation is recovered whole from the lookup, and a list
 //! never carries a wake's saved text.
 use super::{
@@ -152,44 +151,84 @@ const A: &str = "019f0000-0000-7000-8000-0000000000a1";
 const B: &str = "019f0000-0000-7000-8000-0000000000b2";
 const C: &str = "019f0000-0000-7000-8000-0000000000c3";
 
-/// Pages after A, three items at most: each case names its items and its continuation, and
-/// whether the page may be taken. A continuation that is the cursor it came from repeats the
-/// page forever; one that is an item before the last rewinds into it.
-const CONTINUATIONS: [(&[&str], Option<&str>, bool); 7] = [
-    (&[B], Some(A), false),
-    (&[], Some(A), false),
-    (&[B, C], Some(B), false),
-    (&[B], Some(B), true),
-    (&[B, C], Some(C), true),
-    (&[], Some(B), true),
-    (&[B], None, true),
+/// One page of three items at most: the cursor it continued from, its items, its
+/// continuation, and whether it may be taken.
+struct PageCase {
+    after: Option<&'static str>,
+    items: &'static [&'static str],
+    next: Option<&'static str>,
+    taken: bool,
+}
+
+const fn page_case(
+    after: Option<&'static str>,
+    items: &'static [&'static str],
+    next: Option<&'static str>,
+    taken: bool,
+) -> PageCase {
+    PageCase {
+        after,
+        items,
+        next,
+        taken,
+    }
+}
+
+/// Pages with A < B < C. A page keeps ascending id order above its cursor; its continuation is
+/// at or above its last item, or on an empty page above its cursor. So a page never repeats or
+/// rewinds, and no chain of empty pages loops back (after A to B, then after B back to A).
+const CONTINUATIONS: [PageCase; 16] = [
+    page_case(Some(A), &[B], Some(A), false),
+    page_case(Some(A), &[], Some(A), false),
+    page_case(Some(A), &[B, C], Some(B), false),
+    page_case(Some(A), &[B], Some(B), true),
+    page_case(Some(A), &[B, C], Some(C), true),
+    page_case(Some(A), &[], Some(B), true),
+    page_case(Some(B), &[], Some(A), false),
+    page_case(Some(A), &[B], None, true),
+    page_case(Some(A), &[A], None, false),
+    page_case(Some(B), &[A], None, false),
+    page_case(Some(A), &[C, B], None, false),
+    page_case(Some(A), &[B, B], None, false),
+    page_case(None, &[B, A], None, false),
+    page_case(None, &[A, B], Some(A), false),
+    page_case(None, &[A, B], Some(B), true),
+    page_case(None, &[A, B], Some(C), true),
 ];
 
 #[test]
-fn a_wake_page_is_taken_only_when_its_continuation_moves_forward() {
+fn a_wake_page_is_taken_only_when_it_keeps_ascending_order() {
     // Arrange
-    let after_a = operation(json!({"kind": "list", "limit": 3, "afterWakeId": A})).subject();
     let wake = |id: &str| summary(id, "provider/session-a", json!({"state": "active"}));
 
-    for (items, next, taken) in CONTINUATIONS {
+    for PageCase {
+        after,
+        items,
+        next,
+        taken,
+    } in CONTINUATIONS
+    {
+        let request =
+            operation(json!({"kind": "list", "limit": 3, "afterWakeId": after})).subject();
+
         // Act
         let page = answer(json!({
-            "kind": "listed", "limit": 3, "afterWakeId": A,
+            "kind": "listed", "limit": 3, "afterWakeId": after,
             "wakes": items.iter().map(|id| wake(id)).collect::<Vec<_>>(), "nextAfterWakeId": next,
         }));
 
         // Assert
-        assert_eq!(page.answers(&after_a), taken, "{items:?} then {next:?}");
+        assert_eq!(
+            page.answers(&request),
+            taken,
+            "after {after:?}: {items:?} then {next:?}"
+        );
     }
 }
 
 #[test]
-fn a_delivery_page_is_taken_only_when_its_continuation_moves_forward() {
+fn a_delivery_page_is_taken_only_when_it_keeps_ascending_order() {
     // Arrange
-    let after_a = operation(json!({
-        "kind": "deliveryList", "wakeId": WAKE, "limit": 3, "afterDeliveryId": A,
-    }))
-    .subject();
     let delivery = |id: &str| {
         json!({
             "deliveryId": id, "wakeId": WAKE, "occurrenceId": OTHER_OPERATION,
@@ -197,16 +236,31 @@ fn a_delivery_page_is_taken_only_when_its_continuation_moves_forward() {
         })
     };
 
-    for (items, next, taken) in CONTINUATIONS {
+    for PageCase {
+        after,
+        items,
+        next,
+        taken,
+    } in CONTINUATIONS
+    {
+        let request = operation(json!({
+            "kind": "deliveryList", "wakeId": WAKE, "limit": 3, "afterDeliveryId": after,
+        }))
+        .subject();
+
         // Act
         let page = answer(json!({
-            "kind": "deliveriesListed", "wakeId": WAKE, "limit": 3, "afterDeliveryId": A,
+            "kind": "deliveriesListed", "wakeId": WAKE, "limit": 3, "afterDeliveryId": after,
             "deliveries": items.iter().map(|id| delivery(id)).collect::<Vec<_>>(),
             "nextAfterDeliveryId": next,
         }));
 
         // Assert
-        assert_eq!(page.answers(&after_a), taken, "{items:?} then {next:?}");
+        assert_eq!(
+            page.answers(&request),
+            taken,
+            "after {after:?}: {items:?} then {next:?}"
+        );
     }
 }
 
@@ -220,7 +274,11 @@ fn a_list_page_is_taken_only_when_every_wake_lies_inside_its_filters() {
     let active = json!({"state": "active"});
     let a = summary(WAKE, "provider/session-a", active.clone());
     let b = summary(OTHER_WAKE, "provider/session-b", active);
-    let paused_a = summary(OTHER_WAKE, "provider/session-a", json!({"state": "paused"}));
+    let paused_a = summary(
+        "019f0000-0000-7000-8000-000000000007",
+        "provider/session-a",
+        json!({"state": "paused"}),
+    );
 
     // Act and assert: session B's wake, or a paused one, is never taken for A's active page.
     assert!(listed(vec![a.clone()]).answers(&filtered.subject()));

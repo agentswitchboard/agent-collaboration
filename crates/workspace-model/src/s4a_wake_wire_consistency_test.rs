@@ -312,11 +312,11 @@ fn an_error_decodes_only_with_a_next_action_its_class_allows() {
                 word.as_str().unwrap(),
             ));
 
-            // Assert: the decoder and the class agree with the stated table; this error names
-            // a write's operation id, so a plain resend is never offered for it.
+            // Assert: the decoder and the class agree with the stated table. Alone, the error
+            // cannot tell a write's operation id from one an operation lookup asks about, so a
+            // plain resend decodes; the request it answers decides (`resend_tests`).
             let stated = stated_next_actions(class).contains(&action);
-            let for_a_write = stated && action != WakeNextAction::RetryRequest;
-            assert_eq!(decoded.is_ok(), for_a_write, "{class} with {word}");
+            assert_eq!(decoded.is_ok(), stated, "{class} with {word}");
             assert_eq!(decoded_class.allows_next_action(action), stated);
             allowed_pairs += usize::from(stated);
         }
@@ -395,68 +395,6 @@ fn an_error_sends_the_caller_to_show_an_operation_only_when_it_names_one() {
             "{unnamed}: {refused:?}"
         );
     }
-}
-
-#[test]
-fn a_resend_is_offered_only_in_the_form_the_request_can_be_resent() {
-    // Arrange: a read and a first-fire wait carry no operation id; a write always does.
-    let wake_id: workspace_ids::WakeId = serde_json::from_value(json!(WAKE)).unwrap();
-    let show = operation(json!({"kind": "show", "wakeId": WAKE}));
-    let cancel = operation(json!({"kind": "cancel", "operationId": OPERATION, "wakeId": WAKE}));
-    let build = |about: &WakeOperation, action| {
-        WakeOperationError::about(
-            about,
-            WakeErrorCode::CentralUnavailable,
-            WakeErrorStage::Link,
-            WakeErrorClass::BrieflyUnavailable {},
-            action,
-        )
-    };
-    let build_wait = |action| {
-        WakeOperationError::about_wait(
-            &wake_id,
-            WakeErrorCode::WaitLimitReached,
-            WakeErrorStage::Link,
-            WakeErrorClass::BrieflyUnavailable {},
-            action,
-        )
-    };
-    let wire = |operation_id: Value, action: &str| {
-        let mut wire = error_wire(json!({"kind": "brieflyUnavailable"}), "nothing", action);
-        wire["operationId"] = operation_id;
-        wire
-    };
-    let decode = |wire: Value| serde_json::from_value::<WakeOperationError>(wire);
-
-    // Act and assert: a read or wait is sent again as is; a write only with its own id.
-    assert_eq!(
-        build_wait(WakeNextAction::RetrySameOperation),
-        Err(NextActionMismatch::NoOperationToRetry)
-    );
-    assert_eq!(
-        build(&show, WakeNextAction::RetrySameOperation),
-        Err(NextActionMismatch::NoOperationToRetry)
-    );
-    assert!(build_wait(WakeNextAction::RetryRequest).is_ok());
-    assert!(build(&show, WakeNextAction::RetryRequest).is_ok());
-    assert_eq!(
-        build(&cancel, WakeNextAction::RetryRequest),
-        Err(NextActionMismatch::WriteNeedsItsOperationId)
-    );
-    assert!(build(&cancel, WakeNextAction::RetrySameOperation).is_ok());
-    let unnamed_retry = decode(wire(Value::Null, "retrySameOperation"));
-    assert!(
-        unnamed_retry.as_ref().is_err_and(|error| error
-            .to_string()
-            .contains("resends an operation id the error does not name")),
-        "{unnamed_retry:?}"
-    );
-    let mut absent = wire(Value::Null, "retrySameOperation");
-    absent.as_object_mut().unwrap().remove("operationId");
-    assert!(decode(absent).is_err());
-    assert!(decode(wire(Value::Null, "retryRequest")).is_ok());
-    assert!(decode(wire(json!(OPERATION), "retryRequest")).is_err());
-    assert!(decode(wire(json!(OPERATION), "retrySameOperation")).is_ok());
 }
 
 #[test]

@@ -15,6 +15,7 @@ use workspace_ids::{CentralSessionId, ChangeId, PersonId, SessionRef, WakeId};
 
 mod schema_mirrors;
 mod wake_answers;
+mod wake_error_class;
 mod wake_errors;
 mod wake_reconciliation;
 mod wake_views;
@@ -26,10 +27,11 @@ pub use wake_answers::{
     FirstFireAnswer, FirstFireReply, FirstFireResult, WakeAnswer, WakeCommandReply,
     WakeOperationStatus, WakeResult,
 };
-pub use wake_errors::{
-    NextActionMismatch, WakeChangeExtent, WakeErrorClass, WakeErrorCode, WakeErrorStage,
-    WakeFieldName, WakeNextAction, WakeObservedState, WakeOperationError,
+pub use wake_error_class::{
+    NextActionMismatch, WakeChangeExtent, WakeErrorClass, WakeFieldName, WakeNextAction,
+    WakeObservedState,
 };
+pub use wake_errors::{WakeErrorCode, WakeErrorStage, WakeOperationError};
 pub use wake_reconciliation::{DeliveryEvidence, DeliveryReconciliation, ReconciliationMismatch};
 pub use wake_views::{
     CancelDeliveryOutcome, FirstFireView, WakeDeliveryState, WakeDeliveryView, WakeSummaryView,
@@ -476,3 +478,7 @@ mod consistency_tests;
 #[cfg(test)]
 #[path = "s4a_wake_wire_correlation_test.rs"]
 mod correlation_tests;
+
+#[cfg(test)]
+#[path = "s4a_wake_wire_resend_test.rs"]
+mod resend_tests;

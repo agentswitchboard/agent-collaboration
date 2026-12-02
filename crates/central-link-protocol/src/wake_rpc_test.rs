@@ -443,3 +443,80 @@ fn a_command_error_that_omits_the_wake_it_was_asked_about_is_refused() {
         Err(WakeReplyMismatch::ErrorConcernsOtherRequest)
     );
 }
+
+#[test]
+fn an_empty_page_never_leads_back_to_an_earlier_cursor_across_the_link() {
+    // Arrange: an empty continuation after OTHER_WAKE; WAKE sorts below it, a third above.
+    let request = command(json!({"kind": "list", "limit": 2, "afterWakeId": OTHER_WAKE}));
+    let third = "019f0000-0000-7000-8000-000000000007";
+    let empty_to = |next: &str| {
+        let mut reply = listed_reply(&request, 2, Some(OTHER_WAKE), vec![]);
+        let WakeResult::Answered(listed) = &mut reply.result else {
+            panic!("a listed page is an answer");
+        };
+        let mut wire = serde_json::to_value(&*listed).unwrap();
+        wire["nextAfterWakeId"] = json!(next);
+        *listed = serde_json::from_value(wire).unwrap();
+        reply
+    };
+
+    // Act and assert: an empty page may lead on, never back (after WAKE led here).
+    assert!(dispatch_wake(request.clone(), empty_to(third)).is_ok());
+    assert_eq!(
+        dispatch_wake(request.clone(), empty_to(WAKE)),
+        Err(CorrelatedDispatchError::InvalidReply(
+            WakeReplyMismatch::AnswerDoesNotFit
+        ))
+    );
+}
+
+/// A reply failing `request` with a passing outage whose next step is `next_action`.
+fn unavailable_reply(request: &WakeCommand, next_action: WakeNextAction) -> WakeCommandReply {
+    let allowed_step = if request.operation.is_write() {
+        WakeNextAction::RetrySameOperation
+    } else {
+        WakeNextAction::RetryRequest
+    };
+    let mut error = WakeOperationError::about(
+        &request.operation,
+        WakeErrorCode::CentralUnavailable,
+        WakeErrorStage::Link,
+        WakeErrorClass::BrieflyUnavailable {},
+        allowed_step,
+    )
+    .unwrap();
+    error.next_action = next_action;
+    WakeCommandReply {
+        subject: request.operation.subject(),
+        result: WakeResult::Failed(error),
+    }
+}
+
+#[test]
+fn an_error_crosses_the_link_only_with_the_resend_its_request_can_take() {
+    // Arrange: an operation lookup is a read that names the id it looks up; a cancel is a write.
+    let lookup = command(json!({"kind": "operationShow", "operationId": OPERATION}));
+    let write = command(cancel(OPERATION, WAKE));
+    let check = |request: &WakeCommand, next_action| {
+        WakeCommandRpc::check_reply(
+            WakeReplyExpectation::from_command(request),
+            unavailable_reply(request, next_action),
+        )
+        .map(|checked| checked.into_wire())
+    };
+    let refused = Err(WakeReplyMismatch::ErrorConcernsOtherRequest);
+
+    // Act and assert: the lookup is sent again as it is, still naming what it looked up; the
+    // write only with its own operation id.
+    let retried = check(&lookup, WakeNextAction::RetryRequest).unwrap();
+    let WakeResult::Failed(error) = &retried.result else {
+        panic!("the reply is a failure");
+    };
+    assert_eq!(
+        error.operation_id.as_ref().map(|id| id.as_str()),
+        Some(OPERATION)
+    );
+    assert_eq!(check(&lookup, WakeNextAction::RetrySameOperation), refused);
+    assert_eq!(check(&write, WakeNextAction::RetryRequest), refused);
+    assert!(check(&write, WakeNextAction::RetrySameOperation).is_ok());
+}

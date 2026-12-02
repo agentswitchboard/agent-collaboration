@@ -9,8 +9,8 @@ use super::schema_mirrors::FinishReasonSchema;
 use super::wake_reconciliation::DeliveryReconciliation;
 use super::wake_views::{CancelDeliveryOutcome, WakeDeliveryView, WakeSummaryView};
 use super::{
-    FirstFireCursor, OperationId, WakeListPage, WakeOperationError, WakeOperationKind,
-    WakePageLimit, WakeRequestSubject,
+    FirstFireCursor, NextActionMismatch, OperationId, WakeListPage, WakeOperationError,
+    WakeOperationKind, WakePageLimit, WakeRequestSubject,
 };
 use crate::automation_timing::{DeliveryId, FinishReason, OccurrenceId, TimingRule};
 use crate::central_mail::MessageDelivery;
@@ -53,13 +53,17 @@ pub enum WakeOperationStatus {
 impl WakeOperationStatus {
     /// Whether this status is about the operation that was looked up: a recorded answer or
     /// failure names that same operation id, and an operation in progress or uncertain is a
-    /// write, since only writes are recorded.
+    /// write, since only writes are recorded. A recorded failure is a write's, so it never
+    /// says to send the write again without its operation id.
     #[must_use]
     pub fn concerns(&self, queried: &OperationId) -> bool {
         match self {
             Self::Applied { answer } => answer.recorded_operation_id() == Some(queried),
             Self::InProgress { kind } | Self::Uncertain { kind } => kind.is_write(),
-            Self::Failed { error } => error.operation_id.as_ref() == Some(queried),
+            Self::Failed { error } => {
+                error.operation_id.as_ref() == Some(queried)
+                    && NextActionMismatch::check_for_write(error.next_action).is_ok()
+            }
             Self::NotFound {} => true,
         }
     }
@@ -89,7 +93,9 @@ pub enum WakeAnswer {
         replaced_wake_id: Option<WakeId>,
     },
     /// One page of wakes, without their saved text, echoing the page it answers: at most
-    /// `limit` wakes after `afterWakeId`.
+    /// `limit` wakes after `afterWakeId`, in ascending wake id order (UUIDv7 keyset order),
+    /// each above `afterWakeId`. `nextAfterWakeId` is at or above the last wake listed, and
+    /// above `afterWakeId` on an empty page, so following it never revisits a page.
     Listed {
         limit: WakePageLimit,
         after_wake_id: Option<WakeId>,
@@ -117,7 +123,9 @@ pub enum WakeAnswer {
         next_due_at: Option<Timestamp>,
     },
     /// One page of a wake's deliveries, echoing the page it answers: at most `limit`
-    /// deliveries after `afterDeliveryId`.
+    /// deliveries after `afterDeliveryId`, in ascending delivery id order (UUIDv7 keyset
+    /// order), each above `afterDeliveryId`. `nextAfterDeliveryId` is at or above the last
+    /// delivery listed, and above `afterDeliveryId` on an empty page.
     DeliveriesListed {
         wake_id: WakeId,
         limit: WakePageLimit,
@@ -193,9 +201,6 @@ impl WakeAnswer {
                     && asked_after == after_wake_id
                     && asked_limit == limit
                     && within(limit, wakes.len())
-                    && wakes
-                        .iter()
-                        .all(|listed| after_wake_id.as_ref() != Some(&listed.wake_id))
                     && continues_forward(
                         after_wake_id.as_ref(),
                         wakes.iter().map(|listed| &listed.wake_id),
@@ -242,10 +247,7 @@ impl WakeAnswer {
                     && asked_after == after_delivery_id
                     && asked_limit == limit
                     && within(limit, deliveries.len())
-                    && deliveries.iter().all(|listed| {
-                        wake(&listed.wake_id)
-                            && after_delivery_id.as_ref() != Some(&listed.delivery_id)
-                    })
+                    && deliveries.iter().all(|listed| wake(&listed.wake_id))
                     && continues_forward(
                         after_delivery_id.as_ref(),
                         deliveries.iter().map(|listed| &listed.delivery_id),
@@ -281,19 +283,29 @@ impl WakeAnswer {
     }
 }
 
-/// Whether a page's continuation moves forward: it is never the cursor the page continued
-/// from (the same page again, empty or not), and never an item before the page's last (part
-/// of this page again). An empty page may still name a later cursor; the last item may be it.
-fn continues_forward<'page, Cursor: PartialEq + 'page>(
-    after: Option<&Cursor>,
-    items: impl ExactSizeIterator<Item = &'page Cursor>,
-    next: Option<&Cursor>,
+/// Whether a page keeps ascending keyset order (UUIDv7 ids sort by when they were made): every
+/// item strictly above the one before it, the first above the cursor the page continued from;
+/// and the continuation at or above the last item, or, on an empty page, strictly above that
+/// cursor. Each page then starts strictly above the last, so following continuations can never
+/// return to a page, repeat an item or loop through any number of pages.
+fn continues_forward<'page, Cursor: Ord + 'page>(
+    after: Option<&'page Cursor>,
+    items: impl IntoIterator<Item = &'page Cursor>,
+    next: Option<&'page Cursor>,
 ) -> bool {
-    let Some(next) = next else {
-        return true;
-    };
-    let before_last = items.len().saturating_sub(1);
-    after != Some(next) && items.take(before_last).all(|listed| listed != next)
+    let mut last_listed = None;
+    for item in items {
+        if last_listed.or(after).is_some_and(|below| item <= below) {
+            return false;
+        }
+        last_listed = Some(item);
+    }
+    match (next, last_listed, after) {
+        (None, _, _) => true,
+        (Some(next), Some(last), _) => next >= last,
+        (Some(next), None, Some(after)) => next > after,
+        (Some(_), None, None) => true,
+    }
 }
 
 /// A wake operation's outcome: its closed answer or its actionable error.
