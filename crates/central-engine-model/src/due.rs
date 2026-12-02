@@ -21,9 +21,10 @@ pub enum DueEntry {
         reason: CorruptReason,
     },
     /// The row's subject itself cannot be read (stored as a blob, say), so no
-    /// record can be charged for it. Work that runs each subject under its own
-    /// attempt record skips it and still runs every other row; it never wakes
-    /// Central on its own and is read after every readable row.
+    /// record can be charged for it. The Engine's indexed due lists never return
+    /// such a row and the alarm never wakes for one; a row read any other way that
+    /// cannot name its subject is this. Work that runs each subject under its own
+    /// attempt record skips it and still runs every other row.
     UnreadableSubject { reason: CorruptReason },
 }
 

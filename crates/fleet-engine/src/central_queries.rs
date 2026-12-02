@@ -256,6 +256,16 @@ macro_rules! projected_due_query {
     };
 }
 
+macro_rules! unpublishable_notice_due_query {
+    ($emit:ident, $horizon:expr, $cap:expr) => {
+        $emit!(
+            "src/queries/read_unpublishable_notice_due_items.sql",
+            $horizon,
+            $cap
+        )
+    };
+}
+
 /// Reads due rows in dispatch order from the Engine index; any unreadable row
 /// fails the whole list.
 pub async fn read_timed_due_rows<CentralTransactionLender: CentralTransaction>(
@@ -325,66 +335,86 @@ where
                 $(.bind($arg))+
         };
     }
-    let timed_due_query = match projection {
-        Some(kind) => {
-            let (horizon, cap) = query.bindings();
-            projected_due_query!(build_timed_due_query, kind.tag().to_owned(), horizon, cap)
-        }
-        None => select_timed_due_list!(build_timed_due_query, query),
-    };
     // Rows are decoded one at a time: a time a store cannot hand back as a
     // portable integer (the Durable Object reads one past 2^53 as a real) marks
     // only its own row, and so does a subject that is not text (a blob).
-    timed_due_query
-        .fetch_all(transaction.executor())
-        .await
-        .map_err(map_due_list_read_failure)?
-        .iter()
-        .map(|row| {
-            let unreadable_subject = || {
-                Ok(DueEntry::UnreadableSubject {
-                    reason: CorruptReason::BadValue {
-                        column: "subject_key".into(),
-                    },
-                })
-            };
-            let (subject, times) = match <StoredDueRow as sqlx::FromRow<_>>::from_row(row) {
-                Ok(stored) => (
-                    stored.subject_key,
-                    validate_due_millis(stored.occurrence_ms, "occurrence_ms").and_then(
-                        |occurrence_ms| {
-                            validate_due_millis(stored.effective_due_ms, "effective_due_ms")
-                                .map(|effective_due_ms| (occurrence_ms, effective_due_ms))
-                        },
-                    ),
-                ),
-                // Some column the store could not decode. When the subject still
-                // reads as text, the row fails alone under it; when the subject is
-                // stored but not as text (a blob), nothing can be charged for the
-                // row, and it must not fail the others.
-                Err(error) => {
-                    match sqlx::Row::try_get::<Option<String>, _>(row, "subject_key?: String") {
-                        Ok(subject) => (subject, Err(map_due_list_read_failure(error))),
-                        Err(sqlx::Error::ColumnDecode { .. }) => return unreadable_subject(),
-                        Err(subject_error) => return Err(map_due_list_read_failure(subject_error)),
-                    }
-                }
-            };
-            let Some(key) = subject else {
-                return unreadable_subject();
-            };
-            let key = InstanceKey(key);
-            Ok(match times {
-                Ok((occurrence_ms, effective_due_ms)) => DueEntry::Due(DueRow {
-                    key,
-                    occurrence_ms,
-                    effective_due_ms,
-                }),
-                Err(StoreFailure::Corrupt { reason }) => DueEntry::Unreadable { key, reason },
-                Err(failure) => return Err(failure),
+    let decode_due_entry = |row: &<T::Database as Database>::Row| {
+        let unreadable_subject = || {
+            Ok(DueEntry::UnreadableSubject {
+                reason: CorruptReason::BadValue {
+                    column: "subject_key".into(),
+                },
             })
+        };
+        let (subject, times) = match <StoredDueRow as sqlx::FromRow<_>>::from_row(row) {
+            Ok(stored) => (
+                stored.subject_key,
+                validate_due_millis(stored.occurrence_ms, "occurrence_ms").and_then(
+                    |occurrence_ms| {
+                        validate_due_millis(stored.effective_due_ms, "effective_due_ms")
+                            .map(|effective_due_ms| (occurrence_ms, effective_due_ms))
+                    },
+                ),
+            ),
+            // Some column the store could not decode. When the subject still
+            // reads as text, the row fails alone under it; when the subject is
+            // stored but not as text (a blob), nothing can be charged for the
+            // row, and it must not fail the others.
+            Err(error) => {
+                match sqlx::Row::try_get::<Option<String>, _>(row, "subject_key?: String") {
+                    Ok(subject) => (subject, Err(map_due_list_read_failure(error))),
+                    Err(sqlx::Error::ColumnDecode { .. }) => return unreadable_subject(),
+                    Err(subject_error) => return Err(map_due_list_read_failure(subject_error)),
+                }
+            }
+        };
+        let Some(key) = subject else {
+            return unreadable_subject();
+        };
+        let key = InstanceKey(key);
+        Ok(match times {
+            Ok((occurrence_ms, effective_due_ms)) => DueEntry::Due(DueRow {
+                key,
+                occurrence_ms,
+                effective_due_ms,
+            }),
+            Err(StoreFailure::Corrupt { reason }) => DueEntry::Unreadable { key, reason },
+            Err(failure) => return Err(failure),
         })
-        .collect()
+    };
+    macro_rules! decode_due_entries {
+        ($query:expr) => {
+            $query
+                .fetch_all(transaction.executor())
+                .await
+                .map_err(map_due_list_read_failure)?
+                .iter()
+                .map(decode_due_entry)
+                .collect::<Result<Vec<DueEntry>, StoreFailure>>()
+        };
+    }
+    let (horizon, cap) = query.bindings();
+    let mut entries = match projection {
+        Some(kind) => decode_due_entries!(projected_due_query!(
+            build_timed_due_query,
+            kind.tag().to_owned(),
+            horizon,
+            cap
+        ))?,
+        None => decode_due_entries!(select_timed_due_list!(build_timed_due_query, query))?,
+    };
+    // Notice windows each run under their own attempt record, so one whose stored
+    // time no alarm can carry is still read, after every readable one and only in
+    // what the bounded seek left of the cap. No other kind ever reads such a row.
+    let remaining = cap.saturating_sub(i64::try_from(entries.len()).unwrap_or(i64::MAX));
+    if projection == Some(DueKind::NoticeWindow) && remaining > 0 {
+        entries.extend(decode_due_entries!(unpublishable_notice_due_query!(
+            build_timed_due_query,
+            horizon,
+            remaining
+        ))?);
+    }
+    Ok(entries)
 }
 
 fn map_due_list_read_failure(error: sqlx::Error) -> StoreFailure {

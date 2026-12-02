@@ -40,8 +40,8 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                     }
                 }
                 // Nothing names this row, so no record can be charged; charging the
-                // source would hold every other subject. It is passed over and never
-                // wakes Central on its own (the alarm and due list read it last).
+                // source would hold every other subject. It is passed over; the
+                // indexed due list and the alarm never read such a row at all.
                 DueEntry::UnreadableSubject { .. } => {}
             }
         }
