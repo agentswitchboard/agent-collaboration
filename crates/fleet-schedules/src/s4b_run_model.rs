@@ -61,6 +61,9 @@ pub enum MissedReason {
     SessionGone,
     /// The schedule's previous run was still running at this firing (one run at a time).
     PreviousRunStillRunning,
+    /// The run was first taken up after its mark plus fifteen minutes, with its Mac connected:
+    /// too late for any try (owner, 19 November: "Fifteen minutes in all").
+    RetryWindowExpired,
 }
 
 impl From<StartFailureReason> for MissedReason {
@@ -100,6 +103,13 @@ impl StartAttempt {
 
 /// The run's mark and its three retries span fifteen minutes; the last retry is at its end.
 pub const RETRY_WINDOW_SECONDS: i64 = 900;
+
+/// The inclusive end of a run's tries: its mark plus fifteen minutes. A try taken up after it
+/// is never sent.
+#[must_use]
+pub fn retry_window_end(due_at: EngineTime) -> Option<EngineTime> {
+    due_at.checked_add_signed(chrono::Duration::seconds(RETRY_WINDOW_SECONDS))
+}
 
 /// Which of the three retries the five-minute `mark` is for a run due at `due_at`: its
 /// distance from the run's mark in five-minute steps. `None` when the mark is off the grid, at

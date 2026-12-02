@@ -302,14 +302,21 @@ impl ScheduleRecord {
                     .checked_rem(i64::from(*seconds))
                     == Some(0)
             }
+            // A cron occurrence is strictly after creation (admission asks for the first one
+            // after `created_at`), and `due` is one exactly when the first occurrence after the
+            // second before it is `due` itself. The search starts from that second, not from the
+            // anchor: the calculator searches strictly after the later of the two, which would
+            // skip a first occurrence that falls on the anchor (`*/5` created at 10:02).
             TimingRule::Cron { .. } => {
                 let before = due
                     .checked_sub_signed(chrono::Duration::seconds(1))
                     .ok_or_else(|| ScheduleRefusal::out_of_range("nextDueAt"))?;
-                self.timing
-                    .next_due(self.anchor_at, Some(before))
-                    .map_err(timing_invalid)?
-                    == Some(due)
+                due > self.created_at
+                    && self
+                        .timing
+                        .next_due(before, Some(before))
+                        .map_err(timing_invalid)?
+                        == Some(due)
             }
         })
     }

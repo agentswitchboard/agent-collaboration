@@ -196,12 +196,8 @@ fn run_sequences_keep_every_s4b_run_invariant(case: hegel::TestCase) {
             if let Some(accepted_at) = reported_acceptance {
                 assert_eq!(
                     started_at,
-                    accepted_at.min(now),
-                    "the run starts when the Mac accepted, clamped to Central's now"
-                );
-                assert!(
-                    accepted_at >= frozen.due_at,
-                    "a pre-due acceptance is refused"
+                    accepted_at.clamp(frozen.due_at, now),
+                    "the run starts when the Mac accepted, clamped into its mark and Central's now"
                 );
             }
         }
@@ -216,6 +212,10 @@ fn run_sequences_keep_every_s4b_run_invariant(case: hegel::TestCase) {
         for effect in &effects {
             if let ScheduleRunEffect::SendStartToMac(start) = effect {
                 assert_eq!(start.instruction_text, frozen.instruction_text);
+                assert!(
+                    now <= retry_window_end,
+                    "no start is ever sent after the run's mark plus fifteen minutes: {now}"
+                );
                 sent.push(start.attempt);
             }
         }

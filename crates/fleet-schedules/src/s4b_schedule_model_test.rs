@@ -149,6 +149,29 @@ fn a_stored_next_due_time_the_timing_rule_never_produces_is_refused() {
 }
 
 #[test]
+fn a_cron_whose_first_occurrence_falls_on_its_anchor_is_admitted_and_decodes() {
+    // Arrange: every five minutes, created at 10:02, so the anchor and the first run are both
+    // 10:05.
+    let every_five = TimingRule::Cron {
+        expression: "*/5 * * * *".to_owned(),
+        timezone: "UTC".to_owned(),
+    };
+
+    // Act
+    let schedule = crate::s4b_test_fixtures::admitted(
+        every_five,
+        ScheduleEnd::None {},
+        "2026-12-02T10:02:00Z",
+    );
+    let decoded = decode(stored(&schedule));
+
+    // Assert
+    assert_eq!(schedule.anchor_at, at("2026-12-02T10:05:00Z"));
+    assert_eq!(schedule.next_due_at, Some(at("2026-12-02T10:05:00Z")));
+    assert_eq!(decoded.unwrap(), schedule);
+}
+
+#[test]
 fn a_run_timeout_is_one_second_to_seven_days_and_defaults_to_one_hour() {
     // Act
     let bounds = [0, 1, 604_800, 604_801].map(|seconds| RunTimeoutSeconds::try_from(seconds).ok());

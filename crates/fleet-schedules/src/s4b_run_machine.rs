@@ -7,7 +7,7 @@
 //! the context; sending and alarms are effects the driver performs.
 use crate::s4b_run_model::{
     MissedReason, RunFailureSummary, ScheduleRunId, ScheduleRunRecord, ScheduleRunState,
-    StartAttempt, StartFailureReason, retry_at_mark,
+    StartAttempt, StartFailureReason, retry_at_mark, retry_window_end,
 };
 use crate::s4b_schedule_model::ScheduleRefusal;
 use central_engine_model::{
@@ -49,7 +49,8 @@ pub enum ScheduleRunEvent {
     /// The driver takes up a newly recorded run.
     DispatchAttempt { mac: MacConnection },
     /// The Router reports the session accepted the turn for this try, at `accepted_at` on the
-    /// Mac's clock; the run's start and timeout count from then, not from when Central hears.
+    /// Mac's clock; the run's start and timeout count from then (clamped into the run's mark
+    /// and Central's now), not from when Central hears.
     TurnAccepted {
         attempt: StartAttempt,
         accepted_at: EngineTime,
@@ -131,7 +132,11 @@ impl Machine for ScheduleRunMachine {
                 if now < run.due_at {
                     return Err(TransitionError::Stale);
                 }
-                try_start(run, StartAttempt::AT_MARK, mac, now)?
+                let too_late = match mac {
+                    MacConnection::Offline => MissedReason::MacOffline,
+                    MacConnection::Connected => MissedReason::RetryWindowExpired,
+                };
+                try_start(run, StartAttempt::AT_MARK, mac, now, too_late)?
             }
             (
                 ScheduleRunState::Starting { attempt },
@@ -146,14 +151,17 @@ impl Machine for ScheduleRunMachine {
                 if !supported_time(accepted_at) {
                     return Err(domain(ScheduleRefusal::out_of_range("acceptedAt")));
                 }
-                if accepted_at < run.due_at {
-                    return Err(domain(ScheduleRefusal::invalid("acceptedAt")));
+                // A turn is only started at or after the run's mark, so Central's now is too.
+                if now < run.due_at {
+                    return Err(TransitionError::Stale);
                 }
                 // The run starts when the Mac accepted the turn, however late the report reaches
-                // Central; a Mac clock ahead of Central's is clamped to Central's now, as a
-                // message's send time is. The timeout counts from that start. A report so late
-                // that the timeout has already passed schedules the timeout alarm at once.
-                let started_at = accepted_at.min(now);
+                // Central. The Mac's clock is clamped into [due_at, now]: a clock behind Central's
+                // reads no earlier than the run's mark, one ahead no later than Central's now, as
+                // a message's send time is clamped; an accepted turn is never refused for skew.
+                // The timeout counts from that start; a report so late that the timeout has
+                // already passed schedules the timeout alarm at once.
+                let started_at = accepted_at.clamp(run.due_at, now);
                 let timeout_at = started_at
                     .checked_add_signed(run.effective_timeout.duration())
                     .ok_or_else(|| domain(ScheduleRefusal::out_of_range("timeoutAt")))?;
@@ -182,14 +190,15 @@ impl Machine for ScheduleRunMachine {
                 ScheduleRunState::Retrying {
                     retries_used,
                     next_retry_at,
-                    ..
+                    last_reason,
                 },
                 ScheduleRunEvent::RetryDue { mark, mac },
             ) => {
                 if mark != *next_retry_at || now < *next_retry_at {
                     return Err(TransitionError::Stale);
                 }
-                try_start(run, *retries_used, mac, now)?
+                let too_late = MissedReason::from(*last_reason);
+                try_start(run, *retries_used, mac, now, too_late)?
             }
             (ScheduleRunState::Running { started_at, .. }, ScheduleRunEvent::TurnFinished) => (
                 ScheduleRunState::Finished {
@@ -281,13 +290,28 @@ fn domain(refusal: ScheduleRefusal) -> TransitionError<ScheduleRefusal> {
     TransitionError::Domain(refusal)
 }
 
-/// One try at `attempt`: sent when the Mac is connected, otherwise counted as a failed try.
+/// One try at `attempt`: missed for `too_late` when it is taken up after the run's mark plus
+/// fifteen minutes, whether or not the Mac is connected (a start is never sent then);
+/// otherwise sent when the Mac is connected, or counted as a failed try when it is offline.
 fn try_start(
     run: &ScheduleRunRecord,
     attempt: StartAttempt,
     mac: MacConnection,
     now: EngineTime,
+    too_late: MissedReason,
 ) -> Result<Moved, TransitionError<ScheduleRefusal>> {
+    let window_end = retry_window_end(run.due_at)
+        .ok_or_else(|| domain(ScheduleRefusal::out_of_range("dueAt")))?;
+    if now > window_end {
+        return Ok((
+            ScheduleRunState::Missed {
+                missed_at: now,
+                reason: too_late,
+            },
+            attempt,
+            ScheduleRunEffect::ClearSchedule,
+        ));
+    }
     match mac {
         MacConnection::Connected => Ok((
             ScheduleRunState::Starting { attempt },

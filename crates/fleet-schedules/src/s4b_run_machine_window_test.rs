@@ -134,6 +134,72 @@ fn a_dispatch_or_retry_taken_up_after_the_window_with_the_mac_offline_is_missed(
 }
 
 #[test]
+fn a_connected_mac_is_never_sent_a_start_after_the_window_and_is_at_its_end() {
+    // Arrange: a 10:00 run not yet tried, and one waiting on its last retry at 10:15.
+    let due = run_of(&five_minutely(), ScheduleRunState::Due {});
+    let mut last_retry = due.clone();
+    last_retry.retry_count = attempt(3);
+    last_retry.state = ScheduleRunState::Retrying {
+        retries_used: attempt(3),
+        next_retry_at: at("2026-12-02T10:15:00Z"),
+        last_reason: StartFailureReason::SessionBlocked,
+    };
+    let connected = ScheduleRunEvent::DispatchAttempt {
+        mac: MacConnection::Connected,
+    };
+    let retry_connected = ScheduleRunEvent::RetryDue {
+        mark: at("2026-12-02T10:15:00Z"),
+        mac: MacConnection::Connected,
+    };
+
+    // Act
+    let late_dispatch = step(&due, connected.clone(), "2026-12-02T10:16:00Z").unwrap();
+    let late_retry = step(&last_retry, retry_connected.clone(), "2026-12-02T10:16:00Z").unwrap();
+    let dispatch_at_end = step(&due, connected, "2026-12-02T10:15:00Z").unwrap();
+    let retry_at_end = step(&last_retry, retry_connected, "2026-12-02T10:15:00Z").unwrap();
+
+    // Assert: after 10:15 the run is missed and nothing is sent; at 10:15 it is still tried.
+    assert_eq!(
+        late_dispatch,
+        (
+            ScheduleRunRecord {
+                state: ScheduleRunState::Missed {
+                    missed_at: at("2026-12-02T10:16:00Z"),
+                    reason: MissedReason::RetryWindowExpired,
+                },
+                updated_at: at("2026-12-02T10:16:00Z"),
+                ..due
+            },
+            vec![ScheduleRunEffect::ClearSchedule]
+        )
+    );
+    assert_eq!(
+        late_retry.0.state,
+        ScheduleRunState::Missed {
+            missed_at: at("2026-12-02T10:16:00Z"),
+            reason: MissedReason::SessionBlocked,
+        }
+    );
+    assert_eq!(late_retry.1, vec![ScheduleRunEffect::ClearSchedule]);
+    assert_eq!(
+        dispatch_at_end.0.state,
+        ScheduleRunState::Starting {
+            attempt: StartAttempt::AT_MARK
+        }
+    );
+    assert!(matches!(
+        dispatch_at_end.1.as_slice(),
+        [ScheduleRunEffect::SendStartToMac(_)]
+    ));
+    assert_eq!(
+        retry_at_end.0.state,
+        ScheduleRunState::Starting {
+            attempt: attempt(3)
+        }
+    );
+}
+
+#[test]
 fn a_stored_retry_past_the_window_or_off_its_mark_is_refused() {
     // Arrange
     let mut run = run_of(&five_minutely(), ScheduleRunState::Due {});
@@ -159,7 +225,7 @@ fn a_stored_retry_past_the_window_or_off_its_mark_is_refused() {
 }
 
 #[test]
-fn a_delayed_acceptance_report_keeps_the_macs_start_and_timeout() {
+fn an_acceptance_keeps_the_macs_start_clamped_between_the_mark_and_centrals_now() {
     // Arrange: the try at 10:05 was accepted on the Mac at 10:05; Central hears at 10:12.
     let accepted = |accepted_at: &str| ScheduleRunEvent::TurnAccepted {
         attempt: attempt(1),
@@ -177,10 +243,14 @@ fn a_delayed_acceptance_report_keeps_the_macs_start_and_timeout() {
         accepted("2026-12-02T10:20:00Z"),
         "2026-12-02T10:12:00Z",
     );
-    let before_due = step(
-        &starting(1),
-        accepted("2026-12-02T09:59:59Z"),
-        "2026-12-02T10:12:00Z",
+    // A Mac one second behind Central accepts the 10:00 try at 09:59:59 on its own clock.
+    let slow_clock = step(
+        &starting(0),
+        ScheduleRunEvent::TurnAccepted {
+            attempt: attempt(0),
+            accepted_at: at("2026-12-02T09:59:59Z"),
+        },
+        "2026-12-02T10:00:01Z",
     );
 
     // Assert
@@ -209,10 +279,12 @@ fn a_delayed_acceptance_report_keeps_the_macs_start_and_timeout() {
         "a Mac clock ahead of Central's is clamped to Central's now"
     );
     assert_eq!(
-        before_due,
-        Err(TransitionError::Domain(ScheduleRefusal::invalid(
-            "acceptedAt"
-        )))
+        slow_clock.unwrap().0.state,
+        ScheduleRunState::Running {
+            started_at: at("2026-12-02T10:00:00Z"),
+            timeout_at: at("2026-12-02T11:00:00Z"),
+        },
+        "a Mac clock behind Central's is clamped up to the run's mark, never left Starting"
     );
 }
 
