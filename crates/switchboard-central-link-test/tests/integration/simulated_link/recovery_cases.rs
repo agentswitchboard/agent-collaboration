@@ -12,6 +12,9 @@ use super::{
 };
 use crate::simulated_link::{CENTRAL, MAC};
 
+#[path = "eviction_simulation_cases.rs"]
+mod eviction_simulation_cases;
+
 #[test]
 fn reply_after_answer_loss_cannot_settle_the_retired_batch() {
     run_link_case(|link| async move {

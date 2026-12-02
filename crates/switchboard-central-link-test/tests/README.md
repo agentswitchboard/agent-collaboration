@@ -33,6 +33,27 @@ over Turmoil TCP to prove announced `DeliverEnding` delivery and answers,
 under a fresh correlation with a single effect and durable settlement
 (`received_by_holder`), and `NeverReached` for unannounced kinds.
 
+The `simulated_link::renewal_simulation_cases` cases renew a Mac's enrollment
+through the real sign-in client (its HTTP transport, 30-second sign-in wait and
+answer decoder), refresh owner, lease source and SQLite enrollment store, then
+dial the real Central over Turmoil TCP. Central approves the store's own machine
+id, and a scripted Sign-in on a loopback socket keeps one refresh-token family
+with a configurable replay window. A small adapter at the store boundary records
+an HTTPS origin for the loopback one, because the store accepts only HTTPS. The
+cases check that an answer held past the sign-in wait converges on the replayed
+rotation, that a replay window shorter than the 60-second retry ends the
+enrollment, that a revoked family ends it and its key is never leased or dialed
+again, that transient unavailability and cut requests recover without a restart
+or a lost secret, and a 16-seed sweep of fault schedules. Sign-in's actual replay
+window is validated on the `switchboard-public` side.
+
+The `custody_cases::recovery_cases::eviction_simulation_cases` cases evict the
+socket repeatedly while a status call's answer or a delivery offer is in flight,
+and check one settlement per call, the evicted connection's fence, a stale answer
+that reaches nobody, backoff and re-Welcome on the injected clock, and one
+canonical message per request. A 16-seed sweep combines partitions, repair,
+held frames and evictions mid-call, mid-write and mid-offer.
+
 The enrolled lease journey drives the real refresh owner, lease adapter, Mac enrollment SQLite store and Central's signed revocation route. Its sign-in grant and loopback address are supplied at the fixture boundary. The adjacent enrollment cases run lease mapping and settings publication against the same real store with an injected Keychain.
 
 The message-system journey starts unenrolled, writes enrollment through a second store on the same SQLite database, connects to real Central and sends through the outbox and inbox. It uses one manual clock to drive polling, autonomous driver recovery and enrollment ending. It holds the driver's join to prove the drain order. Two close cases check that retiring the initial read or retry leaves the database unopened.

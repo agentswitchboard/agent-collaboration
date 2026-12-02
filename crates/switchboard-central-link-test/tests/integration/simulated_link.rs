@@ -1,11 +1,8 @@
 use std::{
-    collections::VecDeque,
     future::Future,
     io,
     net::SocketAddr,
-    pin::Pin,
     sync::{Arc, Mutex},
-    task::{Context, Poll, Waker},
     time::Duration,
 };
 
@@ -24,7 +21,6 @@ use switchboard_central_link::{
     link_policy::{LeaseVersion, LeaseWindow, LinkStatus},
 };
 use tokio::{
-    io::{AsyncRead, ReadBuf},
     sync::{mpsc, oneshot, watch},
     task::JoinHandle,
 };
@@ -34,18 +30,25 @@ use workspace_ids::{MachineId, RouterRunId};
 use self::{
     central_receive::{ObservedCentralStream, SocketFrameTrace, SocketObserver},
     packet_flight::PacketFlight,
+    resettable_read::{ReadProbe, ResettableRead},
     simulation_clock::ObservedClock,
     write_readiness::{HeldWriter, WriterGate},
 };
 
 pub(super) mod central_receive;
 mod custody_cases;
+mod fault_dice;
 mod mac_calls;
 mod mac_capabilities;
 mod machine_identity_case;
 mod packet_flight;
 mod registration_cases;
 mod registration_preface;
+mod renewal_origin_store;
+mod renewal_rig;
+mod renewal_sign_in;
+mod renewal_simulation_cases;
+mod resettable_read;
 mod simulation_clock;
 mod write_readiness;
 
@@ -471,147 +474,6 @@ impl LeaseSource<u8> for SimulatedLeases {
     fn end(&self, _binding: &u8, _cause: EnrollmentEnd) {}
 }
 
-type ReadBytesSender = oneshot::Sender<Vec<u8>>;
-type DriverReadReport = (ReadBytesSender, Vec<u8>);
-
-#[derive(Clone, Default)]
-struct ReadProbe {
-    report: Arc<Mutex<Option<ReadBytesSender>>>,
-    discard: Arc<Mutex<Option<DiscardedRead>>>,
-    replay: Arc<Mutex<DeferredRead>>,
-}
-
-struct DiscardedRead {
-    matches: fn(&[u8]) -> bool,
-    report: ReadBytesSender,
-}
-
-#[derive(Default)]
-struct DeferredRead {
-    bytes: VecDeque<u8>,
-    waker: Option<Waker>,
-}
-
-impl ReadProbe {
-    fn observe_next_read_turn(&self) -> oneshot::Receiver<Vec<u8>> {
-        let (report, observed) = oneshot::channel();
-        assert!(self.report.lock().unwrap().replace(report).is_none());
-        observed
-    }
-
-    fn discard_next_read(&self) -> oneshot::Receiver<Vec<u8>> {
-        self.discard_matching_read(|_| true)
-    }
-
-    fn discard_matching_read(&self, matches: fn(&[u8]) -> bool) -> oneshot::Receiver<Vec<u8>> {
-        let (report, observed) = oneshot::channel();
-        assert!(
-            self.discard
-                .lock()
-                .unwrap()
-                .replace(DiscardedRead { matches, report })
-                .is_none()
-        );
-        observed
-    }
-
-    fn replay_read(&self, bytes: Vec<u8>) {
-        let mut replay = self.replay.lock().unwrap();
-        assert!(replay.bytes.is_empty());
-        replay.bytes.extend(bytes);
-        if let Some(waker) = replay.waker.take() {
-            waker.wake();
-        }
-    }
-}
-
-struct ResettableRead<Reader> {
-    reader: Reader,
-    reset: oneshot::Receiver<()>,
-    read_probe: ReadProbe,
-    read_to_report: Option<DriverReadReport>,
-}
-
-impl<Reader> ResettableRead<Reader> {
-    fn note_read(&mut self, bytes: &[u8]) {
-        if !bytes.is_empty() {
-            let report = self.read_probe.report.lock().unwrap().take();
-            if let Some(report) = report {
-                self.read_to_report = Some((report, bytes.to_vec()));
-            }
-        }
-    }
-}
-
-impl<Reader: AsyncRead + Unpin> AsyncRead for ResettableRead<Reader> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        if Pin::new(&mut self.reset).poll(context).is_ready() {
-            return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
-        }
-        // Report the previous bytes when the driver re-enters the read
-        // stream, rather than while it is still decoding the reply.
-        if let Some((report, bytes)) = self.read_to_report.take() {
-            let _ = report.send(bytes);
-        }
-        let before = buffer.filled().len();
-        let replayed = {
-            let mut replay = self.read_probe.replay.lock().unwrap();
-            if !replay.bytes.is_empty() {
-                let length = replay.bytes.len().min(buffer.remaining());
-                buffer.put_slice(replay.bytes.make_contiguous().get(..length).unwrap());
-                replay.bytes.drain(..length);
-                true
-            } else {
-                replay.waker = Some(context.waker().clone());
-                false
-            }
-        };
-        if replayed {
-            self.note_read(buffer.filled().get(before..).unwrap());
-            return Poll::Ready(Ok(()));
-        }
-        let discard_armed = self.read_probe.discard.lock().unwrap().is_some();
-        if discard_armed {
-            let mut bytes = [0; 4096];
-            let capacity = bytes.len().min(buffer.remaining());
-            let mut held = ReadBuf::new(bytes.get_mut(..capacity).unwrap());
-            let read = Pin::new(&mut self.reader).poll_read(context, &mut held);
-            if matches!(read, Poll::Ready(Ok(()))) && !held.filled().is_empty() {
-                let discarded = {
-                    let mut discard = self.read_probe.discard.lock().unwrap();
-                    if discard
-                        .as_ref()
-                        .is_some_and(|watch| (watch.matches)(held.filled()))
-                    {
-                        discard.take()
-                    } else {
-                        None
-                    }
-                };
-                if let Some(discarded) = discarded {
-                    discarded.report.send(held.filled().to_vec()).unwrap();
-                    context.waker().wake_by_ref();
-                    return Poll::Pending;
-                }
-                buffer.put_slice(held.filled());
-                self.note_read(held.filled());
-            }
-            return read;
-        }
-        let read = Pin::new(&mut self.reader).poll_read(context, buffer);
-        if let Poll::Ready(Ok(())) = read
-            && let Some(bytes) = buffer.filled().get(before..)
-        {
-            self.note_read(bytes);
-        }
-        read
-    }
-}
-
 fn run_link_case<Case, Running>(case: Case)
 where
     Case: FnOnce(SimulatedLink) -> Running + 'static,
@@ -667,10 +529,23 @@ fn run_native_central_case<Case, Running>(
     Case: FnOnce(Arc<ManualClock>, PacketFlight, Arc<MachineLinkFixture>) -> Running + 'static,
     Running: Future<Output = ()> + 'static,
 {
+    run_seeded_central_case(42, network, trace, case);
+}
+
+/// Runs one case with Turmoil's own network randomness drawn from `seed`.
+fn run_seeded_central_case<Case, Running>(
+    seed: u64,
+    network: PacketFlight,
+    trace: Option<SocketFrameTrace>,
+    case: Case,
+) where
+    Case: FnOnce(Arc<ManualClock>, PacketFlight, Arc<MachineLinkFixture>) -> Running + 'static,
+    Running: Future<Output = ()> + 'static,
+{
     let clock = Arc::new(ManualClock::new("2030-03-17T17:46:40Z".parse().unwrap()));
     let mut simulation = turmoil::Builder::new()
         .enable_tokio_io()
-        .rng_seed(42)
+        .rng_seed(seed)
         .simulation_duration(Duration::from_secs(120))
         .build();
     let (ready, mut central) = watch::channel(None);
