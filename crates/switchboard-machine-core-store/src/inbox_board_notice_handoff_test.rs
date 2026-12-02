@@ -295,6 +295,55 @@ async fn one_session_s_steps_commit_together_or_not_at_all() {
 }
 
 #[tokio::test]
+async fn a_settlement_skips_a_pruned_or_changed_row_and_settles_every_row_still_claimed() {
+    // Arrange: three claimed notices; the first is pruned and the second already settled.
+    let root = tempfile::tempdir().unwrap();
+    let reader = session("reader");
+    let mut store = open(&root.path().join("machine_local.sqlite")).await;
+    let notices = [1, 2, 3].map(|index| board_notice(index, &reader));
+    let writing = BoardNoticeHandoff::Writing {
+        attempt: attempt(3),
+    };
+    for (offset, notice) in (0..).zip(&notices) {
+        keep(&mut store, notice, ARRIVAL + offset).await;
+    }
+    let ids = notices.map(|notice| notice.message_id);
+    let claims: Vec<_> = ids
+        .iter()
+        .map(|id| (id.clone(), BoardNoticeHandoff::Waiting, writing))
+        .collect();
+    let claimed = step(&mut store, &reader, &claims).await;
+    let confirmed = store.mark_receipt_confirmed(&ids[0], ARRIVAL + 3).await;
+    let pruned = store.prune_past_retention(ARRIVAL + 61 * 86_400_000).await;
+    let hand_second = (ids[1].clone(), writing, BoardNoticeHandoff::Handed);
+    let handed = step(&mut store, &reader, &[hand_second]).await;
+    let returns: Vec<_> = ids
+        .iter()
+        .map(|id| BoardNoticeHandoffChange {
+            message_id: id.clone(),
+            expected: writing,
+            next: BoardNoticeHandoff::Waiting,
+        })
+        .collect();
+
+    // Act
+    let settlement = store
+        .settle_board_notice_handoffs(&reader, &returns, at(ARRIVAL + 4))
+        .await
+        .unwrap();
+    let after = steps(&store.scan_board_notice_handoffs().await.unwrap().healthy);
+
+    // Assert
+    assert_eq!(claimed, HandoffCommit::Committed);
+    assert_eq!(handed, HandoffCommit::Committed);
+    assert!(confirmed.is_ok(), "{confirmed:?}");
+    assert_eq!(pruned.unwrap().expect_clean(), 1);
+    assert_eq!(settlement.settled, [ids[2].clone()]);
+    assert_eq!(settlement.skipped, [ids[0].clone(), ids[1].clone()]);
+    assert_eq!(after, [(ids[2].clone(), BoardNoticeHandoff::Waiting)]);
+}
+
+#[tokio::test]
 async fn only_accepted_board_notices_are_handed_over() {
     // Arrange
     let root = tempfile::tempdir().unwrap();

@@ -3,9 +3,14 @@
 //! Each session's handover is its own unit of work (notices O2): a failure for one session is
 //! reported and the runner goes on to the next session in the same pass, so one bad row or
 //! writer never stalls the notices owed to every other session. A session's lookup and
-//! readiness check get a fair share of what is left of the mark, not all of it, and each pass
+//! readiness check get a fair share of what is left of its pass, not all of it, and each pass
 //! starts one session further on than the last, so a session that stalls never keeps the
 //! others waiting mark after mark.
+//!
+//! A mark runs two passes, direct messages and board notices, each with its own budget: while
+//! both have sessions waiting, the pass that goes first must finish halfway to the following
+//! mark and the other has the rest, and which goes first flips every mark. A stalled lookup,
+//! readiness check or writer in one pass so delays the other by at most one mark.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -38,6 +43,8 @@ pub(super) struct HandoverRunner {
     /// The session each kind of pass started with last time; the next pass starts after it.
     direct_pass_start: Option<SessionRef>,
     board_pass_start: Option<SessionRef>,
+    /// Whether the board-notice pass goes first at the next mark; it flips every mark.
+    board_pass_first: bool,
     /// Board notices the writer proved it never wrote, whose return to waiting could not be
     /// committed. They are committed again at the next pass while this process lives; after a
     /// restart, recovery records the still-claimed rows as not known, so none is offered twice.
@@ -81,24 +88,17 @@ impl HandoverRunner {
             first_mark,
             direct_pass_start: None,
             board_pass_start: None,
+            board_pass_first: false,
             unsettled_non_writes: Vec::new(),
         }
     }
 
     /// How long one session's lookup and readiness check may take: an equal share of what is
-    /// left before `following` among the `waiting` sessions not yet visited, and never past
-    /// the session's own `latest`.
-    fn probe_deadline(
-        &self,
-        following: SyncTime,
-        latest: ClockInstant,
-        waiting: usize,
-    ) -> ClockInstant {
+    /// left before the pass's `end` among the `waiting` sessions not yet visited, and never
+    /// past the session's own `latest`.
+    fn probe_deadline(&self, end: SyncTime, latest: ClockInstant, waiting: usize) -> ClockInstant {
         let now = self.clock.monotonic_now();
-        let left = self
-            .clock
-            .wall_deadline(following)
-            .saturating_duration_since(now);
+        let left = self.clock.wall_deadline(end).saturating_duration_since(now);
         let share = left / u32::try_from(waiting.max(1)).unwrap_or(u32::MAX);
         now.after(share).min(latest)
     }
@@ -123,7 +123,6 @@ impl HandoverRunner {
             // A delayed poll must not catch up an old minute's notice.
             if now < following {
                 self.visit_mark(following, &mut report).await;
-                self.visit_board_notices(following, &mut report).await;
             }
             mark = next;
         }
@@ -159,13 +158,37 @@ impl HandoverRunner {
         Ok(())
     }
 
-    /// Offers each session its waiting automatic direct messages once before the next mark.
+    /// Runs the mark's direct and board-notice passes before `following`, each with its own
+    /// budget, the first pass flipping every mark.
     async fn visit_mark(&mut self, following: SyncTime, report: ReportFailure<'_>) {
+        let direct = self.direct_pass(report).await;
+        let board = self.board_pass(report).await;
+        let first_end = if direct.sessions.is_empty() || board.sessions.is_empty() {
+            following
+        } else {
+            halfway(self.clock.now(), following)
+        };
+        let board_first = self.board_pass_first;
+        self.board_pass_first = !board_first;
+        if board_first {
+            self.run_board_pass(board, first_end, report).await;
+            self.run_direct_pass(direct, following, report).await;
+        } else {
+            self.run_direct_pass(direct, first_end, report).await;
+            self.run_board_pass(board, following, report).await;
+        }
+    }
+
+    /// The sessions with waiting automatic direct messages, in this pass's order.
+    async fn direct_pass(&mut self, report: ReportFailure<'_>) -> PassSessions<DirectHandoffRow> {
         let mut inbox = self.inbox.lock().await;
         let directory = inbox.recipient_directory();
         let rows = match inbox.waiting_notice_handoffs().await {
             Ok(rows) => rows,
-            Err(error) => return report(error.into()),
+            Err(error) => {
+                report(error.into());
+                Vec::new()
+            }
         };
         drop(inbox);
         let waiting = rows.into_iter().filter(|row| {
@@ -175,13 +198,30 @@ impl HandoverRunner {
             group_by_recipient(waiting, |row| &row.target),
             &mut self.direct_pass_start,
         );
+        PassSessions {
+            directory,
+            sessions,
+        }
+    }
+
+    /// Offers each session its waiting automatic direct messages once before `end`.
+    async fn run_direct_pass(
+        &mut self,
+        pass: PassSessions<DirectHandoffRow>,
+        end: SyncTime,
+        report: ReportFailure<'_>,
+    ) {
+        let PassSessions {
+            directory,
+            sessions,
+        } = pass;
         let count = sessions.len();
         for (visited, (target, rows)) in sessions.into_iter().enumerate() {
-            if self.stop.borrow().stopped || self.clock.now() >= following {
+            if self.stop.borrow().stopped || self.clock.now() >= end {
                 return;
             }
             let pass = PassSlot {
-                following,
+                end,
                 waiting: count - visited,
             };
             match self
@@ -202,7 +242,7 @@ impl HandoverRunner {
         rows: Vec<DirectHandoffRow>,
         pass: PassSlot,
     ) -> Result<RecipientTurn, HandoverError> {
-        let following = pass.following;
+        let end = pass.end;
         let now = self.clock.utc_now();
         let (expired, mut rows): (Vec<_>, Vec<_>) =
             rows.into_iter().partition(|row| row.expires_at <= now);
@@ -218,9 +258,9 @@ impl HandoverRunner {
             return Ok(RecipientTurn::Continue);
         };
         let latest = self.clock.wall_deadline(SyncTime::from_unix_millis(
-            expiry.timestamp_millis().min(following.unix_millis()),
+            expiry.timestamp_millis().min(end.unix_millis()),
         ));
-        let probe = self.probe_deadline(following, latest, pass.waiting);
+        let probe = self.probe_deadline(end, latest, pass.waiting);
         let lookup = directory.query_until(&target.session_id, self.clock.as_ref(), probe);
         let recipient = tokio::select! {
             biased;
@@ -297,12 +337,26 @@ impl HandoverRunner {
 #[path = "board_notice_handover_task.rs"]
 mod board_notice_handover_task;
 
-/// Where one session's visit sits in its pass: the mark the pass must finish before, and how
-/// many sessions, this one included, are still to be visited.
+/// Where one session's visit sits in its pass: when the pass must finish (the following mark,
+/// or halfway to it when it goes first and the other pass has sessions waiting), and how many
+/// sessions, this one included, are still to be visited.
 #[derive(Clone, Copy, Debug)]
 struct PassSlot {
-    following: SyncTime,
+    end: SyncTime,
     waiting: usize,
+}
+
+/// One pass's sessions in visiting order, with the session lookup they share.
+struct PassSessions<Row> {
+    directory: Arc<dyn RecipientSessionDirectory>,
+    sessions: Vec<(SessionRef, Vec<Row>)>,
+}
+
+/// The time halfway from `now` to `following`, where a mark's first pass ends while the
+/// second has sessions waiting.
+fn halfway(now: SyncTime, following: SyncTime) -> SyncTime {
+    let (now, following) = (now.unix_millis(), following.unix_millis());
+    SyncTime::from_unix_millis(now.saturating_add(following.saturating_sub(now) / 2))
 }
 
 /// The pass's sessions, starting with the first one after the session the previous pass

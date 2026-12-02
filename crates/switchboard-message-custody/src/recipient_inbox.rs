@@ -340,12 +340,37 @@ impl RecipientInbox {
         Ok(inbox_scan(scan, &mut self.operator_events))
     }
 
+    /// Commits one session's board-notice steps together or not at all, as a claim needs.
     pub(crate) async fn commit_board_notice_handoffs(
         &mut self,
         target: &SessionRef,
         changes: &[switchboard_machine_core_store::BoardNoticeHandoffChange],
     ) -> Result<switchboard_machine_core_store::HandoffCommit, InboxCustodyError> {
         #[cfg(test)]
+        self.scripted_board_fault()?;
+        Ok(self
+            .store
+            .compare_and_set_board_notice_handoffs(target, changes, self.clock.utc_now())
+            .await?)
+    }
+
+    /// Settles one session's claimed board notices row by row; a row pruned or changed since
+    /// its claim is skipped and every other row still settles.
+    pub(crate) async fn settle_board_notice_handoffs(
+        &mut self,
+        target: &SessionRef,
+        changes: &[switchboard_machine_core_store::BoardNoticeHandoffChange],
+    ) -> Result<switchboard_machine_core_store::BoardNoticeSettlement, InboxCustodyError> {
+        #[cfg(test)]
+        self.scripted_board_fault()?;
+        Ok(self
+            .store
+            .settle_board_notice_handoffs(target, changes, self.clock.utc_now())
+            .await?)
+    }
+
+    #[cfg(test)]
+    fn scripted_board_fault(&mut self) -> Result<(), InboxCustodyError> {
         if let Some(left) = self.board_commits_before_fault.as_mut() {
             if *left == 0 {
                 self.board_commits_before_fault = None;
@@ -358,10 +383,7 @@ impl RecipientInbox {
             }
             *left -= 1;
         }
-        Ok(self
-            .store
-            .compare_and_set_board_notice_handoffs(target, changes, self.clock.utc_now())
-            .await?)
+        Ok(())
     }
 
     pub(crate) async fn read_inbox(

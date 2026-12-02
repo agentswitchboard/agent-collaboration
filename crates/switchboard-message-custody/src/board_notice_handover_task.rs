@@ -5,6 +5,9 @@
 //! restart is recorded as not known and never offered again. One session's failure is reported
 //! and the pass goes on to the next session (O2).
 //!
+//! The claim is all-or-nothing; settling the outcome is row by row, so a notice pruned past
+//! retention while claimed never strands the rest of its session's notices in `Writing`.
+//!
 //! When the writer proves it never wrote the notice but returning the rows to waiting cannot
 //! be committed, that return is kept and committed again at the next pass, so a notice the
 //! session never saw is not silently lost while this process lives.
@@ -16,8 +19,8 @@ use switchboard_machine_core_store::{
 use workspace_ids::SessionRef;
 
 use super::{
-    HandoverRunner, PassSlot, RecipientTurn, ReportFailure, UnsettledNonWrite, group_by_recipient,
-    in_pass_order,
+    HandoverRunner, PassSessions, PassSlot, RecipientTurn, ReportFailure, UnsettledNonWrite,
+    group_by_recipient, in_pass_order,
 };
 use crate::{
     board_notice_handover::{BoardNoticeEvent, board_notice_changes_for},
@@ -54,44 +57,55 @@ impl HandoverRunner {
         self.inbox
             .lock()
             .await
-            .commit_board_notice_handoffs(target, &changes)
+            .settle_board_notice_handoffs(target, &changes)
             .await?;
         Ok(())
     }
 
     /// Commits again each known non-write whose return to waiting failed, so its notices wait
-    /// for this pass. One still failing is reported and kept for the next pass.
+    /// for this pass. Each row settles on its own; a row finished another way or pruned since
+    /// the claim needs no return. One still failing is reported and kept for the next pass.
     async fn settle_unsettled_non_writes(&mut self, report: ReportFailure<'_>) {
         for unsettled in std::mem::take(&mut self.unsettled_non_writes) {
-            let committed = self
+            let settled = self
                 .inbox
                 .lock()
                 .await
-                .commit_board_notice_handoffs(&unsettled.target, &unsettled.changes)
+                .settle_board_notice_handoffs(&unsettled.target, &unsettled.changes)
                 .await;
-            match committed {
-                // A row changed since the claim (it was finished another way) needs no return.
-                Ok(HandoffCommit::Committed | HandoffCommit::ChangedSinceRead) => {}
-                Err(error) => {
-                    report(error.into());
-                    self.unsettled_non_writes.push(unsettled);
-                }
+            if let Err(error) = settled {
+                report(error.into());
+                self.unsettled_non_writes.push(unsettled);
             }
         }
     }
 
     /// Offers each session its waiting board notices once before the following mark.
+    #[cfg(test)]
     pub(super) async fn visit_board_notices(
         &mut self,
         following: SyncTime,
         report: ReportFailure<'_>,
     ) {
+        let pass = self.board_pass(report).await;
+        self.run_board_pass(pass, following, report).await;
+    }
+
+    /// Returns the known non-writes still owed, then the sessions with waiting board notices
+    /// in this pass's order.
+    pub(super) async fn board_pass(
+        &mut self,
+        report: ReportFailure<'_>,
+    ) -> PassSessions<BoardNoticeHandoffRow> {
         self.settle_unsettled_non_writes(report).await;
         let mut inbox = self.inbox.lock().await;
         let directory = inbox.recipient_directory();
         let rows = match inbox.board_notice_handoffs().await {
             Ok(rows) => rows,
-            Err(error) => return report(error.into()),
+            Err(error) => {
+                report(error.into());
+                Vec::new()
+            }
         };
         drop(inbox);
         let waiting = rows
@@ -101,13 +115,30 @@ impl HandoverRunner {
             group_by_recipient(waiting, |row| &row.target),
             &mut self.board_pass_start,
         );
+        PassSessions {
+            directory,
+            sessions,
+        }
+    }
+
+    /// Offers each session in `pass` its waiting board notices once before `end`.
+    pub(super) async fn run_board_pass(
+        &mut self,
+        pass: PassSessions<BoardNoticeHandoffRow>,
+        end: SyncTime,
+        report: ReportFailure<'_>,
+    ) {
+        let PassSessions {
+            directory,
+            sessions,
+        } = pass;
         let count = sessions.len();
         for (visited, (target, rows)) in sessions.into_iter().enumerate() {
-            if self.stop.borrow().stopped || self.clock.now() >= following {
+            if self.stop.borrow().stopped || self.clock.now() >= end {
                 return;
             }
             let pass = PassSlot {
-                following,
+                end,
                 waiting: count - visited,
             };
             match self
@@ -128,8 +159,8 @@ impl HandoverRunner {
         rows: Vec<BoardNoticeHandoffRow>,
         pass: PassSlot,
     ) -> Result<RecipientTurn, HandoverError> {
-        let latest = self.clock.wall_deadline(pass.following);
-        let probe = self.probe_deadline(pass.following, latest, pass.waiting);
+        let latest = self.clock.wall_deadline(pass.end);
+        let probe = self.probe_deadline(pass.end, latest, pass.waiting);
         let lookup = directory.query_until(&target.session_id, self.clock.as_ref(), probe);
         let recipient = tokio::select! {
             biased;
@@ -192,11 +223,13 @@ impl HandoverRunner {
             &claimed,
             BoardNoticeEvent::WriteFinished { attempt, outcome },
         )?;
+        // Each claimed row settles on its own, so one pruned since the claim never strands
+        // the rest in `Writing`.
         let committed = self
             .inbox
             .lock()
             .await
-            .commit_board_notice_handoffs(target, &settled)
+            .settle_board_notice_handoffs(target, &settled)
             .await;
         if let Err(error) = committed {
             // Only a proven non-write is returned later. A write that happened or may have

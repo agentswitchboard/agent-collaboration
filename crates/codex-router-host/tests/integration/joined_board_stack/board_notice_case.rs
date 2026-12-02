@@ -121,9 +121,52 @@ async fn central_notices(stack: &JoinedBoardStack) -> Vec<CentralNotice> {
         .collect()
 }
 
-/// Renews this Mac's bearer, then moves the shared clock to the minute `mark` and lets Central
-/// and this Mac run what it made due.
-async fn step_to(stack: &JoinedBoardStack, mark: i64) {
+/// What the journey waits to see after the shared clock reaches a mark.
+#[derive(Clone, Copy, Debug)]
+enum AfterMark {
+    /// Nothing is due before the chosen time: each side only gets the chance to run its timers,
+    /// and a notice written early would show at the default's check.
+    NothingDue,
+    /// Central writes the notice and records this Mac's Delivered receipt.
+    Delivered,
+    /// This Mac hands the delivered notice to the ready session.
+    Handed,
+}
+
+impl AfterMark {
+    fn at(mark: i64, chosen: Timestamp) -> Self {
+        match mark.cmp(&chosen.timestamp()) {
+            std::cmp::Ordering::Less => Self::NothingDue,
+            std::cmp::Ordering::Equal => Self::Delivered,
+            std::cmp::Ordering::Greater => Self::Handed,
+        }
+    }
+}
+
+/// Yields between two reads of the journey's progress.
+const YIELDS_PER_ROUND: usize = 50;
+/// Rounds a mark with nothing due is given: the 2,000 yields the default's check relies on.
+const NOTHING_DUE_ROUNDS: usize = 40;
+/// A generous bound on the rounds a mark waits for what it made due; past it the journey goes
+/// on to the next mark and the final assertions say what never happened.
+const MAX_ROUNDS: usize = 2_000;
+
+async fn delivered(stack: &JoinedBoardStack) -> bool {
+    central_notices(stack)
+        .await
+        .iter()
+        .any(|notice| notice.state == "delivered")
+}
+
+/// Renews this Mac's bearer, moves the shared clock to the minute `mark`, then lets Central and
+/// this Mac run until they show what the mark made due, so the clock never moves on while that
+/// work is still in flight.
+async fn step_to(
+    stack: &JoinedBoardStack,
+    handed: &Mutex<Vec<HandedNotice>>,
+    mark: i64,
+    awaited: AfterMark,
+) {
     stack.renew_mac_credential().await;
     move_clock(
         &stack.clock,
@@ -131,8 +174,18 @@ async fn step_to(stack: &JoinedBoardStack, mark: i64) {
             .clock
             .wall_deadline(SyncTime::from_unix_millis(mark * 1_000)),
     );
-    for _ in 0..2_000 {
-        tokio::task::yield_now().await;
+    for round in 1..=MAX_ROUNDS {
+        for _ in 0..YIELDS_PER_ROUND {
+            tokio::task::yield_now().await;
+        }
+        let shown = match awaited {
+            AfterMark::NothingDue => round >= NOTHING_DUE_ROUNDS,
+            AfterMark::Delivered => delivered(stack).await,
+            AfterMark::Handed => !handed.lock().unwrap().is_empty() && delivered(stack).await,
+        };
+        if shown {
+            return;
+        }
     }
 }
 
@@ -198,18 +251,14 @@ async fn a_session_s_board_notice_comes_at_its_cadence_and_is_handed_to_it() {
     let mut at_default = None;
     let mut events = Vec::new();
     while mark <= chosen.timestamp() + MARKS_PAST_DUE * 60 {
-        step_to(&stack, mark).await;
+        step_to(&stack, &handed, mark, AfterMark::at(mark, chosen)).await;
         while let Ok(event) = stack.mac.events.try_recv() {
             events.push(event);
         }
         if mark == default.timestamp() + 60 {
             at_default = Some(central_notices(&stack).await);
         }
-        let delivered = central_notices(&stack)
-            .await
-            .iter()
-            .any(|notice| notice.state == "delivered");
-        if delivered && !handed.lock().unwrap().is_empty() {
+        if delivered(&stack).await && !handed.lock().unwrap().is_empty() {
             break;
         }
         mark += 60;

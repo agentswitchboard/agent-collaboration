@@ -1,9 +1,11 @@
 //! A board notice the writer proved it never wrote waits again even when its first return to
 //! waiting fails to commit, and is handed at the next pass; a restart before that return
-//! records the still-claimed notice as not known, so it is never offered twice.
+//! records the still-claimed notice as not known, so it is never offered twice. A claimed
+//! notice pruned before its outcome is recorded never strands its session's other notices.
 use std::{
     collections::VecDeque,
     future::{Future, ready},
+    path::PathBuf,
     pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
@@ -34,6 +36,11 @@ use crate::{
 };
 
 const NOTICE: &str = "019f0000-0000-7000-8000-0000000000d1";
+const SECOND: &str = "019f0000-0000-7000-8000-0000000000d2";
+const SIXTY_ONE_DAYS_MS: i64 = 61 * 24 * 60 * 60 * 1_000;
+
+/// Work the writer does while it holds the claim, before it reports.
+type DuringWrite = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 fn reader() -> SessionRef {
     SessionRef {
@@ -57,11 +64,13 @@ impl RecipientSessionDirectory for KnownSession {
 struct ScriptedWriter {
     outcomes: Mutex<VecDeque<NoticeWriteOutcome>>,
     offered: Arc<Mutex<Vec<Vec<MessageId>>>>,
+    during_write: Arc<Mutex<Option<DuringWrite>>>,
 }
 
 struct ScriptedRun {
     outcome: NoticeWriteOutcome,
     offered: Arc<Mutex<Vec<Vec<MessageId>>>>,
+    during_write: Option<DuringWrite>,
 }
 
 impl ManagedNoticeRun for ScriptedRun {
@@ -70,7 +79,17 @@ impl ManagedNoticeRun for ScriptedRun {
             .lock()
             .unwrap()
             .push(notice.board_notices().to_vec());
-        Box::pin(ready(self.outcome))
+        let Self {
+            outcome,
+            during_write,
+            ..
+        } = *self;
+        Box::pin(async move {
+            if let Some(during_write) = during_write {
+                during_write.await;
+            }
+            outcome
+        })
     }
 }
 
@@ -85,6 +104,7 @@ impl ManagedNoticePort for ScriptedWriter {
         let run = ScriptedRun {
             outcome,
             offered: self.offered.clone(),
+            during_write: self.during_write.lock().unwrap().take(),
         };
         Box::pin(ready(Ok(Box::new(run) as Box<dyn ManagedNoticeRun>)))
     }
@@ -92,59 +112,98 @@ impl ManagedNoticePort for ScriptedWriter {
 
 struct Fixture {
     _root: tempfile::TempDir,
+    database: PathBuf,
     clock: Arc<ManualClock>,
     inbox: crate::offer_taker::SharedRecipientInbox,
     offered: Arc<Mutex<Vec<Vec<MessageId>>>>,
+    during_write: Arc<Mutex<Option<DuringWrite>>>,
     _stop: watch::Sender<CustodyRunState>,
     stop: watch::Receiver<CustodyRunState>,
+}
+
+/// A board notice for the reader naming one post, numbered by `index`.
+fn notice_record(message: &str, index: u8, clock: &ManualClock) -> MessageRecord {
+    MessageRecord {
+        message_id: message.parse().unwrap(),
+        sender: MessageSender::Central,
+        target: reader(),
+        body: MessageBody::Notice {
+            items: vec![NoticeItem {
+                workspace_id: "019f0000-0000-7000-8000-0000000000e1".parse().unwrap(),
+                thread_id: None,
+                change_id: format!("019f0000-0000-7000-8001-{index:012x}")
+                    .parse()
+                    .unwrap(),
+                position: ChangePosition::try_from(u64::from(index)).unwrap(),
+                item: ItemRef::Post(
+                    format!("019f0000-0000-7000-8002-{index:012x}")
+                        .parse()
+                        .unwrap(),
+                ),
+                actor: "019f0000-0000-7000-8000-0000000000e2".parse().unwrap(),
+                event: ChangeEvent::Posted,
+            }],
+        },
+        state: MessageState::Queued,
+        source: None,
+        created_at: clock.utc_now(),
+        updated_at: clock.utc_now(),
+    }
 }
 
 impl Fixture {
     /// A real SQLite inbox keeping one board notice for the reader.
     async fn start() -> Self {
+        Self::keeping(&[NOTICE]).await
+    }
+
+    /// A real SQLite inbox keeping each of `notices` for the reader, in order.
+    async fn keeping(notices: &[&str]) -> Self {
         let root = tempfile::tempdir().unwrap();
+        let database = root.path().join("machine_local.sqlite");
         let clock = Arc::new(ManualClock::new("2030-01-01T00:00:30Z".parse().unwrap()));
-        let store = MachineLocalStore::open(&root.path().join("machine_local.sqlite"))
-            .await
-            .unwrap();
+        let store = MachineLocalStore::open(&database).await.unwrap();
         let mut inbox = RecipientInbox::new(
             InboxStore::new(store),
             reader().machine_id,
             Arc::new(KnownSession),
             clock.clone(),
         );
-        let record = MessageRecord {
-            message_id: NOTICE.parse().unwrap(),
-            sender: MessageSender::Central,
-            target: reader(),
-            body: MessageBody::Notice {
-                items: vec![NoticeItem {
-                    workspace_id: "019f0000-0000-7000-8000-0000000000e1".parse().unwrap(),
-                    thread_id: None,
-                    change_id: "019f0000-0000-7000-8001-000000000001".parse().unwrap(),
-                    position: ChangePosition::try_from(1).unwrap(),
-                    item: ItemRef::Post("019f0000-0000-7000-8002-000000000001".parse().unwrap()),
-                    actor: "019f0000-0000-7000-8000-0000000000e2".parse().unwrap(),
-                    event: ChangeEvent::Posted,
-                }],
-            },
-            state: MessageState::Queued,
-            source: None,
-            created_at: clock.utc_now(),
-            updated_at: clock.utc_now(),
-        };
-        let offer =
-            ValidatedDeliveryOffer::new(Box::new(DeliveryMessage::System(record)), None).unwrap();
-        inbox.receive_offer(offer, clock.utc_now()).await.unwrap();
+        for (index, notice) in (1..).zip(notices) {
+            let record = notice_record(notice, index, &clock);
+            let offer =
+                ValidatedDeliveryOffer::new(Box::new(DeliveryMessage::System(record)), None)
+                    .unwrap();
+            inbox.receive_offer(offer, clock.utc_now()).await.unwrap();
+        }
         let (stop_sender, stop) = watch::channel(CustodyRunState::default());
         Self {
             _root: root,
+            database,
             clock,
             inbox: Arc::new(tokio::sync::Mutex::new(inbox)),
             offered: Arc::default(),
+            during_write: Arc::default(),
             _stop: stop_sender,
             stop,
         }
+    }
+
+    /// While the next write holds its claim, retention prunes `notice` through a second
+    /// connection, as it would once Central confirmed the receipt sixty days on.
+    fn prune_during_next_write(&self, notice: &str) {
+        let database = self.database.clone();
+        let notice: MessageId = notice.parse().unwrap();
+        let now_ms = self.clock.now().unix_millis();
+        *self.during_write.lock().unwrap() = Some(Box::pin(async move {
+            let mut store = InboxStore::new(MachineLocalStore::open(&database).await.unwrap());
+            store.mark_receipt_confirmed(&notice, now_ms).await.unwrap();
+            let pruned = store
+                .prune_past_retention(now_ms + SIXTY_ONE_DAYS_MS)
+                .await
+                .unwrap();
+            assert_eq!(pruned.healthy, 1, "{:?}", pruned.corrupt_rows);
+        }));
     }
 
     fn runner(&self, outcomes: Vec<NoticeWriteOutcome>) -> HandoverRunner {
@@ -152,6 +211,7 @@ impl Fixture {
             Arc::new(ScriptedWriter {
                 outcomes: Mutex::new(outcomes.into()),
                 offered: self.offered.clone(),
+                during_write: self.during_write.clone(),
             }),
             self.inbox.clone(),
             self.clock.clone(),
@@ -289,6 +349,72 @@ async fn a_restart_before_the_return_commits_records_the_claim_as_not_known() {
     assert!(failures.is_empty(), "{failures:?}");
     assert_eq!(fixture.steps().await, [BoardNoticeHandoff::NotKnown]);
     assert_eq!(fixture.offered.lock().unwrap().len(), 1);
+}
+
+/// The two notices' ids, in the order the reader was offered them.
+fn both() -> Vec<MessageId> {
+    vec![NOTICE.parse().unwrap(), SECOND.parse().unwrap()]
+}
+
+#[tokio::test]
+async fn a_notice_pruned_while_claimed_never_strands_the_other_notice_in_its_claim() {
+    // Arrange: both notices are claimed together; the first is pruned during the write.
+    let fixture = Fixture::keeping(&[NOTICE, SECOND]).await;
+    let taken_at = fixture.clock.utc_now();
+    let mut runner = fixture.runner(vec![
+        not_written(),
+        NoticeWriteOutcome::Written { taken_at },
+    ]);
+    fixture.prune_during_next_write(NOTICE);
+
+    // Act
+    let first_failures = fixture.pass(&mut runner).await;
+    let after_first = fixture.steps().await;
+    fixture.next_minute();
+    let second_failures = fixture.pass(&mut runner).await;
+
+    // Assert: the second notice waits again and is handed alone at the next pass.
+    assert!(first_failures.is_empty(), "{first_failures:?}");
+    assert_eq!(after_first, [BoardNoticeHandoff::Waiting]);
+    assert!(second_failures.is_empty(), "{second_failures:?}");
+    assert_eq!(
+        *fixture.offered.lock().unwrap(),
+        [both(), vec![SECOND.parse().unwrap()]]
+    );
+    assert!(fixture.steps().await.is_empty(), "handed");
+}
+
+#[tokio::test]
+async fn a_kept_return_retried_after_a_store_fault_skips_the_pruned_notice_and_returns_the_other() {
+    // Arrange: the first notice is pruned during the write and the return then fails.
+    let fixture = Fixture::keeping(&[NOTICE, SECOND]).await;
+    let taken_at = fixture.clock.utc_now();
+    let mut runner = fixture.runner(vec![
+        not_written(),
+        NoticeWriteOutcome::Written { taken_at },
+    ]);
+    fixture.prune_during_next_write(NOTICE);
+    fail_the_return(&fixture).await;
+
+    // Act
+    let first_failures = fixture.pass(&mut runner).await;
+    let after_first = fixture.steps().await;
+    fixture.next_minute();
+    let second_failures = fixture.pass(&mut runner).await;
+
+    // Assert: the retry settles the surviving notice, which is then handed in that pass.
+    assert_eq!(first_failures.len(), 1, "{first_failures:?}");
+    assert!(
+        matches!(after_first.as_slice(), [BoardNoticeHandoff::Writing { .. }]),
+        "{after_first:?}"
+    );
+    assert!(second_failures.is_empty(), "{second_failures:?}");
+    assert!(runner.unsettled_non_writes.is_empty());
+    assert_eq!(
+        *fixture.offered.lock().unwrap(),
+        [both(), vec![SECOND.parse().unwrap()]]
+    );
+    assert!(fixture.steps().await.is_empty(), "handed");
 }
 
 #[tokio::test]

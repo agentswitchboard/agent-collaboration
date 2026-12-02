@@ -142,40 +142,24 @@ impl InboxStore {
     }
 
     /// Commits one session's board-notice handover steps together, only if every row still
-    /// holds the step it was read at and still names that session.
+    /// holds the step it was read at and still names that session. A claim uses this: the
+    /// session is offered every notice it claimed or none.
     pub async fn compare_and_set_board_notice_handoffs(
         &mut self,
         target: &SessionRef,
         changes: &[BoardNoticeHandoffChange],
         now: Timestamp,
     ) -> Result<HandoffCommit, InboxStoreError> {
-        let mut keys = BTreeSet::new();
-        for change in changes {
-            if !keys.insert(&change.message_id) {
-                return Err(InboxStoreError::DuplicateHandoffChange {
-                    message_id: change.message_id.clone(),
-                });
-            }
-        }
+        reject_duplicate_changes(changes)?;
         if changes.is_empty() {
             return Ok(HandoffCommit::Committed);
         }
         let mut transaction = self.store.transaction(TransactionStart::Immediate).await?;
         let mut deliveries = Vec::with_capacity(changes.len());
         for change in changes {
-            let Some(mut delivery) = read_delivery(&mut transaction, &change.message_id).await?
-            else {
+            let Some(delivery) = holding_step(&mut transaction, target, change).await? else {
                 return Ok(HandoffCommit::ChangedSinceRead);
             };
-            if delivery.board_notice_handoff() != Some(change.expected)
-                || delivery
-                    .message
-                    .as_ref()
-                    .is_none_or(|message| &message.target != target)
-            {
-                return Ok(HandoffCommit::ChangedSinceRead);
-            }
-            delivery.state.handoff = change.next.stored();
             deliveries.push(delivery);
         }
         for delivery in deliveries {
@@ -184,6 +168,77 @@ impl InboxStore {
         transaction.commit().await?;
         Ok(HandoffCommit::Committed)
     }
+
+    /// Settles one session's claimed board notices row by row: each row that still holds the
+    /// step it was read at (its attempt's fence) and still names that session takes its next
+    /// step, and a row that changed since or is gone, pruned past retention, is skipped. One
+    /// missing row never strands the rest in their claim. A store fault commits none of them.
+    pub async fn settle_board_notice_handoffs(
+        &mut self,
+        target: &SessionRef,
+        changes: &[BoardNoticeHandoffChange],
+        now: Timestamp,
+    ) -> Result<BoardNoticeSettlement, InboxStoreError> {
+        reject_duplicate_changes(changes)?;
+        let mut settlement = BoardNoticeSettlement::default();
+        if changes.is_empty() {
+            return Ok(settlement);
+        }
+        let mut transaction = self.store.transaction(TransactionStart::Immediate).await?;
+        for change in changes {
+            match holding_step(&mut transaction, target, change).await? {
+                Some(delivery) => {
+                    update_delivery(&mut transaction, &delivery, now.timestamp_millis()).await?;
+                    settlement.settled.push(change.message_id.clone());
+                }
+                None => settlement.skipped.push(change.message_id.clone()),
+            }
+        }
+        transaction.commit().await?;
+        Ok(settlement)
+    }
+}
+
+/// What one session's settlement committed: the rows that took their next step, and the rows
+/// skipped because they no longer held the step they were read at or were gone.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BoardNoticeSettlement {
+    pub settled: Vec<MessageId>,
+    pub skipped: Vec<MessageId>,
+}
+
+fn reject_duplicate_changes(changes: &[BoardNoticeHandoffChange]) -> Result<(), InboxStoreError> {
+    let mut keys = BTreeSet::new();
+    for change in changes {
+        if !keys.insert(&change.message_id) {
+            return Err(InboxStoreError::DuplicateHandoffChange {
+                message_id: change.message_id.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The row `change` names with its next step applied, when it still exists, still holds the
+/// expected step and still names `target`; otherwise `None`.
+async fn holding_step(
+    connection: &mut sqlx::SqliteConnection,
+    target: &SessionRef,
+    change: &BoardNoticeHandoffChange,
+) -> Result<Option<StoredDelivery>, InboxStoreError> {
+    let Some(mut delivery) = read_delivery(connection, &change.message_id).await? else {
+        return Ok(None);
+    };
+    if delivery.board_notice_handoff() != Some(change.expected)
+        || delivery
+            .message
+            .as_ref()
+            .is_none_or(|message| &message.target != target)
+    {
+        return Ok(None);
+    }
+    delivery.state.handoff = change.next.stored();
+    Ok(Some(delivery))
 }
 
 #[cfg(test)]
