@@ -1,30 +1,85 @@
-//! notices/DEL-01 V1 Case 1 across the joined stack: a session sets its notice cadence through
-//! the coordination endpoint with the CLI's own client; real Tokio Central keeps it across a
-//! machine-link restart and writes the session's board notice at that cadence's due time, not
-//! the default's.
-//!
-//! The notice's handover to a ready session on this Mac is proven over the real custody task in
-//! `switchboard-message-custody`'s `board_notice_handover` cases: this Central queues the
-//! notice row but does not yet offer it over the machine link, so it never reaches this Mac.
+//! notices/DEL-01 V1 end to end across the joined stack. A session sets its notice cadence
+//! through the coordination endpoint with the CLI's own client. Real Tokio Central keeps it across
+//! a machine-link restart and writes the session's board notice at that cadence's due time, not
+//! the default's. Central offers the notice over the live machine link; this Mac keeps it, Central
+//! records its Delivered receipt, and this Mac hands it to the ready session.
+use std::sync::{Arc, Mutex};
+
 use central_storage::SqlValue;
 use collaboration_client::{
     central_tool_port::{CentralMailAnswer, CentralMailResult, ReplyPayload},
     switchboard_coordination_ports::notice_tools::{NoticeCadence, NoticeCadenceSetArguments},
     switchboard_workspace_ports::link_tool_result::LinkToolResult,
 };
-use router_clock::RuntimeClock;
+use router_clock::{ManualClock, RuntimeClock};
 use runtime_primitives::SyncTime;
 use serde_json::json;
+use switchboard_message_custody::{
+    custody_task::CustodyTaskEvent,
+    handover::NoticeWriteOutcome,
+    handover_notice::{
+        ClaimedNotice, ManagedNoticePort, ManagedNoticeRun, NoticeDeferred, NoticeFuture,
+    },
+};
+use workspace_ids::SessionRef;
 use workspace_model::Timestamp;
 
 use super::stack_fixture::{AUTHOR, JoinedBoardStack, NEIGHBOUR, move_clock, request, session};
 
 const CASE: u8 = 0x4e;
-const QUEUED_NOTICES: &str = "SELECT recipient_actor, created_at FROM mail_messages \
-     WHERE message_kind = 'notice' AND state = 'queued'";
+const BOARD_NOTICES: &str =
+    "SELECT recipient_actor, created_at, state FROM mail_messages WHERE message_kind = 'notice'";
 const ACTORS: &str = "SELECT actor_identity_id, identity FROM access_actor_identities";
-/// Minute marks to step past the chosen due time before the journey has stalled.
-const MARKS_PAST_DUE: i64 = 3;
+/// Minute marks past the chosen due time before the journey has stalled.
+const MARKS_PAST_DUE: i64 = 5;
+
+/// One notice the ready session was handed: its session, its text and when it took it.
+#[derive(Clone, Debug)]
+struct HandedNotice {
+    session: String,
+    text: String,
+    taken_at: Timestamp,
+}
+
+/// The author's ready managed session: it takes every notice offered to it.
+struct ReadySession {
+    clock: Arc<ManualClock>,
+    handed: Arc<Mutex<Vec<HandedNotice>>>,
+}
+
+struct ReadyRun {
+    clock: Arc<ManualClock>,
+    handed: Arc<Mutex<Vec<HandedNotice>>>,
+}
+
+impl ManagedNoticePort for ReadySession {
+    fn ready<'a>(
+        &'a self,
+        target: &'a SessionRef,
+    ) -> NoticeFuture<'a, Result<Box<dyn ManagedNoticeRun>, NoticeDeferred>> {
+        let ready = (target.session_id.as_str() == AUTHOR).then(|| {
+            Box::new(ReadyRun {
+                clock: self.clock.clone(),
+                handed: self.handed.clone(),
+            }) as Box<dyn ManagedNoticeRun>
+        });
+        Box::pin(async move { ready.ok_or(NoticeDeferred::NotOpen) })
+    }
+}
+
+impl ManagedNoticeRun for ReadyRun {
+    fn offer(self: Box<Self>, notice: ClaimedNotice) -> NoticeFuture<'static, NoticeWriteOutcome> {
+        let taken_at = self.clock.utc_now();
+        notice.while_live(|| {
+            self.handed.lock().unwrap().push(HandedNotice {
+                session: notice.target().session_id.as_str().to_owned(),
+                text: notice.text(),
+                taken_at,
+            });
+        });
+        Box::pin(async move { NoticeWriteOutcome::Written { taken_at } })
+    }
+}
 
 /// The first instant strictly after `at` on the epoch grid of `cadence`, as Central computes a
 /// board notice's due time.
@@ -40,28 +95,58 @@ fn text(value: &SqlValue) -> &str {
     text
 }
 
-/// Each queued board notice in Central: its recipient actor and when Central wrote it.
-async fn queued_notices(stack: &JoinedBoardStack) -> Vec<(String, Timestamp)> {
+/// One board notice in Central: its recipient actor, when Central wrote it, and its state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CentralNotice {
+    recipient: String,
+    written_at: Timestamp,
+    state: String,
+}
+
+async fn central_notices(stack: &JoinedBoardStack) -> Vec<CentralNotice> {
     stack
-        .read_central(QUEUED_NOTICES)
+        .read_central(BOARD_NOTICES)
         .await
         .iter()
         .map(|row| {
-            let [recipient, created_at] = row.as_slice() else {
-                panic!("Central answered {row:?} for a queued notice");
+            let [recipient, written_at, state] = row.as_slice() else {
+                panic!("Central answered {row:?} for a board notice");
             };
-            (
-                text(recipient).to_owned(),
-                text(created_at).parse::<Timestamp>().unwrap(),
-            )
+            CentralNotice {
+                recipient: text(recipient).to_owned(),
+                written_at: text(written_at).parse().unwrap(),
+                state: text(state).to_owned(),
+            }
         })
         .collect()
 }
 
+/// Renews this Mac's bearer, then moves the shared clock to the minute `mark` and lets Central
+/// and this Mac run what it made due.
+async fn step_to(stack: &JoinedBoardStack, mark: i64) {
+    stack.renew_mac_credential().await;
+    move_clock(
+        &stack.clock,
+        stack
+            .clock
+            .wall_deadline(SyncTime::from_unix_millis(mark * 1_000)),
+    );
+    for _ in 0..2_000 {
+        tokio::task::yield_now().await;
+    }
+}
+
 #[tokio::test]
-async fn a_session_s_cadence_survives_a_link_restart_and_times_its_board_notice() {
-    // Arrange
-    let mut stack = JoinedBoardStack::start(CASE).await;
+async fn a_session_s_board_notice_comes_at_its_cadence_and_is_handed_to_it() {
+    // Arrange: the author's session is ready for notices.
+    let mut handed_store = None;
+    let mut stack = JoinedBoardStack::start_with_notice_port(CASE, |clock| {
+        let handed = Arc::new(Mutex::new(Vec::new()));
+        handed_store = Some(handed.clone());
+        Some(Arc::new(ReadySession { clock, handed }) as Arc<dyn ManagedNoticePort>)
+    })
+    .await;
+    let handed = handed_store.unwrap();
     let workspace = stack.workspace.to_string();
     let thread = stack.thread.to_string();
 
@@ -107,25 +192,35 @@ async fn a_session_s_cadence_survives_a_link_restart_and_times_its_board_notice(
     let chosen = due_after(landed_at, NoticeCadence::M55);
     let default = due_after(landed_at, NoticeCadence::M15);
     // Step the shared clock a minute at a time past the default's due time, then past the
-    // chosen one, letting Central's alarm run at each mark.
+    // chosen one, until Central has recorded this Mac's Delivered receipt.
     let mut mark = (landed_at.timestamp() / 60 + 1) * 60;
     let mut at_default = None;
+    let mut events = Vec::new();
     while mark <= chosen.timestamp() + MARKS_PAST_DUE * 60 {
-        move_clock(
-            &stack.clock,
-            stack
-                .clock
-                .wall_deadline(SyncTime::from_unix_millis(mark * 1_000)),
-        );
-        for _ in 0..2_000 {
-            tokio::task::yield_now().await;
+        step_to(&stack, mark).await;
+        while let Ok(event) = stack.mac.events.try_recv() {
+            events.push(event);
         }
         if mark == default.timestamp() + 60 {
-            at_default = Some(queued_notices(&stack).await);
+            at_default = Some(central_notices(&stack).await);
+        }
+        let delivered = central_notices(&stack)
+            .await
+            .iter()
+            .any(|notice| notice.state == "delivered");
+        if delivered && !handed.lock().unwrap().is_empty() {
+            break;
         }
         mark += 60;
     }
-    let queued = queued_notices(&stack).await;
+    let notices = central_notices(&stack).await;
+    let handed = handed.lock().unwrap().clone();
+    let unfinished_on_this_mac = stack
+        .mac_inbox()
+        .await
+        .scan_board_notice_handoffs()
+        .await
+        .unwrap();
     let author_actor = stack
         .read_central(ACTORS)
         .await
@@ -161,11 +256,39 @@ async fn a_session_s_cadence_survives_a_link_restart_and_times_its_board_notice(
         Some(vec![]),
         "a notice was written at {default}"
     );
-    // One board notice for the author, written exactly at the chosen cadence's due time.
+    // One board notice for the author, written at the chosen cadence's due time and delivered:
+    // Central recorded this Mac's Delivered receipt.
     assert_eq!(
-        queued,
-        [(author_actor, chosen)],
-        "Central's board notice for the author (the default would be due {default})"
+        notices,
+        [CentralNotice {
+            recipient: author_actor,
+            written_at: chosen,
+            state: "delivered".to_owned(),
+        }],
+        "the default cadence would be due {default}"
+    );
+    // This Mac handed it once to the ready author session, after it was written.
+    let [notice] = handed.as_slice() else {
+        panic!("the ready session was not handed exactly one notice: {handed:?}; {events:?}");
+    };
+    assert_eq!(notice.session, AUTHOR);
+    assert!(notice.taken_at >= chosen, "handed at {}", notice.taken_at);
+    assert_eq!(
+        notice.text,
+        format!(
+            "You have 2 new board changes in workspace {workspace}. Read them with inbox_fetch."
+        ),
+        "the neighbour's join and post"
+    );
+    assert!(
+        unfinished_on_this_mac.corrupt_rows.is_empty() && unfinished_on_this_mac.healthy.is_empty(),
+        "the handed notice is finished on this Mac: {unfinished_on_this_mac:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, CustodyTaskEvent::Failed(_))),
+        "{events:?}"
     );
     stack.close().await;
 }

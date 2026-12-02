@@ -33,9 +33,11 @@ use collaboration_service::{
 use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 use runtime_primitives::SyncTime;
 use switchboard_central_link::DialAddress;
+use switchboard_machine_core_store::{InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalStore};
 use switchboard_message_custody::{
     custody_task::CustodyTaskEvent,
     flush_clock::{FlushJitter, MachineFlushJitter, wake_for_mark},
+    handover_notice::ManagedNoticePort,
     outbox_dispatch::FlushReport,
 };
 use switchboard_message_system::{
@@ -88,6 +90,10 @@ pub(super) struct JoinedBoardStack {
     anchor: WelcomeClockAnchor,
     application: collaboration_service::CollaborationApplication,
     directory: tempfile::TempDir,
+    /// The fixture Mac's own root, holding its machine-local store.
+    mac_root: std::path::PathBuf,
+    /// The enrollment Central granted this Mac, for fresh bearers.
+    enrollment: String,
 }
 
 /// A request ID unique to `case` and `index`, so cases never share a write.
@@ -150,9 +156,19 @@ impl JoinedBoardStack {
     /// Starts the stack for `case` and sets up its board; its thread is created through the
     /// `thread_create` tool.
     pub(super) async fn start(case: u8) -> Self {
+        Self::start_with_notice_port(case, |_| None).await
+    }
+
+    /// Starts the stack for `case` with the managed session writer `notice_port` builds over the
+    /// stack's clock, so the notices this Mac keeps are handed to a ready session.
+    pub(super) async fn start_with_notice_port(
+        case: u8,
+        notice_port: impl FnOnce(Arc<ManualClock>) -> Option<Arc<dyn ManagedNoticePort>>,
+    ) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
         let central = start_machine_link_fixture(clock.clone()).await.unwrap();
         let approval = request(case, 0).to_string();
+        let granted = std::sync::OnceLock::new();
         let enrolled = EnrolledFixtureMac::enroll(
             central.root_path(),
             AUTHOR,
@@ -160,11 +176,13 @@ impl JoinedBoardStack {
             central.organization_id.as_str().parse().unwrap(),
             |machine_id| {
                 let central = &central;
+                let granted = &granted;
                 async move {
                     let (enrollment, bearer) = central
                         .grant_machine(machine_id.as_str(), &approval)
                         .await
                         .unwrap();
+                    granted.set(enrollment.clone()).unwrap();
                     (
                         enrollment.parse().unwrap(),
                         switchboard_machine_enrollment::SecretValue::new(bearer).unwrap(),
@@ -173,6 +191,7 @@ impl JoinedBoardStack {
             },
         )
         .await;
+        let enrollment = granted.into_inner().unwrap();
         let link = central
             .url(central.organization_id.as_str())
             .replacen("http://", "ws://", 1);
@@ -181,9 +200,10 @@ impl JoinedBoardStack {
                 DialAddress::test_loopback(&link).unwrap(),
                 clock.clone(),
                 Arc::new(KnownRecipient(session(AUTHOR))),
-                None,
+                notice_port(clock.clone()),
             )
             .await;
+        let mac_root = enrolled.root().to_owned();
         let anchor = WelcomeClockAnchor {
             central_time: clock.utc_now(),
             observed_at: clock.monotonic_now(),
@@ -243,7 +263,36 @@ impl JoinedBoardStack {
             anchor,
             application,
             directory,
+            mac_root,
+            enrollment,
         }
+    }
+
+    /// Renews this Mac's bearer with a fresh grant from Central at the current time, as
+    /// sign-in would, so a journey that runs past the bearer's lifetime keeps its link.
+    pub(super) async fn renew_mac_credential(&self) {
+        let Some(central) = self.central.as_ref() else {
+            panic!("Central was stopped");
+        };
+        let bearer = central
+            .grant_machine_token(
+                &self.author.address().machine_id.to_string(),
+                &self.enrollment,
+            )
+            .await
+            .unwrap();
+        self.mac
+            .refresh
+            .renew(switchboard_machine_enrollment::SecretValue::new(bearer).unwrap());
+    }
+
+    /// This Mac's machine-local store, where its inbox keeps what Central offered.
+    pub(super) async fn mac_inbox(&self) -> InboxStore {
+        InboxStore::new(
+            MachineLocalStore::open(&self.mac_root.join(MACHINE_LOCAL_DATABASE))
+                .await
+                .unwrap(),
+        )
     }
 
     /// Reads Central's own organization store, for evidence no tool returns.
