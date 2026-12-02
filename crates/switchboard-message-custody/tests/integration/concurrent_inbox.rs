@@ -37,6 +37,7 @@ use workspace_model::{
 
 use super::{
     batch_replay::{NoFlushJitter, ScriptedBatchLane, new_admission},
+    board_notice_fixtures::board_notice_body,
     inbox_custody::{direct_offer, recipient_session},
     outbox_timing::{manual_clock, open_outbox, thread_post},
 };
@@ -200,7 +201,7 @@ async fn an_offline_intake_retry_does_not_delay_receipts_on_a_backwards_welcome(
     let owed = MessageRecord::queued_central(
         "019f0000-0000-7000-8000-000000000b31".parse().unwrap(),
         session.clone(),
-        MessageBody::Notice { items: Vec::new() },
+        board_notice_body(),
         Timestamp::from_timestamp_millis(LOCAL_MARK_MS - 20_000).unwrap(),
     );
     inbox_store

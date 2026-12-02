@@ -2,6 +2,7 @@
 //! the same name and decodes the one typed output, whether the tool answered or refused.
 use collaboration_protocol::McpEndpoint;
 use serde::Serialize;
+use switchboard_coordination_ports::notice_tools::NoticeCadenceSetArguments;
 use switchboard_workspace_ports::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
 use switchboard_workspace_ports::link_tool_result::LinkToolOutput;
 use switchboard_workspace_ports::outgoing_write_tools::RequestStatusArguments;
@@ -265,10 +266,31 @@ impl CollaborationClient {
         self.link_call("workspace_list", &arguments).await
     }
 
-    /// Calls one Central-backed tool on the workspace endpoint. Its tool errors carry the same typed output, so both a
-    /// success and a refusal decode into it.
+    /// Sets how often Central writes board notices into the calling session, at once, on the
+    /// coordination endpoint; a refusal arrives as the same typed output.
+    pub async fn notice_cadence_set(
+        &self,
+        arguments: NoticeCadenceSetArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call_on(McpEndpoint::Coordination, "notice_cadence_set", &arguments)
+            .await
+    }
+
+    /// Calls one Central-backed tool on the workspace endpoint.
     async fn link_call<Args: Serialize>(
         &self,
+        tool: &str,
+        arguments: &Args,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call_on(McpEndpoint::Workspace, tool, arguments)
+            .await
+    }
+
+    /// Calls one Central-backed tool on the endpoint that serves it. Its tool errors carry the
+    /// same typed output, so both a success and a refusal decode into it.
+    async fn link_call_on<Args: Serialize>(
+        &self,
+        endpoint: McpEndpoint,
         tool: &str,
         arguments: &Args,
     ) -> Result<LinkToolOutput, ClientError> {
@@ -276,12 +298,7 @@ impl CollaborationClient {
             .map_err(|_| ClientError::InvalidRequest("invalid Central tool arguments"))?;
         match self
             .connection
-            .answer_with_timeout(
-                McpEndpoint::Workspace,
-                tool,
-                arguments,
-                DEFAULT_CALL_TIMEOUT,
-            )
+            .answer_with_timeout(endpoint, tool, arguments, DEFAULT_CALL_TIMEOUT)
             .await?
         {
             ToolAnswer::Success(value) => serde_json::from_value(value)

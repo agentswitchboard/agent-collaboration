@@ -35,6 +35,9 @@ pub fn command_help() -> String {
         collaboration_client::switchboard_coordination_ports::message_tools::MESSAGE_CLI_HELP,
     );
     help.push_str(
+        collaboration_client::switchboard_coordination_ports::notice_tools::NOTICE_CLI_HELP,
+    );
+    help.push_str(
         collaboration_client::switchboard_workspace_ports::workspace_tools::WORKSPACE_CLI_HELP,
     );
     help
@@ -57,6 +60,7 @@ mod link_command;
 mod link_command_groups;
 mod link_command_runner;
 mod list_page_arguments;
+mod notice_commands;
 mod post_commands;
 mod project_commands;
 mod request_commands;

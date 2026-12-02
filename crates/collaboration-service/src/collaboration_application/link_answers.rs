@@ -3,12 +3,13 @@
 //! Every non-success answer names the state and a valid next step (R10). Each match is
 //! exhaustive, so a new Central or Router variant fails to compile until it is worded here.
 use central_tool_port::{
-    CentralMailResult, ChangePosition, InvalidRequestReason, ItemRef, LinkRefusal,
-    MessageCallerRefusal, MessageFrontRefusal, RemovedField, ReplyPayload, WorkspaceAnswer,
-    WorkspaceReply, WorkspaceResult,
+    CentralMailAnswer, CentralMailResult, ChangePosition, InvalidRequestReason, ItemRef,
+    LinkRefusal, MessageCallerRefusal, MessageFrontRefusal, RemovedField, ReplyPayload,
+    WorkspaceAnswer, WorkspaceReply, WorkspaceResult,
 };
 use item_wording::{inbox_text, item_view_text, marked_text, page_text};
 use outgoing_wording::{own_pending_posts_text, request_status_text};
+use switchboard_coordination_ports::notice_tools::notice_cadence_words;
 use switchboard_workspace_ports::link_tool_result::{LinkToolOutput, LinkToolResult};
 use switchboard_workspace_ports::outgoing_write_tools::OwnPendingPosts;
 use workspace_refusal_wording::{mail_refusal, workspace_refusal};
@@ -81,6 +82,7 @@ fn link_tool_text(result: &LinkToolResult) -> String {
                 undecided => workspace_result_wording(undecided)
                     .map_or_else(done, |wording| wording.sentence()),
             },
+            ReplyPayload::Mail(CentralMailResult::Done(answer)) => mail_answer_text(answer),
             ReplyPayload::Mail(result) => {
                 mail_result_wording(result).map_or_else(done, |wording| wording.sentence())
             }
@@ -135,6 +137,22 @@ fn workspace_answer_text(answer: &WorkspaceAnswer) -> String {
         | WorkspaceAnswer::WorkspaceUpdated { .. }
         | WorkspaceAnswer::References { .. }
         | WorkspaceAnswer::Links { .. } => done(),
+    }
+}
+
+/// The text of a done mail answer. Every variant is listed, so a new one fails to compile until
+/// it is worded; answers whose tools have not landed keep the generic line.
+fn mail_answer_text(answer: &CentralMailAnswer) -> String {
+    match answer {
+        CentralMailAnswer::NoticeCadenceSet { cadence } => {
+            let (name, interval) = notice_cadence_words(*cadence);
+            format!("Notice cadence set: {name}. Central writes your board notices {interval}.")
+        }
+        CentralMailAnswer::Queued { .. }
+        | CentralMailAnswer::WakeSet { .. }
+        | CentralMailAnswer::WakeCancelled { .. }
+        | CentralMailAnswer::AutomationSet { .. }
+        | CentralMailAnswer::AutomationDisabled { .. } => done(),
     }
 }
 

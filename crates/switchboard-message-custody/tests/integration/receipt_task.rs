@@ -10,10 +10,7 @@ use switchboard_message_custody::{
     receipt_delivery::ReceiptFrameOutcome,
 };
 use tokio::sync::mpsc;
-use workspace_model::{
-    Timestamp,
-    central_mail::{MessageBody, MessageRecord},
-};
+use workspace_model::{Timestamp, central_mail::MessageRecord};
 
 use super::{batch_limits::limits_fixture, batch_replay::new_admission, custody_task::ObserveTask};
 
@@ -32,7 +29,7 @@ async fn collecting_an_old_receipt_does_not_consume_the_replacement_mark() {
         let note = MessageRecord::queued_central(
             id.parse().unwrap(),
             session.clone(),
-            MessageBody::Notice { items: Vec::new() },
+            super::board_notice_fixtures::board_notice_body(),
             arrival,
         );
         observer

@@ -1,5 +1,6 @@
 //! What every Central-backed tool's MCP test shares: one admitted caller, a served API over a
-//! scripted port, and the two rules each tool must keep.
+//! scripted port, and the two rules each tool must keep. The coordination endpoint's
+//! board-notice tool shares the caller, the served API and the input helpers.
 use std::{
     future::{Future, ready},
     pin::Pin,
@@ -20,7 +21,7 @@ use crate::api_test_harness::{ServedApi, api_config, test_identity};
 
 pub(super) const MACHINE: &str = "019a0000-0000-7000-8000-000000000061";
 pub(super) const WORKSPACE: &str = "019a0000-0000-7000-8000-000000000062";
-pub(super) const READER: &str = "reader";
+pub(in crate::mcp_server) const READER: &str = "reader";
 
 struct OneKnownSession;
 
@@ -49,7 +50,7 @@ pub(super) fn answered(result: &Value) -> Result<CentralSubmission, LinkRefusal>
     Ok(central_answer(result))
 }
 
-pub(super) fn text_of(result: &rmcp::model::CallToolResult) -> String {
+pub(in crate::mcp_server) fn text_of(result: &rmcp::model::CallToolResult) -> String {
     result
         .content
         .first()
@@ -58,7 +59,7 @@ pub(super) fn text_of(result: &rmcp::model::CallToolResult) -> String {
         .unwrap_or_default()
 }
 
-pub(super) fn admitted_reader() -> SessionRef {
+pub(in crate::mcp_server) fn admitted_reader() -> SessionRef {
     SessionRef {
         machine_id: MACHINE.parse().unwrap(),
         session_id: READER.parse().unwrap(),
@@ -66,7 +67,7 @@ pub(super) fn admitted_reader() -> SessionRef {
 }
 
 /// Serves the collaboration API with the link family over `port`.
-pub(super) async fn serve(
+pub(in crate::mcp_server) async fn serve(
     port: Arc<FakeCentralToolPort>,
     directory: &std::path::Path,
 ) -> ServedApi {
@@ -88,7 +89,7 @@ pub(super) async fn serve(
 }
 
 /// `args` with `name` set to `value`.
-pub(super) fn with(args: &Value, name: &str, value: Value) -> Value {
+pub(in crate::mcp_server) fn with(args: &Value, name: &str, value: Value) -> Value {
     let mut input = args.clone();
     input
         .as_object_mut()
@@ -98,7 +99,7 @@ pub(super) fn with(args: &Value, name: &str, value: Value) -> Value {
 }
 
 /// `args` without `name`.
-pub(super) fn without(args: &Value, name: &str) -> Value {
+pub(in crate::mcp_server) fn without(args: &Value, name: &str) -> Value {
     let mut input = args.clone();
     input.as_object_mut().unwrap().remove(name);
     input

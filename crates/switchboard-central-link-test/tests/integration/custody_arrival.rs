@@ -296,8 +296,8 @@ async fn custody_stop_waits_for_an_in_progress_inbox_commit() {
     use std::{future::poll_fn, pin::pin, task::Poll};
     use switchboard_machine_core_store::InboxDecision;
     use workspace_model::{
-        ResolvedSender,
-        central_mail::{MessageBody, MessageRecord},
+        ChangeEvent, ChangePosition, ItemRef, ResolvedSender,
+        central_mail::{MessageBody, MessageRecord, NoticeItem},
     };
 
     let clock = Arc::new(ManualClock::new("2030-03-17T17:46:40Z".parse().unwrap()));
@@ -336,7 +336,18 @@ async fn custody_stop_waits_for_an_in_progress_inbox_commit() {
     let record = MessageRecord::queued_central(
         message.clone(),
         session,
-        MessageBody::Notice { items: Vec::new() },
+        // A board notice names at least one change; an empty one is refused on arrival.
+        MessageBody::Notice {
+            items: vec![NoticeItem {
+                workspace_id: "019f0000-0000-7000-8000-0000000000e1".parse().unwrap(),
+                thread_id: None,
+                change_id: "019f0000-0000-7000-8001-000000000001".parse().unwrap(),
+                position: ChangePosition::try_from(1).unwrap(),
+                item: ItemRef::Post("019f0000-0000-7000-8002-000000000001".parse().unwrap()),
+                actor: "019f0000-0000-7000-8000-0000000000e2".parse().unwrap(),
+                event: ChangeEvent::Posted,
+            }],
+        },
         clock.utc_now(),
     );
     let admitted = journey.lane.watch_admitted().borrow().clone().unwrap();

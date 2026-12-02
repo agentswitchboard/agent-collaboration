@@ -5,7 +5,12 @@
     clippy::panic,
     reason = "fixture literals are valid and a journey stops at the first broken precondition"
 )]
-use std::{future::Future, pin::Pin, time::Duration};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use switchboard_coordination_ports::message_tools::SessionId;
 use switchboard_link_lease::DiscoverySource;
@@ -46,6 +51,53 @@ impl RefreshSource for FixtureRefresh {
     async fn refresh(&self, _: &RefreshCredential) -> RefreshAnswer {
         RefreshAnswer::Rotated(TokenGrant {
             access_token: self.bearer.clone(),
+            expires_in: Duration::from_secs(600),
+            credential: RefreshCredential {
+                enrollment_id: self.enrollment_id,
+                refresh_token: SecretValue::new("fixture-rotated-refresh".to_owned())
+                    .expect("fixture refresh token"),
+            },
+        })
+    }
+}
+
+/// Rotates every refresh to the bearer most recently granted this enrollment. A journey that
+/// runs past the bearer's lifetime renews it with a fresh grant from Central, as sign-in would.
+#[derive(Clone)]
+pub struct RenewableFixtureRefresh {
+    enrollment_id: EnrollmentId,
+    bearer: Arc<Mutex<SecretValue>>,
+}
+
+impl RenewableFixtureRefresh {
+    #[must_use]
+    pub fn new(enrollment_id: EnrollmentId, bearer: SecretValue) -> Self {
+        Self {
+            enrollment_id,
+            bearer: Arc::new(Mutex::new(bearer)),
+        }
+    }
+
+    /// The bearer every later refresh rotates to.
+    pub fn renew(&self, bearer: SecretValue) {
+        *self
+            .bearer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = bearer;
+    }
+
+    fn current(&self) -> SecretValue {
+        self.bearer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl RefreshSource for RenewableFixtureRefresh {
+    async fn refresh(&self, _: &RefreshCredential) -> RefreshAnswer {
+        RefreshAnswer::Rotated(TokenGrant {
+            access_token: self.current(),
             expires_in: Duration::from_secs(600),
             credential: RefreshCredential {
                 enrollment_id: self.enrollment_id,

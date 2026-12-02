@@ -27,8 +27,7 @@ use switchboard_message_custody::{
 };
 use workspace_ids::{MachineId, RequestId};
 use workspace_model::{
-    Caller, ItemRef, WorkspaceAnswer, WorkspaceReply, WorkspaceResult,
-    central_mail::{MessageBody, MessageRecord},
+    Caller, ItemRef, WorkspaceAnswer, WorkspaceReply, WorkspaceResult, central_mail::MessageRecord,
 };
 
 use super::{
@@ -150,7 +149,7 @@ impl WorkerFaultCampaign {
         let note = MessageRecord::queued_central(
             "019f0000-0000-7000-8000-000000000191".parse().unwrap(),
             recipient,
-            MessageBody::Notice { items: Vec::new() },
+            super::board_notice_fixtures::board_notice_body(),
             arrival,
         );
         let path = fixture.root.path().join("machine_local.sqlite");

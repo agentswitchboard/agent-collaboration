@@ -309,7 +309,7 @@ impl CollaborationMcpServer {
 }
 
 /// Runs the tool on decoded input, or words the decoding refusal, then converts the answer.
-async fn answer<Arguments, Call, Answer>(
+pub(super) async fn answer<Arguments, Call, Answer>(
     input: DecodedLinkInput<Arguments>,
     call: Call,
 ) -> CallToolResult
@@ -339,7 +339,7 @@ fn link_tool_call_result(output: &LinkToolOutput) -> CallToolResult {
 
 /// Advertises the arguments' exact schema, and refuses an old input by name instead of as an
 /// unknown field.
-struct DecodedLinkInput<Arguments>(Result<Arguments, LinkRefusal>);
+pub(super) struct DecodedLinkInput<Arguments>(Result<Arguments, LinkRefusal>);
 
 impl<Arguments: LinkToolArguments> schemars::JsonSchema for DecodedLinkInput<Arguments> {
     fn schema_name() -> std::borrow::Cow<'static, str> {
@@ -379,7 +379,7 @@ mod outgoing_tests;
 mod show_tests;
 #[cfg(test)]
 #[path = "link_tools_test_fixture.rs"]
-mod test_fixture;
+pub(super) mod test_fixture;
 #[cfg(test)]
 #[path = "link_tools_test.rs"]
 mod tests;
