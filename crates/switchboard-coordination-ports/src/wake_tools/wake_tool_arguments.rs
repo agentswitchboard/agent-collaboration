@@ -23,7 +23,7 @@ pub struct WakeSendArguments {
     pub operation_id: Option<OperationId>,
     pub target: SessionRef,
     /// On the UTC 5-minute grid (300 seconds); off-grid is refused, never rounded.
-    #[schemars(extend("x-gridSeconds" = 300, "x-maxLifetimeSeconds" = 604_800))]
+    #[schemars(extend("x-gridSeconds" = 300, "x-maxDueHorizonSeconds" = 604_800))]
     pub timing: TimingRule,
     /// Required. A repeating wake ends at most 7 days after creation; use schedules for longer.
     #[schemars(with = "ExpiryRuleSchema")]

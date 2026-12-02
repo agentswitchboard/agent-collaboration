@@ -127,6 +127,27 @@ impl WakeListFilter {
     }
 }
 
+/// The page a list asked for: at most `limit` items, after the cursor it continues from.
+/// Echoed in the reply's subject and in the page itself, so a first page is never taken for a
+/// continuation, one continuation for another, or a page longer than the caller asked for.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "of",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum WakeListPage {
+    Wakes {
+        limit: WakePageLimit,
+        after_wake_id: Option<WakeId>,
+    },
+    Deliveries {
+        limit: WakePageLimit,
+        after_delivery_id: Option<DeliveryId>,
+    },
+}
+
 /// One wake request as it crosses to Central: the proven caller and the operation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -152,7 +173,7 @@ pub enum WakeOperation {
         /// Due times sit on the UTC 5-minute grid (300 seconds): `at` is a 5-minute mark,
         /// `seconds` a positive multiple of 300, cron selects only 5-minute marks. Off-grid
         /// timing is refused, never rounded. A one-shot is due within 7 days.
-        #[schemars(extend("x-gridSeconds" = 300, "x-maxLifetimeSeconds" = 604_800))]
+        #[schemars(extend("x-gridSeconds" = 300, "x-maxDueHorizonSeconds" = 604_800))]
         timing: TimingRule,
         /// Required. A repeating wake names its end, at most 7 days (604800 seconds) after
         /// creation; longer-lived work uses schedules.
@@ -263,7 +284,8 @@ impl WakeOperationKind {
 }
 
 /// What one wake request is about. Central echoes it whole in the reply, so the link refuses
-/// an answer that belongs to another request, or a list page outside the filters asked for.
+/// an answer that belongs to another request, or a list page outside the filters or the page
+/// asked for.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WakeRequestSubject {
@@ -273,6 +295,8 @@ pub struct WakeRequestSubject {
     pub delivery_id: Option<DeliveryId>,
     /// A list's filters; present exactly on a list.
     pub list_filter: Option<WakeListFilter>,
+    /// The page a list or a delivery list asked for; present exactly on those two.
+    pub page: Option<WakeListPage>,
 }
 
 impl WakeOperation {
@@ -374,6 +398,38 @@ impl WakeOperation {
         }
     }
 
+    /// The page a list or a delivery list asked for; `None` for every other operation.
+    #[must_use]
+    pub fn page(&self) -> Option<WakeListPage> {
+        match self {
+            Self::List {
+                limit,
+                after_wake_id,
+                ..
+            } => Some(WakeListPage::Wakes {
+                limit: *limit,
+                after_wake_id: after_wake_id.clone(),
+            }),
+            Self::DeliveryList {
+                limit,
+                after_delivery_id,
+                ..
+            } => Some(WakeListPage::Deliveries {
+                limit: *limit,
+                after_delivery_id: after_delivery_id.clone(),
+            }),
+            Self::Send { .. }
+            | Self::Show { .. }
+            | Self::Cancel { .. }
+            | Self::Pause { .. }
+            | Self::Resume { .. }
+            | Self::DeliveryShow { .. }
+            | Self::DeliveryReconcile { .. }
+            | Self::DeliveryDiscard { .. }
+            | Self::OperationShow { .. } => None,
+        }
+    }
+
     #[must_use]
     pub fn subject(&self) -> WakeRequestSubject {
         WakeRequestSubject {
@@ -382,6 +438,7 @@ impl WakeOperation {
             wake_id: self.wake_id().cloned(),
             delivery_id: self.delivery_id().cloned(),
             list_filter: self.list_filter(),
+            page: self.page(),
         }
     }
 }

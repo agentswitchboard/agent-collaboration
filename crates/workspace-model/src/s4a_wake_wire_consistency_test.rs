@@ -1,11 +1,13 @@
 //! A decoded wake request, answer or error never holds a contradiction: no extra field on a
 //! field-less expiry or a reconcile answer, no error that drops an identity its request
-//! named, no error whose `whatChanged` or `nextAction` disagrees with its class, no invalid
+//! named, no error whose `whatChanged` or `nextAction` disagrees with its class or that says
+//! to show an operation it does not name, no invalid
 //! field outside the closed list, and no reconcile answer whose state is one its evidence
 //! cannot leave (while a queued retry stays reportable).
 use super::{
-    DeliveryEvidence, WakeAnswer, WakeChangeExtent, WakeDeliveryState, WakeErrorClass,
-    WakeErrorCode, WakeErrorStage, WakeNextAction, WakeOperation, WakeOperationError,
+    DeliveryEvidence, NextActionMismatch, WakeAnswer, WakeChangeExtent, WakeDeliveryState,
+    WakeErrorClass, WakeErrorCode, WakeErrorStage, WakeNextAction, WakeOperation,
+    WakeOperationError,
 };
 use serde_json::{Value, json};
 
@@ -328,6 +330,60 @@ fn an_error_decodes_only_with_a_next_action_its_class_allows() {
             )
             .is_err(),
             "an uncertain error that says {blind:?} cannot be built"
+        );
+    }
+}
+
+#[test]
+fn an_error_sends_the_caller_to_show_an_operation_only_when_it_names_one() {
+    // Arrange: a wait and a read record no operation; a decoded error may omit its id.
+    let wake_id: workspace_ids::WakeId = serde_json::from_value(json!(WAKE)).unwrap();
+    let list = operation(json!({"kind": "list"}));
+    let cancel = operation(json!({"kind": "cancel", "operationId": OPERATION, "wakeId": WAKE}));
+    let named = error_wire(json!({"kind": "uncertain"}), "unknown", "showOperation");
+    let mut null_id = named.clone();
+    null_id["operationId"] = Value::Null;
+    let mut absent_id = named.clone();
+    absent_id.as_object_mut().unwrap().remove("operationId");
+    let build = |about: &WakeOperation, class: WakeErrorClass| {
+        WakeOperationError::about(
+            about,
+            WakeErrorCode::OutcomeUnknown,
+            WakeErrorStage::Link,
+            class,
+            WakeNextAction::ShowOperation,
+        )
+    };
+    let build_wait = |class: WakeErrorClass| {
+        WakeOperationError::about_wait(
+            &wake_id,
+            WakeErrorCode::OutcomeUnknown,
+            WakeErrorStage::Link,
+            class,
+            WakeNextAction::ShowOperation,
+        )
+    };
+
+    // Act
+    let uncertain_wait = build_wait(WakeErrorClass::Uncertain {});
+    let conflicted_wait = build_wait(WakeErrorClass::OperationConflict {});
+    let conflicted_list = build(&list, WakeErrorClass::OperationConflict {});
+    let uncertain_cancel = build(&cancel, WakeErrorClass::Uncertain {});
+
+    // Assert: a wait or a read never says to show an operation, in either constructor or on
+    // the wire; a write that names its operation does.
+    assert_eq!(uncertain_wait, Err(NextActionMismatch::NoOperationToShow));
+    assert_eq!(conflicted_wait, Err(NextActionMismatch::NoOperationToShow));
+    assert_eq!(conflicted_list, Err(NextActionMismatch::NoOperationToShow));
+    assert!(uncertain_cancel.is_ok());
+    assert!(serde_json::from_value::<WakeOperationError>(named).is_ok());
+    for unnamed in [null_id, absent_id] {
+        let refused = serde_json::from_value::<WakeOperationError>(unnamed.clone());
+        assert!(
+            refused.as_ref().is_err_and(|error| error
+                .to_string()
+                .contains("shows an operation the error does not name")),
+            "{unnamed}: {refused:?}"
         );
     }
 }

@@ -104,7 +104,11 @@ fn argument_schemas_generate_with_their_required_fields_and_closed_objects() {
     assert_eq!(send.as_value()["additionalProperties"], json!(false));
     let send_text = serde_json::to_string(&send).unwrap();
     assert!(send_text.contains("\"x-gridSeconds\":300"));
-    assert!(send_text.contains("\"x-maxLifetimeSeconds\":604800"));
+    // Seven days bounds when a wake is due, not how long it lives: a one-shot due at seven
+    // days may end a day later.
+    let timing = &send.as_value()["properties"]["timing"];
+    assert_eq!(timing["x-maxDueHorizonSeconds"], json!(604_800));
+    assert!(timing.get("x-maxLifetimeSeconds").is_none());
 
     let cases = [
         (schemars::schema_for!(WakeShowArguments), vec!["wakeId"]),

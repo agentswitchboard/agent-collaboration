@@ -136,7 +136,14 @@ fn delivery_sequences_retry_once_fence_stale_attempts_and_keep_uncertainty(case:
             }
             DeliveryState::Discarded {
                 possibly_delivered: true,
-            } => assert_eq!(before.wake_view(), DeliveryView::Uncertain),
+            } => {
+                assert_eq!(before.wake_view(), DeliveryView::Uncertain);
+                assert_eq!(
+                    next.state.wake_view(),
+                    DeliveryView::DiscardedPossiblyDelivered,
+                    "the wake keeps that the session may have it"
+                );
+            }
             DeliveryState::Pending { .. }
             | DeliveryState::Dispatching { .. }
             | DeliveryState::Accepted { .. }

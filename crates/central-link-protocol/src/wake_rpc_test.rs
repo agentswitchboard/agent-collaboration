@@ -1,6 +1,7 @@
 //! The wake RPCs refuse, at the link boundary, any reply that does not answer the request
 //! that was sent: another request's echo, an answer of another kind or for other identities,
-//! a list page outside its filters, another wait's answer, or an error about another
+//! a list page outside its filters, another page or one beyond its limit, another wait's
+//! answer, or an error about another
 //! operation.
 use super::{
     CheckedWakeReply, FirstFireExpectation, WaitWakeFirstFireRpc, WakeCommandRpc,
@@ -146,7 +147,8 @@ fn a_read_reply_must_answer_the_read_that_was_sent() {
     let listed: WakeCommandReply = serde_json::from_value(json!({
         "subject": request.operation.subject(),
         "result": {"kind": "answered", "value": {
-            "kind": "listed", "wakes": [], "nextAfterWakeId": null,
+            "kind": "listed", "limit": 5, "afterWakeId": null, "wakes": [],
+            "nextAfterWakeId": null,
         }},
     }))
     .unwrap();
@@ -164,34 +166,84 @@ fn a_read_reply_must_answer_the_read_that_was_sent() {
     );
 }
 
+fn session(name: &str) -> Value {
+    json!({"machineId": MACHINE, "sessionId": name})
+}
+
+/// A listed wake, without its text, targeting `target`.
+fn listed_wake(wake_id: &str, target: &str) -> Value {
+    json!({
+        "wakeId": wake_id,
+        "creator": caller(),
+        "target": session(target),
+        "deliveryMode": "auto",
+        "generationGuard": null,
+        "timing": {"kind": "interval", "seconds": 900},
+        "createdAt": "2030-01-01T00:00:00Z",
+        "expiresAt": "2030-01-02T00:00:00Z",
+        "state": {"state": "active"},
+        "nextDueAt": null,
+        "firstFire": null,
+        "latestDelivery": null,
+    })
+}
+
+/// A reply to `request` carrying a listed page with the page fields it echoes.
+fn listed_reply(
+    request: &WakeCommand,
+    limit: u16,
+    after_wake_id: Option<&str>,
+    wakes: Vec<Value>,
+) -> WakeCommandReply {
+    serde_json::from_value(json!({
+        "subject": request.operation.subject(),
+        "result": {"kind": "answered", "value": {
+            "kind": "listed", "limit": limit, "afterWakeId": after_wake_id, "wakes": wakes,
+            "nextAfterWakeId": null,
+        }},
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_list_page_for_another_page_or_beyond_its_limit_never_crosses_the_link() {
+    // Arrange: a continuation after WAKE, one wake per page.
+    let request = command(json!({"kind": "list", "limit": 1, "afterWakeId": WAKE}));
+    let third = "019f0000-0000-7000-8000-000000000007";
+    let refused = Err(CorrelatedDispatchError::InvalidReply(
+        WakeReplyMismatch::AnswerDoesNotFit,
+    ));
+
+    // Act and assert: only the continuation itself, within its limit, crosses.
+    let own = listed_reply(
+        &request,
+        1,
+        Some(WAKE),
+        vec![listed_wake(OTHER_WAKE, "provider/a")],
+    );
+    assert_eq!(
+        dispatch_wake(request.clone(), own.clone()).unwrap().body,
+        own
+    );
+    let first_page = listed_reply(&request, 1, None, vec![listed_wake(WAKE, "provider/a")]);
+    assert_eq!(dispatch_wake(request.clone(), first_page), refused);
+    let oversized = listed_reply(
+        &request,
+        1,
+        Some(WAKE),
+        vec![
+            listed_wake(OTHER_WAKE, "provider/a"),
+            listed_wake(third, "provider/a"),
+        ],
+    );
+    assert_eq!(dispatch_wake(request, oversized), refused);
+}
+
 #[test]
 fn a_list_page_for_another_session_never_crosses_the_link() {
     // Arrange: a list filtered to session A, answered with session B's wake.
-    let session = |name: &str| json!({"machineId": MACHINE, "sessionId": name});
     let request = command(json!({"kind": "list", "target": session("provider/a")}));
-    let page = |target: &str| -> WakeCommandReply {
-        serde_json::from_value(json!({
-            "subject": request.operation.subject(),
-            "result": {"kind": "answered", "value": {
-                "kind": "listed", "nextAfterWakeId": null,
-                "wakes": [{
-                    "wakeId": WAKE,
-                    "creator": caller(),
-                    "target": session(target),
-                    "deliveryMode": "auto",
-                    "generationGuard": null,
-                    "timing": {"kind": "interval", "seconds": 900},
-                    "createdAt": "2030-01-01T00:00:00Z",
-                    "expiresAt": "2030-01-02T00:00:00Z",
-                    "state": {"state": "active"},
-                    "nextDueAt": null,
-                    "firstFire": null,
-                    "latestDelivery": null,
-                }],
-            }},
-        }))
-        .unwrap()
-    };
+    let page = |target: &str| listed_reply(&request, 50, None, vec![listed_wake(WAKE, target)]);
 
     // Act and assert
     assert!(dispatch_wake(request.clone(), page("provider/a")).is_ok());

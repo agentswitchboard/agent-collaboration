@@ -51,11 +51,16 @@ fn delivery(state: &str) -> Value {
 #[test]
 fn a_page_names_how_to_continue_when_central_has_more() {
     // Act
-    let more =
-        text_of(json!({"kind": "listed", "wakes": [summary()], "nextAfterWakeId": NEXT_WAKE}));
-    let last = text_of(json!({"kind": "listed", "wakes": [summary()], "nextAfterWakeId": null}));
+    let page = |next: Option<&str>| {
+        text_of(json!({
+            "kind": "listed", "limit": 50, "afterWakeId": null, "wakes": [summary()],
+            "nextAfterWakeId": next,
+        }))
+    };
+    let more = page(Some(NEXT_WAKE));
+    let last = page(None);
     let more_deliveries = text_of(json!({
-        "kind": "deliveriesListed", "wakeId": WAKE,
+        "kind": "deliveriesListed", "wakeId": WAKE, "limit": 50, "afterDeliveryId": null,
         "deliveries": [delivery("accepted")], "nextAfterDeliveryId": NEXT_DELIVERY,
     }));
 
@@ -108,6 +113,7 @@ fn a_cancel_says_what_became_of_the_latest_delivery() {
         "possiblyDelivered",
         "alreadyAccepted",
         "notDelivered",
+        "discardedPossiblyDelivered",
     ];
     let mut words = BTreeSet::new();
 
@@ -135,6 +141,21 @@ fn a_cancel_says_what_became_of_the_latest_delivery() {
         "deliveryOutcome": "alreadyAccepted",
     }));
     assert!(accepted.contains("not recalled"), "{accepted}");
+    // A discard after an uncertain hand-off is never worded as an ending without delivery.
+    let discarded = text_of(json!({
+        "kind": "cancelled", "operationId": OPERATION, "wakeId": WAKE,
+        "deliveryOutcome": "discardedPossiblyDelivered",
+    }));
+    assert!(
+        discarded.contains(
+            "discarded after an uncertain hand-off; the session may already have received it"
+        ),
+        "{discarded}"
+    );
+    assert!(
+        !discarded.contains("without reaching the session"),
+        "{discarded}"
+    );
 }
 
 #[test]
@@ -149,19 +170,64 @@ fn an_operation_lookup_says_what_central_recorded() {
         "expiresAt": "2030-01-02T00:10:00Z", "replacedWakeId": null,
     });
 
+    let cancelled = json!({
+        "kind": "cancelled", "operationId": OPERATION, "wakeId": WAKE,
+        "deliveryOutcome": "handoffInFlight",
+    });
+
     // Act
     let applied = lookup(json!({"status": "applied", "answer": created}));
+    let applied_cancel = lookup(json!({"status": "applied", "answer": cancelled}));
     let in_progress = lookup(json!({"status": "inProgress", "kind": "send"}));
-    let uncertain = lookup(json!({"status": "uncertain", "kind": "send"}));
     let missing = lookup(json!({"status": "notFound"}));
 
-    // Assert: the recorded creation names the wake it made.
-    assert!(applied.contains("was applied"), "{applied}");
+    // Assert: the recorded creation names the wake it made, as a receipt from the past that
+    // never states the delivery's status now.
     assert!(
-        applied.contains(&format!("Arranged wake {WAKE}")),
+        applied.starts_with(&format!(
+            "Recorded receipt for operation {OPERATION}: wake {WAKE} was arranged for \
+             2030-01-01T00:10:00+00:00"
+        )),
         "{applied}"
     );
+    assert!(applied.contains("current delivery status"), "{applied}");
+    assert!(!applied.contains("Nothing is delivered yet"), "{applied}");
+    assert!(
+        applied_cancel.starts_with(&format!("Recorded receipt for operation {OPERATION}, as")),
+        "{applied_cancel}"
+    );
     assert!(in_progress.contains("still being applied"), "{in_progress}");
-    assert!(uncertain.contains("cannot tell"), "{uncertain}");
     assert!(missing.contains("no record"), "{missing}");
+}
+
+#[test]
+fn an_uncertain_lookup_points_to_what_the_caller_can_show() {
+    // Arrange
+    let uncertain = |kind: &str| {
+        text_of(json!({
+            "kind": "operationShown", "operationId": OPERATION,
+            "status": {"status": "uncertain", "kind": kind},
+        }))
+    };
+
+    // Act
+    let send = uncertain("send");
+    let cancel = uncertain("cancel");
+    let discard = uncertain("deliveryDiscard");
+
+    // Assert: a lost send names no wake, so the caller lists wakes, never shows one.
+    for text in [&send, &cancel, &discard] {
+        assert!(text.contains("cannot tell"), "{text}");
+        assert!(text.contains("wake_operation_show again later"), "{text}");
+    }
+    assert!(send.contains("wake_list"), "{send}");
+    assert!(!send.contains("wake_show"), "{send}");
+    assert!(
+        cancel.contains("wake_show for the wake it named"),
+        "{cancel}"
+    );
+    assert!(
+        discard.contains("wake_delivery_show for the delivery it named"),
+        "{discard}"
+    );
 }

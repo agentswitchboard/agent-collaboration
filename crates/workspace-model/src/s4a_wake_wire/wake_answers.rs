@@ -3,12 +3,14 @@
 //! The closed wake answers (R1, R12) and first-fire answers (P7, R8). An answer reports what
 //! Central arranged or observed; none of them says a session accepted a message unless a
 //! delivery's own state says so. An answer is accepted only for the request it answers: the
-//! same kind, every identity the request named, and every listed item inside its filters.
+//! same kind, every identity the request named, the very page it asked for, and every listed
+//! item inside its filters.
 use super::schema_mirrors::FinishReasonSchema;
 use super::wake_reconciliation::DeliveryReconciliation;
 use super::wake_views::{CancelDeliveryOutcome, WakeDeliveryView, WakeSummaryView};
 use super::{
-    FirstFireCursor, OperationId, WakeOperationError, WakeOperationKind, WakeRequestSubject,
+    FirstFireCursor, OperationId, WakeListPage, WakeOperationError, WakeOperationKind,
+    WakePageLimit, WakeRequestSubject,
 };
 use crate::automation_timing::{DeliveryId, FinishReason, OccurrenceId, TimingRule};
 use crate::central_mail::MessageDelivery;
@@ -36,7 +38,8 @@ pub enum WakeOperationStatus {
     InProgress {
         kind: WakeOperationKind,
     },
-    /// Central cannot tell whether it was applied; show the wake or delivery it named.
+    /// Central cannot tell whether it was applied; show the wake or delivery it named, or,
+    /// for a send, which names no wake yet, list the wakes.
     Uncertain {
         kind: WakeOperationKind,
     },
@@ -83,8 +86,11 @@ pub enum WakeAnswer {
         /// The wake this one replaced and cancelled, when the send asked to replace.
         replaced_wake_id: Option<WakeId>,
     },
-    /// One page of wakes, without their saved text.
+    /// One page of wakes, without their saved text, echoing the page it answers: at most
+    /// `limit` wakes after `afterWakeId`.
     Listed {
+        limit: WakePageLimit,
+        after_wake_id: Option<WakeId>,
         wakes: Vec<WakeSummaryView>,
         next_after_wake_id: Option<WakeId>,
     },
@@ -108,8 +114,12 @@ pub enum WakeAnswer {
         wake_id: WakeId,
         next_due_at: Option<Timestamp>,
     },
+    /// One page of a wake's deliveries, echoing the page it answers: at most `limit`
+    /// deliveries after `afterDeliveryId`.
     DeliveriesListed {
         wake_id: WakeId,
+        limit: WakePageLimit,
+        after_delivery_id: Option<DeliveryId>,
         deliveries: Vec<WakeDeliveryView>,
         next_after_delivery_id: Option<DeliveryId>,
     },
@@ -150,20 +160,40 @@ impl WakeAnswer {
     }
 
     /// Whether this answer can answer the request the subject names: the same operation kind,
-    /// every identity the answer carries matching the request's, every listed item inside the
-    /// request's filters, and an operation lookup's status about the operation looked up.
+    /// every identity the answer carries matching the request's, a page that echoes the page
+    /// asked for and holds no more than its limit, every listed item inside the request's
+    /// filters, and an operation lookup's status about the operation looked up.
     #[must_use]
     pub fn answers(&self, subject: &WakeRequestSubject) -> bool {
         let operation = |id: &OperationId| subject.operation_id.as_ref() == Some(id);
         let wake = |id: &WakeId| subject.wake_id.as_ref() == Some(id);
         let delivery = |id: &DeliveryId| subject.delivery_id.as_ref() == Some(id);
         let kind = |expected: WakeOperationKind| subject.kind == expected;
+        let within = |limit: &WakePageLimit, count: usize| count <= usize::from(limit.get());
         match self {
             Self::Created { operation_id, .. } => {
                 kind(WakeOperationKind::Send) && operation(operation_id)
             }
-            Self::Listed { wakes, .. } => {
+            Self::Listed {
+                limit,
+                after_wake_id,
+                wakes,
+                ..
+            } => {
+                let Some(WakeListPage::Wakes {
+                    limit: asked_limit,
+                    after_wake_id: asked_after,
+                }) = &subject.page
+                else {
+                    return false;
+                };
                 kind(WakeOperationKind::List)
+                    && asked_after == after_wake_id
+                    && asked_limit == limit
+                    && within(limit, wakes.len())
+                    && wakes
+                        .iter()
+                        .all(|listed| after_wake_id.as_ref() != Some(&listed.wake_id))
                     && subject
                         .list_filter
                         .as_ref()
@@ -188,12 +218,27 @@ impl WakeAnswer {
             } => kind(WakeOperationKind::Resume) && operation(operation_id) && wake(wake_id),
             Self::DeliveriesListed {
                 wake_id,
+                limit,
+                after_delivery_id,
                 deliveries,
                 ..
             } => {
+                let Some(WakeListPage::Deliveries {
+                    limit: asked_limit,
+                    after_delivery_id: asked_after,
+                }) = &subject.page
+                else {
+                    return false;
+                };
                 kind(WakeOperationKind::DeliveryList)
                     && wake(wake_id)
-                    && deliveries.iter().all(|listed| wake(&listed.wake_id))
+                    && asked_after == after_delivery_id
+                    && asked_limit == limit
+                    && within(limit, deliveries.len())
+                    && deliveries.iter().all(|listed| {
+                        wake(&listed.wake_id)
+                            && after_delivery_id.as_ref() != Some(&listed.delivery_id)
+                    })
             }
             Self::DeliveryShown { delivery: shown } => {
                 kind(WakeOperationKind::DeliveryShow) && delivery(&shown.delivery_id)

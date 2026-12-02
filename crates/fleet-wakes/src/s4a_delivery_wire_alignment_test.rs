@@ -5,8 +5,9 @@
 //! wire together.
 use super::tests::delivery;
 use super::*;
-use crate::s4a_test_fixtures::{SequenceIds, as_session, at, context, owner, receipt};
-use crate::s4a_wake_machine::DeliveryReport;
+use crate::s4a_test_fixtures::{SequenceIds, as_session, at, context, owner, receipt, repeating};
+use crate::s4a_wake_machine::{DeliveryReport, WakeEffect, WakeEvent, WakeMachine};
+use workspace_model::automation_timing::WakeState;
 use workspace_model::s4a_wake_wire::{CancelDeliveryOutcome, DeliveryEvidence, WakeDeliveryState};
 
 const NOW: &str = "2026-12-02T10:07:00Z";
@@ -32,6 +33,7 @@ fn wire_state(view: DeliveryView) -> WakeDeliveryState {
         DeliveryView::Uncertain => WakeDeliveryState::Uncertain,
         DeliveryView::Accepted => WakeDeliveryState::Accepted,
         DeliveryView::NotDelivered => WakeDeliveryState::NotDelivered,
+        DeliveryView::DiscardedPossiblyDelivered => WakeDeliveryState::DiscardedPossiblyDelivered,
     }
 }
 
@@ -213,7 +215,8 @@ fn every_discard_keeps_whether_the_session_may_already_have_the_message() {
         );
         assert_eq!(
             wire_state(settled.state.wake_view()),
-            WakeDeliveryState::NotDelivered
+            wire,
+            "the wake learns the same: {from:?} with {event:?}"
         );
     }
 }
@@ -228,6 +231,9 @@ fn cancel_outcome(report: DeliveryReport) -> CancelDeliveryOutcome {
         DeliveryReport::Uncertain => CancelDeliveryOutcome::PossiblyDelivered,
         DeliveryReport::Accepted => CancelDeliveryOutcome::AlreadyAccepted,
         DeliveryReport::NotDelivered => CancelDeliveryOutcome::NotDelivered,
+        DeliveryReport::DiscardedPossiblyDelivered => {
+            CancelDeliveryOutcome::DiscardedPossiblyDelivered
+        }
     }
 }
 
@@ -242,6 +248,7 @@ fn every_report_a_cancel_makes_has_its_own_wire_outcome() {
         DeliveryReport::Uncertain,
         DeliveryReport::Accepted,
         DeliveryReport::NotDelivered,
+        DeliveryReport::DiscardedPossiblyDelivered,
     ];
 
     // Act
@@ -261,4 +268,64 @@ fn every_report_a_cancel_makes_has_its_own_wire_outcome() {
     unique.sort_unstable();
     unique.dedup();
     assert_eq!(unique.len(), reports.len(), "{words:?}");
+}
+
+#[test]
+fn cancelling_a_wake_whose_uncertain_delivery_was_discarded_says_the_session_may_have_it() {
+    // Arrange: a wake fired at 10:05; its delivery's hand-off result was lost, and the
+    // creator then discarded it. The driver reports the discard back to the wake.
+    let mut ids = SequenceIds(0xb00);
+    let (fired, _) = WakeMachine::transition(
+        &repeating("creator"),
+        WakeEvent::DueReached {
+            occurrence: at("2026-12-02T10:05:00Z"),
+        },
+        &mut context(at("2026-12-02T10:05:00Z"), &mut ids),
+    )
+    .unwrap();
+    let delivery_id = fired.delivery.as_ref().unwrap().delivery_id.clone();
+    let (discarded, _) = WakeDeliveryMachine::transition(
+        &delivery(DeliveryState::Uncertain {
+            attempt: 1,
+            discard_on_failure: false,
+        }),
+        DeliveryEvent::DiscardedBy(as_session("creator")),
+        &mut context(at(NOW), &mut ids),
+    )
+    .unwrap();
+    let (told, _) = WakeMachine::transition(
+        &fired,
+        WakeEvent::DeliveryChanged {
+            delivery_id,
+            view: discarded.state.wake_view(),
+        },
+        &mut context(at(NOW), &mut ids),
+    )
+    .unwrap();
+
+    // Act
+    let (cancelled, effects) = WakeMachine::transition(
+        &told,
+        WakeEvent::Cancel { by: owner() },
+        &mut context(at(NOW), &mut ids),
+    )
+    .unwrap();
+
+    // Assert: the cancel keeps the warning on the wire and stops nothing already discarded.
+    assert_eq!(cancelled.state, WakeState::Cancelled);
+    let reports: Vec<DeliveryReport> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            WakeEffect::Report(report) => Some(report.delivery),
+            WakeEffect::CreateDelivery(_)
+            | WakeEffect::StopDelivery { .. }
+            | WakeEffect::NotifyWaiters(_) => None,
+        })
+        .collect();
+    assert_eq!(reports, [DeliveryReport::DiscardedPossiblyDelivered]);
+    assert_eq!(
+        cancel_outcome(reports[0]),
+        CancelDeliveryOutcome::DiscardedPossiblyDelivered
+    );
+    assert_eq!(effects.len(), 1, "{effects:?}");
 }

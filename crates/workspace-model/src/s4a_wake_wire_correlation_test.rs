@@ -1,5 +1,6 @@
-//! An answer is taken only for the request it answers: a list page only when every wake lies
-//! inside the filters asked for, and an operation lookup only when what it reports is about
+//! An answer is taken only for the request it answers: a list page only when it is the page
+//! asked for, within its limit, and every wake lies inside the filters asked for, and an
+//! operation lookup only when what it reports is about
 //! the operation looked up. A lost creation is recovered whole from the lookup, and a list
 //! never carries a wake's saved text.
 use super::{
@@ -45,8 +46,105 @@ fn answer(wire: Value) -> WakeAnswer {
     serde_json::from_value(wire).unwrap()
 }
 
+/// A first page at the default limit.
 fn listed(wakes: Vec<Value>) -> WakeAnswer {
-    answer(json!({"kind": "listed", "wakes": wakes, "nextAfterWakeId": null}))
+    listed_page(50, None, wakes)
+}
+
+fn listed_page(limit: u16, after_wake_id: Option<&str>, wakes: Vec<Value>) -> WakeAnswer {
+    answer(json!({
+        "kind": "listed", "limit": limit, "afterWakeId": after_wake_id, "wakes": wakes,
+        "nextAfterWakeId": null,
+    }))
+}
+
+#[test]
+fn a_list_page_is_taken_only_for_the_page_asked_for() {
+    // Arrange: a first page and its continuation after WAKE, two wakes each at most.
+    let first = operation(json!({"kind": "list", "limit": 2})).subject();
+    let continuation =
+        operation(json!({"kind": "list", "limit": 2, "afterWakeId": WAKE})).subject();
+    let active = json!({"state": "active"});
+    let wake = |id: &str| summary(id, "provider/session-a", active.clone());
+    let third = "019f0000-0000-7000-8000-000000000007";
+    let fourth = "019f0000-0000-7000-8000-000000000008";
+
+    // Act and assert: each page answers only its own request.
+    assert!(listed_page(2, None, vec![wake(WAKE), wake(OTHER_WAKE)]).answers(&first));
+    assert!(listed_page(2, Some(WAKE), vec![wake(OTHER_WAKE)]).answers(&continuation));
+    assert!(
+        !listed_page(2, None, vec![wake(WAKE), wake(OTHER_WAKE)]).answers(&continuation),
+        "a first page is never taken for a continuation"
+    );
+    assert!(
+        !listed_page(2, Some(WAKE), vec![wake(OTHER_WAKE)]).answers(&first),
+        "a continuation is never taken for a first page"
+    );
+    assert!(
+        !listed_page(2, Some(OTHER_WAKE), vec![wake(third)]).answers(&continuation),
+        "a continuation after another wake is another page"
+    );
+    assert!(
+        !listed_page(3, None, vec![wake(WAKE)]).answers(&first),
+        "a page for another limit is another page"
+    );
+    assert!(
+        !listed_page(2, None, vec![wake(WAKE), wake(OTHER_WAKE), wake(third)]).answers(&first),
+        "a page longer than its limit is refused"
+    );
+    assert!(
+        !listed_page(2, Some(WAKE), vec![wake(WAKE), wake(fourth)]).answers(&continuation),
+        "a continuation never repeats the wake it continues after"
+    );
+    let mut without_page = first;
+    without_page.page = None;
+    assert!(!listed_page(2, None, vec![]).answers(&without_page));
+}
+
+#[test]
+fn a_delivery_page_is_taken_only_for_the_page_asked_for() {
+    // Arrange: a first page of WAKE's deliveries and its continuation after DELIVERY.
+    let delivery_one = "019f0000-0000-7000-8000-000000000005";
+    let delivery_two = "019f0000-0000-7000-8000-000000000009";
+    let first = operation(json!({"kind": "deliveryList", "wakeId": WAKE, "limit": 1})).subject();
+    let continuation = operation(json!({
+        "kind": "deliveryList", "wakeId": WAKE, "limit": 1, "afterDeliveryId": delivery_one,
+    }))
+    .subject();
+    let delivery = |id: &str| {
+        json!({
+            "deliveryId": id, "wakeId": WAKE, "occurrenceId": OTHER_OPERATION,
+            "coveredThroughAt": "2030-01-01T00:15:00Z", "state": "accepted",
+        })
+    };
+    let page = |limit: u16, after: Option<&str>, deliveries: Vec<Value>| {
+        answer(json!({
+            "kind": "deliveriesListed", "wakeId": WAKE, "limit": limit,
+            "afterDeliveryId": after, "deliveries": deliveries, "nextAfterDeliveryId": null,
+        }))
+    };
+
+    // Act and assert
+    assert!(page(1, None, vec![delivery(delivery_one)]).answers(&first));
+    assert!(page(1, Some(delivery_one), vec![delivery(delivery_two)]).answers(&continuation));
+    assert!(
+        !page(1, None, vec![delivery(delivery_one)]).answers(&continuation),
+        "a first page is never taken for a continuation"
+    );
+    assert!(
+        !page(
+            1,
+            None,
+            vec![delivery(delivery_one), delivery(delivery_two)]
+        )
+        .answers(&first),
+        "a page longer than its limit is refused"
+    );
+    assert!(
+        !page(1, Some(delivery_one), vec![delivery(delivery_one)]).answers(&continuation),
+        "a continuation never repeats the delivery it continues after"
+    );
+    assert!(!page(2, None, vec![]).answers(&first));
 }
 
 #[test]
@@ -80,7 +178,13 @@ fn a_list_never_carries_saved_text_and_only_show_does() {
     // Arrange
     let mut with_text = summary(WAKE, "provider/session-a", json!({"state": "active"}));
     with_text["text"] = json!(SECRET_TEXT);
-    let page = json!({"kind": "listed", "wakes": [with_text.clone()], "nextAfterWakeId": null});
+    let page = |wake: Value| {
+        json!({
+            "kind": "listed", "limit": 50, "afterWakeId": null, "wakes": [wake],
+            "nextAfterWakeId": null,
+        })
+    };
+    let without_text = summary(WAKE, "provider/session-a", json!({"state": "active"}));
     let shown = json!({
         "kind": "shown",
         "wake": summary(WAKE, "provider/session-a", json!({"state": "active"})),
@@ -88,16 +192,17 @@ fn a_list_never_carries_saved_text_and_only_show_does() {
     });
 
     // Act
-    let refused = serde_json::from_value::<WakeAnswer>(page);
-    let clean = listed(vec![summary(
-        WAKE,
-        "provider/session-a",
-        json!({"state": "active"}),
-    )]);
+    let refused = serde_json::from_value::<WakeAnswer>(page(with_text));
+    let accepted = serde_json::from_value::<WakeAnswer>(page(without_text.clone()));
+    let clean = listed(vec![without_text]);
     let decoded_show = answer(shown.clone());
 
     // Assert: a page with a text field is refused, a page carries none, and show carries it.
     assert!(refused.is_err(), "a listed wake has no text field");
+    assert!(
+        accepted.is_ok(),
+        "the same page without the text field decodes"
+    );
     assert!(!serde_json::to_string(&clean).unwrap().contains("\"text\""));
     let listed_schema = serde_json::to_value(schemars::schema_for!(super::WakeSummaryView));
     assert!(listed_schema.unwrap()["properties"].get("text").is_none());
@@ -211,6 +316,10 @@ fn a_cancel_names_what_became_of_the_latest_delivery() {
         ),
         (CancelDeliveryOutcome::AlreadyAccepted, "alreadyAccepted"),
         (CancelDeliveryOutcome::NotDelivered, "notDelivered"),
+        (
+            CancelDeliveryOutcome::DiscardedPossiblyDelivered,
+            "discardedPossiblyDelivered",
+        ),
     ];
     let cancel = operation(json!({"kind": "cancel", "operationId": OPERATION, "wakeId": WAKE}));
 

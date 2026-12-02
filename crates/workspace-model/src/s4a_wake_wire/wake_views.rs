@@ -94,4 +94,7 @@ pub enum CancelDeliveryOutcome {
     AlreadyAccepted,
     /// The latest delivery had already ended without reaching the session.
     NotDelivered,
+    /// The latest delivery was discarded after a hand-off whose result was lost: the session
+    /// may already have it.
+    DiscardedPossiblyDelivered,
 }

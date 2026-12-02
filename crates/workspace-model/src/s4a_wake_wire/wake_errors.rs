@@ -230,10 +230,35 @@ impl WakeErrorClass {
     }
 }
 
-/// An error whose next action its class does not allow, such as retrying an uncertain write.
+/// An error whose next action the caller could not take.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("the next action contradicts the error class")]
-pub struct NextActionMismatch;
+pub enum NextActionMismatch {
+    /// The class does not allow the action, such as retrying an uncertain write.
+    #[error("the next action contradicts the error class")]
+    ClassForbidsAction,
+    /// The error sends the caller to show an operation but names none: a read, and a
+    /// first-fire wait, record no operation to look up.
+    #[error("the next action shows an operation the error does not name")]
+    NoOperationToShow,
+}
+
+impl NextActionMismatch {
+    /// Whether `next_action` is a step the caller can take for an error of `class` that names
+    /// `operation_id`: one the class allows, and an operation lookup only for a named operation.
+    pub fn check(
+        class: &WakeErrorClass,
+        next_action: WakeNextAction,
+        operation_id: Option<&OperationId>,
+    ) -> Result<(), Self> {
+        if !class.allows_next_action(next_action) {
+            return Err(Self::ClassForbidsAction);
+        }
+        if next_action == WakeNextAction::ShowOperation && operation_id.is_none() {
+            return Err(Self::NoOperationToShow);
+        }
+        Ok(())
+    }
+}
 
 /// Stable machine codes; their spelling never changes once released.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -306,8 +331,8 @@ pub enum WakeNextAction {
 }
 
 /// A failed wake operation, closed and actionable (R12, U11). `whatChanged` is always the
-/// extent its class states and `nextAction` a step its class allows; a decoded or built error
-/// that says otherwise is refused.
+/// extent its class states and `nextAction` a step its class allows, `showOperation` only when
+/// it names the operation to show; a decoded or built error that says otherwise is refused.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WakeOperationError {
@@ -343,9 +368,12 @@ impl<'de> Deserialize<'de> for WakeOperationError {
                 "whatChanged contradicts the error class",
             ));
         }
-        if !fields.class.allows_next_action(fields.next_action) {
-            return Err(serde::de::Error::custom(NextActionMismatch));
-        }
+        NextActionMismatch::check(
+            &fields.class,
+            fields.next_action,
+            fields.operation_id.as_ref(),
+        )
+        .map_err(serde::de::Error::custom)?;
         Ok(Self {
             code: fields.code,
             stage: fields.stage,
@@ -368,9 +396,7 @@ impl WakeOperationError {
         class: WakeErrorClass,
         next_action: WakeNextAction,
     ) -> Result<Self, NextActionMismatch> {
-        if !class.allows_next_action(next_action) {
-            return Err(NextActionMismatch);
-        }
+        NextActionMismatch::check(&class, next_action, operation.operation_id())?;
         Ok(Self {
             code,
             stage,
@@ -383,7 +409,8 @@ impl WakeOperationError {
         })
     }
 
-    /// The error for a first-fire wait on one wake.
+    /// The error for a first-fire wait on one wake. A wait is a read and records no
+    /// operation, so it never sends the caller to show one: an uncertain wait is refused.
     pub fn about_wait(
         wake_id: &WakeId,
         code: WakeErrorCode,
@@ -391,9 +418,7 @@ impl WakeOperationError {
         class: WakeErrorClass,
         next_action: WakeNextAction,
     ) -> Result<Self, NextActionMismatch> {
-        if !class.allows_next_action(next_action) {
-            return Err(NextActionMismatch);
-        }
+        NextActionMismatch::check(&class, next_action, None)?;
         Ok(Self {
             code,
             stage,

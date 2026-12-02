@@ -13,7 +13,7 @@ use super::{
 };
 use workspace_model::s4a_wake_wire::{
     CancelDeliveryOutcome, DeliveryEvidence, FirstFireAnswer, WakeAnswer, WakeDeliveryState,
-    WakeOperationStatus,
+    WakeOperationKind, WakeOperationStatus,
 };
 
 macro_rules! wake_rules {
@@ -148,6 +148,7 @@ fn answer_text(answer: &WakeAnswer) -> String {
         WakeAnswer::Listed {
             wakes,
             next_after_wake_id,
+            ..
         } => {
             let rows = wakes
                 .iter()
@@ -243,19 +244,15 @@ fn answer_text(answer: &WakeAnswer) -> String {
         } => {
             let operation = operation_id.as_str();
             match status {
-                WakeOperationStatus::Applied { answer } => {
-                    format!(
-                        "Operation {operation} was applied. Its recorded answer:\n{}",
-                        answer_text(answer)
-                    )
-                }
+                WakeOperationStatus::Applied { answer } => recorded_receipt_text(operation, answer),
                 WakeOperationStatus::InProgress { .. } => format!(
                     "Operation {operation} is still being applied. Show it again before \
                      sending anything."
                 ),
-                WakeOperationStatus::Uncertain { .. } => format!(
-                    "Central cannot tell whether operation {operation} was applied. Show the \
-                     wake or delivery it named before sending anything."
+                WakeOperationStatus::Uncertain { kind } => format!(
+                    "Central cannot tell whether operation {operation} was applied. {} Do not \
+                     send it again until you know.",
+                    uncertain_lookup_text(*kind)
                 ),
                 WakeOperationStatus::Failed { error } => error.to_string(),
                 WakeOperationStatus::NotFound {} => {
@@ -263,6 +260,62 @@ fn answer_text(answer: &WakeAnswer) -> String {
                 }
             }
         }
+    }
+}
+
+/// An applied operation's recorded answer, worded as history: what Central answered when the
+/// operation was applied, never the current state of the wake or its deliveries.
+fn recorded_receipt_text(operation: &str, answer: &WakeAnswer) -> String {
+    match answer {
+        WakeAnswer::Created {
+            wake_id,
+            next_due_at,
+            expires_at,
+            ..
+        } => format!(
+            "Recorded receipt for operation {operation}: wake {wake_id} was arranged for {}, to \
+             end {}. Run wake_show or wake_delivery_list for current delivery status.",
+            next_due_at.to_rfc3339(),
+            expires_at.to_rfc3339()
+        ),
+        WakeAnswer::Listed { .. }
+        | WakeAnswer::Shown { .. }
+        | WakeAnswer::Cancelled { .. }
+        | WakeAnswer::Paused { .. }
+        | WakeAnswer::Resumed { .. }
+        | WakeAnswer::DeliveriesListed { .. }
+        | WakeAnswer::DeliveryShown { .. }
+        | WakeAnswer::DeliveryReconciled(_)
+        | WakeAnswer::DeliveryDiscarded { .. }
+        | WakeAnswer::OperationShown { .. } => format!(
+            "Recorded receipt for operation {operation}, as Central answered when it was \
+             applied:\n{}\nRun wake_show or wake_delivery_show for current status.",
+            answer_text(answer)
+        ),
+    }
+}
+
+/// Where to look when Central cannot tell whether a write was applied. A lost send names no
+/// wake the caller can show, so the caller lists wakes; other writes name what they changed.
+fn uncertain_lookup_text(kind: WakeOperationKind) -> &'static str {
+    match kind {
+        WakeOperationKind::Send => {
+            "Run wake_list to see whether the wake was arranged, or run wake_operation_show \
+             again later."
+        }
+        WakeOperationKind::Cancel | WakeOperationKind::Pause | WakeOperationKind::Resume => {
+            "Run wake_show for the wake it named, or run wake_operation_show again later."
+        }
+        WakeOperationKind::DeliveryReconcile | WakeOperationKind::DeliveryDiscard => {
+            "Run wake_delivery_show for the delivery it named, or run wake_operation_show again \
+             later."
+        }
+        // Reads are never recorded; Central does not report one as uncertain.
+        WakeOperationKind::List
+        | WakeOperationKind::Show
+        | WakeOperationKind::DeliveryList
+        | WakeOperationKind::DeliveryShow
+        | WakeOperationKind::OperationShow => "Run wake_operation_show again later.",
     }
 }
 
@@ -302,6 +355,10 @@ fn cancel_outcome_text(outcome: CancelDeliveryOutcome) -> &'static str {
         }
         CancelDeliveryOutcome::NotDelivered => {
             "Its latest delivery had already ended without reaching the session."
+        }
+        CancelDeliveryOutcome::DiscardedPossiblyDelivered => {
+            "Its last delivery was discarded after an uncertain hand-off; the session may \
+             already have received it. Check the session before sending it again."
         }
     }
 }
