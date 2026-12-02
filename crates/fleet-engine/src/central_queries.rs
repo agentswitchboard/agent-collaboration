@@ -1,6 +1,8 @@
 //! Checked Central alarm and timed-list rows read on the owning executor.
 use crate::DueKind;
-use central_engine_model::{DueEntry, DueListKind, DueListQuery, DueRow, InstanceKey};
+use central_engine_model::{
+    DueEntry, DueListKind, DueListQuery, DueRow, InstanceKey, MAX_ALARM_UNIX_MILLIS,
+};
 use central_storage::{CorruptReason, EngineAlarmTimes, SafeInteger, StoreFailure};
 use fleet_lent_transaction::CentralTransaction;
 use sqlx::{ColumnIndex, Database, Decode, Encode, IntoArguments, Type};
@@ -275,9 +277,9 @@ where
         .map_err(|reason| StoreFailure::Corrupt { reason })
 }
 
-/// Reads due entries in dispatch order from the Engine index. Each row naming its
-/// subject is decoded on its own, so one unreadable time marks only that row; a
-/// row without a subject still fails the list, as nothing could be charged.
+/// Reads due entries in dispatch order from the Engine index. Each row is decoded
+/// on its own: an unreadable time marks only its row, and a subject that cannot be
+/// read as text marks its row as one no record can be charged for.
 pub async fn read_timed_due_entries<CentralTransactionLender: CentralTransaction>(
     transaction: &mut CentralTransactionLender,
     query: DueListQuery,
@@ -332,36 +334,44 @@ where
     };
     // Rows are decoded one at a time: a time a store cannot hand back as a
     // portable integer (the Durable Object reads one past 2^53 as a real) marks
-    // only its own row.
+    // only its own row, and so does a subject that is not text (a blob).
     timed_due_query
         .fetch_all(transaction.executor())
         .await
         .map_err(map_due_list_read_failure)?
         .iter()
         .map(|row| {
-            let missing_subject = || StoreFailure::Corrupt {
-                reason: CorruptReason::BadValue {
-                    column: "subject_key".into(),
-                },
+            let unreadable_subject = || {
+                Ok(DueEntry::UnreadableSubject {
+                    reason: CorruptReason::BadValue {
+                        column: "subject_key".into(),
+                    },
+                })
             };
-            let (key, times) = match <StoredDueRow as sqlx::FromRow<_>>::from_row(row) {
+            let (subject, times) = match <StoredDueRow as sqlx::FromRow<_>>::from_row(row) {
                 Ok(stored) => (
-                    stored.subject_key.ok_or_else(missing_subject)?,
-                    validate_sql_safe_integer(stored.occurrence_ms, "occurrence_ms").and_then(
+                    stored.subject_key,
+                    validate_due_millis(stored.occurrence_ms, "occurrence_ms").and_then(
                         |occurrence_ms| {
-                            validate_sql_safe_integer(stored.effective_due_ms, "effective_due_ms")
+                            validate_due_millis(stored.effective_due_ms, "effective_due_ms")
                                 .map(|effective_due_ms| (occurrence_ms, effective_due_ms))
                         },
                     ),
                 ),
-                // A time column the store could not decode: the row still names
-                // its subject, which fails alone.
-                Err(error) => (
-                    sqlx::Row::try_get::<Option<String>, _>(row, "subject_key?: String")
-                        .map_err(map_due_list_read_failure)?
-                        .ok_or_else(missing_subject)?,
-                    Err(map_due_list_read_failure(error)),
-                ),
+                // Some column the store could not decode. When the subject still
+                // reads as text, the row fails alone under it; when the subject is
+                // stored but not as text (a blob), nothing can be charged for the
+                // row, and it must not fail the others.
+                Err(error) => {
+                    match sqlx::Row::try_get::<Option<String>, _>(row, "subject_key?: String") {
+                        Ok(subject) => (subject, Err(map_due_list_read_failure(error))),
+                        Err(sqlx::Error::ColumnDecode { .. }) => return unreadable_subject(),
+                        Err(subject_error) => return Err(map_due_list_read_failure(subject_error)),
+                    }
+                }
+            };
+            let Some(key) = subject else {
+                return unreadable_subject();
             };
             let key = InstanceKey(key);
             Ok(match times {
@@ -400,6 +410,22 @@ fn validate_optional_alarm_millis(
 ) -> Result<Option<i64>, StoreFailure> {
     time.map(|value| validate_sql_safe_integer(value, column))
         .transpose()
+}
+
+/// A due time Central can act on: a portable integer an alarm can be published
+/// for. The alarm query treats any other stored time as unreadable too.
+fn validate_due_millis(value: i64, column: &str) -> Result<i64, StoreFailure> {
+    validate_sql_safe_integer(value, column).and_then(|value| {
+        if (-MAX_ALARM_UNIX_MILLIS..=MAX_ALARM_UNIX_MILLIS).contains(&value) {
+            Ok(value)
+        } else {
+            Err(StoreFailure::Corrupt {
+                reason: CorruptReason::BadValue {
+                    column: column.into(),
+                },
+            })
+        }
+    })
 }
 
 fn validate_sql_safe_integer(value: i64, column: &str) -> Result<i64, StoreFailure> {

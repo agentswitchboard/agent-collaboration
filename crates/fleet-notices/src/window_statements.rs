@@ -46,8 +46,13 @@ pub(crate) fn cancellation_statements(
         ]
     };
     vec![
-        // The due entries and records of the windows about to be emptied go first,
-        // while their items still say which windows those are.
+        // Every statement that names the windows this cancellation empties runs
+        // while their items still say which windows those are, so no other window
+        // (an empty damaged one included) is ever touched. The emptied windows go
+        // before their items, so the items' reference to them is checked at the
+        // end of the transaction instead of statement by statement, and only for
+        // these statements.
+        any("PRAGMA defer_foreign_keys = ON", vec![]),
         any(
             concat!(
                 "DELETE FROM engine_due_entries WHERE work_kind=?4 AND entry_role='item' AND subject_key IN (",
@@ -65,15 +70,20 @@ pub(crate) fn cancellation_statements(
             emptied(),
         ),
         any(
-            "DELETE FROM mail_notification_window_items WHERE workspace_id=? AND thread_id=? AND (? IS NULL OR window_id IN (SELECT window_id FROM mail_notification_windows WHERE recipient_actor=?))",
+            concat!(
+                "DELETE FROM mail_notification_windows WHERE window_id IN (",
+                windows_emptied_by_cancellation!(),
+                ")"
+            ),
+            vec![text(workspace), text(thread), recipient()],
+        ),
+        // The recipient filter reads only window ids, which items keep after their
+        // window row went in the statement before.
+        any(
+            "DELETE FROM mail_notification_window_items WHERE workspace_id=? AND thread_id=? AND (? IS NULL OR window_id IN (SELECT window_id FROM mail_notification_windows WHERE recipient_actor=?) OR window_id NOT IN (SELECT window_id FROM mail_notification_windows))",
             vec![text(workspace), text(thread), recipient(), recipient()],
         ),
-        // Every window keeps a due entry while it has items, so an emptied window
-        // is one this cancellation just left without items and without its entry.
-        any(
-            "DELETE FROM mail_notification_windows WHERE (?1 IS NULL OR recipient_actor=?1) AND NOT EXISTS(SELECT 1 FROM mail_notification_window_items i WHERE i.window_id=mail_notification_windows.window_id) AND NOT EXISTS(SELECT 1 FROM engine_due_entries d WHERE d.work_kind=?2 AND d.entry_role='item' AND d.subject_key=mail_notification_windows.window_id)",
-            vec![recipient(), text(DueKind::NoticeWindow.tag())],
-        ),
+        any("PRAGMA defer_foreign_keys = OFF", vec![]),
     ]
 }
 

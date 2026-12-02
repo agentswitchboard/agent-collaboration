@@ -18,22 +18,47 @@ WITH workspace_drain_minimum(due_at_ms) AS (
 grid_kinds(work_kind) AS (
     SELECT value FROM json_each(?1)
 ),
+-- Per kind, the earliest item due time an alarm can be published for, and the
+-- earliest due time of an item whose stored time is not one (its own attempt's
+-- next try, or now when it has none; a retired one never wakes Central). Neither
+-- can be an unpublishable time, so one damaged item never stops the alarm for the
+-- others. Items whose subject is not text never wake Central.
+grid_candidates(work_kind, readable_due, unreadable_due) AS (
+    SELECT k.work_kind, (
+        SELECT d.effective_due_ms FROM engine_due_entries d
+        WHERE d.work_kind = k.work_kind AND d.entry_role = 'item'
+            AND d.effective_due_ms BETWEEN -9223372036854 AND 9223372036854
+            AND typeof(d.effective_due_ms) = 'integer'
+            AND typeof(d.subject_key) = 'text'
+        ORDER BY d.effective_due_ms, d.subject_key LIMIT 1
+    ), (
+        SELECT MIN(CASE WHEN a.uses_subject_attempt = 1 THEN a.due_at_ms ELSE 0 END)
+        FROM engine_due_entries d
+        LEFT JOIN engine_due_attempt_controls a
+            ON a.machine_kind = d.work_kind AND a.subject_key = d.subject_key
+        WHERE d.work_kind = k.work_kind AND d.entry_role = 'item'
+            AND d.effective_due_ms IS NOT NULL
+            AND typeof(d.subject_key) = 'text'
+            AND NOT (typeof(d.effective_due_ms) = 'integer'
+                AND d.effective_due_ms BETWEEN -9223372036854 AND 9223372036854)
+            AND COALESCE(a.retired, 0) = 0
+    )
+    FROM grid_kinds k
+),
 grid_minima(due_at_ms) AS (
     SELECT CASE WHEN EXISTS (
         SELECT 1 FROM engine_due_entries d
-        WHERE d.work_kind = k.work_kind
-            AND d.entry_role = 'source_control' AND d.subject_key = k.work_kind
+        WHERE d.work_kind = c.work_kind
+            AND d.entry_role = 'source_control' AND d.subject_key = c.work_kind
     ) THEN (
         SELECT effective_due_ms FROM engine_due_entries d
-        WHERE d.work_kind = k.work_kind
-            AND d.entry_role = 'source_control' AND d.subject_key = k.work_kind
-    ) ELSE (
-        SELECT effective_due_ms FROM engine_due_entries d
-        WHERE d.work_kind = k.work_kind AND d.entry_role = 'item'
-            AND d.effective_due_ms IS NOT NULL
-        ORDER BY d.effective_due_ms, d.subject_key LIMIT 1
+        WHERE d.work_kind = c.work_kind
+            AND d.entry_role = 'source_control' AND d.subject_key = c.work_kind
+    ) ELSE MIN(
+        COALESCE(c.readable_due, c.unreadable_due),
+        COALESCE(c.unreadable_due, c.readable_due)
     ) END
-    FROM grid_kinds k
+    FROM grid_candidates c
 )
 SELECT
     (SELECT MIN(due_at_ms) FROM grid_minima) AS "on_grid_due?: i64",

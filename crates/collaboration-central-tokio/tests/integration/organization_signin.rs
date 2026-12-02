@@ -24,6 +24,7 @@ mod route_boundaries;
 mod engine_admin;
 mod engine_admin_support;
 mod engine_failing_retry;
+mod engine_notice_corrupt_index;
 mod engine_notice_isolation;
 mod engine_owner_guards;
 mod engine_stateful;

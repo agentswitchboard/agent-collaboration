@@ -11,7 +11,7 @@ use central_storage::SqlValue;
 use serde_json::json;
 use workspace_model as m;
 
-const WINDOW: &str = "notice_window";
+pub(super) const WINDOW: &str = "notice_window";
 
 #[derive(Clone, Copy, Debug)]
 enum Damage {
@@ -35,15 +35,18 @@ impl Damage {
 }
 
 /// Recipient A's damaged window and recipient B's healthy one, due together.
-struct TwoRecipients {
-    thread: m::ThreadId,
-    a: m::ActorIdentityId,
-    b: m::ActorIdentityId,
-    window_a: String,
-    due: Time,
+pub(super) struct TwoRecipients {
+    pub(super) thread: m::ThreadId,
+    pub(super) a: m::ActorIdentityId,
+    pub(super) b: m::ActorIdentityId,
+    pub(super) window_a: String,
+    pub(super) due: Time,
 }
 
-async fn window_of(engine: &EngineOrg, actor: &m::ActorIdentityId) -> Option<(String, Time)> {
+pub(super) async fn window_of(
+    engine: &EngineOrg,
+    actor: &m::ActorIdentityId,
+) -> Option<(String, Time)> {
     let rows = engine
         .rows(
             "SELECT window_id,due_at FROM mail_notification_windows WHERE recipient_actor=?",
@@ -56,7 +59,8 @@ async fn window_of(engine: &EngineOrg, actor: &m::ActorIdentityId) -> Option<(St
     })
 }
 
-async fn two_recipients(engine: &EngineOrg, damage: Damage) -> TwoRecipients {
+/// Recipients A and B each with a window, both due in the same pass, undamaged.
+pub(super) async fn due_pair(engine: &EngineOrg) -> TwoRecipients {
     let thread = engine.thread().await;
     let a = engine.observer_session(&thread, "o2-recipient-a").await;
     let b = engine.observer_session(&thread, "o2-recipient-b").await;
@@ -64,49 +68,6 @@ async fn two_recipients(engine: &EngineOrg, damage: Damage) -> TwoRecipients {
     let (window_a, due) = window_of(engine, &a).await.unwrap();
     let (_, due_b) = window_of(engine, &b).await.unwrap();
     assert_eq!(due, due_b, "both windows are due in the same pass");
-    match damage {
-        Damage::DueAt => {
-            engine
-                .raw(
-                    "UPDATE mail_notification_windows SET due_at='not-a-timestamp' WHERE window_id=?",
-                    vec![text(&window_a)],
-                )
-                .await;
-        }
-        Damage::OffCadence => {
-            engine
-                .raw(
-                    "UPDATE mail_notification_windows SET due_at=? WHERE window_id=?",
-                    vec![stamp(due - minutes(5)), text(&window_a)],
-                )
-                .await;
-        }
-        Damage::Recipient => {
-            engine
-                .raw(
-                    "UPDATE mail_notification_windows SET recipient_actor='not-an-actor' WHERE window_id=?",
-                    vec![text(&window_a)],
-                )
-                .await;
-        }
-        Damage::NoItems => {
-            engine
-                .raw(
-                    "DELETE FROM mail_notification_window_items WHERE window_id=?",
-                    vec![text(&window_a)],
-                )
-                .await;
-        }
-        Damage::DueIndex => {
-            // One past the largest portable integer, which no bind can carry.
-            engine
-                .raw(
-                    "UPDATE engine_due_entries SET occurrence_ms=9007199254740992 WHERE work_kind='notice_window' AND subject_key=?",
-                    vec![text(&window_a)],
-                )
-                .await;
-        }
-    }
     TwoRecipients {
         thread,
         a,
@@ -116,7 +77,57 @@ async fn two_recipients(engine: &EngineOrg, damage: Damage) -> TwoRecipients {
     }
 }
 
-async fn notices(engine: &EngineOrg, recipient: &m::ActorIdentityId) -> i64 {
+async fn two_recipients(engine: &EngineOrg, damage: Damage) -> TwoRecipients {
+    let pair = due_pair(engine).await;
+    let window_a = &pair.window_a;
+    let due = pair.due;
+    match damage {
+        Damage::DueAt => {
+            engine
+                .raw(
+                    "UPDATE mail_notification_windows SET due_at='not-a-timestamp' WHERE window_id=?",
+                    vec![text(window_a)],
+                )
+                .await;
+        }
+        Damage::OffCadence => {
+            engine
+                .raw(
+                    "UPDATE mail_notification_windows SET due_at=? WHERE window_id=?",
+                    vec![stamp(due - minutes(5)), text(window_a)],
+                )
+                .await;
+        }
+        Damage::Recipient => {
+            engine
+                .raw(
+                    "UPDATE mail_notification_windows SET recipient_actor='not-an-actor' WHERE window_id=?",
+                    vec![text(window_a)],
+                )
+                .await;
+        }
+        Damage::NoItems => {
+            engine
+                .raw(
+                    "DELETE FROM mail_notification_window_items WHERE window_id=?",
+                    vec![text(window_a)],
+                )
+                .await;
+        }
+        Damage::DueIndex => {
+            // One past the largest portable integer, which no bind can carry.
+            engine
+                .raw(
+                    "UPDATE engine_due_entries SET occurrence_ms=9007199254740992 WHERE work_kind='notice_window' AND subject_key=?",
+                    vec![text(window_a)],
+                )
+                .await;
+        }
+    }
+    pair
+}
+
+pub(super) async fn notices(engine: &EngineOrg, recipient: &m::ActorIdentityId) -> i64 {
     engine
         .count(
             "SELECT COUNT(*) FROM mail_messages WHERE message_kind='notice' AND recipient_actor=?",
@@ -126,7 +137,7 @@ async fn notices(engine: &EngineOrg, recipient: &m::ActorIdentityId) -> i64 {
 }
 
 /// (window rows, item rows, due entries) still held for one window.
-async fn window_footprint(engine: &EngineOrg, window: &str) -> [i64; 3] {
+pub(super) async fn window_footprint(engine: &EngineOrg, window: &str) -> [i64; 3] {
     let rows = engine
         .rows(
             "SELECT (SELECT COUNT(*) FROM mail_notification_windows WHERE window_id=?1),(SELECT COUNT(*) FROM mail_notification_window_items WHERE window_id=?1),(SELECT COUNT(*) FROM engine_due_entries WHERE work_kind='notice_window' AND subject_key=?1)",
@@ -362,12 +373,12 @@ async fn discarding_a_retired_window_drops_only_that_window() {
 }
 
 /// The notice source's own record, which an unreadable due entry must never charge.
-async fn source_record(engine: &EngineOrg) -> Vec<Vec<SqlValue>> {
+pub(super) async fn source_record(engine: &EngineOrg) -> Vec<Vec<SqlValue>> {
     engine.record("engine_source", WINDOW).await
 }
 
 /// B's next window, after a post, fires at its due time.
-async fn fire_next_b(engine: &EngineOrg, pair: &TwoRecipients) {
+pub(super) async fn fire_next_b(engine: &EngineOrg, pair: &TwoRecipients) {
     engine.post(&pair.thread).await;
     let (_, due_b) = window_of(engine, &pair.b).await.unwrap();
     engine.set(due_b).await;

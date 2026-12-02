@@ -1,6 +1,7 @@
 //! A kind's due rows run one after another, each under its own attempt record
 //! (notices O2). A row whose due time cannot be read fails its own record through
-//! the same gate as any other failure of that row, and the rows after it still run.
+//! the same gate as any other failure of that row, and the rows after it still run;
+//! a row whose subject cannot be read is passed over without blocking the rest.
 use super::due_batch_execution::{OrderedRowControl, TimedDueDispatch, TimedRowOutcome};
 use super::engine_host_binding::{EngineHost, FleetEngine};
 use central_engine_model::{DueEntry, EngineTime, InstanceKey, MachineKind};
@@ -38,6 +39,10 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                         return (work, true);
                     }
                 }
+                // Nothing names this row, so no record can be charged; charging the
+                // source would hold every other subject. It is passed over and never
+                // wakes Central on its own (the alarm and due list read it last).
+                DueEntry::UnreadableSubject { .. } => {}
             }
         }
         (work, false)

@@ -20,6 +20,11 @@ pub enum DueEntry {
         key: crate::InstanceKey,
         reason: CorruptReason,
     },
+    /// The row's subject itself cannot be read (stored as a blob, say), so no
+    /// record can be charged for it. Work that runs each subject under its own
+    /// attempt record skips it and still runs every other row; it never wakes
+    /// Central on its own and is read after every readable row.
+    UnreadableSubject { reason: CorruptReason },
 }
 
 /// Every entry as a due row, or the first unreadable row's reason: for work whose
@@ -29,7 +34,9 @@ pub fn readable_due_rows(entries: Vec<DueEntry>) -> Result<Vec<DueRow>, CorruptR
         .into_iter()
         .map(|entry| match entry {
             DueEntry::Due(row) => Ok(row),
-            DueEntry::Unreadable { reason, .. } => Err(reason),
+            DueEntry::Unreadable { reason, .. } | DueEntry::UnreadableSubject { reason } => {
+                Err(reason)
+            }
         })
         .collect()
 }
