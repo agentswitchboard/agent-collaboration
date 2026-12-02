@@ -302,6 +302,16 @@
       "title": "provider session route and life",
       "removals": [
         {
+          "site": "a recorded parent routes the raise to it",
+          "file": "crates/fleet-approvals/src/actor_approval_session_facts.rs",
+          "find": "                .map_or(ApprovalRouting::Owner, |admitted_parent| {\n                    ApprovalRouting::Delegate { admitted_parent }\n                }),",
+          "replace": "                .map_or(ApprovalRouting::Owner, |_admitted_parent| ApprovalRouting::Owner),",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_session_reads::a_raise_from_a_session_with_a_recorded_parent_reaches_that_parent",
+          "expectedFailureSignal": "a raise from a session with a recorded parent did not reach that parent"
+        },
+        {
           "site": "missing route",
           "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
           "find": "                let Some(route) = route else {",
@@ -1479,6 +1489,16 @@
       "id": "G40",
       "title": "session cannot decide unproven",
       "removals": [
+        {
+          "site": "a person is required only before the deadline",
+          "file": "crates/fleet-approvals/src/approval_store_parent_decisions.rs",
+          "find": "            && at < saved.window.deadline()\n            && requires_person(",
+          "replace": "            && true\n            && requires_person(",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_session_reads::a_late_decision_needing_a_person_times_out_instead",
+          "expectedFailureSignal": "a late decision needing a person asked for a person instead of timing out"
+        },
         {
           "site": "unproven answer needs person",
           "file": "crates/fleet-approvals/src/approval_store_parent_decisions.rs",
