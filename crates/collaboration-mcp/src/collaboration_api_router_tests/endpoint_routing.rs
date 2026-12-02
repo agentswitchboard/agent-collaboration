@@ -55,7 +55,7 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
     // Assert
     assert_eq!(session.len(), 21, "{session:?}");
     assert_eq!(coordination.len(), 3, "{coordination:?}");
-    assert_eq!(workspace.len(), 20, "{workspace:?}");
+    assert_eq!(workspace.len(), 28, "{workspace:?}");
     assert_eq!(
         coordination,
         ["message_inbox", "message_send", "message_status"]
@@ -67,7 +67,15 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
     assert!(coordination.is_disjoint(&workspace));
     for name in [
         "area_create",
+        "area_update",
+        "area_archive",
         "project_create",
+        "project_update",
+        "project_set_status",
+        "deliverable_create",
+        "issue_create",
+        "issue_update",
+        "issue_set_status",
         "request_status",
         "thread_post",
         "work_trail_add",
@@ -85,12 +93,29 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
 async fn a_tool_called_on_another_group_s_endpoint_is_an_unknown_tool() {
     // Arrange
     let (_directory, api) = served().await;
+    let board_writes = [
+        "area_update",
+        "area_archive",
+        "project_update",
+        "project_set_status",
+        "deliverable_create",
+        "issue_create",
+        "issue_update",
+        "issue_set_status",
+    ];
     let cases = [
         (McpEndpoint::Session, "thread_post"),
         (McpEndpoint::Session, "message_send"),
         (McpEndpoint::Workspace, "endpoints_list"),
         (McpEndpoint::Coordination, "request_status"),
-    ];
+    ]
+    .into_iter()
+    .chain(board_writes.into_iter().flat_map(|tool| {
+        [
+            (McpEndpoint::Session, tool),
+            (McpEndpoint::Coordination, tool),
+        ]
+    }));
 
     for (endpoint, tool) in cases {
         // Act

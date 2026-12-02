@@ -27,7 +27,9 @@ fn retired_cancel_tools_and_cli_commands_are_absent() {
     assert!(tools.iter().any(|tool| tool.name == "conversation_cancel"));
 }
 
-const RETIRED_BOARD_TOOLS: [&str; 79] = [
+/// The old board's tools. `project_update` left this list when the Central-backed tool of that
+/// name took it (board-tools DEL-05); its old inputs are refused as invalid arguments.
+const RETIRED_BOARD_TOOLS: [&str; 78] = [
     "request_effects",
     "workstream_create",
     "workstream_rename",
@@ -93,7 +95,6 @@ const RETIRED_BOARD_TOOLS: [&str; 79] = [
     "board_close",
     "board_archive",
     "project_claim",
-    "project_update",
     "project_list",
     "thread_unresolve",
     "thread_watch",
@@ -266,14 +267,26 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer_on_every_endpoint(
 #[test]
 fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     let tools = CollaborationMcpServer::every_endpoint_tools();
-    assert_eq!(tools.len(), 44);
+    assert_eq!(tools.len(), 52);
     let mut names = tools
         .iter()
         .map(|tool| tool.name.as_ref())
         .collect::<Vec<_>>();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 44);
+    assert_eq!(names.len(), 52);
+    for board_write in [
+        "area_update",
+        "area_archive",
+        "project_update",
+        "project_set_status",
+        "deliverable_create",
+        "issue_create",
+        "issue_update",
+        "issue_set_status",
+    ] {
+        assert!(names.contains(&board_write), "{board_write}");
+    }
     assert!(names.contains(&"message_send"));
     assert!(names.contains(&"message_status"));
     assert!(names.contains(&"message_inbox"));

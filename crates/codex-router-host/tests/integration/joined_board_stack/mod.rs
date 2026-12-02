@@ -14,6 +14,7 @@
 )]
 
 mod board_tools_case;
+mod board_writes_case;
 mod inbox_scopes_case;
 mod offline_post_case;
 mod outbox_overlay_case;

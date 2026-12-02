@@ -5,7 +5,8 @@ use clap::{Args, Parser, Subcommand};
 use collaboration_client::switchboard_workspace_ports::workspace_list_tools::AreaListArguments;
 use collaboration_client::switchboard_workspace_ports::workspace_tools::WorkspaceId;
 use collaboration_client::switchboard_workspace_ports::workspace_write_tools::{
-    AreaCreateArguments, RequestId, RequiredDescription, ResourceName,
+    AreaArchiveArguments, AreaCreateArguments, AreaId, AreaUpdateArguments, RequestId,
+    RequiredDescription, ResourceName,
 };
 
 use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToolArguments;
@@ -23,6 +24,14 @@ pub(crate) const AREA_COMMANDS: &[LinkCommand] = &[
     LinkCommand {
         verb: "create",
         removed_inputs: AreaCreateArguments::REMOVED_INPUTS,
+    },
+    LinkCommand {
+        verb: "update",
+        removed_inputs: AreaUpdateArguments::REMOVED_INPUTS,
+    },
+    LinkCommand {
+        verb: "archive",
+        removed_inputs: AreaArchiveArguments::REMOVED_INPUTS,
     },
 ];
 
@@ -45,6 +54,10 @@ enum AreaCommand {
     List(ListArguments),
     /// Create one area in a workspace.
     Create(CreateArguments),
+    /// Rename one area, and replace its description when one is given.
+    Update(UpdateArguments),
+    /// Archive one area.
+    Archive(ArchiveArguments),
 }
 
 #[derive(Args)]
@@ -67,6 +80,32 @@ struct CreateArguments {
     /// Non-blank description of the area.
     #[arg(long, value_parser = parse_required_description)]
     description: RequiredDescription,
+    /// Your own write ID, for a safe resend within 24 hours.
+    #[arg(long)]
+    request_id: Option<RequestId>,
+}
+
+#[derive(Args)]
+struct UpdateArguments {
+    #[arg(long)]
+    workspace_id: WorkspaceId,
+    area_id: AreaId,
+    /// The area's name after the update.
+    #[arg(long, value_parser = parse_resource_name)]
+    name: ResourceName,
+    /// A non-blank description that replaces the area's own; without it the description stays.
+    #[arg(long, value_parser = parse_required_description)]
+    description: Option<RequiredDescription>,
+    /// Your own write ID, for a safe resend within 24 hours.
+    #[arg(long)]
+    request_id: Option<RequestId>,
+}
+
+#[derive(Args)]
+struct ArchiveArguments {
+    #[arg(long)]
+    workspace_id: WorkspaceId,
+    area_id: AreaId,
     /// Your own write ID, for a safe resend within 24 hours.
     #[arg(long)]
     request_id: Option<RequestId>,
@@ -101,6 +140,28 @@ pub(crate) fn run_area_command(arguments: Vec<OsString>) -> i32 {
                 request_id: create.request_id,
             },
             |client, input| async move { client.area_create(input).await },
+        ),
+        AreaCommand::Update(update) => run_link_call(
+            args.options,
+            |caller_session_id| AreaUpdateArguments {
+                caller_session_id,
+                workspace_id: update.workspace_id,
+                area_id: update.area_id,
+                name: update.name,
+                description: update.description,
+                request_id: update.request_id,
+            },
+            |client, input| async move { client.area_update(input).await },
+        ),
+        AreaCommand::Archive(archive) => run_link_call(
+            args.options,
+            |caller_session_id| AreaArchiveArguments {
+                caller_session_id,
+                workspace_id: archive.workspace_id,
+                area_id: archive.area_id,
+                request_id: archive.request_id,
+            },
+            |client, input| async move { client.area_archive(input).await },
         ),
     }
 }

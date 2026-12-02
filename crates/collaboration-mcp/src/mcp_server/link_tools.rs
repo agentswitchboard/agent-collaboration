@@ -23,6 +23,11 @@ use switchboard_workspace_ports::thread_write_tools::{
     THREAD_POST_DESCRIPTION, THREAD_RESOLVE_DESCRIPTION, ThreadCreateArguments,
     ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
 };
+use switchboard_workspace_ports::work_item_write_tools::{
+    DELIVERABLE_CREATE_DESCRIPTION, DeliverableCreateArguments, ISSUE_CREATE_DESCRIPTION,
+    ISSUE_SET_STATUS_DESCRIPTION, ISSUE_UPDATE_DESCRIPTION, IssueCreateArguments,
+    IssueSetStatusArguments, IssueUpdateArguments,
+};
 use switchboard_workspace_ports::work_trail_write_tools::{
     WORK_TRAIL_ADD_DESCRIPTION, WorkTrailAddArguments,
 };
@@ -37,8 +42,10 @@ use switchboard_workspace_ports::workspace_tools::{
     THREAD_SHOW_DESCRIPTION, ThreadShowArguments,
 };
 use switchboard_workspace_ports::workspace_write_tools::{
-    AREA_CREATE_DESCRIPTION, AreaCreateArguments, PROJECT_CREATE_DESCRIPTION,
-    ProjectCreateArguments,
+    AREA_ARCHIVE_DESCRIPTION, AREA_CREATE_DESCRIPTION, AREA_UPDATE_DESCRIPTION,
+    AreaArchiveArguments, AreaCreateArguments, AreaUpdateArguments, PROJECT_CREATE_DESCRIPTION,
+    PROJECT_SET_STATUS_DESCRIPTION, PROJECT_UPDATE_DESCRIPTION, ProjectCreateArguments,
+    ProjectSetStatusArguments, ProjectUpdateArguments,
 };
 
 use super::{
@@ -219,6 +226,78 @@ impl CollaborationMcpServer {
         answer(input, |input| tools.create_project(input)).await
     }
 
+    #[tool(name = "area_update", description = AREA_UPDATE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn area_update(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<AreaUpdateArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.update_area(input)).await
+    }
+
+    #[tool(name = "area_archive", description = AREA_ARCHIVE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn area_archive(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<AreaArchiveArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.archive_area(input)).await
+    }
+
+    #[tool(name = "project_update", description = PROJECT_UPDATE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn project_update(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ProjectUpdateArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.update_project(input)).await
+    }
+
+    #[tool(name = "project_set_status", description = PROJECT_SET_STATUS_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn project_set_status(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ProjectSetStatusArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.set_project_status(input)).await
+    }
+
+    #[tool(name = "deliverable_create", description = DELIVERABLE_CREATE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn deliverable_create(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<DeliverableCreateArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.create_deliverable(input)).await
+    }
+
+    #[tool(name = "issue_create", description = ISSUE_CREATE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn issue_create(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<IssueCreateArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.create_issue(input)).await
+    }
+
+    #[tool(name = "issue_update", description = ISSUE_UPDATE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn issue_update(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<IssueUpdateArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.update_issue(input)).await
+    }
+
+    #[tool(name = "issue_set_status", description = ISSUE_SET_STATUS_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn issue_set_status(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<IssueSetStatusArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.set_issue_status(input)).await
+    }
+
     #[tool(name = "request_status", description = REQUEST_STATUS_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
     async fn request_status(
         &self,
@@ -286,6 +365,9 @@ impl<'de, Arguments: LinkToolArguments> Deserialize<'de> for DecodedLinkInput<Ar
 #[cfg(test)]
 #[path = "link_tools_board_test.rs"]
 mod board_tests;
+#[cfg(test)]
+#[path = "link_tools_board_writes_test.rs"]
+mod board_write_tests;
 #[cfg(test)]
 #[path = "link_tools_list_test.rs"]
 mod list_tests;

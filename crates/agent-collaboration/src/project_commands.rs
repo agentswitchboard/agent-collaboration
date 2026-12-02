@@ -6,13 +6,15 @@ use collaboration_client::switchboard_workspace_ports::workspace_tools::{
     ProjectId, ProjectShowArguments, WorkspaceId,
 };
 use collaboration_client::switchboard_workspace_ports::workspace_write_tools::{
-    ActorRef, AreaId, ProjectCreateArguments, RequestId, RequiredDescription, ResourceName,
+    ActorRef, AreaId, ProjectCreateArguments, ProjectSetStatusArguments, ProjectUpdateArguments,
+    RequestId, RequiredDescription, ResourceName, WorkStatus,
 };
 
 use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToolArguments;
 
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
+use crate::work_status_argument::parse_work_status;
 
 /// The project commands this build carries; every other `project` subcommand stays retired.
 pub(crate) const PROJECT_COMMANDS: &[LinkCommand] = &[
@@ -23,6 +25,14 @@ pub(crate) const PROJECT_COMMANDS: &[LinkCommand] = &[
     LinkCommand {
         verb: "create",
         removed_inputs: ProjectCreateArguments::REMOVED_INPUTS,
+    },
+    LinkCommand {
+        verb: "update",
+        removed_inputs: ProjectUpdateArguments::REMOVED_INPUTS,
+    },
+    LinkCommand {
+        verb: "set-status",
+        removed_inputs: ProjectSetStatusArguments::REMOVED_INPUTS,
     },
 ];
 
@@ -45,6 +55,10 @@ enum ProjectCommand {
     Show(ShowArguments),
     /// Create one project in an area of a workspace.
     Create(CreateArguments),
+    /// Retitle one project, and replace its description when one is given.
+    Update(UpdateArguments),
+    /// Set one project's status.
+    SetStatus(SetStatusArguments),
 }
 
 #[derive(Args)]
@@ -69,6 +83,36 @@ struct CreateArguments {
     /// Project lead as JSON (for example {"kind":"me"}); defaults to the calling session.
     #[arg(long, value_parser = parse_actor_ref)]
     lead: Option<ActorRef>,
+    /// Your own write ID, for a safe resend within 24 hours.
+    #[arg(long)]
+    request_id: Option<RequestId>,
+}
+
+#[derive(Args)]
+struct UpdateArguments {
+    #[arg(long)]
+    workspace_id: WorkspaceId,
+    project_id: ProjectId,
+    /// The project's title after the update.
+    #[arg(long, value_parser = parse_resource_name)]
+    title: ResourceName,
+    /// A non-blank description that replaces the project's own; without it the description
+    /// stays.
+    #[arg(long, value_parser = parse_required_description)]
+    description: Option<RequiredDescription>,
+    /// Your own write ID, for a safe resend within 24 hours.
+    #[arg(long)]
+    request_id: Option<RequestId>,
+}
+
+#[derive(Args)]
+struct SetStatusArguments {
+    #[arg(long)]
+    workspace_id: WorkspaceId,
+    project_id: ProjectId,
+    /// backlog, open, on-hold or closed; closing needs every deliverable closed first.
+    #[arg(long, value_parser = parse_work_status)]
+    status: WorkStatus,
     /// Your own write ID, for a safe resend within 24 hours.
     #[arg(long)]
     request_id: Option<RequestId>,
@@ -103,6 +147,29 @@ pub(crate) fn run_project_command(arguments: Vec<OsString>) -> i32 {
                 request_id: create.request_id,
             },
             |client, input| async move { client.project_create(input).await },
+        ),
+        ProjectCommand::Update(update) => run_link_call(
+            args.options,
+            |caller_session_id| ProjectUpdateArguments {
+                caller_session_id,
+                workspace_id: update.workspace_id,
+                project_id: update.project_id,
+                title: update.title,
+                description: update.description,
+                request_id: update.request_id,
+            },
+            |client, input| async move { client.project_update(input).await },
+        ),
+        ProjectCommand::SetStatus(set) => run_link_call(
+            args.options,
+            |caller_session_id| ProjectSetStatusArguments {
+                caller_session_id,
+                workspace_id: set.workspace_id,
+                project_id: set.project_id,
+                status: set.status,
+                request_id: set.request_id,
+            },
+            |client, input| async move { client.project_set_status(input).await },
         ),
     }
 }
