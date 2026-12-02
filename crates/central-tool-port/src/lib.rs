@@ -7,12 +7,14 @@
 //! on the tool contracts.
 mod admission_refusal;
 mod link_refusal;
+mod link_tool_arguments;
 mod outgoing_write_status;
 mod removed_field;
 mod tool_port;
 
 pub use admission_refusal::{MessageCallerRefusal, MessageFrontRefusal};
 pub use link_refusal::{InvalidRequestReason, LinkRefusal};
+pub use link_tool_arguments::{LinkToolArguments, removed_input_by_name};
 pub use outgoing_write_status::{
     MessageWriteRefusal, PendingPostState, PendingThreadPost, RequestEndReason, RequestStatus,
 };
@@ -33,7 +35,7 @@ pub use workspace_model::{
     WorkLogStanding, WorkStatus, Workspace, WorkspaceAnswer, WorkspaceOperation, WorkspaceReply,
     WorkspaceRequest, WorkspaceResult, WorkspaceState,
     central_mail::{
-        CentralMailRefusal, CentralMailRequest, CentralMailResult, SendMessageRequest,
-        TimingRequirement,
+        CentralMailAnswer, CentralMailOperation, CentralMailRefusal, CentralMailRequest,
+        CentralMailResult, NoticeCadence, SendMessageRequest, TimingRequirement,
     },
 };

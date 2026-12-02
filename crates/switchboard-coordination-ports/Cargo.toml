@@ -20,3 +20,6 @@ serde.workspace = true
 serde_json.workspace = true
 workspace-ids.workspace = true
 workspace-model.workspace = true
+
+[dev-dependencies]
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

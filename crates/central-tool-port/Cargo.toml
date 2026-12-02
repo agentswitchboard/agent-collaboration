@@ -16,5 +16,6 @@ workspace = true
 central-link-protocol.workspace = true
 schemars.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 workspace-ids.workspace = true
 workspace-model.workspace = true

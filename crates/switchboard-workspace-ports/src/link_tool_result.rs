@@ -3,13 +3,14 @@
 //! `result` is the closed discriminant an agent branches on; `text` is the wording the
 //! collaboration application writes for it. Central's own reply is carried unchanged.
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
 
 use central_tool_port::{
     CentralMailResult, LinkRefusal, PendingThreadPost, RemovedField, ReplyPayload, RequestId,
     RequestStatus, Timestamp, WorkspaceReply, WorkspaceResult,
 };
+// The removed-input rule lives below both tool contracts; the workspace tools name it here.
+pub use central_tool_port::{LinkToolArguments, removed_input_by_name};
 
 /// The wire shape of a Central-backed tool's answer.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -96,28 +97,6 @@ impl LinkToolOutput {
             text: format!("{state}. {next_step}"),
         }
     }
-}
-
-/// A tool's arguments, with the old inputs it refuses as removed rather than unknown.
-pub trait LinkToolArguments: DeserializeOwned + JsonSchema {
-    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)];
-
-    /// The removed input `value` carries, when it does not decode; by default, the first
-    /// removed name it holds.
-    fn removed_input(value: &Value) -> Option<RemovedField> {
-        removed_input_by_name(Self::REMOVED_INPUTS, value)
-    }
-}
-
-/// The first of `removed` that `value` names.
-#[must_use]
-pub fn removed_input_by_name(
-    removed: &[(&str, RemovedField)],
-    value: &Value,
-) -> Option<RemovedField> {
-    removed
-        .iter()
-        .find_map(|(name, field)| value.get(name).map(|_| *field))
 }
 
 /// The caller's own posts on their way to the thread or workspace a read shows, listed beside

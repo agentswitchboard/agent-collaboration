@@ -12,8 +12,9 @@ use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToo
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::print_output;
 use crate::{
-    area_commands, deliverable_commands, inbox_commands, issue_commands, post_commands,
-    project_commands, request_commands, thread_commands, work_trail_commands, workspace_commands,
+    area_commands, deliverable_commands, inbox_commands, issue_commands, notice_commands,
+    post_commands, project_commands, request_commands, thread_commands, work_trail_commands,
+    workspace_commands,
 };
 
 /// One group: its name, the commands it carries, and its runner.
@@ -73,6 +74,11 @@ const LINK_COMMAND_GROUPS: &[LinkCommandGroup] = &[
         name: "request",
         commands: request_commands::REQUEST_COMMANDS,
         run: request_commands::run_request_command,
+    },
+    LinkCommandGroup {
+        name: "notice",
+        commands: notice_commands::NOTICE_COMMANDS,
+        run: notice_commands::run_notice_command,
     },
 ];
 
