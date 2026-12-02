@@ -6,14 +6,14 @@ use super::{
     transition_batch_writes::BatchApplyFailure,
 };
 use central_engine_model::{
-    DueBatchPolicy, DueListKind, DueRow, EngineTime, InstanceKey, MachineKind, RetirementThreshold,
+    DueBatchPolicy, DueEntry, DueListKind, DueRow, EngineTime, InstanceKey, MachineKind,
+    RetirementThreshold,
 };
 use central_storage::{
     AlarmPublication, AlarmUpdate, BatchOutcome, EngineAlarmPlan, StatementBatch, StoreFailure,
 };
 use fleet_contracts::{
     AlarmNotPublished, AlarmResult, ControlGate, EngineSubject, EventCompletion, FailureOutcome,
-    LegacyUnitOutcome,
 };
 use fleet_runtime_ports::{CentralStore, workspace_decode_error::corrupt};
 use futures_util::{StreamExt, stream};
@@ -24,9 +24,26 @@ pub enum DueCutoff {
     BatchStart,
     LookAheadHorizon,
 }
+/// How one kind's due rows run within a batch.
+pub enum TimedRowOrder {
+    /// Each row is its own unit, run alongside every other unit. An unreadable
+    /// row fails the kind's whole list under its source record.
+    Concurrent,
+    /// The kind's rows run one after another as a single unit, each under its
+    /// own attempt record, so rows that share a turn never skip each other. An
+    /// unreadable row fails its own record and the rest still run.
+    OneAtATime(OrderedRowControl),
+}
+/// The attempt record each row of an in-order kind runs under.
+#[derive(Clone, Copy)]
+pub struct OrderedRowControl {
+    pub attempt_subject: fn(InstanceKey) -> EngineSubject,
+    pub retirement_threshold: RetirementThreshold,
+}
 pub struct TimedSourceSchedule {
     pub machine_kind: MachineKind,
     pub due_cutoff_policy: DueCutoff,
+    pub row_order: TimedRowOrder,
 }
 pub enum DueDiscoveryError {
     InvalidBounds(central_engine_model::DueQueryError),
@@ -41,13 +58,13 @@ pub trait TimedDueDispatch<Host: EngineHost>: Send + Sync {
     type TimedSourceKind: Copy + Send + Sync + 'static;
     fn ordered_timed_source_kinds(&self) -> &'static [Self::TimedSourceKind];
     fn timed_source_schedule(&self, kind: Self::TimedSourceKind) -> TimedSourceSchedule;
-    fn discover_due_rows(
+    fn discover_due_entries(
         &self,
         host: &Host,
         kind: Self::TimedSourceKind,
         cutoff: EngineTime,
         limit: usize,
-    ) -> impl Future<Output = Result<Vec<DueRow>, DueDiscoveryError>> + Send;
+    ) -> impl Future<Output = Result<Vec<DueEntry>, DueDiscoveryError>> + Send;
     fn dispatch_timed_due_row(
         &self,
         engine: &FleetEngine<'_, Host>,
@@ -78,23 +95,26 @@ enum DueBatchUnit<TimedKind, WholeKind> {
         MachineKind,
         DueRow,
     ),
+    /// Each row's start is recorded when that row runs.
+    TimedMachineRowsInOrder(TimedKind, MachineKind, OrderedRowControl, Vec<DueEntry>),
     Whole(WholeKind, WholeDueUnitControl),
 }
 #[cfg(feature = "test-support")]
 impl<TimedKind, WholeKind> DueBatchUnit<TimedKind, WholeKind> {
-    fn build_due_unit_start_receipt(&self, now: EngineTime) -> fleet_runtime::DueUnitStart {
+    fn build_due_unit_start_receipt(&self, now: EngineTime) -> Option<fleet_runtime::DueUnitStart> {
         let (kind, key) = match self {
             Self::TimedMachineRow(_, kind, row) => (kind.0, row.key.0.clone()),
+            Self::TimedMachineRowsInOrder(..) => return None,
             Self::Whole(_, unit) => (
                 unit.attempt_subject.kind.0,
                 unit.attempt_subject.key.0.clone(),
             ),
         };
-        fleet_runtime::DueUnitStart {
+        Some(fleet_runtime::DueUnitStart {
             batch_start_unix_millis: now.timestamp_millis(),
             machine_kind: kind.to_owned(),
             subject_key: key,
-        }
+        })
     }
 }
 
@@ -104,15 +124,27 @@ fn timed_source_attempt_subject(kind: MachineKind) -> EngineSubject {
         key: InstanceKey(kind.0.into()),
     }
 }
+/// The kind's due rows; any unreadable row fails the whole read.
 pub async fn read_due_rows(
     host: &impl CentralStore,
     kind: DueListKind,
     cutoff: EngineTime,
     limit: usize,
 ) -> Result<Vec<DueRow>, DueDiscoveryError> {
+    central_engine_model::readable_due_rows(read_due_entries(host, kind, cutoff, limit).await?)
+        .map_err(|reason| DueDiscoveryError::ReadFailed(StoreFailure::Corrupt { reason }))
+}
+
+/// The kind's due entries, an unreadable row naming its subject kept as its own entry.
+pub async fn read_due_entries(
+    host: &impl CentralStore,
+    kind: DueListKind,
+    cutoff: EngineTime,
+    limit: usize,
+) -> Result<Vec<DueEntry>, DueDiscoveryError> {
     let query = central_engine_model::due_list_query(kind, cutoff, limit)
         .map_err(DueDiscoveryError::InvalidBounds)?;
-    host.read_timed_due_rows(query)
+    host.read_timed_due_entries(query)
         .await
         .map_err(DueDiscoveryError::ReadFailed)
 }
@@ -235,16 +267,47 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                 DueCutoff::BatchStart => now,
                 DueCutoff::LookAheadHorizon => horizon,
             };
-            match timed_due_dispatch
-                .discover_due_rows(self.0, kind, cutoff, policy.per_kind_cap + 1)
+            let discovered = timed_due_dispatch
+                .discover_due_entries(self.0, kind, cutoff, policy.per_kind_cap + 1)
                 .await
-            {
-                Ok(mut rows) => {
-                    more_timed_rows_due |= rows.len() > policy.per_kind_cap;
-                    rows.truncate(policy.per_kind_cap);
-                    units.extend(rows.into_iter().map(|row| {
-                        DueBatchUnit::TimedMachineRow(kind, timed_source_schedule.machine_kind, row)
-                    }));
+                .map(|mut entries| {
+                    more_timed_rows_due |= entries.len() > policy.per_kind_cap;
+                    entries.truncate(policy.per_kind_cap);
+                    entries
+                });
+            let machine_kind = timed_source_schedule.machine_kind;
+            // Rows that run concurrently share the source record: one unreadable
+            // row fails the kind's list. Rows run in order each fail alone.
+            let discovered =
+                match (discovered, timed_source_schedule.row_order) {
+                    (Ok(entries), TimedRowOrder::Concurrent) => {
+                        central_engine_model::readable_due_rows(entries)
+                            .map(|rows| {
+                                units.extend(rows.into_iter().map(|row| {
+                                    DueBatchUnit::TimedMachineRow(kind, machine_kind, row)
+                                }));
+                            })
+                            .map_err(|reason| {
+                                DueDiscoveryError::ReadFailed(StoreFailure::Corrupt { reason })
+                            })
+                    }
+                    (Ok(entries), TimedRowOrder::OneAtATime(control)) => {
+                        if !entries.is_empty() {
+                            units.push(DueBatchUnit::TimedMachineRowsInOrder(
+                                kind,
+                                machine_kind,
+                                control,
+                                entries,
+                            ));
+                        }
+                        Ok(())
+                    }
+                    (Err(failure), TimedRowOrder::Concurrent | TimedRowOrder::OneAtATime(_)) => {
+                        Err(failure)
+                    }
+                };
+            match discovered {
+                Ok(()) => {
                     match self
                         .clear_observed_attempt_control(&subject, &observed)
                         .await
@@ -307,8 +370,9 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                             return AlarmResult::default();
                         }
                         #[cfg(feature = "test-support")]
-                        self.due_batch_state()
-                            .record_unit_start(unit.build_due_unit_start_receipt(now));
+                        if let Some(start) = unit.build_due_unit_start_receipt(now) {
+                            self.due_batch_state().record_unit_start(start);
+                        }
                         let (due_work_result, central_store_failed) =
                             self.dispatch_due_batch_unit(unit, now).await;
                         if central_store_failed {
@@ -347,6 +411,10 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                     TimedRowOutcome::CentralStoreFailed => (AlarmResult::default(), true),
                 }
             }
+            DueBatchUnit::TimedMachineRowsInOrder(kind, machine_kind, control, entries) => {
+                self.dispatch_rows_in_order(kind, machine_kind, control, entries, now)
+                    .await
+            }
             DueBatchUnit::Whole(kind, unit) => {
                 self.run_whole_unit_with_attempt_control(kind, unit, now)
                     .await
@@ -364,59 +432,11 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
             attempt_subject: subject,
             retirement_threshold: threshold,
         } = unit;
-        let empty = AlarmResult::default();
-        let observed = match self.check_attempt_control_gate(&subject, threshold).await {
-            ControlGate::Run(observed) => observed,
-            ControlGate::Skip | ControlGate::Uncertain => return (empty, false),
-            ControlGate::CentralDown(failure) => {
-                self.observe_engine_store_down(&subject, failure);
-                return (empty, true);
-            }
-        };
-        match self.0.run_whole_unit(kind, now, &subject, &observed).await {
-            Ok(WholeUnitOutcome::Skipped) => (empty, false),
-            Ok(WholeUnitOutcome::Completed(work)) => {
-                #[cfg(feature = "test-support")]
-                self.engine_test_pause_points()
-                    .reached_engine(
-                        fleet_runtime::PausePoint::BeforeControlClear,
-                        subject.kind.0,
-                    )
-                    .await;
-                match self
-                    .clear_observed_attempt_control(&subject, &observed)
-                    .await
-                {
-                    Err(BatchApplyFailure::StorageFailed(_) | BatchApplyFailure::Rejected(_)) => {
-                        (empty, true)
-                    }
-                    Ok(())
-                    | Err(BatchApplyFailure::Superseded | BatchApplyFailure::StorageAnswerLost) => {
-                        (work, false)
-                    }
-                }
-            }
-            Err(LegacyUnitOutcome::CentralDown(failure)) => {
-                self.observe_engine_store_down(&subject, failure);
-                (empty, true)
-            }
-            Err(outcome) => match outcome.failure_class() {
-                Some(class) => (
-                    empty,
-                    matches!(
-                        self.record_control_attempt_failure_for_workspaces(
-                            &subject,
-                            class,
-                            threshold,
-                            outcome.affected_workspaces(),
-                        )
-                        .await,
-                        FailureOutcome::StoreDown(_)
-                    ),
-                ),
-                None => (empty, false),
-            },
-        }
+        let host = self.0;
+        self.run_attempt_controlled_unit(&subject, threshold, async |observed| {
+            host.run_whole_unit(kind, now, &subject, observed).await
+        })
+        .await
     }
 
     /// Direct sends and changing direct receipts request an alarm recomputation

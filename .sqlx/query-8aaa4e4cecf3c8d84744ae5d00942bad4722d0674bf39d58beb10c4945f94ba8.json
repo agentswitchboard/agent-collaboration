@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT\n    machine_kind AS \"kind!: String\",\n    subject_key AS \"key!: String\",\n    due_at_ms AS \"effective_due_ms?: i64\"\nFROM engine_due_attempt_controls\nWHERE machine_kind IN ('engine_source', 'legacy_notice_windows', 'legacy_workspace_drains')\n",
+  "query": "SELECT\n    machine_kind AS \"kind!: String\",\n    subject_key AS \"key!: String\",\n    due_at_ms AS \"effective_due_ms?: i64\"\nFROM engine_due_attempt_controls\nWHERE machine_kind IN ('engine_source', 'legacy_workspace_drains')\n",
   "describe": {
     "columns": [
       {
@@ -41,5 +41,5 @@
       true
     ]
   },
-  "hash": "6795f4b60ff5dbfd02ce0d68cab2805ea9aa2c56897a6025030fcaa841fde0bd"
+  "hash": "8aaa4e4cecf3c8d84744ae5d00942bad4722d0674bf39d58beb10c4945f94ba8"
 }

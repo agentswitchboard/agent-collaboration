@@ -228,10 +228,17 @@ async fn invalid_timer_and_window_rows_fail_alone_at_their_own_use() {
                 execute(
                     &fixture,
                     "UPDATE mail_notification_windows SET due_at=? WHERE window_id=?",
-                    vec![stamp(anchor), window],
+                    vec![stamp(anchor), window.clone()],
                 )
                 .await;
-                (anchor, "legacy_notice_windows", text("all"))
+                // The damaged row is due at its own stored time.
+                execute(
+                    &fixture,
+                    "UPDATE engine_due_entries SET occurrence_ms=?1,base_due_ms=?1,effective_due_ms=?1 WHERE work_kind='notice_window' AND entry_role='item' AND subject_key=?2",
+                    vec![integer(anchor.timestamp_millis()), window.clone()],
+                )
+                .await;
+                (anchor, "notice_window", window)
             }
         };
         fixture.set_utc(use_at).await;

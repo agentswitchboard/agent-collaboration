@@ -13,6 +13,9 @@ WITH owner_rows(kind, subject_key, owner_time, uses_occurrence) AS (
     FROM mail_messages
     WHERE message_kind IN ('notice', 'deliveryOutcome', 'wake') AND state = 'queued'
         AND delivery_window_ends_at IS NOT NULL
+    UNION ALL
+    SELECT 'notice_window', window_id, due_at, 1
+    FROM mail_notification_windows
 ),
 owner_millis AS (
     SELECT kind, subject_key, uses_occurrence,

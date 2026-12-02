@@ -22,15 +22,15 @@ async fn engine_alarm_publication_sets_the_real_retained_deadline() {
     let stamp = chrono::DateTime::from_timestamp_millis(due)
         .unwrap()
         .to_rfc3339();
+    // A workspace drain is the legacy contribution whose exact time reaches the
+    // alarm; notice windows are on-grid subjects with their own due entries.
     let result = runtime
         .run_batch(StatementBatch {
             statements: vec![GuardedStatement {
                 statement: Statement {
-                    sql: "INSERT INTO mail_notification_windows VALUES (?, ?, ?, ?, ?, ?)",
+                    sql: "INSERT INTO mail_workspace_drains(workspace_id,drained_through_position,drain_due_at,created_at,updated_at) VALUES (?,0,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET drain_due_at=excluded.drain_due_at",
                     args: vec![
-                        text(id::<workspace_ids::NotificationWindowId>(8521)),
-                        text(id::<workspace_model::ActorIdentityId>(8522)),
-                        text(&stamp),
+                        text(&fixture.workspace),
                         text(&stamp),
                         text(&stamp),
                         text(&stamp),

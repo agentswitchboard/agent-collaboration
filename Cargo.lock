@@ -2888,12 +2888,17 @@ name = "fleet-notices"
 version = "0.1.179"
 dependencies = [
  "central-engine-model",
+ "central-engine-test-support",
  "central-storage",
  "fleet-contracts",
  "fleet-engine",
  "fleet-runtime",
  "fleet-runtime-ports",
  "fleet-workspace-access",
+ "serde",
+ "sqlx",
+ "tokio",
+ "uuid",
  "workspace-ids",
  "workspace-model",
 ]

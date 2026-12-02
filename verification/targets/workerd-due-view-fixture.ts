@@ -123,6 +123,11 @@ export const signinAlarmSchema = readFileSync(
   new URL("0006_signin_provisioned_for_engine.sql", migrationDirectory),
   "utf8",
 );
+// Notice windows as per-window on-grid subjects (O2).
+export const noticeWindowSchema = readFileSync(
+  new URL("0019_notice_window_isolation.sql", migrationDirectory),
+  "utf8",
+);
 export const oldSchema = readdirSync(migrationDirectory)
   .filter((name): boolean => name < dueMigration)
   .sort()

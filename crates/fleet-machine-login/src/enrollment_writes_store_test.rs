@@ -31,10 +31,10 @@ fn workspace(index: i64) -> String {
 struct MigratedStore(SqliteObjectStore);
 
 impl CentralStore for MigratedStore {
-    async fn read_timed_due_rows(
+    async fn read_timed_due_entries(
         &self,
         _: fleet_runtime_ports::DueListQuery,
-    ) -> Result<Vec<fleet_runtime_ports::DueRow>, StoreFailure> {
+    ) -> Result<Vec<fleet_runtime_ports::DueEntry>, StoreFailure> {
         Err(StoreFailure::Unavailable)
     }
 

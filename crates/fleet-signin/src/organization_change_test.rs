@@ -145,10 +145,10 @@ fn a_receipt_and_a_change_keep_their_own_kinds_through_the_row_codec() {
 
 struct ReadOnlyRows(ReadOutcome);
 impl CentralStore for ReadOnlyRows {
-    async fn read_timed_due_rows(
+    async fn read_timed_due_entries(
         &self,
         _: fleet_runtime_ports::DueListQuery,
-    ) -> Result<Vec<fleet_runtime_ports::DueRow>, StoreFailure> {
+    ) -> Result<Vec<fleet_runtime_ports::DueEntry>, StoreFailure> {
         Err(StoreFailure::Unavailable)
     }
 

@@ -163,9 +163,11 @@ async fn observe_due_rows(state: &State, cutoff_ms: i64, limit: usize) -> worker
                 observations.push(rows_read);
             }
         });
-    let rows = crate::statement_store::read_timed_due_rows(&connection, bounds)
+    let entries = crate::statement_store::read_timed_due_entries(&connection, bounds)
         .await
         .map_err(witness_error)?;
+    let rows = central_engine_model::readable_due_rows(entries)
+        .map_err(|reason| witness_error(central_storage::StoreFailure::Corrupt { reason }))?;
     let reads = billed_rows.lock().map_err(witness_error)?;
     let rows: Vec<_> = rows
         .into_iter()

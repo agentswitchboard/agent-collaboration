@@ -25,7 +25,7 @@ async fn count(runtime: &Runtime, sql: &'static str) -> SqlValue {
 const NOTICES: &str = "SELECT COUNT(*) FROM mail_messages WHERE message_kind='notice'";
 const WINDOWS: &str = "SELECT COUNT(*) FROM mail_notification_windows";
 const WINDOW_RECORDS: &str =
-    "SELECT COUNT(*) FROM engine_work_attempts WHERE machine_kind='legacy_notice_windows'";
+    "SELECT COUNT(*) FROM engine_work_attempts WHERE machine_kind='notice_window'";
 async fn central_control(runtime: &Runtime, operation: &str, point: &str) {
     let _: bool = runtime.control(operation, &point).await.unwrap();
 }
@@ -148,13 +148,11 @@ async fn a_held_window_unit_never_delays_another_instances_engine_request() {
         "admission waits while the unit holds the central turn"
     );
 
-    // Released, A delivers the window once; a later batch finds nothing.
-    central_control(&runtime, "hold-central", "afterTimerCommit").await;
+    // Released, A delivers the held window; a window whose turn the admitted
+    // frame took first is skipped, not failed, and the later batch delivers it.
     central_control(&runtime, "release-central", "beforeTimerCommit").await;
-    central_control(&runtime, "until-held-central", "afterTimerCommit").await;
-    assert_eq!(count(&runtime, NOTICES).await, windows);
-    central_control(&runtime, "release-central", "afterTimerCommit").await;
     batch.await.unwrap().unwrap();
+    assert_ne!(count(&runtime, NOTICES).await, integer(0));
     // Released, with the clock unchanged, the waiting frame is admitted at once.
     let framed = framed.await.unwrap().unwrap();
     assert!(
@@ -169,7 +167,11 @@ async fn a_held_window_unit_never_delays_another_instances_engine_request() {
     set_now(&f, due + chrono::Duration::seconds(65));
     f.caller = super::super::support::fresh_auth(&f.host, &f.caller);
     runtime.after_event().await.unwrap();
-    assert_eq!(count(&runtime, NOTICES).await, windows, "no duplicate");
+    assert_eq!(
+        count(&runtime, NOTICES).await,
+        windows,
+        "each window delivered once, no duplicate"
+    );
     assert_eq!(count(&runtime, WINDOWS).await, integer(0));
     assert_eq!(count(&runtime, WINDOW_RECORDS).await, integer(0));
     assert_fixture_attempt_ids_are_uuid_v7(

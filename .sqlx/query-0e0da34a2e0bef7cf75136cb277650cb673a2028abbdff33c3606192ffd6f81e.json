@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT\n    subject_key AS \"subject_key?: String\",\n    occurrence_ms AS \"occurrence_ms!: i64\",\n    effective_due_ms AS \"effective_due_ms!: i64\"\nFROM engine_due_entries\nWHERE work_kind = ?1 AND entry_role = 'item'\n    AND effective_due_ms IS NOT NULL AND effective_due_ms <= ?2\nORDER BY effective_due_ms, subject_key\nLIMIT ?3\n",
+  "query": "-- A kind's due items in dispatch order: one bounded seek on engine_due_entries_seek,\n-- both due-time bounds on the index and no sort. A future item, however its time is\n-- damaged, is never read before it is due, so it can never hold another item of its\n-- kind. An item whose subject is not text is never read at all: it can take no\n-- place under the cap and leaves nothing behind that wakes Central early.\nSELECT\n    subject_key AS \"subject_key?: String\",\n    occurrence_ms AS \"occurrence_ms!: i64\",\n    effective_due_ms AS \"effective_due_ms!: i64\"\nFROM engine_due_entries\nWHERE work_kind = ?1 AND entry_role = 'item'\n    AND effective_due_ms IS NOT NULL AND effective_due_ms <= ?2\n    AND typeof(subject_key) = 'text'\nORDER BY effective_due_ms, subject_key\nLIMIT ?3\n",
   "describe": {
     "columns": [
       {
@@ -46,5 +46,5 @@
       true
     ]
   },
-  "hash": "7a11361edbdf2bb44b2236d7a80488e708c00b7010316e89f7093a7d68f8434a"
+  "hash": "0e0da34a2e0bef7cf75136cb277650cb673a2028abbdff33c3606192ffd6f81e"
 }

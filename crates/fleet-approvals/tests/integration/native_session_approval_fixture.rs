@@ -1,5 +1,5 @@
 use approval_request_protocol::RaiseReply;
-use central_engine_model::{Context, DueRow, EngineTime};
+use central_engine_model::{Context, DueEntry, EngineTime};
 use central_storage::{
     BatchOutcome, EngineAlarmTimes, ReadOutcome, Statement, StatementBatch, StoreFailure,
 };
@@ -47,7 +47,7 @@ impl CentralStore for ReadOnlyMachineAuthority {
         NativeApprovalStoreFixture::read_authority_statement(&self.0, statement).await
     }
 
-    async fn read_timed_due_rows(&self, _: DueListQuery) -> Result<Vec<DueRow>, StoreFailure> {
+    async fn read_timed_due_entries(&self, _: DueListQuery) -> Result<Vec<DueEntry>, StoreFailure> {
         panic!("restoring a machine attachment never reads due work")
     }
 

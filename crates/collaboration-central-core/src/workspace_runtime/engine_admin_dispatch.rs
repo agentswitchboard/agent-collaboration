@@ -10,13 +10,14 @@ use fleet_timer_policy::FinishEvent;
 use fleet_wakes::wake_finish_store;
 
 /// Every kind health lists, zeros included. `engine_source` rows are the due-list
-/// control subjects; the notice units are whole units, not machines.
+/// control subjects; each notice window is its own subject, and workspace drains
+/// remain one whole unit.
 const ENGINE_KINDS: &[(&str, EngineKindName)] = &[
     ("wake_timer", EngineKindName::WakeTimer),
     ("automation_timer", EngineKindName::AutomationTimer),
     ("direct_message", EngineKindName::DirectMessage),
     ("system_message_expiry", EngineKindName::SystemMessageExpiry),
-    ("legacy_notice_windows", EngineKindName::LegacyNoticeWindows),
+    ("notice_window", EngineKindName::NoticeWindow),
     (
         "legacy_workspace_drains",
         EngineKindName::LegacyWorkspaceDrains,
@@ -55,9 +56,16 @@ pub(crate) async fn finish_registered_discard<H: CentralStore, S: WorkspaceStore
                 )
                 .await
         }
+        EngineKindName::NoticeWindow => {
+            registered
+                .commit_subject_discard::<fleet_notices::NoticeWindowFinish, _>(
+                    fleet_notices::notice_window_finish_store(),
+                    fleet_notices::WindowFinishEvent::Discard,
+                )
+                .await
+        }
         EngineKindName::DirectMessage
         | EngineKindName::SystemMessageExpiry
-        | EngineKindName::LegacyNoticeWindows
         | EngineKindName::LegacyWorkspaceDrains
         | EngineKindName::EngineSource => {
             Ok(DiscardOutcome::Refused(AttemptRefusal::DiscardUnsupported))

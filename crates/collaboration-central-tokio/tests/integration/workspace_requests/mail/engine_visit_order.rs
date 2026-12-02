@@ -1,6 +1,6 @@
 //! Acceptance R2/R3 on the native host: the recorded start order of one due
-//! batch's units across wakes, automations, probe items and the two notice
-//! units, each machine kind earliest first. Writes the visit-order receipt.
+//! batch's units across wakes, automations, probe items and the workspace drain
+//! unit, each machine kind earliest first. Writes the visit-order receipt.
 use super::super::engine_evidence::append_receipt;
 use super::super::engine_v2_support::*;
 use super::super::support::*;
@@ -43,7 +43,7 @@ async fn one_due_batch_starts_each_kind_earliest_first_then_the_notice_units() {
         ("automation_timer", late_automation),
         ("engine_probe", early_probe.to_string()),
         ("engine_probe", late_probe.to_string()),
-        ("legacy_notice_windows", "all".to_owned()),
+        // No notice window is open; each would start as its own subject.
         ("legacy_workspace_drains", "all".to_owned()),
     ]
     .into_iter()

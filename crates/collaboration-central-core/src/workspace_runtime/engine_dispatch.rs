@@ -1,10 +1,12 @@
 //! Core's concrete timed jobs and whole-unit execution.
 use crate::WorkspaceRuntime;
-use central_engine_model::{DueRow, EngineTime, InstanceKey, MachineKind, RetirementThreshold};
+use central_engine_model::{
+    DueEntry, DueRow, EngineTime, InstanceKey, MachineKind, RetirementThreshold,
+};
 use fleet_contracts::{AlarmResult, EngineSubject, LegacyUnitOutcome, ObservedControl};
 use fleet_engine::{
-    DueCutoff, DueDiscoveryError, FleetEngine, TimedDueDispatch, TimedRowOutcome,
-    TimedSourceSchedule, WholeDueUnitControl, WholeUnitOutcome,
+    DueCutoff, DueDiscoveryError, FleetEngine, OrderedRowControl, TimedDueDispatch, TimedRowOrder,
+    TimedRowOutcome, TimedSourceSchedule, WholeDueUnitControl, WholeUnitOutcome,
 };
 use fleet_mail::{
     DirectMark, ExpireAt, SystemMessageExpiry, SystemMessageExpiryStore, insert_message,
@@ -19,6 +21,7 @@ pub enum DueKind {
     DirectMessage,
     SystemMessageExpiry,
     ApprovalRequestExpiry,
+    NoticeWindow,
     #[cfg(feature = "test-support")]
     Probe,
 }
@@ -32,6 +35,7 @@ impl DueKind {
             Self::SystemMessageExpiry => {
                 <SystemMessageExpiry as central_engine_model::Machine>::KIND
             }
+            Self::NoticeWindow => fleet_notices::NOTICE_WINDOW_KIND,
             #[cfg(feature = "test-support")]
             Self::Probe => MachineKind("engine_probe"),
         }
@@ -50,6 +54,7 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             DueKind::DirectMessage,
             DueKind::SystemMessageExpiry,
             DueKind::ApprovalRequestExpiry,
+            DueKind::NoticeWindow,
             #[cfg(feature = "test-support")]
             DueKind::Probe,
         ]
@@ -62,22 +67,39 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                 DueKind::DirectMessage
                     | DueKind::SystemMessageExpiry
                     | DueKind::ApprovalRequestExpiry
+                    | DueKind::NoticeWindow
             ) {
                 DueCutoff::BatchStart
             } else {
                 DueCutoff::LookAheadHorizon
             },
+            // Windows share the central turn they fire under; in one batch they
+            // fire one after another instead of skipping each other, each under
+            // its own `notice_window` record, an unreadable one included.
+            row_order: if matches!(kind, DueKind::NoticeWindow) {
+                TimedRowOrder::OneAtATime(OrderedRowControl {
+                    attempt_subject: fleet_notices::notice_window_subject,
+                    retirement_threshold: fleet_notices::NOTICE_WINDOW_RETIREMENT,
+                })
+            } else {
+                TimedRowOrder::Concurrent
+            },
         }
     }
-    async fn discover_due_rows(
+    async fn discover_due_entries(
         &self,
         runtime: &WorkspaceRuntime<H, S>,
         kind: DueKind,
         cutoff: EngineTime,
         limit: usize,
-    ) -> Result<Vec<DueRow>, DueDiscoveryError> {
+    ) -> Result<Vec<DueEntry>, DueDiscoveryError> {
         let store = runtime.execution.statement_host();
-        match kind {
+        // Notice windows each fail alone, so their list keeps unreadable rows;
+        // every other kind's rows share its source record.
+        let rows = match kind {
+            DueKind::NoticeWindow => {
+                return fleet_notices::due_notice_windows(store, cutoff, limit).await;
+            }
             DueKind::ApprovalRequestExpiry => {
                 let cutoff = approval_due_cutoff(store, runtime.execution.organization(), cutoff)
                     .await
@@ -106,7 +128,8 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                 )
                 .await
             }
-        }
+        }?;
+        Ok(rows.into_iter().map(DueEntry::Due).collect())
     }
 
     async fn dispatch_timed_due_row(
@@ -130,6 +153,9 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                     .await
             }
             DueKind::Wake => runtime.dispatch_due_wake(engine, row).await,
+            DueKind::NoticeWindow => {
+                return runtime.dispatch_due_notice_window(engine, row).await;
+            }
             DueKind::Automation => {
                 engine
                     .run_due_machine_instance::<automation_timer::AutomationTimer, _>(
@@ -210,7 +236,8 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             // Cancels are observed through the messages they change.
             DueKind::DirectMessage
             | DueKind::SystemMessageExpiry
-            | DueKind::ApprovalRequestExpiry => {}
+            | DueKind::ApprovalRequestExpiry
+            | DueKind::NoticeWindow => {}
             #[cfg(feature = "test-support")]
             DueKind::Probe => {}
         }
@@ -225,13 +252,11 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
 
 #[derive(Clone, Copy)]
 pub enum WholeKind {
-    Windows,
     Drains,
 }
 impl WholeKind {
     pub(crate) fn description(self) -> WholeDueUnitControl {
         match self {
-            Self::Windows => fleet_notices::window_unit(),
             Self::Drains => WholeDueUnitControl {
                 attempt_subject: EngineSubject {
                     kind: MachineKind("legacy_workspace_drains"),
@@ -248,20 +273,11 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         &self,
         kind: WholeKind,
         now: EngineTime,
-        subject: &EngineSubject,
-        observed: &ObservedControl,
+        _subject: &EngineSubject,
+        _observed: &ObservedControl,
     ) -> Result<WholeUnitOutcome, LegacyUnitOutcome> {
         let mut work = AlarmResult::default();
         match kind {
-            WholeKind::Windows => {
-                let Some(_turn) = self.execution.try_central_turn() else {
-                    return Ok(WholeUnitOutcome::Skipped);
-                };
-                #[cfg(feature = "test-support")]
-                self.execution
-                    .count_legacy_invocation(|count| count.windows += 1);
-                work.windows_fired = self.run_window_unit(now, observed, subject).await?;
-            }
             WholeKind::Drains => {
                 #[cfg(feature = "test-support")]
                 self.execution
@@ -272,42 +288,75 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         Ok(WholeUnitOutcome::Completed(work))
     }
 
-    /// Runs under the central turn its caller took without waiting (change 7).
-    async fn run_window_unit(
+    /// One due window under its own `notice_window` attempt record (O2): its
+    /// failure charges that window alone and the batch goes on to the next.
+    async fn dispatch_due_notice_window(
+        &self,
+        engine: &FleetEngine<'_, Self>,
+        row: DueRow,
+    ) -> TimedRowOutcome {
+        let Ok(now) = self.execution.now() else {
+            return TimedRowOutcome::CentralStoreFailed;
+        };
+        let subject = fleet_notices::notice_window_subject(row.key.clone());
+        let (work, central_down) = engine
+            .run_attempt_controlled_unit(
+                &subject,
+                fleet_notices::NOTICE_WINDOW_RETIREMENT,
+                async |_observed| self.fire_due_window(now, &row.key).await,
+            )
+            .await;
+        if central_down {
+            TimedRowOutcome::CentralStoreFailed
+        } else {
+            TimedRowOutcome::Handled(work)
+        }
+    }
+
+    /// Fires one window under the central turn taken without waiting
+    /// (change 7): a window another batch holds is skipped, not failed.
+    async fn fire_due_window(
         &self,
         now: EngineTime,
-        observed: &ObservedControl,
-        subject: &EngineSubject,
-    ) -> Result<usize, LegacyUnitOutcome> {
-        let plan = fleet_notices::plan_due_windows_held(
+        window: &InstanceKey,
+    ) -> Result<WholeUnitOutcome, LegacyUnitOutcome> {
+        let Some(_turn) = self.execution.try_central_turn() else {
+            return Ok(WholeUnitOutcome::Skipped);
+        };
+        #[cfg(feature = "test-support")]
+        self.execution
+            .count_legacy_invocation(|count| count.windows += 1);
+        let plan = fleet_notices::plan_due_window_held(
             &self.execution,
             &crate::notice_mailbox::NoticeMailbox(&self.execution),
             now,
-            subject,
-            observed,
+            window,
         )
         .await?;
-        let count = plan.delivery_count();
-        // The kept notice tests hold the commit that delivers windows at the
-        // existing timer-commit points; an empty window unit passes them by.
+        let queues_notice = plan.queues_notice();
+        // The kept notice tests hold the commit that delivers a window at the
+        // existing timer-commit points; a window that queues nothing passes them by.
         #[cfg(feature = "test-support")]
-        if count > 0 {
+        if queues_notice {
             self.execution
                 .pause_points()
                 .reached_central(fleet_runtime::PausePoint::BeforeTimerCommit)
                 .await;
         }
-        for delivery in plan.apply_held().await? {
+        if let Some(delivery) = plan.apply_held().await? {
             (self.mail_delivery_ready)(delivery);
         }
         #[cfg(feature = "test-support")]
-        if count > 0 {
+        if queues_notice {
             self.execution
                 .pause_points()
                 .reached_central(fleet_runtime::PausePoint::AfterTimerCommit)
                 .await;
         }
-        Ok(count)
+        Ok(WholeUnitOutcome::Completed(AlarmResult {
+            windows_fired: usize::from(queues_notice),
+            ..AlarmResult::default()
+        }))
     }
 }
 

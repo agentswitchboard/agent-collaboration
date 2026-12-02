@@ -15,11 +15,13 @@ pub trait CentralStore: Send + Sync + 'static {
         &self,
         statement: Statement,
     ) -> impl Future<Output = Result<ReadOutcome, StoreFailure>> + Send;
-    /// Executes the owner's checked due-list SELECT on this store.
-    fn read_timed_due_rows(
+    /// Executes the owner's checked due-list SELECT on this store. A row that names
+    /// its subject but holds an unreadable time comes back as that subject's
+    /// `DueEntry::Unreadable`; the caller decides whether it fails alone.
+    fn read_timed_due_entries(
         &self,
         query: crate::DueListQuery,
-    ) -> impl Future<Output = Result<Vec<crate::DueRow>, StoreFailure>> + Send;
+    ) -> impl Future<Output = Result<Vec<crate::DueEntry>, StoreFailure>> + Send;
     fn engine_alarm_inputs(
         &self,
     ) -> impl Future<Output = Result<EngineAlarmTimes, StoreFailure>> + Send;
