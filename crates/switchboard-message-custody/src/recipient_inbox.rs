@@ -322,6 +322,26 @@ impl RecipientInbox {
             .await?)
     }
 
+    /// Kept board notices that have not finished their handover. A damaged row becomes an
+    /// operator event and every healthy notice is still returned.
+    pub(crate) async fn board_notice_handoffs(
+        &mut self,
+    ) -> Result<Vec<switchboard_machine_core_store::BoardNoticeHandoffRow>, InboxCustodyError> {
+        let scan = self.store.scan_board_notice_handoffs().await?;
+        Ok(inbox_scan(scan, &mut self.operator_events))
+    }
+
+    pub(crate) async fn commit_board_notice_handoffs(
+        &mut self,
+        target: &SessionRef,
+        changes: &[switchboard_machine_core_store::BoardNoticeHandoffChange],
+    ) -> Result<switchboard_machine_core_store::HandoffCommit, InboxCustodyError> {
+        Ok(self
+            .store
+            .compare_and_set_board_notice_handoffs(target, changes, self.clock.utc_now())
+            .await?)
+    }
+
     pub(crate) async fn read_inbox(
         &mut self,
         session: &crate::inbox_read::AdmittedLocalSession,
