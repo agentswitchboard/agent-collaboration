@@ -1,6 +1,16 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import type { CommandRunner } from "./process-command.ts";
 
@@ -142,6 +152,44 @@ function contains(parent: string, child: string): boolean {
   return path === "" || (!path.startsWith("..") && !isAbsolute(path));
 }
 
+/** How many symbolic links `canonicalizePath` follows before it refuses the path. */
+const symlinkLimit = 40;
+
+/**
+ * The absolute path `path` names once every symbolic link along it is followed, whether or
+ * not the path exists yet.
+ *
+ * The nearest existing ancestor is resolved through `realpathSync` and the segments below it
+ * that do not exist yet are appended unchanged, so `<link>/child` resolves through `<link>`
+ * before anything is created. A dangling link is followed to the path it names. Paths are
+ * canonicalized before any overlap check, so a symlink cannot route a build directory into
+ * the live `target` or another scratch root.
+ */
+export function canonicalizePath(path: string, followed = 0): string {
+  if (followed > symlinkLimit) throw new Error(`too many symbolic links resolving ${path}`);
+  const missing: string[] = [];
+  let existing = resolve(path);
+  for (;;) {
+    if (existsSync(existing)) return join(realpathSync(existing), ...missing);
+    const dangling = danglingLinkTarget(existing);
+    if (dangling !== undefined) return canonicalizePath(join(dangling, ...missing), followed + 1);
+    const parent = dirname(existing);
+    if (parent === existing) return join(existing, ...missing);
+    missing.unshift(basename(existing));
+    existing = parent;
+  }
+}
+
+/** The absolute path a symbolic link at `path` names when that path does not exist. */
+function danglingLinkTarget(path: string): string | undefined {
+  try {
+    if (!lstatSync(path).isSymbolicLink()) return undefined;
+  } catch {
+    return undefined;
+  }
+  return resolve(dirname(path), readlinkSync(path));
+}
+
 /** Files that mark a directory as some guard witness run's scratch root. */
 const scratchRootMarkers = ["run.lock", "overlay.json", join("worktree", scratchOwnerMarkerName)];
 
@@ -166,18 +214,19 @@ function enclosingScratch(path: string): string | undefined {
  * live `target` only inside the runner's own scratch root, never inside `target/debug`,
  * and it may never be or contain the live `target`. It defaults to `<scratchRoot>/target`,
  * beside the scratch worktree, and may not sit inside that worktree (which the runner checks
- * out and cleans) or inside another scratch root or runner-owned worktree. Whichever
- * directory is chosen, a run also locks it (see `buildLockName`), so two runs naming the
- * same build directory by any path contend for one lock.
+ * out and cleans) or inside another scratch root or runner-owned worktree. Every path is
+ * canonicalized (see `canonicalizePath`) before these checks, and the canonical directory is
+ * returned. Whichever directory is chosen, a run also locks it (see `buildLockName`), so two
+ * runs naming the same build directory by any path contend for one lock.
  */
 export function scratchTargetDirectory(
   repositoryRoot: string,
   scratchRoot: string,
   requested: string | undefined,
 ): string {
-  const root = resolve(scratchRoot);
-  const target = resolve(requested ?? join(root, "target"));
-  const liveTarget = join(repositoryRoot, "target");
+  const root = canonicalizePath(scratchRoot);
+  const target = canonicalizePath(requested ?? join(root, "target"));
+  const liveTarget = join(canonicalizePath(repositoryRoot), "target");
   const liveDebug = join(liveTarget, "debug");
   const refusal = (reason: string) => new Error(`refusing build directory ${target}: ${reason}`);
   if (contains(target, liveTarget)) throw refusal(`it is or contains the live ${liveTarget}`);

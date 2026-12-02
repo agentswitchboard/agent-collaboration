@@ -64,9 +64,9 @@ test("a build directory that is, holds or sits beside the live target is refused
   const defaultTarget = target();
   const outside = target(elsewhere);
 
-  // Assert
-  assert.equal(defaultTarget, join(scratchRoot, "target"));
-  assert.equal(outside, elsewhere);
+  // Assert: the returned directories are canonical (the temporary directory may be a symlink).
+  assert.equal(defaultTarget, join(realpathSync(repository), "target/guard-witness/target"));
+  assert.equal(outside, realpathSync(elsewhere));
   assert.throws(() => target(join(scratchRoot, "worktree/target")), /inside the scratch worktree/);
   assert.throws(() => target(join(repository, "target")), /is or contains the live/);
   assert.throws(() => target(repository), /is or contains the live/);
@@ -96,7 +96,8 @@ test("Sol probe: one root's default build directory named by another root shares
   const concurrentB = () => acquireRunLocks(locksB, { ...options, pid: process.pid + 1 });
 
   // Assert
-  assert.equal(targetA, join(rootA, "target"));
+  assert.equal(targetA, join(realpathSync(rootA), "target"));
+  assert.equal(targetB, targetA);
   const buildLock = join(realpathSync(targetA), buildLockName);
   assert.ok(locksA.includes(buildLock), `${locksA}`);
   assert.ok(locksB.includes(buildLock), `${locksB}`);
@@ -159,6 +160,59 @@ test("a run refuses an overlapping build directory before touching any checkout 
   // Assert
   assert.equal(liveTarget.calls.length + liveDebug.calls.length, 0);
   assert.equal(existsSync(join(liveTarget.repository, "target/guard-witness/run.lock")), false);
+});
+
+test("Sol probe: a build directory reached through a symlink is refused before any directory or lock", (context) => {
+  // Arrange: symlinks outside the repository to the live target, to the live target/debug,
+  // and to another run's scratch root; one requested path is a child that does not exist yet.
+  const links = temporaryDirectory(context, "guard-witness-links-");
+  const otherRoot = temporaryDirectory(context, "guard-witness-other-");
+  writeFileSync(join(otherRoot, "overlay.json"), JSON.stringify({ untrackedPaths: [] }));
+  const linked = (name: string, to: string) => {
+    const link = join(links, name);
+    symlinkSync(to, link);
+    return link;
+  };
+  const cases: [string, (repository: string) => string, RegExp][] = [
+    [
+      "live target",
+      (repository) => linked("live-target", join(repository, "target")),
+      /is or contains the live/,
+    ],
+    [
+      "live target/debug",
+      (repository) => linked("live-debug", join(repository, "target/debug")),
+      /inside the live .*debug/,
+    ],
+    [
+      "a new child of the live target",
+      (repository) => join(linked("live-target-parent", join(repository, "target")), "child"),
+      /inside the live .*target but outside the scratch root/,
+    ],
+    [
+      "another scratch root's target",
+      () => join(linked("other-root", otherRoot), "target"),
+      /inside another guard witness scratch root or worktree .*guard-witness-other-/,
+    ],
+  ];
+
+  for (const [name, requested, refusal] of cases) {
+    let target = "";
+    const run = oneGuardRun(context, (repository) => {
+      mkdirSync(join(repository, "target/debug"), { recursive: true });
+      target = requested(repository);
+      return { targetDirectory: target };
+    });
+
+    // Act
+    const refused = () => run.run();
+
+    // Assert
+    assert.throws(refused, refusal, name);
+    assert.equal(run.calls.length, 0, name);
+    assert.equal(existsSync(join(run.repository, "target/guard-witness")), false, name);
+    assert.equal(existsSync(target), name === "live target" || name === "live target/debug", name);
+  }
 });
 
 test("a second run refuses while a live run holds the scratch lock, and a dead holder is reclaimed", (context) => {
