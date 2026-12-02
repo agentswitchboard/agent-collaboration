@@ -59,7 +59,9 @@ fn every_wake_tool_description_states_the_r16_rules() {
         for rule in [
             "UTC 5-minute grid",
             "refused, never rounded",
-            "at most 7 days",
+            "A one-shot wake is due within 7 days",
+            "ends at most 24 hours after it is due",
+            "repeating wake ends at most 7 days after it is made",
             "longer-lived work uses schedules",
             "arranged, never that the session accepted",
             "not for prompt-cache keep-warm",
@@ -70,7 +72,9 @@ fn every_wake_tool_description_states_the_r16_rules() {
     for rule in [
         "5-minute grid",
         "never rounded",
-        "7 days",
+        "due within 7 days",
+        "24 hours after it is due",
+        "ends at most 7 days after it is made",
         "schedules",
         "arranged, never accepted",
         "keep-warm",
@@ -217,10 +221,11 @@ fn refusals_round_trip_with_distinct_words_and_never_echo_request_text() {
         WakeErrorCode::LifetimeTooLong,
         WakeErrorStage::Admission,
         WakeErrorClass::InvalidRequest {
-            field: WakeFieldName::new("expiry.at").unwrap(),
+            field: WakeFieldName::ExpiryAt,
         },
         WakeNextAction::UseSchedule,
-    );
+    )
+    .unwrap();
     let refusals = [
         WakeToolRefusal::InvalidArguments,
         WakeToolRefusal::InvalidCaller,
@@ -230,7 +235,8 @@ fn refusals_round_trip_with_distinct_words_and_never_echo_request_text() {
         WakeToolRefusal::OperationIdUnavailable,
         WakeToolRefusal::WaitCapacityReached,
         WakeToolRefusal::UnexpectedReply,
-        WakeToolRefusal::AnswerLost,
+        WakeToolRefusal::AnswerLost(LostAnswer::of(&operation)),
+        WakeToolRefusal::AnswerLost(LostAnswer::Read {}),
         WakeToolRefusal::TransportUnavailable,
         WakeToolRefusal::Operation(Box::new(error)),
     ];
@@ -248,8 +254,47 @@ fn refusals_round_trip_with_distinct_words_and_never_echo_request_text() {
             refusal
         );
     }
-    let central = WakeToolResult::<WakeAnswer>::Refused(WakeToolRefusal::AnswerLost);
-    assert!(wake_answer_text(&central).contains("Show the operation"));
+    // A lost write names its operation id, so it is recovered through wake_operation_show.
+    let lost = WakeToolResult::<WakeAnswer>::Refused(WakeToolRefusal::AnswerLost(LostAnswer::of(
+        &operation,
+    )));
+    let text = wake_answer_text(&lost);
+    assert!(text.contains("wake_operation_show"), "{text}");
+    assert!(text.contains(OPERATION), "{text}");
+}
+
+#[test]
+fn a_lost_answer_names_the_operation_id_of_a_write_and_none_for_a_read() {
+    // Arrange
+    let send: WakeSendArguments = serde_json::from_value(send_arguments("hello")).unwrap();
+    let mut anonymous = send;
+    anonymous.operation_id = None;
+    let minted = anonymous.into_operation(|| operation_id(MINTED));
+    let list = WakeOperation::List {
+        state: None,
+        target: None,
+        limit: Default::default(),
+        after_wake_id: None,
+    };
+    let lookup = WakeOperation::OperationShow {
+        operation_id: operation_id(OPERATION),
+    };
+
+    // Act and assert
+    assert_eq!(
+        LostAnswer::of(&minted),
+        LostAnswer::Write {
+            operation_id: operation_id(MINTED)
+        }
+    );
+    assert_eq!(LostAnswer::of(&list), LostAnswer::Read {});
+    assert_eq!(LostAnswer::of(&lookup), LostAnswer::Read {});
+    let encoded =
+        serde_json::to_value(WakeToolRefusal::AnswerLost(LostAnswer::of(&minted))).unwrap();
+    assert_eq!(
+        encoded,
+        json!({"kind": "answerLost", "reason": {"kind": "write", "operationId": MINTED}})
+    );
 }
 
 /// A wake unit stand-in that records what reached it and answers like Central would.
@@ -363,8 +408,10 @@ fn a_wake_unit_answers_through_the_port_and_receipts_say_arranged() {
 
     let wait: WakeWaitFirstFireArguments =
         serde_json::from_value(json!({"callerSessionId": null, "wakeId": WAKE})).unwrap();
-    let wait = wait.into_wait();
+    let wait = wait.into_wait(|| operation_id(MINTED));
     assert_eq!(wait.timeout.get(), 60);
+    assert_eq!(wait.wait_id, operation_id(MINTED));
+    assert_eq!(wait.after_cursor, None);
     let waited: WakeToolResult<FirstFireAnswer> = ready(port.wait_first_fire(&caller, wait)).into();
     assert_eq!(
         first_fire_text(&waited),

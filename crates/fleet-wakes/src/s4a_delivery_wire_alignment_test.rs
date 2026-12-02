@@ -1,10 +1,13 @@
 //! Every state a reconcile can leave a delivery in is one the S4a wire lets Central report for
-//! the evidence that reconcile read (R10, R15). The mappings here are the ones Central's
-//! reconcile answer must use; this test holds the machine and the wire together.
+//! the evidence that reconcile read (R10, R15); every discard keeps whether the session may
+//! already have the message; and every report a cancel makes has its own wire outcome. The
+//! mappings here are the ones Central's answers must use; this test holds the machines and the
+//! wire together.
 use super::tests::delivery;
 use super::*;
-use crate::s4a_test_fixtures::{SequenceIds, at, context, receipt};
-use workspace_model::s4a_wake_wire::{DeliveryEvidence, WakeDeliveryState};
+use crate::s4a_test_fixtures::{SequenceIds, as_session, at, context, owner, receipt};
+use crate::s4a_wake_machine::DeliveryReport;
+use workspace_model::s4a_wake_wire::{CancelDeliveryOutcome, DeliveryEvidence, WakeDeliveryState};
 
 const NOW: &str = "2026-12-02T10:07:00Z";
 
@@ -100,4 +103,162 @@ fn every_reconciled_delivery_state_is_one_the_wire_allows_for_its_evidence() {
             "{state:?} is reached: {reached:?}"
         );
     }
+}
+
+/// The wire state Central reports for a delivery: its full state, not the wake's coarse view,
+/// so a discard after a lost hand-off keeps saying the session may have the message.
+fn delivery_wire_state(state: &DeliveryState) -> WakeDeliveryState {
+    match state {
+        DeliveryState::Pending { .. } | DeliveryState::Retryable { .. } => {
+            WakeDeliveryState::Undispatched
+        }
+        DeliveryState::Dispatching { .. } => WakeDeliveryState::Dispatching,
+        DeliveryState::Uncertain { .. } => WakeDeliveryState::Uncertain,
+        DeliveryState::Accepted { .. } => WakeDeliveryState::Accepted,
+        DeliveryState::Failed { .. }
+        | DeliveryState::Retired { .. }
+        | DeliveryState::Discarded {
+            possibly_delivered: false,
+        } => WakeDeliveryState::NotDelivered,
+        DeliveryState::Discarded {
+            possibly_delivered: true,
+        } => WakeDeliveryState::DiscardedPossiblyDelivered,
+    }
+}
+
+#[test]
+fn every_discard_keeps_whether_the_session_may_already_have_the_message() {
+    // Arrange: every transition that discards a delivery.
+    let retry_at = at("2026-12-02T10:10:00Z");
+    let discards = [
+        (
+            DeliveryState::Pending { next_attempt: 1 },
+            DeliveryEvent::WakePausedOrCancelled,
+        ),
+        (
+            DeliveryState::Retryable {
+                attempt: 1,
+                next_retry_at: retry_at,
+            },
+            DeliveryEvent::WakePausedOrCancelled,
+        ),
+        (
+            DeliveryState::Dispatching {
+                attempt: 1,
+                discard_on_failure: true,
+            },
+            DeliveryEvent::Outcome {
+                attempt: 1,
+                outcome: HandoffOutcome::PermanentFailure {
+                    reason: PermanentFailure::SessionGone,
+                },
+            },
+        ),
+        (
+            DeliveryState::Uncertain {
+                attempt: 1,
+                discard_on_failure: true,
+            },
+            DeliveryEvent::Reconciled {
+                attempt: 1,
+                outcome: HandoffOutcome::KnownNotSubmitted {
+                    reason: TemporaryFailure::MachineNotConnected,
+                },
+            },
+        ),
+        (
+            DeliveryState::Uncertain {
+                attempt: 2,
+                discard_on_failure: false,
+            },
+            DeliveryEvent::DiscardedBy(as_session("creator")),
+        ),
+        (
+            DeliveryState::Uncertain {
+                attempt: 1,
+                discard_on_failure: true,
+            },
+            DeliveryEvent::DiscardedBy(owner()),
+        ),
+        (
+            DeliveryState::Retired {
+                attempt: 2,
+                reason: TemporaryFailure::MachineNotConnected,
+            },
+            DeliveryEvent::AdminDiscard(owner()),
+        ),
+    ];
+
+    for (from, event) in discards {
+        // Act
+        let (settled, _) = WakeDeliveryMachine::transition(
+            &delivery(from.clone()),
+            event.clone(),
+            &mut context(at(NOW), &mut SequenceIds(0xa00)),
+        )
+        .unwrap();
+
+        // Assert: a discard after a lost hand-off says so; any other never claims it.
+        let DeliveryState::Discarded { possibly_delivered } = settled.state else {
+            panic!("{from:?} with {event:?} discards: {:?}", settled.state);
+        };
+        let lost_handoff = matches!(from, DeliveryState::Uncertain { .. })
+            && matches!(event, DeliveryEvent::DiscardedBy(_));
+        assert_eq!(possibly_delivered, lost_handoff, "{from:?} with {event:?}");
+        let wire = delivery_wire_state(&settled.state);
+        assert_eq!(
+            wire == WakeDeliveryState::DiscardedPossiblyDelivered,
+            possibly_delivered,
+            "{from:?} with {event:?} reports {wire:?}"
+        );
+        assert_eq!(
+            wire_state(settled.state.wake_view()),
+            WakeDeliveryState::NotDelivered
+        );
+    }
+}
+
+/// The wire outcome a cancel answer carries for what the wake machine reported.
+fn cancel_outcome(report: DeliveryReport) -> CancelDeliveryOutcome {
+    match report {
+        DeliveryReport::NoDelivery => CancelDeliveryOutcome::NoDelivery,
+        DeliveryReport::Pending => CancelDeliveryOutcome::StillPending,
+        DeliveryReport::Dropped => CancelDeliveryOutcome::Dropped,
+        DeliveryReport::InProgress => CancelDeliveryOutcome::HandoffInFlight,
+        DeliveryReport::Uncertain => CancelDeliveryOutcome::PossiblyDelivered,
+        DeliveryReport::Accepted => CancelDeliveryOutcome::AlreadyAccepted,
+        DeliveryReport::NotDelivered => CancelDeliveryOutcome::NotDelivered,
+    }
+}
+
+#[test]
+fn every_report_a_cancel_makes_has_its_own_wire_outcome() {
+    // Arrange
+    let reports = [
+        DeliveryReport::NoDelivery,
+        DeliveryReport::Pending,
+        DeliveryReport::Dropped,
+        DeliveryReport::InProgress,
+        DeliveryReport::Uncertain,
+        DeliveryReport::Accepted,
+        DeliveryReport::NotDelivered,
+    ];
+
+    // Act
+    let mut outcomes: Vec<CancelDeliveryOutcome> = reports
+        .iter()
+        .map(|report| cancel_outcome(*report))
+        .collect();
+    let words: Vec<String> = outcomes
+        .iter()
+        .map(|outcome| serde_json::to_string(outcome).unwrap())
+        .collect();
+    outcomes.dedup();
+
+    // Assert: no two reports share a wire outcome, so none is flattened into another.
+    assert_eq!(outcomes.len(), reports.len(), "{words:?}");
+    let mut unique = words.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), reports.len(), "{words:?}");
 }

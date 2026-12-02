@@ -7,7 +7,7 @@
 //! (UTC five-minute grid, seven-day limit) and refuses what breaks them; nothing is rounded.
 //! A creation answer means the wake is arranged, never that a session accepted anything.
 use crate::PostText;
-use crate::automation_timing::{DeliveryId, ExpiryRule, TimingRule};
+use crate::automation_timing::{DeliveryId, ExpiryRule, TimingRule, WakeState};
 use crate::central_mail::MessageDelivery;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,18 +16,23 @@ use workspace_ids::{CentralSessionId, ChangeId, PersonId, SessionRef, WakeId};
 mod schema_mirrors;
 mod wake_answers;
 mod wake_errors;
+mod wake_reconciliation;
+mod wake_views;
 mod wake_wire_values;
 
 pub use agent_automation::OperationId;
 pub use schema_mirrors::{ExpiryRuleSchema, FinishReasonSchema, WakeStateSchema};
 pub use wake_answers::{
-    DeliveryEvidence, DeliveryReconciliation, FirstFireAnswer, FirstFireReply, FirstFireResult,
-    FirstFireView, ReconciliationMismatch, WakeAnswer, WakeCommandReply, WakeDeliveryState,
-    WakeDeliveryView, WakeOperationStatus, WakeResult, WakeView,
+    FirstFireAnswer, FirstFireReply, FirstFireResult, WakeAnswer, WakeCommandReply,
+    WakeOperationStatus, WakeResult,
 };
 pub use wake_errors::{
-    WakeChangeExtent, WakeErrorClass, WakeErrorCode, WakeErrorStage, WakeFieldName, WakeNextAction,
-    WakeObservedState, WakeOperationError,
+    NextActionMismatch, WakeChangeExtent, WakeErrorClass, WakeErrorCode, WakeErrorStage,
+    WakeFieldName, WakeNextAction, WakeObservedState, WakeOperationError,
+};
+pub use wake_reconciliation::{DeliveryEvidence, DeliveryReconciliation, ReconciliationMismatch};
+pub use wake_views::{
+    CancelDeliveryOutcome, FirstFireView, WakeDeliveryState, WakeDeliveryView, WakeSummaryView,
 };
 pub use wake_wire_values::{
     DEFAULT_FIRST_FIRE_WAIT_SECONDS, DEFAULT_WAKE_PAGE_LIMIT, FirstFireCursor,
@@ -71,6 +76,55 @@ pub enum WakeStateFilter {
     Paused,
     Cancelled,
     Finished,
+}
+
+impl WakeStateFilter {
+    /// Whether a wake in `state` belongs to this filter.
+    #[must_use]
+    pub fn admits(self, state: WakeState) -> bool {
+        match (self, state) {
+            (Self::Active, WakeState::Active)
+            | (Self::Paused, WakeState::Paused)
+            | (Self::Cancelled, WakeState::Cancelled)
+            | (Self::Finished, WakeState::Finished { .. }) => true,
+            (
+                Self::Active,
+                WakeState::Paused | WakeState::Cancelled | WakeState::Finished { .. },
+            )
+            | (
+                Self::Paused,
+                WakeState::Active | WakeState::Cancelled | WakeState::Finished { .. },
+            )
+            | (
+                Self::Cancelled,
+                WakeState::Active | WakeState::Paused | WakeState::Finished { .. },
+            )
+            | (Self::Finished, WakeState::Active | WakeState::Paused | WakeState::Cancelled) => {
+                false
+            }
+        }
+    }
+}
+
+/// The filters a wake list asked for, echoed in its reply's subject so every listed wake can
+/// be checked against them: none may lie outside the state or the target the caller named.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WakeListFilter {
+    pub state: Option<WakeStateFilter>,
+    pub target: Option<SessionRef>,
+}
+
+impl WakeListFilter {
+    /// Whether `wake` lies inside every filter the list named.
+    #[must_use]
+    pub fn admits(&self, wake: &WakeSummaryView) -> bool {
+        self.state.is_none_or(|state| state.admits(wake.state))
+            && self
+                .target
+                .as_ref()
+                .is_none_or(|target| target == &wake.target)
+    }
 }
 
 /// One wake request as it crosses to Central: the proven caller and the operation.
@@ -187,8 +241,29 @@ pub enum WakeOperationKind {
     OperationShow,
 }
 
+impl WakeOperationKind {
+    /// Whether operations of this kind change Central's state (and so are recorded by
+    /// `operationId`).
+    #[must_use]
+    pub fn is_write(self) -> bool {
+        match self {
+            Self::Send
+            | Self::Cancel
+            | Self::Pause
+            | Self::Resume
+            | Self::DeliveryReconcile
+            | Self::DeliveryDiscard => true,
+            Self::List
+            | Self::Show
+            | Self::DeliveryList
+            | Self::DeliveryShow
+            | Self::OperationShow => false,
+        }
+    }
+}
+
 /// What one wake request is about. Central echoes it whole in the reply, so the link refuses
-/// an answer that belongs to another request.
+/// an answer that belongs to another request, or a list page outside the filters asked for.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WakeRequestSubject {
@@ -196,6 +271,8 @@ pub struct WakeRequestSubject {
     pub operation_id: Option<OperationId>,
     pub wake_id: Option<WakeId>,
     pub delivery_id: Option<DeliveryId>,
+    /// A list's filters; present exactly on a list.
+    pub list_filter: Option<WakeListFilter>,
 }
 
 impl WakeOperation {
@@ -273,18 +350,27 @@ impl WakeOperation {
     /// Whether the operation changes Central's state (and so is recorded by `operationId`).
     #[must_use]
     pub fn is_write(&self) -> bool {
-        match self.kind() {
-            WakeOperationKind::Send
-            | WakeOperationKind::Cancel
-            | WakeOperationKind::Pause
-            | WakeOperationKind::Resume
-            | WakeOperationKind::DeliveryReconcile
-            | WakeOperationKind::DeliveryDiscard => true,
-            WakeOperationKind::List
-            | WakeOperationKind::Show
-            | WakeOperationKind::DeliveryList
-            | WakeOperationKind::DeliveryShow
-            | WakeOperationKind::OperationShow => false,
+        self.kind().is_write()
+    }
+
+    /// A list's filters; `None` for every other operation.
+    #[must_use]
+    pub fn list_filter(&self) -> Option<WakeListFilter> {
+        match self {
+            Self::List { state, target, .. } => Some(WakeListFilter {
+                state: *state,
+                target: target.clone(),
+            }),
+            Self::Send { .. }
+            | Self::Show { .. }
+            | Self::Cancel { .. }
+            | Self::Pause { .. }
+            | Self::Resume { .. }
+            | Self::DeliveryList { .. }
+            | Self::DeliveryShow { .. }
+            | Self::DeliveryReconcile { .. }
+            | Self::DeliveryDiscard { .. }
+            | Self::OperationShow { .. } => None,
         }
     }
 
@@ -295,6 +381,7 @@ impl WakeOperation {
             operation_id: self.operation_id().cloned(),
             wake_id: self.wake_id().cloned(),
             delivery_id: self.delivery_id().cloned(),
+            list_filter: self.list_filter(),
         }
     }
 }
@@ -305,12 +392,15 @@ impl WakeOperation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WaitFirstFireRequest {
     pub caller: WakeActor,
+    /// The caller's UUIDv7 for this one wait, echoed in its reply so no other wait's answer
+    /// or cursor can be taken for it. A wait is a read: it is never recorded.
+    pub wait_id: OperationId,
     pub wake_id: WakeId,
     #[serde(default)]
     pub timeout_seconds: FirstFireWaitSeconds,
     /// The cursor a previous `timedOut` answer returned, to continue that wait.
     #[serde(default)]
-    pub cursor: Option<FirstFireCursor>,
+    pub after_cursor: Option<FirstFireCursor>,
 }
 
 #[cfg(test)]
@@ -320,3 +410,7 @@ mod tests;
 #[cfg(test)]
 #[path = "s4a_wake_wire_consistency_test.rs"]
 mod consistency_tests;
+
+#[cfg(test)]
+#[path = "s4a_wake_wire_correlation_test.rs"]
+mod correlation_tests;

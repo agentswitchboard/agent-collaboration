@@ -4,66 +4,104 @@
 //! that says what the caller can do, the identities involved, what changed and the next step.
 //! It holds no free text, so it can never echo a message body or a secret.
 use super::schema_mirrors::WakeStateSchema;
-use super::wake_answers::WakeDeliveryState;
+use super::wake_views::WakeDeliveryState;
 use super::{OperationId, WakeOperation, WakeRequestSubject};
 use crate::automation_timing::{DeliveryId, WakeState};
-use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::fmt;
 use workspace_ids::WakeId;
 
-const MAX_FIELD_NAME_BYTES: usize = 64;
-
-/// A request field's wire name, such as `timing.at`: dotted camelCase words, at most 64 bytes.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct WakeFieldName(String);
+/// Every wake request field an invalid-request error may name. A closed list: an error can
+/// never carry a request value (a message, a token) where a field name belongs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub enum WakeFieldName {
+    #[serde(rename = "target")]
+    Target,
+    #[serde(rename = "target.machineId")]
+    TargetMachineId,
+    #[serde(rename = "target.sessionId")]
+    TargetSessionId,
+    #[serde(rename = "timing")]
+    Timing,
+    #[serde(rename = "timing.at")]
+    TimingAt,
+    #[serde(rename = "timing.seconds")]
+    TimingSeconds,
+    #[serde(rename = "timing.expression")]
+    TimingExpression,
+    #[serde(rename = "timing.timezone")]
+    TimingTimezone,
+    #[serde(rename = "expiry")]
+    Expiry,
+    #[serde(rename = "expiry.at")]
+    ExpiryAt,
+    #[serde(rename = "expiry.seconds")]
+    ExpirySeconds,
+    #[serde(rename = "text")]
+    Text,
+    #[serde(rename = "deliveryMode")]
+    DeliveryMode,
+    #[serde(rename = "generationGuard")]
+    GenerationGuard,
+    #[serde(rename = "onExisting")]
+    OnExisting,
+    #[serde(rename = "state")]
+    State,
+    #[serde(rename = "limit")]
+    Limit,
+    #[serde(rename = "afterWakeId")]
+    AfterWakeId,
+    #[serde(rename = "wakeId")]
+    WakeId,
+    #[serde(rename = "expectedChangeId")]
+    ExpectedChangeId,
+    #[serde(rename = "deliveryId")]
+    DeliveryId,
+    #[serde(rename = "afterDeliveryId")]
+    AfterDeliveryId,
+    #[serde(rename = "operationId")]
+    OperationId,
+    #[serde(rename = "waitId")]
+    WaitId,
+    #[serde(rename = "timeoutSeconds")]
+    TimeoutSeconds,
+    #[serde(rename = "afterCursor")]
+    AfterCursor,
+}
 
 impl WakeFieldName {
-    pub fn new(name: &str) -> Result<Self, super::WakeWireValueError> {
-        let word = |segment: &str| {
-            let mut bytes = segment.bytes();
-            bytes.next().is_some_and(|first| first.is_ascii_lowercase())
-                && bytes.all(|byte| byte.is_ascii_alphanumeric())
-        };
-        if name.len() > MAX_FIELD_NAME_BYTES || !name.split('.').all(word) {
-            return Err(super::WakeWireValueError {
-                field: "field",
-                requirement: "must be a dotted camelCase field name of at most 64 bytes",
-            });
-        }
-        Ok(Self(name.to_owned()))
-    }
-
+    /// The field's wire name, as an error prints it.
     #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for WakeFieldName {
-    type Error = super::WakeWireValueError;
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        Self::new(&name)
-    }
-}
-
-impl From<WakeFieldName> for String {
-    fn from(name: WakeFieldName) -> Self {
-        name.0
-    }
-}
-
-impl JsonSchema for WakeFieldName {
-    fn schema_name() -> Cow<'static, str> {
-        "WakeFieldName".into()
-    }
-    fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({
-            "type": "string", "minLength": 1, "maxLength": MAX_FIELD_NAME_BYTES,
-            "pattern": "^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*)*$"
-        })
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Target => "target",
+            Self::TargetMachineId => "target.machineId",
+            Self::TargetSessionId => "target.sessionId",
+            Self::Timing => "timing",
+            Self::TimingAt => "timing.at",
+            Self::TimingSeconds => "timing.seconds",
+            Self::TimingExpression => "timing.expression",
+            Self::TimingTimezone => "timing.timezone",
+            Self::Expiry => "expiry",
+            Self::ExpiryAt => "expiry.at",
+            Self::ExpirySeconds => "expiry.seconds",
+            Self::Text => "text",
+            Self::DeliveryMode => "deliveryMode",
+            Self::GenerationGuard => "generationGuard",
+            Self::OnExisting => "onExisting",
+            Self::State => "state",
+            Self::Limit => "limit",
+            Self::AfterWakeId => "afterWakeId",
+            Self::WakeId => "wakeId",
+            Self::ExpectedChangeId => "expectedChangeId",
+            Self::DeliveryId => "deliveryId",
+            Self::AfterDeliveryId => "afterDeliveryId",
+            Self::OperationId => "operationId",
+            Self::WaitId => "waitId",
+            Self::TimeoutSeconds => "timeoutSeconds",
+            Self::AfterCursor => "afterCursor",
+        }
     }
 }
 
@@ -124,7 +162,78 @@ impl WakeErrorClass {
             Self::Uncertain {} => WakeChangeExtent::Unknown,
         }
     }
+
+    /// Whether `action` is a step this class allows. An operation whose outcome is unknown or
+    /// partly saved is looked up before anything else: it is never retried blind and never
+    /// called settled. Only a class that changed nothing for a passing reason is retried as is.
+    #[must_use]
+    pub fn allows_next_action(&self, action: WakeNextAction) -> bool {
+        use WakeNextAction as Next;
+        match (self, action) {
+            (
+                Self::InvalidRequest { .. },
+                Next::FixRequest | Next::UseSchedule | Next::AskOwner,
+            )
+            | (
+                Self::PreconditionFailed { .. },
+                Next::RefreshThenDecide | Next::AskOwner | Next::UseSchedule | Next::NoneNeeded,
+            )
+            | (
+                Self::OperationConflict {},
+                Next::RefreshThenDecide | Next::ShowOperation | Next::AskOwner,
+            )
+            | (Self::BrieflyUnavailable {}, Next::RetrySameOperation)
+            | (Self::PartlyApplied {}, Next::ShowOperation | Next::RefreshThenDecide)
+            | (Self::Uncertain {}, Next::ShowOperation) => true,
+            (
+                Self::InvalidRequest { .. },
+                Next::RefreshThenDecide
+                | Next::RetrySameOperation
+                | Next::ShowOperation
+                | Next::NoneNeeded,
+            )
+            | (
+                Self::PreconditionFailed { .. },
+                Next::FixRequest | Next::RetrySameOperation | Next::ShowOperation,
+            )
+            | (
+                Self::OperationConflict {},
+                Next::FixRequest | Next::RetrySameOperation | Next::UseSchedule | Next::NoneNeeded,
+            )
+            | (
+                Self::BrieflyUnavailable {},
+                Next::FixRequest
+                | Next::RefreshThenDecide
+                | Next::ShowOperation
+                | Next::UseSchedule
+                | Next::AskOwner
+                | Next::NoneNeeded,
+            )
+            | (
+                Self::PartlyApplied {},
+                Next::FixRequest
+                | Next::RetrySameOperation
+                | Next::UseSchedule
+                | Next::AskOwner
+                | Next::NoneNeeded,
+            )
+            | (
+                Self::Uncertain {},
+                Next::FixRequest
+                | Next::RefreshThenDecide
+                | Next::RetrySameOperation
+                | Next::UseSchedule
+                | Next::AskOwner
+                | Next::NoneNeeded,
+            ) => false,
+        }
+    }
 }
+
+/// An error whose next action its class does not allow, such as retrying an uncertain write.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("the next action contradicts the error class")]
+pub struct NextActionMismatch;
 
 /// Stable machine codes; their spelling never changes once released.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -197,7 +306,8 @@ pub enum WakeNextAction {
 }
 
 /// A failed wake operation, closed and actionable (R12, U11). `whatChanged` is always the
-/// extent its class states; a decoded error that says otherwise is refused.
+/// extent its class states and `nextAction` a step its class allows; a decoded or built error
+/// that says otherwise is refused.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WakeOperationError {
@@ -233,6 +343,9 @@ impl<'de> Deserialize<'de> for WakeOperationError {
                 "whatChanged contradicts the error class",
             ));
         }
+        if !fields.class.allows_next_action(fields.next_action) {
+            return Err(serde::de::Error::custom(NextActionMismatch));
+        }
         Ok(Self {
             code: fields.code,
             stage: fields.stage,
@@ -248,15 +361,17 @@ impl<'de> Deserialize<'de> for WakeOperationError {
 
 impl WakeOperationError {
     /// The error for one operation, naming exactly the identities that operation carries.
-    #[must_use]
     pub fn about(
         operation: &WakeOperation,
         code: WakeErrorCode,
         stage: WakeErrorStage,
         class: WakeErrorClass,
         next_action: WakeNextAction,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, NextActionMismatch> {
+        if !class.allows_next_action(next_action) {
+            return Err(NextActionMismatch);
+        }
+        Ok(Self {
             code,
             stage,
             what_changed: class.what_changed(),
@@ -265,19 +380,21 @@ impl WakeOperationError {
             delivery_id: operation.delivery_id().cloned(),
             operation_id: operation.operation_id().cloned(),
             next_action,
-        }
+        })
     }
 
     /// The error for a first-fire wait on one wake.
-    #[must_use]
     pub fn about_wait(
         wake_id: &WakeId,
         code: WakeErrorCode,
         stage: WakeErrorStage,
         class: WakeErrorClass,
         next_action: WakeNextAction,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, NextActionMismatch> {
+        if !class.allows_next_action(next_action) {
+            return Err(NextActionMismatch);
+        }
+        Ok(Self {
             code,
             stage,
             what_changed: class.what_changed(),
@@ -286,7 +403,7 @@ impl WakeOperationError {
             delivery_id: None,
             operation_id: None,
             next_action,
-        }
+        })
     }
 
     /// Whether the error concerns the request the subject names: it repeats the request's

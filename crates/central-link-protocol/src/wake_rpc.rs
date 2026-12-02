@@ -8,8 +8,8 @@ use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::{CorrelatedRpc, Rpc};
 use workspace_ids::WakeId;
 use workspace_model::s4a_wake_wire::{
-    FirstFireReply, FirstFireResult, WaitFirstFireRequest, WakeCommand, WakeCommandReply,
-    WakeRequestSubject, WakeResult,
+    FirstFireCursor, FirstFireReply, FirstFireResult, OperationId, WaitFirstFireRequest,
+    WakeCommand, WakeCommandReply, WakeRequestSubject, WakeResult,
 };
 
 /// One S4a wake operation, answered by Central's wake service for the organization.
@@ -73,9 +73,7 @@ impl CorrelatedRpc for WaitWakeFirstFireRpc {
     type InvalidReply = WakeReplyMismatch;
 
     fn reply_context(request: &Self::Request) -> Self::ReplyContext {
-        FirstFireExpectation {
-            wake_id: request.wake_id.clone(),
-        }
+        FirstFireExpectation::from_request(request)
     }
 
     fn check_reply(
@@ -156,15 +154,31 @@ impl CheckedWakeReply {
     }
 }
 
-/// The wake a first-fire reply must name.
+/// The wait a first-fire reply must answer: the caller's wait id, the wake waited on and the
+/// cursor the wait continued from. A reply for another wait on the same wake, whose cursor
+/// belongs to that wait, is refused.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FirstFireExpectation {
+    wait_id: OperationId,
     wake_id: WakeId,
+    after_cursor: Option<FirstFireCursor>,
 }
 
 impl FirstFireExpectation {
+    #[must_use]
+    pub fn from_request(request: &WaitFirstFireRequest) -> Self {
+        Self {
+            wait_id: request.wait_id.clone(),
+            wake_id: request.wake_id.clone(),
+            after_cursor: request.after_cursor.clone(),
+        }
+    }
+
     pub fn check(self, reply: FirstFireReply) -> Result<CheckedFirstFireReply, WakeReplyMismatch> {
-        if reply.wake_id != self.wake_id {
+        if reply.wait_id != self.wait_id
+            || reply.wake_id != self.wake_id
+            || reply.after_cursor != self.after_cursor
+        {
             return Err(WakeReplyMismatch::OtherRequest);
         }
         match &reply.result {
@@ -181,7 +195,7 @@ impl FirstFireExpectation {
     }
 }
 
-/// A first-fire reply proven to name the wake that was waited on.
+/// A first-fire reply proven to answer the wait that was sent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckedFirstFireReply(FirstFireReply);
 

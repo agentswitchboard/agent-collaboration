@@ -75,18 +75,52 @@ pub enum WakeToolRefusal {
     /// Already [`MAX_FIRST_FIRE_WAITS_PER_ROUTER`] first-fire waits on this Router.
     WaitCapacityReached,
     UnexpectedReply,
-    AnswerLost,
+    /// The request left this Mac and its answer was lost.
+    AnswerLost(LostAnswer),
     TransportUnavailable,
     /// Central refused or could not finish the operation.
     Operation(Box<WakeOperationError>),
 }
 
+/// Which request's answer was lost, and so how the caller recovers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum LostAnswer {
+    /// A write: its operation id, the caller's own or the one the Router minted, so
+    /// `wake_operation_show` recovers what Central did and a resend is answered once.
+    Write { operation_id: OperationId },
+    /// A read or a first-fire wait: nothing was recorded; ask again.
+    Read {},
+}
+
+impl LostAnswer {
+    /// How to recover the lost answer to `operation`.
+    #[must_use]
+    pub fn of(operation: &WakeOperation) -> Self {
+        // Every write carries its operation id; the operation lookup carries one but records
+        // nothing, so it is recovered by asking again.
+        match operation.operation_id() {
+            Some(operation_id) if operation.is_write() => Self::Write {
+                operation_id: operation_id.clone(),
+            },
+            Some(_) | None => Self::Read {},
+        }
+    }
+}
+
 /// The application checks a first-fire wait's arguments before handing it to the port.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FirstFireWait {
+    /// The Router's UUIDv7 for this wait, echoed by Central's reply.
+    pub wait_id: OperationId,
     pub wake_id: WakeId,
     pub timeout: FirstFireWaitSeconds,
-    pub cursor: Option<FirstFireCursor>,
+    pub after_cursor: Option<FirstFireCursor>,
 }
 
 /// The wake unit resolves one operation through its link to Central.

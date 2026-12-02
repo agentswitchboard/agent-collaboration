@@ -1,21 +1,29 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-//! The wake tools' wording (R16): every description states the grid, the seven-day limit,
-//! that a receipt means arranged and never accepted, and that wakes are not prompt-cache
-//! keep-warm. Refusals and errors name codes, fields, identities and states only: they never
-//! echo a message's text or a secret. The one rendering that shows a wake's saved text is
-//! `WakeAnswer::Shown`, returned only to a caller Central allowed to see that wake.
-use super::{MessageCallerRefusal, MessageFrontRefusal, WakeToolRefusal, WakeToolResult};
+//! The wake tools' wording (R16): every description states the grid, the seven-day horizon
+//! (a one-shot is due within 7 days and ends at most 24 hours after it is due; a repeating
+//! wake ends at most 7 days after it is made), that a receipt means arranged and never
+//! accepted, and that wakes are not prompt-cache keep-warm. Refusals and errors name codes,
+//! fields, identities and states only: they never echo a message's text or a secret. The one
+//! rendering that shows a wake's saved text is `WakeAnswer::Shown`, returned only to a caller
+//! Central allowed to see that wake. A delivery that may have reached the session is always
+//! said so, so the caller does not send it again by hand.
+use super::{
+    LostAnswer, MessageCallerRefusal, MessageFrontRefusal, WakeToolRefusal, WakeToolResult,
+};
 use workspace_model::s4a_wake_wire::{
-    DeliveryEvidence, FirstFireAnswer, WakeAnswer, WakeDeliveryState, WakeOperationStatus,
+    CancelDeliveryOutcome, DeliveryEvidence, FirstFireAnswer, WakeAnswer, WakeDeliveryState,
+    WakeOperationStatus,
 };
 
 macro_rules! wake_rules {
     () => {
         " Wake times sit on the UTC 5-minute grid: an off-grid time is refused, never rounded. \
-         A wake lasts at most 7 days; longer-lived work uses schedules. A creation receipt \
-         means the wake is arranged, never that the session accepted anything. Wakes are not \
-         for prompt-cache keep-warm. Report your own harness session ID as callerSessionId."
+         A one-shot wake is due within 7 days and ends at most 24 hours after it is due; a \
+         repeating wake ends at most 7 days after it is made; longer-lived work uses \
+         schedules. A creation receipt means the wake is arranged, never that the session \
+         accepted anything. Wakes are not for prompt-cache keep-warm. Report your own harness \
+         session ID as callerSessionId."
     };
 }
 
@@ -26,16 +34,19 @@ pub const WAKE_SEND_DESCRIPTION: &str = concat!(
     wake_rules!()
 );
 pub const WAKE_LIST_DESCRIPTION: &str = concat!(
-    "Lists the wakes you may see, 50 per page by default (at most 100); continue with \
-     afterWakeId.",
+    "Lists the wakes you may see, without their saved text, 50 per page by default (at most \
+     100); continue with the afterWakeId the page names.",
     wake_rules!()
 );
 pub const WAKE_SHOW_DESCRIPTION: &str = concat!(
-    "Shows one wake: its timing, state, next due time, first fire and latest delivery.",
+    "Shows one wake: its saved text, timing, state, next due time, first fire and latest \
+     delivery.",
     wake_rules!()
 );
 pub const WAKE_CANCEL_DESCRIPTION: &str = concat!(
-    "Cancels one wake. Its creator, its target session or the owner may cancel it.",
+    "Cancels one wake and says what became of its latest delivery: a hand-off in flight or \
+     uncertain may still reach the session, and accepted input is never recalled. Its \
+     creator, its target session or the owner may cancel it.",
     wake_rules!()
 );
 pub const WAKE_PAUSE_DESCRIPTION: &str = concat!(
@@ -61,12 +72,14 @@ pub const WAKE_DELIVERY_RECONCILE_DESCRIPTION: &str = concat!(
     wake_rules!()
 );
 pub const WAKE_DELIVERY_DISCARD_DESCRIPTION: &str = concat!(
-    "Discards a retired delivery so it is never handed off.",
+    "Discards a retired or uncertain delivery so it is never handed off. Discarding an \
+     uncertain delivery does not undo it: the session may already have the message.",
     wake_rules!()
 );
 pub const WAKE_OPERATION_SHOW_DESCRIPTION: &str = concat!(
-    "Shows what Central recorded for one operationId: applied, failed or not found. Use it \
-     after an uncertain or lost answer before sending again.",
+    "Shows what Central recorded for one operationId: applied (with the answer it recorded, \
+     such as a created wake's id), in progress, uncertain, failed or not found. Use it after \
+     an uncertain or lost answer before sending again.",
     wake_rules!()
 );
 pub const WAKE_WAIT_FIRST_FIRE_DESCRIPTION: &str = concat!(
@@ -105,15 +118,19 @@ pub const WAKE_CLI_HELP: &str = concat!(
     "  wake delivery reconcile|discard --delivery-id UUID [--operation-id UUID] [--json]\n",
     "  wake operation show --operation-id UUID [--json]\n",
     "  wake wait-first-fire --wake-id UUID [--timeout-seconds N] [--cursor CURSOR] [--json]\n",
-    "  Times sit on the UTC 5-minute grid (off-grid refused, never rounded); a wake lasts at most 7 days (use schedules for longer);\n",
+    "  Times sit on the UTC 5-minute grid (off-grid refused, never rounded); a one-shot is due within 7 days and ends at most\n",
+    "  24 hours after it is due; a repeating wake ends at most 7 days after it is made (use schedules for longer);\n",
     "  a creation receipt means arranged, never accepted; wakes are not for prompt-cache keep-warm.\n",
 );
 
 pub fn wake_answer_text(result: &WakeToolResult<WakeAnswer>) -> String {
-    let answer = match result {
-        WakeToolResult::Returned(answer) => answer,
-        WakeToolResult::Refused(refusal) => return refusal.to_string(),
-    };
+    match result {
+        WakeToolResult::Returned(answer) => answer_text(answer),
+        WakeToolResult::Refused(refusal) => refusal.to_string(),
+    }
+}
+
+fn answer_text(answer: &WakeAnswer) -> String {
     match answer {
         WakeAnswer::Created {
             wake_id,
@@ -128,19 +145,35 @@ pub fn wake_answer_text(result: &WakeToolResult<WakeAnswer>) -> String {
             expires_at.to_rfc3339(),
             operation_id.as_str()
         ),
-        WakeAnswer::Listed { wakes, .. } if wakes.is_empty() => "No wakes.".to_owned(),
-        WakeAnswer::Listed { wakes, .. } => wakes
-            .iter()
-            .map(|wake| format!("{} · {}", wake.wake_id, due_text(wake.next_due_at.as_ref())))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        WakeAnswer::Shown { wake } => format!(
+        WakeAnswer::Listed {
+            wakes,
+            next_after_wake_id,
+        } => {
+            let rows = wakes
+                .iter()
+                .map(|wake| format!("{} · {}", wake.wake_id, due_text(wake.next_due_at.as_ref())));
+            page_text(
+                rows,
+                "No wakes.",
+                next_after_wake_id
+                    .as_ref()
+                    .map(|after| format!("More wakes: continue with afterWakeId {after}.")),
+            )
+        }
+        WakeAnswer::Shown { wake, text } => format!(
             "Wake {} · {}\n{}",
             wake.wake_id,
             due_text(wake.next_due_at.as_ref()),
-            wake.text.as_str()
+            text.as_str()
         ),
-        WakeAnswer::Cancelled { wake_id, .. } => format!("Cancelled wake {wake_id}."),
+        WakeAnswer::Cancelled {
+            wake_id,
+            delivery_outcome,
+            ..
+        } => format!(
+            "Cancelled wake {wake_id}. {}",
+            cancel_outcome_text(*delivery_outcome)
+        ),
         WakeAnswer::Paused { wake_id, .. } => format!("Paused wake {wake_id}."),
         WakeAnswer::Resumed {
             wake_id,
@@ -150,20 +183,29 @@ pub fn wake_answer_text(result: &WakeToolResult<WakeAnswer>) -> String {
             "Resumed wake {wake_id} · {}.",
             due_text(next_due_at.as_ref())
         ),
-        WakeAnswer::DeliveriesListed { deliveries, .. } if deliveries.is_empty() => {
-            "No deliveries.".to_owned()
-        }
-        WakeAnswer::DeliveriesListed { deliveries, .. } => deliveries
-            .iter()
-            .map(|delivery| {
+        WakeAnswer::DeliveriesListed {
+            deliveries,
+            next_after_delivery_id,
+            ..
+        } => {
+            let rows = deliveries.iter().map(|delivery| {
                 format!(
                     "{} · {}",
                     delivery.delivery_id.as_str(),
                     delivery_state_text(delivery.state)
                 )
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
+            });
+            page_text(
+                rows,
+                "No deliveries.",
+                next_after_delivery_id.as_ref().map(|after| {
+                    format!(
+                        "More deliveries: continue with afterDeliveryId {}.",
+                        after.as_str()
+                    )
+                }),
+            )
+        }
         WakeAnswer::DeliveryShown { delivery } => format!(
             "Delivery {} · {}.",
             delivery.delivery_id.as_str(),
@@ -175,24 +217,92 @@ pub fn wake_answer_text(result: &WakeToolResult<WakeAnswer>) -> String {
             evidence_text(reconciled.evidence()),
             reconciled_state_text(reconciled.state())
         ),
-        WakeAnswer::DeliveryDiscarded { delivery_id, .. } => {
-            format!("Discarded delivery {}.", delivery_id.as_str())
+        WakeAnswer::DeliveryDiscarded {
+            delivery_id,
+            possibly_delivered,
+            ..
+        } => {
+            if *possibly_delivered {
+                format!(
+                    "Discarded delivery {}: it will not be handed off again, but its last \
+                     hand-off's result was lost and the session may already have the message. \
+                     Check the session before sending it again.",
+                    delivery_id.as_str()
+                )
+            } else {
+                format!(
+                    "Discarded delivery {}: it never reached the session and will not be \
+                     handed off.",
+                    delivery_id.as_str()
+                )
+            }
         }
         WakeAnswer::OperationShown {
             operation_id,
             status,
-        } => match status {
-            WakeOperationStatus::Applied { .. } => {
-                format!("Operation {} was applied.", operation_id.as_str())
+        } => {
+            let operation = operation_id.as_str();
+            match status {
+                WakeOperationStatus::Applied { answer } => {
+                    format!(
+                        "Operation {operation} was applied. Its recorded answer:\n{}",
+                        answer_text(answer)
+                    )
+                }
+                WakeOperationStatus::InProgress { .. } => format!(
+                    "Operation {operation} is still being applied. Show it again before \
+                     sending anything."
+                ),
+                WakeOperationStatus::Uncertain { .. } => format!(
+                    "Central cannot tell whether operation {operation} was applied. Show the \
+                     wake or delivery it named before sending anything."
+                ),
+                WakeOperationStatus::Failed { error } => error.to_string(),
+                WakeOperationStatus::NotFound {} => {
+                    format!("Central has no record of operation {operation}.")
+                }
             }
-            WakeOperationStatus::Failed { error } => error.to_string(),
-            WakeOperationStatus::NotFound {} => {
-                format!(
-                    "Central has no record of operation {}.",
-                    operation_id.as_str()
-                )
-            }
-        },
+        }
+    }
+}
+
+/// A page's rows, or its empty line, then the continuation when Central named one.
+fn page_text(
+    rows: impl Iterator<Item = String>,
+    empty: &str,
+    continuation: Option<String>,
+) -> String {
+    let mut lines: Vec<String> = rows.collect();
+    if lines.is_empty() {
+        lines.push(empty.to_owned());
+    }
+    lines.extend(continuation);
+    lines.join("\n")
+}
+
+/// What a cancel did to the latest delivery, said honestly: a hand-off in flight or uncertain
+/// may still reach the session, and accepted input is never recalled.
+fn cancel_outcome_text(outcome: CancelDeliveryOutcome) -> &'static str {
+    match outcome {
+        CancelDeliveryOutcome::NoDelivery => "It had not delivered anything.",
+        CancelDeliveryOutcome::StillPending => {
+            "It had already finished; its last delivery has not left Central yet and still will."
+        }
+        CancelDeliveryOutcome::Dropped => {
+            "Its pending delivery was dropped before it left Central; the session will not get it."
+        }
+        CancelDeliveryOutcome::HandoffInFlight => {
+            "Its delivery was already being handed off: the session may still accept it."
+        }
+        CancelDeliveryOutcome::PossiblyDelivered => {
+            "Its delivery's hand-off result was lost: the session may already have the message."
+        }
+        CancelDeliveryOutcome::AlreadyAccepted => {
+            "Its delivery was already accepted by the session; that is not recalled."
+        }
+        CancelDeliveryOutcome::NotDelivered => {
+            "Its latest delivery had already ended without reaching the session."
+        }
     }
 }
 
@@ -230,6 +340,9 @@ fn delivery_state_text(state: WakeDeliveryState) -> &'static str {
         WakeDeliveryState::Uncertain => "uncertain: it may have been delivered",
         WakeDeliveryState::Accepted => "accepted by the session",
         WakeDeliveryState::NotDelivered => "not delivered",
+        WakeDeliveryState::DiscardedPossiblyDelivered => {
+            "discarded, but the session may already have it: check before sending again"
+        }
     }
 }
 
@@ -244,6 +357,9 @@ fn reconciled_state_text(state: WakeDeliveryState) -> &'static str {
         WakeDeliveryState::Accepted => "it is now accepted by the session",
         WakeDeliveryState::Uncertain => "it is still uncertain: it may have been delivered",
         WakeDeliveryState::Dispatching => "it is being handed off",
+        WakeDeliveryState::DiscardedPossiblyDelivered => {
+            "it is discarded, but the session may already have it"
+        }
     }
 }
 
@@ -255,10 +371,23 @@ fn evidence_text(evidence: &DeliveryEvidence) -> &'static str {
     }
 }
 
+#[cfg(test)]
+#[path = "wake_tool_text_test.rs"]
+mod tests;
+
 impl std::error::Error for WakeToolRefusal {}
 
 impl std::fmt::Display for WakeToolRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Self::AnswerLost(LostAnswer::Write { operation_id }) = self {
+            return write!(
+                formatter,
+                "The answer was lost after the request left this Mac. Run wake_operation_show \
+                 with operationId {} to learn what Central did before sending again; resending \
+                 with that same operationId is answered once.",
+                operation_id.as_str()
+            );
+        }
         let message = match self {
             Self::InvalidArguments => "Use the arguments listed for this wake tool.",
             Self::InvalidCaller => {
@@ -303,8 +432,9 @@ impl std::fmt::Display for WakeToolRefusal {
                 "This Router already holds 16 first-fire waits. Try again when one ends."
             }
             Self::UnexpectedReply => "Central returned a reply for a different wake request.",
-            Self::AnswerLost => {
-                "The answer was lost. Show the operation by its operation id before sending again."
+            // A write's lost answer, which names its operation id, returned above.
+            Self::AnswerLost(LostAnswer::Write { .. } | LostAnswer::Read {}) => {
+                "The answer was lost after the request left this Mac. Nothing was recorded for this read; ask again."
             }
             Self::TransportUnavailable => "The Router's wake tool reply is unavailable.",
             Self::Operation(error) => return write!(formatter, "{error}"),

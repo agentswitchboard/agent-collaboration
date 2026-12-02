@@ -1,0 +1,167 @@
+//! The plain-text renderings say what the wire says: a page names how to continue, a
+//! delivery that may have reached the session is never called undelivered, a cancel says
+//! what became of the delivery, and an operation lookup says what Central recorded.
+use super::super::WakeToolResult;
+use super::wake_answer_text;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use workspace_model::s4a_wake_wire::WakeAnswer;
+
+const OPERATION: &str = "019f0000-0000-7000-8000-000000000001";
+const WAKE: &str = "019f0000-0000-7000-8000-000000000003";
+const NEXT_WAKE: &str = "019f0000-0000-7000-8000-000000000004";
+const DELIVERY: &str = "019f0000-0000-7000-8000-000000000005";
+const NEXT_DELIVERY: &str = "019f0000-0000-7000-8000-000000000007";
+const OCCURRENCE: &str = "019f0000-0000-7000-8000-000000000008";
+const MACHINE: &str = "019f0000-0000-7000-8000-000000000006";
+
+fn text_of(answer: Value) -> String {
+    wake_answer_text(&WakeToolResult::Returned(
+        serde_json::from_value::<WakeAnswer>(answer).unwrap(),
+    ))
+}
+
+fn summary() -> Value {
+    json!({
+        "wakeId": WAKE,
+        "creator": {"kind": "owner", "personId": OPERATION},
+        "target": {"machineId": MACHINE, "sessionId": "provider/session-1"},
+        "deliveryMode": "auto",
+        "generationGuard": null,
+        "timing": {"kind": "interval", "seconds": 900},
+        "createdAt": "2030-01-01T00:00:00Z",
+        "expiresAt": "2030-01-02T00:00:00Z",
+        "state": {"state": "active"},
+        "nextDueAt": "2030-01-01T00:15:00Z",
+        "firstFire": null,
+        "latestDelivery": null,
+    })
+}
+
+fn delivery(state: &str) -> Value {
+    json!({
+        "deliveryId": DELIVERY,
+        "wakeId": WAKE,
+        "occurrenceId": OCCURRENCE,
+        "coveredThroughAt": "2030-01-01T00:15:00Z",
+        "state": state,
+    })
+}
+
+#[test]
+fn a_page_names_how_to_continue_when_central_has_more() {
+    // Act
+    let more =
+        text_of(json!({"kind": "listed", "wakes": [summary()], "nextAfterWakeId": NEXT_WAKE}));
+    let last = text_of(json!({"kind": "listed", "wakes": [summary()], "nextAfterWakeId": null}));
+    let more_deliveries = text_of(json!({
+        "kind": "deliveriesListed", "wakeId": WAKE,
+        "deliveries": [delivery("accepted")], "nextAfterDeliveryId": NEXT_DELIVERY,
+    }));
+
+    // Assert
+    assert!(
+        more.ends_with(&format!("continue with afterWakeId {NEXT_WAKE}.")),
+        "{more}"
+    );
+    assert!(more.starts_with(WAKE), "{more}");
+    assert!(!last.contains("afterWakeId"), "{last}");
+    assert!(
+        more_deliveries.ends_with(&format!("continue with afterDeliveryId {NEXT_DELIVERY}.")),
+        "{more_deliveries}"
+    );
+}
+
+#[test]
+fn a_delivery_that_may_have_reached_the_session_is_never_called_undelivered() {
+    // Act
+    let possibly = text_of(json!({
+        "kind": "deliveryDiscarded", "operationId": OPERATION, "deliveryId": DELIVERY,
+        "possiblyDelivered": true,
+    }));
+    let never = text_of(json!({
+        "kind": "deliveryDiscarded", "operationId": OPERATION, "deliveryId": DELIVERY,
+        "possiblyDelivered": false,
+    }));
+    let shown = text_of(json!({
+        "kind": "deliveryShown", "delivery": delivery("discardedPossiblyDelivered"),
+    }));
+
+    // Assert
+    for warned in [&possibly, &shown] {
+        assert!(warned.contains("may already have"), "{warned}");
+        assert!(!warned.contains("not delivered"), "{warned}");
+        assert!(!warned.contains("never reached"), "{warned}");
+    }
+    assert!(never.contains("never reached the session"), "{never}");
+    assert!(!never.contains("may already have"), "{never}");
+}
+
+#[test]
+fn a_cancel_says_what_became_of_the_latest_delivery() {
+    // Arrange
+    let outcomes = [
+        "noDelivery",
+        "stillPending",
+        "dropped",
+        "handoffInFlight",
+        "possiblyDelivered",
+        "alreadyAccepted",
+        "notDelivered",
+    ];
+    let mut words = BTreeSet::new();
+
+    for outcome in outcomes {
+        // Act
+        let text = text_of(json!({
+            "kind": "cancelled", "operationId": OPERATION, "wakeId": WAKE,
+            "deliveryOutcome": outcome,
+        }));
+
+        // Assert: one distinct sentence per outcome, after the cancel itself.
+        assert!(
+            text.starts_with(&format!("Cancelled wake {WAKE}. ")),
+            "{text}"
+        );
+        assert!(words.insert(text), "{outcome} has its own words");
+    }
+    let in_flight = text_of(json!({
+        "kind": "cancelled", "operationId": OPERATION, "wakeId": WAKE,
+        "deliveryOutcome": "handoffInFlight",
+    }));
+    assert!(in_flight.contains("may still accept it"), "{in_flight}");
+    let accepted = text_of(json!({
+        "kind": "cancelled", "operationId": OPERATION, "wakeId": WAKE,
+        "deliveryOutcome": "alreadyAccepted",
+    }));
+    assert!(accepted.contains("not recalled"), "{accepted}");
+}
+
+#[test]
+fn an_operation_lookup_says_what_central_recorded() {
+    // Arrange
+    let lookup = |status: Value| {
+        text_of(json!({"kind": "operationShown", "operationId": OPERATION, "status": status}))
+    };
+    let created = json!({
+        "kind": "created", "wakeId": WAKE, "operationId": OPERATION, "deliveryMode": "auto",
+        "timing": {"kind": "after", "seconds": 600}, "nextDueAt": "2030-01-01T00:10:00Z",
+        "expiresAt": "2030-01-02T00:10:00Z", "replacedWakeId": null,
+    });
+
+    // Act
+    let applied = lookup(json!({"status": "applied", "answer": created}));
+    let in_progress = lookup(json!({"status": "inProgress", "kind": "send"}));
+    let uncertain = lookup(json!({"status": "uncertain", "kind": "send"}));
+    let missing = lookup(json!({"status": "notFound"}));
+
+    // Assert: the recorded creation names the wake it made.
+    assert!(applied.contains("was applied"), "{applied}");
+    assert!(
+        applied.contains(&format!("Arranged wake {WAKE}")),
+        "{applied}"
+    );
+    assert!(in_progress.contains("still being applied"), "{in_progress}");
+    assert!(uncertain.contains("cannot tell"), "{uncertain}");
+    assert!(missing.contains("no record"), "{missing}");
+}

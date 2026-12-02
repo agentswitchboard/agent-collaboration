@@ -2,216 +2,24 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! The closed wake answers (R1, R12) and first-fire answers (P7, R8). An answer reports what
 //! Central arranged or observed; none of them says a session accepted a message unless a
-//! delivery's own state says so.
-use super::schema_mirrors::{FinishReasonSchema, WakeStateSchema};
+//! delivery's own state says so. An answer is accepted only for the request it answers: the
+//! same kind, every identity the request named, and every listed item inside its filters.
+use super::schema_mirrors::FinishReasonSchema;
+use super::wake_reconciliation::DeliveryReconciliation;
+use super::wake_views::{CancelDeliveryOutcome, WakeDeliveryView, WakeSummaryView};
 use super::{
-    FirstFireCursor, OperationId, WakeActor, WakeOperationError, WakeOperationKind,
-    WakeRequestSubject,
+    FirstFireCursor, OperationId, WakeOperationError, WakeOperationKind, WakeRequestSubject,
 };
-use crate::automation_timing::{DeliveryId, FinishReason, OccurrenceId, TimingRule, WakeState};
+use crate::automation_timing::{DeliveryId, FinishReason, OccurrenceId, TimingRule};
 use crate::central_mail::MessageDelivery;
 use crate::{PostText, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use workspace_ids::{CentralSessionId, SessionRef, WakeId};
+use workspace_ids::WakeId;
 
-/// What Central last learned about one delivery.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum WakeDeliveryState {
-    /// Pending or waiting for its one retry: nothing has left Central.
-    Undispatched,
-    /// A hand-off is in flight.
-    Dispatching,
-    /// A hand-off's result was lost; it may have been delivered.
-    Uncertain,
-    /// The session accepted it.
-    Accepted,
-    /// It ended without reaching the session: failed, retired or discarded.
-    NotDelivered,
-}
-
-/// One delivery of a wake's message.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WakeDeliveryView {
-    pub delivery_id: DeliveryId,
-    pub wake_id: WakeId,
-    pub occurrence_id: OccurrenceId,
-    /// The latest due tick this delivery stands for; later ticks collapse into it.
-    pub covered_through_at: Timestamp,
-    pub state: WakeDeliveryState,
-}
-
-/// The wake's first fire: the occurrence that fired and when. Not delivery acceptance.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct FirstFireView {
-    pub occurrence_id: OccurrenceId,
-    pub due_at: Timestamp,
-    pub fired_at: Timestamp,
-}
-
-/// One wake as Central holds it.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WakeView {
-    pub wake_id: WakeId,
-    pub creator: WakeActor,
-    pub target: SessionRef,
-    pub text: PostText,
-    pub delivery_mode: MessageDelivery,
-    pub generation_guard: Option<CentralSessionId>,
-    pub timing: TimingRule,
-    pub created_at: Timestamp,
-    /// Exclusive: nothing fires at or after it.
-    pub expires_at: Timestamp,
-    #[schemars(with = "WakeStateSchema")]
-    pub state: WakeState,
-    /// Frozen while paused; absent once the wake has ended.
-    pub next_due_at: Option<Timestamp>,
-    pub first_fire: Option<FirstFireView>,
-    pub latest_delivery: Option<WakeDeliveryView>,
-}
-
-/// What evidence a reconcile found for an uncertain delivery (R15). Central settles the
-/// delivery only from this evidence; no caller can mark a delivery delivered.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum DeliveryEvidence {
-    /// The session's Router reports it accepted the message.
-    AcceptedBySession { accepted_at: Timestamp },
-    /// The session's Router reports the message never reached it.
-    NotDelivered {},
-    /// No evidence either way; the delivery stays uncertain.
-    NoEvidence {},
-}
-
-impl DeliveryEvidence {
-    /// Whether a reconcile on this evidence can leave the delivery in `state` (R10, R15):
-    /// acceptance leaves it accepted; no evidence leaves it uncertain; evidence that it never
-    /// reached the session either ends it (failed, retired or discarded) or, for a first
-    /// attempt known not submitted for a reason that may pass, queues its one retry
-    /// (undispatched). Every other pair contradicts the evidence.
-    #[must_use]
-    pub fn allows_state(&self, state: WakeDeliveryState) -> bool {
-        match (self, state) {
-            (Self::AcceptedBySession { .. }, WakeDeliveryState::Accepted)
-            | (
-                Self::NotDelivered {},
-                WakeDeliveryState::NotDelivered | WakeDeliveryState::Undispatched,
-            )
-            | (Self::NoEvidence {}, WakeDeliveryState::Uncertain) => true,
-            (
-                Self::AcceptedBySession { .. },
-                WakeDeliveryState::Undispatched
-                | WakeDeliveryState::Dispatching
-                | WakeDeliveryState::Uncertain
-                | WakeDeliveryState::NotDelivered,
-            )
-            | (
-                Self::NotDelivered {},
-                WakeDeliveryState::Dispatching
-                | WakeDeliveryState::Uncertain
-                | WakeDeliveryState::Accepted,
-            )
-            | (
-                Self::NoEvidence {},
-                WakeDeliveryState::Undispatched
-                | WakeDeliveryState::Dispatching
-                | WakeDeliveryState::Accepted
-                | WakeDeliveryState::NotDelivered,
-            ) => false,
-        }
-    }
-}
-
-/// A reconcile answer's evidence names a state it cannot leave the delivery in.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("the reconcile evidence cannot leave the delivery in this state")]
-pub struct ReconciliationMismatch;
-
-/// What a reconcile found and the state it left the delivery in, as Central reports it. The
-/// two always agree ([`DeliveryEvidence::allows_state`]): one cannot be built or decoded
-/// otherwise. `notDelivered` evidence with an `undispatched` state means the delivery has not
-/// reached the session and is queued for its one retry; it is not over.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DeliveryReconciliation {
-    operation_id: OperationId,
-    delivery_id: DeliveryId,
-    evidence: DeliveryEvidence,
-    state: WakeDeliveryState,
-}
-
-impl DeliveryReconciliation {
-    pub fn new(
-        operation_id: OperationId,
-        delivery_id: DeliveryId,
-        evidence: DeliveryEvidence,
-        state: WakeDeliveryState,
-    ) -> Result<Self, ReconciliationMismatch> {
-        if !evidence.allows_state(state) {
-            return Err(ReconciliationMismatch);
-        }
-        Ok(Self {
-            operation_id,
-            delivery_id,
-            evidence,
-            state,
-        })
-    }
-
-    #[must_use]
-    pub fn operation_id(&self) -> &OperationId {
-        &self.operation_id
-    }
-
-    #[must_use]
-    pub fn delivery_id(&self) -> &DeliveryId {
-        &self.delivery_id
-    }
-
-    #[must_use]
-    pub fn evidence(&self) -> &DeliveryEvidence {
-        &self.evidence
-    }
-
-    #[must_use]
-    pub fn state(&self) -> WakeDeliveryState {
-        self.state
-    }
-}
-
-/// The reconciliation's fields before the evidence and state are checked against each other.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DeliveryReconciliationFields {
-    operation_id: OperationId,
-    delivery_id: DeliveryId,
-    evidence: DeliveryEvidence,
-    state: WakeDeliveryState,
-}
-
-impl<'de> Deserialize<'de> for DeliveryReconciliation {
-    fn deserialize<Input: serde::Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
-        let fields = DeliveryReconciliationFields::deserialize(input)?;
-        Self::new(
-            fields.operation_id,
-            fields.delivery_id,
-            fields.evidence,
-            fields.state,
-        )
-        .map_err(serde::de::Error::custom)
-    }
-}
-
-/// What Central recorded for one operation id.
+/// What Central recorded for one operation id. A lost or uncertain write is recovered from
+/// here: an applied operation returns the very answer Central recorded for it, so a lost
+/// creation reply yields its wake id and receipt.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "status",
@@ -220,9 +28,38 @@ impl<'de> Deserialize<'de> for DeliveryReconciliation {
     deny_unknown_fields
 )]
 pub enum WakeOperationStatus {
-    Applied { kind: WakeOperationKind },
-    Failed { error: Box<WakeOperationError> },
+    /// Applied: the answer Central recorded, as a repeat of the operation would return it.
+    Applied {
+        answer: Box<WakeAnswer>,
+    },
+    /// Admitted and still being applied; show it again before deciding anything.
+    InProgress {
+        kind: WakeOperationKind,
+    },
+    /// Central cannot tell whether it was applied; show the wake or delivery it named.
+    Uncertain {
+        kind: WakeOperationKind,
+    },
+    Failed {
+        error: Box<WakeOperationError>,
+    },
+    /// Central holds no record of this id: never received, or its record has expired.
     NotFound {},
+}
+
+impl WakeOperationStatus {
+    /// Whether this status is about the operation that was looked up: a recorded answer or
+    /// failure names that same operation id, and an operation in progress or uncertain is a
+    /// write, since only writes are recorded.
+    #[must_use]
+    pub fn concerns(&self, queried: &OperationId) -> bool {
+        match self {
+            Self::Applied { answer } => answer.recorded_operation_id() == Some(queried),
+            Self::InProgress { kind } | Self::Uncertain { kind } => kind.is_write(),
+            Self::Failed { error } => error.operation_id.as_ref() == Some(queried),
+            Self::NotFound {} => true,
+        }
+    }
 }
 
 /// Every answer a wake operation can return.
@@ -246,16 +83,21 @@ pub enum WakeAnswer {
         /// The wake this one replaced and cancelled, when the send asked to replace.
         replaced_wake_id: Option<WakeId>,
     },
+    /// One page of wakes, without their saved text.
     Listed {
-        wakes: Vec<WakeView>,
+        wakes: Vec<WakeSummaryView>,
         next_after_wake_id: Option<WakeId>,
     },
+    /// One wake and its saved text.
     Shown {
-        wake: Box<WakeView>,
+        wake: Box<WakeSummaryView>,
+        text: PostText,
     },
     Cancelled {
         operation_id: OperationId,
         wake_id: WakeId,
+        /// What the cancel did to the wake's latest delivery.
+        delivery_outcome: CancelDeliveryOutcome,
     },
     Paused {
         operation_id: OperationId,
@@ -279,6 +121,8 @@ pub enum WakeAnswer {
     DeliveryDiscarded {
         operation_id: OperationId,
         delivery_id: DeliveryId,
+        /// The discarded delivery's hand-off result was lost: the session may already have it.
+        possibly_delivered: bool,
     },
     OperationShown {
         operation_id: OperationId,
@@ -287,8 +131,27 @@ pub enum WakeAnswer {
 }
 
 impl WakeAnswer {
+    /// The operation id a write's answer is recorded under; reads and lookups have none.
+    #[must_use]
+    pub fn recorded_operation_id(&self) -> Option<&OperationId> {
+        match self {
+            Self::Created { operation_id, .. }
+            | Self::Cancelled { operation_id, .. }
+            | Self::Paused { operation_id, .. }
+            | Self::Resumed { operation_id, .. }
+            | Self::DeliveryDiscarded { operation_id, .. } => Some(operation_id),
+            Self::DeliveryReconciled(reconciled) => Some(reconciled.operation_id()),
+            Self::Listed { .. }
+            | Self::Shown { .. }
+            | Self::DeliveriesListed { .. }
+            | Self::DeliveryShown { .. }
+            | Self::OperationShown { .. } => None,
+        }
+    }
+
     /// Whether this answer can answer the request the subject names: the same operation kind,
-    /// and every identity the answer carries matching the request's.
+    /// every identity the answer carries matching the request's, every listed item inside the
+    /// request's filters, and an operation lookup's status about the operation looked up.
     #[must_use]
     pub fn answers(&self, subject: &WakeRequestSubject) -> bool {
         let operation = |id: &OperationId| subject.operation_id.as_ref() == Some(id);
@@ -299,11 +162,20 @@ impl WakeAnswer {
             Self::Created { operation_id, .. } => {
                 kind(WakeOperationKind::Send) && operation(operation_id)
             }
-            Self::Listed { .. } => kind(WakeOperationKind::List),
-            Self::Shown { wake: shown } => kind(WakeOperationKind::Show) && wake(&shown.wake_id),
+            Self::Listed { wakes, .. } => {
+                kind(WakeOperationKind::List)
+                    && subject
+                        .list_filter
+                        .as_ref()
+                        .is_some_and(|filter| wakes.iter().all(|listed| filter.admits(listed)))
+            }
+            Self::Shown { wake: shown, .. } => {
+                kind(WakeOperationKind::Show) && wake(&shown.wake_id)
+            }
             Self::Cancelled {
                 operation_id,
                 wake_id,
+                ..
             } => kind(WakeOperationKind::Cancel) && operation(operation_id) && wake(wake_id),
             Self::Paused {
                 operation_id,
@@ -334,13 +206,19 @@ impl WakeAnswer {
             Self::DeliveryDiscarded {
                 operation_id,
                 delivery_id,
+                ..
             } => {
                 kind(WakeOperationKind::DeliveryDiscard)
                     && operation(operation_id)
                     && delivery(delivery_id)
             }
-            Self::OperationShown { operation_id, .. } => {
-                kind(WakeOperationKind::OperationShow) && operation(operation_id)
+            Self::OperationShown {
+                operation_id,
+                status,
+            } => {
+                kind(WakeOperationKind::OperationShow)
+                    && operation(operation_id)
+                    && status.concerns(operation_id)
             }
         }
     }
@@ -407,10 +285,13 @@ pub enum FirstFireResult {
     Failed(WakeOperationError),
 }
 
-/// Central's reply to one first-fire wait, echoing the wake it waited on.
+/// Central's reply to one first-fire wait, echoing the wait it answers: its caller-made wait
+/// id, the wake it waited on, and the cursor it continued from.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FirstFireReply {
+    pub wait_id: OperationId,
     pub wake_id: WakeId,
+    pub after_cursor: Option<FirstFireCursor>,
     pub result: FirstFireResult,
 }

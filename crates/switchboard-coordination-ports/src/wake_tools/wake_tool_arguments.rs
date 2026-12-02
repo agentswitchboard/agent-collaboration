@@ -252,12 +252,13 @@ pub struct WakeWaitFirstFireArguments {
 }
 
 impl WakeWaitFirstFireArguments {
-    #[must_use]
-    pub fn into_wait(self) -> super::FirstFireWait {
+    /// The wait for the port, under a wait id the application mints once for it.
+    pub fn into_wait(self, mint: impl FnOnce() -> OperationId) -> super::FirstFireWait {
         super::FirstFireWait {
+            wait_id: mint(),
             wake_id: self.wake_id,
             timeout: self.timeout_seconds,
-            cursor: self.cursor,
+            after_cursor: self.cursor,
         }
     }
 }

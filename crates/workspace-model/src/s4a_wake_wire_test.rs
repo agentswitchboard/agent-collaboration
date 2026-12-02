@@ -146,11 +146,20 @@ fn required_fields_are_refused_when_missing_and_optional_ones_default() {
     assert_eq!(limit.get(), 50);
     let wait: WaitFirstFireRequest = serde_json::from_value(json!({
         "caller": {"kind": "session", "session": target()},
+        "waitId": OPERATION,
         "wakeId": WAKE,
     }))
     .unwrap();
     assert_eq!(wait.timeout_seconds.get(), 60);
-    assert_eq!(wait.cursor, None);
+    assert_eq!(wait.after_cursor, None);
+    assert!(
+        serde_json::from_value::<WaitFirstFireRequest>(json!({
+            "caller": {"kind": "session", "session": target()},
+            "wakeId": WAKE,
+        }))
+        .is_err(),
+        "a wait names its own wait id"
+    );
 }
 
 #[test]
@@ -173,6 +182,7 @@ fn bounded_values_refuse_what_lies_outside_their_bounds() {
     assert!(
         serde_json::from_value::<WaitFirstFireRequest>(json!({
             "caller": {"kind": "session", "session": target()},
+            "waitId": OPERATION,
             "wakeId": WAKE,
             "timeoutSeconds": 1501,
         }))
@@ -199,7 +209,7 @@ fn schemas_state_the_grid_and_the_limits() {
     assert_eq!(timeout["minimum"], json!(1));
     assert_eq!(timeout["maximum"], json!(1500));
     assert_eq!(timeout["default"], json!(60));
-    assert_eq!(wait["required"], json!(["caller", "wakeId"]));
+    assert_eq!(wait["required"], json!(["caller", "waitId", "wakeId"]));
 
     let send = serde_json::to_value(schemars::schema_for!(WakeOperation)).unwrap();
     let send_variant = send["oneOf"]
@@ -330,18 +340,19 @@ fn a_creation_answer_says_arranged_and_carries_no_acceptance() {
 fn an_error_never_echoes_message_text() {
     let secret = format!("sk-live-{}", "PRIVATE-BODY-".repeat(400));
     let send = parse_operation(send_operation(&secret));
-    assert!(WakeFieldName::new(&secret).is_err());
-    assert!(WakeFieldName::new("a body with spaces").is_err());
+    assert!(serde_json::from_value::<WakeFieldName>(json!(secret)).is_err());
+    assert!(serde_json::from_value::<WakeFieldName>(json!("a body with spaces")).is_err());
 
     let error = WakeOperationError::about(
         &send,
         WakeErrorCode::TimingOffGrid,
         WakeErrorStage::Admission,
         WakeErrorClass::InvalidRequest {
-            field: WakeFieldName::new("timing.seconds").unwrap(),
+            field: WakeFieldName::TimingSeconds,
         },
         WakeNextAction::FixRequest,
-    );
+    )
+    .unwrap();
     let shown = error.to_string();
     let debugged = format!("{error:?}");
     let encoded = serde_json::to_string(&error).unwrap();
@@ -367,19 +378,23 @@ fn answers_and_errors_match_only_their_own_request() {
     assert_eq!(subject.kind, WakeOperationKind::Cancel);
     let wake = |raw: &str| WakeId::try_from(raw.to_owned()).unwrap();
 
+    let dropped = super::CancelDeliveryOutcome::Dropped;
     let own = WakeAnswer::Cancelled {
         operation_id: operation_id(OPERATION),
         wake_id: wake(WAKE),
+        delivery_outcome: dropped,
     };
     assert!(own.answers(&subject));
     let other_wake = WakeAnswer::Cancelled {
         operation_id: operation_id(OPERATION),
         wake_id: wake(OTHER_WAKE),
+        delivery_outcome: dropped,
     };
     assert!(!other_wake.answers(&subject));
     let other_operation = WakeAnswer::Cancelled {
         operation_id: operation_id(OTHER_OPERATION),
         wake_id: wake(WAKE),
+        delivery_outcome: dropped,
     };
     assert!(!other_operation.answers(&subject));
     let other_kind = WakeAnswer::Paused {
@@ -394,7 +409,8 @@ fn answers_and_errors_match_only_their_own_request() {
         WakeErrorStage::Lifecycle,
         WakeErrorClass::OperationConflict {},
         WakeNextAction::RefreshThenDecide,
-    );
+    )
+    .unwrap();
     assert!(conflict.concerns(&subject));
     let mut misaddressed = conflict.clone();
     misaddressed.operation_id = Some(operation_id(OTHER_OPERATION));
@@ -417,7 +433,8 @@ fn answers_and_errors_match_only_their_own_request() {
             },
         },
         WakeNextAction::RefreshThenDecide,
-    );
+    )
+    .unwrap();
     slot_taken.wake_id = Some(wake(OTHER_WAKE));
     assert!(slot_taken.concerns(&send.subject()));
 
@@ -434,7 +451,7 @@ fn answers_and_errors_match_only_their_own_request() {
 
 #[test]
 fn what_changed_follows_the_error_class() {
-    let field = WakeFieldName::new("expiry.at").unwrap();
+    let field = WakeFieldName::ExpiryAt;
     for (class, extent) in [
         (
             WakeErrorClass::InvalidRequest { field },

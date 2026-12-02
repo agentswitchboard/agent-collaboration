@@ -1,7 +1,8 @@
 //! A decoded wake request, answer or error never holds a contradiction: no extra field on a
-//! field-less expiry, no error that drops an identity its request named, no error whose
-//! `whatChanged` disagrees with its class, and no reconcile answer whose state is one its
-//! evidence cannot leave (while a queued retry stays reportable).
+//! field-less expiry or a reconcile answer, no error that drops an identity its request
+//! named, no error whose `whatChanged` or `nextAction` disagrees with its class, no invalid
+//! field outside the closed list, and no reconcile answer whose state is one its evidence
+//! cannot leave (while a queued retry stays reportable).
 use super::{
     DeliveryEvidence, WakeAnswer, WakeChangeExtent, WakeDeliveryState, WakeErrorClass,
     WakeErrorCode, WakeErrorStage, WakeNextAction, WakeOperation, WakeOperationError,
@@ -53,6 +54,7 @@ fn unavailable(about: &WakeOperation) -> WakeOperationError {
         WakeErrorClass::BrieflyUnavailable {},
         WakeNextAction::RetrySameOperation,
     )
+    .unwrap()
 }
 
 #[test]
@@ -74,7 +76,7 @@ fn an_error_that_drops_the_wake_or_delivery_its_request_named_concerns_no_reques
     assert!(!without_delivery.concerns(&discard.subject()));
 }
 
-fn error_wire(class: Value, what_changed: &str) -> Value {
+pub(super) fn error_wire(class: Value, what_changed: &str, next_action: &str) -> Value {
     json!({
         "code": "outcomeUnknown",
         "stage": "link",
@@ -83,21 +85,24 @@ fn error_wire(class: Value, what_changed: &str) -> Value {
         "deliveryId": null,
         "operationId": OPERATION,
         "whatChanged": what_changed,
-        "nextAction": "showOperation",
+        "nextAction": next_action,
     })
 }
 
 #[test]
 fn an_error_whose_what_changed_contradicts_its_class_is_refused() {
-    // Arrange: every class beside every extent.
+    // Arrange: every class beside every extent, each with a next action its class allows.
     let classes = [
-        json!({"kind": "invalidRequest", "field": "timing.at"}),
-        json!({"kind": "operationConflict"}),
-        json!({"kind": "brieflyUnavailable"}),
-        json!({"kind": "partlyApplied"}),
-        json!({"kind": "uncertain"}),
+        (
+            json!({"kind": "invalidRequest", "field": "timing.at"}),
+            "fixRequest",
+        ),
+        (json!({"kind": "operationConflict"}), "refreshThenDecide"),
+        (json!({"kind": "brieflyUnavailable"}), "retrySameOperation"),
+        (json!({"kind": "partlyApplied"}), "showOperation"),
+        (json!({"kind": "uncertain"}), "showOperation"),
     ];
-    for class in classes {
+    for (class, next_action) in classes {
         let expected: WakeErrorClass = serde_json::from_value(class.clone()).unwrap();
         for extent in [
             WakeChangeExtent::Nothing,
@@ -110,6 +115,7 @@ fn an_error_whose_what_changed_contradicts_its_class_is_refused() {
             let decoded = serde_json::from_value::<WakeOperationError>(error_wire(
                 class.clone(),
                 word.as_str().unwrap(),
+                next_action,
             ));
 
             // Assert: only the extent the class states decodes.
@@ -132,12 +138,13 @@ fn reconciled(evidence: Value, state: Value) -> Value {
     })
 }
 
-const ALL_STATES: [WakeDeliveryState; 5] = [
+const ALL_STATES: [WakeDeliveryState; 6] = [
     WakeDeliveryState::Undispatched,
     WakeDeliveryState::Dispatching,
     WakeDeliveryState::Uncertain,
     WakeDeliveryState::Accepted,
     WakeDeliveryState::NotDelivered,
+    WakeDeliveryState::DiscardedPossiblyDelivered,
 ];
 
 #[test]
@@ -210,4 +217,139 @@ fn a_reconcile_that_queued_the_retry_says_so_and_needs_its_state() {
         .is_err(),
         "a contradictory answer cannot be built either"
     );
+}
+
+#[test]
+fn a_reconcile_answer_with_an_unknown_field_is_refused() {
+    // Arrange
+    let plain = reconciled(json!({"kind": "noEvidence"}), json!("uncertain"));
+    let mut marked = plain.clone();
+    marked["markDelivered"] = json!(true);
+
+    // Act
+    let accepted = serde_json::from_value::<WakeAnswer>(plain);
+    let refused = serde_json::from_value::<WakeAnswer>(marked);
+
+    // Assert
+    assert!(accepted.is_ok());
+    assert!(refused.is_err(), "the reconcile answer is closed");
+}
+
+const ALL_CLASSES: [&str; 6] = [
+    "invalidRequest",
+    "preconditionFailed",
+    "operationConflict",
+    "brieflyUnavailable",
+    "partlyApplied",
+    "uncertain",
+];
+
+const ALL_NEXT_ACTIONS: [WakeNextAction; 7] = [
+    WakeNextAction::FixRequest,
+    WakeNextAction::RefreshThenDecide,
+    WakeNextAction::RetrySameOperation,
+    WakeNextAction::ShowOperation,
+    WakeNextAction::UseSchedule,
+    WakeNextAction::AskOwner,
+    WakeNextAction::NoneNeeded,
+];
+
+fn class_wire(kind: &str) -> Value {
+    match kind {
+        "invalidRequest" => json!({"kind": kind, "field": "timing.at"}),
+        "preconditionFailed" => json!({
+            "kind": kind,
+            "currentState": {"subject": "wake", "state": {"state": "cancelled"}},
+            "requiredState": {"subject": "wake", "state": {"state": "active"}},
+        }),
+        _ => json!({"kind": kind}),
+    }
+}
+
+/// The steps each class allows, as R12 states them: a field to fix, a state to refresh, a
+/// conflict to look up, a passing outage to retry as is, and an operation whose outcome is
+/// partly saved or unknown to look up first.
+fn stated_next_actions(class: &str) -> &'static [WakeNextAction] {
+    use WakeNextAction as Next;
+    match class {
+        "invalidRequest" => &[Next::FixRequest, Next::UseSchedule, Next::AskOwner],
+        "preconditionFailed" => &[
+            Next::RefreshThenDecide,
+            Next::AskOwner,
+            Next::UseSchedule,
+            Next::NoneNeeded,
+        ],
+        "operationConflict" => &[Next::RefreshThenDecide, Next::ShowOperation, Next::AskOwner],
+        "brieflyUnavailable" => &[Next::RetrySameOperation],
+        "partlyApplied" => &[Next::ShowOperation, Next::RefreshThenDecide],
+        _ => &[Next::ShowOperation],
+    }
+}
+
+#[test]
+fn an_error_decodes_only_with_a_next_action_its_class_allows() {
+    // Arrange: every class beside every next action, at the extent the class states.
+    let mut allowed_pairs = 0;
+    for class in ALL_CLASSES {
+        let decoded_class: WakeErrorClass = serde_json::from_value(class_wire(class)).unwrap();
+        let extent = serde_json::to_value(decoded_class.what_changed()).unwrap();
+        for action in ALL_NEXT_ACTIONS {
+            let word = serde_json::to_value(action).unwrap();
+
+            // Act
+            let decoded = serde_json::from_value::<WakeOperationError>(error_wire(
+                class_wire(class),
+                extent.as_str().unwrap(),
+                word.as_str().unwrap(),
+            ));
+
+            // Assert: the decoder and the class agree with the stated table.
+            let stated = stated_next_actions(class).contains(&action);
+            assert_eq!(decoded.is_ok(), stated, "{class} with {word}");
+            assert_eq!(decoded_class.allows_next_action(action), stated);
+            allowed_pairs += usize::from(stated);
+        }
+    }
+    assert_eq!(allowed_pairs, 14);
+    // An uncertain write is never retried blind nor called settled.
+    for blind in [
+        WakeNextAction::RetrySameOperation,
+        WakeNextAction::NoneNeeded,
+    ] {
+        assert!(!WakeErrorClass::Uncertain {}.allows_next_action(blind));
+        let cancel = operation(json!({"kind": "cancel", "operationId": OPERATION, "wakeId": WAKE}));
+        assert!(
+            WakeOperationError::about(
+                &cancel,
+                WakeErrorCode::OutcomeUnknown,
+                WakeErrorStage::Link,
+                WakeErrorClass::Uncertain {},
+                blind,
+            )
+            .is_err(),
+            "an uncertain error that says {blind:?} cannot be built"
+        );
+    }
+}
+
+#[test]
+fn an_invalid_field_is_named_only_from_the_closed_list() {
+    // Arrange: a known field, a short token shaped like a field name, and a message body.
+    let known = json!({"kind": "invalidRequest", "field": "expiry.at"});
+    let token = json!({"kind": "invalidRequest", "field": "ghpAbc123"});
+    let body = json!({"kind": "invalidRequest", "field": "check.theBuild"});
+
+    // Act
+    let decoded = serde_json::from_value::<WakeErrorClass>(known);
+
+    // Assert: only a field the wake requests have is ever named.
+    assert_eq!(
+        decoded.unwrap(),
+        WakeErrorClass::InvalidRequest {
+            field: super::WakeFieldName::ExpiryAt,
+        }
+    );
+    assert!(serde_json::from_value::<WakeErrorClass>(token).is_err());
+    assert!(serde_json::from_value::<WakeErrorClass>(body).is_err());
+    assert_eq!(super::WakeFieldName::AfterCursor.as_str(), "afterCursor");
 }
