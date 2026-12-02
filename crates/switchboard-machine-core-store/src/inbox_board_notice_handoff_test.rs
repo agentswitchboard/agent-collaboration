@@ -357,8 +357,9 @@ async fn only_accepted_board_notices_are_handed_over() {
 }
 
 /// A row this build cannot read as a board notice's handover: an unreadable state, a board
-/// write on a direct row, and a board write on a wake.
-const DAMAGED_STATES: [(&str, &str, &str); 3] = [
+/// write on a direct row, a board write on a wake, and a waiting board notice with no changes,
+/// which Central never writes.
+const DAMAGED_STATES: [(&str, &str, &str); 4] = [
     ("not json", "notice", "delivery_state_json"),
     (
         r#"{"decision":{"kind":"accepted"},"receipt":{"kind":"pending"},"handoff":{"kind":"boardNotice","state":{"kind":"notKnown"}},"family":"direct"}"#,
@@ -369,6 +370,11 @@ const DAMAGED_STATES: [(&str, &str, &str); 3] = [
         r#"{"decision":{"kind":"accepted"},"receipt":{"kind":"pending"},"handoff":{"kind":"boardNotice","state":{"kind":"notKnown"}},"family":"system"}"#,
         "wake",
         "message_json.body.kind",
+    ),
+    (
+        r#"{"decision":{"kind":"accepted"},"receipt":{"kind":"pending"},"handoff":{"kind":"pending"},"family":"system"}"#,
+        "empty notice",
+        "message_json.body.items",
     ),
 ];
 
@@ -393,6 +399,9 @@ async fn a_damaged_row_ahead_of_healthy_notices_is_reported_and_the_healthy_noti
                 "text": "wake up",
             }))
             .unwrap(),
+            "empty notice" => {
+                serde_json::from_value(json!({"kind": "notice", "items": []})).unwrap()
+            }
             _ => damaged.body,
         };
         let expires_at = (*body == "direct").then_some(60_000_i64);

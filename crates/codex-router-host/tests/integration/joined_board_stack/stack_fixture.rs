@@ -446,6 +446,16 @@ impl JoinedBoardStack {
         central.resume_link().await.unwrap();
     }
 
+    /// Restarts Central from its stores on disk: the host and every store close, and a new host
+    /// opens over the same SQLite files at the same address. The Mac redials on its own once its
+    /// clock reaches the retry.
+    pub(super) async fn restart_central(&mut self) {
+        let Some(central) = self.central.as_mut() else {
+            panic!("Central was stopped");
+        };
+        central.restart_host().await.unwrap();
+    }
+
     /// Closes Central, so the Mac's link can no longer reach it.
     pub(super) async fn stop_central(&mut self) {
         if let Some(central) = self.central.take() {

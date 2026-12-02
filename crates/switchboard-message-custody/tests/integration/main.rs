@@ -1,5 +1,7 @@
 mod batch_limits;
 mod batch_replay;
+mod board_notice_fairness;
+mod board_notice_fixtures;
 mod board_notice_handover;
 mod claim_ack_drain;
 mod claim_recovery;

@@ -1,7 +1,7 @@
 //! notices/DEL-01 V1 end to end across the joined stack. A session sets its notice cadence
 //! through the coordination endpoint with the CLI's own client. Real Tokio Central keeps it across
-//! a machine-link restart and writes the session's board notice at that cadence's due time, not
-//! the default's. Central offers the notice over the live machine link; this Mac keeps it, Central
+//! a full restart of its host from the SQLite files on disk and writes the session's board notice
+//! at that cadence's due time, not the default's. Central offers the notice over the live machine link; this Mac keeps it, Central
 //! records its Delivered receipt, and this Mac hands it to the ready session.
 use std::sync::{Arc, Mutex};
 
@@ -169,8 +169,10 @@ async fn a_session_s_board_notice_comes_at_its_cadence_and_is_handed_to_it() {
         )
         .await
         .unwrap();
-    // Central's machine link restarts while the neighbour posts; the post waits in the outbox.
-    stack.interrupt_central().await;
+    // Central restarts from disk: nothing it held in memory survives, so the cadence it applies
+    // later can only come from its store. The Mac's link is cut, and the neighbour's post waits
+    // in the outbox while the Mac redials.
+    stack.restart_central().await;
     let posted = stack
         .client
         .thread_post(
@@ -184,7 +186,6 @@ async fn a_session_s_board_notice_comes_at_its_cadence_and_is_handed_to_it() {
     let LinkToolResult::InOutbox { flush_at, .. } = posted.result else {
         panic!("the neighbour's post was not kept in the outbox: {posted:?}");
     };
-    stack.resume_central().await;
     let landed = stack
         .flush_until_answered(SyncTime::from_unix_millis(flush_at.timestamp_millis()))
         .await;

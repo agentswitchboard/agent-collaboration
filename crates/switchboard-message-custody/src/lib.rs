@@ -1,6 +1,6 @@
 //! Mac message custody policy. The machine core store owns durable records.
 
-pub mod board_notice_handover;
+mod board_notice_handover;
 mod custody_admission;
 pub mod custody_link;
 pub mod custody_operator;

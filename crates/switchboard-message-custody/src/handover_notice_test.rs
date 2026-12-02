@@ -70,12 +70,10 @@ fn a_board_claim_words_its_change_count_and_workspaces_once_for_all_its_notices(
         notice(1, vec![item(FIRST_WORKSPACE, 1), item(SECOND_WORKSPACE, 2)]),
         notice(2, vec![item(FIRST_WORKSPACE, 3)]),
     ];
-    let empty = [notice(3, vec![])];
 
     // Act
     let single = board(&clock, &one);
     let combined = board(&clock, &several);
-    let activity = board(&clock, &empty);
 
     // Assert
     assert_eq!(
@@ -90,10 +88,6 @@ fn a_board_claim_words_its_change_count_and_workspaces_once_for_all_its_notices(
             "You have 3 new board changes in workspaces {FIRST_WORKSPACE}, {SECOND_WORKSPACE}. Read them with inbox_fetch."
         )
     );
-    assert_eq!(
-        activity.text(),
-        "You have new board activity. Read them with inbox_fetch."
-    );
     assert_eq!(combined.count(), 2);
     assert_eq!(
         combined.board_notices(),
@@ -107,16 +101,23 @@ fn a_board_claim_words_its_change_count_and_workspaces_once_for_all_its_notices(
 }
 
 #[test]
-fn an_empty_board_claim_is_refused() {
+fn an_empty_board_claim_or_a_notice_without_changes_is_refused_never_worded() {
     let clock = ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap());
-    let claim = ClaimedNotice::board(
-        reader(),
-        NoticeAttemptId::mint(clock.utc_now()),
-        &[],
-        clock.monotonic_now(),
-        Arc::new(NoticeAuthority::new()),
+    let claim = |notices: &[BoardNoticeHandoffRow]| {
+        ClaimedNotice::board(
+            reader(),
+            NoticeAttemptId::mint(clock.utc_now()),
+            notices,
+            clock.monotonic_now(),
+            Arc::new(NoticeAuthority::new()),
+        )
+    };
+    assert!(claim(&[]).is_err());
+    assert!(claim(&[notice(3, vec![])]).is_err());
+    assert!(
+        claim(&[notice(1, vec![item(FIRST_WORKSPACE, 1)]), notice(3, vec![])]).is_err(),
+        "one empty notice refuses the whole claim"
     );
-    assert!(claim.is_err());
 }
 
 #[test]

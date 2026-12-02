@@ -2,14 +2,17 @@
 //!
 //! Each session's handover is its own unit of work (notices O2): a failure for one session is
 //! reported and the runner goes on to the next session in the same pass, so one bad row or
-//! writer never stalls the notices owed to every other session.
+//! writer never stalls the notices owed to every other session. A session's lookup and
+//! readiness check get a fair share of what is left of the mark, not all of it, and each pass
+//! starts one session further on than the last, so a session that stalls never keeps the
+//! others waiting mark after mark.
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use router_clock::RuntimeClock;
+use router_clock::{ClockInstant, RuntimeClock};
 use runtime_primitives::SyncTime;
 use switchboard_machine_core_store::{
-    DirectHandoff, DirectHandoffRow, HandoffCommit, NoticeAttemptId,
+    BoardNoticeHandoffChange, DirectHandoff, DirectHandoffRow, HandoffCommit, NoticeAttemptId,
 };
 use tokio::sync::watch;
 use workspace_ids::SessionRef;
@@ -32,6 +35,20 @@ pub(super) struct HandoverRunner {
     stop: watch::Receiver<CustodyRunState>,
     /// The first mark after custody started, fixed before the runner's task is scheduled.
     first_mark: SyncTime,
+    /// The session each kind of pass started with last time; the next pass starts after it.
+    direct_pass_start: Option<SessionRef>,
+    board_pass_start: Option<SessionRef>,
+    /// Board notices the writer proved it never wrote, whose return to waiting could not be
+    /// committed. They are committed again at the next pass while this process lives; after a
+    /// restart, recovery records the still-claimed rows as not known, so none is offered twice.
+    unsettled_non_writes: Vec<UnsettledNonWrite>,
+}
+
+/// One session's known non-write: the changes that return its claimed board notices from
+/// `Writing { attempt }` to `Waiting`. Each change's `expected` step names the attempt.
+struct UnsettledNonWrite {
+    target: SessionRef,
+    changes: Vec<BoardNoticeHandoffChange>,
 }
 
 /// Where the pass stands after one session's handover.
@@ -62,7 +79,28 @@ impl HandoverRunner {
             authority,
             stop,
             first_mark,
+            direct_pass_start: None,
+            board_pass_start: None,
+            unsettled_non_writes: Vec::new(),
         }
+    }
+
+    /// How long one session's lookup and readiness check may take: an equal share of what is
+    /// left before `following` among the `waiting` sessions not yet visited, and never past
+    /// the session's own `latest`.
+    fn probe_deadline(
+        &self,
+        following: SyncTime,
+        latest: ClockInstant,
+        waiting: usize,
+    ) -> ClockInstant {
+        let now = self.clock.monotonic_now();
+        let left = self
+            .clock
+            .wall_deadline(following)
+            .saturating_duration_since(now);
+        let share = left / u32::try_from(waiting.max(1)).unwrap_or(u32::MAX);
+        now.after(share).min(latest)
     }
 
     pub(super) async fn run(mut self, mut report: impl FnMut(HandoverError) + Send) {
@@ -133,12 +171,21 @@ impl HandoverRunner {
         let waiting = rows.into_iter().filter(|row| {
             row.delivery == MessageDelivery::Auto && row.handoff == DirectHandoff::Waiting
         });
-        for (target, rows) in group_by_recipient(waiting, |row| &row.target) {
+        let sessions = in_pass_order(
+            group_by_recipient(waiting, |row| &row.target),
+            &mut self.direct_pass_start,
+        );
+        let count = sessions.len();
+        for (visited, (target, rows)) in sessions.into_iter().enumerate() {
             if self.stop.borrow().stopped || self.clock.now() >= following {
                 return;
             }
+            let pass = PassSlot {
+                following,
+                waiting: count - visited,
+            };
             match self
-                .visit_recipient(directory.as_ref(), &target, rows, following)
+                .visit_recipient(directory.as_ref(), &target, rows, pass)
                 .await
             {
                 Ok(RecipientTurn::Continue) => {}
@@ -153,8 +200,9 @@ impl HandoverRunner {
         directory: &dyn RecipientSessionDirectory,
         target: &SessionRef,
         rows: Vec<DirectHandoffRow>,
-        following: SyncTime,
+        pass: PassSlot,
     ) -> Result<RecipientTurn, HandoverError> {
+        let following = pass.following;
         let now = self.clock.utc_now();
         let (expired, mut rows): (Vec<_>, Vec<_>) =
             rows.into_iter().partition(|row| row.expires_at <= now);
@@ -172,7 +220,8 @@ impl HandoverRunner {
         let latest = self.clock.wall_deadline(SyncTime::from_unix_millis(
             expiry.timestamp_millis().min(following.unix_millis()),
         ));
-        let lookup = directory.query_until(&target.session_id, self.clock.as_ref(), latest);
+        let probe = self.probe_deadline(following, latest, pass.waiting);
+        let lookup = directory.query_until(&target.session_id, self.clock.as_ref(), probe);
         let recipient = tokio::select! {
             biased;
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
@@ -184,7 +233,7 @@ impl HandoverRunner {
         let ready = tokio::select! {
             biased;
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
-            () = self.clock.sleep_until(latest) => return Ok(RecipientTurn::Continue),
+            () = self.clock.sleep_until(probe) => return Ok(RecipientTurn::Continue),
             ready = self.port.ready(target) => ready,
         };
         let Ok(ready) = ready else {
@@ -247,6 +296,36 @@ impl HandoverRunner {
 
 #[path = "board_notice_handover_task.rs"]
 mod board_notice_handover_task;
+
+/// Where one session's visit sits in its pass: the mark the pass must finish before, and how
+/// many sessions, this one included, are still to be visited.
+#[derive(Clone, Copy, Debug)]
+struct PassSlot {
+    following: SyncTime,
+    waiting: usize,
+}
+
+/// The pass's sessions, starting with the first one after the session the previous pass
+/// started with and wrapping round, so the front of the line moves on every pass. Records
+/// this pass's first session for the next.
+fn in_pass_order<Row>(
+    mut sessions: BTreeMap<SessionRef, Vec<Row>>,
+    previous_start: &mut Option<SessionRef>,
+) -> Vec<(SessionRef, Vec<Row>)> {
+    let mut ordered = Vec::with_capacity(sessions.len());
+    let mut last = None;
+    if let Some(start) = previous_start.as_ref() {
+        let mut from_start = sessions.split_off(start);
+        last = from_start.remove_entry(start);
+        ordered.extend(from_start);
+    }
+    ordered.extend(sessions);
+    ordered.extend(last);
+    if let Some((first, _)) = ordered.first() {
+        *previous_start = Some(first.clone());
+    }
+    ordered
+}
 
 /// One session's rows together, sessions in a stable order.
 fn group_by_recipient<Row>(

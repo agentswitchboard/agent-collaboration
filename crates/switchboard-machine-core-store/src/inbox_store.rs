@@ -343,6 +343,13 @@ impl InboxRow {
                     RowCorruptionReason::InconsistentState,
                 ));
             }
+            // Central never writes a board notice without changes; a stored one is damaged.
+            if matches!(&message.body, MessageBody::Notice { items } if items.is_empty()) {
+                return Err(self.fault(
+                    "message_json.body.items",
+                    RowCorruptionReason::InconsistentState,
+                ));
+            }
         }
         Ok(StoredDelivery {
             message_id: header.message_id,

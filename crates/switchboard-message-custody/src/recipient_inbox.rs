@@ -72,12 +72,15 @@ impl InboxOffer {
                 time_left,
                 arrived_at,
             }),
+            // A board notice carries at least one change, as Central requires of the notices
+            // it writes; an empty one is refused, never kept and told as activity.
             (DeliveryMessage::System(message), None)
                 if matches!(
+                    &message.body,
+                    MessageBody::Notice { items } if !items.is_empty()
+                ) || matches!(
                     message.body,
-                    MessageBody::Notice { .. }
-                        | MessageBody::DeliveryOutcome { .. }
-                        | MessageBody::Wake { .. }
+                    MessageBody::DeliveryOutcome { .. } | MessageBody::Wake { .. }
                 ) =>
             {
                 Ok(Self::System {
@@ -166,6 +169,10 @@ pub struct RecipientInbox {
     uncommitted: BTreeMap<MessageId, InboxOffer>,
     receipts: ReceiptDelivery,
     operator_events: Vec<CustodyOperatorEvent>,
+    /// Unit tests only: how many board-notice commits succeed before the next one fails, as a
+    /// store fault would. The real store has no fault seam this crate's tests may enable.
+    #[cfg(test)]
+    pub(crate) board_commits_before_fault: Option<usize>,
 }
 
 impl RecipientInbox {
@@ -184,6 +191,8 @@ impl RecipientInbox {
             uncommitted: BTreeMap::new(),
             receipts: ReceiptDelivery::default(),
             operator_events: Vec::new(),
+            #[cfg(test)]
+            board_commits_before_fault: None,
         }
     }
 
@@ -336,6 +345,19 @@ impl RecipientInbox {
         target: &SessionRef,
         changes: &[switchboard_machine_core_store::BoardNoticeHandoffChange],
     ) -> Result<switchboard_machine_core_store::HandoffCommit, InboxCustodyError> {
+        #[cfg(test)]
+        if let Some(left) = self.board_commits_before_fault.as_mut() {
+            if *left == 0 {
+                self.board_commits_before_fault = None;
+                return Err(InboxCustodyError::Store(
+                    switchboard_machine_core_store::InboxStoreError::Corrupt {
+                        message_id: "scripted store fault".to_owned(),
+                        field: "board-notice commit",
+                    },
+                ));
+            }
+            *left -= 1;
+        }
         Ok(self
             .store
             .compare_and_set_board_notice_handoffs(target, changes, self.clock.utc_now())

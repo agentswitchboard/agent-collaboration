@@ -134,6 +134,8 @@ impl ClaimedNotice {
     }
 
     /// A claim that tells its session about the board notices claimed for it, as one notice.
+    /// A board notice without changes is not a notice: Central never writes one, so a claim
+    /// holding one is refused rather than told as activity that has no changes behind it.
     pub fn board(
         target: SessionRef,
         attempt: NoticeAttemptId,
@@ -141,7 +143,7 @@ impl ClaimedNotice {
         not_after: ClockInstant,
         authority: Arc<NoticeAuthority>,
     ) -> Result<Self, EmptyNoticeClaim> {
-        if notices.is_empty() {
+        if notices.is_empty() || notices.iter().any(|notice| notice.items.is_empty()) {
             return Err(EmptyNoticeClaim);
         }
         let mut workspaces: Vec<WorkspaceId> = Vec::new();
@@ -250,8 +252,8 @@ fn board_notice_text(changes: usize, workspaces: &[WorkspaceId]) -> String {
                 .join(", ")
         ),
     };
+    // A claim always carries at least one change (see `ClaimedNotice::board`).
     match changes {
-        0 => format!("You have new board activity{place}. {read}"),
         1 => format!("You have 1 new board change{place}. {read}"),
         many => format!("You have {many} new board changes{place}. {read}"),
     }

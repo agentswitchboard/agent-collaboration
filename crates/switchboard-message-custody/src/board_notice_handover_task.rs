@@ -4,6 +4,10 @@
 //! offered as one notice, and their outcome committed after. A write left outstanding by a
 //! restart is recorded as not known and never offered again. One session's failure is reported
 //! and the pass goes on to the next session (O2).
+//!
+//! When the writer proves it never wrote the notice but returning the rows to waiting cannot
+//! be committed, that return is kept and committed again at the next pass, so a notice the
+//! session never saw is not silently lost while this process lives.
 
 use runtime_primitives::SyncTime;
 use switchboard_machine_core_store::{
@@ -11,7 +15,10 @@ use switchboard_machine_core_store::{
 };
 use workspace_ids::SessionRef;
 
-use super::{HandoverRunner, RecipientTurn, ReportFailure, group_by_recipient};
+use super::{
+    HandoverRunner, PassSlot, RecipientTurn, ReportFailure, UnsettledNonWrite, group_by_recipient,
+    in_pass_order,
+};
 use crate::{
     board_notice_handover::{BoardNoticeEvent, board_notice_changes_for},
     custody_run_group::wait_for_stop,
@@ -52,12 +59,34 @@ impl HandoverRunner {
         Ok(())
     }
 
+    /// Commits again each known non-write whose return to waiting failed, so its notices wait
+    /// for this pass. One still failing is reported and kept for the next pass.
+    async fn settle_unsettled_non_writes(&mut self, report: ReportFailure<'_>) {
+        for unsettled in std::mem::take(&mut self.unsettled_non_writes) {
+            let committed = self
+                .inbox
+                .lock()
+                .await
+                .commit_board_notice_handoffs(&unsettled.target, &unsettled.changes)
+                .await;
+            match committed {
+                // A row changed since the claim (it was finished another way) needs no return.
+                Ok(HandoffCommit::Committed | HandoffCommit::ChangedSinceRead) => {}
+                Err(error) => {
+                    report(error.into());
+                    self.unsettled_non_writes.push(unsettled);
+                }
+            }
+        }
+    }
+
     /// Offers each session its waiting board notices once before the following mark.
     pub(super) async fn visit_board_notices(
         &mut self,
         following: SyncTime,
         report: ReportFailure<'_>,
     ) {
+        self.settle_unsettled_non_writes(report).await;
         let mut inbox = self.inbox.lock().await;
         let directory = inbox.recipient_directory();
         let rows = match inbox.board_notice_handoffs().await {
@@ -68,12 +97,21 @@ impl HandoverRunner {
         let waiting = rows
             .into_iter()
             .filter(|row| row.handoff == BoardNoticeHandoff::Waiting);
-        for (target, rows) in group_by_recipient(waiting, |row| &row.target) {
+        let sessions = in_pass_order(
+            group_by_recipient(waiting, |row| &row.target),
+            &mut self.board_pass_start,
+        );
+        let count = sessions.len();
+        for (visited, (target, rows)) in sessions.into_iter().enumerate() {
             if self.stop.borrow().stopped || self.clock.now() >= following {
                 return;
             }
+            let pass = PassSlot {
+                following,
+                waiting: count - visited,
+            };
             match self
-                .visit_board_recipient(directory.as_ref(), &target, rows, following)
+                .visit_board_recipient(directory.as_ref(), &target, rows, pass)
                 .await
             {
                 Ok(RecipientTurn::Continue) => {}
@@ -88,10 +126,11 @@ impl HandoverRunner {
         directory: &dyn RecipientSessionDirectory,
         target: &SessionRef,
         rows: Vec<BoardNoticeHandoffRow>,
-        following: SyncTime,
+        pass: PassSlot,
     ) -> Result<RecipientTurn, HandoverError> {
-        let latest = self.clock.wall_deadline(following);
-        let lookup = directory.query_until(&target.session_id, self.clock.as_ref(), latest);
+        let latest = self.clock.wall_deadline(pass.following);
+        let probe = self.probe_deadline(pass.following, latest, pass.waiting);
+        let lookup = directory.query_until(&target.session_id, self.clock.as_ref(), probe);
         let recipient = tokio::select! {
             biased;
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
@@ -104,7 +143,7 @@ impl HandoverRunner {
         let ready = tokio::select! {
             biased;
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
-            () = self.clock.sleep_until(latest) => return Ok(RecipientTurn::Continue),
+            () = self.clock.sleep_until(probe) => return Ok(RecipientTurn::Continue),
             ready = self.port.ready(target) => ready,
         };
         let Ok(ready) = ready else {
@@ -153,11 +192,30 @@ impl HandoverRunner {
             &claimed,
             BoardNoticeEvent::WriteFinished { attempt, outcome },
         )?;
-        self.inbox
+        let committed = self
+            .inbox
             .lock()
             .await
             .commit_board_notice_handoffs(target, &settled)
-            .await?;
+            .await;
+        if let Err(error) = committed {
+            // Only a proven non-write is returned later. A write that happened or may have
+            // happened stays claimed, and a restart records it as not known.
+            if settled
+                .iter()
+                .all(|change| change.next == BoardNoticeHandoff::Waiting)
+            {
+                self.unsettled_non_writes.push(UnsettledNonWrite {
+                    target: target.clone(),
+                    changes: settled,
+                });
+            }
+            return Err(error.into());
+        }
         Ok(RecipientTurn::Continue)
     }
 }
+
+#[cfg(test)]
+#[path = "board_notice_handover_task_test.rs"]
+mod tests;
