@@ -264,3 +264,98 @@ async fn a_notice_window_at_a_fractional_time_wakes_central_at_the_next_millisec
     failed_alone(&engine, "fractional", whole + 1).await;
     engine.close().await;
 }
+
+/// Stores a second, healthy notice window item due at the bound time.
+const HEALTHY_NOTICE_AT: &str = "INSERT INTO engine_due_entries(due_entry_id,work_kind,entry_role,subject_key,occurrence_ms,base_due_ms,effective_due_ms,created_at,updated_at)
+     VALUES ('019f0000-0000-7000-8000-0000000000e2','notice_window','item',?,0,0,?,?,?)";
+
+/// Records that `subject`'s notice window is retired: it is never tried again.
+async fn retired_window(engine: &EngineOrg, subject: &str) {
+    engine
+        .raw(
+            "INSERT INTO engine_work_attempts VALUES ('019f0000-0000-7000-8000-0000000000d4','notice_window',?,'retired',4,NULL,'statement_rejected',NULL,?,?,?,?,?)",
+            vec![
+                text(subject),
+                stamp(engine.now()),
+                stamp(engine.now()),
+                stamp(engine.now()),
+                stamp(engine.now()),
+                stamp(engine.now()),
+            ],
+        )
+        .await;
+}
+
+/// A time two minutes on, past the look-ahead of a pass run now: no pass takes it.
+fn beyond_look_ahead(engine: &EngineOrg) -> i64 {
+    engine.now().timestamp_millis() + 120_000
+}
+
+/// A fractional notice window two minutes on, whose attempt waits for its next try ten
+/// minutes after that; returns the window's whole millisecond and the next try's.
+async fn fractional_window_in_backoff(engine: &EngineOrg) -> (i64, i64) {
+    let base = beyond_look_ahead(engine);
+    let next_try = base + 600_000;
+    damaged_notice(engine, "fractional", NOTICE_HALF_AFTER, base).await;
+    failing_record(
+        engine,
+        "019f0000-0000-7000-8000-0000000000d3",
+        WINDOW,
+        "fractional",
+        stamp(chrono::DateTime::from_timestamp_millis(next_try).unwrap()),
+    )
+    .await;
+    (base, next_try)
+}
+
+#[tokio::test]
+async fn a_fractional_notice_window_waiting_for_its_next_try_wakes_central_at_that_try() {
+    // Arrange: on an otherwise idle organization.
+    let engine = EngineOrg::new().await;
+    let (_, next_try) = fractional_window_in_backoff(&engine).await;
+
+    // Act
+    engine.after_event().await;
+
+    // Assert: the attempt's next try, never its stored time's next millisecond.
+    assert_eq!(engine.alarm_ms().await, Some(next_try));
+    engine.close().await;
+}
+
+#[tokio::test]
+async fn a_fractional_notice_window_in_backoff_never_hides_a_later_healthy_window() {
+    // Arrange: the waiting fractional window sorts first; a healthy one is due between it
+    // and its next try.
+    let engine = EngineOrg::new().await;
+    let (base, _) = fractional_window_in_backoff(&engine).await;
+    let healthy = base + 100_000;
+    damaged_notice(&engine, "healthy", HEALTHY_NOTICE_AT, healthy).await;
+
+    // Act
+    engine.after_event().await;
+
+    // Assert: Central wakes for the healthy window, before the waiting one's next try.
+    assert_eq!(engine.alarm_ms().await, Some(healthy));
+    engine.close().await;
+}
+
+#[tokio::test]
+async fn a_retired_fractional_notice_window_never_wakes_an_idle_organization() {
+    // Arrange
+    let engine = EngineOrg::new().await;
+    damaged_notice(
+        &engine,
+        "fractional",
+        NOTICE_HALF_AFTER,
+        beyond_look_ahead(&engine),
+    )
+    .await;
+    retired_window(&engine, "fractional").await;
+
+    // Act
+    engine.after_event().await;
+
+    // Assert: a retired window never wakes Central, however its time is stored.
+    assert_eq!(engine.alarm_ms().await, None);
+    engine.close().await;
+}

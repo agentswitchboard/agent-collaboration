@@ -45,10 +45,13 @@ grid_kinds(work_kind) AS (
 -- the bounded due read takes it; below the range, which that read takes at once; and
 -- above it, or not a number, which the notice fallback read takes. Out of range, an
 -- item is due at its own attempt's next try, or now when it has none, and a retired
--- one never wakes Central. None of the three can be an unpublishable time, so one
--- damaged item never stops the alarm for the others; every other kind keeps waking on
--- its readable items only. Items whose subject is not text never wake Central.
-grid_candidates(work_kind, readable_due, below_range_due, above_range_due) AS (
+-- one never wakes Central. A retired notice window never wakes Central inside the range
+-- either, and a fractional one whose attempt is waiting for its next try is left to
+-- that try (the fourth candidate), so neither stands in the seek for an earlier healthy
+-- window. None of the four can be an unpublishable time, so one damaged item never stops
+-- the alarm for the others; every other kind keeps waking on its readable items only.
+-- Items whose subject is not text never wake Central.
+grid_candidates(work_kind, readable_due, below_range_due, above_range_due, attempt_due) AS (
     SELECT k.work_kind, (
         SELECT CASE
             WHEN typeof(d.effective_due_ms) = 'integer' THEN d.effective_due_ms
@@ -56,11 +59,18 @@ grid_candidates(work_kind, readable_due, below_range_due, above_range_due) AS (
                 + CASE WHEN d.effective_due_ms > CAST(d.effective_due_ms AS INTEGER)
                     THEN 1 ELSE 0 END
         END FROM engine_due_entries d
+        LEFT JOIN engine_due_attempt_controls a
+            ON k.work_kind = 'notice_window'
+            AND a.machine_kind = d.work_kind AND a.subject_key = d.subject_key
         WHERE d.work_kind = k.work_kind AND d.entry_role = 'item'
             AND d.effective_due_ms BETWEEN -9223372036854 AND 9223372036854
             AND (typeof(d.effective_due_ms) = 'integer'
                 OR (k.work_kind = 'notice_window' AND typeof(d.effective_due_ms) = 'real'))
             AND typeof(d.subject_key) = 'text'
+            AND (k.work_kind <> 'notice_window'
+                OR (COALESCE(a.retired, 0) = 0
+                    AND (typeof(d.effective_due_ms) = 'integer'
+                        OR COALESCE(a.uses_subject_attempt, 0) = 0)))
         ORDER BY d.effective_due_ms, d.subject_key LIMIT 1
     ), (
         SELECT MIN(CASE WHEN a.uses_subject_attempt = 1
@@ -88,6 +98,24 @@ grid_candidates(work_kind, readable_due, below_range_due, above_range_due) AS (
             AND d.effective_due_ms > 9223372036854
             AND typeof(d.subject_key) = 'text'
             AND COALESCE(a.retired, 0) = 0
+    ), (
+        -- Exactly the windows the first seek leaves to their attempt: a fractional time
+        -- inside the range whose live attempt waits for its next try. An attempt whose
+        -- window has no due entry never wakes Central.
+        SELECT MIN(CASE WHEN typeof(a.due_at_ms) = 'integer'
+                AND a.due_at_ms BETWEEN -9223372036854 AND 9223372036854
+            THEN a.due_at_ms ELSE 0 END)
+        FROM engine_due_attempt_controls a
+        JOIN engine_due_entries d
+            ON d.work_kind = a.machine_kind AND d.entry_role = 'item'
+            AND d.subject_key = a.subject_key
+        WHERE k.work_kind = 'notice_window'
+            AND a.machine_kind = 'notice_window'
+            AND COALESCE(a.retired, 0) = 0
+            AND a.uses_subject_attempt = 1
+            AND typeof(d.effective_due_ms) = 'real'
+            AND d.effective_due_ms BETWEEN -9223372036854 AND 9223372036854
+            AND typeof(d.subject_key) = 'text'
     )
     FROM grid_kinds k
 ),
@@ -115,12 +143,13 @@ grid_minima(due_at_ms) AS (
             ON a.machine_kind = 'engine_source' AND a.subject_key = d.work_kind
         WHERE d.work_kind = c.work_kind
             AND d.entry_role = 'source_control' AND d.subject_key = c.work_kind
-    -- Each argument leads with a different candidate, so the least of the three is
+    -- Each argument leads with a different candidate, so the least of the four is
     -- the least candidate present, and NULL only when none is.
     ) ELSE MIN(
-        COALESCE(c.readable_due, c.below_range_due, c.above_range_due),
-        COALESCE(c.below_range_due, c.above_range_due, c.readable_due),
-        COALESCE(c.above_range_due, c.readable_due, c.below_range_due)
+        COALESCE(c.readable_due, c.below_range_due, c.above_range_due, c.attempt_due),
+        COALESCE(c.below_range_due, c.above_range_due, c.attempt_due, c.readable_due),
+        COALESCE(c.above_range_due, c.attempt_due, c.readable_due, c.below_range_due),
+        COALESCE(c.attempt_due, c.readable_due, c.below_range_due, c.above_range_due)
     ) END
     FROM grid_candidates c
 )
