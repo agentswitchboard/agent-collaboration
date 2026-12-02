@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT operation_id, caller_scope, operation_kind, request_fingerprint, reply_json, created_at,\n       updated_at\nFROM automation_operation_receipts\nWHERE operation_id = ?1;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "operation_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_operation_receipts",
+            "name": "operation_id"
+          }
+        }
+      },
+      {
+        "name": "caller_scope",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_operation_receipts",
+            "name": "caller_scope"
+          }
+        }
+      },
+      {
+        "name": "operation_kind",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_operation_receipts",
+            "name": "operation_kind"
+          }
+        }
+      },
+      {
+        "name": "request_fingerprint",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_operation_receipts",
+            "name": "request_fingerprint"
+          }
+        }
+      },
+      {
+        "name": "reply_json",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_operation_receipts",
+            "name": "reply_json"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_operation_receipts",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_operation_receipts",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6a91ff28cdca691dab60a1138604b53ccc2225616ed67d063bd4cf363a184679"
+}

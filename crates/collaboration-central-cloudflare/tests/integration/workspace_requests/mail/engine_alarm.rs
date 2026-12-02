@@ -425,7 +425,7 @@ async fn an_out_of_band_wake_with_a_null_key_creates_no_dispatch_or_source_attem
     let cutoff = at(start, 5, 0);
     raw(
         &runtime,
-        "INSERT INTO automation_wakes VALUES (NULL, 'target', ?, 'wake', 'active', ?, ?)",
+        "INSERT INTO automation_wakes(wake_id,target,due_at,text,state,created_at,updated_at) VALUES (NULL, 'target', ?, 'wake', 'active', ?, ?)",
         vec![
             text(cutoff.to_rfc3339()),
             text(start.to_rfc3339()),
@@ -494,7 +494,7 @@ async fn applying_recompute_dispatches_one_indexed_select_and_clear_dispatches_n
         let actual = store.run_batch(StatementBatch {
             statements: vec![GuardedStatement {
                 statement: Statement {
-                    sql: "INSERT INTO automation_wakes VALUES (?, 'target', ?, 'wake', 'active', ?, ?)",
+                    sql: "INSERT INTO automation_wakes(wake_id,target,due_at,text,state,created_at,updated_at) VALUES (?, 'target', ?, 'wake', 'active', ?, ?)",
                     args: vec![text(&wake), text(due.to_rfc3339()), text(due.to_rfc3339()), text(due.to_rfc3339())],
                 },
                 expect: RowExpectation::Exactly(1),

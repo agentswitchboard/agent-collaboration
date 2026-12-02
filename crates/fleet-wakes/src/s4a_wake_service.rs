@@ -1,0 +1,427 @@
+#![deny(clippy::wildcard_enum_match_arm)]
+//! Central's S4a wake service: every wake operation and the first-fire observation, applied
+//! inside the organization's lent transaction on either host. The caller arrives already
+//! proven by the boundary that received the request; ids and time come from the injected
+//! context. Every write is recorded under its operation id, refusals included, so a repeat
+//! is answered once.
+use crate::s4a_delivery_store_rows::DeliveryRecord;
+use crate::s4a_operation_receipt::{
+    OperationIdentity, ReceiptDecision, RecordedReceipt, caller_scope, decide_receipt,
+};
+use crate::s4a_store_values::encode_json;
+use crate::s4a_wake_errors::Refusal;
+use crate::s4a_wake_model::{TrackedWake, WakeCaller, WakeCreator, WakeRefusal};
+use crate::s4a_wake_repository::{
+    StoredReceipt, WakeListQuery, WakeRepository, WakeVisibility, stored_state,
+};
+use crate::s4a_wake_store_rows::WakeRecord;
+use crate::s4a_wake_views::{delivery, summary};
+use central_engine_model::Context;
+use central_storage::StoreFailure;
+use fleet_lent_transaction::OrganizationTransaction;
+use fleet_runtime_ports::workspace_decode_error::corrupt;
+use sqlx_core::{
+    arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
+    encode::Encode, types::Type,
+};
+use workspace_ids::WakeId;
+use workspace_model::automation_timing::{DeliveryId, WakeState};
+use workspace_model::s4a_wake_wire::{
+    FirstFireAnswer, OperationId, WakeAnswer, WakeCommandReply, WakeFieldName, WakeOperation,
+    WakeOperationStatus, WakePageLimit, WakeResult, WakeStateFilter,
+};
+
+#[path = "s4a_wake_service_lifecycle.rs"]
+mod lifecycle;
+
+#[path = "s4a_wake_service_delivery.rs"]
+mod delivery_writes;
+
+/// Where a wake's first-fire wait stands now. A wait on a wake that is still active and has
+/// not fired holds until the boundary's injected deadline; the service never waits itself.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FirstFireObservation {
+    Settled(FirstFireAnswer),
+    StillWaiting,
+}
+
+pub struct S4aWakeService<'a, Transaction> {
+    pub(crate) repository: WakeRepository<'a, Transaction>,
+}
+
+/// A write's own outcome: its recorded result, or a Central fault that records nothing.
+pub(crate) type WriteResult = Result<WakeResult, StoreFailure>;
+
+impl<Transaction: OrganizationTransaction> S4aWakeService<'_, Transaction>
+where
+    <Transaction::Database as Database>::Arguments: IntoArguments<Transaction::Database>,
+    String: Type<Transaction::Database>
+        + for<'q> Encode<'q, Transaction::Database>
+        + for<'r> Decode<'r, Transaction::Database>,
+    Option<String>: Type<Transaction::Database>
+        + for<'q> Encode<'q, Transaction::Database>
+        + for<'r> Decode<'r, Transaction::Database>,
+    i64: Type<Transaction::Database>
+        + for<'q> Encode<'q, Transaction::Database>
+        + for<'r> Decode<'r, Transaction::Database>,
+    for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
+{
+    pub fn in_transaction(transaction: &mut Transaction) -> S4aWakeService<'_, Transaction> {
+        S4aWakeService {
+            repository: WakeRepository { tx: transaction },
+        }
+    }
+
+    /// Answers one wake operation from a proven caller. A `StoreFailure` means nothing may be
+    /// committed: the boundary rolls the transaction back and answers it as unavailable.
+    pub async fn execute(
+        &mut self,
+        caller: &WakeCaller,
+        operation: WakeOperation,
+        context: &mut Context<'_>,
+    ) -> Result<WakeCommandReply, StoreFailure> {
+        let subject = operation.subject();
+        let result = match OperationIdentity::of(caller, &operation)? {
+            None => self.read(caller, &operation).await?,
+            Some(identity) => {
+                let recorded = self
+                    .repository
+                    .receipt(&identity.operation_id)
+                    .await?
+                    .map(StoredReceipt::decode)
+                    .transpose()?;
+                match decide_receipt(&identity, recorded.as_ref()) {
+                    ReceiptDecision::Replay(result) => result,
+                    ReceiptDecision::Conflict => {
+                        WakeResult::Failed(Refusal::operation_id_reused().about(&operation)?)
+                    }
+                    ReceiptDecision::Apply => {
+                        let result = self.write(caller, &operation, context).await?;
+                        let receipt = RecordedReceipt {
+                            identity,
+                            result: result.clone(),
+                            recorded_at: context.now,
+                        };
+                        self.repository.insert_receipt(&receipt.stored()?).await?;
+                        result
+                    }
+                }
+            }
+        };
+        Ok(WakeCommandReply { subject, result })
+    }
+
+    async fn write(
+        &mut self,
+        caller: &WakeCaller,
+        operation: &WakeOperation,
+        context: &mut Context<'_>,
+    ) -> WriteResult {
+        match operation {
+            WakeOperation::Send { .. } => self.send(caller, operation, context).await,
+            WakeOperation::Cancel { .. }
+            | WakeOperation::Pause { .. }
+            | WakeOperation::Resume { .. } => self.lifecycle(caller, operation, context).await,
+            WakeOperation::DeliveryReconcile { .. } | WakeOperation::DeliveryDiscard { .. } => {
+                self.delivery_write(caller, operation, context).await
+            }
+            WakeOperation::List { .. }
+            | WakeOperation::Show { .. }
+            | WakeOperation::DeliveryList { .. }
+            | WakeOperation::DeliveryShow { .. }
+            | WakeOperation::OperationShow { .. } => self.read(caller, operation).await,
+        }
+    }
+
+    async fn read(&mut self, caller: &WakeCaller, operation: &WakeOperation) -> WriteResult {
+        let failed =
+            |refusal: Refusal| -> WriteResult { Ok(WakeResult::Failed(refusal.about(operation)?)) };
+        let answer = match operation {
+            WakeOperation::List {
+                state,
+                target,
+                limit,
+                after_wake_id,
+            } => {
+                self.list(
+                    caller,
+                    *state,
+                    target.as_ref(),
+                    *limit,
+                    after_wake_id.as_ref(),
+                )
+                .await?
+            }
+            WakeOperation::Show { wake_id } => match self.visible_wake(caller, wake_id).await? {
+                Ok(record) => WakeAnswer::Shown {
+                    wake: Box::new(summary(&record.wake)),
+                    text: record.wake.definition.message.text.clone(),
+                },
+                Err(refusal) => return failed(refusal),
+            },
+            WakeOperation::DeliveryList {
+                wake_id,
+                limit,
+                after_delivery_id,
+            } => match self.visible_wake(caller, wake_id).await? {
+                Ok(record) => {
+                    self.delivery_page(&record.wake, *limit, after_delivery_id.as_ref())
+                        .await?
+                }
+                Err(refusal) => return failed(refusal),
+            },
+            WakeOperation::DeliveryShow { delivery_id } => {
+                match self.visible_delivery(caller, delivery_id).await? {
+                    Ok((_, record)) => WakeAnswer::DeliveryShown {
+                        delivery: delivery(&record),
+                    },
+                    Err(refusal) => return failed(refusal),
+                }
+            }
+            WakeOperation::OperationShow { operation_id } => WakeAnswer::OperationShown {
+                operation_id: operation_id.clone(),
+                status: self.operation_status(caller, operation_id).await?,
+            },
+            WakeOperation::Send { .. }
+            | WakeOperation::Cancel { .. }
+            | WakeOperation::Pause { .. }
+            | WakeOperation::Resume { .. }
+            | WakeOperation::DeliveryReconcile { .. }
+            | WakeOperation::DeliveryDiscard { .. } => {
+                return Err(corrupt("s4a wake write routed as a read"));
+            }
+        };
+        Ok(WakeResult::Answered(answer))
+    }
+
+    async fn list(
+        &mut self,
+        caller: &WakeCaller,
+        state: Option<WakeStateFilter>,
+        target: Option<&workspace_ids::SessionRef>,
+        limit: WakePageLimit,
+        after: Option<&WakeId>,
+    ) -> Result<WakeAnswer, StoreFailure> {
+        let visibility = match caller {
+            WakeCaller::Owner { .. } => None,
+            WakeCaller::Session { session } => Some(WakeVisibility {
+                creator: encode_json(
+                    &WakeCreator::Session {
+                        session: session.clone(),
+                    },
+                    "automation_wakes.created_by",
+                )?,
+                target: encode_json(session, "automation_wakes.target")?,
+            }),
+        };
+        let page = usize::from(limit.get());
+        let mut wakes = self
+            .repository
+            .list(WakeListQuery {
+                after: after.cloned(),
+                state: state.map(filter_state),
+                target: target
+                    .map(|target| encode_json(target, "automation_wakes.target"))
+                    .transpose()?,
+                visibility,
+                fetch: i64::from(limit.get()) + 1,
+            })
+            .await?;
+        let more = wakes.len() > page;
+        wakes.truncate(page);
+        let next_after_wake_id = more
+            .then(|| {
+                wakes
+                    .last()
+                    .map(|record| record.wake.definition.wake_id.clone())
+            })
+            .flatten();
+        Ok(WakeAnswer::Listed {
+            limit,
+            after_wake_id: after.cloned(),
+            wakes: wakes.iter().map(|record| summary(&record.wake)).collect(),
+            next_after_wake_id,
+        })
+    }
+
+    async fn delivery_page(
+        &mut self,
+        wake: &TrackedWake,
+        limit: WakePageLimit,
+        after: Option<&DeliveryId>,
+    ) -> Result<WakeAnswer, StoreFailure> {
+        let page = usize::from(limit.get());
+        let definition = &wake.definition;
+        let mut deliveries = self
+            .repository
+            .deliveries(
+                &definition.wake_id,
+                &definition.creator,
+                after,
+                i64::from(limit.get()) + 1,
+            )
+            .await?;
+        let more = deliveries.len() > page;
+        deliveries.truncate(page);
+        let next_after_delivery_id = more
+            .then(|| {
+                deliveries
+                    .last()
+                    .map(|record| record.delivery.delivery_id.clone())
+            })
+            .flatten();
+        Ok(WakeAnswer::DeliveriesListed {
+            wake_id: definition.wake_id.clone(),
+            limit,
+            after_delivery_id: after.cloned(),
+            deliveries: deliveries.iter().map(delivery).collect(),
+            next_after_delivery_id,
+        })
+    }
+
+    /// What Central recorded for `operation_id`, to a caller who sent it (or the owner).
+    async fn operation_status(
+        &mut self,
+        caller: &WakeCaller,
+        operation_id: &OperationId,
+    ) -> Result<WakeOperationStatus, StoreFailure> {
+        let Some(recorded) = self
+            .repository
+            .receipt(operation_id)
+            .await?
+            .map(StoredReceipt::decode)
+            .transpose()?
+        else {
+            return Ok(WakeOperationStatus::NotFound {});
+        };
+        if !caller.is_owner() && recorded.identity.caller_scope != caller_scope(caller)? {
+            return Ok(WakeOperationStatus::NotFound {});
+        }
+        Ok(match recorded.result {
+            WakeResult::Answered(answer) => WakeOperationStatus::Applied {
+                answer: Box::new(answer),
+            },
+            WakeResult::Failed(error) => WakeOperationStatus::Failed {
+                error: Box::new(error),
+            },
+        })
+    }
+
+    /// Where the first-fire wait on `wake_id` stands now, for a caller allowed to see it.
+    pub async fn observe_first_fire(
+        &mut self,
+        caller: &WakeCaller,
+        wake_id: &WakeId,
+    ) -> Result<Result<FirstFireObservation, WakeRefusalKind>, StoreFailure> {
+        let record = match self.visible_wake(caller, wake_id).await? {
+            Ok(record) => record,
+            Err(refusal) => return Ok(Err(WakeRefusalKind::from_refusal(&refusal))),
+        };
+        let wake = &record.wake;
+        Ok(Ok(match (&wake.first_fire, wake.state) {
+            (Some(fire), _) => FirstFireObservation::Settled(FirstFireAnswer::Fired {
+                occurrence_id: fire.occurrence_id.clone(),
+                due_at: fire.due_at,
+                fired_at: fire.fired_at,
+            }),
+            (None, WakeState::Active) => FirstFireObservation::StillWaiting,
+            (None, WakeState::Paused) => FirstFireObservation::Settled(FirstFireAnswer::Paused {}),
+            (None, WakeState::Cancelled) => {
+                FirstFireObservation::Settled(FirstFireAnswer::Cancelled {})
+            }
+            (None, WakeState::Finished { reason }) => {
+                FirstFireObservation::Settled(FirstFireAnswer::FinishedWithoutFiring { reason })
+            }
+        }))
+    }
+
+    /// The wake, when the caller is its creator, its target session or the owner.
+    pub(crate) async fn visible_wake(
+        &mut self,
+        caller: &WakeCaller,
+        wake_id: &WakeId,
+    ) -> Result<Result<WakeRecord, Refusal>, StoreFailure> {
+        let Some(record) = self.repository.wake(wake_id).await? else {
+            return Ok(Err(Refusal::wake_not_found()));
+        };
+        let definition = &record.wake.definition;
+        if !caller.may_manage(&definition.creator, &definition.message.target) {
+            return Ok(Err(Refusal::not_authorized(WakeFieldName::WakeId)));
+        }
+        Ok(Ok(record))
+    }
+
+    /// The delivery and its wake, when the caller may see the wake.
+    pub(crate) async fn visible_delivery(
+        &mut self,
+        caller: &WakeCaller,
+        delivery_id: &DeliveryId,
+    ) -> Result<Result<(WakeRecord, DeliveryRecord), Refusal>, StoreFailure> {
+        let Some(stored) = self.repository.delivery(delivery_id).await? else {
+            return Ok(Err(Refusal::delivery_not_found()));
+        };
+        let wake_id: WakeId = stored
+            .wake_id
+            .parse()
+            .map_err(|_| corrupt("automation_wake_deliveries.wake_id"))?;
+        let Some(wake) = self.repository.wake(&wake_id).await? else {
+            return Err(corrupt("automation_wake_deliveries.wake_id"));
+        };
+        let definition = &wake.wake.definition;
+        if !caller.may_manage(&definition.creator, &definition.message.target) {
+            return Ok(Err(Refusal::not_authorized(WakeFieldName::DeliveryId)));
+        }
+        let record = stored.decode(&definition.creator)?;
+        Ok(Ok((wake, record)))
+    }
+}
+
+/// Why a first-fire wait is refused before it can observe anything.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WakeRefusalKind {
+    WakeNotFound,
+    NotAuthorized,
+}
+
+impl WakeRefusalKind {
+    fn from_refusal(refusal: &Refusal) -> Self {
+        if refusal.code == workspace_model::s4a_wake_wire::WakeErrorCode::WakeNotFound {
+            Self::WakeNotFound
+        } else {
+            Self::NotAuthorized
+        }
+    }
+}
+
+fn filter_state(filter: WakeStateFilter) -> &'static str {
+    match filter {
+        WakeStateFilter::Active => stored_state(WakeState::Active),
+        WakeStateFilter::Paused => stored_state(WakeState::Paused),
+        WakeStateFilter::Cancelled => stored_state(WakeState::Cancelled),
+        WakeStateFilter::Finished => "finished",
+    }
+}
+
+/// A domain refusal that is a Central fault, never a caller's: recorded as nothing.
+pub(crate) fn central_fault(refusal: &WakeRefusal) -> Option<StoreFailure> {
+    match refusal {
+        WakeRefusal::InvalidIdentifier => Some(corrupt("injected wake identifier")),
+        WakeRefusal::TimingViolation { .. }
+        | WakeRefusal::TimeOutOfRange { .. }
+        | WakeRefusal::InvalidInput { .. }
+        | WakeRefusal::ExpiryRequired
+        | WakeRefusal::LifetimeTooLong { .. }
+        | WakeRefusal::WakeExists { .. }
+        | WakeRefusal::NotAuthorized
+        | WakeRefusal::InvalidState { .. }
+        | WakeRefusal::NoOccurrence
+        | WakeRefusal::StaleAttempt
+        | WakeRefusal::DeliverySuperseded
+        | WakeRefusal::DeliveryAlreadyOpen
+        | WakeRefusal::WakeExpired => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "s4a_wake_service_test.rs"]
+mod tests;

@@ -50,7 +50,7 @@ async fn due_comparison_identifies_missing_wrong_stale_and_out_of_band_rows() {
     sqlx::query("INSERT INTO signin_organization_identity VALUES ('019f0000-0000-7000-8000-000000000002','fixture',1,1)")
         .execute(&mut connection).await.unwrap();
     let mut tx = connection.begin().await.unwrap();
-    sqlx::query("INSERT INTO automation_wakes VALUES (?1,'target','1970-01-01T00:05:00.000Z','wake','active',?2,?2)")
+    sqlx::query("INSERT INTO automation_wakes(wake_id,target,due_at,text,state,created_at,updated_at) VALUES (?1,'target','1970-01-01T00:05:00.000Z','wake','active',?2,?2)")
         .bind(SUBJECT).bind(AT).execute(&mut *tx).await.unwrap();
     let epoch = EngineTime::UNIX_EPOCH;
     let due = EngineTime::from_timestamp_millis(300_000).unwrap();
@@ -147,7 +147,7 @@ async fn due_comparison_identifies_missing_wrong_stale_and_out_of_band_rows() {
         DueTableDifference::NonCanonicalLegacyTime { kind: DueKind::NoticeWindow, key, stored_time }
             if key.ends_with("000003") && stored_time == "not-canonical"
     )));
-    sqlx::query("INSERT INTO automation_wakes VALUES (?1,'target','1970-01-01T00:05:00.000Z','wake','active',?2,?2)")
+    sqlx::query("INSERT INTO automation_wakes(wake_id,target,due_at,text,state,created_at,updated_at) VALUES (?1,'target','1970-01-01T00:05:00.000Z','wake','active',?2,?2)")
         .bind(SUBJECT).bind(AT).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO engine_work_attempts VALUES ('019f0000-0000-7000-8000-000000000004','wake_timer',?1,'retired',4,NULL,'refused',NULL,?2,?2,?2,?2,?2)")
         .bind(SUBJECT).bind(AT).execute(&mut *tx).await.unwrap();
@@ -217,7 +217,7 @@ async fn differences(connection: &mut SqliteConnection) -> Vec<DueTableDifferenc
 }
 
 async fn seed_wake(connection: &mut SqliteConnection, subject: &str, due: &str) -> DueItemKey {
-    sqlx::query("INSERT INTO automation_wakes VALUES (?1,'target',?2,'wake','active',?3,?3)")
+    sqlx::query("INSERT INTO automation_wakes(wake_id,target,due_at,text,state,created_at,updated_at) VALUES (?1,'target',?2,'wake','active',?3,?3)")
         .bind(subject)
         .bind(due)
         .bind(AT)

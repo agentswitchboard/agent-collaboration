@@ -1,0 +1,230 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT wake_id, target, due_at, text, state, created_at, updated_at, wake_kind, created_by,\n       delivery_mode, generation_guard, timing_rule, expires_at, next_due_at, first_fire_json,\n       delivery_link_json, finished_reason, latest_change_id\nFROM automation_wakes INDEXED BY s4a_wake_slot\nWHERE wake_kind = 's4a' AND state IN ('active', 'paused') AND target = ?1;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "wake_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "wake_id"
+          }
+        }
+      },
+      {
+        "name": "target",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "target"
+          }
+        }
+      },
+      {
+        "name": "due_at",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "due_at"
+          }
+        }
+      },
+      {
+        "name": "text",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "text"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "wake_kind",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "wake_kind"
+          }
+        }
+      },
+      {
+        "name": "created_by",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "name": "delivery_mode",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "delivery_mode"
+          }
+        }
+      },
+      {
+        "name": "generation_guard",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "generation_guard"
+          }
+        }
+      },
+      {
+        "name": "timing_rule",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "timing_rule"
+          }
+        }
+      },
+      {
+        "name": "expires_at",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "name": "next_due_at",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "next_due_at"
+          }
+        }
+      },
+      {
+        "name": "first_fire_json",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "first_fire_json"
+          }
+        }
+      },
+      {
+        "name": "delivery_link_json",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "delivery_link_json"
+          }
+        }
+      },
+      {
+        "name": "finished_reason",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "finished_reason"
+          }
+        }
+      },
+      {
+        "name": "latest_change_id",
+        "ordinal": 17,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "latest_change_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "a90b5e669b4d59d2b195be7db73ec99c4938067362e82fcbd0719a7d340a5f8a"
+}

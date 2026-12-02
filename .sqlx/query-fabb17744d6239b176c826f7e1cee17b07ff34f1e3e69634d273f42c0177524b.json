@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_wake_deliveries\nSET state = ?1, attempt_count = ?2, next_retry_at = ?3, state_json = ?4, updated_at = ?5\nWHERE delivery_id = ?6 AND state_json = ?7 AND updated_at = ?8;\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "fabb17744d6239b176c826f7e1cee17b07ff34f1e3e69634d273f42c0177524b"
+}

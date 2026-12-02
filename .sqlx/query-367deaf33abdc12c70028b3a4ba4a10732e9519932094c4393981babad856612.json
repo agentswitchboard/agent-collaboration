@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_wakes\nSET state = ?1, next_due_at = ?2, first_fire_json = ?3, delivery_link_json = ?4,\n    finished_reason = ?5, latest_change_id = ?6, updated_at = ?7\nWHERE wake_id = ?8 AND wake_kind = 's4a' AND latest_change_id = ?9;\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "367deaf33abdc12c70028b3a4ba4a10732e9519932094c4393981babad856612"
+}

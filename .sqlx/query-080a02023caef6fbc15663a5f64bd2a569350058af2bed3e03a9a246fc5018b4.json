@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO automation_events(\n    event_id, automation_kind, automation_id, event_kind, payload_json, created_at, updated_at)\nVALUES (?1, 's4a_wake', ?2, ?3, ?4, ?5, ?5);\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "080a02023caef6fbc15663a5f64bd2a569350058af2bed3e03a9a246fc5018b4"
+}
