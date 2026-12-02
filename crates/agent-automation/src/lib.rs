@@ -17,7 +17,7 @@ pub use schedule_definition::{
 };
 mod wakeup_definition;
 pub use wakeup_definition::{
-    DurableMessage, ExpiryRule, FirstFire, WakeDefinition, WakeRecord, WakeState,
+    DurableMessage, ExpiryRule, FinishReason, FirstFire, WakeDefinition, WakeRecord, WakeState,
 };
 mod delivery_state;
 pub use delivery_state::DeliveryStatus;
