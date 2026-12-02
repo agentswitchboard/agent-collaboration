@@ -1,7 +1,7 @@
 //! A decoded wake request, answer or error never holds a contradiction: no extra field on a
 //! field-less expiry, no error that drops an identity its request named, no error whose
-//! `whatChanged` disagrees with its class, and no reconcile answer whose state disagrees with
-//! its evidence.
+//! `whatChanged` disagrees with its class, and no reconcile answer whose state is one its
+//! evidence cannot leave (while a queued retry stays reportable).
 use super::{
     DeliveryEvidence, WakeAnswer, WakeChangeExtent, WakeDeliveryState, WakeErrorClass,
     WakeErrorCode, WakeErrorStage, WakeNextAction, WakeOperation, WakeOperationError,
@@ -122,58 +122,92 @@ fn an_error_whose_what_changed_contradicts_its_class_is_refused() {
     }
 }
 
-#[test]
-fn a_reconcile_answer_takes_its_state_from_its_evidence_and_refuses_a_separate_one() {
-    // Arrange
-    let answer = |evidence: Value| {
-        json!({
-            "kind": "deliveryReconciled",
-            "operationId": OPERATION,
-            "deliveryId": DELIVERY,
-            "evidence": evidence,
-        })
-    };
-    let accepted = json!({"kind": "acceptedBySession", "acceptedAt": "2030-01-01T00:05:00Z"});
-    let mut contradictory = answer(accepted.clone());
-    contradictory["state"] = json!("notDelivered");
+fn reconciled(evidence: Value, state: Value) -> Value {
+    json!({
+        "kind": "deliveryReconciled",
+        "operationId": OPERATION,
+        "deliveryId": DELIVERY,
+        "evidence": evidence,
+        "state": state,
+    })
+}
 
-    // Act
-    let decoded = [
-        accepted,
+const ALL_STATES: [WakeDeliveryState; 5] = [
+    WakeDeliveryState::Undispatched,
+    WakeDeliveryState::Dispatching,
+    WakeDeliveryState::Uncertain,
+    WakeDeliveryState::Accepted,
+    WakeDeliveryState::NotDelivered,
+];
+
+#[test]
+fn a_reconcile_answer_decodes_only_the_states_its_evidence_can_leave() {
+    // Arrange: every evidence beside every state, and the four pairs R10 and R15 allow.
+    let evidence = [
+        json!({"kind": "acceptedBySession", "acceptedAt": "2030-01-01T00:05:00Z"}),
         json!({"kind": "notDelivered"}),
         json!({"kind": "noEvidence"}),
-    ]
-    .map(|evidence| serde_json::from_value::<WakeAnswer>(answer(evidence)).unwrap());
-    let refused = serde_json::from_value::<WakeAnswer>(contradictory);
+    ];
+    let allowed = [
+        ("acceptedBySession", WakeDeliveryState::Accepted),
+        ("notDelivered", WakeDeliveryState::NotDelivered),
+        ("notDelivered", WakeDeliveryState::Undispatched),
+        ("noEvidence", WakeDeliveryState::Uncertain),
+    ];
+    let mut decoded_pairs = 0;
+
+    for found in &evidence {
+        for state in ALL_STATES {
+            let wire = reconciled(found.clone(), serde_json::to_value(state).unwrap());
+
+            // Act
+            let decoded = serde_json::from_value::<WakeAnswer>(wire.clone());
+
+            // Assert: exactly the allowed pairs decode, and they read back unchanged.
+            let kind = found["kind"].as_str().unwrap();
+            let expected = allowed.contains(&(kind, state));
+            assert_eq!(decoded.is_ok(), expected, "{kind} with {state:?}");
+            if let Ok(answer) = decoded {
+                assert_eq!(serde_json::to_value(&answer).unwrap(), wire);
+                decoded_pairs += 1;
+            }
+        }
+    }
+    assert_eq!(decoded_pairs, allowed.len());
+}
+
+#[test]
+fn a_reconcile_that_queued_the_retry_says_so_and_needs_its_state() {
+    // Arrange: a first attempt known not submitted for a reason that may pass is queued for
+    // its one retry (R10), so the delivery is undispatched, not over.
+    let queued = reconciled(json!({"kind": "notDelivered"}), json!("undispatched"));
+    let mut without_state = queued.clone();
+    without_state.as_object_mut().unwrap().remove("state");
+
+    // Act
+    let answer = serde_json::from_value::<WakeAnswer>(queued).unwrap();
+    let missing = serde_json::from_value::<WakeAnswer>(without_state);
 
     // Assert
-    let states = decoded.map(|answer| match answer {
-        WakeAnswer::DeliveryReconciled { evidence, .. } => Some(evidence.resulting_state()),
-        WakeAnswer::Created { .. }
-        | WakeAnswer::Listed { .. }
-        | WakeAnswer::Shown { .. }
-        | WakeAnswer::Cancelled { .. }
-        | WakeAnswer::Paused { .. }
-        | WakeAnswer::Resumed { .. }
-        | WakeAnswer::DeliveriesListed { .. }
-        | WakeAnswer::DeliveryShown { .. }
-        | WakeAnswer::DeliveryDiscarded { .. }
-        | WakeAnswer::OperationShown { .. } => None,
-    });
+    let WakeAnswer::DeliveryReconciled(reconciliation) = answer else {
+        panic!("a reconcile answer decodes as one");
+    };
     assert_eq!(
-        states,
-        [
-            Some(WakeDeliveryState::Accepted),
-            Some(WakeDeliveryState::NotDelivered),
-            Some(WakeDeliveryState::Uncertain),
-        ]
+        reconciliation.evidence(),
+        &DeliveryEvidence::NotDelivered {}
     );
+    assert_eq!(reconciliation.state(), WakeDeliveryState::Undispatched);
+    assert!(missing.is_err(), "the state Central reached is required");
     assert!(
-        refused.is_err(),
-        "no separate state can contradict the evidence"
-    );
-    assert_eq!(
-        DeliveryEvidence::NoEvidence {}.resulting_state(),
-        WakeDeliveryState::Uncertain
+        super::DeliveryReconciliation::new(
+            OPERATION.to_owned().try_into().unwrap(),
+            DELIVERY.to_owned().try_into().unwrap(),
+            DeliveryEvidence::AcceptedBySession {
+                accepted_at: "2030-01-01T00:05:00Z".parse().unwrap(),
+            },
+            WakeDeliveryState::NotDelivered,
+        )
+        .is_err(),
+        "a contradictory answer cannot be built either"
     );
 }

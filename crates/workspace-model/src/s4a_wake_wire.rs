@@ -21,9 +21,9 @@ mod wake_wire_values;
 pub use agent_automation::OperationId;
 pub use schema_mirrors::{ExpiryRuleSchema, FinishReasonSchema, WakeStateSchema};
 pub use wake_answers::{
-    DeliveryEvidence, FirstFireAnswer, FirstFireReply, FirstFireResult, FirstFireView, WakeAnswer,
-    WakeCommandReply, WakeDeliveryState, WakeDeliveryView, WakeOperationStatus, WakeResult,
-    WakeView,
+    DeliveryEvidence, DeliveryReconciliation, FirstFireAnswer, FirstFireReply, FirstFireResult,
+    FirstFireView, ReconciliationMismatch, WakeAnswer, WakeCommandReply, WakeDeliveryState,
+    WakeDeliveryView, WakeOperationStatus, WakeResult, WakeView,
 };
 pub use wake_errors::{
     WakeChangeExtent, WakeErrorClass, WakeErrorCode, WakeErrorStage, WakeFieldName, WakeNextAction,

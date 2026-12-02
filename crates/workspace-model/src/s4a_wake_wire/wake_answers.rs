@@ -93,15 +93,121 @@ pub enum DeliveryEvidence {
 }
 
 impl DeliveryEvidence {
-    /// The state the delivery is left in. The evidence alone decides it, so a reconcile answer
-    /// cannot pair evidence of acceptance with an undelivered state, or the reverse.
+    /// Whether a reconcile on this evidence can leave the delivery in `state` (R10, R15):
+    /// acceptance leaves it accepted; no evidence leaves it uncertain; evidence that it never
+    /// reached the session either ends it (failed, retired or discarded) or, for a first
+    /// attempt known not submitted for a reason that may pass, queues its one retry
+    /// (undispatched). Every other pair contradicts the evidence.
     #[must_use]
-    pub fn resulting_state(&self) -> WakeDeliveryState {
-        match self {
-            Self::AcceptedBySession { .. } => WakeDeliveryState::Accepted,
-            Self::NotDelivered {} => WakeDeliveryState::NotDelivered,
-            Self::NoEvidence {} => WakeDeliveryState::Uncertain,
+    pub fn allows_state(&self, state: WakeDeliveryState) -> bool {
+        match (self, state) {
+            (Self::AcceptedBySession { .. }, WakeDeliveryState::Accepted)
+            | (
+                Self::NotDelivered {},
+                WakeDeliveryState::NotDelivered | WakeDeliveryState::Undispatched,
+            )
+            | (Self::NoEvidence {}, WakeDeliveryState::Uncertain) => true,
+            (
+                Self::AcceptedBySession { .. },
+                WakeDeliveryState::Undispatched
+                | WakeDeliveryState::Dispatching
+                | WakeDeliveryState::Uncertain
+                | WakeDeliveryState::NotDelivered,
+            )
+            | (
+                Self::NotDelivered {},
+                WakeDeliveryState::Dispatching
+                | WakeDeliveryState::Uncertain
+                | WakeDeliveryState::Accepted,
+            )
+            | (
+                Self::NoEvidence {},
+                WakeDeliveryState::Undispatched
+                | WakeDeliveryState::Dispatching
+                | WakeDeliveryState::Accepted
+                | WakeDeliveryState::NotDelivered,
+            ) => false,
         }
+    }
+}
+
+/// A reconcile answer's evidence names a state it cannot leave the delivery in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("the reconcile evidence cannot leave the delivery in this state")]
+pub struct ReconciliationMismatch;
+
+/// What a reconcile found and the state it left the delivery in, as Central reports it. The
+/// two always agree ([`DeliveryEvidence::allows_state`]): one cannot be built or decoded
+/// otherwise. `notDelivered` evidence with an `undispatched` state means the delivery has not
+/// reached the session and is queued for its one retry; it is not over.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliveryReconciliation {
+    operation_id: OperationId,
+    delivery_id: DeliveryId,
+    evidence: DeliveryEvidence,
+    state: WakeDeliveryState,
+}
+
+impl DeliveryReconciliation {
+    pub fn new(
+        operation_id: OperationId,
+        delivery_id: DeliveryId,
+        evidence: DeliveryEvidence,
+        state: WakeDeliveryState,
+    ) -> Result<Self, ReconciliationMismatch> {
+        if !evidence.allows_state(state) {
+            return Err(ReconciliationMismatch);
+        }
+        Ok(Self {
+            operation_id,
+            delivery_id,
+            evidence,
+            state,
+        })
+    }
+
+    #[must_use]
+    pub fn operation_id(&self) -> &OperationId {
+        &self.operation_id
+    }
+
+    #[must_use]
+    pub fn delivery_id(&self) -> &DeliveryId {
+        &self.delivery_id
+    }
+
+    #[must_use]
+    pub fn evidence(&self) -> &DeliveryEvidence {
+        &self.evidence
+    }
+
+    #[must_use]
+    pub fn state(&self) -> WakeDeliveryState {
+        self.state
+    }
+}
+
+/// The reconciliation's fields before the evidence and state are checked against each other.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeliveryReconciliationFields {
+    operation_id: OperationId,
+    delivery_id: DeliveryId,
+    evidence: DeliveryEvidence,
+    state: WakeDeliveryState,
+}
+
+impl<'de> Deserialize<'de> for DeliveryReconciliation {
+    fn deserialize<Input: serde::Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
+        let fields = DeliveryReconciliationFields::deserialize(input)?;
+        Self::new(
+            fields.operation_id,
+            fields.delivery_id,
+            fields.evidence,
+            fields.state,
+        )
+        .map_err(serde::de::Error::custom)
     }
 }
 
@@ -168,13 +274,8 @@ pub enum WakeAnswer {
     DeliveryShown {
         delivery: WakeDeliveryView,
     },
-    /// The delivery's state afterwards is `evidence.resulting_state()`; it is not sent
-    /// separately, so the two can never disagree.
-    DeliveryReconciled {
-        operation_id: OperationId,
-        delivery_id: DeliveryId,
-        evidence: DeliveryEvidence,
-    },
+    /// The evidence a reconcile found and the state Central left the delivery in.
+    DeliveryReconciled(DeliveryReconciliation),
     DeliveryDiscarded {
         operation_id: OperationId,
         delivery_id: DeliveryId,
@@ -225,14 +326,10 @@ impl WakeAnswer {
             Self::DeliveryShown { delivery: shown } => {
                 kind(WakeOperationKind::DeliveryShow) && delivery(&shown.delivery_id)
             }
-            Self::DeliveryReconciled {
-                operation_id,
-                delivery_id,
-                ..
-            } => {
+            Self::DeliveryReconciled(reconciled) => {
                 kind(WakeOperationKind::DeliveryReconcile)
-                    && operation(operation_id)
-                    && delivery(delivery_id)
+                    && operation(reconciled.operation_id())
+                    && delivery(reconciled.delivery_id())
             }
             Self::DeliveryDiscarded {
                 operation_id,

@@ -169,15 +169,11 @@ pub fn wake_answer_text(result: &WakeToolResult<WakeAnswer>) -> String {
             delivery.delivery_id.as_str(),
             delivery_state_text(delivery.state)
         ),
-        WakeAnswer::DeliveryReconciled {
-            delivery_id,
-            evidence,
-            ..
-        } => format!(
-            "Delivery {}: {}; now {}.",
-            delivery_id.as_str(),
-            evidence_text(evidence),
-            delivery_state_text(evidence.resulting_state())
+        WakeAnswer::DeliveryReconciled(reconciled) => format!(
+            "Delivery {}: {}; {}.",
+            reconciled.delivery_id().as_str(),
+            evidence_text(reconciled.evidence()),
+            reconciled_state_text(reconciled.state())
         ),
         WakeAnswer::DeliveryDiscarded { delivery_id, .. } => {
             format!("Discarded delivery {}.", delivery_id.as_str())
@@ -234,6 +230,20 @@ fn delivery_state_text(state: WakeDeliveryState) -> &'static str {
         WakeDeliveryState::Uncertain => "uncertain: it may have been delivered",
         WakeDeliveryState::Accepted => "accepted by the session",
         WakeDeliveryState::NotDelivered => "not delivered",
+    }
+}
+
+/// Where a reconcile left the delivery, as Central reported it. A queued retry is never
+/// worded as an ending, so the caller is not led to send the message again by hand.
+fn reconciled_state_text(state: WakeDeliveryState) -> &'static str {
+    match state {
+        WakeDeliveryState::Undispatched => {
+            "it has not reached the session yet and is queued for its one retry at the next five-minute mark; do not send it again"
+        }
+        WakeDeliveryState::NotDelivered => "it ended without reaching the session",
+        WakeDeliveryState::Accepted => "it is now accepted by the session",
+        WakeDeliveryState::Uncertain => "it is still uncertain: it may have been delivered",
+        WakeDeliveryState::Dispatching => "it is being handed off",
     }
 }
 

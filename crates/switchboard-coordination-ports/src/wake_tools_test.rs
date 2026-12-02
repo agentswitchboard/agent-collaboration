@@ -297,6 +297,40 @@ impl WakeCoordinationPort for RecordingWakeUnit {
     }
 }
 
+#[test]
+fn a_reconcile_that_queued_the_retry_never_reads_as_over() {
+    // Arrange: the same evidence, once leaving the delivery queued for its one retry and once
+    // ended (R10, R15).
+    let answer = |state: &str| -> WakeToolResult<WakeAnswer> {
+        WakeToolResult::Returned(
+            serde_json::from_value(json!({
+                "kind": "deliveryReconciled",
+                "operationId": OPERATION,
+                "deliveryId": DELIVERY,
+                "evidence": {"kind": "notDelivered"},
+                "state": state,
+            }))
+            .unwrap(),
+        )
+    };
+
+    // Act
+    let queued = wake_answer_text(&answer("undispatched"));
+    let ended = wake_answer_text(&answer("notDelivered"));
+
+    // Assert
+    assert!(queued.contains(DELIVERY), "{queued}");
+    assert!(queued.contains("queued for its one retry"), "{queued}");
+    assert!(queued.contains("do not send it again"), "{queued}");
+    assert!(!queued.contains("not delivered"), "{queued}");
+    assert!(!queued.contains("ended"), "{queued}");
+    assert!(
+        ended.contains("ended without reaching the session"),
+        "{ended}"
+    );
+    assert!(!ended.contains("retry"), "{ended}");
+}
+
 fn ready<Output>(future: impl Future<Output = Output>) -> Output {
     let mut future = std::pin::pin!(future);
     match future

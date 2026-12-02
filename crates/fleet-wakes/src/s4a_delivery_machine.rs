@@ -469,3 +469,7 @@ mod tests;
 #[cfg(test)]
 #[path = "s4a_delivery_machine_property_test.rs"]
 mod property_tests;
+
+#[cfg(test)]
+#[path = "s4a_delivery_wire_alignment_test.rs"]
+mod wire_alignment_tests;
