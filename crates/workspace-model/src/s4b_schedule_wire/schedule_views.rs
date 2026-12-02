@@ -1,26 +1,27 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 //! The schedule and run-log views (U16): one schedule as Central holds it, and one run as the
-//! run log keeps it, whose fields always agree with its state.
+//! run log keeps it, whose fields always agree with its state. Neither carries instruction
+//! text: lists return these summaries only, and only `show` and `runShow` add the text beside
+//! them, for a caller Central allowed to see it.
 use super::{
     RunFailureSummary, RunTimeoutSeconds, ScheduleCreatorView, ScheduleEnd, ScheduleLifecycleState,
     ScheduleRunId, StartAttempt, ThreadOwnership,
 };
+use crate::Timestamp;
 use crate::automation_timing::TimingRule;
-use crate::{PostText, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use workspace_ids::{AutomationId, MachineId, SessionId, SessionRef};
 
-/// One schedule as Central holds it.
+/// One schedule as Central holds it, without its instruction text.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ScheduleView {
+pub struct ScheduleSummaryView {
     pub schedule_id: AutomationId,
     pub target: SessionRef,
     pub thread_ownership: ThreadOwnership,
     pub timing: TimingRule,
-    pub instruction: PostText,
     pub run_timeout_seconds: RunTimeoutSeconds,
     pub state: ScheduleLifecycleState,
     pub creator: ScheduleCreatorView,
@@ -86,11 +87,9 @@ pub struct RunViewMismatch {
 /// The fields of a run view, before they are checked against its state.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ScheduleRunViewParts {
+pub struct ScheduleRunSummaryParts {
     pub run_id: ScheduleRunId,
     pub schedule_id: AutomationId,
-    /// The instruction as it was when the run was recorded; later edits never reach it.
-    pub frozen_instruction: PostText,
     pub machine_id: MachineId,
     pub session_id: SessionId,
     pub state: ScheduleRunStateKind,
@@ -103,15 +102,14 @@ pub struct ScheduleRunViewParts {
     pub updated_at: Timestamp,
 }
 
-/// One row of the run log (U16): what ran, where, when, and how it ended. Its fields always
-/// agree with its state; one cannot be built or decoded otherwise.
+/// One row of the run log (U16): what ran, where, when, and how it ended, without the
+/// instruction it froze. Its fields always agree with its state; one cannot be built or
+/// decoded otherwise.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ScheduleRunView {
+pub struct ScheduleRunSummaryView {
     run_id: ScheduleRunId,
     schedule_id: AutomationId,
-    /// The instruction as it was when the run was recorded; later edits never reach it.
-    frozen_instruction: PostText,
     machine_id: MachineId,
     session_id: SessionId,
     state: ScheduleRunStateKind,
@@ -143,9 +141,9 @@ fn fields_for(state: ScheduleRunStateKind) -> [bool; 4] {
     }
 }
 
-impl TryFrom<ScheduleRunViewParts> for ScheduleRunView {
+impl TryFrom<ScheduleRunSummaryParts> for ScheduleRunSummaryView {
     type Error = RunViewMismatch;
-    fn try_from(parts: ScheduleRunViewParts) -> Result<Self, Self::Error> {
+    fn try_from(parts: ScheduleRunSummaryParts) -> Result<Self, Self::Error> {
         let mismatch = |field| Err(RunViewMismatch { field });
         let present = [
             parts.started_at.is_some(),
@@ -182,7 +180,6 @@ impl TryFrom<ScheduleRunViewParts> for ScheduleRunView {
         Ok(Self {
             run_id: parts.run_id,
             schedule_id: parts.schedule_id,
-            frozen_instruction: parts.frozen_instruction,
             machine_id: parts.machine_id,
             session_id: parts.session_id,
             state: parts.state,
@@ -197,14 +194,14 @@ impl TryFrom<ScheduleRunViewParts> for ScheduleRunView {
     }
 }
 
-impl<'de> Deserialize<'de> for ScheduleRunView {
+impl<'de> Deserialize<'de> for ScheduleRunSummaryView {
     fn deserialize<Input: serde::Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
-        let parts = ScheduleRunViewParts::deserialize(input)?;
+        let parts = ScheduleRunSummaryParts::deserialize(input)?;
         Self::try_from(parts).map_err(serde::de::Error::custom)
     }
 }
 
-impl ScheduleRunView {
+impl ScheduleRunSummaryView {
     #[must_use]
     pub fn run_id(&self) -> &ScheduleRunId {
         &self.run_id
@@ -212,10 +209,6 @@ impl ScheduleRunView {
     #[must_use]
     pub fn schedule_id(&self) -> &AutomationId {
         &self.schedule_id
-    }
-    #[must_use]
-    pub fn frozen_instruction(&self) -> &PostText {
-        &self.frozen_instruction
     }
     #[must_use]
     pub fn machine_id(&self) -> &MachineId {

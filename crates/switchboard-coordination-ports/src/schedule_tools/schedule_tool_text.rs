@@ -7,12 +7,14 @@
 //! text or secrets. Refusals and errors name codes, fields, identities and states only; the
 //! renderings that show instruction text are a schedule or run shown to a caller Central
 //! allowed to see it.
-use super::{MessageCallerRefusal, MessageFrontRefusal, ScheduleToolRefusal, ScheduleToolResult};
+use super::{
+    LostAnswer, MessageCallerRefusal, MessageFrontRefusal, ScheduleToolRefusal, ScheduleToolResult,
+};
 use serde::Serialize;
 use workspace_model::Timestamp;
 use workspace_model::s4b_schedule_wire::{
     MissedReason, ScheduleAnswer, ScheduleEnd, ScheduleLifecycleState, ScheduleNextAction,
-    ScheduleRunStateKind, ScheduleRunView, ScheduleView, ThreadOwnership,
+    ScheduleRunStateKind, ScheduleRunSummaryView, ScheduleSummaryView, ThreadOwnership,
 };
 
 macro_rules! schedule_rules {
@@ -37,8 +39,9 @@ pub const SCHEDULE_CREATE_DESCRIPTION: &str = concat!(
     schedule_rules!()
 );
 pub const SCHEDULE_LIST_DESCRIPTION: &str = concat!(
-    "Lists the schedules you may see, 50 per page by default (at most 100); continue with \
-     afterScheduleId.",
+    "Lists the schedules you may see, without their instructions (schedule_show returns one), \
+     50 per page by default (at most 100); filter by state, target or creator and continue \
+     with afterScheduleId.",
     schedule_rules!()
 );
 pub const SCHEDULE_SHOW_DESCRIPTION: &str = concat!(
@@ -67,8 +70,9 @@ pub const SCHEDULE_ENABLE_DESCRIPTION: &str = concat!(
     schedule_rules!()
 );
 pub const SCHEDULE_RUNS_LIST_DESCRIPTION: &str = concat!(
-    "Lists the run log: what ran, where, when and how it ended, 50 per page by default (at \
-     most 100); filter by scheduleId or state and continue with afterRunId.",
+    "Lists the run log: what ran, where, when and how it ended, without the instructions the \
+     runs froze (schedule_run_show returns one), 50 per page by default (at most 100); filter \
+     by scheduleId or state and continue with afterRunId.",
     schedule_rules!()
 );
 pub const SCHEDULE_RUN_SHOW_DESCRIPTION: &str = concat!(
@@ -147,7 +151,14 @@ pub fn schedule_answer_text(result: &ScheduleToolResult<ScheduleAnswer>) -> Stri
             }
             lines.join("\n")
         }
-        ScheduleAnswer::Shown { schedule } => schedule_text(schedule),
+        ScheduleAnswer::Shown {
+            schedule,
+            instruction,
+        } => format!(
+            "{}\nInstruction:\n{}",
+            schedule_text(schedule),
+            instruction.as_str()
+        ),
         ScheduleAnswer::InstructionUpdated { schedule, .. } => format!(
             "Instruction updated. Later runs send it; runs already recorded keep their text.\n{}",
             schedule_text(schedule)
@@ -186,18 +197,21 @@ pub fn schedule_answer_text(result: &ScheduleToolResult<ScheduleAnswer>) -> Stri
             }
             lines.join("\n")
         }
-        ScheduleAnswer::RunShown { run } => format!(
+        ScheduleAnswer::RunShown {
+            run,
+            frozen_instruction,
+        } => format!(
             "{}\nSession {} on machine {}.\nInstruction:\n{}",
             run_line(run),
             run.session_id(),
             run.machine_id(),
-            run.frozen_instruction().as_str()
+            frozen_instruction.as_str()
         ),
     }
 }
 
-/// One schedule in full, its instruction last.
-fn schedule_text(schedule: &ScheduleView) -> String {
+/// One schedule's summary; only `show` adds its instruction.
+fn schedule_text(schedule: &ScheduleSummaryView) -> String {
     let ownership = match schedule.thread_ownership {
         ThreadOwnership::OwnThread => "its own thread",
         ThreadOwnership::ExistingSession => "an existing session",
@@ -207,7 +221,7 @@ fn schedule_text(schedule: &ScheduleView) -> String {
         ScheduleEnd::At { at } => format!("ends {}", at.to_rfc3339()),
     };
     format!(
-        "Schedule {} · {} · {}\nTarget session {} on machine {}, in {ownership}.\nTiming {} · {ends} · run timeout {} seconds.\nInstruction:\n{}",
+        "Schedule {} · {} · {}\nTarget session {} on machine {}, in {ownership}.\nTiming {} · {ends} · run timeout {} seconds.",
         schedule.schedule_id,
         lifecycle_text(schedule.state),
         due_text(schedule.next_due_at.as_ref()),
@@ -215,12 +229,11 @@ fn schedule_text(schedule: &ScheduleView) -> String {
         schedule.target.machine_id,
         wire_text(&schedule.timing),
         schedule.run_timeout_seconds.seconds(),
-        schedule.instruction.as_str()
     )
 }
 
 /// One run's state line; it never carries the frozen instruction.
-fn run_line(run: &ScheduleRunView) -> String {
+fn run_line(run: &ScheduleRunSummaryView) -> String {
     let retries = run.retry_count().get();
     let parts: Vec<String> = [
         Some(format!(
@@ -316,6 +329,16 @@ impl std::error::Error for ScheduleToolRefusal {}
 
 impl std::fmt::Display for ScheduleToolRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Self::AnswerLost(LostAnswer::Write { operation_id }) = self {
+            return write!(
+                formatter,
+                "The answer was lost after the request left this Mac. Send the same request again \
+                 with operationId {}: Central answers a repeated operationId once, with what it \
+                 recorded, so it never makes a second schedule. Do not send it without that \
+                 operationId.",
+                operation_id.as_str()
+            );
+        }
         let message = match self {
             Self::InvalidArguments => "Use the arguments listed for this schedule tool.",
             Self::InvalidCaller => {
@@ -357,8 +380,9 @@ impl std::fmt::Display for ScheduleToolRefusal {
             Self::NoCentralLink => "This Router has no link to Central.",
             Self::OperationIdUnavailable => "This Mac could not create an operation id.",
             Self::UnexpectedReply => "Central returned a reply for a different schedule request.",
-            Self::AnswerLost => {
-                "The answer was lost. Show the schedule, then send again with the same operationId; it is answered once."
+            // A write's lost answer, which names its operation id, returned above.
+            Self::AnswerLost(LostAnswer::Write { .. } | LostAnswer::Read {}) => {
+                "The answer was lost after the request left this Mac. Nothing was recorded for this read; ask again."
             }
             Self::TransportUnavailable => "The Router's schedule tool reply is unavailable.",
             Self::Operation(error) => {

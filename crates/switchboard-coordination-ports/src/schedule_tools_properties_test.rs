@@ -2,15 +2,16 @@
 //! operation survives JSON both ways inside a command; an error made for an operation concerns
 //! it and stops concerning it once it drops an identity the request named or names another
 //! operation; a lifecycle answer answers only its own operation and schedule; an error decodes
-//! only when `whatChanged` is the extent its class states; and a run view decodes exactly when
-//! its fields agree with its state and its times are in order. Each oracle is restated here
-//! from the schedules page rather than read from the code under test.
+//! only when `whatChanged` is the extent its class states and `nextAction` a step its class
+//! allows; and a run view, listed or shown, decodes exactly when its fields agree with its
+//! state and its times are in order. Each oracle is restated here from the schedules page
+//! rather than read from the code under test.
 use hegel::generators as gs;
 use serde_json::{Value, json};
 
 use super::{
     ScheduleAnswer, ScheduleErrorClass, ScheduleErrorCode, ScheduleErrorStage, ScheduleNextAction,
-    ScheduleOperation, ScheduleOperationError, ScheduleRunView,
+    ScheduleOperation, ScheduleOperationError, ScheduleRunSummaryView,
 };
 use workspace_model::s4b_schedule_wire::ScheduleCommand;
 
@@ -133,7 +134,8 @@ fn an_error_concerns_its_request_until_it_drops_or_swaps_an_identity(case: hegel
         ScheduleErrorStage::Link,
         ScheduleErrorClass::BrieflyUnavailable {},
         ScheduleNextAction::RetrySameOperation,
-    );
+    )
+    .unwrap();
     let mut without_schedule = error.clone();
     without_schedule.schedule_id = None;
     let mut without_run = error.clone();
@@ -170,7 +172,7 @@ const CHANGES: [(&str, &str); 4] = [
 fn schedule_view(schedule_id: &str) -> Value {
     json!({
         "scheduleId": schedule_id, "target": target(), "threadOwnership": "ownThread",
-        "timing": {"kind": "interval", "seconds": 900}, "instruction": "x",
+        "timing": {"kind": "interval", "seconds": 900},
         "runTimeoutSeconds": 3600, "state": "disabled",
         "creator": {"kind": "session", "session": target()},
         "createdAt": "2030-01-01T10:00:00Z", "anchorAt": "2030-01-01T10:00:00Z",
@@ -244,11 +246,35 @@ fn stated_extent(class: &str) -> &'static str {
     }
 }
 
-#[hegel::test(test_cases = 200)]
-fn an_error_decodes_only_with_the_extent_its_class_states(case: hegel::TestCase) {
+const NEXT_ACTIONS: [&str; 6] = [
+    "fixRequest",
+    "refreshThenDecide",
+    "retrySameOperation",
+    "chooseAnotherThread",
+    "askOwner",
+    "noneNeeded",
+];
+
+/// The steps each class allows, restated from the schedules page: an operation whose outcome
+/// is partly saved or unknown is shown before anything else, never retried blind.
+fn stated_next_actions(class: &str) -> &'static [&'static str] {
+    match class {
+        "invalidRequest" => &["fixRequest"],
+        "notFound" => &["fixRequest", "refreshThenDecide"],
+        "notPermitted" => &["askOwner"],
+        "preconditionFailed" => &["refreshThenDecide", "noneNeeded"],
+        "operationConflict" => &["chooseAnotherThread", "refreshThenDecide"],
+        "brieflyUnavailable" => &["retrySameOperation"],
+        _ => &["refreshThenDecide"],
+    }
+}
+
+#[hegel::test(test_cases = 300)]
+fn an_error_decodes_only_with_its_class_extent_and_an_allowed_next_action(case: hegel::TestCase) {
     // Arrange
     let class_kind = CLASSES[draw_index(&case, 7)];
     let extent = EXTENTS[draw_index(&case, 2)];
+    let next_action = NEXT_ACTIONS[draw_index(&case, 5)];
     let mut class = json!({"kind": class_kind});
     match class_kind {
         "invalidRequest" => class["field"] = json!("timing.seconds"),
@@ -261,14 +287,19 @@ fn an_error_decodes_only_with_the_extent_its_class_states(case: hegel::TestCase)
     let wire = json!({
         "code": "centralUnavailable", "stage": "link", "class": class,
         "scheduleId": draw_id(&case), "runId": null, "operationId": draw_id(&case),
-        "whatChanged": extent, "nextAction": "retrySameOperation",
+        "whatChanged": extent, "nextAction": next_action,
     });
 
     // Act
     let decoded = serde_json::from_value::<ScheduleOperationError>(wire);
 
     // Assert
-    assert_eq!(decoded.is_ok(), stated_extent(class_kind) == extent);
+    assert_eq!(
+        decoded.is_ok(),
+        stated_extent(class_kind) == extent
+            && stated_next_actions(class_kind).contains(&next_action),
+        "{class_kind} {extent} {next_action}"
+    );
 }
 
 /// The fields each run state carries (schedules page, the run machine): started, ended,
@@ -318,7 +349,7 @@ fn a_run_view_decodes_exactly_when_it_agrees_with_its_state_and_its_times_are_in
     let updated = latest + step(&case);
     let present = |on: bool, value: Value| if on { value } else { Value::Null };
     let wire = json!({
-        "runId": draw_id(&case), "scheduleId": draw_id(&case), "frozenInstruction": "summarise",
+        "runId": draw_id(&case), "scheduleId": draw_id(&case),
         "machineId": MACHINE, "sessionId": "provider/session-1", "state": state,
         "retryCount": retries, "dueAt": clock(due),
         "startedAt": present(fields[0], json!(clock(started))),
@@ -328,8 +359,11 @@ fn a_run_view_decodes_exactly_when_it_agrees_with_its_state_and_its_times_are_in
         "updatedAt": clock(updated),
     });
 
-    // Act
-    let decoded = serde_json::from_value::<ScheduleRunView>(wire.clone());
+    let shown = json!({"kind": "runShown", "run": wire, "frozenInstruction": "summarise"});
+
+    // Act: the run as a list row and as the shown run.
+    let decoded = serde_json::from_value::<ScheduleRunSummaryView>(wire.clone());
+    let decoded_shown = serde_json::from_value::<ScheduleAnswer>(shown.clone());
 
     // Assert
     let agrees = fields == stated_fields(state)
@@ -338,7 +372,9 @@ fn a_run_view_decodes_exactly_when_it_agrees_with_its_state_and_its_times_are_in
         && (!fields[1] || finished >= if fields[0] { started } else { due })
         && updated >= latest;
     assert_eq!(decoded.is_ok(), agrees, "{wire}");
-    if let Ok(view) = decoded {
+    assert_eq!(decoded_shown.is_ok(), agrees, "{shown}");
+    if let (Ok(view), Ok(answer)) = (decoded, decoded_shown) {
         assert_eq!(serde_json::to_value(&view).unwrap(), wire);
+        assert_eq!(serde_json::to_value(&answer).unwrap(), shown);
     }
 }

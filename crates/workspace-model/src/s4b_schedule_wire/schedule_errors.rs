@@ -5,65 +5,87 @@
 //! holds no free text, so it can never echo an instruction or a secret.
 use super::{
     OperationId, ScheduleLifecycleState, ScheduleOperation, ScheduleRequestSubject, ScheduleRunId,
-    ScheduleWireValueError,
 };
-use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::fmt;
 use workspace_ids::AutomationId;
 
-const MAX_FIELD_NAME_BYTES: usize = 64;
-
-/// A request field's wire name, such as `timing.at`: dotted camelCase words, at most 64 bytes.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct ScheduleFieldName(String);
+/// Every schedule request field an invalid-request error may name. A closed list: an error can
+/// never carry a request value (an instruction, a token) where a field name belongs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub enum ScheduleFieldName {
+    #[serde(rename = "target")]
+    Target,
+    #[serde(rename = "target.machineId")]
+    TargetMachineId,
+    #[serde(rename = "target.sessionId")]
+    TargetSessionId,
+    #[serde(rename = "threadOwnership")]
+    ThreadOwnership,
+    #[serde(rename = "timing")]
+    Timing,
+    #[serde(rename = "timing.at")]
+    TimingAt,
+    #[serde(rename = "timing.seconds")]
+    TimingSeconds,
+    #[serde(rename = "timing.expression")]
+    TimingExpression,
+    #[serde(rename = "timing.timezone")]
+    TimingTimezone,
+    #[serde(rename = "endsAt")]
+    EndsAt,
+    #[serde(rename = "endsAt.at")]
+    EndsAtAt,
+    #[serde(rename = "instruction")]
+    Instruction,
+    #[serde(rename = "runTimeoutSeconds")]
+    RunTimeoutSeconds,
+    #[serde(rename = "operationId")]
+    OperationId,
+    #[serde(rename = "scheduleId")]
+    ScheduleId,
+    #[serde(rename = "runId")]
+    RunId,
+    #[serde(rename = "state")]
+    State,
+    #[serde(rename = "creator")]
+    Creator,
+    #[serde(rename = "limit")]
+    Limit,
+    #[serde(rename = "afterScheduleId")]
+    AfterScheduleId,
+    #[serde(rename = "afterRunId")]
+    AfterRunId,
+}
 
 impl ScheduleFieldName {
-    pub fn new(name: &str) -> Result<Self, ScheduleWireValueError> {
-        let word = |segment: &str| {
-            let mut bytes = segment.bytes();
-            bytes.next().is_some_and(|first| first.is_ascii_lowercase())
-                && bytes.all(|byte| byte.is_ascii_alphanumeric())
-        };
-        if name.len() > MAX_FIELD_NAME_BYTES || !name.split('.').all(word) {
-            return Err(ScheduleWireValueError {
-                field: "field",
-                requirement: "must be a dotted camelCase field name of at most 64 bytes",
-            });
-        }
-        Ok(Self(name.to_owned()))
-    }
-
+    /// The field's wire name, as an error prints it.
     #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for ScheduleFieldName {
-    type Error = ScheduleWireValueError;
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        Self::new(&name)
-    }
-}
-
-impl From<ScheduleFieldName> for String {
-    fn from(name: ScheduleFieldName) -> Self {
-        name.0
-    }
-}
-
-impl JsonSchema for ScheduleFieldName {
-    fn schema_name() -> Cow<'static, str> {
-        "ScheduleFieldName".into()
-    }
-    fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({
-            "type": "string", "minLength": 1, "maxLength": MAX_FIELD_NAME_BYTES,
-            "pattern": "^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*)*$"
-        })
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Target => "target",
+            Self::TargetMachineId => "target.machineId",
+            Self::TargetSessionId => "target.sessionId",
+            Self::ThreadOwnership => "threadOwnership",
+            Self::Timing => "timing",
+            Self::TimingAt => "timing.at",
+            Self::TimingSeconds => "timing.seconds",
+            Self::TimingExpression => "timing.expression",
+            Self::TimingTimezone => "timing.timezone",
+            Self::EndsAt => "endsAt",
+            Self::EndsAtAt => "endsAt.at",
+            Self::Instruction => "instruction",
+            Self::RunTimeoutSeconds => "runTimeoutSeconds",
+            Self::OperationId => "operationId",
+            Self::ScheduleId => "scheduleId",
+            Self::RunId => "runId",
+            Self::State => "state",
+            Self::Creator => "creator",
+            Self::Limit => "limit",
+            Self::AfterScheduleId => "afterScheduleId",
+            Self::AfterRunId => "afterRunId",
+        }
     }
 }
 
@@ -112,7 +134,79 @@ impl ScheduleErrorClass {
             Self::Uncertain {} => ScheduleChangeExtent::Unknown,
         }
     }
+
+    /// Whether `action` is a step this class allows. An operation whose outcome is partly
+    /// saved or unknown is looked up before anything else: it is never retried blind and never
+    /// called settled. Only a class that changed nothing for a passing reason is retried as is.
+    #[must_use]
+    pub fn allows_next_action(&self, action: ScheduleNextAction) -> bool {
+        use ScheduleNextAction as Next;
+        match (self, action) {
+            (Self::InvalidRequest { .. }, Next::FixRequest)
+            | (Self::NotFound {}, Next::FixRequest | Next::RefreshThenDecide)
+            | (Self::NotPermitted {}, Next::AskOwner)
+            | (Self::PreconditionFailed { .. }, Next::RefreshThenDecide | Next::NoneNeeded)
+            | (Self::OperationConflict {}, Next::ChooseAnotherThread | Next::RefreshThenDecide)
+            | (Self::BrieflyUnavailable {}, Next::RetrySameOperation)
+            | (Self::PartlyApplied {} | Self::Uncertain {}, Next::RefreshThenDecide) => true,
+            (
+                Self::InvalidRequest { .. },
+                Next::RefreshThenDecide
+                | Next::RetrySameOperation
+                | Next::ChooseAnotherThread
+                | Next::AskOwner
+                | Next::NoneNeeded,
+            )
+            | (
+                Self::NotFound {},
+                Next::RetrySameOperation
+                | Next::ChooseAnotherThread
+                | Next::AskOwner
+                | Next::NoneNeeded,
+            )
+            | (
+                Self::NotPermitted {},
+                Next::FixRequest
+                | Next::RefreshThenDecide
+                | Next::RetrySameOperation
+                | Next::ChooseAnotherThread
+                | Next::NoneNeeded,
+            )
+            | (
+                Self::PreconditionFailed { .. },
+                Next::FixRequest
+                | Next::RetrySameOperation
+                | Next::ChooseAnotherThread
+                | Next::AskOwner,
+            )
+            | (
+                Self::OperationConflict {},
+                Next::FixRequest | Next::RetrySameOperation | Next::AskOwner | Next::NoneNeeded,
+            )
+            | (
+                Self::BrieflyUnavailable {},
+                Next::FixRequest
+                | Next::RefreshThenDecide
+                | Next::ChooseAnotherThread
+                | Next::AskOwner
+                | Next::NoneNeeded,
+            )
+            | (
+                Self::PartlyApplied {} | Self::Uncertain {},
+                Next::FixRequest
+                | Next::RetrySameOperation
+                | Next::ChooseAnotherThread
+                | Next::AskOwner
+                | Next::NoneNeeded,
+            ) => false,
+        }
+    }
 }
+
+/// An error whose next action its class does not allow, such as retrying an uncertain write.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("the next action contradicts the error class")]
+pub struct NextActionMismatch;
 
 /// Stable machine codes; their spelling never changes once released.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -178,7 +272,8 @@ pub enum ScheduleNextAction {
 }
 
 /// A failed schedule operation, closed and actionable. `whatChanged` is always the extent its
-/// class states; a decoded error that says otherwise is refused.
+/// class states and `nextAction` a step its class allows; a decoded or built error that says
+/// otherwise is refused.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduleOperationError {
@@ -214,6 +309,9 @@ impl<'de> Deserialize<'de> for ScheduleOperationError {
                 "whatChanged contradicts the error class",
             ));
         }
+        if !fields.class.allows_next_action(fields.next_action) {
+            return Err(serde::de::Error::custom(NextActionMismatch));
+        }
         Ok(Self {
             code: fields.code,
             stage: fields.stage,
@@ -228,16 +326,19 @@ impl<'de> Deserialize<'de> for ScheduleOperationError {
 }
 
 impl ScheduleOperationError {
-    /// The error for one operation, naming exactly the identities that operation carries.
-    #[must_use]
+    /// The error for one operation, naming exactly the identities that operation carries; an
+    /// error whose next action its class does not allow cannot be built.
     pub fn about(
         operation: &ScheduleOperation,
         code: ScheduleErrorCode,
         stage: ScheduleErrorStage,
         class: ScheduleErrorClass,
         next_action: ScheduleNextAction,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, NextActionMismatch> {
+        if !class.allows_next_action(next_action) {
+            return Err(NextActionMismatch);
+        }
+        Ok(Self {
             code,
             stage,
             what_changed: class.what_changed(),
@@ -246,7 +347,7 @@ impl ScheduleOperationError {
             run_id: operation.run_id().cloned(),
             operation_id: operation.operation_id().cloned(),
             next_action,
-        }
+        })
     }
 
     /// Whether the error concerns the request the subject names: it repeats the request's

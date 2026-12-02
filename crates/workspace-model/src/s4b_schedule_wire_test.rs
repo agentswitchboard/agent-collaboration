@@ -6,7 +6,7 @@ use super::{
     MissedReason, OperationId, RunTimeoutSeconds, ScheduleAnswer, ScheduleChangeExtent,
     ScheduleErrorClass, ScheduleErrorCode, ScheduleErrorStage, ScheduleFieldName,
     ScheduleLifecycleState, ScheduleNextAction, ScheduleOperation, ScheduleOperationError,
-    ScheduleOperationKind, ScheduleRunStateKind, ScheduleRunView, StartFailureReason,
+    ScheduleOperationKind, ScheduleRunStateKind, ScheduleRunSummaryView, StartFailureReason,
     ThreadOwnership,
 };
 use serde_json::{Value, json};
@@ -133,7 +133,7 @@ fn bounded_values_refuse_what_lies_outside_their_bounds_and_defaults_hold() {
 /// A run view on the wire, in `state`, with the optional fields given.
 pub(super) fn run_view(state: &str, optional: &[(&str, Value)]) -> Value {
     let mut wire = json!({
-        "runId": RUN, "scheduleId": SCHEDULE, "frozenInstruction": "summarise",
+        "runId": RUN, "scheduleId": SCHEDULE,
         "machineId": MACHINE, "sessionId": "provider/session-1", "state": state,
         "retryCount": 0, "dueAt": "2030-01-01T10:00:00Z",
         "startedAt": null, "finishedAt": null, "missedReason": null, "failureSummary": null,
@@ -161,7 +161,7 @@ fn a_run_view_decodes_only_when_its_fields_agree_with_its_state() {
         run_view("missed", &[ended.clone(), missed.clone()]),
     ];
     for wire in consistent {
-        let view: ScheduleRunView = serde_json::from_value(wire.clone()).unwrap();
+        let view: ScheduleRunSummaryView = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(serde_json::to_value(&view).unwrap(), wire);
     }
     let contradictory = [
@@ -191,36 +191,43 @@ fn a_run_view_decodes_only_when_its_fields_agree_with_its_state() {
     ];
     for wire in contradictory {
         assert!(
-            serde_json::from_value::<ScheduleRunView>(wire.clone()).is_err(),
+            serde_json::from_value::<ScheduleRunSummaryView>(wire.clone()).is_err(),
             "{wire}"
         );
     }
     let mut extra = run_view("due", &[]);
     extra["deliveredAt"] = json!("2030-01-01T10:00:00Z");
-    assert!(serde_json::from_value::<ScheduleRunView>(extra).is_err());
+    assert!(serde_json::from_value::<ScheduleRunSummaryView>(extra).is_err());
 }
 
-fn error_wire(class: Value, what_changed: &str) -> Value {
+pub(super) fn error_wire(class: Value, what_changed: &str, next_action: &str) -> Value {
     json!({
         "code": "centralUnavailable", "stage": "link", "class": class,
         "scheduleId": SCHEDULE, "runId": null, "operationId": OPERATION,
-        "whatChanged": what_changed, "nextAction": "retrySameOperation",
+        "whatChanged": what_changed, "nextAction": next_action,
     })
 }
 
 #[test]
 fn an_error_whose_what_changed_contradicts_its_class_is_refused() {
+    // Every class, each with a next action it allows, beside every extent.
     let classes = [
-        json!({"kind": "invalidRequest", "field": "timing.at"}),
-        json!({"kind": "notFound"}),
-        json!({"kind": "notPermitted"}),
-        json!({"kind": "preconditionFailed", "currentState": "finished", "requiredState": "disabled"}),
-        json!({"kind": "operationConflict"}),
-        json!({"kind": "brieflyUnavailable"}),
-        json!({"kind": "partlyApplied"}),
-        json!({"kind": "uncertain"}),
+        (
+            json!({"kind": "invalidRequest", "field": "timing.at"}),
+            "fixRequest",
+        ),
+        (json!({"kind": "notFound"}), "refreshThenDecide"),
+        (json!({"kind": "notPermitted"}), "askOwner"),
+        (
+            json!({"kind": "preconditionFailed", "currentState": "finished", "requiredState": "disabled"}),
+            "refreshThenDecide",
+        ),
+        (json!({"kind": "operationConflict"}), "chooseAnotherThread"),
+        (json!({"kind": "brieflyUnavailable"}), "retrySameOperation"),
+        (json!({"kind": "partlyApplied"}), "refreshThenDecide"),
+        (json!({"kind": "uncertain"}), "refreshThenDecide"),
     ];
-    for class in classes {
+    for (class, next_action) in classes {
         let expected: ScheduleErrorClass = serde_json::from_value(class.clone()).unwrap();
         for extent in [
             ScheduleChangeExtent::Nothing,
@@ -231,6 +238,7 @@ fn an_error_whose_what_changed_contradicts_its_class_is_refused() {
             let decoded = serde_json::from_value::<ScheduleOperationError>(error_wire(
                 class.clone(),
                 word.as_str().unwrap(),
+                next_action,
             ));
             assert_eq!(
                 decoded.is_ok(),
@@ -252,6 +260,7 @@ fn unavailable(about: &ScheduleOperation) -> ScheduleOperationError {
         ScheduleErrorClass::BrieflyUnavailable {},
         ScheduleNextAction::RetrySameOperation,
     )
+    .unwrap()
 }
 
 #[test]
@@ -280,7 +289,8 @@ fn an_error_repeats_every_identity_its_request_named() {
         ScheduleErrorStage::Admission,
         ScheduleErrorClass::OperationConflict {},
         ScheduleNextAction::ChooseAnotherThread,
-    );
+    )
+    .unwrap();
     thread_held.schedule_id = Some(HOLDER.to_owned().try_into().unwrap());
     assert!(thread_held.concerns(&create_op.subject()));
     assert!(thread_held.to_string().contains(HOLDER));
@@ -290,16 +300,17 @@ fn an_error_repeats_every_identity_its_request_named() {
 fn an_error_never_echoes_instruction_text() {
     let secret = format!("sk-live-{}", "PRIVATE-INSTRUCTION-".repeat(300));
     let create_op = operation(create(&secret));
-    assert!(ScheduleFieldName::new(&secret).is_err());
+    assert!(serde_json::from_value::<ScheduleFieldName>(json!(secret)).is_err());
     let error = ScheduleOperationError::about(
         &create_op,
         ScheduleErrorCode::InvalidTiming,
         ScheduleErrorStage::Admission,
         ScheduleErrorClass::InvalidRequest {
-            field: ScheduleFieldName::new("timing.seconds").unwrap(),
+            field: ScheduleFieldName::TimingSeconds,
         },
         ScheduleNextAction::FixRequest,
-    );
+    )
+    .unwrap();
     for rendering in [
         error.to_string(),
         format!("{error:?}"),
@@ -318,7 +329,7 @@ fn an_answer_fits_only_the_request_it_answers() {
     let schedule_view = |id: &str| {
         json!({
             "scheduleId": id, "target": target(), "threadOwnership": "ownThread",
-            "timing": {"kind": "interval", "seconds": 900}, "instruction": "x",
+            "timing": {"kind": "interval", "seconds": 900},
             "runTimeoutSeconds": 3600, "state": "disabled",
             "creator": {"kind": "session", "session": target()},
             "createdAt": "2030-01-01T10:00:00Z", "anchorAt": "2030-01-01T10:00:00Z",

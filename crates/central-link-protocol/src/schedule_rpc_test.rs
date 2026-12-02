@@ -57,7 +57,7 @@ fn disabled_answer(schedule_id: &str) -> ScheduleAnswer {
             "scheduleId": schedule_id,
             "target": {"machineId": MACHINE, "sessionId": "provider/session-1"},
             "threadOwnership": "ownThread", "timing": {"kind": "interval", "seconds": 900},
-            "instruction": "x", "runTimeoutSeconds": 3600, "state": "disabled",
+            "runTimeoutSeconds": 3600, "state": "disabled",
             "creator": {"kind": "session", "session": {"machineId": MACHINE, "sessionId": "provider/session-1"}},
             "createdAt": "2030-01-01T10:00:00Z", "anchorAt": "2030-01-01T10:00:00Z",
             "nextDueAt": null, "endsAt": {"kind": "none"}, "updatedAt": "2030-01-01T10:00:00Z",
@@ -74,6 +74,7 @@ fn unavailable(request: &ScheduleCommand) -> ScheduleOperationError {
         ScheduleErrorClass::BrieflyUnavailable {},
         ScheduleNextAction::RetrySameOperation,
     )
+    .unwrap()
 }
 
 fn dispatch_command(
@@ -139,6 +140,39 @@ fn a_command_reply_is_accepted_only_when_it_answers_its_request() {
     assert_eq!(
         dispatch_command(request, reply(ScheduleResult::Failed(forgets_schedule))),
         refused(ScheduleReplyMismatch::ErrorConcernsOtherRequest)
+    );
+}
+
+#[test]
+fn a_schedule_page_for_another_session_never_crosses_the_link() {
+    // Arrange: a list of session A's schedules, answered with session B's.
+    let session = |name: &str| json!({"machineId": MACHINE, "sessionId": name});
+    let request = command(json!({"kind": "list", "target": session("provider/a")}));
+    let page = |target: &str| ScheduleCommandReply {
+        subject: request.operation.subject(),
+        result: ScheduleResult::Answered(
+            serde_json::from_value(json!({
+                "kind": "listed", "nextAfterScheduleId": null,
+                "schedules": [{
+                    "scheduleId": SCHEDULE, "target": session(target),
+                    "threadOwnership": "ownThread",
+                    "timing": {"kind": "interval", "seconds": 900},
+                    "runTimeoutSeconds": 3600, "state": "active",
+                    "creator": {"kind": "session", "session": session("provider/a")},
+                    "createdAt": "2030-01-01T10:00:00Z", "anchorAt": "2030-01-01T10:00:00Z",
+                    "nextDueAt": null, "endsAt": {"kind": "none"},
+                    "updatedAt": "2030-01-01T10:00:00Z",
+                }],
+            }))
+            .unwrap(),
+        ),
+    };
+
+    // Act and assert
+    assert!(dispatch_command(request.clone(), page("provider/a")).is_ok());
+    assert_eq!(
+        dispatch_command(request.clone(), page("provider/b")),
+        refused(ScheduleReplyMismatch::AnswerDoesNotFit)
     );
 }
 

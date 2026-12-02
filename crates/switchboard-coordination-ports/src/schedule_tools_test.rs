@@ -46,10 +46,11 @@ fn required_fields(schema: &schemars::Schema) -> BTreeSet<String> {
         .collect()
 }
 
-fn schedule_view(state: &str, ownership: &str, instruction: &str) -> Value {
+/// A schedule's summary, as every answer but `show` carries it: no instruction.
+fn schedule_view(state: &str, ownership: &str) -> Value {
     json!({
         "scheduleId": SCHEDULE, "target": target(), "threadOwnership": ownership,
-        "timing": {"kind": "interval", "seconds": 900}, "instruction": instruction,
+        "timing": {"kind": "interval", "seconds": 900},
         "runTimeoutSeconds": 3600, "state": state,
         "creator": {"kind": "session", "session": target()},
         "createdAt": "2030-01-01T10:00:00Z", "anchorAt": "2030-01-01T10:00:00Z",
@@ -239,10 +240,11 @@ fn refusals_round_trip_with_distinct_words_and_never_echo_instruction_text() {
         ScheduleErrorCode::InvalidTiming,
         ScheduleErrorStage::Admission,
         ScheduleErrorClass::InvalidRequest {
-            field: ScheduleFieldName::new("timing.seconds").unwrap(),
+            field: ScheduleFieldName::TimingSeconds,
         },
         ScheduleNextAction::FixRequest,
-    );
+    )
+    .unwrap();
     let refusals = [
         ScheduleToolRefusal::InvalidArguments,
         ScheduleToolRefusal::InvalidCaller,
@@ -251,7 +253,8 @@ fn refusals_round_trip_with_distinct_words_and_never_echo_instruction_text() {
         ScheduleToolRefusal::NoCentralLink,
         ScheduleToolRefusal::OperationIdUnavailable,
         ScheduleToolRefusal::UnexpectedReply,
-        ScheduleToolRefusal::AnswerLost,
+        ScheduleToolRefusal::AnswerLost(LostAnswer::of(&operation)),
+        ScheduleToolRefusal::AnswerLost(LostAnswer::Read {}),
         ScheduleToolRefusal::TransportUnavailable,
         ScheduleToolRefusal::Operation(Box::new(error)),
     ];
@@ -270,13 +273,16 @@ fn refusals_round_trip_with_distinct_words_and_never_echo_instruction_text() {
             refusal
         );
     }
-    let failed = ScheduleToolResult::from(ScheduleResult::Failed(ScheduleOperationError::about(
-        &operation,
-        ScheduleErrorCode::ThreadOwnedByAnotherSchedule,
-        ScheduleErrorStage::Admission,
-        ScheduleErrorClass::OperationConflict {},
-        ScheduleNextAction::ChooseAnotherThread,
-    )));
+    let failed = ScheduleToolResult::from(ScheduleResult::Failed(
+        ScheduleOperationError::about(
+            &operation,
+            ScheduleErrorCode::ThreadOwnedByAnotherSchedule,
+            ScheduleErrorStage::Admission,
+            ScheduleErrorClass::OperationConflict {},
+            ScheduleNextAction::ChooseAnotherThread,
+        )
+        .unwrap(),
+    ));
     let text = schedule_answer_text(&failed);
     assert!(text.contains("threadOwnedByAnotherSchedule"), "{text}");
     assert!(text.contains("Target another session"), "{text}");
@@ -284,11 +290,41 @@ fn refusals_round_trip_with_distinct_words_and_never_echo_instruction_text() {
 }
 
 #[test]
+fn a_lost_write_names_the_operation_id_it_was_sent_with_even_when_minted() {
+    // Arrange: a create sent without an operation id, so the Router minted one.
+    let mut create: ScheduleCreateArguments =
+        serde_json::from_value(create_arguments("summarise")).unwrap();
+    create.operation_id = None;
+    let minted = create.into_operation(|| operation_id(MINTED));
+    let list: ScheduleListArguments =
+        serde_json::from_value(json!({"callerSessionId": null})).unwrap();
+
+    // Act
+    let lost = ScheduleToolRefusal::AnswerLost(LostAnswer::of(&minted));
+    let text = schedule_answer_text(&ScheduleToolResult::Refused(lost.clone()));
+
+    // Assert: the caller learns the minted id and resends with it, never without it.
+    assert_eq!(
+        LostAnswer::of(&minted),
+        LostAnswer::Write {
+            operation_id: operation_id(MINTED)
+        }
+    );
+    assert!(text.contains(&format!("operationId {MINTED}")), "{text}");
+    assert!(text.contains("never makes a second schedule"), "{text}");
+    assert_eq!(
+        serde_json::to_value(&lost).unwrap(),
+        json!({"kind": "answerLost", "reason": {"kind": "write", "operationId": MINTED}})
+    );
+    assert_eq!(LostAnswer::of(&list.into_operation()), LostAnswer::Read {});
+}
+
+#[test]
 fn a_disabled_own_thread_schedule_says_it_still_owns_its_thread() {
     let disabled = |ownership: &str| {
         answer_text(json!({
             "kind": "disabled", "operationId": OPERATION,
-            "schedule": schedule_view("disabled", ownership, "summarise"),
+            "schedule": schedule_view("disabled", ownership),
         }))
     };
     let own = disabled("ownThread");
@@ -302,7 +338,8 @@ fn a_disabled_own_thread_schedule_says_it_still_owns_its_thread() {
     );
 
     let shown = answer_text(json!({
-        "kind": "shown", "schedule": schedule_view("active", "ownThread", "summarise"),
+        "kind": "shown", "schedule": schedule_view("active", "ownThread"),
+        "instruction": "summarise",
     }));
     assert!(shown.contains("in its own thread"), "{shown}");
     assert!(shown.contains("never ends"), "{shown}");
@@ -312,7 +349,7 @@ fn a_disabled_own_thread_schedule_says_it_still_owns_its_thread() {
 
 fn run_view(state: &str, optional: &[(&str, Value)]) -> Value {
     let mut wire = json!({
-        "runId": RUN, "scheduleId": SCHEDULE, "frozenInstruction": "summarise",
+        "runId": RUN, "scheduleId": SCHEDULE,
         "machineId": MACHINE, "sessionId": "provider/session-1", "state": state,
         "retryCount": 0, "dueAt": "2030-01-01T10:00:00Z",
         "startedAt": null, "finishedAt": null, "missedReason": null, "failureSummary": null,
@@ -354,6 +391,7 @@ fn the_run_log_words_each_state_and_keeps_the_instruction_to_run_show() {
         "kind": "runShown",
         "run": run_view("failed", &[("startedAt", json!("2030-01-01T10:00:00Z")), ended,
                                     ("failureSummary", json!("the model refused"))]),
+        "frozenInstruction": "summarise",
     }));
     assert!(shown.contains("failed"), "{shown}");
     assert!(shown.contains("Failure: the model refused"), "{shown}");
@@ -381,7 +419,7 @@ impl ScheduleCoordinationPort for RecordingScheduleUnit {
             serde_json::from_value(json!({
                 "kind": "created",
                 "operationId": operation_id,
-                "schedule": schedule_view("active", "ownThread", "summarise"),
+                "schedule": schedule_view("active", "ownThread"),
             }))
             .map_err(|_| ScheduleToolRefusal::UnexpectedReply)
         })

@@ -19,8 +19,8 @@ pub use workspace_model::s4b_schedule_wire::{
     ScheduleCreatorView, ScheduleEnd, ScheduleErrorClass, ScheduleErrorCode, ScheduleErrorStage,
     ScheduleFieldName, ScheduleLifecycleState, ScheduleNextAction, ScheduleOperation,
     ScheduleOperationError, ScheduleOperationKind, SchedulePageLimit, ScheduleRequestSubject,
-    ScheduleResult, ScheduleRunId, ScheduleRunStateKind, ScheduleRunView, ScheduleRunViewParts,
-    ScheduleView, StartAttempt, StartFailureReason, ThreadOwnership,
+    ScheduleResult, ScheduleRunId, ScheduleRunStateKind, ScheduleRunSummaryParts,
+    ScheduleRunSummaryView, ScheduleSummaryView, StartAttempt, StartFailureReason, ThreadOwnership,
 };
 pub use workspace_model::{PostText, Timestamp};
 
@@ -80,10 +80,41 @@ pub enum ScheduleToolRefusal {
     OperationIdUnavailable,
     /// Central's reply did not answer the request that was sent.
     UnexpectedReply,
-    AnswerLost,
+    /// The request left this Mac and its answer was lost.
+    AnswerLost(LostAnswer),
     TransportUnavailable,
     /// Central refused or could not finish the operation.
     Operation(Box<ScheduleOperationError>),
+}
+
+/// Which request's answer was lost, and so how the caller recovers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum LostAnswer {
+    /// A write: the operation id it was sent with, the caller's own or the one the Router
+    /// minted. Central's request log answers a repeat of that id once, with what it recorded,
+    /// so sending the same request again with it never makes a second schedule.
+    Write { operation_id: OperationId },
+    /// A read: nothing was recorded; ask again.
+    Read {},
+}
+
+impl LostAnswer {
+    /// How to recover the lost answer to `operation`.
+    #[must_use]
+    pub fn of(operation: &ScheduleOperation) -> Self {
+        match operation.operation_id() {
+            Some(operation_id) => Self::Write {
+                operation_id: operation_id.clone(),
+            },
+            None => Self::Read {},
+        }
+    }
 }
 
 /// Central's checked outcome as the tool returns it: its answer, or its error as a refusal.

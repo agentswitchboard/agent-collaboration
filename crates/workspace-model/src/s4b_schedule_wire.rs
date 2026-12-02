@@ -23,16 +23,16 @@ mod schedule_views;
 pub use agent_automation::{OperationId, RunId as ScheduleRunId};
 pub use schedule_answers::{ScheduleAnswer, ScheduleCommandReply, ScheduleResult};
 pub use schedule_errors::{
-    ScheduleChangeExtent, ScheduleErrorClass, ScheduleErrorCode, ScheduleErrorStage,
-    ScheduleFieldName, ScheduleNextAction, ScheduleOperationError,
+    NextActionMismatch, ScheduleChangeExtent, ScheduleErrorClass, ScheduleErrorCode,
+    ScheduleErrorStage, ScheduleFieldName, ScheduleNextAction, ScheduleOperationError,
 };
 pub use schedule_values::{
     DEFAULT_SCHEDULE_PAGE_LIMIT, MAX_SCHEDULE_PAGE_LIMIT, RunFailureSummary, RunTimeoutSeconds,
     SchedulePageLimit, ScheduleWireValueError, StartAttempt,
 };
 pub use schedule_views::{
-    MissedReason, RunViewMismatch, ScheduleRunStateKind, ScheduleRunView, ScheduleRunViewParts,
-    ScheduleView, StartFailureReason,
+    MissedReason, RunViewMismatch, ScheduleRunStateKind, ScheduleRunSummaryParts,
+    ScheduleRunSummaryView, ScheduleSummaryView, StartFailureReason,
 };
 
 /// Every schedule time sits on a UTC mark this many seconds apart; off-grid is refused.
@@ -202,14 +202,61 @@ pub enum ScheduleOperationKind {
 }
 
 /// What one schedule request is about. Central echoes it whole in the reply, so the link
-/// refuses an answer that belongs to another request.
+/// refuses an answer that belongs to another request, or a list page outside the filters the
+/// request asked for.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduleRequestSubject {
     pub kind: ScheduleOperationKind,
     pub operation_id: Option<OperationId>,
+    /// The schedule the request names; on a run-log list, its schedule filter.
     pub schedule_id: Option<AutomationId>,
     pub run_id: Option<ScheduleRunId>,
+    /// A schedule list's filters; present exactly on a schedule list.
+    pub list_filter: Option<ScheduleListFilter>,
+    /// A run-log list's state filter; present exactly on a run-log list.
+    pub run_filter: Option<RunListFilter>,
+}
+
+/// The filters a schedule list asked for. Every listed schedule must lie inside each one.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduleListFilter {
+    pub state: Option<ScheduleLifecycleState>,
+    pub target: Option<SessionRef>,
+    pub creator: Option<ScheduleCreatorView>,
+}
+
+impl ScheduleListFilter {
+    /// Whether `schedule` lies inside every filter the list named.
+    #[must_use]
+    pub fn admits(&self, schedule: &ScheduleSummaryView) -> bool {
+        self.state.is_none_or(|state| state == schedule.state)
+            && self
+                .target
+                .as_ref()
+                .is_none_or(|target| target == &schedule.target)
+            && self
+                .creator
+                .as_ref()
+                .is_none_or(|creator| creator == &schedule.creator)
+    }
+}
+
+/// The state filter a run-log list asked for; its schedule filter is the subject's
+/// `scheduleId`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunListFilter {
+    pub state: Option<ScheduleRunStateKind>,
+}
+
+impl RunListFilter {
+    /// Whether `run` lies inside the state filter.
+    #[must_use]
+    pub fn admits(&self, run: &ScheduleRunSummaryView) -> bool {
+        self.state.is_none_or(|state| state == run.state())
+    }
 }
 
 impl ScheduleOperation {
@@ -282,11 +329,36 @@ impl ScheduleOperation {
 
     #[must_use]
     pub fn subject(&self) -> ScheduleRequestSubject {
+        let (list_filter, run_filter) = match self {
+            Self::List {
+                state,
+                target,
+                creator,
+                ..
+            } => (
+                Some(ScheduleListFilter {
+                    state: *state,
+                    target: target.clone(),
+                    creator: creator.clone(),
+                }),
+                None,
+            ),
+            Self::RunsList { state, .. } => (None, Some(RunListFilter { state: *state })),
+            Self::Create { .. }
+            | Self::Show { .. }
+            | Self::UpdateInstruction { .. }
+            | Self::UpdateTimeout { .. }
+            | Self::Disable { .. }
+            | Self::Enable { .. }
+            | Self::RunShow { .. } => (None, None),
+        };
         ScheduleRequestSubject {
             kind: self.kind(),
             operation_id: self.operation_id().cloned(),
             schedule_id: self.schedule_id().cloned(),
             run_id: self.run_id().cloned(),
+            list_filter,
+            run_filter,
         }
     }
 }
@@ -294,3 +366,7 @@ impl ScheduleOperation {
 #[cfg(test)]
 #[path = "s4b_schedule_wire_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "s4b_schedule_wire_list_test.rs"]
+mod list_tests;
