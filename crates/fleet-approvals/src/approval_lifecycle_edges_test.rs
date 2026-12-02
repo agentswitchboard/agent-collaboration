@@ -369,3 +369,6 @@ fn row_matrix_witnesses_every_declared_edge_and_asserts_typed_refusals() {
         Ok(())
     );
 }
+
+#[path = "approval_destination_chain_test.rs"]
+mod destination_chain;

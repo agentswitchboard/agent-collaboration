@@ -32,7 +32,8 @@ fn delegate_starts_with_only_its_exact_parent_and_only_first_raise_notifies() {
             ),
             Err(TransitionError::Domain(
                 ApprovalRefusal::InvalidInitialRoute
-            ))
+            )),
+            "a requester routed to itself as parent was not refused as an invalid route"
         );
         assert_eq!(book, before);
     }
@@ -237,7 +238,8 @@ fn a_first_save_rejects_out_of_range_time_without_affecting_the_next_raise() {
         ),
         Err(TransitionError::Domain(
             ApprovalRefusal::ApplyingTimeOutOfRange
-        ))
+        )),
+        "an applying time past supported time was not refused as out of range"
     );
     assert_eq!(book, before);
     let too_near_end = time(MAX_ALARM_UNIX_MILLIS + 1 - HOUR);
@@ -249,7 +251,8 @@ fn a_first_save_rejects_out_of_range_time_without_affecting_the_next_raise() {
                 ids: &mut UnusedIds
             }
         ),
-        Err(TransitionError::Domain(ApprovalRefusal::DeadlineOutOfRange))
+        Err(TransitionError::Domain(ApprovalRefusal::DeadlineOutOfRange)),
+        "a deadline past supported time was not refused as out of range"
     );
     assert_eq!(book, before);
     let received = run_event(&mut book, raise, 1);

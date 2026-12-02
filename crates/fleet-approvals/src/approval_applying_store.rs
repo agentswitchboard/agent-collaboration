@@ -291,3 +291,7 @@ where
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "approval_applying_store_guard_test.rs"]
+mod guard_tests;

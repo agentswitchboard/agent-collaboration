@@ -258,6 +258,10 @@ impl central_engine_model::IdSource for ApprovalApplyingIds<'_> {
     }
 }
 
+#[cfg(test)]
+#[path = "approval_dispatch_test.rs"]
+mod tests;
+
 pub(crate) fn refused(reason: LinkCallRefusal) -> CentralCallWork {
     TypedCallResult::Refused { reason }.into()
 }

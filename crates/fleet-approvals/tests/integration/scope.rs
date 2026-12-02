@@ -133,7 +133,8 @@ fn capacity_counts_waiting_plus_unpaid_and_never_rejects_an_exact_replay() {
     );
     assert_eq!(
         reply(&run_event(&mut book, attempt.clone(), 1)),
-        ApprovalReceipt::Raise(RaiseReply::TooManyOutstanding {})
+        ApprovalReceipt::Raise(RaiseReply::TooManyOutstanding {}),
+        "the reducer admitted a raise over the outstanding bound"
     );
     assert!(!book.requests.contains_key(&excess));
     assert_eq!(

@@ -23,7 +23,7 @@ use super::{
     native_approval_store::{ApprovalTransactionEvidence, NativeApprovalStoreFixture},
 };
 
-async fn person_attachment(
+pub(super) async fn person_attachment(
     fixture: &NativeApprovalStoreFixture,
     holder: &ApprovalHolderScope,
 ) -> PersonSocketAttachment {
@@ -35,13 +35,31 @@ async fn client_attachment(
     holder: &ApprovalHolderScope,
     client_type: &str,
 ) -> PersonSocketAttachment {
-    let organization = &holder.organization_id;
-    let person = person_id(11);
     fixture.provision_organization().await;
     fixture.alter_fixture(
         "INSERT INTO signin_authorization_floors VALUES ('019ac19f-aa00-7000-8000-00000000a100', 1, 'active', 'fixture-policy', 0, 1, 1);
          INSERT INTO signin_person_authorization_floors VALUES
            ('019ac19f-aa00-7000-8000-00000000a182', '019ac19f-aa00-7000-8000-00000000a100', '019ac19f-aa00-7000-8000-00000000000b', 1, 'active', 1, 1);").await;
+    socket_attachment(fixture, holder, client_type, &["approval:decide"])
+}
+
+/// The same person's attachment without permission to decide: it can only recover a
+/// retained decision. `person_attachment` must have provisioned the person first.
+pub(super) fn retained_only_attachment(
+    fixture: &NativeApprovalStoreFixture,
+    holder: &ApprovalHolderScope,
+) -> PersonSocketAttachment {
+    socket_attachment(fixture, holder, "web", &[])
+}
+
+fn socket_attachment(
+    fixture: &NativeApprovalStoreFixture,
+    holder: &ApprovalHolderScope,
+    client_type: &str,
+    permissions: &[&str],
+) -> PersonSocketAttachment {
+    let organization = &holder.organization_id;
+    let person = person_id(11);
     let now = fixture.clock.now().unix_millis();
     serde_json::from_value(serde_json::json!({
         "connectionId": "019ac19f-aa00-7000-8000-00000000a190",
@@ -49,7 +67,7 @@ async fn client_attachment(
         "personId": person,
         "sessionId": "019ac19f-aa00-7000-8000-00000000a191",
         "organizationId": organization,
-        "permissions": ["approval:decide"],
+        "permissions": permissions,
         "authorizationSnapshotAtMs": now,
         "authorizationSnapshotValidUntilMs": now + 300_000,
         "personRevision": 1,
@@ -60,7 +78,7 @@ async fn client_attachment(
     .unwrap()
 }
 
-async fn apply_person(
+pub(super) async fn apply_person(
     fixture: &NativeApprovalStoreFixture,
     failure: Option<usize>,
     attachment: &PersonSocketAttachment,
@@ -81,7 +99,7 @@ async fn apply_person(
         .await
 }
 
-fn decision_reply(
+pub(super) fn decision_reply(
     (proof, output): (ApprovalCommitProof, PersonApprovalStoreOutput),
 ) -> (ApprovalDecideReply, usize) {
     let PersonApprovalStoreReply::Decide(reply) = output.reply else {
@@ -244,7 +262,10 @@ async fn a_people_page_rolls_back_every_timeout_together() {
         panic!("expected a People page");
     };
     let ApprovalListReply::Page { items, next } = reply.take_fixture_reply(&proof).unwrap();
-    assert!(next.is_none());
+    assert!(
+        next.is_none(),
+        "a People page with room to spare reported a next cursor: {next:?}"
+    );
     let ids: Vec<_> = items.iter().map(|item| &item.request_id).collect();
     assert_eq!(ids, [second.request_id(), first.request_id()]);
     assert_eq!(output.effects.release(&proof).unwrap().endings.len(), 2);

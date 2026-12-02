@@ -222,6 +222,7 @@ pub async fn cutoff_and_correlated_marker(fixture: &impl ApprovalLinkFixture) ->
     assert_eq!(
         register_run(&mut socket, organization, &target.router_run).await?,
         RegisterRunReply::RunRetired {},
+        "a replaced run registering again was not refused as retired",
     );
     assert_eq!(
         register_run(&mut socket, organization, &replacement).await?,

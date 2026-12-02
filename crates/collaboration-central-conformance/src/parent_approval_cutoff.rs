@@ -53,7 +53,11 @@ pub async fn session_page_and_durable_cutoff(fixture: &impl ApprovalLinkFixture)
         require_receipt(raise(&mut setup.socket, &organization, request).await?)?;
     }
     let ListApprovalsForSessionReply::Page { items, next } = setup.list().await?;
-    assert_eq!(items.len(), 100);
+    assert_eq!(
+        items.len(),
+        100,
+        "a session page returned more rows than its page size"
+    );
     let cursor = next.ok_or("the visible overflow row requires a cursor before cutoff")?;
     let ListApprovalsForSessionReply::Page { items, next } = answered(
         call::<ListApprovalsForSessionRpc>(
@@ -65,7 +69,11 @@ pub async fn session_page_and_durable_cutoff(fixture: &impl ApprovalLinkFixture)
         )
         .await?,
     )?;
-    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items.len(),
+        1,
+        "a session page after a cursor listed rows at or before the cursor"
+    );
     assert!(items.iter().all(|item| item.request_id == id));
     assert_eq!(next, None);
 

@@ -162,7 +162,11 @@ pub async fn observe_case(fixture: &impl ApprovalLinkFixture, case: Case) -> Res
                 setup.decide(id, operation, value).await?,
                 DecideApprovalAsSessionReply::PersonRequired {}
             );
-            assert_eq!(floor_and_log(fixture).await?, before);
+            assert_eq!(
+                floor_and_log(fixture).await?,
+                before,
+                "a session decision that needs a person published approval time or a log row"
+            );
         }
         Case::DecideInvalid => {
             let Answer::Approval { option_id } = option(2)? else {

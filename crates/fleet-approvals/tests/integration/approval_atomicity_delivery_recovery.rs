@@ -100,7 +100,11 @@ async fn the_approval_time_writer_rolls_back_an_advance_and_keeps_the_prior_floo
 
     assert_eq!(effective.unix_millis(), 200);
     let (replayed, evidence) = advance(None, 150).await;
-    assert_eq!(replayed.unwrap().1.unix_millis(), 200);
+    assert_eq!(
+        replayed.unwrap().1.unix_millis(),
+        200,
+        "an earlier clock sample moved the approval time back"
+    );
     assert!(evidence.sql_writes.is_empty());
     assert_eq!(
         fixture

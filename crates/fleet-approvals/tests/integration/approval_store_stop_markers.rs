@@ -124,7 +124,10 @@ async fn stop_after_raise_persists_the_typed_local_refusal_and_replays_it() {
         let (replay_reply, replay_evidence) =
             apply_stop(&fixture, &holder_scope, stop_request.clone()).await;
         assert_eq!(replay_reply.unwrap().reply, saved_reply);
-        assert!(replay_evidence.sql_writes.is_empty());
+        assert!(
+            replay_evidence.sql_writes.is_empty(),
+            "a stop replay that changes no state wrote to the store"
+        );
         expected_endings.push(DeliverEndingRequest::from_stop(raise, &stop_request).unwrap());
     }
 

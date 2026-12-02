@@ -17,10 +17,10 @@ use super::{
     native_session_approval_fixture::NativeSessionApprovalFixture,
 };
 
-type SessionApprovalStore<'loan> =
+pub(super) type SessionApprovalStore<'loan> =
     ApprovalApplyingStore<'loan, NativeApprovalTransaction, ActorApprovalSessionFacts>;
 
-async fn apply_session<Reply>(
+pub(super) async fn apply_session<Reply>(
     fixture: &NativeSessionApprovalFixture,
     fail_after: Option<usize>,
     apply: impl AsyncFnOnce(
@@ -77,7 +77,7 @@ async fn assert_session_rollback<Reply>(
     )
 }
 
-fn decision(request_id: &ApprovalRequestId) -> DecideApprovalAsSessionRequest {
+pub(super) fn decision(request_id: &ApprovalRequestId) -> DecideApprovalAsSessionRequest {
     DecideApprovalAsSessionRequest {
         request_id: request_id.clone(),
         operation_id: operation_id(101),
@@ -85,7 +85,7 @@ fn decision(request_id: &ApprovalRequestId) -> DecideApprovalAsSessionRequest {
     }
 }
 
-async fn decide(
+pub(super) async fn decide(
     store: &mut SessionApprovalStore<'_>,
     admitted: &AuthenticatedSession,
     input: DecideApprovalAsSessionRequest,
@@ -177,7 +177,7 @@ async fn a_conflicting_session_decision_rolls_back_expiring_the_selected_request
     );
 }
 
-fn forward(request_id: &ApprovalRequestId) -> PassOnApprovalRequest {
+pub(super) fn forward(request_id: &ApprovalRequestId) -> PassOnApprovalRequest {
     PassOnApprovalRequest {
         request_id: request_id.clone(),
         operation_id: operation_id(102),

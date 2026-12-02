@@ -76,7 +76,11 @@ fn holder_delivery_settles_only_on_exact_received_or_authoritative_not_held() {
             observed(&run, mismatched, DeliverEndingReply::Received {}),
             2,
         );
-        assert_eq!(closed(&book, &item).delivery, Delivery::Owed {});
+        assert_eq!(
+            closed(&book, &item).delivery,
+            Delivery::Owed {},
+            "a delivery reply for another ending, contents or request settled the ending"
+        );
     }
     for reply in [
         DeliverEndingReply::StopOwed {},
@@ -94,7 +98,8 @@ fn holder_delivery_settles_only_on_exact_received_or_authoritative_not_held() {
     );
     assert_eq!(
         closed(&book, &item).delivery,
-        Delivery::ClosedWithoutReceipt {}
+        Delivery::ClosedWithoutReceipt {},
+        "an authoritative not-held reply did not close the delivery"
     );
     assert!(
         run_event(
@@ -102,7 +107,8 @@ fn holder_delivery_settles_only_on_exact_received_or_authoritative_not_held() {
             ApprovalCollectionEvent::Reoffer { key: item.clone() },
             3
         )
-        .is_empty()
+        .is_empty(),
+        "a reoffer of a closed delivery offered the ending again"
     );
 
     run_event(
@@ -173,6 +179,10 @@ fn a_standing_stop_closes_only_unpaid_delivery_and_keeps_the_original_ending() {
             Ending::Decided { .. }
         ));
         assert_eq!(closed(&book, key).ended_at, ended_at);
-        assert_eq!(closed(&book, key).delivery, expected);
+        assert_eq!(
+            closed(&book, key).delivery,
+            expected,
+            "a standing stop did not close only the unpaid delivery"
+        );
     }
 }

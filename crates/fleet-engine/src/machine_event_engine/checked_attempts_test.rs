@@ -1,5 +1,10 @@
 use super::*;
 
+#[path = "checked_attempts_decision_test.rs"]
+mod decision;
+#[path = "checked_attempts_row_count_test.rs"]
+mod row_count;
+
 #[test]
 fn the_transactional_attempt_reads_and_writes_fit_the_central_schema() {
     let subject = EngineSubject {
