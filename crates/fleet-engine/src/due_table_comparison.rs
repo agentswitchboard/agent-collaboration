@@ -411,7 +411,12 @@ where
     ] {
         let query =
             due_list_query(list_kind, horizon, cap).map_err(|_| StoreFailure::Unavailable)?;
-        let reference = read_due_list(transaction, query, None).await;
+        let reference = read_due_list(transaction, query, None)
+            .await
+            .and_then(|entries| {
+                central_engine_model::readable_due_rows(entries)
+                    .map_err(|reason| StoreFailure::Corrupt { reason })
+            });
         let projected = read_timed_due_rows(transaction, query).await;
         match (reference, projected) {
             (Ok(reference), Ok(projected)) if reference != projected => {

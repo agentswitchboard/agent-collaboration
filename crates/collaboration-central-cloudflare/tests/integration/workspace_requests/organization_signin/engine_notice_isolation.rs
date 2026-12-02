@@ -16,6 +16,8 @@ enum Damage {
     OffCadence,
     Recipient,
     NoItems,
+    /// The window's Engine due entry holds an occurrence past the portable range.
+    DueIndex,
 }
 
 impl Damage {
@@ -24,6 +26,7 @@ impl Damage {
             Self::DueAt | Self::OffCadence => "mail_notification_windows.due_at",
             Self::Recipient => "mail_notification_windows.recipient_actor",
             Self::NoItems => "mail_notification_window_items",
+            Self::DueIndex => "occurrence_ms",
         }
     }
 }
@@ -87,6 +90,15 @@ async fn two_recipients(engine: &EngineOrg, damage: Damage) -> TwoRecipients {
             engine
                 .raw(
                     "DELETE FROM mail_notification_window_items WHERE window_id=?",
+                    vec![text(&window_a)],
+                )
+                .await;
+        }
+        Damage::DueIndex => {
+            // One past the largest portable integer, which no bind can carry.
+            engine
+                .raw(
+                    "UPDATE engine_due_entries SET occurrence_ms=9007199254740992 WHERE work_kind='notice_window' AND subject_key=?",
                     vec![text(&window_a)],
                 )
                 .await;
@@ -171,6 +183,7 @@ async fn one_damaged_window_fails_alone_while_another_recipient_fires_in_the_sam
         Damage::OffCadence,
         Damage::Recipient,
         Damage::NoItems,
+        Damage::DueIndex,
     ] {
         let engine = EngineOrg::new().await;
         let pair = two_recipients(&engine, damage).await;
@@ -340,5 +353,99 @@ async fn discarding_a_retired_window_drops_only_that_window() {
         refused("notFound"),
         "the record went with the window"
     );
+    engine.close().await;
+}
+
+/// The notice source's own record, which an unreadable due entry must never charge.
+async fn source_record(engine: &EngineOrg) -> Vec<Vec<SqlValue>> {
+    engine.record("engine_source", WINDOW).await
+}
+
+#[tokio::test]
+async fn an_unreadable_due_entry_fails_its_window_alone_and_never_starves_another() {
+    let engine = EngineOrg::new().await;
+    let pair = two_recipients(&engine, Damage::DueIndex).await;
+
+    // One pass: A's unreadable due entry charges A's own record and B fires.
+    first_pass(&engine, &pair).await;
+    assert!(
+        source_record(&engine).await.is_empty(),
+        "the source is never charged"
+    );
+
+    // B keeps firing while A keeps failing on its own record.
+    engine.post(&pair.thread).await;
+    let (_, due_b) = window_of(&engine, &pair.b).await.unwrap();
+    engine.set(due_b);
+    engine.after_event().await;
+    assert_eq!(notices(&engine, &pair.b).await, 2);
+    assert_eq!(
+        engine.record(WINDOW, &pair.window_a).await[0][..2],
+        [text("failing"), integer(2)]
+    );
+
+    // B's third window fires in the passes that retire A. (Posts are made first:
+    // the fixture's machine cannot write after the 60-day jump.)
+    engine.post(&pair.thread).await;
+    retire_window_a(&engine, &pair, 2).await;
+    assert_eq!(notices(&engine, &pair.b).await, 3);
+    assert_eq!(
+        engine
+            .rows(
+                "SELECT effective_due_ms FROM engine_due_entries WHERE work_kind='notice_window' AND subject_key=?",
+                vec![text(&pair.window_a)],
+            )
+            .await,
+        [[SqlValue::Null]],
+        "a retired entry no longer wakes Central or reaches discovery"
+    );
+
+    // Passes after A retired never run it again.
+    let stopped = engine.record(WINDOW, &pair.window_a).await;
+    let windows = engine.invocations().await.windows;
+    for step in 1..=3 {
+        engine.set(pair.due + chrono::Duration::days(60) + minutes(5 * step));
+        engine.after_event().await;
+    }
+    assert_eq!(engine.record(WINDOW, &pair.window_a).await, stopped);
+    assert_eq!(
+        engine.invocations().await.windows,
+        windows,
+        "A never runs again"
+    );
+    assert_eq!(notices(&engine, &pair.a).await, 0);
+    assert!(source_record(&engine).await.is_empty());
+    engine.close().await;
+}
+
+#[tokio::test]
+async fn an_unrelated_drain_leaves_an_empty_damaged_window_and_its_record() {
+    let engine = EngineOrg::new().await;
+    let pair = two_recipients(&engine, Damage::NoItems).await;
+    first_pass(&engine, &pair).await;
+    let footprint = window_footprint(&engine, &pair.window_a).await;
+    let record = engine.record(WINDOW, &pair.window_a).await;
+    assert_eq!(
+        footprint,
+        [1, 0, 1],
+        "A's window is empty and still scheduled"
+    );
+
+    // A drain that cancels nothing: C joins another thread and gets a window.
+    let other = engine.thread().await;
+    let c = engine.observer_session(&other, "o2-recipient-c").await;
+    engine.post(&other).await;
+    assert!(window_of(&engine, &c).await.is_some());
+    assert_eq!(window_footprint(&engine, &pair.window_a).await, footprint);
+    assert_eq!(engine.record(WINDOW, &pair.window_a).await, record);
+
+    // A drain that cancels only C's notices removes C's emptied window alone.
+    engine.leave(&other, "o2-recipient-c").await;
+    assert!(
+        window_of(&engine, &c).await.is_none(),
+        "C's emptied window goes"
+    );
+    assert_eq!(window_footprint(&engine, &pair.window_a).await, footprint);
+    assert_eq!(engine.record(WINDOW, &pair.window_a).await, record);
     engine.close().await;
 }

@@ -5,7 +5,7 @@ use crate::{
     notice_recipients::targeted_recipients,
     recipient_cadence::notice_due,
     window_rows::NotificationWindow,
-    window_statements::{delete_empty_windows, delete_window_items_for_thread, window_statements},
+    window_statements::{cancellation_statements, window_statements},
 };
 use central_storage::{GuardedStatement, StoreFailure};
 use fleet_runtime::FleetRuntime;
@@ -62,7 +62,7 @@ pub async fn plan_workspace_notices_held<Host: CentralStore, Stores: WorkspaceSt
                     recipient: member.cloned(),
                 });
                 plan.statements
-                    .push(delete_window_items_for_thread(workspace, thread, member));
+                    .extend(cancellation_statements(workspace, thread, member));
                 continue;
             }
         }
@@ -125,6 +125,5 @@ pub async fn plan_workspace_notices_held<Host: CentralStore, Stores: WorkspaceSt
             .plan_cancel_queued_notices_held(workspace, &cancellations, now)
             .await?,
     );
-    plan.statements.extend(delete_empty_windows());
     Ok(plan)
 }

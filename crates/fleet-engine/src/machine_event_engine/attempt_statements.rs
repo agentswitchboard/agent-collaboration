@@ -123,6 +123,10 @@ macro_rules! engine_attempt_upsert_bindings {
     }};
 }
 
+/// The control record's upsert. A subject that is one due item (a notice window)
+/// is written only while its due entry still exists, in the same statement: a
+/// failure reported after the item was removed matches nothing and is superseded,
+/// so no record outlives its item.
 pub(super) fn plan_control_attempt_upsert(
     subject: &EngineSubject,
     record: &FailureRecord,
@@ -133,14 +137,36 @@ pub(super) fn plan_control_attempt_upsert(
             attempt_statement!(query_file, [], "src/queries/upsert_control_attempt.sql", $($bind)*)
         };
     }
+    macro_rules! checked_item_control_statement {
+        ($($bind:tt)*) => {
+            attempt_statement!(query_file, [], "src/queries/upsert_item_control_attempt.sql", $($bind)*)
+        };
+    }
 
-    Ok(GuardedStatement {
-        statement: crate::engine_attempt_upsert_bindings!(
+    let statement = match crate::due_change_for_attempt(subject) {
+        Some(crate::DueTableChange::RefreshAttempt(crate::DueEntryKey::Item(_))) => {
+            crate::engine_attempt_upsert_bindings!(
+                checked_item_control_statement,
+                subject,
+                record,
+                prior
+            )
+        }
+        Some(
+            crate::DueTableChange::RefreshAttempt(crate::DueEntryKey::SourceControl(_))
+            | crate::DueTableChange::PublishItem(_)
+            | crate::DueTableChange::PublishInsertedItem(_)
+            | crate::DueTableChange::RemoveItem(_),
+        )
+        | None => crate::engine_attempt_upsert_bindings!(
             checked_control_statement,
             subject,
             record,
             prior
         ),
+    };
+    Ok(GuardedStatement {
+        statement,
         expect: RowExpectation::Exactly(1),
     })
 }

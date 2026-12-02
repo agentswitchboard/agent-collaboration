@@ -1,0 +1,81 @@
+//! A kind's due rows run one after another, each under its own attempt record
+//! (notices O2). A row whose due time cannot be read fails its own record through
+//! the same gate as any other failure of that row, and the rows after it still run.
+use super::due_batch_execution::{OrderedRowControl, TimedDueDispatch, TimedRowOutcome};
+use super::engine_host_binding::{EngineHost, FleetEngine};
+use central_engine_model::{DueEntry, EngineTime, InstanceKey, MachineKind};
+use central_storage::{CorruptReason, StoreFailure};
+use fleet_contracts::{AlarmResult, LegacyUnitOutcome};
+
+impl<Host: EngineHost> FleetEngine<'_, Host> {
+    /// Returns the work done and whether Central's store failed.
+    pub(super) async fn dispatch_rows_in_order(
+        &self,
+        kind: <Host::TimedDueDispatch as TimedDueDispatch<Host>>::TimedSourceKind,
+        machine_kind: MachineKind,
+        control: OrderedRowControl,
+        entries: Vec<DueEntry>,
+        now: EngineTime,
+    ) -> (AlarmResult, bool) {
+        let mut work = AlarmResult::default();
+        for entry in entries {
+            match entry {
+                DueEntry::Due(row) => {
+                    self.record_ordered_row_start(now, machine_kind, &row.key);
+                    match self
+                        .0
+                        .timed_due_dispatch()
+                        .dispatch_timed_due_row(self, self.0, kind, row)
+                        .await
+                    {
+                        TimedRowOutcome::Handled(done) => work += done,
+                        TimedRowOutcome::CentralStoreFailed => return (work, true),
+                    }
+                }
+                DueEntry::Unreadable { key, reason } => {
+                    self.record_ordered_row_start(now, machine_kind, &key);
+                    if self.fail_unreadable_row(control, key, reason).await {
+                        return (work, true);
+                    }
+                }
+            }
+        }
+        (work, false)
+    }
+
+    /// Charges an unreadable row to its own record, when that record's gate lets
+    /// it run: a retired record or one waiting for its next try is left alone.
+    /// Returns whether Central's store failed.
+    async fn fail_unreadable_row(
+        &self,
+        control: OrderedRowControl,
+        key: InstanceKey,
+        reason: CorruptReason,
+    ) -> bool {
+        let subject = (control.attempt_subject)(key);
+        let (_, central_down) = self
+            .run_attempt_controlled_unit(&subject, control.retirement_threshold, async |_| {
+                Err(LegacyUnitOutcome::from(StoreFailure::Corrupt { reason }))
+            })
+            .await;
+        central_down
+    }
+
+    /// Test support records each in-order row's start as that row runs.
+    fn record_ordered_row_start(
+        &self,
+        now: EngineTime,
+        machine_kind: MachineKind,
+        key: &InstanceKey,
+    ) {
+        #[cfg(feature = "test-support")]
+        self.due_batch_state()
+            .record_unit_start(fleet_runtime::DueUnitStart {
+                batch_start_unix_millis: now.timestamp_millis(),
+                machine_kind: machine_kind.0.to_owned(),
+                subject_key: key.0.clone(),
+            });
+        #[cfg(not(feature = "test-support"))]
+        let _ = (now, machine_kind, key);
+    }
+}

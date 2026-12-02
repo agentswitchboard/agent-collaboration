@@ -111,18 +111,18 @@ impl CentralStore for CentralStatements {
             result
         })
     }
-    fn read_timed_due_rows(
+    fn read_timed_due_entries(
         &self,
         query: fleet_runtime_ports::DueListQuery,
     ) -> impl std::future::Future<
-        Output = std::result::Result<Vec<fleet_runtime_ports::DueRow>, StoreFailure>,
+        Output = std::result::Result<Vec<fleet_runtime_ports::DueEntry>, StoreFailure>,
     > + Send {
         SendFuture::new(async move {
             #[cfg(feature = "test-support")]
             if let Some(failure) = self.faults.take_due_read_failure(query.kind()) {
                 return Err(failure);
             }
-            statement_store::read_timed_due_rows(&self.connection, query).await
+            statement_store::read_timed_due_entries(&self.connection, query).await
         })
     }
 

@@ -1,10 +1,12 @@
 //! Core's concrete timed jobs and whole-unit execution.
 use crate::WorkspaceRuntime;
-use central_engine_model::{DueRow, EngineTime, InstanceKey, MachineKind, RetirementThreshold};
+use central_engine_model::{
+    DueEntry, DueRow, EngineTime, InstanceKey, MachineKind, RetirementThreshold,
+};
 use fleet_contracts::{AlarmResult, EngineSubject, LegacyUnitOutcome, ObservedControl};
 use fleet_engine::{
-    DueCutoff, DueDiscoveryError, FleetEngine, TimedDueDispatch, TimedRowOrder, TimedRowOutcome,
-    TimedSourceSchedule, WholeDueUnitControl, WholeUnitOutcome,
+    DueCutoff, DueDiscoveryError, FleetEngine, OrderedRowControl, TimedDueDispatch, TimedRowOrder,
+    TimedRowOutcome, TimedSourceSchedule, WholeDueUnitControl, WholeUnitOutcome,
 };
 use fleet_mail::{
     DirectMark, ExpireAt, SystemMessageExpiry, SystemMessageExpiryStore, insert_message,
@@ -72,23 +74,32 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                 DueCutoff::LookAheadHorizon
             },
             // Windows share the central turn they fire under; in one batch they
-            // fire one after another instead of skipping each other.
+            // fire one after another instead of skipping each other, each under
+            // its own `notice_window` record, an unreadable one included.
             row_order: if matches!(kind, DueKind::NoticeWindow) {
-                TimedRowOrder::OneAtATime
+                TimedRowOrder::OneAtATime(OrderedRowControl {
+                    attempt_subject: fleet_notices::notice_window_subject,
+                    retirement_threshold: fleet_notices::NOTICE_WINDOW_RETIREMENT,
+                })
             } else {
                 TimedRowOrder::Concurrent
             },
         }
     }
-    async fn discover_due_rows(
+    async fn discover_due_entries(
         &self,
         runtime: &WorkspaceRuntime<H, S>,
         kind: DueKind,
         cutoff: EngineTime,
         limit: usize,
-    ) -> Result<Vec<DueRow>, DueDiscoveryError> {
+    ) -> Result<Vec<DueEntry>, DueDiscoveryError> {
         let store = runtime.execution.statement_host();
-        match kind {
+        // Notice windows each fail alone, so their list keeps unreadable rows;
+        // every other kind's rows share its source record.
+        let rows = match kind {
+            DueKind::NoticeWindow => {
+                return fleet_notices::due_notice_windows(store, cutoff, limit).await;
+            }
             DueKind::ApprovalRequestExpiry => {
                 let cutoff = approval_due_cutoff(store, runtime.execution.organization(), cutoff)
                     .await
@@ -107,7 +118,6 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             DueKind::SystemMessageExpiry => {
                 fleet_mail::due_system_message_expiries(store, cutoff, limit).await
             }
-            DueKind::NoticeWindow => fleet_notices::due_notice_windows(store, cutoff, limit).await,
             #[cfg(feature = "test-support")]
             DueKind::Probe => {
                 fleet_engine::read_due_rows(
@@ -118,7 +128,8 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                 )
                 .await
             }
-        }
+        }?;
+        Ok(rows.into_iter().map(DueEntry::Due).collect())
     }
 
     async fn dispatch_timed_due_row(

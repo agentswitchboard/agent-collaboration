@@ -1,6 +1,6 @@
 //! Checked Central alarm and timed-list rows read on the owning executor.
 use crate::DueKind;
-use central_engine_model::{DueListKind, DueListQuery, DueRow, InstanceKey};
+use central_engine_model::{DueEntry, DueListKind, DueListQuery, DueRow, InstanceKey};
 use central_storage::{CorruptReason, EngineAlarmTimes, SafeInteger, StoreFailure};
 use fleet_lent_transaction::CentralTransaction;
 use sqlx::{ColumnIndex, Database, Decode, Encode, IntoArguments, Type};
@@ -254,11 +254,34 @@ macro_rules! projected_due_query {
     };
 }
 
-/// Reads due rows in dispatch order from the Engine index.
+/// Reads due rows in dispatch order from the Engine index; any unreadable row
+/// fails the whole list.
 pub async fn read_timed_due_rows<CentralTransactionLender: CentralTransaction>(
     transaction: &mut CentralTransactionLender,
     query: DueListQuery,
 ) -> Result<Vec<DueRow>, StoreFailure>
+where
+    <CentralTransactionLender::Database as Database>::Arguments:
+        IntoArguments<CentralTransactionLender::Database>,
+    i64: Type<CentralTransactionLender::Database>
+        + for<'value> Encode<'value, CentralTransactionLender::Database>
+        + for<'row> Decode<'row, CentralTransactionLender::Database>,
+    String: Type<CentralTransactionLender::Database>
+        + for<'q> Encode<'q, CentralTransactionLender::Database>
+        + for<'row> Decode<'row, CentralTransactionLender::Database>,
+    for<'row> &'row str: ColumnIndex<<CentralTransactionLender::Database as Database>::Row>,
+{
+    central_engine_model::readable_due_rows(read_timed_due_entries(transaction, query).await?)
+        .map_err(|reason| StoreFailure::Corrupt { reason })
+}
+
+/// Reads due entries in dispatch order from the Engine index. Each row naming its
+/// subject is decoded on its own, so one unreadable time marks only that row; a
+/// row without a subject still fails the list, as nothing could be charged.
+pub async fn read_timed_due_entries<CentralTransactionLender: CentralTransaction>(
+    transaction: &mut CentralTransactionLender,
+    query: DueListQuery,
+) -> Result<Vec<DueEntry>, StoreFailure>
 where
     <CentralTransactionLender::Database as Database>::Arguments:
         IntoArguments<CentralTransactionLender::Database>,
@@ -287,7 +310,7 @@ async fn read_due_list<T: CentralTransaction>(
     transaction: &mut T,
     query: DueListQuery,
     projection: Option<DueKind>,
-) -> Result<Vec<DueRow>, StoreFailure>
+) -> Result<Vec<DueEntry>, StoreFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
@@ -296,7 +319,7 @@ where
 {
     macro_rules! build_timed_due_query {
         ($file:literal, $($arg:expr),+) => {
-            sqlx::query_as::<T::Database, StoredDueRow>(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $file)))
+            sqlx::query::<T::Database>(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $file)))
                 $(.bind($arg))+
         };
     }
@@ -307,24 +330,48 @@ where
         }
         None => select_timed_due_list!(build_timed_due_query, query),
     };
+    // Rows are decoded one at a time: a time a store cannot hand back as a
+    // portable integer (the Durable Object reads one past 2^53 as a real) marks
+    // only its own row.
     timed_due_query
         .fetch_all(transaction.executor())
         .await
         .map_err(map_due_list_read_failure)?
-        .into_iter()
-        .map(|stored| {
-            let subject_key = stored.subject_key.ok_or_else(|| StoreFailure::Corrupt {
+        .iter()
+        .map(|row| {
+            let missing_subject = || StoreFailure::Corrupt {
                 reason: CorruptReason::BadValue {
                     column: "subject_key".into(),
                 },
-            })?;
-            Ok(DueRow {
-                key: InstanceKey(subject_key),
-                occurrence_ms: validate_sql_safe_integer(stored.occurrence_ms, "occurrence_ms")?,
-                effective_due_ms: validate_sql_safe_integer(
-                    stored.effective_due_ms,
-                    "effective_due_ms",
-                )?,
+            };
+            let (key, times) = match <StoredDueRow as sqlx::FromRow<_>>::from_row(row) {
+                Ok(stored) => (
+                    stored.subject_key.ok_or_else(missing_subject)?,
+                    validate_sql_safe_integer(stored.occurrence_ms, "occurrence_ms").and_then(
+                        |occurrence_ms| {
+                            validate_sql_safe_integer(stored.effective_due_ms, "effective_due_ms")
+                                .map(|effective_due_ms| (occurrence_ms, effective_due_ms))
+                        },
+                    ),
+                ),
+                // A time column the store could not decode: the row still names
+                // its subject, which fails alone.
+                Err(error) => (
+                    sqlx::Row::try_get::<Option<String>, _>(row, "subject_key?: String")
+                        .map_err(map_due_list_read_failure)?
+                        .ok_or_else(missing_subject)?,
+                    Err(map_due_list_read_failure(error)),
+                ),
+            };
+            let key = InstanceKey(key);
+            Ok(match times {
+                Ok((occurrence_ms, effective_due_ms)) => DueEntry::Due(DueRow {
+                    key,
+                    occurrence_ms,
+                    effective_due_ms,
+                }),
+                Err(StoreFailure::Corrupt { reason }) => DueEntry::Unreadable { key, reason },
+                Err(failure) => return Err(failure),
             })
         })
         .collect()

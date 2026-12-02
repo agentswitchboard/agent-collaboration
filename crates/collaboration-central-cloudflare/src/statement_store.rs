@@ -277,11 +277,11 @@ where
     }
 }
 
-pub(crate) async fn read_timed_due_rows(
+pub(crate) async fn read_timed_due_entries(
     connection: &DoConnection,
     query: fleet_runtime_ports::DueListQuery,
-) -> Result<Vec<fleet_runtime_ports::DueRow>, StoreFailure> {
-    fleet_engine::read_timed_due_rows(
+) -> Result<Vec<fleet_runtime_ports::DueEntry>, StoreFailure> {
+    fleet_engine::read_timed_due_entries(
         &mut WorkerExecutorLender::from_storage_executor(connection),
         query,
     )

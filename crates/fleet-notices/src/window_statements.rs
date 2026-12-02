@@ -17,38 +17,62 @@ pub(crate) fn window_due_key(window: &NotificationWindowId) -> DueItemKey {
     }
 }
 
-pub(crate) fn delete_window_items_for_thread(
+/// The windows a cancellation empties: those of the cancelled recipient (or of
+/// anyone, when the thread was resolved) holding at least one of the thread's
+/// items and nothing else. Binds `?1` workspace, `?2` thread, `?3` recipient.
+macro_rules! windows_emptied_by_cancellation {
+    () => {
+        "SELECT w.window_id FROM mail_notification_windows w WHERE (?3 IS NULL OR w.recipient_actor=?3) AND EXISTS(SELECT 1 FROM mail_notification_window_items i WHERE i.window_id=w.window_id AND i.workspace_id=?1 AND i.thread_id IS ?2) AND NOT EXISTS(SELECT 1 FROM mail_notification_window_items j WHERE j.window_id=w.window_id AND NOT (j.workspace_id=?1 AND j.thread_id IS ?2))"
+    };
+}
+
+/// Cancel one thread's notice items, for one recipient or, when the thread was
+/// resolved, for all, and remove each window this empties with its due entry and
+/// attempt record, so no `notice_window` subject outlives its window. Windows the
+/// cancellation does not touch are left as they are, an empty damaged window and
+/// its failure record included (O2).
+pub(crate) fn cancellation_statements(
     workspace: &WorkspaceId,
     thread: &ThreadId,
     recipient: Option<&workspace_model::ActorIdentityId>,
-) -> GuardedStatement {
-    any(
-        "DELETE FROM mail_notification_window_items WHERE workspace_id=? AND thread_id=? AND (? IS NULL OR window_id IN (SELECT window_id FROM mail_notification_windows WHERE recipient_actor=?))",
+) -> Vec<GuardedStatement> {
+    let recipient = || recipient.map_or(SqlValue::Null, text);
+    let emptied = || {
         vec![
             text(workspace),
             text(thread),
-            recipient.map_or(SqlValue::Null, text),
-            recipient.map_or(SqlValue::Null, text),
-        ],
-    )
-}
-
-/// Remove every window left without items, with its due entry and attempt
-/// record, so no `notice_window` subject outlives its window.
-pub(crate) fn delete_empty_windows() -> Vec<GuardedStatement> {
-    let kind = || text(DueKind::NoticeWindow.tag());
+            recipient(),
+            text(DueKind::NoticeWindow.tag()),
+        ]
+    };
     vec![
+        // The due entries and records of the windows about to be emptied go first,
+        // while their items still say which windows those are.
         any(
-            "DELETE FROM engine_due_entries WHERE work_kind=? AND entry_role='item' AND subject_key IN (SELECT w.window_id FROM mail_notification_windows w WHERE NOT EXISTS(SELECT 1 FROM mail_notification_window_items i WHERE i.window_id=w.window_id))",
-            vec![kind()],
+            concat!(
+                "DELETE FROM engine_due_entries WHERE work_kind=?4 AND entry_role='item' AND subject_key IN (",
+                windows_emptied_by_cancellation!(),
+                ")"
+            ),
+            emptied(),
         ),
         any(
-            "DELETE FROM engine_work_attempts WHERE machine_kind=? AND subject_key IN (SELECT w.window_id FROM mail_notification_windows w WHERE NOT EXISTS(SELECT 1 FROM mail_notification_window_items i WHERE i.window_id=w.window_id))",
-            vec![kind()],
+            concat!(
+                "DELETE FROM engine_work_attempts WHERE machine_kind=?4 AND subject_key IN (",
+                windows_emptied_by_cancellation!(),
+                ")"
+            ),
+            emptied(),
         ),
         any(
-            "DELETE FROM mail_notification_windows WHERE NOT EXISTS(SELECT 1 FROM mail_notification_window_items i WHERE i.window_id=mail_notification_windows.window_id)",
-            vec![],
+            "DELETE FROM mail_notification_window_items WHERE workspace_id=? AND thread_id=? AND (? IS NULL OR window_id IN (SELECT window_id FROM mail_notification_windows WHERE recipient_actor=?))",
+            vec![text(workspace), text(thread), recipient(), recipient()],
+        ),
+        // Every window keeps a due entry while it has items, so an emptied window
+        // is one this cancellation just left without items and without its entry.
+        any(
+            "DELETE FROM mail_notification_windows WHERE (?1 IS NULL OR recipient_actor=?1) AND NOT EXISTS(SELECT 1 FROM mail_notification_window_items i WHERE i.window_id=mail_notification_windows.window_id) AND NOT EXISTS(SELECT 1 FROM engine_due_entries d WHERE d.work_kind=?2 AND d.entry_role='item' AND d.subject_key=mail_notification_windows.window_id)",
+            vec![recipient(), text(DueKind::NoticeWindow.tag())],
         ),
     ]
 }

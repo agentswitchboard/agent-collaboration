@@ -250,6 +250,33 @@ impl EngineOrg {
             })
             .unwrap()
     }
+    /// The named session leaves the thread, cancelling its notices for it.
+    pub async fn leave(&self, thread: &m::ThreadId, session: &str) {
+        let mut member = super::super::support::fresh_auth(&self.f.host, &self.caller);
+        let m::Caller::Session(address) = &mut member.caller else {
+            panic!("session caller")
+        };
+        address.session_id = session.to_owned().try_into().unwrap();
+        let left = self
+            .f
+            .host
+            .request(
+                &member,
+                m::WorkspaceRequest {
+                    request_id: Some(self.fresh().try_into().unwrap()),
+                    workspace_id: Some(self.workspace.clone()),
+                    operation: m::WorkspaceOperation::LeaveThread {
+                        thread_id: thread.clone(),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(left.result, m::WorkspaceResult::Done(_)),
+            "{left:?}"
+        );
+    }
     pub async fn post(&self, thread: &m::ThreadId) {
         self.write(m::WorkspaceOperation::ThreadPost {
             thread_id: thread.clone(),

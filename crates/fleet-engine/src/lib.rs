@@ -27,8 +27,9 @@ pub use machine_event_engine::checked_attempts::{
     observe_checked_attempt, record_checked_attempt,
 };
 pub use machine_event_engine::due_batch_execution::{
-    DueCutoff, DueDiscoveryError, TimedDueDispatch, TimedRowOrder, TimedRowOutcome,
-    TimedSourceSchedule, WholeDueUnitControl, WholeUnitOutcome, read_due_rows,
+    DueCutoff, DueDiscoveryError, OrderedRowControl, TimedDueDispatch, TimedRowOrder,
+    TimedRowOutcome, TimedSourceSchedule, WholeDueUnitControl, WholeUnitOutcome, read_due_entries,
+    read_due_rows,
 };
 pub use machine_event_engine::engine_host_binding::{EngineHost, FleetEngine};
 pub use machine_event_engine::machine_event_execution::MachineEventOutcome;
@@ -57,4 +58,4 @@ pub use due_table_planner::{
 
 mod central_queries;
 pub use central_queries::{DueItemTimes, DueTableDifference, InvalidDueEntry, compare_due_table};
-pub use central_queries::{read_alarm_inputs, read_timed_due_rows};
+pub use central_queries::{read_alarm_inputs, read_timed_due_entries, read_timed_due_rows};

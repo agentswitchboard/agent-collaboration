@@ -1,11 +1,37 @@
 use crate::{EngineTime, supported_time};
-use central_storage::SafeInteger;
+use central_storage::{CorruptReason, SafeInteger};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DueRow {
     pub key: crate::InstanceKey,
     pub occurrence_ms: i64,
     pub effective_due_ms: i64,
+}
+
+/// One row of a timed due list as the store read it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DueEntry {
+    /// The row names its subject and both of its times are readable.
+    Due(DueRow),
+    /// The row names its subject but one of its times cannot be read. Work that
+    /// runs each subject under its own attempt record fails this subject alone
+    /// and still runs every other row.
+    Unreadable {
+        key: crate::InstanceKey,
+        reason: CorruptReason,
+    },
+}
+
+/// Every entry as a due row, or the first unreadable row's reason: for work whose
+/// rows share one attempt record, an unreadable row fails the whole list.
+pub fn readable_due_rows(entries: Vec<DueEntry>) -> Result<Vec<DueRow>, CorruptReason> {
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            DueEntry::Due(row) => Ok(row),
+            DueEntry::Unreadable { reason, .. } => Err(reason),
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
