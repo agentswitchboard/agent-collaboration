@@ -9,6 +9,9 @@ use switchboard_workspace_ports::thread_write_tools::{
     ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
     ThreadResolveArguments,
 };
+use switchboard_workspace_ports::work_item_write_tools::{
+    DeliverableCreateArguments, IssueCreateArguments, IssueSetStatusArguments, IssueUpdateArguments,
+};
 use switchboard_workspace_ports::work_trail_write_tools::WorkTrailAddArguments;
 use switchboard_workspace_ports::workspace_list_tools::{
     AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
@@ -18,7 +21,8 @@ use switchboard_workspace_ports::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
 };
 use switchboard_workspace_ports::workspace_write_tools::{
-    AreaCreateArguments, ProjectCreateArguments,
+    AreaArchiveArguments, AreaCreateArguments, AreaUpdateArguments, ProjectCreateArguments,
+    ProjectSetStatusArguments, ProjectUpdateArguments,
 };
 
 use super::{ClientError, CollaborationClient};
@@ -172,6 +176,75 @@ impl CollaborationClient {
         arguments: ProjectCreateArguments,
     ) -> Result<LinkToolOutput, ClientError> {
         self.link_call("project_create", &arguments).await
+    }
+
+    /// Renames one area, and replaces its description when one is given, in Central at once; a
+    /// refusal arrives as the same typed output.
+    pub async fn area_update(
+        &self,
+        arguments: AreaUpdateArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("area_update", &arguments).await
+    }
+
+    /// Archives one area in Central at once; a refusal arrives as the same typed output.
+    pub async fn area_archive(
+        &self,
+        arguments: AreaArchiveArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("area_archive", &arguments).await
+    }
+
+    /// Retitles one project, and replaces its description when one is given, in Central at
+    /// once; a refusal arrives as the same typed output.
+    pub async fn project_update(
+        &self,
+        arguments: ProjectUpdateArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("project_update", &arguments).await
+    }
+
+    /// Sets one project's status in Central at once; a refusal arrives as the same typed
+    /// output.
+    pub async fn project_set_status(
+        &self,
+        arguments: ProjectSetStatusArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("project_set_status", &arguments).await
+    }
+
+    /// Creates one deliverable in a project in Central at once; a refusal arrives as the same
+    /// typed output.
+    pub async fn deliverable_create(
+        &self,
+        arguments: DeliverableCreateArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("deliverable_create", &arguments).await
+    }
+
+    /// Creates one issue in a deliverable in Central at once; a refusal arrives as the same
+    /// typed output.
+    pub async fn issue_create(
+        &self,
+        arguments: IssueCreateArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("issue_create", &arguments).await
+    }
+
+    /// Retitles one issue in Central at once; a refusal arrives as the same typed output.
+    pub async fn issue_update(
+        &self,
+        arguments: IssueUpdateArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("issue_update", &arguments).await
+    }
+
+    /// Sets one issue's status in Central at once; a refusal arrives as the same typed output.
+    pub async fn issue_set_status(
+        &self,
+        arguments: IssueSetStatusArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("issue_set_status", &arguments).await
     }
 
     /// Reads what became of one of the caller's own writes; a refusal arrives as the same

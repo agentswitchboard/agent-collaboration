@@ -24,7 +24,7 @@ use crate::FakeCentralToolPort;
 
 /// Central's applied write, then every way a write can fail, each with whether an agent should
 /// see it as a success.
-fn write_answers(thread: &ThreadId, request: &RequestId) -> Vec<(ScriptedAnswer, bool)> {
+pub(super) fn write_answers(thread: &ThreadId, request: &RequestId) -> Vec<(ScriptedAnswer, bool)> {
     let answered = |result| Ok(CentralSubmission::Answered(workspace_reply(result)));
     vec![
         (
@@ -54,7 +54,7 @@ fn write_answers(thread: &ThreadId, request: &RequestId) -> Vec<(ScriptedAnswer,
 }
 
 /// A drawn instant a UUIDv7 can hold, in whole milliseconds, and a clock reading it.
-fn draw_clock(case: &hegel::TestCase) -> (u64, Arc<ManualClock>) {
+pub(super) fn draw_clock(case: &hegel::TestCase) -> (u64, Arc<ManualClock>) {
     let millis = case.draw(
         gs::integers::<u64>()
             .min_value(0)
@@ -65,7 +65,7 @@ fn draw_clock(case: &hegel::TestCase) -> (u64, Arc<ManualClock>) {
 }
 
 /// The one request the port received, split into its write ID and the rest.
-fn submitted_write(port: &FakeCentralToolPort) -> (RequestId, CentralToolPayload) {
+pub(super) fn submitted_write(port: &FakeCentralToolPort) -> (RequestId, CentralToolPayload) {
     let mut submitted = port.submitted();
     assert_eq!(submitted.len(), 1, "exactly one request: {submitted:?}");
     let (caller, payload) = submitted.remove(0);
@@ -78,7 +78,7 @@ fn submitted_write(port: &FakeCentralToolPort) -> (RequestId, CentralToolPayload
 
 /// The caller's ID passes unchanged; without one, the minted ID is a UUIDv7 stamped at the
 /// clock's instant.
-fn assert_write_id(sent: &RequestId, requested: Option<&RequestId>, clock_millis: u64) {
+pub(super) fn assert_write_id(sent: &RequestId, requested: Option<&RequestId>, clock_millis: u64) {
     match requested {
         Some(requested) => assert_eq!(sent, requested, "the caller's request ID, unchanged"),
         None => {
@@ -94,12 +94,15 @@ fn assert_write_id(sent: &RequestId, requested: Option<&RequestId>, clock_millis
     }
 }
 
-fn draw_requested(case: &hegel::TestCase) -> Option<RequestId> {
+pub(super) fn draw_requested(case: &hegel::TestCase) -> Option<RequestId> {
     case.draw(gs::booleans())
         .then(|| draw_id(case, "019f0000-0000-7000-8007"))
 }
 
-fn pick(case: &hegel::TestCase, answers: Vec<(ScriptedAnswer, bool)>) -> (ScriptedAnswer, bool) {
+pub(super) fn pick(
+    case: &hegel::TestCase,
+    answers: Vec<(ScriptedAnswer, bool)>,
+) -> (ScriptedAnswer, bool) {
     let index = case.draw(
         gs::integers::<usize>()
             .min_value(0)

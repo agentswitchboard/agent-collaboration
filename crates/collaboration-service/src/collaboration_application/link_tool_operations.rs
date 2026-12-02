@@ -43,6 +43,8 @@ use link_tool_requests::{
 };
 use own_pending_posts::{OwnPostsInRead, own_pending_posts};
 
+#[path = "link_tool_board_writes.rs"]
+mod board_writes;
 #[path = "link_tool_requests.rs"]
 mod link_tool_requests;
 #[path = "link_tool_own_posts.rs"]
@@ -410,6 +412,9 @@ fn admission_refusal(refusal: MessageToolRefusal) -> LinkRefusal {
     }
 }
 
+#[cfg(test)]
+#[path = "link_tool_board_writes_test.rs"]
+mod board_write_tests;
 #[cfg(test)]
 #[path = "link_tool_inbox_test.rs"]
 mod inbox_tests;

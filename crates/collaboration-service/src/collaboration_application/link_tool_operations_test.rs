@@ -125,7 +125,7 @@ async fn a_caller_this_mac_cannot_admit_reaches_no_port_and_an_unwired_router_se
 
 /// Counts every caller lookup, so a test can show admission was never consulted.
 #[derive(Default)]
-struct CountingSessions(std::sync::atomic::AtomicUsize);
+pub(super) struct CountingSessions(pub(super) std::sync::atomic::AtomicUsize);
 
 impl MessageSessionDirectory for CountingSessions {
     fn lookup<'lookup>(

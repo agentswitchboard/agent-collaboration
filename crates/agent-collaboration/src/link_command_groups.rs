@@ -12,8 +12,8 @@ use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToo
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::print_output;
 use crate::{
-    area_commands, inbox_commands, post_commands, project_commands, request_commands,
-    thread_commands, work_trail_commands, workspace_commands,
+    area_commands, deliverable_commands, inbox_commands, issue_commands, post_commands,
+    project_commands, request_commands, thread_commands, work_trail_commands, workspace_commands,
 };
 
 /// One group: its name, the commands it carries, and its runner.
@@ -55,6 +55,16 @@ const LINK_COMMAND_GROUPS: &[LinkCommandGroup] = &[
         run: area_commands::run_area_command,
     },
     LinkCommandGroup {
+        name: "deliverable",
+        commands: deliverable_commands::DELIVERABLE_COMMANDS,
+        run: deliverable_commands::run_deliverable_command,
+    },
+    LinkCommandGroup {
+        name: "issue",
+        commands: issue_commands::ISSUE_COMMANDS,
+        run: issue_commands::run_issue_command,
+    },
+    LinkCommandGroup {
         name: "inbox",
         commands: inbox_commands::INBOX_COMMANDS,
         run: inbox_commands::run_inbox_command,
@@ -71,7 +81,8 @@ fn carried_group(arguments: &[OsString]) -> Option<&'static LinkCommandGroup> {
     let group = LINK_COMMAND_GROUPS
         .iter()
         .find(|candidate| group == candidate.name)?;
-    // Groups without retired leaves (for example `area` and `request`) always stay in their
+    // Groups without retired leaves (for example `area`, `deliverable`, `issue` and `request`)
+    // always stay in their
     // own clap parser so unknown subcommands print usage instead of launching the TUI picker.
     if !crate::retired_command_groups::is_retired_command_group(group.name) {
         return Some(group);

@@ -5,6 +5,7 @@ pub mod inbox_tools;
 pub mod link_tool_result;
 pub mod outgoing_write_tools;
 pub mod thread_write_tools;
+pub mod work_item_write_tools;
 pub mod work_trail_write_tools;
 pub mod workspace_list_tools;
 pub mod workspace_tools;

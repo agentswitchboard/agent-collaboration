@@ -44,6 +44,11 @@ collaboration API. It calls them through `CollaborationClient`, the CLI's
 library, on `/mcp/workspace`, and once as raw MCP. Its journeys:
 
 - every board, work-trail and inbox tool answering with Central's result;
+- the area, project, deliverable and issue writes applied by Central and read
+  back: an update that keeps an omitted description, a project close refused
+  while its issue is open, an issue status set twice (the second unchanged), a
+  closed project refusing a new deliverable, and an archived area listed only
+  with archived areas;
 - a post that is the author's own pending post until the flush, then held once
   by Central, which another session cannot see;
 - a post written while Central's link is interrupted, listed as the author's

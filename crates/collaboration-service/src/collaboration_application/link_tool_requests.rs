@@ -5,6 +5,9 @@ use switchboard_workspace_ports::thread_write_tools::{
     ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
     ThreadResolveArguments,
 };
+use switchboard_workspace_ports::work_item_write_tools::{
+    DeliverableCreateArguments, IssueCreateArguments, IssueSetStatusArguments, IssueUpdateArguments,
+};
 use switchboard_workspace_ports::work_trail_write_tools::WorkTrailAddArguments;
 use switchboard_workspace_ports::workspace_list_tools::{
     AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
@@ -14,7 +17,8 @@ use switchboard_workspace_ports::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments, WorkspaceId,
 };
 use switchboard_workspace_ports::workspace_write_tools::{
-    AreaCreateArguments, ProjectCreateArguments,
+    AreaArchiveArguments, AreaCreateArguments, AreaUpdateArguments, ProjectCreateArguments,
+    ProjectSetStatusArguments, ProjectUpdateArguments,
 };
 
 /// A read names its workspace and carries no write ID.
@@ -246,6 +250,127 @@ pub(super) fn project_create_request(
             title: input.title,
             description: input.description.into(),
             lead: input.lead,
+        },
+    )
+}
+
+/// `area_update`: one UpdateArea, applied at once; an omitted description stays as it is.
+pub(super) fn area_update_request(
+    input: AreaUpdateArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::UpdateArea {
+            area_id: input.area_id,
+            name: input.name,
+            description: input.description.map(Into::into),
+        },
+    )
+}
+
+/// `area_archive`: one ArchiveArea, applied at once.
+pub(super) fn area_archive_request(
+    input: AreaArchiveArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::ArchiveArea {
+            area_id: input.area_id,
+        },
+    )
+}
+
+/// `project_update`: one UpdateProject, applied at once; an omitted description stays as it is.
+pub(super) fn project_update_request(
+    input: ProjectUpdateArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::UpdateProject {
+            project_id: input.project_id,
+            title: input.title,
+            description: input.description.map(Into::into),
+        },
+    )
+}
+
+/// `project_set_status`: one SetProjectStatus, applied at once.
+pub(super) fn project_set_status_request(
+    input: ProjectSetStatusArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::SetProjectStatus {
+            project_id: input.project_id,
+            status: input.status,
+        },
+    )
+}
+
+/// `deliverable_create`: one CreateDeliverable in a project, applied at once.
+pub(super) fn deliverable_create_request(
+    input: DeliverableCreateArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::CreateDeliverable {
+            project_id: input.project_id,
+            title: input.title,
+        },
+    )
+}
+
+/// `issue_create`: one CreateIssue in a deliverable, applied at once.
+pub(super) fn issue_create_request(
+    input: IssueCreateArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::CreateIssue {
+            deliverable_id: input.deliverable_id,
+            title: input.title,
+        },
+    )
+}
+
+/// `issue_update`: one UpdateIssue, applied at once.
+pub(super) fn issue_update_request(
+    input: IssueUpdateArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::UpdateIssue {
+            issue_id: input.issue_id,
+            title: input.title,
+        },
+    )
+}
+
+/// `issue_set_status`: one SetIssueStatus, applied at once.
+pub(super) fn issue_set_status_request(
+    input: IssueSetStatusArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::SetIssueStatus {
+            issue_id: input.issue_id,
+            status: input.status,
         },
     )
 }
