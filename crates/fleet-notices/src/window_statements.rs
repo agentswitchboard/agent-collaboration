@@ -49,9 +49,15 @@ pub(crate) fn cancellation_statements(
         // Every statement that names the windows this cancellation empties runs
         // while their items still say which windows those are, so no other window
         // (an empty damaged one included) is ever touched. The emptied windows go
-        // before their items, so the items' reference to them is checked at the
-        // end of the transaction instead of statement by statement, and only for
-        // these statements.
+        // before their items, so `defer_foreign_keys = ON` defers the items'
+        // reference check to COMMIT: SQLite then checks every reference, refuses
+        // the commit if any item still names a missing window, and switches the
+        // deferral back off on commit or rollback. It is never switched off here,
+        // because doing so inside the transaction discards the counted violations
+        // unchecked. On a Durable Object the batch is a savepoint inside the
+        // object's implicit transaction, so the deferral stays on for the rest of
+        // that transaction and every deferred reference is enforced at its commit;
+        // it is never cleared part way through.
         any("PRAGMA defer_foreign_keys = ON", vec![]),
         any(
             concat!(
@@ -83,7 +89,6 @@ pub(crate) fn cancellation_statements(
             "DELETE FROM mail_notification_window_items WHERE workspace_id=? AND thread_id=? AND (? IS NULL OR window_id IN (SELECT window_id FROM mail_notification_windows WHERE recipient_actor=?) OR window_id NOT IN (SELECT window_id FROM mail_notification_windows))",
             vec![text(workspace), text(thread), recipient(), recipient()],
         ),
-        any("PRAGMA defer_foreign_keys = OFF", vec![]),
     ]
 }
 

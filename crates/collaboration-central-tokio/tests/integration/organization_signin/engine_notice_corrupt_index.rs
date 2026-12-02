@@ -21,6 +21,16 @@ async fn notice_records(engine: &EngineOrg) -> i64 {
         .await
 }
 
+/// Window items whose window row is gone; deferred foreign-key checks keep this 0.
+async fn orphan_items(engine: &EngineOrg) -> i64 {
+    engine
+        .count(
+            "SELECT COUNT(*) FROM mail_notification_window_items WHERE window_id NOT IN (SELECT window_id FROM mail_notification_windows)",
+            vec![],
+        )
+        .await
+}
+
 #[tokio::test]
 async fn a_due_entry_whose_subject_is_not_text_never_holds_another_recipients_window() {
     // Arrange: A's due entry names its window as a blob, not as text.
@@ -177,6 +187,21 @@ async fn resolving_a_thread_leaves_an_unrelated_empty_window_that_lost_its_due_e
     assert!(
         window_of(&engine, &c).await.is_none(),
         "C's emptied window goes"
+    );
+    assert_eq!(
+        engine
+            .count(
+                "SELECT COUNT(*) FROM mail_notification_window_items WHERE workspace_id=? AND thread_id=?",
+                vec![text(&engine.workspace), text(&other)],
+            )
+            .await,
+        0,
+        "the resolved thread's items go with their windows"
+    );
+    assert_eq!(
+        orphan_items(&engine).await,
+        0,
+        "no item names a missing window"
     );
     assert_eq!(window_footprint(&engine, &pair.window_a).await, [1, 0, 0]);
     assert_eq!(engine.record(WINDOW, &pair.window_a).await, record);
