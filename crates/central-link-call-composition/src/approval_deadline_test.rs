@@ -61,6 +61,75 @@ async fn a_deadline_the_due_table_does_not_hold_is_stale() {
 }
 
 #[tokio::test]
+async fn a_deadline_whose_attempt_is_corrupt_is_charged_and_not_applied() {
+    // Arrange: the occurrence is due, and its stored attempt names a failure class no
+    // reader knows.
+    let store = CompositionStore::open().await;
+    let mut loan = store.loan().await;
+    let ids = CountingIds::default();
+    let publish = plan_due_table_change(
+        &DueTableChange::PublishItem(
+            DueOwnerTiming::at(
+                DueItemKey {
+                    kind: DueKind::ApprovalRequestExpiry,
+                    subject: InstanceKey(ROW.to_owned()),
+                },
+                time(HOUR),
+            )
+            .unwrap(),
+        ),
+        time(HOUR),
+    )
+    .unwrap();
+    for write in publish {
+        loan.execute_approval_statement(write.statement)
+            .await
+            .unwrap();
+    }
+    assert!(
+        record_checked_attempt(
+            &mut loan,
+            &deadline().subject,
+            None,
+            ItemFailureClass::StatementRejected,
+            time(HOUR),
+            &ids,
+        )
+        .await
+        .unwrap()
+        .is_some()
+    );
+    loan.execute_approval_statement(central_storage::Statement {
+        sql: "UPDATE engine_work_attempts SET last_failure = 'not_a_failure_class'",
+        args: Vec::new(),
+    })
+    .await
+    .unwrap();
+
+    // Act
+    let charged = within_commit(|scope| {
+        Box::pin(async move {
+            run_deadline(
+                &mut loan,
+                scope,
+                deadline(),
+                Arc::new(FixedClock(HOUR)),
+                Arc::new(CountingIds::default()),
+            )
+            .await
+            .map(|pending| matches!(pending, PendingDeadline::Failed(_)))
+        })
+    })
+    .await;
+
+    // Assert
+    assert!(
+        matches!(charged, Ok(true)),
+        "a deadline whose attempt is corrupt was applied instead of charged: {charged:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_deadline_whose_attempt_is_deferred_is_stale() {
     // Arrange: the occurrence is due, and its first failed attempt defers the next try.
     let store = CompositionStore::open().await;

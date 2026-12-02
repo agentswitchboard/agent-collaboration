@@ -1708,6 +1708,16 @@
       "title": "decision state clock and valid answer",
       "removals": [
         {
+          "site": "an invalid answer is answered Invalid",
+          "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
+          "find": "            } else {\n                (state.clone(), vec![], ApprovalDecisionReply::Invalid {})\n            }",
+          "replace": "            } else {\n                return Err(TransitionError::Domain(ApprovalRefusal::InvalidRetainedEnding));\n            }",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "lifecycle::an_invalid_decision_leaves_its_operation_free_and_reevaluates_after_the_ending",
+          "expectedFailureSignal": "called `Result::unwrap()` on an `Err` value: Domain(InvalidRetainedEnding)"
+        },
+        {
           "site": "decide timed out ending",
           "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
           "find": "        ApprovalState::Ended { closed, .. }\n            if matches!(closed.ending.clone().into_ending(), Ending::TimedOut {}) =>",
@@ -2045,6 +2055,16 @@
           "testTarget": "integration",
           "testSelector": "guard_witness_sql_notices::due_occurrence_skips_the_item_at_another_occurrence",
           "expectedFailureSignal": "the due occurrence read took the approval item at another occurrence"
+        },
+        {
+          "site": "a corrupt checked attempt is charged, not applied",
+          "file": "crates/central-link-call-composition/src/approval_deadline.rs",
+          "find": "            CheckedAttempt::Corrupt(class) => {\n                let failure = record_checked_attempt(\n                    transaction,\n                    &deadline.subject,\n                    None,\n                    class,\n                    now,\n                    ids.as_ref(),\n                )\n                .await?;\n                return Ok(failure.map_or(PendingDeadline::Stale, PendingDeadline::Failed));\n            }",
+          "replace": "            CheckedAttempt::Corrupt(_class) => {}",
+          "package": "central-link-call-composition",
+          "testTarget": "lib",
+          "testSelector": "approval_deadline::tests::a_deadline_whose_attempt_is_corrupt_is_charged_and_not_applied",
+          "expectedFailureSignal": "a deadline whose attempt is corrupt was applied instead of charged"
         },
         {
           "site": "deadline current check",
@@ -3278,6 +3298,24 @@
       "id": "G78",
       "title": "transition must exist and state must change",
       "removals": [
+        {
+          "kind": "sealed",
+          "site": "a transition the machine does not allow is corrupt",
+          "file": "crates/fleet-approvals/src/approval_applying_store.rs",
+          "find": "            Err(TransitionError::NotAllowed { .. }) => {\n                return Err(corrupt(\"approval_store.transition\").into());\n            }",
+          "sealedBy": [
+            {
+              "file": "crates/fleet-approvals/src/approval_lifecycle_edges_test.rs",
+              "find": "    check_transitions,\n};"
+            },
+            {
+              "directory": "crates/fleet-approvals/src",
+              "pattern": "apply_request_event(",
+              "expectedCount": 15
+            }
+          ],
+          "rationale": "Every store path applies an event only from the stored state that admits it (decisions and pass-ons on retained rows, alarms on waiting rows at their deadline, holder commands after their own lookup), and the reducer's declared edge table is checked against the reducer by its model test. A discovery run removing this branch found no store test that reaches it. The caller count fails the seal when a new caller of apply_request_event appears, so the new path must be reviewed."
+        },
         {
           "site": "mint a row only on change",
           "file": "crates/fleet-approvals/src/approval_applying_store.rs",
