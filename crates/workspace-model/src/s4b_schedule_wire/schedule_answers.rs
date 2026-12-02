@@ -62,9 +62,10 @@ pub enum ScheduleAnswer {
         schedule: Box<ScheduleSummaryView>,
     },
     /// One page of the run log, without the instructions the runs froze, echoing the page it
-    /// answers: at most `limit` runs after `afterRunId`, in ascending run id order (UUIDv7
-    /// keyset order), each above `afterRunId`. `nextAfterRunId` is at or above the last run
-    /// listed, and above `afterRunId` on an empty page.
+    /// answers: at most `limit` runs after `afterRunId`, newest first: in descending run id
+    /// order (UUIDv7 keyset order), each older than `afterRunId`. `nextAfterRunId` is the
+    /// last run listed or older, and older than `afterRunId` on an empty page, so following it
+    /// pages back through older runs and never revisits a page.
     RunsListed {
         limit: SchedulePageLimit,
         after_run_id: Option<ScheduleRunId>,
@@ -122,6 +123,7 @@ impl ScheduleAnswer {
                     && asked_limit == limit
                     && within(limit, schedules.len())
                     && continues_forward(
+                        PageOrder::Ascending,
                         after_schedule_id.as_ref(),
                         schedules.iter().map(ScheduleSummaryView::schedule_id),
                         next_after_schedule_id.as_ref(),
@@ -181,6 +183,7 @@ impl ScheduleAnswer {
                     && asked_limit == limit
                     && within(limit, runs.len())
                     && continues_forward(
+                        PageOrder::Descending,
                         after_run_id.as_ref(),
                         runs.iter().map(ScheduleRunSummaryView::run_id),
                         next_after_run_id.as_ref(),
@@ -203,27 +206,50 @@ impl ScheduleAnswer {
     }
 }
 
-/// Whether a page keeps ascending keyset order (UUIDv7 ids sort by when they were made): every
-/// item strictly above the one before it, the first above the cursor the page continued from;
-/// and the continuation at or above the last item, or, on an empty page, strictly above that
-/// cursor. Each page then starts strictly above the last, so following continuations can never
-/// return to a page, repeat an item or loop through any number of pages.
+/// The keyset order a page walks in (UUIDv7 ids sort by when they were made).
+#[derive(Clone, Copy)]
+enum PageOrder {
+    /// Oldest first: schedules.
+    Ascending,
+    /// Newest first: the run log, whose continuation pages back into older runs.
+    Descending,
+}
+
+impl PageOrder {
+    /// Whether `later` comes strictly after `earlier` on a page walked in this order.
+    fn strictly_after<Cursor: Ord>(self, earlier: &Cursor, later: &Cursor) -> bool {
+        match self {
+            Self::Ascending => later > earlier,
+            Self::Descending => later < earlier,
+        }
+    }
+}
+
+/// Whether a page keeps its keyset order: every item strictly after the one before it, the
+/// first after the cursor the page continued from; and the continuation the last item or after
+/// it, or, on an empty page, strictly after that cursor. Each page then starts strictly after
+/// the last, so following continuations can never return to a page, repeat an item or loop
+/// through any number of pages.
 fn continues_forward<'page, Cursor: Ord + 'page>(
+    order: PageOrder,
     after: Option<&'page Cursor>,
     items: impl IntoIterator<Item = &'page Cursor>,
     next: Option<&'page Cursor>,
 ) -> bool {
     let mut last_listed = None;
     for item in items {
-        if last_listed.or(after).is_some_and(|below| item <= below) {
+        if last_listed
+            .or(after)
+            .is_some_and(|before| !order.strictly_after(before, item))
+        {
             return false;
         }
         last_listed = Some(item);
     }
     match (next, last_listed, after) {
         (None, _, _) => true,
-        (Some(next), Some(last), _) => next >= last,
-        (Some(next), None, Some(after)) => next > after,
+        (Some(next), Some(last), _) => next == last || order.strictly_after(last, next),
+        (Some(next), None, Some(after)) => order.strictly_after(after, next),
         (Some(_), None, None) => true,
     }
 }

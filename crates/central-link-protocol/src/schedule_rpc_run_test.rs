@@ -1,12 +1,14 @@
 //! Tier 1: a run's start and report on the machine link. A start always opens an unloaded
 //! session and is addressed, by its one envelope builder, to the Mac that holds its session; a
-//! Mac hands only its own session's start to its handler, and accepts only the receipt for the
-//! start's own run and try. A report is acknowledged only for its own run, try and kind.
+//! Mac hands only its own session's start to its handler, and its handler's receipt only for the
+//! start's own run and try; the sender accepts a receipt only in an envelope from the start's own
+//! Mac and organization. A report is acknowledged only for its own run, try and kind.
 use super::{
     ReportScheduleRunOutcome, ReportScheduleRunOutcomeRpc, ScheduleReplyMismatch,
     ScheduleRunOutcome, ScheduleRunReportKind, ScheduleRunReportReply, ScheduleRunReportResult,
-    ScheduleRunTarget, StartDispatchRefusal, StartScheduleRun, StartScheduleRunReceipt,
-    dispatch_start_schedule_run, expect_start_schedule_run_receipt, start_schedule_run_envelope,
+    ScheduleRunTarget, StartDispatchRefusal, StartReceiptRefusal, StartScheduleRun,
+    StartScheduleRunReceipt, dispatch_start_schedule_run, expect_start_schedule_run_receipt,
+    start_schedule_run_envelope,
 };
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::{CorrelatedRpc, Envelope};
@@ -14,6 +16,7 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const ORGANIZATION: &str = "019f0000-0000-7000-8000-0000000000a1";
+const OTHER_ORGANIZATION: &str = "019f0000-0000-7000-8000-0000000000a2";
 const OTHER: &str = "019f0000-0000-7000-8000-000000000002";
 const SCHEDULE: &str = "019f0000-0000-7000-8000-000000000003";
 const RUN: &str = "019f0000-0000-7000-8000-000000000005";
@@ -75,25 +78,69 @@ fn a_run_start_always_opens_an_unloaded_session_and_refuses_unknown_fields() {
     assert!(!validator.is_valid(&closed));
 }
 
+/// A reply envelope from `machine` in `organization_id`, carrying the receipt for `run`'s try.
+fn receipt_from(
+    organization_id: &str,
+    machine: &str,
+    run: &str,
+    attempt: u8,
+) -> Envelope<ScheduleRunTarget, StartScheduleRunReceipt> {
+    Envelope {
+        target: serde_json::from_value(
+            json!({"organizationId": organization_id, "machineId": machine}),
+        )
+        .unwrap(),
+        body: serde_json::from_value(json!({"runId": run, "attempt": attempt})).unwrap(),
+    }
+}
+
+/// The start for MACHINE's session, as decoded from its wire form.
+fn start() -> StartScheduleRun {
+    serde_json::from_value(start_wire()).unwrap()
+}
+
+/// The sender's check of `reply` against the start for MACHINE's session in ORGANIZATION.
+fn check_start_receipt(
+    reply: Envelope<ScheduleRunTarget, StartScheduleRunReceipt>,
+) -> Result<StartScheduleRunReceipt, StartReceiptRefusal> {
+    expect_start_schedule_run_receipt(organization(ORGANIZATION), &start()).check_reply(reply)
+}
+
 #[test]
 fn a_run_start_receipt_is_accepted_only_for_its_own_run_and_try() {
-    let start: StartScheduleRun = serde_json::from_value(start_wire()).unwrap();
-    let context = expect_start_schedule_run_receipt(&start);
-    let receipt = |run: &str, attempt: u8| -> StartScheduleRunReceipt {
-        serde_json::from_value(json!({"runId": run, "attempt": attempt})).unwrap()
-    };
-    assert_eq!(
-        context.clone().check_receipt(receipt(RUN, 0)),
-        Ok(receipt(RUN, 0))
-    );
-    assert_eq!(
-        context.clone().check_receipt(receipt(RUN, 1)),
-        Err(ScheduleReplyMismatch::OtherRun)
-    );
-    assert_eq!(
-        context.check_receipt(receipt(OTHER, 0)),
-        Err(ScheduleReplyMismatch::OtherRun)
-    );
+    // Arrange
+    let own = receipt_from(ORGANIZATION, MACHINE, RUN, 0);
+
+    // Act and assert: the start's own Mac answering for its own run and try is accepted;
+    // the same Mac naming another run or try is not.
+    assert_eq!(check_start_receipt(own.clone()), Ok(own.body));
+    for (run, attempt) in [(RUN, 1), (OTHER, 0)] {
+        assert_eq!(
+            check_start_receipt(receipt_from(ORGANIZATION, MACHINE, run, attempt)),
+            Err(StartReceiptRefusal::InvalidReceipt(
+                ScheduleReplyMismatch::OtherRun
+            )),
+            "{run} try {attempt}"
+        );
+    }
+}
+
+#[test]
+fn a_run_start_receipt_from_another_mac_is_refused_even_for_its_run_and_try() {
+    // Act
+    let refused = check_start_receipt(receipt_from(ORGANIZATION, OTHER_MACHINE, RUN, 0));
+
+    // Assert
+    assert_eq!(refused, Err(StartReceiptRefusal::TargetMismatch));
+}
+
+#[test]
+fn a_run_start_receipt_from_another_organization_is_refused_even_from_its_mac() {
+    // Act
+    let refused = check_start_receipt(receipt_from(OTHER_ORGANIZATION, MACHINE, RUN, 0));
+
+    // Assert
+    assert_eq!(refused, Err(StartReceiptRefusal::TargetMismatch));
 }
 
 #[test]

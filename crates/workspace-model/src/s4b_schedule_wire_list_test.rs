@@ -96,8 +96,9 @@ fn a_schedule_page_is_taken_only_for_the_page_asked_for() {
 
 #[test]
 fn a_run_page_is_taken_only_for_the_page_asked_for() {
-    // Arrange: a first run page and its continuation after RUN, one run each.
-    let next_run = "019f0000-0000-7000-8000-000000000009";
+    // Arrange: a first run page and its continuation after RUN, one run each; the log is
+    // newest first, so the continuation holds an older run.
+    let next_run = "019f0000-0000-7000-8000-000000000004";
     let first = operation(json!({"kind": "runsList", "limit": 1})).subject();
     let continuation =
         operation(json!({"kind": "runsList", "limit": 1, "afterRunId": RUN})).subject();

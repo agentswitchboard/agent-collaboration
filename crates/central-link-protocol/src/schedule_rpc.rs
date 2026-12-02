@@ -205,10 +205,54 @@ pub fn start_schedule_run_envelope(
     }
 }
 
-/// What the receipt for `start` must name, for the sender to check the Mac's answer.
+/// What the Mac's answer to `start` must be, for the sender to check it: the reply envelope
+/// from the Mac that holds the start's session in `organization_id`, carrying the receipt for
+/// the start's own run and try. Its target is the one [`start_schedule_run_envelope`] gives the
+/// start.
 #[must_use]
-pub fn expect_start_schedule_run_receipt(start: &StartScheduleRun) -> RunAttemptExpectation {
-    StartScheduleRunRpc::reply_context(start)
+pub fn expect_start_schedule_run_receipt(
+    organization_id: OrganizationId,
+    start: &StartScheduleRun,
+) -> StartScheduleRunExpectation {
+    StartScheduleRunExpectation {
+        target: ScheduleRunTarget {
+            organization_id,
+            machine_id: start.machine_id.clone(),
+        },
+        attempt: StartScheduleRunRpc::reply_context(start),
+    }
+}
+
+/// Why a sender refused the Mac's answer to a start.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum StartReceiptRefusal {
+    #[error("the receipt's envelope comes from another organization or Mac")]
+    TargetMismatch,
+    #[error("the receipt names another run or try")]
+    InvalidReceipt(ScheduleReplyMismatch),
+}
+
+/// The one answer a start may get: from the Mac that holds its session, for its own run and
+/// try. Only a whole reply envelope is checked, so no sender can skip whose answer it is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StartScheduleRunExpectation {
+    target: ScheduleRunTarget,
+    attempt: RunAttemptExpectation,
+}
+
+impl StartScheduleRunExpectation {
+    /// The Mac's receipt, accepted only when its envelope comes from the start's Mac in the
+    /// start's organization and it names the start's own run and try.
+    pub fn check_reply(
+        self,
+        reply: Envelope<ScheduleRunTarget, StartScheduleRunReceipt>,
+    ) -> Result<StartScheduleRunReceipt, StartReceiptRefusal> {
+        if reply.target != self.target {
+            return Err(StartReceiptRefusal::TargetMismatch);
+        }
+        StartScheduleRunRpc::check_reply(self.attempt, reply.body)
+            .map_err(StartReceiptRefusal::InvalidReceipt)
+    }
 }
 
 /// The Mac's one way to take a start: the envelope must address this Mac, and the start must
@@ -254,9 +298,10 @@ pub struct StartScheduleRunReceipt {
     pub attempt: StartAttempt,
 }
 
-/// The one run and try a start, a report or its reply is about.
+/// The one run and try a start, a report or its reply is about. Private: a start's receipt is
+/// checked only inside its whole envelope, by [`StartScheduleRunExpectation::check_reply`].
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RunAttemptExpectation {
+struct RunAttemptExpectation {
     run_id: ScheduleRunId,
     attempt: StartAttempt,
 }
@@ -264,14 +309,6 @@ pub struct RunAttemptExpectation {
 impl RunAttemptExpectation {
     fn matches(&self, run_id: &ScheduleRunId, attempt: StartAttempt) -> bool {
         &self.run_id == run_id && self.attempt == attempt
-    }
-
-    /// The Mac's receipt, accepted only when it names the start's own run and try.
-    pub fn check_receipt(
-        self,
-        receipt: StartScheduleRunReceipt,
-    ) -> Result<StartScheduleRunReceipt, ScheduleReplyMismatch> {
-        StartScheduleRunRpc::check_reply(self, receipt)
     }
 }
 

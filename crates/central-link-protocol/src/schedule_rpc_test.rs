@@ -294,6 +294,68 @@ fn an_empty_page_never_leads_back_to_an_earlier_cursor_across_the_link() {
     );
 }
 
+/// A run log page answering `request`, after `after`, listing `runs` (due runs of SCHEDULE).
+fn runs_page(
+    request: &ScheduleCommand,
+    after: Option<&str>,
+    runs: &[&str],
+    next: Option<&str>,
+) -> ScheduleCommandReply {
+    let run = |run_id: &str| {
+        json!({
+            "runId": run_id, "scheduleId": SCHEDULE, "machineId": MACHINE,
+            "sessionId": "provider/session-1", "state": "due", "retryCount": 0,
+            "dueAt": "2030-01-01T10:00:00Z", "startedAt": null, "finishedAt": null,
+            "missedReason": null, "failureSummary": null, "updatedAt": "2030-01-01T11:00:00Z",
+        })
+    };
+    ScheduleCommandReply {
+        subject: request.operation.subject(),
+        result: ScheduleResult::Answered(
+            serde_json::from_value(json!({
+                "kind": "runsListed", "limit": 2, "afterRunId": after,
+                "runs": runs.iter().map(|id| run(id)).collect::<Vec<_>>(), "nextAfterRunId": next,
+            }))
+            .unwrap(),
+        ),
+    }
+}
+
+#[test]
+fn a_run_log_page_crosses_the_link_only_newest_first() {
+    // Arrange: three runs, oldest to newest.
+    let older = "019f0000-0000-7000-8000-0000000000a1";
+    let middle = "019f0000-0000-7000-8000-0000000000b2";
+    let newer = "019f0000-0000-7000-8000-0000000000c3";
+    let first = command(json!({"kind": "runsList", "limit": 2}));
+    let after_middle = command(json!({"kind": "runsList", "limit": 2, "afterRunId": middle}));
+    let refused = || refused(ScheduleReplyMismatch::AnswerDoesNotFit);
+
+    // Act and assert: a newest-first page crosses, and its continuation pages back to older
+    // runs; an oldest-first page, or an empty page leading back to a newer run, never does.
+    let newest_first = runs_page(&first, None, &[newer, middle], Some(middle));
+    assert_eq!(
+        dispatch_command(first.clone(), newest_first.clone()),
+        Ok(newest_first)
+    );
+    assert_eq!(
+        dispatch_command(
+            first.clone(),
+            runs_page(&first, None, &[middle, newer], None)
+        ),
+        refused()
+    );
+    let back_to_older = runs_page(&after_middle, Some(middle), &[], Some(older));
+    assert!(dispatch_command(after_middle.clone(), back_to_older).is_ok());
+    assert_eq!(
+        dispatch_command(
+            after_middle.clone(),
+            runs_page(&after_middle, Some(middle), &[], Some(newer))
+        ),
+        refused()
+    );
+}
+
 #[test]
 fn a_command_for_another_organization_never_reaches_its_route() {
     let routed = AtomicBool::new(false);

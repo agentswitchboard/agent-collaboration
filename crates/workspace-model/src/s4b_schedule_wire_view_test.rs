@@ -1,5 +1,6 @@
-//! Tier 1: a schedule or run page is taken only when it keeps ascending id order above the
-//! cursor it came from and its continuation never leads back; and a schedule view has a next due
+//! Tier 1: a schedule page is taken only when it keeps ascending id order, and a run log page
+//! only when it keeps descending (newest first) id order, from the cursor it came from with a
+//! continuation that never leads back; and a schedule view has a next due
 //! time on the UTC five-minute grid exactly when it is active, whether it is decoded inside an
 //! answer or built from its parts.
 use super::list_tests::summary;
@@ -43,10 +44,11 @@ const fn page_case(
     }
 }
 
-/// Pages with A < B < C. A page keeps ascending id order above its cursor; its continuation is
-/// at or above its last item, or on an empty page above its cursor. So a page never repeats or
-/// rewinds, and no chain of empty pages loops back (after A to B, then after B back to A).
-const CONTINUATIONS: [PageCase; 16] = [
+/// Schedule pages with A < B < C. A page keeps ascending id order above its cursor; its
+/// continuation is at or above its last item, or on an empty page above its cursor. So a page
+/// never repeats or rewinds, and no chain of empty pages loops back (after A to B, then after B
+/// back to A).
+const ASCENDING: [PageCase; 16] = [
     page_case(Some(A), &[B], Some(A), false),
     page_case(Some(A), &[], Some(A), false),
     page_case(Some(A), &[B, C], Some(B), false),
@@ -65,6 +67,30 @@ const CONTINUATIONS: [PageCase; 16] = [
     page_case(None, &[A, B], Some(C), true),
 ];
 
+/// Run log pages, newest first, with A < B < C (C newest). A page keeps descending id order
+/// below its cursor; its continuation is its last item or older, or on an empty page older
+/// than its cursor. So a page never repeats or rewinds, an oldest-first page is refused, and
+/// no chain of empty pages loops back (after C to B, then after B back to C).
+const DESCENDING: [PageCase; 17] = [
+    page_case(Some(C), &[B], Some(C), false),
+    page_case(Some(C), &[], Some(C), false),
+    page_case(Some(B), &[], Some(B), false),
+    page_case(Some(C), &[B, A], Some(B), false),
+    page_case(Some(C), &[B], Some(B), true),
+    page_case(Some(C), &[B, A], Some(A), true),
+    page_case(Some(C), &[], Some(B), true),
+    page_case(Some(B), &[], Some(C), false),
+    page_case(Some(C), &[B], None, true),
+    page_case(Some(B), &[B], None, false),
+    page_case(Some(B), &[C], None, false),
+    page_case(Some(C), &[A, B], None, false),
+    page_case(Some(C), &[B, B], None, false),
+    page_case(None, &[A, B], None, false),
+    page_case(None, &[C, B], Some(C), false),
+    page_case(None, &[C, B], Some(B), true),
+    page_case(None, &[C, B], Some(A), true),
+];
+
 #[test]
 fn a_schedule_page_is_taken_only_when_it_keeps_ascending_order() {
     // Arrange
@@ -75,7 +101,7 @@ fn a_schedule_page_is_taken_only_when_it_keeps_ascending_order() {
         items,
         next,
         taken,
-    } in CONTINUATIONS
+    } in ASCENDING
     {
         let request =
             operation(json!({"kind": "list", "limit": 3, "afterScheduleId": after})).subject();
@@ -98,7 +124,7 @@ fn a_schedule_page_is_taken_only_when_it_keeps_ascending_order() {
 }
 
 #[test]
-fn a_run_page_is_taken_only_when_it_keeps_ascending_order() {
+fn a_run_page_is_taken_only_when_it_keeps_descending_order() {
     // Arrange
     let run = |id: &str| {
         let mut view = run_view("due", &[]);
@@ -111,7 +137,7 @@ fn a_run_page_is_taken_only_when_it_keeps_ascending_order() {
         items,
         next,
         taken,
-    } in CONTINUATIONS
+    } in DESCENDING
     {
         let request =
             operation(json!({"kind": "runsList", "limit": 3, "afterRunId": after})).subject();
