@@ -591,6 +591,7 @@ fn every_answer_refusal_and_result_round_trips_and_denies_unknown_fields() {
             "state": null,
         }),
         json!({"kind": "workspaceAuthorityDenied", "workspaceId": WS_A}),
+        json!({"kind": "workspaceNotFound", "workspaceId": WS_A}),
         json!({"kind": "threadNotInHostWorkspace", "hostWorkspaceId": WS_A, "threadId": THREAD}),
         json!({"kind": "sharedThreadAlreadyInvited", "threadId": THREAD, "invitedWorkspaceId": WS_B}),
         json!({"kind": "sharedThreadInvitationNotFound", "threadId": THREAD, "invitedWorkspaceId": WS_B}),
@@ -637,7 +638,7 @@ fn json_schemas_close_objects_and_expose_expected_variants() {
     let refusal_schema =
         serde_json::to_value(schemars::schema_for!(WorkspaceCollaborationRefusal)).unwrap();
     let refusal_variants = refusal_schema["oneOf"].as_array().unwrap();
-    assert_eq!(refusal_variants.len(), 14);
+    assert_eq!(refusal_variants.len(), 15);
     for variant in refusal_variants {
         assert_eq!(variant["additionalProperties"], json!(false));
     }

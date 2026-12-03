@@ -150,6 +150,9 @@ pub enum WorkspaceCollaborationRefusal {
     WorkspaceAuthorityDenied {
         workspace_id: WorkspaceId,
     },
+    WorkspaceNotFound {
+        workspace_id: WorkspaceId,
+    },
     ThreadNotInHostWorkspace {
         host_workspace_id: WorkspaceId,
         thread_id: ThreadId,
@@ -204,6 +207,9 @@ impl<'de> Deserialize<'de> for WorkspaceCollaborationRefusal {
                 state: Option<WorkspaceCollaborationState>,
             },
             WorkspaceAuthorityDenied {
+                workspace_id: WorkspaceId,
+            },
+            WorkspaceNotFound {
                 workspace_id: WorkspaceId,
             },
             ThreadNotInHostWorkspace {

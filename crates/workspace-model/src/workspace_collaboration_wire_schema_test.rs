@@ -170,6 +170,7 @@ fn wire_structs_and_tagged_enums_reject_positional_json_arrays_and_scalars() {
         json!(["personCallerRequired"]),
         json!(["requestIdReused"]),
         json!(["sameWorkspaceNotAllowed", WS_A]),
+        json!(["workspaceNotFound", WS_A]),
         json!("personCallerRequired"),
     ]);
 
