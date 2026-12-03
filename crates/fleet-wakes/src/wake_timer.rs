@@ -80,6 +80,8 @@ impl Machine for WakeTimer {
                     mail::MessageBody::Wake {
                         wake_id: row.id.clone(),
                         text: row.text.clone(),
+                        delivery: None,
+                        generation_guard: None,
                     },
                     context.now,
                 );

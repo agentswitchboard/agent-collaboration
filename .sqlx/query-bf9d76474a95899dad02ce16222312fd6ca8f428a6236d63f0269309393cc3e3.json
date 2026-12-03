@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT state, delivery_window_ends_at\nFROM mail_messages\nWHERE message_id = ?1 AND message_kind = 'wake'\n  AND (state = 'queued' OR (state = 'cancelled' AND failure_reason = 'expired24Hours'));\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "state",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "delivery_window_ends_at",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "delivery_window_ends_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "bf9d76474a95899dad02ce16222312fd6ca8f428a6236d63f0269309393cc3e3"
+}

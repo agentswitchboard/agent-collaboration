@@ -2,34 +2,40 @@
 //! organization transaction per unit of work and commits or rolls it back; every write here
 //! happens inside that loan.
 //!
-//! - A due S4a wake fires, or a delivery's single retry is handed off again, under its own
+//! - A due S4a wake fires, or a due delivery is retried or found expired, under its own
 //!   `s4a_wake` or `s4a_wake_delivery` attempt record: a damaged row is charged to that one
-//!   subject and never stops the others.
+//!   subject and never stops the others. A hand-off reaches the Router only through a queued
+//!   offer, and only while the host holds a live link to that Router.
 //! - A receipt that settles a wake mail message advances the delivery that handed it off in
-//!   the receipt's own transaction.
-//! - An offer Central expires advances its delivery right after the expiry commits.
+//!   the receipt's own transaction (see `s4a_wake_receipts`).
+//! - An offer Central expires advances its delivery right after the expiry commits; when that
+//!   step never runs, the delivery's own due row at the offer's window end does it.
 use central_engine_model::{
     Context, EngineTime, FailureRecord, InstanceKey, ItemFailureClass, MachineKind,
 };
-use central_storage::{CorruptReason, EngineAlarmPlan, StoreFailure};
+use central_storage::{CorruptReason, StoreFailure};
 use fleet_contracts::EngineSubject;
 use fleet_engine::{
-    CheckedAttempt, CheckedDueFailure, CheckedDueUnit, observe_checked_attempt,
-    record_checked_attempt,
+    CheckedAttempt, CheckedDueFailure, CheckedDueUnit, DueItemKey, DueKind, due_item_occurrence,
+    observe_checked_attempt, record_checked_attempt,
 };
 use fleet_lent_transaction::CentralTransaction;
-use fleet_mail::direct_store_writes::{DirectApplyFailure, DirectWriteOutcome};
-use fleet_mail::{ApplyReceipt, RestoredMailReceipt, SettledWakeOutcome};
-use fleet_runtime_ports::{Clock, IdSource};
-use fleet_wakes::{S4aDueResult, S4aWakeService, WakeMailOutcome, WakeMailSettlement};
+use fleet_runtime_ports::IdSource;
+use fleet_wakes::{HandoffPorts, MachineConnected, S4aDueResult, S4aWakeService, WakeMailOutcome};
 use futures_util::future::BoxFuture;
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
 };
 use std::sync::Arc;
-use workspace_ids::{MessageId, WakeId};
+use workspace_ids::{MachineId, MessageId, WakeId};
 use workspace_model::automation_timing::DeliveryId;
+
+#[path = "s4a_wake_receipts.rs"]
+mod receipts;
+#[cfg(feature = "test-support")]
+pub use receipts::S4aWakeCommand;
+pub use receipts::apply_receipt_with_wakes;
 
 /// The host's loan of one organization transaction to Core's S4a work.
 pub trait S4aWakeTransactions: Send + Sync {
@@ -37,7 +43,7 @@ pub trait S4aWakeTransactions: Send + Sync {
     fn apply_due(
         &self,
         work: S4aDueWork,
-    ) -> BoxFuture<'_, Result<CheckedDueUnit<Box<RejectedS4aDue>>, CheckedDueFailure>>;
+    ) -> BoxFuture<'_, Result<S4aDueApplied, CheckedDueFailure>>;
 
     /// Charges a rejection the host rolled back to its own subject, in a fresh transaction.
     fn charge_rejected_due(
@@ -49,6 +55,10 @@ pub trait S4aWakeTransactions: Send + Sync {
     /// Advances the delivery of an offer Central just expired, and commits.
     fn settle_expired_mail(&self, work: ExpiredWakeMail)
     -> BoxFuture<'_, Result<(), StoreFailure>>;
+
+    /// Whether this host holds a live link to the Router `machine_id` now: a hand-off to a
+    /// Router that is not connected is known not submitted, and retried at the next mark.
+    fn is_machine_connected(&self, machine_id: &MachineId) -> bool;
 
     /// Runs one S4a wake operation from an already proven caller, and commits. A host built
     /// without its own fixtures answers unavailable.
@@ -63,7 +73,7 @@ pub trait S4aWakeTransactions: Send + Sync {
 }
 
 /// The engine's id source as the machines draw from it.
-struct EngineIds<'source>(&'source dyn IdSource);
+pub(crate) struct EngineIds<'source>(pub(crate) &'source dyn IdSource);
 
 impl central_engine_model::IdSource for EngineIds<'_> {
     fn next_id(&mut self) -> uuid::Uuid {
@@ -85,6 +95,29 @@ impl S4aDueKind {
             Self::Delivery => MachineKind("s4a_wake_delivery"),
         }
     }
+
+    fn due_kind(self) -> DueKind {
+        match self {
+            Self::Wake => DueKind::S4aWake,
+            Self::Delivery => DueKind::S4aWakeDelivery,
+        }
+    }
+}
+
+/// The attempt record an S4a wake's due row runs under, its unreadable row included.
+pub(crate) fn s4a_wake_subject(key: InstanceKey) -> EngineSubject {
+    EngineSubject {
+        kind: S4aDueKind::Wake.machine_kind(),
+        key,
+    }
+}
+
+/// The attempt record an S4a delivery's due row runs under, its unreadable row included.
+pub(crate) fn s4a_delivery_subject(key: InstanceKey) -> EngineSubject {
+    EngineSubject {
+        kind: S4aDueKind::Delivery.machine_kind(),
+        key,
+    }
 }
 
 /// One due S4a row and the Central time and ids it is applied with.
@@ -96,7 +129,14 @@ pub struct S4aDueWork {
     pub(crate) ids: Arc<dyn IdSource>,
 }
 
-/// A due unit rolled back over a damaged row, charged afterwards to its own subject.
+/// One applied S4a due unit, and whether a wake fired an occurrence as a new delivery.
+pub struct S4aDueApplied {
+    pub unit: CheckedDueUnit<Box<RejectedS4aDue>>,
+    pub fired: bool,
+}
+
+/// A due unit rolled back, charged afterwards to its own subject while its due row still
+/// stands for the same occurrence.
 pub struct RejectedS4aDue {
     work: S4aDueWork,
     attempt: Option<FailureRecord>,
@@ -110,9 +150,12 @@ pub enum S4aDueRollback {
 }
 
 impl S4aDueRollback {
-    pub fn after_rollback(self) -> Result<CheckedDueUnit<Box<RejectedS4aDue>>, CheckedDueFailure> {
+    pub fn after_rollback(self) -> Result<S4aDueApplied, CheckedDueFailure> {
         match self {
-            Self::Rejected(rejected) => Ok(CheckedDueUnit::Rejected(rejected)),
+            Self::Rejected(rejected) => Ok(S4aDueApplied {
+                unit: CheckedDueUnit::Rejected(rejected),
+                fired: false,
+            }),
             Self::Failed(failure) => Err(failure),
         }
     }
@@ -130,6 +173,10 @@ fn corrupt_class(reason: CorruptReason) -> ItemFailureClass {
     }
 }
 
+fn applied(unit: CheckedDueUnit<Box<RejectedS4aDue>>, fired: bool) -> S4aDueApplied {
+    S4aDueApplied { unit, fired }
+}
+
 impl S4aDueWork {
     fn subject(&self) -> EngineSubject {
         EngineSubject {
@@ -138,11 +185,20 @@ impl S4aDueWork {
         }
     }
 
+    fn rejected(self, attempt: Option<FailureRecord>, class: ItemFailureClass) -> S4aDueRollback {
+        S4aDueRollback::Rejected(Box::new(RejectedS4aDue {
+            work: self,
+            attempt,
+            class,
+        }))
+    }
+
     /// Applies the row under its own attempt record on the lent transaction.
     pub async fn apply<T: CentralTransaction>(
         self,
         transaction: &mut T,
-    ) -> Result<CheckedDueUnit<Box<RejectedS4aDue>>, S4aDueRollback>
+        machine_connected: MachineConnected<'_>,
+    ) -> Result<S4aDueApplied, S4aDueRollback>
     where
         <T::Database as Database>::Arguments: IntoArguments<T::Database>,
         String:
@@ -159,7 +215,7 @@ impl S4aDueWork {
             .await
             .map_err(failed)?
         {
-            CheckedAttempt::Deferred => return Ok(CheckedDueUnit::Stale),
+            CheckedAttempt::Deferred => return Ok(applied(CheckedDueUnit::Stale, false)),
             CheckedAttempt::Ready(previous) => previous,
             CheckedAttempt::Corrupt(class) => {
                 return record_checked_attempt(
@@ -171,7 +227,12 @@ impl S4aDueWork {
                     self.ids.as_ref(),
                 )
                 .await
-                .map(|saved| saved.map_or(CheckedDueUnit::Stale, CheckedDueUnit::Failed))
+                .map(|saved| {
+                    applied(
+                        saved.map_or(CheckedDueUnit::Stale, CheckedDueUnit::Failed),
+                        false,
+                    )
+                })
                 .map_err(failed);
             }
         };
@@ -180,43 +241,52 @@ impl S4aDueWork {
             now: self.now,
             ids: &mut ids,
         };
+        let ports = HandoffPorts {
+            plan_offer: &fleet_mail::plan_queued_system_message,
+            machine_connected,
+        };
         let mut service = S4aWakeService::in_transaction(transaction);
-        let plan_offer = &fleet_mail::plan_queued_system_message;
-        let applied = match self.kind {
+        let subject_key = || {
+            fleet_runtime_ports::workspace_decode_error::corrupt("engine_due_entries.subject_key")
+        };
+        let result = match self.kind {
             S4aDueKind::Wake => match WakeId::try_from(self.key.0.clone()) {
                 Ok(wake_id) => {
                     service
-                        .fire_due_wake(&wake_id, self.occurrence, plan_offer, &mut context)
+                        .fire_due_wake(&wake_id, self.occurrence, ports, &mut context)
                         .await
                 }
-                Err(_) => Err(fleet_runtime_ports::workspace_decode_error::corrupt(
-                    "engine_due_entries.subject_key",
-                )),
+                Err(_) => Err(subject_key()),
             },
             S4aDueKind::Delivery => match DeliveryId::try_from(self.key.0.clone()) {
                 Ok(delivery_id) => {
                     service
-                        .retry_due_delivery(&delivery_id, self.occurrence, plan_offer, &mut context)
+                        .handle_due_delivery(&delivery_id, self.occurrence, ports, &mut context)
                         .await
                 }
-                Err(_) => Err(fleet_runtime_ports::workspace_decode_error::corrupt(
-                    "engine_due_entries.subject_key",
-                )),
+                Err(_) => Err(subject_key()),
             },
         };
-        match applied {
-            Ok(S4aDueResult::Stale) => Ok(CheckedDueUnit::Stale),
-            Ok(S4aDueResult::Applied { offered }) => Ok(CheckedDueUnit::Applied {
-                ready: offered,
-                retired_recipient: None,
-            }),
+        match result {
+            Ok(S4aDueResult::Stale) => Ok(applied(CheckedDueUnit::Stale, false)),
+            Ok(S4aDueResult::Applied { offered, fired }) => Ok(applied(
+                CheckedDueUnit::Applied {
+                    ready: offered,
+                    retired_recipient: None,
+                },
+                fired,
+            )),
+            // The offer's own expiry has not run: the delivery backs off under its own record
+            // until it has, and nothing was written.
+            Ok(S4aDueResult::OfferAwaitingExpiry) => Err(self.rejected(
+                previous,
+                ItemFailureClass::Refused {
+                    refusal: "wake offer awaiting its expiry".to_owned(),
+                },
+            )),
             // A damaged wake or delivery fails only its own subject, after the rollback.
             Err(StoreFailure::Corrupt { reason }) => {
-                Err(S4aDueRollback::Rejected(Box::new(RejectedS4aDue {
-                    class: corrupt_class(reason),
-                    attempt: previous,
-                    work: self,
-                })))
+                Err(self.rejected(previous, corrupt_class(reason)))
             }
             Err(failure) => Err(failed(failure)),
         }
@@ -224,7 +294,9 @@ impl S4aDueWork {
 }
 
 impl RejectedS4aDue {
-    /// Records the rejection against its subject, unless the attempt moved meanwhile.
+    /// Records the rejection against its subject, unless the subject's attempt or its due row
+    /// moved meanwhile: a row repaired, rescheduled or removed after the rollback is new work,
+    /// and the old occurrence's failure is never charged to it.
     pub async fn charge<T: CentralTransaction>(
         self,
         transaction: &mut T,
@@ -239,6 +311,16 @@ impl RejectedS4aDue {
         i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
         for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
     {
+        let key = DueItemKey {
+            kind: self.work.kind.due_kind(),
+            subject: self.work.key.clone(),
+        };
+        let standing = due_item_occurrence(transaction, &key)
+            .await
+            .map_err(CheckedDueFailure::from_store)?;
+        if standing != Some(self.work.occurrence.timestamp_millis()) {
+            return Ok(None);
+        }
         let subject = self.work.subject();
         let observed = observe_checked_attempt(transaction, &subject, now)
             .await
@@ -261,6 +343,10 @@ impl RejectedS4aDue {
         .map_err(CheckedDueFailure::from_store)
     }
 }
+
+#[cfg(test)]
+#[path = "s4a_wake_composition_test.rs"]
+mod tests;
 
 /// The wake mail message Central's expiry alarm just cancelled.
 pub struct ExpiredWakeMail {
@@ -290,93 +376,5 @@ impl ExpiredWakeMail {
             .settle_wake_mail(&self.message_id, WakeMailOutcome::Expired, &mut context)
             .await
             .map(|_| ())
-    }
-}
-
-/// Applies a receipt and, when it settled a wake mail message, advances the delivery that
-/// handed the message off, before the host commits. The engine alarm is recomputed when the
-/// delivery moved, since its due entry may have changed.
-pub async fn apply_receipt_with_wakes<T: CentralTransaction>(
-    transaction: &mut T,
-    receipt: RestoredMailReceipt,
-    clock: &dyn Clock,
-    ids: &dyn IdSource,
-) -> Result<DirectWriteOutcome<ApplyReceipt>, DirectApplyFailure>
-where
-    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
-    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    Option<String>:
-        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
-{
-    let applied =
-        fleet_mail::direct_store_writes::apply_receipt(transaction, receipt, clock, ids).await?;
-    let mut written = DirectWriteOutcome {
-        outcome: applied.outcome.outcome,
-        alarm: applied.alarm,
-    };
-    let Some(settled) = applied.outcome.settled_wake else {
-        return Ok(written);
-    };
-    let outcome = match settled.outcome {
-        SettledWakeOutcome::Seen { completed_at } => WakeMailOutcome::Seen { completed_at },
-        SettledWakeOutcome::Refused(refusal) => WakeMailOutcome::Refused(refusal),
-        SettledWakeOutcome::Expired => WakeMailOutcome::Expired,
-    };
-    let mut engine_ids = EngineIds(ids);
-    let mut context = Context {
-        now: settled.settled_at,
-        ids: &mut engine_ids,
-    };
-    let moved = S4aWakeService::in_transaction(transaction)
-        .settle_wake_mail(&settled.message_id, outcome, &mut context)
-        .await?;
-    if moved == WakeMailSettlement::Advanced {
-        written.alarm = Some(EngineAlarmPlan::Recompute);
-    }
-    Ok(written)
-}
-
-/// One S4a wake operation from a proven caller, for test fixtures that drive the service
-/// through a host before its link operations exist.
-#[cfg(feature = "test-support")]
-pub struct S4aWakeCommand {
-    pub(crate) caller: fleet_wakes::WakeCaller,
-    pub(crate) operation: workspace_model::s4a_wake_wire::WakeOperation,
-    pub(crate) now: EngineTime,
-    pub(crate) ids: Arc<dyn IdSource>,
-}
-
-#[cfg(feature = "test-support")]
-impl S4aWakeCommand {
-    pub async fn apply<T: CentralTransaction>(
-        self,
-        transaction: &mut T,
-    ) -> Result<
-        DirectWriteOutcome<workspace_model::s4a_wake_wire::WakeCommandReply>,
-        DirectApplyFailure,
-    >
-    where
-        <T::Database as Database>::Arguments: IntoArguments<T::Database>,
-        String:
-            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-        Option<String>:
-            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-        i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-        for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
-    {
-        let mut ids = EngineIds(self.ids.as_ref());
-        let mut context = Context {
-            now: self.now,
-            ids: &mut ids,
-        };
-        let reply = S4aWakeService::in_transaction(transaction)
-            .execute(&self.caller, self.operation, &mut context)
-            .await?;
-        Ok(DirectWriteOutcome {
-            outcome: reply,
-            alarm: Some(EngineAlarmPlan::Recompute),
-        })
     }
 }

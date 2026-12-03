@@ -1,0 +1,40 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH owner(subject_key, owner_time) AS (\n    SELECT delivery_id, next_retry_at\n    FROM automation_wake_deliveries\n    WHERE state = 'retryable' AND next_retry_at IS NOT NULL\n    UNION ALL\n    SELECT d.delivery_id, m.delivery_window_ends_at\n    FROM automation_wake_deliveries d\n    JOIN mail_messages m ON m.message_id = d.mail_message_id\n    WHERE d.state = 'dispatching' AND m.message_kind = 'wake'\n        AND (m.state = 'queued' OR (m.state = 'cancelled' AND m.failure_reason = 'expired24Hours'))\n        AND m.delivery_window_ends_at IS NOT NULL\n),\ntimed AS (\n    SELECT subject_key,\n        unixepoch(owner_time)*1000+CAST(substr(strftime('%f',owner_time),4,3) AS INTEGER) AS occurrence_ms\n    FROM owner\n),\neffective AS (\n    SELECT timed.subject_key, timed.occurrence_ms,\n        CASE WHEN attempt.uses_subject_attempt THEN attempt.due_at_ms\n             ELSE timed.occurrence_ms END AS due_at_ms\n    FROM timed\n    LEFT JOIN engine_due_attempt_controls attempt\n        ON attempt.machine_kind = 's4a_wake_delivery' AND attempt.subject_key = timed.subject_key\n    WHERE attempt.retired IS NULL OR NOT attempt.retired\n)\nSELECT subject_key AS \"subject_key?: String\",\n       occurrence_ms AS \"occurrence_ms!: i64\",\n       due_at_ms AS \"effective_due_ms!: i64\"\nFROM effective\nWHERE due_at_ms <= ?1\nORDER BY due_at_ms, subject_key\nLIMIT ?2;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "subject_key?: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "delivery_id"
+          }
+        }
+      },
+      {
+        "name": "occurrence_ms!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "effective_due_ms!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "0f63c439fe955f384ae26d3f49bf575549e9b2337a5d57c1a452a1ec7df78a62"
+}

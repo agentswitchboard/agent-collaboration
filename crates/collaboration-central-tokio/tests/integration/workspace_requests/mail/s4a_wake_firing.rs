@@ -17,7 +17,52 @@ use workspace_model::s4a_wake_wire::{
 #[path = "s4a_wake_firing/retry_and_isolation.rs"]
 mod retry_and_isolation;
 
+#[path = "s4a_wake_firing/handoff_gates.rs"]
+mod handoff_gates;
+
+#[path = "s4a_wake_firing/expiry_and_lifecycle.rs"]
+mod expiry_and_lifecycle;
+
 const FIVE_MINUTES: i64 = 300_000;
+
+/// The fixture machine's live link to Central, as a welcomed socket registers it; dropping it
+/// disconnects the Router.
+pub(super) async fn connect(fixture: &Fixture) -> collaboration_central_tokio::FixtureMachineLink {
+    let caller = fixture.fresh_caller(&fixture.caller).await;
+    collaboration_central_tokio::FixtureMachineLink::hold(&fixture.host, caller.connection())
+}
+
+/// The delivery's due-table entry: its effective due time, when it has one.
+pub(super) async fn delivery_due(central: &Runtime, delivery_id: &str) -> Vec<Vec<SqlValue>> {
+    rows(
+        central,
+        "SELECT effective_due_ms FROM engine_due_entries WHERE work_kind='s4a_wake_delivery' AND entry_role='item' AND subject_key=?",
+        vec![text(delivery_id)],
+    )
+    .await
+}
+
+/// How many wake offers Central queued for `wake_id`.
+pub(super) async fn offers(central: &Runtime, wake_id: &WakeId) -> i64 {
+    let found = rows(
+        central,
+        "SELECT COUNT(*) FROM mail_messages WHERE message_kind='wake' AND json_extract(body,'$.wakeId')=?",
+        vec![text(wake_id)],
+    )
+    .await;
+    number(&found[0][0])
+}
+
+/// The delivery machine's whole stored state.
+pub(super) async fn delivery_state(central: &Runtime, wake_id: &WakeId) -> Value {
+    let found = rows(
+        central,
+        "SELECT state_json FROM automation_wake_deliveries WHERE wake_id=?",
+        vec![text(wake_id)],
+    )
+    .await;
+    serde_json::from_str(&string(&found[0][0])).unwrap()
+}
 
 /// The second five-minute mark after `now`: a due time on the grid, safely in the future.
 pub(super) fn due_mark(now: Timestamp) -> Timestamp {
@@ -210,11 +255,12 @@ pub(super) async fn receipt(
 
 #[tokio::test]
 async fn a_fired_s4a_wake_reaches_the_router_and_its_hand_over_settles_the_delivery_accepted() {
-    // Arrange: a live target and a one-shot wake due at the next five-minute mark but one.
+    // Arrange: a live, connected target and a one-shot wake due at the next mark but one.
     let fixture = Fixture::new().await;
     let central = runtime(&fixture).await;
     let target = session(&fixture.caller);
     register_live(&central, &target, 1).await;
+    let _link = connect(&fixture).await;
     let due = due_mark(fixture.clock.utc_now());
     let wake_id = send_once(&central, &target, 1, due).await;
 
@@ -223,6 +269,13 @@ async fn a_fired_s4a_wake_reaches_the_router_and_its_hand_over_settles_the_deliv
     let fired = central.after_event().await.unwrap();
     let (delivery_id, dispatched, attempt, message) = delivery(&central, &wake_id).await;
     let queued = mail_state(&central, &message).await;
+    let body = rows(
+        &central,
+        "SELECT json_extract(body,'$.delivery') FROM mail_messages WHERE message_id=?",
+        vec![text(&message)],
+    )
+    .await;
+    let window_due = delivery_due(&central, &delivery_id).await;
     let custody = receipt(
         &fixture,
         &central,
@@ -231,6 +284,7 @@ async fn a_fired_s4a_wake_reaches_the_router_and_its_hand_over_settles_the_deliv
     )
     .await;
     let (_, held, ..) = delivery(&central, &wake_id).await;
+    let held_due = delivery_due(&central, &delivery_id).await;
     let completed_at = minutes(due, 1);
     let hand_over = receipt(
         &fixture,
@@ -240,15 +294,21 @@ async fn a_fired_s4a_wake_reaches_the_router_and_its_hand_over_settles_the_deliv
     )
     .await;
 
-    // Assert: one attempt in flight under a queued wake offer; custody alone settles nothing;
-    // the hand-over accepts the delivery and the wake sees it.
+    // Assert: one attempt in flight under a queued wake offer carrying the wake's mode and due
+    // at its window end; custody settles nothing but leaves no window to wait on; the
+    // hand-over accepts the delivery and the wake sees it.
     assert_eq!(fired.work.wakes_fired, 1);
     assert_eq!((dispatched.as_str(), attempt), ("dispatching", 1));
     assert_eq!(queued, [vec![text("wake"), text("queued"), SqlValue::Null]]);
+    assert_eq!(body, [vec![text("auto")]]);
+    let window = (due + chrono::Duration::hours(24)).timestamp_millis();
+    let window_due: Vec<i64> = window_due.iter().map(|row| number(&row[0])).collect();
+    assert_eq!(window_due, [window]);
     assert_eq!(
         (custody, held.as_str()),
         (MailReceiptSettlement::Applied, "dispatching")
     );
+    assert!(held_due.is_empty(), "{held_due:?}");
     assert_eq!(hand_over, MailReceiptSettlement::Applied);
     let (_, accepted, ..) = delivery(&central, &wake_id).await;
     assert_eq!(accepted, "accepted");
@@ -267,11 +327,12 @@ async fn a_fired_s4a_wake_reaches_the_router_and_its_hand_over_settles_the_deliv
 
 #[tokio::test]
 async fn an_expired_s4a_offer_leaves_the_delivery_uncertain_until_reconcile_and_discard() {
-    // Arrange: a fired wake whose offer the Router never answers.
+    // Arrange: a fired wake whose offer the connected Router never answers.
     let fixture = Fixture::new().await;
     let central = runtime(&fixture).await;
     let target = session(&fixture.caller);
     register_live(&central, &target, 1).await;
+    let _link = connect(&fixture).await;
     let due = due_mark(fixture.clock.utc_now());
     let wake_id = send_once(&central, &target, 2, due).await;
     fixture.set_utc(due).await;

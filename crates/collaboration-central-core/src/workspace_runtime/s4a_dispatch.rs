@@ -6,10 +6,12 @@ use central_engine_model::{DueRow, EngineTime};
 use fleet_contracts::EngineSubject;
 use fleet_engine::FleetEngine;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
-    /// Applies one due S4a row. Returns whether it was done, and whether Central's store is
-    /// down. A host that lends no S4a transactions cannot apply it.
+    /// Applies one due S4a row. Returns whether a wake fired an occurrence as a new delivery,
+    /// and whether Central's store is down. A host that lends no S4a transactions cannot
+    /// apply it.
     pub(super) async fn dispatch_due_s4a(
         &self,
         engine: &FleetEngine<'_, Self>,
@@ -34,13 +36,19 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             now,
             ids: self.execution.shared_ids(),
         };
-        engine
+        let fired = AtomicBool::new(false);
+        let (_, down) = engine
             .run_checked_due_machine_instance(
                 &subject,
-                transactions.apply_due(work),
+                async {
+                    let applied = transactions.apply_due(work).await?;
+                    fired.store(applied.fired, Ordering::Relaxed);
+                    Ok(applied.unit)
+                },
                 |rejected, now| transactions.charge_rejected_due(rejected, now),
             )
-            .await
+            .await;
+        (fired.load(Ordering::Relaxed), down)
     }
 
     /// Runs one S4a wake operation from an already proven caller through the host's loan and

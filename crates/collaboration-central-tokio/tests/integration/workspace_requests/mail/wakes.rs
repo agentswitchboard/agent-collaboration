@@ -172,9 +172,12 @@ async fn equal_wakes_fire_once_and_cancelled_or_missing_wakes_do_not_fire() {
             serde_json::from_str::<workspace_ids::SessionRef>(address).unwrap(),
             target
         );
+        // A timer wake names no delivery mode and no session guard.
         let workspace_model::central_mail::MessageBody::Wake {
             wake_id,
             text: body,
+            delivery: None,
+            generation_guard: None,
         } = serde_json::from_str(body).unwrap()
         else {
             panic!("wrong wake body")

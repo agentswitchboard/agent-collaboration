@@ -74,8 +74,8 @@ mod s4a_wake_composition;
 #[cfg(feature = "test-support")]
 pub use s4a_wake_composition::S4aWakeCommand;
 pub use s4a_wake_composition::{
-    ExpiredWakeMail, RejectedS4aDue, S4aDueKind, S4aDueRollback, S4aDueWork, S4aWakeTransactions,
-    apply_receipt_with_wakes,
+    ExpiredWakeMail, RejectedS4aDue, S4aDueApplied, S4aDueKind, S4aDueRollback, S4aDueWork,
+    S4aWakeTransactions, apply_receipt_with_wakes,
 };
 mod workspace_drain;
 pub use workspace_drain::DrainResult;

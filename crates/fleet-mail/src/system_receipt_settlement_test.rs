@@ -31,6 +31,13 @@ fn system_receipt_files_fit_the_owning_schema() -> Result<(), Box<dyn std::error
         now
     );
     let _ = system_seen_query!(check_system_update, message, target, "delivered", now, now);
+    let held = HeldWakeRefusal {
+        message_id: message,
+        target,
+        reason: MessageRefusal::CannotSteer,
+        refused_at: now,
+    };
+    let _ = held_wake_refusal_query!(check_system_update, held, "cannotSteer".to_owned());
     Ok(())
 }
 

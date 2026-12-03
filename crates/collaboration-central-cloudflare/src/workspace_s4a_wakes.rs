@@ -1,24 +1,37 @@
 //! Lend this Central object's transaction to Core's S4a wake work.
 #[cfg(feature = "test-support")]
 use super::AlarmPolicy;
+use super::workspace_socket_attachment::socket_open;
 use super::{CentralStatements, SendFuture, statement_store};
 use central_storage::StoreFailure;
 use collaboration_central_core::{
-    ExpiredWakeMail, RejectedS4aDue, S4aDueWork, S4aWakeTransactions,
+    ExpiredWakeMail, RejectedS4aDue, S4aDueApplied, S4aDueWork, S4aWakeTransactions,
 };
-use fleet_engine::{CheckedDueFailure, CheckedDueUnit, FailureRecord};
+use fleet_engine::{CheckedDueFailure, FailureRecord};
 use futures_util::future::BoxFuture;
 use std::ops::ControlFlow;
+
+/// A Router is connected while one of its tagged machine sockets is still open.
+fn machine_connected(state: &worker::State, machine_id: &workspace_ids::MachineId) -> bool {
+    state
+        .get_websockets_with_tag(machine_id.as_str())
+        .iter()
+        .any(socket_open)
+}
 
 impl S4aWakeTransactions for CentralStatements {
     fn apply_due(
         &self,
         work: S4aDueWork,
-    ) -> BoxFuture<'_, Result<CheckedDueUnit<Box<RejectedS4aDue>>, CheckedDueFailure>> {
+    ) -> BoxFuture<'_, Result<S4aDueApplied, CheckedDueFailure>> {
+        let state = self.state.clone();
         Box::pin(SendFuture::new(async move {
             match statement_store::write_checked_due(&self.connection, async move |transaction| {
+                let connected =
+                    |machine: &workspace_ids::MachineId| machine_connected(&state, machine);
                 work.apply(
                     &mut statement_store::WorkerExecutorLender::from_storage_executor(transaction),
+                    &connected,
                 )
                 .await
             })
@@ -72,6 +85,10 @@ impl S4aWakeTransactions for CentralStatements {
                 ControlFlow::Break(failure) => Err(failure),
             }
         }))
+    }
+
+    fn is_machine_connected(&self, machine_id: &workspace_ids::MachineId) -> bool {
+        machine_connected(&self.state, machine_id)
     }
 
     #[cfg(feature = "test-support")]

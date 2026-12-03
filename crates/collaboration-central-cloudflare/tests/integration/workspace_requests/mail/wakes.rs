@@ -171,9 +171,12 @@ async fn actual_alarm_fires_simultaneous_wakes_once_and_excludes_cancelled() {
             serde_json::from_str::<workspace_ids::SessionRef>(address).unwrap(),
             target
         );
+        // A timer wake names no delivery mode and no session guard.
         let workspace_model::central_mail::MessageBody::Wake {
             wake_id,
             text: body,
+            delivery: None,
+            generation_guard: None,
         } = serde_json::from_str(body).unwrap()
         else {
             panic!("wrong wake body")

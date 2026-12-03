@@ -55,6 +55,8 @@ fn wake_record(clock: &ManualClock) -> MessageRecord {
         MessageBody::Wake {
             wake_id: WAKE_ID.parse().unwrap(),
             text: PostText::try_from("check the build".to_owned()).unwrap(),
+            delivery: None,
+            generation_guard: None,
         },
         clock,
     )

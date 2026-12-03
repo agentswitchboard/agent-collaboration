@@ -64,8 +64,8 @@ pub use s4a_wake_rules::{
     WakeAdmission, WakeSlotHolder, admit_timing, admit_wake,
 };
 pub use s4a_wake_service::{
-    FirstFireObservation, PlanWakeOffer, S4aDueResult, S4aWakeService, WakeMailOutcome,
-    WakeMailSettlement, WakeRefusalKind,
+    FirstFireObservation, HandoffPorts, MachineConnected, PlanWakeOffer, S4aDueResult,
+    S4aWakeService, WakeMailOutcome, WakeMailSettlement, WakeRefusalKind,
 };
 pub use s4a_wake_views::proven_caller;
 pub use stored_rows::WakeRow;

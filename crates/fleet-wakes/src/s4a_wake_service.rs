@@ -39,10 +39,17 @@ mod delivery_writes;
 #[path = "s4a_wake_service_engine.rs"]
 mod engine;
 
+#[path = "s4a_wake_service_engine_due.rs"]
+mod engine_due;
+
+#[path = "s4a_wake_service_handoff.rs"]
+mod handoff;
+
 #[path = "s4a_wake_service_settlement.rs"]
 mod settlement;
 
-pub use engine::{PlanWakeOffer, S4aDueResult};
+pub use engine::S4aDueResult;
+pub use handoff::{HandoffPorts, MachineConnected, PlanWakeOffer};
 pub use settlement::{WakeMailOutcome, WakeMailSettlement};
 
 /// Where a wake's first-fire wait stands now. A wait on a wake that is still active and has

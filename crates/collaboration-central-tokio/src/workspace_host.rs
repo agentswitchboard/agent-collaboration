@@ -282,7 +282,14 @@ impl TokioWorkspaceHost {
                 clock.clone(),
             )),
         )
-        .with_s4a_wake_transactions(Arc::new(NativeS4aWakeTransactions::new(storage.clone())));
+        .with_s4a_wake_transactions(Arc::new(NativeS4aWakeTransactions::new(
+            storage.clone(),
+            {
+                let registry = self.push_registry.clone();
+                let organization = organization.clone();
+                Arc::new(move |machine| registry.is_connected(&organization, machine))
+            },
+        )));
         let ending_transport = Arc::new(workspace_approval_delivery::NativeApprovalDelivery::new(
             self.push_registry.clone(),
             self.clock.clone(),

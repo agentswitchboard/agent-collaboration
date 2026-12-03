@@ -5,7 +5,7 @@
 //! attempt in flight under that very message moves: a delivery handed off again under a newer
 //! message is not found by the older one, and any other state is left as it is.
 use super::delivery_writes::{EXPIRED_24_HOURS, refusal_outcome};
-use super::engine::show_delivery;
+use super::engine_due::show_delivery;
 use super::{S4aWakeService, central_fault};
 use crate::s4a_delivery_machine::{DeliveryEvent, DeliveryState, WakeDeliveryMachine};
 use crate::s4a_delivery_store_rows::DeliveryRecord;
@@ -26,6 +26,9 @@ use workspace_model::central_mail::MessageRefusal;
 /// How a wake mail message settled in Central's mail store.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WakeMailOutcome {
+    /// The Router took the message into its inbox. The hand-off is still in flight, but the
+    /// offer no longer waits on Central's window.
+    Delivered,
     /// The Router completed the session's hand-over at `completed_at`.
     Seen { completed_at: EngineTime },
     /// The Router refused the message on the session's behalf.
@@ -42,6 +45,8 @@ pub enum WakeMailSettlement {
     NoDelivery,
     /// The delivery is no longer waiting on that message's outcome.
     Unchanged,
+    /// The Router holds the message: the delivery stays in flight, with nothing due.
+    Held,
     /// The delivery and its wake moved, with their due entries.
     Advanced,
 }
@@ -75,6 +80,12 @@ where
             return Ok(WakeMailSettlement::Unchanged);
         };
         let outcome = match outcome {
+            WakeMailOutcome::Delivered => {
+                self.repository
+                    .resync_delivery_due(&prior, context.now)
+                    .await?;
+                return Ok(WakeMailSettlement::Held);
+            }
             WakeMailOutcome::Seen { completed_at } => HandoffOutcome::Accepted {
                 receipt: HandoffReceipt {
                     message_id: message_id.clone(),
@@ -173,6 +184,20 @@ where
     ) -> Result<WakeRecord, StoreFailure> {
         let next = show_delivery(&wake.wake, &delivery.delivery, context)?;
         self.record_change(wake, next, kind, context, payload).await
+    }
+
+    /// Whether a delivery's current hand-off is still in flight under `message_id`: only then
+    /// may the Router's refusal of a message it already holds settle that hand-off.
+    pub async fn hand_off_in_flight(
+        &mut self,
+        message_id: &MessageId,
+    ) -> Result<bool, StoreFailure> {
+        Ok(self
+            .delivery_of_message(message_id)
+            .await?
+            .is_some_and(|(_, delivery)| {
+                matches!(delivery.delivery.state, DeliveryState::Dispatching { .. })
+            }))
     }
 
     /// The delivery whose current hand-off is `message_id`, with its wake.

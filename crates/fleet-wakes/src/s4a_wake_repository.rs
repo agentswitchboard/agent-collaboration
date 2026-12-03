@@ -130,7 +130,7 @@ where
         )
         .fetch_optional(self.tx.executor())
         .await
-        .map_err(|_| StoreFailure::Unavailable)?
+        .map_err(read_failure)?
         .map(StoredS4aWake::decode)
         .transpose()
     }
@@ -148,7 +148,7 @@ where
         )
         .fetch_all(self.tx.executor())
         .await
-        .map_err(|_| StoreFailure::Unavailable)?;
+        .map_err(read_failure)?;
         if rows.len() > 1 {
             return Err(corrupt("automation_wakes.target"));
         }
@@ -186,7 +186,7 @@ where
         )
         .fetch_all(self.tx.executor())
         .await
-        .map_err(|_| StoreFailure::Unavailable)?
+        .map_err(read_failure)?
         .into_iter()
         .map(StoredS4aWake::decode)
         .collect()
@@ -257,7 +257,7 @@ where
         )
         .fetch_optional(self.tx.executor())
         .await
-        .map_err(|_| StoreFailure::Unavailable)
+        .map_err(read_failure)
     }
 
     pub(crate) async fn deliveries(
@@ -277,7 +277,7 @@ where
         )
         .fetch_all(self.tx.executor())
         .await
-        .map_err(|_| StoreFailure::Unavailable)?
+        .map_err(read_failure)?
         .into_iter()
         .map(|row| row.decode(creator))
         .collect()
@@ -305,7 +305,8 @@ where
             columns.updated_at
         );
         require_one(inserted)?;
-        keep_delivery_due(self.tx, None, &record.delivery, record.updated_at).await
+        let window = self.offer_due(&record.delivery).await?;
+        keep_delivery_due(self.tx, None, &record.delivery, window, record.updated_at).await
     }
 
     /// Writes `next` over the delivery exactly as `prior` read it.
@@ -323,16 +324,19 @@ where
             columns.attempt_count,
             columns.next_retry_at,
             columns.state_json,
+            columns.covered_through_at,
             columns.updated_at,
             columns.delivery_id,
             before.state_json,
             before.updated_at
         );
         require_one(updated)?;
+        let window = self.offer_due(&next.delivery).await?;
         keep_delivery_due(
             self.tx,
             Some(&prior.delivery),
             &next.delivery,
+            window,
             next.updated_at,
         )
         .await
@@ -365,7 +369,7 @@ where
         )
         .fetch_optional(self.tx.executor())
         .await
-        .map_err(|_| StoreFailure::Unavailable)
+        .map_err(read_failure)
     }
 
     pub(crate) async fn insert_receipt(
@@ -398,7 +402,7 @@ where
         )
         .fetch_optional(self.tx.executor())
         .await
-        .map_err(|_| StoreFailure::Unavailable)?
+        .map_err(read_failure)?
         .map(|row| row.central_session_id))
     }
 
@@ -413,7 +417,7 @@ where
         )
         .fetch_optional(self.tx.executor())
         .await
-        .map_err(|_| StoreFailure::Unavailable)
+        .map_err(read_failure)
     }
 }
 
@@ -427,6 +431,19 @@ pub(crate) fn evidence_time(stored: &str, column: &str) -> Result<EngineTime, St
     time(stored, column)
 }
 
+/// A read the store could not hand back as the row's declared types is a damaged row, charged to
+/// its own subject; any other read failure is the store being unavailable.
+pub(crate) fn read_failure(error: sqlx_core::Error) -> StoreFailure {
+    match error {
+        sqlx_core::Error::ColumnDecode { index, .. } => corrupt(&format!("s4a row {index}")),
+        sqlx_core::Error::ColumnNotFound(column) => corrupt(&format!("s4a row {column}")),
+        sqlx_core::Error::Decode(_) | sqlx_core::Error::TypeNotFound { .. } => {
+            corrupt("s4a row value")
+        }
+        _ => StoreFailure::Unavailable,
+    }
+}
+
 fn require_one(rows: u64) -> Result<(), StoreFailure> {
     if rows == 1 {
         Ok(())
@@ -437,3 +454,4 @@ fn require_one(rows: u64) -> Result<(), StoreFailure> {
 
 #[path = "s4a_wake_repository_engine.rs"]
 mod engine_rows;
+pub(crate) use engine_rows::OfferWindow;

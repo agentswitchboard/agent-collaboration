@@ -16,7 +16,7 @@ use crate::{
         delivery_window_ends_at, direct_deadline_occurrence, system_message_deadline,
     },
     system_receipt_settlement::{SystemReceiptKind, settle_system_receipt},
-    wake_mail_settlement::{AppliedReceipt, WakeMailSettled},
+    wake_mail_settlement::{AppliedReceipt, HeldWakeRefusal, WakeMailSettled},
 };
 use central_engine_model::{Context, Machine, TransitionError};
 use central_storage::{EngineAlarmPlan, StoreFailure};
@@ -247,15 +247,23 @@ where
     i64: Type<T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
-    let mut settled_wake = None;
-    let routed = route_receipt(tx, receipt, clock, ids, &mut settled_wake).await?;
+    let mut wake = WakeReport::default();
+    let routed = route_receipt(tx, receipt, clock, ids, &mut wake).await?;
     Ok(DirectWriteOutcome {
         outcome: AppliedReceipt {
             outcome: routed.outcome,
-            settled_wake,
+            settled_wake: wake.settled,
+            held_wake_refusal: wake.held_refusal,
         },
         alarm: routed.alarm,
     })
+}
+
+/// What a receipt on a wake mail message tells the composer that owns wake deliveries.
+#[derive(Default)]
+struct WakeReport {
+    settled: Option<WakeMailSettled>,
+    held_refusal: Option<HeldWakeRefusal>,
 }
 
 async fn route_receipt<T: CentralTransaction>(
@@ -263,7 +271,7 @@ async fn route_receipt<T: CentralTransaction>(
     receipt: RestoredMailReceipt,
     clock: &dyn Clock,
     ids: &dyn IdSource,
-    settled_wake: &mut Option<WakeMailSettled>,
+    wake: &mut WakeReport,
 ) -> Result<DirectWriteOutcome<ApplyReceipt>, DirectApplyFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
@@ -353,7 +361,8 @@ where
             let applied =
                 settle_system_receipt(tx, &message_id, &target, kind, receipt, applying_time)
                     .await?;
-            *settled_wake = applied.settled_wake;
+            wake.settled = applied.settled_wake;
+            wake.held_refusal = applied.held_wake_refusal;
             Ok(DirectWriteOutcome::without_alarm_recompute(applied.outcome))
         }
     }

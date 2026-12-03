@@ -1,5 +1,8 @@
 //! Fired wakes reach the target Mac over the real Workerd link (wakes/DEL-02).
 use super::fixture::Fixture;
+
+#[path = "s4a_wake_links.rs"]
+mod s4a_wake_links;
 use collaboration_central_conformance::{
     ConformanceResult as Result,
     wake_delivery_scenarios::{

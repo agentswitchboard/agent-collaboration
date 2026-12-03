@@ -1,10 +1,11 @@
 //! Keeps the Engine due table in step with every S4a wake and delivery write, in the same lent
 //! transaction. A wake is due at its machine's next due time: its next occurrence, or its end
-//! when that comes first, and a paused wake at its end. A delivery is due only while its single
-//! retry waits. A row with nothing due has no entry. When the due time moves, the attempt
+//! when that comes first, and a paused wake at its end. A delivery is due while its single
+//! retry waits, and while its hand-off waits under a queued offer, at that offer's window end.
+//! A row with nothing due has no entry. When the due time moves, the attempt
 //! history kept for the old time is cleared, so a failure charged to one occurrence never delays
 //! the next.
-use crate::s4a_delivery_machine::{WakeDelivery, WakeDeliveryMachine};
+use crate::s4a_delivery_machine::{DeliveryState, WakeDelivery, WakeDeliveryMachine};
 use crate::s4a_wake_machine::WakeMachine;
 use crate::s4a_wake_model::TrackedWake;
 use central_engine_model::{EngineTime, InstanceKey, Machine};
@@ -58,12 +59,34 @@ where
     .await
 }
 
+/// When a delivery is due: its single retry while it waits for one, and the end of its queued
+/// wake offer's window while a hand-off is in flight under an offer still queued, so a delivery
+/// whose offer expired unanswered is found again even when the step after the expiry never
+/// ran. `offer_window` is that window, read from the mail owner's row; a delivery the Router
+/// holds, or one with no queued offer, has nothing due.
+pub(crate) fn delivery_due(
+    delivery: &WakeDelivery,
+    offer_window: Option<EngineTime>,
+) -> Option<EngineTime> {
+    match delivery.state {
+        DeliveryState::Dispatching { .. } => offer_window,
+        DeliveryState::Pending { .. }
+        | DeliveryState::Retryable { .. }
+        | DeliveryState::Accepted { .. }
+        | DeliveryState::Failed { .. }
+        | DeliveryState::Retired { .. }
+        | DeliveryState::Uncertain { .. }
+        | DeliveryState::Discarded { .. } => WakeDeliveryMachine::next_due(delivery),
+    }
+}
+
 /// Publish or remove `next`'s entry after a delivery write. `prior` is the delivery as it was
-/// read, or `None` for a new delivery.
+/// read, or `None` for a new delivery; `next_offer_window` is `next`'s queued offer window.
 pub(crate) async fn keep_delivery_due<T: CentralTransaction>(
     transaction: &mut T,
     prior: Option<&WakeDelivery>,
     next: &WakeDelivery,
+    next_offer_window: Option<EngineTime>,
     changed_at: EngineTime,
 ) -> Result<(), StoreFailure>
 where
@@ -76,7 +99,7 @@ where
         transaction,
         s4a_delivery_due_key(&next.delivery_id),
         prior.map(WakeDeliveryMachine::next_due),
-        WakeDeliveryMachine::next_due(next),
+        delivery_due(next, next_offer_window),
         changed_at,
     )
     .await

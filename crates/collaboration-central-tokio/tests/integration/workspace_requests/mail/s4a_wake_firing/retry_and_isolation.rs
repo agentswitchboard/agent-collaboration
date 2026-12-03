@@ -1,34 +1,50 @@
-//! A retryable refusal retries once under a fresh offer and then retires, an earlier offer's
-//! late outcome is fenced, a paused wake finishes at its end, and a damaged S4a wake row is
-//! charged to its own attempt record without stopping any other wake.
+//! The Router holds a wake and then refuses it for its session: a retryable refusal retries
+//! once under a fresh offer and then retires, an earlier offer's late outcome is fenced, a
+//! session no Router owns fails the delivery, and a timer wake keeps its settled answer. A
+//! damaged S4a wake or delivery is charged to its own attempt record without stopping others.
 use super::*;
 use workspace_model::central_mail::{
     CentralMailAnswer, CentralMailOperation, CentralMailRequest, CentralMailResult, MessageRefusal,
     ReceiptResult,
 };
 
-fn cannot_steer() -> ReceiptKind {
-    ReceiptKind::Refused {
-        reason: MessageRefusal::CannotSteer,
-    }
+pub(super) fn refused(reason: MessageRefusal) -> ReceiptKind {
+    ReceiptKind::Refused { reason }
+}
+
+/// The Router takes the offer into its inbox, then refuses it for the session.
+pub(super) async fn hold_then_refuse(
+    fixture: &Fixture,
+    central: &Runtime,
+    message: &MessageId,
+    reason: MessageRefusal,
+) -> (MailReceiptSettlement, MailReceiptSettlement) {
+    let at = fixture.clock.utc_now();
+    let custody = receipt(
+        fixture,
+        central,
+        message,
+        ReceiptKind::Delivered { arrived_at: at },
+    )
+    .await;
+    let refusal = receipt(fixture, central, message, refused(reason)).await;
+    (custody, refusal)
 }
 
 #[tokio::test]
-async fn a_retryable_refusal_retries_once_under_a_new_offer_then_retires_with_the_first_fenced() {
-    // Arrange: attempt 1 is refused because the session cannot be steered now.
+async fn a_held_wake_refused_as_unsteerable_retries_once_under_a_new_offer_then_retires() {
+    // Arrange: attempt 1 is held by the Router, then refused: the session cannot be steered.
     let fixture = Fixture::new().await;
     let central = runtime(&fixture).await;
     let target = session(&fixture.caller);
     register_live(&central, &target, 1).await;
+    let _link = connect(&fixture).await;
     let due = due_mark(fixture.clock.utc_now());
     let wake_id = send_once(&central, &target, 10, due).await;
     fixture.set_utc(due).await;
     central.after_event().await.unwrap();
     let (delivery_id, _, _, first) = delivery(&central, &wake_id).await;
-    assert_eq!(
-        receipt(&fixture, &central, &first, cannot_steer()).await,
-        MailReceiptSettlement::Applied
-    );
+    let answered = hold_then_refuse(&fixture, &central, &first, MessageRefusal::CannotSteer).await;
     let retry_at = rows(
         &central,
         "SELECT state,next_retry_at FROM automation_wake_deliveries WHERE delivery_id=?",
@@ -36,7 +52,7 @@ async fn a_retryable_refusal_retries_once_under_a_new_offer_then_retires_with_th
     )
     .await;
 
-    // Act: the retry is due at the next five-minute mark; then both offers are answered.
+    // Act: the retry is due at the next five-minute mark; it is held and refused again.
     fixture.set_utc(minutes(due, 5)).await;
     central.after_event().await.unwrap();
     let (_, retried, attempt, second) = delivery(&central, &wake_id).await;
@@ -50,12 +66,18 @@ async fn a_retryable_refusal_retries_once_under_a_new_offer_then_retires_with_th
     )
     .await;
     let (_, after_late, ..) = delivery(&central, &wake_id).await;
-    let refused_again = receipt(&fixture, &central, &second, cannot_steer()).await;
+    let answered_again =
+        hold_then_refuse(&fixture, &central, &second, MessageRefusal::CannotSteer).await;
     fixture.set_utc(minutes(due, 10)).await;
     central.after_event().await.unwrap();
 
-    // Assert: one retry under its own message, the first message's outcome changes nothing,
-    // and a second retryable refusal retires the delivery with no third attempt.
+    // Assert: each refusal of a held wake settled its attempt; one retry under its own
+    // message; the first message's late outcome changes nothing; no third attempt.
+    let applied = (
+        MailReceiptSettlement::Applied,
+        MailReceiptSettlement::Applied,
+    );
+    assert_eq!((answered, answered_again), (applied, applied));
     let retry_mark = minutes(due, 5).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     assert_eq!(retry_at, [vec![text("retryable"), text(retry_mark)]]);
     assert_eq!((retried.as_str(), attempt), ("dispatching", 2));
@@ -65,83 +87,148 @@ async fn a_retryable_refusal_retries_once_under_a_new_offer_then_retires_with_th
         MailReceiptSettlement::Stop(ReceiptResult::AlreadySettled)
     );
     assert_eq!(after_late, "dispatching");
-    assert_eq!(refused_again, MailReceiptSettlement::Applied);
     let (_, retired, attempts, last) = delivery(&central, &wake_id).await;
-    assert_eq!((retired.as_str(), attempts, last), ("retired", 2, second));
-    let offers = rows(
-        &central,
-        "SELECT COUNT(*) FROM mail_messages WHERE message_kind='wake' AND json_extract(body,'$.wakeId')=?",
-        vec![text(&wake_id)],
-    )
-    .await;
-    assert_eq!(number(&offers[0][0]), 2, "never a third offer");
+    assert_eq!(
+        (retired.as_str(), attempts, last),
+        ("retired", 2, second.clone())
+    );
+    assert_eq!(
+        mail_state(&central, &second).await,
+        [vec![text("wake"), text("failed"), text("cannotSteer")]]
+    );
+    assert_eq!(offers(&central, &wake_id).await, 2, "never a third offer");
     fixture.host.close().await;
 }
 
 #[tokio::test]
-async fn a_paused_s4a_wake_reaching_its_end_finishes_on_its_time_limit_and_leaves_the_due_table() {
-    // Arrange: a repeating wake that ends at the third mark, paused at once.
+async fn a_held_wake_whose_session_is_unknown_fails_while_a_held_timer_wake_stays_settled() {
+    // Arrange: an S4a wake and a legacy timer wake for the same session, both held.
     let fixture = Fixture::new().await;
     let central = runtime(&fixture).await;
     let target = session(&fixture.caller);
     register_live(&central, &target, 1).await;
-    let ends = minutes(due_mark(fixture.clock.utc_now()), 10);
-    let created = command(
-        &central,
-        &target,
-        json!({
-            "kind": "send", "operationId": operation_id(20), "target": target,
-            "timing": {"kind": "interval", "seconds": 300}, "expiry": {"kind": "at", "at": ends},
-            "text": "check the build", "deliveryMode": "auto", "onExisting": "refuse",
-        }),
-    )
-    .await;
-    let WakeAnswer::Created { wake_id, .. } = created else {
-        panic!("expected a created wake, got {created:?}");
+    let _link = connect(&fixture).await;
+    let due = due_mark(fixture.clock.utc_now());
+    let wake_id = send_once(&central, &target, 11, due).await;
+    let caller = fixture.fresh_caller(&fixture.caller).await;
+    let legacy = fixture
+        .host
+        .request_central(
+            &caller,
+            CentralMailRequest {
+                request_id: id(12),
+                operation: CentralMailOperation::SetWake {
+                    target: target.clone(),
+                    due_at: due,
+                    text: "legacy".to_owned().try_into().unwrap(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    let CentralMailResult::Done(CentralMailAnswer::WakeSet {
+        wake_id: legacy, ..
+    }) = legacy
+    else {
+        panic!("legacy wake refused: {legacy:?}");
     };
-    let _ = command(
+    fixture.set_utc(due).await;
+    central.after_event().await.unwrap();
+    let (_, _, _, message) = delivery(&central, &wake_id).await;
+    let timer_offer = rows(
         &central,
-        &target,
-        json!({"kind": "pause", "operationId": operation_id(21), "wakeId": wake_id}),
+        "SELECT message_id FROM mail_messages WHERE message_kind='wake' AND json_extract(body,'$.wakeId')=?",
+        vec![text(&legacy)],
     )
     .await;
+    let timer_offer: MessageId = string(&timer_offer[0][0]).parse().unwrap();
 
     // Act
-    fixture.set_utc(ends).await;
-    central.after_event().await.unwrap();
-
-    // Assert
-    let ended = rows(
+    let s4a = hold_then_refuse(&fixture, &central, &message, MessageRefusal::UnknownSession).await;
+    let timer = hold_then_refuse(
+        &fixture,
         &central,
-        "SELECT state,finished_reason,(SELECT COUNT(*) FROM engine_due_entries WHERE work_kind='s4a_wake' AND subject_key=wake_id) FROM automation_wakes WHERE wake_id=?",
-        vec![text(&wake_id)],
+        &timer_offer,
+        MessageRefusal::UnknownSession,
     )
     .await;
-    assert_eq!(string(&ended[0][0]), "finished");
-    assert_eq!(string(&ended[0][1]), "timeLimit");
-    assert_eq!(number(&ended[0][2]), 0, "a finished wake has nothing due");
+
+    // Assert: the S4a hand-off failed for good; the timer wake's held message is untouched.
+    assert_eq!(
+        s4a,
+        (
+            MailReceiptSettlement::Applied,
+            MailReceiptSettlement::Applied
+        )
+    );
+    assert_eq!(
+        delivery_state(&central, &wake_id).await,
+        json!({"state": "failed", "reason": "sessionGone"})
+    );
+    assert_eq!(
+        timer,
+        (
+            MailReceiptSettlement::Applied,
+            MailReceiptSettlement::Stop(ReceiptResult::AlreadySettled)
+        )
+    );
+    assert_eq!(
+        mail_state(&central, &timer_offer).await,
+        [vec![text("wake"), text("delivered"), SqlValue::Null]]
+    );
     fixture.host.close().await;
 }
 
+/// Sessions `number` on the fixture machine, each registered live.
+async fn sessions(central: &Runtime, target: &SessionRef, names: &[&str]) -> Vec<SessionRef> {
+    let mut found = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let session = SessionRef {
+            machine_id: target.machine_id.clone(),
+            session_id: (*name).parse().unwrap(),
+        };
+        register_live(central, &session, u32::try_from(index).unwrap() + 2).await;
+        found.push(session);
+    }
+    found
+}
+
+/// The S4a attempt records and any source record, by subject.
+async fn attempt_records(central: &Runtime) -> Vec<Vec<SqlValue>> {
+    rows(
+        central,
+        "SELECT machine_kind,subject_key FROM engine_work_attempts WHERE machine_kind IN ('s4a_wake','s4a_wake_delivery','engine_source') ORDER BY machine_kind,subject_key",
+        vec![],
+    )
+    .await
+}
+
 #[tokio::test]
-async fn a_damaged_s4a_wake_charges_only_its_own_attempt_and_never_stops_other_wakes() {
-    // Arrange: a healthy S4a wake, a damaged one and a legacy timer wake, all due together.
+async fn damaged_s4a_wakes_and_due_rows_charge_only_their_own_subjects() {
+    // Arrange: a healthy wake, a wake with damaged timing, a wake whose due row's time cannot
+    // be read, a wake with a value of the wrong stored type, and a legacy timer wake.
     let fixture = Fixture::new().await;
     let central = runtime(&fixture).await;
     let target = session(&fixture.caller);
-    let other = SessionRef {
-        machine_id: target.machine_id.clone(),
-        session_id: "other-session".parse().unwrap(),
-    };
     register_live(&central, &target, 1).await;
-    register_live(&central, &other, 2).await;
+    let _link = connect(&fixture).await;
+    let others = sessions(&central, &target, &["damaged", "unreadable", "mistyped"]).await;
     let due = due_mark(fixture.clock.utc_now());
     let healthy = send_once(&central, &target, 30, due).await;
-    let damaged = send_once(&central, &other, 31, due).await;
+    let damaged = send_once(&central, &others[0], 31, due).await;
+    let unreadable = send_once(&central, &others[1], 32, due).await;
+    let mistyped = send_once(&central, &others[2], 33, due).await;
     raw(
         &central,
         "UPDATE automation_wakes SET timing_rule='{\"kind\":\"damaged\"}' WHERE wake_id=?",
         vec![text(&damaged)],
+    )
+    .await;
+    raw(&central, "UPDATE engine_due_entries SET occurrence_ms=9223372036855 WHERE work_kind='s4a_wake' AND subject_key=?", vec![text(&unreadable)]).await;
+    raw(
+        &central,
+        "UPDATE automation_wakes SET text=CAST('wake' AS BLOB) WHERE wake_id=?",
+        vec![text(&mistyped)],
     )
     .await;
     let caller = fixture.fresh_caller(&fixture.caller).await;
@@ -150,7 +237,7 @@ async fn a_damaged_s4a_wake_charges_only_its_own_attempt_and_never_stops_other_w
         .request_central(
             &caller,
             CentralMailRequest {
-                request_id: id(32),
+                request_id: id(34),
                 operation: CentralMailOperation::SetWake {
                     target: target.clone(),
                     due_at: due,
@@ -169,26 +256,23 @@ async fn a_damaged_s4a_wake_charges_only_its_own_attempt_and_never_stops_other_w
 
     // Act
     fixture.set_utc(due).await;
-    central.after_event().await.unwrap();
+    let fired = central.after_event().await.unwrap();
 
-    // Assert: the healthy S4a wake and the legacy wake fired; the damaged wake fired nothing
-    // and its failure is charged to its own `s4a_wake` attempt record alone.
+    // Assert: the healthy S4a wake and the legacy wake fired; each damaged wake fired nothing
+    // and is charged to its own `s4a_wake` record; the source carries nothing.
     let (_, state, ..) = delivery(&central, &healthy).await;
     assert_eq!(state, "dispatching");
-    let damaged_deliveries = rows(
-        &central,
-        "SELECT COUNT(*) FROM automation_wake_deliveries WHERE wake_id=?",
-        vec![text(&damaged)],
-    )
-    .await;
-    assert_eq!(number(&damaged_deliveries[0][0]), 0);
-    let attempts = rows(
-        &central,
-        "SELECT subject_key,state FROM engine_work_attempts WHERE machine_kind IN ('s4a_wake','engine_source') ORDER BY subject_key",
-        vec![],
-    )
-    .await;
-    assert_eq!(attempts, [vec![text(&damaged), text("failing")]]);
+    assert_eq!(fired.work.wakes_fired, 2);
+    for wake in [&damaged, &unreadable, &mistyped] {
+        assert_eq!(offers(&central, wake).await, 0);
+    }
+    let mut expected = vec![
+        vec![text("s4a_wake"), text(&damaged)],
+        vec![text("s4a_wake"), text(&unreadable)],
+        vec![text("s4a_wake"), text(&mistyped)],
+    ];
+    expected.sort_by_key(|row| string(&row[1]));
+    assert_eq!(attempt_records(&central).await, expected);
     let legacy_done = rows(
         &central,
         "SELECT state FROM automation_wakes WHERE wake_id=?",
@@ -196,5 +280,46 @@ async fn a_damaged_s4a_wake_charges_only_its_own_attempt_and_never_stops_other_w
     )
     .await;
     assert_eq!(legacy_done, [vec![text("done")]]);
+    fixture.host.close().await;
+}
+
+#[tokio::test]
+async fn a_damaged_s4a_delivery_charges_only_its_own_record_while_its_neighbour_retries() {
+    // Arrange: two wakes whose attempt 1 was refused, both retrying at the next mark; one
+    // delivery row is damaged.
+    let fixture = Fixture::new().await;
+    let central = runtime(&fixture).await;
+    let target = session(&fixture.caller);
+    register_live(&central, &target, 1).await;
+    let _link = connect(&fixture).await;
+    let others = sessions(&central, &target, &["neighbour"]).await;
+    let due = due_mark(fixture.clock.utc_now());
+    let healthy = send_once(&central, &target, 40, due).await;
+    let broken = send_once(&central, &others[0], 41, due).await;
+    fixture.set_utc(due).await;
+    central.after_event().await.unwrap();
+    for wake in [&healthy, &broken] {
+        let (_, _, _, message) = delivery(&central, wake).await;
+        let refusal = refused(MessageRefusal::CannotSteer);
+        assert_eq!(
+            receipt(&fixture, &central, &message, refusal).await,
+            MailReceiptSettlement::Applied
+        );
+    }
+    let (broken_delivery, ..) = delivery(&central, &broken).await;
+    raw(&central, "UPDATE automation_wake_deliveries SET state_json='{\"state\":\"invented\"}' WHERE delivery_id=?", vec![text(&broken_delivery)]).await;
+
+    // Act
+    fixture.set_utc(minutes(due, 5)).await;
+    central.after_event().await.unwrap();
+
+    // Assert
+    let (_, retried, attempt, _) = delivery(&central, &healthy).await;
+    assert_eq!((retried.as_str(), attempt), ("dispatching", 2));
+    assert_eq!(offers(&central, &broken).await, 1);
+    assert_eq!(
+        attempt_records(&central).await,
+        [vec![text("s4a_wake_delivery"), text(&broken_delivery)]]
+    );
     fixture.host.close().await;
 }

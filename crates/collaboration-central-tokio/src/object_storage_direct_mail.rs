@@ -4,9 +4,9 @@ use super::{
     NativeTransaction, ObjectStorage, StoreFailure,
 };
 use collaboration_central_core::{
-    ExpiredWakeMail, RejectedS4aDue, S4aDueWork, S4aWakeTransactions,
+    ExpiredWakeMail, RejectedS4aDue, S4aDueApplied, S4aDueWork, S4aWakeTransactions,
 };
-use fleet_engine::{CheckedDueFailure, CheckedDueUnit, FailureRecord};
+use fleet_engine::{CheckedDueFailure, FailureRecord};
 use fleet_mail::{
     AdmittedDirectSend, AppliedDirectStatus, ApplyMark, ApplyReceipt, DirectMark,
     DirectMessageStore, DirectOffer, DirectOfferLookup, DirectReadFailure, DirectSendLookup,
@@ -172,15 +172,19 @@ impl DirectMessageStore for NativeDirectMessageStore {
     }
 }
 
+/// Whether this process holds a live link to an organization's Router.
+pub(crate) type MachineLinkProbe = Arc<dyn Fn(&workspace_ids::MachineId) -> bool + Send + Sync>;
+
 /// Lends the stock SQLite transaction to Core's S4a wake work.
 pub struct NativeS4aWakeTransactions {
     storage: Arc<ObjectStorage>,
+    connected: MachineLinkProbe,
 }
 
 impl NativeS4aWakeTransactions {
     #[must_use]
-    pub fn new(storage: Arc<ObjectStorage>) -> Self {
-        Self { storage }
+    pub(crate) fn new(storage: Arc<ObjectStorage>, connected: MachineLinkProbe) -> Self {
+        Self { storage, connected }
     }
 }
 
@@ -188,12 +192,14 @@ impl S4aWakeTransactions for NativeS4aWakeTransactions {
     fn apply_due(
         &self,
         work: S4aDueWork,
-    ) -> BoxFuture<'_, Result<CheckedDueUnit<Box<RejectedS4aDue>>, CheckedDueFailure>> {
+    ) -> BoxFuture<'_, Result<S4aDueApplied, CheckedDueFailure>> {
         Box::pin(async move {
+            let connected = |machine: &workspace_ids::MachineId| self.is_machine_connected(machine);
             match self
                 .storage
                 .write_checked_due(async move |connection| {
-                    work.apply(&mut NativeTransaction(connection)).await
+                    work.apply(&mut NativeTransaction(connection), &connected)
+                        .await
                 })
                 .await?
             {
@@ -241,6 +247,10 @@ impl S4aWakeTransactions for NativeS4aWakeTransactions {
                 ControlFlow::Break(failure) => Err(failure),
             }
         })
+    }
+
+    fn is_machine_connected(&self, machine_id: &workspace_ids::MachineId) -> bool {
+        (self.connected)(machine_id)
     }
 
     #[cfg(feature = "test-support")]

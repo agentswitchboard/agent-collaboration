@@ -212,6 +212,12 @@ pub enum MessageBody {
     Wake {
         wake_id: WakeId,
         text: PostText,
+        /// How an S4a wake's message enters its session; a timer wake names none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivery: Option<MessageDelivery>,
+        /// The session incarnation an S4a wake was made for; a timer wake names none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation_guard: Option<workspace_ids::CentralSessionId>,
     },
     Automation {
         automation_id: AutomationId,

@@ -15,6 +15,8 @@ async fn queue_wakes(central: &Central, fixture: &Fixture, messages: &[&workspac
         let body = MessageBody::Wake {
             wake_id: id(981103),
             text: "check the build".to_owned().try_into().unwrap(),
+            delivery: None,
+            generation_guard: None,
         };
         raw(central,
             "INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,delivery_window_ends_at) VALUES (?,?,?,?,?,?,?,?,?,?)",

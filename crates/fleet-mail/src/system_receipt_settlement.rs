@@ -4,7 +4,7 @@ use crate::{
     direct_store_port::ApplyReceipt,
     mail_write_failure::{DirectApplyFailure, require_one_affected_row},
     message_deadline::EXPIRED_24_HOURS,
-    wake_mail_settlement::{AppliedReceipt, SettledWakeOutcome, WakeMailSettled},
+    wake_mail_settlement::{AppliedReceipt, HeldWakeRefusal, SettledWakeOutcome, WakeMailSettled},
 };
 use central_engine_model::supported_time;
 use central_storage::StoreFailure;
@@ -284,6 +284,7 @@ where
             retired_recipient: None,
         },
         settled_wake,
+        held_wake_refusal: None,
     };
     macro_rules! bind_system_settlement_read {
         ($file:literal, $($arg:expr),+ $(,)?) => {
@@ -325,6 +326,23 @@ where
             completed_at,
         })));
     }
+    // A wake the Router holds may still be refused for its session. The mail owner cannot
+    // know whether a delivery still waits on that hand-off, so it names the refusal and writes
+    // nothing; the composer that owns wake deliveries decides.
+    if let (SystemSettlement::Delivered, SystemSettlement::Refused(reason), true) =
+        (settlement, incoming, kind.records_hand_over())
+    {
+        return Ok(AppliedReceipt {
+            outcome: ApplyReceipt::Stop(ReceiptResult::AlreadySettled),
+            settled_wake: None,
+            held_wake_refusal: Some(HeldWakeRefusal {
+                message_id: message.clone(),
+                target: target.clone(),
+                reason,
+                refused_at: now,
+            }),
+        });
+    }
     if settlement != SystemSettlement::Queued {
         return Ok(ApplyReceipt::Stop(if settlement == incoming {
             ReceiptResult::Recorded
@@ -351,6 +369,7 @@ where
         return Ok(AppliedReceipt {
             outcome: ApplyReceipt::Stop(ReceiptResult::AlreadySettled),
             settled_wake: settled_wake(SettledWakeOutcome::Expired),
+            held_wake_refusal: None,
         });
     }
     let written = match seen_at {
@@ -388,9 +407,53 @@ where
         (None, SystemSettlement::Refused(reason)) => {
             settled_wake(SettledWakeOutcome::Refused(reason))
         }
-        // Inbox custody is not the session's hand-over: the delivery stays in flight.
-        (None, _) => None,
+        // Inbox custody is not the session's hand-over: the delivery stays in flight, but its
+        // offer no longer waits on Central's window.
+        (None, SystemSettlement::Delivered) => settled_wake(SettledWakeOutcome::Delivered),
+        (None, SystemSettlement::Queued | SystemSettlement::Seen | SystemSettlement::Cancelled) => {
+            None
+        }
     }))
+}
+
+macro_rules! held_wake_refusal_query {
+    ($emit:ident,$refusal:expr,$reason:expr) => {
+        $emit!(
+            "src/queries/apply_held_wake_refusal.sql",
+            $reason,
+            format_utc_millis($refusal.refused_at),
+            $refusal.message_id.to_string(),
+            $refusal.target.to_string()
+        )
+    };
+}
+
+/// Applies the Router's refusal of a wake message it already holds, once the composer found
+/// the delivery whose hand-off waits on it: the message fails with that reason.
+pub async fn refuse_held_wake<T: CentralTransaction>(
+    transaction: &mut T,
+    refusal: &HeldWakeRefusal,
+) -> Result<ApplyReceipt, DirectApplyFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    macro_rules! bind_held_refusal {
+        ($file:literal, $($arg:expr),+ $(,)?) => {
+            query::<T::Database>(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $file)))$(.bind($arg))+
+        };
+    }
+    let reason = enum_text(refusal.reason)?;
+    let written = held_wake_refusal_query!(bind_held_refusal, refusal, reason)
+        .execute(transaction.executor())
+        .await?;
+    require_one_affected_row::<T>(written)?;
+    Ok(ApplyReceipt::Applied {
+        ready: None,
+        retired_recipient: None,
+    })
 }
 
 async fn retire_system_expiry<T: CentralTransaction>(

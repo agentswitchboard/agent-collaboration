@@ -432,3 +432,26 @@ async fn isolated_window_contribution_survives_a_null_drain_control() {
 async fn drain_contribution_survives_a_retired_window() {
     window_and_drain(AT, AT_5M, Some(DueKind::NoticeWindow)).await;
 }
+
+#[tokio::test]
+async fn an_s4a_source_backing_off_contributes_its_next_try_to_both_alarms() {
+    // Arrange: each S4a source failed its discovery and waits for its next try.
+    for kind in [DueKind::S4aWake, DueKind::S4aWakeDelivery] {
+        let mut connection = migrated().await;
+        sqlx::query("INSERT INTO engine_work_attempts VALUES ('019f0000-0000-7000-8000-000000000004','engine_source',?1,'failing',1,?2,'other_store_unavailable',NULL,?3,?3,NULL,?3,?3)")
+            .bind(kind.tag()).bind(AT_5M).bind(AT).execute(&mut connection).await.unwrap();
+        apply_due_table_change(
+            &mut LendingSqlite(&mut connection),
+            &DueTableChange::RefreshAttempt(DueEntryKey::SourceControl(kind)),
+            EngineTime::UNIX_EPOCH,
+        )
+        .await
+        .unwrap();
+
+        // Act
+        let report = differences(&mut connection).await;
+
+        // Assert: the reference alarm reads the source's next try, as the projection does.
+        assert!(report.is_empty(), "{kind:?}: {report:?}");
+    }
+}

@@ -33,4 +33,7 @@ pub use system_message_expiry::{
     ExpireAt, ExpiryRefusal, State as SystemExpiryState, SystemMessageExpiry,
 };
 pub use system_message_expiry_store::SystemMessageExpiryStore;
-pub use wake_mail_settlement::{AppliedReceipt, SettledWakeOutcome, WakeMailSettled};
+pub use system_receipt_settlement::refuse_held_wake;
+pub use wake_mail_settlement::{
+    AppliedReceipt, HeldWakeRefusal, SettledWakeOutcome, WakeMailSettled,
+};
