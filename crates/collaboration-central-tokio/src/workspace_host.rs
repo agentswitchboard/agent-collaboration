@@ -242,6 +242,22 @@ impl TokioWorkspaceHost {
         self
     }
 
+    /// Invoke `SessionService::list_sessions` (`SessionList`) on an organization's owning SQLite
+    /// transaction to prove Switchboard bot internal sessions never appear in machine session lists.
+    #[cfg(feature = "test-support")]
+    pub async fn list_registered_sessions_for_test(
+        &self,
+        organization: &OrganizationId,
+    ) -> Result<Vec<workspace_ids::CentralSessionId>, StoreFailure> {
+        let runtime = self.central(organization).await?;
+        let now_ms = runtime_primitives::Clock::now(self.clock.as_ref()).unix_millis();
+        runtime
+            .runtime()
+            .statement_host()
+            .list_registered_sessions_for_test(organization, now_ms)
+            .await
+    }
+
     pub async fn central(
         &self,
         organization: &OrganizationId,

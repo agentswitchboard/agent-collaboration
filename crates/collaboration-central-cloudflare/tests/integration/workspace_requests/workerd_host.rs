@@ -657,6 +657,12 @@ impl RemoteRuntime {
         self.apply_clock().await;
         self.control("switchboard-bot-command", &command).await?
     }
+    pub async fn list_registered_sessions(
+        &self,
+    ) -> Result<Vec<workspace_ids::CentralSessionId>, StoreFailure> {
+        self.apply_clock().await;
+        self.control("list-sessions", &()).await?
+    }
     pub async fn admit_switchboard_bot_workspace_access(
         &self,
         bot_id: &workspace_ids::SwitchboardBotId,

@@ -240,26 +240,23 @@ pub(crate) async fn admit_mail_delivery_held<Host: CentralStore, Stores: Workspa
 
     match &message.body {
         MessageBody::Direct { .. } => {
-            let sender_session =
-                resolve_direct_sender_session(execution, &message.sender, resolved_sender).await?;
-            let sender_ws = match sender_session {
-                Some(session) => store::read_session_home_workspace(host, &session).await?,
-                None => match &message.sender {
-                    MessageSender::Actor(actor_id) => {
-                        match bot_store::read_switchboard_bot_by_actor_id(host, actor_id).await? {
-                            Some(bot) => {
-                                if bot.state()
-                                    != workspace_model::switchboard_bot_wire::SwitchboardBotState::Active
-                                {
-                                    return Ok(false);
-                                }
-                                Some(bot.workspace_id().clone())
-                            }
-                            None => None,
-                        }
-                    }
-                    MessageSender::Central => None,
-                },
+            let sender_ws = if let MessageSender::Actor(actor_id) = &message.sender
+                && let Some(bot) =
+                    bot_store::read_switchboard_bot_by_actor_id(host, actor_id).await?
+            {
+                if bot.state() != workspace_model::switchboard_bot_wire::SwitchboardBotState::Active
+                {
+                    return Ok(false);
+                }
+                Some(bot.workspace_id().clone())
+            } else {
+                let sender_session =
+                    resolve_direct_sender_session(execution, &message.sender, resolved_sender)
+                        .await?;
+                match sender_session {
+                    Some(session) => store::read_session_home_workspace(host, &session).await?,
+                    None => None,
+                }
             };
             let (origin_workspace_id, recipient_workspace_id) = match (sender_ws, recipient_ws) {
                 (None, None) => return Ok(true),

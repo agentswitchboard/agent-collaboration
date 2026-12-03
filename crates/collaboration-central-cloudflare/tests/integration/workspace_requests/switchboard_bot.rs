@@ -284,6 +284,11 @@ async fn workerd_switchboard_bot_registration_session_isolation_replay_and_reope
         machine_sessions.rows,
         vec![vec![SqlValue::Integer(0.try_into().unwrap())]]
     );
+    let public_sessions = runtime.list_registered_sessions().await.unwrap();
+    assert!(
+        public_sessions.is_empty(),
+        "public SessionList must return 0 Switchboard bot internal sessions on Workerd, got {public_sessions:?}"
+    );
     let actor_kinds = runtime
         .read(Statement {
             sql: "SELECT actor_kind FROM actor_identities WHERE actor_id = ?1",
@@ -381,12 +386,18 @@ async fn workerd_switchboard_bot_registration_session_isolation_replay_and_reope
         })
         .await
         .unwrap();
-    assert!(matches!(
-        end_res,
-        SwitchboardBotResult::Done {
-            answer: SwitchboardBotAnswer::InternalSessionEnded { ref session, .. }
-        } if session.state() == BotInternalSessionState::Ended
-    ));
+    let SwitchboardBotResult::Done {
+        answer:
+            SwitchboardBotAnswer::InternalSessionEnded {
+                session: ref ended_session,
+                ..
+            },
+    } = end_res
+    else {
+        panic!("expected InternalSessionEnded, got {end_res:?}");
+    };
+    assert_eq!(ended_session.state(), BotInternalSessionState::Ended);
+    let ended_session = (**ended_session).clone();
     assert_eq!(
         runtime
             .execute_switchboard_bot(SwitchboardBotCommand {
@@ -545,6 +556,32 @@ async fn workerd_switchboard_bot_registration_session_isolation_replay_and_reope
     );
     assert_eq!(approvals[0].workspace_id(), &ws1);
     assert_eq!(approvals[0].machine_id(), None);
+    let listed_sessions = runtime2
+        .execute_switchboard_bot(SwitchboardBotCommand {
+            caller: owner.clone(),
+            operation: SwitchboardBotOperation::ListInternalSessions {
+                bot_id: bot1_id.clone(),
+                limit: CollaborationPageLimit::default(),
+                after_bot_session_id: None,
+            },
+        })
+        .await
+        .unwrap();
+    let SwitchboardBotResult::Done {
+        answer: SwitchboardBotAnswer::InternalSessionsListed { sessions, .. },
+    } = listed_sessions
+    else {
+        panic!("expected InternalSessionsListed, got {listed_sessions:?}");
+    };
+    assert_eq!(sessions, vec![ended_session]);
+    assert!(
+        runtime2
+            .list_registered_sessions()
+            .await
+            .unwrap()
+            .is_empty(),
+        "public SessionList must stay empty after persistent DO reopen"
+    );
 
     // 12. Corrupt stored rows -> StoreFailure::Corrupt across actor_kind, harness_kind, bot_state, origin_kind, machine_id!
     let exec_sql = |sql: &'static str, args: Vec<SqlValue>| {

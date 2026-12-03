@@ -30,6 +30,13 @@ pub enum ApprovalRelayFault {
         close_socket: usize,
         refuse_socket: usize,
     },
+    /// Central's answer to a Switchboard-bot call on `close_socket` is dropped and the socket
+    /// closes with the reconnect code; then the replayed call on `refuse_socket` is refused with
+    /// `LinkCallRefusal::NotPermitted`.
+    CloseForReconnectThenRefuseSwitchboardBotNotPermitted {
+        close_socket: usize,
+        refuse_socket: usize,
+    },
 }
 
 /// Whether `text` is Central's answer to an allowance or collaboration change that the
@@ -67,6 +74,15 @@ pub(super) fn closes_after_allowance_reply(
             *result,
             TypedCallResult::Answered {
                 reply: CentralCallReply::WorkspaceCollaboration(_)
+            }
+        ),
+        Some(ApprovalRelayFault::CloseForReconnectThenRefuseSwitchboardBotNotPermitted {
+            close_socket,
+            ..
+        }) if close_socket == socket => matches!(
+            *result,
+            TypedCallResult::Answered {
+                reply: CentralCallReply::SwitchboardBot(_)
             }
         ),
         _ => false,
@@ -143,6 +159,38 @@ pub(super) fn approval_reply_with_fault(
         });
         return Some(encode_text(&frame, FrameDirection::ToRouter).unwrap());
     }
+    if let ApprovalRelayFault::CloseForReconnectThenRefuseSwitchboardBotNotPermitted {
+        refuse_socket,
+        ..
+    } = requested
+    {
+        if socket != refuse_socket {
+            return Some(text);
+        }
+        let Ok(LinkFrame::Data(DataFrame::CentralCallReply {
+            correlation_id,
+            result,
+        })) = decode_text(&text, FrameDirection::ToRouter)
+        else {
+            return Some(text);
+        };
+        if !matches!(
+            *result,
+            TypedCallResult::Answered {
+                reply: CentralCallReply::SwitchboardBot(_)
+            }
+        ) {
+            return Some(text);
+        }
+        *fault = None;
+        let frame = LinkFrame::Data(DataFrame::CentralCallReply {
+            correlation_id,
+            result: Box::new(TypedCallResult::Refused {
+                reason: LinkCallRefusal::NotPermitted,
+            }),
+        });
+        return Some(encode_text(&frame, FrameDirection::ToRouter).unwrap());
+    }
     let Ok(LinkFrame::Data(DataFrame::CentralCallReply {
         correlation_id,
         result,
@@ -166,7 +214,8 @@ pub(super) fn approval_reply_with_fault(
     match requested {
         ApprovalRelayFault::RepeatListCursor
         | ApprovalRelayFault::CloseForReconnectAfterAllowanceOnSocket { .. }
-        | ApprovalRelayFault::CloseForReconnectThenRefuseCollaborationNotPermitted { .. } => {
+        | ApprovalRelayFault::CloseForReconnectThenRefuseCollaborationNotPermitted { .. }
+        | ApprovalRelayFault::CloseForReconnectThenRefuseSwitchboardBotNotPermitted { .. } => {
             *fault = Some(requested);
             Some(text)
         }

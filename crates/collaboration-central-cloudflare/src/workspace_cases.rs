@@ -333,6 +333,38 @@ pub(super) async fn control(
                 request.json().await?;
             Response::from_json(&runtime.execute_switchboard_bot(command).await)
         }
+        "/test/list-sessions" => {
+            use fleet_runtime_ports::Clock as _;
+            struct ListSessionsTxError(central_storage::StoreFailure);
+            impl From<sqlx_core::Error> for ListSessionsTxError {
+                fn from(_: sqlx_core::Error) -> Self {
+                    Self(central_storage::StoreFailure::Unavailable)
+                }
+            }
+            let now_ms = object.clock.now().unix_millis();
+            let org = organization.clone();
+            let result: std::result::Result<
+                Vec<workspace_ids::CentralSessionId>,
+                central_storage::StoreFailure,
+            > = object
+                .connection
+                .transaction(move |transaction| async move {
+                    let mut loan = central_link_call_composition::OrganizationLoan::verify(
+                        statement_store::WorkerExecutorLender::from_storage_executor(&transaction),
+                        &org,
+                    )
+                    .await
+                    .map_err(|_| ListSessionsTxError(central_storage::StoreFailure::Unavailable))?;
+                    central_link_call_composition::list_organization_sessions_for_test(
+                        &mut loan, &org, now_ms,
+                    )
+                    .await
+                    .map_err(ListSessionsTxError)
+                })
+                .await
+                .map_err(|error| error.0);
+            Response::from_json(&result)
+        }
         "/test/switchboard-bot-boundary" => {
             #[derive(Deserialize)]
             #[serde(

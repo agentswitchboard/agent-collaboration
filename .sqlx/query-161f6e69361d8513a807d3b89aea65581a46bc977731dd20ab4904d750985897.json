@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT ai.actor_kind FROM actor_switchboard_bots b JOIN actor_identities ai ON ai.actor_id = b.bot_id WHERE b.bot_id = ?1\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "actor_kind",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_identities",
+            "name": "actor_kind"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "161f6e69361d8513a807d3b89aea65581a46bc977731dd20ab4904d750985897"
+}

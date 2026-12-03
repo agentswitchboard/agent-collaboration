@@ -366,3 +366,129 @@ async fn cli_bot_lifecycle_over_real_central_person_websocket() {
     drop(client);
     fixture.close().await;
 }
+
+#[tokio::test]
+async fn unanswered_bot_write_then_replay_not_permitted_prints_request_id_and_recovers_with_flag() {
+    use central_person_link_client::test_support::fixture_signin::ApprovalRelayFault;
+
+    let fixture = RealCentralFixture::start(|_| {}).await;
+    let mut client = fixture.client();
+    let ws_res = client
+        .create_workspace(
+            WorkspaceCreateName::try_from("Bot Unknown Home".to_owned()).unwrap(),
+            WorkspaceCreateDescription::try_from("Bot home ws".to_owned()).unwrap(),
+        )
+        .await
+        .unwrap();
+    let CreateOrganizationWorkspaceResult::Created { workspace } = ws_res else {
+        panic!("expected workspace created: {ws_res:?}");
+    };
+    let ws_id = workspace.workspace_id.to_string();
+
+    // Socket 1 closes after Central commits RegisterBot; socket 2 refuses the replay with NotPermitted.
+    fixture.script_relay_fault(
+        ApprovalRelayFault::CloseForReconnectThenRefuseSwitchboardBotNotPermitted {
+            close_socket: 1,
+            refuse_socket: 2,
+        },
+    );
+
+    let clock = ManualClock::new(chrono::DateTime::from_timestamp(1_861_920_300, 0).unwrap());
+    let mut out = Vec::new();
+    let exit = run(
+        parse(&[
+            "bot",
+            "register",
+            "--workspace-id",
+            &ws_id,
+            "--name",
+            "Uncertain Bot",
+            "--harness",
+            "pi_durable",
+            "--json",
+        ]),
+        &mut client,
+        &clock,
+        &mut out,
+    )
+    .await
+    .unwrap();
+    assert_eq!(exit, BotExit::Unknown);
+    assert_eq!(exit.code(), 6);
+    let report: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(report["kind"], "possiblyApplied");
+    let generated_request_id: RequestId = report["requestId"].as_str().unwrap().parse().unwrap();
+
+    // Verify human text mode also returns BotExit::Unknown and surfaces `--request-id <id>`.
+    drop(client);
+    let mut client2 = fixture.client();
+    fixture.script_relay_fault(
+        ApprovalRelayFault::CloseForReconnectThenRefuseSwitchboardBotNotPermitted {
+            close_socket: 3,
+            refuse_socket: 4,
+        },
+    );
+    let mut text_out = Vec::new();
+    let text_exit = run(
+        parse(&[
+            "bot",
+            "register",
+            "--workspace-id",
+            &ws_id,
+            "--name",
+            "Uncertain Bot",
+            "--harness",
+            "pi_durable",
+            "--request-id",
+            generated_request_id.as_str(),
+        ]),
+        &mut client2,
+        &clock,
+        &mut text_out,
+    )
+    .await
+    .unwrap();
+    assert_eq!(text_exit, BotExit::Unknown);
+    let text = String::from_utf8(text_out).unwrap();
+    assert!(
+        text.contains(generated_request_id.as_str()),
+        "human output must include the retained request ID: {text}"
+    );
+    assert!(
+        text.contains(&format!("--request-id {generated_request_id}")),
+        "human output must include --request-id retry guidance: {text}"
+    );
+
+    // Retrying with the surfaced --request-id recovers the original committed Registered answer!
+    let mut retry_out = Vec::new();
+    let retry_exit = run(
+        parse(&[
+            "bot",
+            "register",
+            "--workspace-id",
+            &ws_id,
+            "--name",
+            "Uncertain Bot",
+            "--harness",
+            "pi_durable",
+            "--request-id",
+            generated_request_id.as_str(),
+            "--json",
+        ]),
+        &mut client2,
+        &clock,
+        &mut retry_out,
+    )
+    .await
+    .unwrap();
+    assert_eq!(retry_exit, BotExit::Done);
+    let recovered: Value = serde_json::from_slice(&retry_out).unwrap();
+    assert_eq!(recovered["kind"], "done");
+    assert_eq!(recovered["answer"]["kind"], "registered");
+    assert_eq!(recovered["answer"]["bot"]["workspaceId"], ws_id);
+    assert_eq!(recovered["answer"]["bot"]["displayName"], "Uncertain Bot");
+    assert_eq!(recovered["answer"]["bot"]["harnessKind"], "pi_durable");
+
+    drop(client2);
+    fixture.close().await;
+}

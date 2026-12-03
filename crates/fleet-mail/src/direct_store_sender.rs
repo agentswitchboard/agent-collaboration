@@ -20,10 +20,23 @@ struct StoredLabel {
     label: String,
 }
 
+#[derive(sqlx::FromRow)]
+struct StoredBotActorKind {
+    actor_kind: String,
+}
+
 macro_rules! actor_query {
     ($emit:ident, $actor:expr) => {
         $emit!(
             "src/queries/read_message_sender_session.sql",
+            $actor.to_string()
+        )
+    };
+}
+macro_rules! bot_actor_query {
+    ($emit:ident, $actor:expr) => {
+        $emit!(
+            "src/queries/read_message_sender_switchboard_bot.sql",
             $actor.to_string()
         )
     };
@@ -111,6 +124,21 @@ where
         }),
         None | Some(Identity::RouterComponent { .. }) => {
             if matches!(message.body, MessageBody::Direct { .. }) {
+                if let MessageSender::Actor(actor) = &message.sender {
+                    let bot_row: Option<StoredBotActorKind> =
+                        bot_actor_query!(bind_sender_lookup, actor)
+                            .fetch_optional(tx.executor())
+                            .await
+                            .map_err(|_| DirectReadFailure::Unavailable)?;
+                    if let Some(row) = bot_row {
+                        if row.actor_kind != "switchboard_bot" {
+                            return Err(DirectReadFailure::from_store(corrupt(
+                                "actor_identities.actor_kind",
+                            )));
+                        }
+                        return Ok(ResolvedSender::Central {});
+                    }
+                }
                 Err(DirectReadFailure::from_store(corrupt(
                     "mail_messages.sender",
                 )))

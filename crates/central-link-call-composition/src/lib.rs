@@ -18,6 +18,8 @@ mod composition_test_store;
 mod organization_dispatch;
 mod organization_loan;
 mod parent_session_dispatch;
+#[cfg(feature = "test-support")]
+mod session_list_fixture;
 mod wake_dispatch;
 
 pub use apply_failure::{
@@ -43,5 +45,7 @@ pub use organization_loan::{
 
 #[cfg(feature = "test-support")]
 pub use apply_failure::inject_registered_reply_fault;
+#[cfg(feature = "test-support")]
+pub use session_list_fixture::list_organization_sessions_for_test;
 
 pub use fleet_approvals::CommittedApprovalNotice;
