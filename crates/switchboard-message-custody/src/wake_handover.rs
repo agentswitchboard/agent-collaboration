@@ -11,10 +11,8 @@ use switchboard_machine_core_store::{
 };
 use tokio::sync::watch;
 use workspace_ids::{CentralSessionId, MessageId, SessionRef, WakeId};
-use workspace_model::{
-    PostText, Timestamp,
-    central_mail::{MessageDelivery, MessageRefusal},
-};
+pub use workspace_model::central_mail::{MessageDelivery, MessageRefusal};
+use workspace_model::{PostText, Timestamp};
 
 use crate::{
     custody_link::CustodyLink,

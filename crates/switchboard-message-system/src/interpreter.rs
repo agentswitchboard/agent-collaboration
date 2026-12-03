@@ -49,12 +49,13 @@ impl MessageRoots {
 }
 
 type ManagedNoticeForMachine = dyn Fn(&MachineId) -> Arc<dyn ManagedNoticePort> + Send + Sync;
+type WakeDeliveryForMachine = dyn Fn(&MachineId) -> Arc<dyn WakeDeliveryPort> + Send + Sync;
 
 /// The Host supplies operator events and a managed notice port factory.
 pub struct MessageSystemEvents {
     custody: Arc<dyn CustodyEventSink>,
     notice_for_machine: Option<Box<ManagedNoticeForMachine>>,
-    wake_delivery: Option<Arc<dyn WakeDeliveryPort>>,
+    wake_delivery: Option<Box<WakeDeliveryForMachine>>,
     #[cfg(all(feature = "test-support", debug_assertions))]
     pub(crate) status_publication_hold: Option<crate::status::StatusPublicationHold>,
 }
@@ -82,8 +83,16 @@ impl MessageSystemEvents {
 
     /// Install the Host's delivery port on each generation of the message unit.
     #[must_use]
-    pub fn with_wake_delivery_port(mut self, port: Arc<dyn WakeDeliveryPort>) -> Self {
-        self.wake_delivery = Some(port);
+    pub fn with_wake_delivery_port(self, port: Arc<dyn WakeDeliveryPort>) -> Self {
+        self.with_wake_delivery(move |_| port.clone())
+    }
+
+    #[must_use]
+    pub fn with_wake_delivery(
+        mut self,
+        wake_for_machine: impl Fn(&MachineId) -> Arc<dyn WakeDeliveryPort> + Send + Sync + 'static,
+    ) -> Self {
+        self.wake_delivery = Some(Box::new(wake_for_machine));
         self
     }
 }
@@ -479,7 +488,12 @@ impl Interpreter {
                 .notice_for_machine
                 .as_ref()
                 .map(|build| build(&opened.machine_id)),
-            wake_delivery: self.inputs.events.wake_delivery.clone(),
+            wake_delivery: self
+                .inputs
+                .events
+                .wake_delivery
+                .as_ref()
+                .map(|build| build(&opened.machine_id)),
             link_status: self.link_publication.clone(),
         })
     }

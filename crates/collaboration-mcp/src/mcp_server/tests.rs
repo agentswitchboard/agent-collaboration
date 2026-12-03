@@ -21,8 +21,14 @@ mod route_tests;
 #[path = "tests/catalog_tests.rs"]
 mod catalog_tests;
 
+#[path = "tests/conversation_catalog_tests.rs"]
+mod conversation_catalog_tests;
+
 #[path = "tests/schema_tests.rs"]
 mod schema_tests;
+
+#[path = "tests/wake_tool_schema_samples.rs"]
+mod wake_tool_schema_samples;
 
 #[path = "tests/emitted_result_schema_tests.rs"]
 mod emitted_result_schema_tests;

@@ -9,7 +9,6 @@ const RETIRED_COMMAND_GROUPS: &[&str] = &[
     "operation",
     "run",
     "schedule",
-    "wake",
     "instruction",
     "board",
     "request-effects",
@@ -52,7 +51,7 @@ pub(crate) fn is_retired_command_group(group: &str) -> bool {
 /// After the active message and thread commands have been dispatched, refuses `arguments` when the first word
 /// of its first argument names a retired group, and
 /// returns the exit code. The first argument may hold the whole command as one quoted string
-/// (`"wake send --json"`); its words count as arguments, so `--help` and `--json` inside it are
+/// (`"schedule create --json"`); its words count as arguments, so `--help` and `--json` inside it are
 /// honoured. Returns `None` for every other command.
 #[must_use]
 pub fn refuse_retired_command_group(arguments: &[OsString]) -> Option<i32> {

@@ -456,6 +456,9 @@ pub(crate) fn read_manifest(directory: &Path) -> Result<ServiceManifest, ClientE
 #[path = "collaboration_client_link_calls.rs"]
 mod link_calls;
 
+#[path = "collaboration_client_wake_calls.rs"]
+mod wake_calls;
+
 #[cfg(test)]
 mod tests {
     use super::CollaborationClient;

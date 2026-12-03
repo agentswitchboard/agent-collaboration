@@ -50,20 +50,15 @@ impl ExternalProviderSupervisor {
         clippy::result_large_err,
         reason = "Preserves the existing steer refusal."
     )]
-    pub(super) async fn submit_owned_notice(
+    pub(super) async fn submit_on_observed_run(
         &self,
         request: ProviderPromptContentsRequest,
         run: NoticeRun,
-        take: NoticeWriterTake,
+        take: Option<NoticeWriterTake>,
     ) -> Result<crate::session_owner_calls::InputAcceptance, super::ConversationOperationFailure>
     {
-        self.submit_owner_delivery_with_notice(
-            request,
-            DeliveryAdmission::Notice(run),
-            None,
-            Some(take),
-        )
-        .await
+        self.submit_owner_delivery_with_notice(request, DeliveryAdmission::Notice(run), None, take)
+            .await
     }
 
     #[expect(
@@ -352,6 +347,7 @@ impl ExternalProviderSupervisor {
                 DeliveryAdmission::Requested(MessageDelivery::Steer),
                 SessionTurn::Running { turn },
             ) => turn,
+            (DeliveryAdmission::Notice(_), _) if notice.is_none() => TurnId(id),
             _ => TurnId(Uuid::now_v7()),
         };
         let input_id = request.input_id.clone();

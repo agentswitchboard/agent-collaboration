@@ -1,7 +1,6 @@
 //! Argument rejection is machine-readable before service discovery or native dispatch.
 
-/// The groups whose carried commands reach Central-backed tools; their other commands stay
-/// retired, and their own help lists the carried ones.
+/// Groups with active Central-backed tools and retired legacy subcommands.
 const LINK_GROUPS: [&str; 12] = [
     "thread",
     "project",
@@ -17,9 +16,7 @@ const LINK_GROUPS: [&str; 12] = [
     "reference",
 ];
 
-/// Retired command groups paired with an argument they once accepted.
-const RETIRED_GROUP_COMMANDS: [[&str; 2]; 36] = [
-    ["wake", "send"],
+const RETIRED_GROUP_COMMANDS: [[&str; 2]; 35] = [
     ["schedule", "create"],
     ["instruction", "show"],
     ["run", "show"],
@@ -68,7 +65,6 @@ fn retired_command_groups_answer_not_available_in_json_and_never_reach_the_picke
             .output()
             .expect("CLI executes");
         assert_eq!(output.status.code(), Some(2), "{group} {leaf}");
-        // The session picker never answers JSON; this one decodes or the command fell through.
         let value: serde_json::Value =
             serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
                 panic!(
@@ -120,7 +116,6 @@ fn a_retired_command_passed_as_one_argument_refuses_and_never_reaches_the_picker
     let service = tempfile::tempdir().expect("empty service directory");
     for [group, leaf] in RETIRED_GROUP_COMMANDS {
         let quoted = format!("{group} {leaf}");
-        // Plain output for the quoted command alone.
         let plain = std::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
             .arg(&quoted)
             .arg("--service-directory")

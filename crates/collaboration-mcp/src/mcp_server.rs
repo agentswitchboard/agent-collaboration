@@ -54,6 +54,7 @@ mod result_converters;
 mod schema_binding;
 mod session_tools;
 mod tool_output_contract;
+mod wake_tools;
 use application_tool_results::{
     application_result, call_abandoned_at_shutdown, caller_cancelled, operation_failure_result,
     success_result, typed_failure_result,
@@ -126,6 +127,7 @@ fn endpoint_tool_router(endpoint: McpEndpoint) -> ToolRouter<CollaborationMcpSer
         McpEndpoint::Coordination => {
             CollaborationMcpServer::message_tool_router()
                 + CollaborationMcpServer::notice_tool_router()
+                + CollaborationMcpServer::wake_tool_router()
         }
         McpEndpoint::Workspace => CollaborationMcpServer::link_tool_router(),
     }
