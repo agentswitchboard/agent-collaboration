@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO workspace_shared_threads (\n    host_workspace_id, thread_id, invited_workspace_id,\n    collaboration_id, invited_by_person_id, invited_at,\n    created_at, updated_at\n) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "1bd83ee889290258eac5468056742cc68a45a47ccbeae029b614a26fd1a16c7c"
+}

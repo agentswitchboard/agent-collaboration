@@ -1,5 +1,6 @@
 mod approvals;
 mod arguments;
+mod collaborations;
 mod machines;
 mod person_connection;
 #[cfg(test)]
@@ -11,6 +12,7 @@ mod workspace_directory;
 pub use approvals::ApprovalExit;
 pub(crate) use arguments::CentralCommand;
 use collaboration_central_tokio::TokioWorkspaceServer;
+pub use collaborations::CollaborationExit;
 pub use machines::MachineAllowanceExit;
 use std::{io::Write, sync::Arc};
 pub use workspace_directory::WorkspaceCreateExit;
@@ -62,6 +64,8 @@ pub enum CentralCommandError {
     WorkspaceOutcome(WorkspaceCreateExit),
     #[error("{0}")]
     MachineAllowanceOutcome(MachineAllowanceExit),
+    #[error("{0}")]
+    CollaborationOutcome(CollaborationExit),
 }
 
 impl CentralCommandError {
@@ -137,6 +141,15 @@ pub(crate) async fn run_central_command(
             .await?;
             if status != ApprovalExit::Success {
                 return Err(CentralCommandError::ApprovalOutcome(status));
+            }
+        }
+        CentralCommand::Collaboration(command) => {
+            let target = command.fleet().resolve_target()?;
+            let clock = Arc::new(router_clock::SystemRuntimeClock::new());
+            let mut client = person_connection::build_person_client(&target, clock.clone()).await?;
+            let status = collaborations::run(command, &mut client, clock.as_ref(), stdout).await?;
+            if status != CollaborationExit::Done {
+                return Err(CentralCommandError::CollaborationOutcome(status));
             }
         }
         CentralCommand::Serve(arguments) => {

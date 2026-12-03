@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::marker::PhantomData;
-use workspace_ids::WorkspaceId;
+use workspace_ids::{ThreadId, WorkspaceId};
 
 /// Deserialize strictly from a Serde map (JSON object), rejecting positional arrays and scalars.
 pub(super) fn deserialize_map_only<'de, D, T>(
@@ -332,5 +332,38 @@ impl JsonSchema for CollaborationPageLimit {
             "maximum": MAX_COLLABORATION_PAGE_LIMIT,
             "default": DEFAULT_COLLABORATION_PAGE_LIMIT
         })
+    }
+}
+
+/// Composite keyset cursor for lossless `ListSharedThreads` pagination, matching
+/// the exact `(thread_id, host_workspace_id, invited_workspace_id)` sort order.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SharedThreadCursor {
+    pub thread_id: ThreadId,
+    pub host_workspace_id: WorkspaceId,
+    pub invited_workspace_id: WorkspaceId,
+}
+
+impl<'de> Deserialize<'de> for SharedThreadCursor {
+    fn deserialize<Input: serde::Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
+        #[derive(Deserialize)]
+        #[serde(
+            remote = "SharedThreadCursor",
+            rename_all = "camelCase",
+            deny_unknown_fields
+        )]
+        struct Raw {
+            thread_id: ThreadId,
+            host_workspace_id: WorkspaceId,
+            invited_workspace_id: WorkspaceId,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(transparent)]
+        struct Wrapper(#[serde(with = "Raw")] SharedThreadCursor);
+
+        let wrapped: Wrapper = deserialize_map_only(input, "a shared thread cursor object")?;
+        Ok(wrapped.0)
     }
 }

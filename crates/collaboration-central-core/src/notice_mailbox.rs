@@ -3,9 +3,9 @@ use central_storage::{GuardedStatement, StoreFailure};
 use fleet_contracts::MailDeliveryReady;
 use fleet_runtime::FleetRuntime;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
-use workspace_ids::SessionRef;
+use workspace_ids::{SessionRef, ThreadId};
 use workspace_model::{
-    Timestamp, WorkspaceId,
+    ItemRef, Timestamp, WorkspaceId,
     central_mail::{NoticeItem, NoticeSource},
 };
 
@@ -16,6 +16,23 @@ pub(crate) struct NoticeMailbox<'runtime, Host: CentralStore, Stores: WorkspaceS
 impl<Host: CentralStore, Stores: WorkspaceStores> fleet_notices::NoticeMailbox
     for NoticeMailbox<'_, Host, Stores>
 {
+    async fn admit_notice_recipient_held<'a>(
+        &'a self,
+        source_workspace: &'a WorkspaceId,
+        target: &'a SessionRef,
+        thread_id: Option<&'a ThreadId>,
+        item: &'a ItemRef,
+    ) -> Result<bool, StoreFailure> {
+        crate::workspace_collaboration_checkpoints::admit_notice_recipient_held(
+            self.0,
+            source_workspace,
+            target,
+            thread_id,
+            item,
+        )
+        .await
+    }
+
     async fn plan_cancel_queued_notices_held<'a>(
         &'a self,
         workspace: &'a WorkspaceId,

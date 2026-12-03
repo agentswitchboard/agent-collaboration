@@ -45,6 +45,15 @@ pub use machine_connection_admission::{
 };
 mod workspace_caller;
 pub use workspace_caller::WorkspaceCaller;
+mod workspace_collaboration_checkpoints;
+mod workspace_collaboration_requests;
+mod workspace_collaboration_store;
+#[cfg(feature = "test-support")]
+pub const LIST_SHARED_THREADS_BY_INVITED_SQL: &str =
+    workspace_collaboration_store::LIST_SHARED_THREADS_BY_INVITED_SQL;
+#[cfg(feature = "test-support")]
+pub const LIST_SHARED_THREADS_BY_INVITED_AFTER_SQL: &str =
+    workspace_collaboration_store::LIST_SHARED_THREADS_BY_INVITED_AFTER_SQL;
 mod workspace_runtime;
 #[cfg(feature = "test-support")]
 pub use machine_login_test_control::{MachineLoginControl, machine_login_control};

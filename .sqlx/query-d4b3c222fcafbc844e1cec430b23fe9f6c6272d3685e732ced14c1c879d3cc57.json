@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE workspace_collaborations\nSET state = ?1,\n    accepted_by_workspace_id = ?2,\n    accepted_by_person_id = ?3,\n    accepted_at = ?4,\n    revoked_by_workspace_id = ?5,\n    revoked_by_person_id = ?6,\n    revoked_at = ?7,\n    updated_at = ?8\nWHERE collaboration_id = ?9 AND state = ?10\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": []
+  },
+  "hash": "d4b3c222fcafbc844e1cec430b23fe9f6c6272d3685e732ced14c1c879d3cc57"
+}

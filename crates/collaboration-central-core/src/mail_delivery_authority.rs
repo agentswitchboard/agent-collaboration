@@ -128,16 +128,45 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             return Ok(WelcomeDeliveryPage::AuthorityLapsed(refusal.close));
         }
         let now = self.execution.now()?;
-        let page = self
-            .direct_messages
-            .read_offer_page(fleet_mail::OfferPageLookup {
-                recipient: attachment.machine_id().clone(),
-                after: cursor.cloned(),
-                now,
-            })
-            .await
-            .map_err(StoreFailure::from)?;
-        Ok(WelcomeDeliveryPage::Ready(page))
+        let mut after = cursor.cloned();
+        let mut admitted = Vec::new();
+        loop {
+            let page = self
+                .direct_messages
+                .read_offer_page(fleet_mail::OfferPageLookup {
+                    recipient: attachment.machine_id().clone(),
+                    after: after.clone(),
+                    now,
+                })
+                .await
+                .map_err(StoreFailure::from)?;
+            let raw_len = page.len();
+            let last_cursor = page
+                .last()
+                .map(fleet_contracts::mail_link::WindowedDelivery::cursor);
+            for delivery in page {
+                if crate::workspace_collaboration_checkpoints::admit_mail_delivery_held(
+                    &self.execution,
+                    &delivery.message,
+                    None,
+                )
+                .await?
+                {
+                    admitted.push(delivery);
+                    if admitted.len() == fleet_contracts::mail_link::WELCOME_PAGE_SIZE {
+                        return Ok(WelcomeDeliveryPage::Ready(admitted));
+                    }
+                }
+            }
+            if raw_len < fleet_contracts::mail_link::WELCOME_PAGE_SIZE {
+                break;
+            }
+            let Some(next_cursor) = last_cursor else {
+                break;
+            };
+            after = Some(next_cursor);
+        }
+        Ok(WelcomeDeliveryPage::Ready(admitted))
     }
 
     /// Prepare the exact bytes, then claim the direct row. The caller owns this
@@ -276,6 +305,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .map_err(StoreFailure::from)?;
         Ok(match offer {
             Some(offer) => {
+                if !crate::workspace_collaboration_checkpoints::admit_mail_delivery_held(
+                    &self.execution,
+                    &offer.message,
+                    Some(&offer.sender),
+                )
+                .await?
+                {
+                    return Ok(WindowedDeliveryDecision::Ineligible);
+                }
                 WindowedDeliveryDecision::Ready(fleet_contracts::mail_link::ResolvedMailDelivery {
                     message: Box::new(offer.message),
                     sender: offer.sender,

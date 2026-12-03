@@ -17,7 +17,7 @@ pub use answers::{
 pub use values::{
     CanonicalWorkspacePair, CanonicalWorkspacePairParts, CollaborationPageLimit, CollaborationSide,
     CollaborationWireValueError, DEFAULT_COLLABORATION_PAGE_LIMIT, MAX_COLLABORATION_PAGE_LIMIT,
-    WorkspaceCollaborationState, WorkspacePairError,
+    SharedThreadCursor, WorkspaceCollaborationState, WorkspacePairError,
 };
 pub use views::{
     CollaborationViewSeed, SharedThreadInvitationView, SharedThreadInvitationViewError,
@@ -160,7 +160,7 @@ pub enum WorkspaceCollaborationOperation {
         #[serde(default)]
         limit: CollaborationPageLimit,
         #[serde(default)]
-        after_thread_id: Option<ThreadId>,
+        after: Option<SharedThreadCursor>,
     },
 }
 
@@ -218,7 +218,7 @@ impl<'de> Deserialize<'de> for WorkspaceCollaborationOperation {
                 #[serde(default)]
                 limit: CollaborationPageLimit,
                 #[serde(default)]
-                after_thread_id: Option<ThreadId>,
+                after: Option<SharedThreadCursor>,
             },
         }
 

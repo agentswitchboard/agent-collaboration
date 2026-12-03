@@ -29,6 +29,7 @@ mod transport_contract;
 mod typed_call_holder;
 mod typed_call_write_state;
 mod typed_calls;
+mod workspace_collaboration;
 use central_link_client::{ClientAction, ClientEvent, LinkClient};
 use central_link_protocol::{DataFrame, LinkFrame, ReplyPayload, RequestPayload};
 use collaboration_central_conformance::{ConformanceResult as Result, signin_fixtures as signed};

@@ -89,7 +89,19 @@ pub async fn plan_workspace_notices_held<Host: CentralStore, Stores: WorkspaceSt
             );
         }
         for recipient in recipients {
-            if route_notice_actor(&access, &recipient).await?.is_none() {
+            let Some(target) = route_notice_actor(&access, &recipient).await? else {
+                plan.skipped_recipients += 1;
+                continue;
+            };
+            if !mailbox
+                .admit_notice_recipient_held(
+                    workspace,
+                    &target,
+                    change.thread_id.as_ref(),
+                    &change.item,
+                )
+                .await?
+            {
                 plan.skipped_recipients += 1;
                 continue;
             }

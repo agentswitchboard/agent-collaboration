@@ -30,7 +30,10 @@ use crate::{
     person_socket::{PersonSocket, encode_call, receive_event, send_call, upgrade},
 };
 
+mod collaboration_calls;
 mod machine_calls;
+
+pub use collaboration_calls::WorkspaceCollaborationOutcome;
 
 const CALL_BUDGET: Duration = Duration::from_secs(30);
 

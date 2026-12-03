@@ -639,6 +639,33 @@ impl RemoteRuntime {
         self.apply_clock().await;
         self.control("queue", session).await?
     }
+    pub async fn execute_workspace_collaboration(
+        &self,
+        command: workspace_model::workspace_collaboration_wire::WorkspaceCollaborationCommand,
+    ) -> Result<
+        workspace_model::workspace_collaboration_wire::WorkspaceCollaborationResult,
+        StoreFailure,
+    > {
+        self.apply_clock().await;
+        self.control("workspace-collaboration-command", &command)
+            .await?
+    }
+    pub async fn windowed_welcome_ids(
+        &self,
+        token: &str,
+    ) -> Result<Option<Vec<workspace_ids::MessageId>>, StoreFailure> {
+        self.apply_clock().await;
+        self.control("windowed-welcome-ids", &token).await?
+    }
+    pub async fn prepare_windowed_delivery_status(
+        &self,
+        token: &str,
+        message_id: &workspace_ids::MessageId,
+    ) -> Result<String, StoreFailure> {
+        self.apply_clock().await;
+        self.control("prepare-windowed-delivery", &(token, message_id))
+            .await?
+    }
     pub async fn after_event(&self) -> Result<AlarmResult, StoreFailure> {
         self.apply_clock().await;
         let _: bool = self
