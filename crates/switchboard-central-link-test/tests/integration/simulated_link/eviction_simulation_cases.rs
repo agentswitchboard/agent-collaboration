@@ -11,18 +11,19 @@ use central_link_client::{
     UntouchedCommand,
 };
 use central_link_protocol::{
-    CorrelationId, DataFrame, LinkFrame, ReceiptKind, ReceiptResult, RequestScope,
-    RequestStatusAnswer, RequestStatusQuery,
+    CorrelationId, DataFrame, LinkFrame, ReceiptResult, RequestScope, RequestStatusAnswer,
+    RequestStatusQuery,
 };
-use central_storage::SqlValue;
 use router_clock::{ClockInstant, RuntimeClock};
-use switchboard_message_custody::{
-    custody_status::CustodyRequestStatus, custody_task::CustodyTaskEvent,
-    receipt_delivery::ReceiptFrameOutcome,
-};
+use switchboard_message_custody::custody_status::CustodyRequestStatus;
 use tokio::task::JoinHandle;
-use workspace_ids::{MessageId, RequestId};
+use workspace_ids::MessageId;
 use workspace_model::central_mail::MessageStatus;
+
+#[path = "eviction_final_state.rs"]
+mod final_state;
+
+use final_state::{assert_one_receipt_confirmation, finish_and_assert_canonical_state};
 
 use crate::simulated_link::{
     CENTRAL, MAC, SimulatedLink,
@@ -394,98 +395,13 @@ async fn confirm_kept_receipt(case: &mut NetworkCustody, message: &MessageId) {
     }
     // Custody commits a confirmation and idles its receipt flight before it
     // reports `Confirmed`, and builds later receipt frames only from rows the
-    // inbox still owes; `assert_one_canonical_state` recounts at case end.
+    // inbox still owes; `finish_and_assert_canonical_state` recounts at case end.
     case.wait_for_confirmation(&[ReceiptResult::Recorded]).await;
-    assert_one_receipt_confirmation(case, message);
+    assert_one_receipt_confirmation(&case.link.network, message);
     assert!(matches!(
         case.central_status(message).await,
         MessageStatus::Delivered { .. }
     ));
-}
-
-/// Exactly one delivery receipt for `message` crossed the wire, and Central
-/// answered that frame's correlation exactly once, recording it.
-fn assert_one_receipt_confirmation(case: &NetworkCustody, message: &MessageId) {
-    let frames = case.link.network.frames();
-    let sent: Vec<(&CorrelationId, usize)> = frames
-        .iter()
-        .filter_map(|frame| match &frame.frame {
-            LinkFrame::Data(DataFrame::Receipts {
-                correlation_id,
-                receipts,
-            }) => receipts
-                .receipts()
-                .iter()
-                .position(|receipt| {
-                    &receipt.message_id == message
-                        && matches!(receipt.kind, ReceiptKind::Delivered { .. })
-                })
-                .map(|position| (correlation_id, position)),
-            _ => None,
-        })
-        .collect();
-    let [(correlation_id, position)] = sent.as_slice() else {
-        panic!("expected one delivery receipt for {message}, sent {sent:?}");
-    };
-    let answers: Vec<Option<&ReceiptResult>> = frames
-        .iter()
-        .filter_map(|frame| match &frame.frame {
-            LinkFrame::Data(DataFrame::ReceiptResults {
-                correlation_id: answered,
-                results,
-            }) if answered == *correlation_id => Some(results.get(*position)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        answers,
-        [Some(&ReceiptResult::Recorded)],
-        "the receipt for {message} must be confirmed exactly once"
-    );
-}
-
-/// Each request reached one canonical message, delivered once and confirmed
-/// once over the whole case, and the link still answers a live round trip.
-/// Every round consumed its own confirmation, so one still queued at the end
-/// of the case is a second confirmation. Every other event still queued is
-/// read too: a flush must have no issues, and a custody failure or operator
-/// event fails the case.
-async fn assert_one_canonical_state(case: &mut NetworkCustody, settled: &[(RequestId, MessageId)]) {
-    let mut unconsumed: Vec<_> = case.receipt_outcomes.drain(..).collect();
-    while let Ok(event) = case.events.try_recv() {
-        match event {
-            CustodyTaskEvent::Receipt(outcome) => unconsumed.push(outcome),
-            CustodyTaskEvent::Flush(report) => {
-                assert!(report.issues.is_empty(), "{:?}", report.issues);
-            }
-            failure @ (CustodyTaskEvent::Operator(_) | CustodyTaskEvent::Failed(_)) => {
-                panic!("custody reported a failure by the end of the case: {failure:?}");
-            }
-        }
-    }
-    assert!(
-        !unconsumed
-            .iter()
-            .any(|outcome| matches!(outcome, ReceiptFrameOutcome::Confirmed { .. })),
-        "a receipt was confirmed more than once: {unconsumed:?}"
-    );
-    for (request, message) in settled {
-        assert_eq!(
-            case.direct_message_rows(request).await,
-            [vec![SqlValue::Text(message.to_string())]],
-            "request {request} must reach exactly one message"
-        );
-        assert_one_receipt_confirmation(case, message);
-        assert!(matches!(
-            case.central_status(message).await,
-            MessageStatus::Delivered { .. }
-        ));
-    }
-    assert!(case.central_queued_messages().await.is_empty());
-    assert_eq!(
-        case.status(request_id(NEVER_SUBMITTED)).await,
-        CustodyRequestStatus::NotFound
-    );
 }
 
 #[test]
@@ -498,8 +414,7 @@ fn repeated_evictions_mid_call_and_mid_offer_settle_every_call_once() {
             let message = evict_mid_offer(&mut case, round).await;
             settled.push((request_id(round), message));
         }
-        assert_one_canonical_state(&mut case, &settled).await;
-        case.close().await;
+        finish_and_assert_canonical_state(case, &settled).await;
     });
 }
 
@@ -564,8 +479,7 @@ fn sixteen_seeded_partition_hold_and_eviction_schedules_converge_after_repair() 
                     };
                     settled.push((request_id(round), message));
                 }
-                assert_one_canonical_state(&mut case, &settled).await;
-                case.close().await;
+                finish_and_assert_canonical_state(case, &settled).await;
             },
         );
     }
