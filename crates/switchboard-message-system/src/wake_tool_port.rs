@@ -11,10 +11,12 @@ use central_link_protocol::{
 };
 use chrono::TimeDelta;
 use router_clock::{ClockInstant, RuntimeClock};
+pub use switchboard_coordination_ports::wake_tools::{
+    AdmittedLocalSession, WakeOperationFuture, WakeToolRefusal,
+};
 use switchboard_coordination_ports::wake_tools::{
-    AdmittedLocalSession, FirstFireAnswer, FirstFireCursor, FirstFireWait, LostAnswer,
-    MAX_FIRST_FIRE_WAITS_PER_ROUTER, WakeAnswer, WakeCoordinationPort, WakeOperation,
-    WakeOperationFuture, WakeToolRefusal,
+    FirstFireAnswer, FirstFireCursor, FirstFireWait, LostAnswer, MAX_FIRST_FIRE_WAITS_PER_ROUTER,
+    WakeAnswer, WakeCoordinationPort, WakeOperation,
 };
 use tokio::sync::Semaphore;
 use workspace_model::Timestamp;
@@ -51,8 +53,7 @@ pub trait LocalSessionProofProvider: Send + Sync {
     ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>>;
 }
 
-/// This Mac cannot present session proof until Lane 3 (`sessions/DEL-16`)
-/// persists `central_session_id` and `central_secret_sealed` in `provider_session_records`.
+/// Fixture control for a Mac that has no registered session proof.
 pub struct UnregisteredSessionProofProvider;
 
 impl LocalSessionProofProvider for UnregisteredSessionProofProvider {

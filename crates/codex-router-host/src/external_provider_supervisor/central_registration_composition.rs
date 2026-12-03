@@ -3,10 +3,14 @@
 use super::ExternalProviderSupervisor;
 use std::sync::Arc;
 use switchboard_session_registration::{
-    InvalidDefaultSessionWorkspace, ProviderSessionRegistration,
+    InvalidDefaultSessionWorkspace, ProviderSessionRegistration, WakeSessionProof,
 };
 
 impl ExternalProviderSupervisor {
+    pub(crate) fn wake_session_proof(&self) -> WakeSessionProof {
+        WakeSessionProof::new(Arc::downgrade(&self.inner.central_start_admission))
+    }
+
     /// Host composition calls this before serving its provider entry points.
     pub(crate) fn require_central_start_authority(
         &self,
