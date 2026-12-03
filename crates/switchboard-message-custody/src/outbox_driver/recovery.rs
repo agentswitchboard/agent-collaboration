@@ -119,33 +119,39 @@ pub(crate) async fn prepare_orphan_turn(
         .iter()
         .map(|claim| work.local_wake_at(claim.deadline_ms))
         .min();
-    let probe = if let Some(admitted) = ready
-        && let Some(claim) = live
+    let mut probe = None;
+    if let Some(admitted) = ready {
+        for claim in live
             .into_iter()
-            .find(|claim| !deferred.contains(&claim.key.request_id))
-        && let Ok(proof) = work.session_proof(&claim.caller).await
-    {
-        let query = RequestStatusQuery {
-            request_id: claim.key.request_id.clone(),
-            scope: match &claim.key.scope {
-                OutboxScope::Organization => RequestScope::Organization,
-                OutboxScope::Workspace(workspace) => RequestScope::Workspace(workspace.clone()),
-            },
-        };
-        let command = RequestStatusCommand {
-            connection: admitted.connection,
-            send_before: observed_at
-                .after(LINK_LANE_SETTLEMENT_LIMIT)
-                .min(work.local_wake_at(claim.deadline_ms)),
-            correlation_id: FreshCorrelationId::mint_at(now_ms).wire_id().clone(),
-            caller: claim.caller.clone(),
-            query,
-            session_proof: Some(proof),
-        };
-        Some(OrphanProbe { claim, command })
-    } else {
-        None
-    };
+            .filter(|claim| !deferred.contains(&claim.key.request_id))
+        {
+            let Ok(proof) = work.session_proof(&claim.caller).await else {
+                continue;
+            };
+            if !work.before_elapsed_fence(work.local_wake_at(claim.deadline_ms)) {
+                continue;
+            }
+            let query = RequestStatusQuery {
+                request_id: claim.key.request_id.clone(),
+                scope: match &claim.key.scope {
+                    OutboxScope::Organization => RequestScope::Organization,
+                    OutboxScope::Workspace(workspace) => RequestScope::Workspace(workspace.clone()),
+                },
+            };
+            let command = RequestStatusCommand {
+                connection: admitted.connection,
+                send_before: observed_at
+                    .after(LINK_LANE_SETTLEMENT_LIMIT)
+                    .min(work.local_wake_at(claim.deadline_ms)),
+                correlation_id: FreshCorrelationId::mint_at(now_ms).wire_id().clone(),
+                caller: claim.caller.clone(),
+                query,
+                session_proof: Some(proof),
+            };
+            probe = Some(OrphanProbe { claim, command });
+            break;
+        }
+    }
     Ok(OrphanTurn {
         report,
         next_deadline,

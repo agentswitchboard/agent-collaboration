@@ -46,6 +46,8 @@ const IMMEDIATE_COMMAND_WINDOW: Duration = Duration::from_secs(30);
 /// A failure produced while custody uses a ready link or its durable stores.
 #[derive(Debug, thiserror::Error)]
 pub enum CustodyLinkError {
+    #[error("the caller's local session binding could not be established")]
+    LocalSessionBinding(#[from] crate::session_proof::RequestSessionProofRefusal),
     #[error("the inbox handover could not complete its turn")]
     Handover(#[from] crate::handover::HandoverError),
     #[error("the custody task closed before giving an answer")]
@@ -317,6 +319,10 @@ impl CustodyLink {
         &mut self,
         caller: &Caller,
     ) -> Result<Vec<PendingWrite>, CustodyLinkError> {
+        self.outbox_driver
+            .work
+            .check_local_session_binding(caller)
+            .await?;
         let result = self
             .outbox_driver
             .work
@@ -332,6 +338,10 @@ impl CustodyLink {
         caller: &Caller,
         limit: u16,
     ) -> Result<Vec<OutgoingWrite>, CustodyLinkError> {
+        self.outbox_driver
+            .work
+            .check_local_session_binding(caller)
+            .await?;
         let result = self
             .outbox_driver
             .work
@@ -347,6 +357,10 @@ impl CustodyLink {
         caller: &Caller,
         request: &RequestId,
     ) -> Result<Option<StoredSenderOutcome>, CustodyLinkError> {
+        self.outbox_driver
+            .work
+            .check_local_session_binding(caller)
+            .await?;
         let result = self
             .outbox_driver
             .work

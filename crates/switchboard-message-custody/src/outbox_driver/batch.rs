@@ -146,7 +146,7 @@ pub struct OutboxDispatcher {
     in_flight: Option<ClaimedWriteBatch>,
     settling: LocalSettlements,
     selection_mark: Option<SyncTime>,
-    possibly_sent_on_mark: BTreeSet<RequestId>,
+    deferred_on_mark: BTreeSet<RequestId>,
 }
 
 impl OutboxDispatcher {
@@ -288,11 +288,11 @@ impl OutboxDispatcher {
         self.settling.retry(work, report).await;
         if self.selection_mark != Some(window.mark) {
             self.selection_mark = Some(window.mark);
-            self.possibly_sent_on_mark.clear();
+            self.deferred_on_mark.clear();
         }
         // Retrying a returned member in the same mark would starve later writes.
         let mut excluded = self.protected_request_ids();
-        excluded.extend(self.possibly_sent_on_mark.iter().cloned());
+        excluded.extend(self.deferred_on_mark.iter().cloned());
         excluded.extend(window.deferred_requests.iter().cloned());
         loop {
             match self
@@ -301,8 +301,9 @@ impl OutboxDispatcher {
             {
                 ClaimFrame::Prepared(ticket) => return Ok(Some(ticket)),
                 ClaimFrame::Finished => return Ok(None),
-                ClaimFrame::ExpiredPrefix => {
-                    excluded.extend(self.settling.protected_ids().cloned())
+                ClaimFrame::Continue => {
+                    excluded.extend(self.settling.protected_ids().cloned());
+                    excluded.extend(self.deferred_on_mark.iter().cloned());
                 }
             }
         }
@@ -343,60 +344,76 @@ impl OutboxDispatcher {
                 window.closes_at.min(work.write_deadline(write.sent_at)) == send_before
             })
             .count();
-        let batch =
-            match pack_wire_batch(work, claimed.writes.iter().take(eligible_count), now_ms).await {
-                Ok(requests) => {
-                    let count = requests.requests().len();
-                    let mut selected = Vec::with_capacity(count);
-                    for (index, write) in claimed.writes.into_iter().enumerate() {
-                        if index < count {
-                            selected.push(write);
-                        } else {
-                            self.settling
-                                .return_member(work, write, MemberReturn::NotTransmitted, report)
-                                .await;
-                        }
+        let packed = pack_wire_batch(
+            work,
+            claimed.writes.iter().take(eligible_count),
+            now_ms,
+            &mut self.deferred_on_mark,
+            report,
+        )
+        .await;
+        let batch = match packed {
+            Ok(Some(PackedFrame { requests, included })) => {
+                let mut selected = Vec::with_capacity(requests.requests().len());
+                for (index, write) in claimed.writes.into_iter().enumerate() {
+                    if included.contains(&index) {
+                        selected.push(write);
+                    } else {
+                        self.settling
+                            .return_member(work, write, MemberReturn::NotTransmitted, report)
+                            .await;
                     }
-                    if !work.before_elapsed_fence(send_before) {
-                        for write in selected {
-                            self.settling
-                                .return_member(work, write, MemberReturn::NotTransmitted, report)
-                                .await;
-                        }
-                        collect_due_writes(work, report).await;
-                        return Ok(if work.before_elapsed_fence(window.closes_at) {
-                            ClaimFrame::ExpiredPrefix
-                        } else {
-                            ClaimFrame::Finished
-                        });
-                    }
-                    let ticket = PreparedWriteBatch {
-                        command: WriteBatchCommand {
-                            connection: connection.clone(),
-                            send_before,
-                            requests,
-                        },
-                        token: fresh_correlation(now_ms),
-                    };
-                    self.in_flight = Some(ClaimedWriteBatch {
-                        ticket: ticket.clone(),
-                        writes: selected,
-                        ended_at_cutoff: BTreeSet::new(),
-                        cutoff_retries: BTreeMap::new(),
-                    });
-                    ClaimFrame::Prepared(ticket)
                 }
-                Err(error) => {
-                    report.issues.push(error);
-                    for write in claimed.writes {
+                if !work.before_elapsed_fence(send_before) {
+                    for write in selected {
                         self.settling
                             .return_member(work, write, MemberReturn::NotTransmitted, report)
                             .await;
                     }
                     collect_due_writes(work, report).await;
+                    return Ok(if work.before_elapsed_fence(window.closes_at) {
+                        ClaimFrame::Continue
+                    } else {
+                        ClaimFrame::Finished
+                    });
+                }
+                let ticket = PreparedWriteBatch {
+                    command: WriteBatchCommand {
+                        connection: connection.clone(),
+                        send_before,
+                        requests,
+                    },
+                    token: fresh_correlation(now_ms),
+                };
+                self.in_flight = Some(ClaimedWriteBatch {
+                    ticket: ticket.clone(),
+                    writes: selected,
+                    ended_at_cutoff: BTreeSet::new(),
+                    cutoff_retries: BTreeMap::new(),
+                });
+                ClaimFrame::Prepared(ticket)
+            }
+            result => {
+                let continue_mark = match result {
+                    Ok(_) => work.before_elapsed_fence(window.closes_at),
+                    Err(error) => {
+                        report.issues.push(error);
+                        false
+                    }
+                };
+                for write in claimed.writes {
+                    self.settling
+                        .return_member(work, write, MemberReturn::NotTransmitted, report)
+                        .await;
+                }
+                collect_due_writes(work, report).await;
+                if continue_mark {
+                    ClaimFrame::Continue
+                } else {
                     ClaimFrame::Finished
                 }
-            };
+            }
+        };
         Ok(batch)
     }
 
@@ -439,7 +456,7 @@ impl OutboxDispatcher {
                 collect_due_writes(work, &mut report).await;
             }
             WriteBatchDisposition::MemberResults(results) => {
-                self.possibly_sent_on_mark
+                self.deferred_on_mark
                     .extend(active.writes.iter().map(|write| write.request.clone()));
                 let requests = submitted.command.requests.requests();
                 let members = results.members();
@@ -503,22 +520,33 @@ impl OutboxDispatcher {
 
 enum ClaimFrame {
     Prepared(PreparedWriteBatch),
-    ExpiredPrefix,
+    Continue,
     Finished,
+}
+
+struct PackedFrame {
+    requests: LinkRequestBatch,
+    included: BTreeSet<usize>,
 }
 
 async fn pack_wire_batch<'write>(
     work: &mut OutboxWork,
     writes: impl Iterator<Item = &'write StoredOutboxWrite> + Send,
     now_ms: i64,
-) -> Result<LinkRequestBatch, BatchDispatchError> {
+    deferred: &mut BTreeSet<RequestId>,
+    report: &mut FlushReport,
+) -> Result<Option<PackedFrame>, BatchDispatchError> {
     let mut bytes = WRITE_BATCH_ENVELOPE_BYTES;
     let mut requests = Vec::new();
-    for write in writes {
+    let mut included = BTreeSet::new();
+    for (index, write) in writes.enumerate() {
         let proof = match work.session_proof(&write.caller).await {
             Ok(proof) => proof,
-            Err(error) if requests.is_empty() => return Err(error.into()),
-            Err(_) => break,
+            Err(error) => {
+                deferred.insert(write.request.clone());
+                report.issues.push(error.into());
+                continue;
+            }
         };
         let wire = request_for_write(&write.caller, &write.payload, write.sent_at, now_ms)?
             .with_session_proof(proof);
@@ -533,8 +561,15 @@ async fn pack_wire_batch<'write>(
         }
         bytes = next;
         requests.push(wire);
+        included.insert(index);
     }
-    Ok(LinkRequestBatch::new(requests)?)
+    if requests.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(PackedFrame {
+        requests: LinkRequestBatch::new(requests)?,
+        included,
+    }))
 }
 
 fn fresh_correlation(now_ms: i64) -> CorrelationId {

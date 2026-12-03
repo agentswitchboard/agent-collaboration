@@ -96,7 +96,14 @@ impl RequestSessionProofProvider for WakeSessionProof {
         address: &'call SessionRef,
     ) -> RequestSessionProofFuture<'call> {
         Box::pin(async move {
-            let proof = self
+            let slot = self
+                .0
+                .upgrade()
+                .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?;
+            let registrar = slot
+                .get()
+                .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?;
+            let proof = registrar
                 .proof_for_address(address)
                 .await
                 .map_err(|_| RequestSessionProofRefusal::TemporarilyUnavailable)?
