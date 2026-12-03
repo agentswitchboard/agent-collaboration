@@ -11,6 +11,7 @@ mod rule_results;
 pub mod s4a_wake_wire;
 pub mod s4b_schedule_wire;
 mod validated_values;
+pub mod workspace_collaboration_wire;
 pub use central_mail::NoticeCadence;
 pub use request_contract::*;
 
@@ -33,5 +34,5 @@ pub use workspace_ids::{
     ActorIdentityId, AreaId, BacklogItemId, ChangeId, DeliverableId, DeliverableRoleId,
     DependencyId, InitiativeId, IssueId, LinkId, MessageId, PersonId, PostId, ProjectId,
     ProjectRoleId, ReadMarkId, ReferenceId, RequestId, ThreadId, ThreadMemberId, WorkLogEntryId,
-    WorkLogTagId, WorkspaceId,
+    WorkLogTagId, WorkspaceCollaborationId, WorkspaceId,
 };

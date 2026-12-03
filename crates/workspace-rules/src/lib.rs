@@ -11,6 +11,8 @@ mod status_rules;
 mod thread_rules;
 mod work_log_entry_machine;
 mod work_log_rules;
+pub mod workspace_collaboration_checkpoints;
+pub mod workspace_collaboration_machine;
 mod workspace_directory_rules;
 
 pub use backlog_rules::*;
@@ -24,8 +26,18 @@ pub use statement_plans::{CallerKind, RulePlan, WriteContext};
 pub use status_rules::*;
 pub use thread_rules::*;
 pub use work_log_rules::*;
+pub use workspace_collaboration_checkpoints::*;
+pub use workspace_collaboration_machine::*;
 pub use workspace_directory_rules::*;
 
 #[cfg(test)]
 #[path = "rule_fixtures.rs"]
 mod fixtures;
+
+#[cfg(test)]
+#[path = "workspace_collaboration_property_test.rs"]
+mod workspace_collaboration_property_tests;
+
+#[cfg(test)]
+#[path = "workspace_collaboration_checkpoints_property_test.rs"]
+mod workspace_collaboration_checkpoints_property_tests;

@@ -7684,6 +7684,7 @@ dependencies = [
  "central-storage",
  "hegeltest",
  "proptest",
+ "serde_json",
  "state-machine-core",
  "workspace-model",
 ]
