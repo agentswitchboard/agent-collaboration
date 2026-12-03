@@ -158,8 +158,10 @@ impl MessageOperations {
         &self,
         caller: &AdmittedLocalSession,
         limit: Option<u16>,
+        message_id: Option<switchboard_coordination_ports::message_tools::MessageId>,
+        link: Option<&str>,
     ) -> Result<MessageInboxPage, MessageToolRefusal> {
-        let read = MessageInboxRead::from_arguments(limit)?;
+        let read = MessageInboxRead::from_selection(limit, message_id, link)?;
         self.bindings()?.unit.read_inbox(caller, read).await
     }
 }

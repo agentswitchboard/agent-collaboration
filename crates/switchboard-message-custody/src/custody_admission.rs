@@ -19,7 +19,7 @@ use crate::{
         Submission, SubmissionPayload, SubmissionRoute, SubmitRefusal, choose_submission_route,
         wire_scope,
     },
-    inbox_read::{AdmittedLocalSession, InboxReadError, RecipientInboxPage},
+    inbox_read::{AdmittedLocalSession, InboxRead, InboxReadError, RecipientInboxPage},
 };
 
 /// Custody's command queue has stopped accepting work.
@@ -84,7 +84,7 @@ pub(super) enum CustodyCommand {
     },
     ReadInbox {
         session: AdmittedLocalSession,
-        limit: usize,
+        read: InboxRead,
         reply: oneshot::Sender<Result<RecipientInboxPage, InboxReadError>>,
     },
 }
@@ -155,10 +155,19 @@ impl CustodyTaskHandle {
         session: AdmittedLocalSession,
         limit: usize,
     ) -> Result<RecipientInboxPage, InboxReadError> {
+        self.read_inbox_selection(session, InboxRead::Recent { limit })
+            .await
+    }
+
+    pub async fn read_inbox_selection(
+        &self,
+        session: AdmittedLocalSession,
+        read: InboxRead,
+    ) -> Result<RecipientInboxPage, InboxReadError> {
         self.reserve()
             .await
             .map_err(|_| InboxReadError::Closed)?
-            .read_inbox(session, limit)
+            .read_inbox_selection(session, read)
             .resolve()
             .await
     }
@@ -289,10 +298,18 @@ impl CustodyAdmission {
         session: AdmittedLocalSession,
         limit: usize,
     ) -> PendingCustodyReply<Result<RecipientInboxPage, InboxReadError>> {
+        self.read_inbox_selection(session, InboxRead::Recent { limit })
+    }
+
+    fn read_inbox_selection(
+        self,
+        session: AdmittedLocalSession,
+        read: InboxRead,
+    ) -> PendingCustodyReply<Result<RecipientInboxPage, InboxReadError>> {
         self.commit(
             move |reply| CustodyCommand::ReadInbox {
                 session,
-                limit,
+                read,
                 reply,
             },
             Err(InboxReadError::Closed),

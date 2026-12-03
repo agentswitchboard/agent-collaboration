@@ -525,10 +525,10 @@ async fn handle_tool(
         }
         CustodyCommand::ReadInbox {
             session,
-            limit,
+            read,
             reply,
         } => {
-            let _ = reply.send(custody.inbox.lock().await.read_inbox(&session, limit).await);
+            let _ = reply.send(custody.inbox.lock().await.read_inbox(&session, read).await);
         }
     }
 }

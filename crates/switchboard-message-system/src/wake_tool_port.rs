@@ -11,11 +11,12 @@ use central_link_protocol::{
 };
 use router_clock::{ClockInstant, RuntimeClock};
 use switchboard_coordination_ports::wake_tools::{
-    AdmittedLocalSession, FirstFireAnswer, FirstFireWait, LostAnswer,
+    AdmittedLocalSession, FirstFireAnswer, FirstFireCursor, FirstFireWait, LostAnswer,
     MAX_FIRST_FIRE_WAITS_PER_ROUTER, WakeAnswer, WakeCoordinationPort, WakeOperation,
     WakeOperationFuture, WakeToolRefusal,
 };
 use tokio::sync::Semaphore;
+use workspace_model::Timestamp;
 use workspace_model::s4a_wake_wire::{
     FirstFireReply, FirstFireResult, WakeCommandReply, WakeResult,
 };
@@ -193,10 +194,11 @@ impl WakeCoordinationPort for WakeCoordinator {
                 .try_acquire_owned()
                 .map_err(|_| WakeToolRefusal::WaitCapacityReached)?;
             let timeout = Duration::from_secs(u64::from(wait.timeout.get()));
-            let caller_cutoff = self.clock.utc_now() + timeout;
             let overall_deadline = self.clock.monotonic_now().after(timeout);
             let proof = self.required_proof(caller).await?;
             let mut last_cursor = wait.after_cursor;
+            let mut observed_timeout = false;
+            let mut central_cutoff = None;
             loop {
                 let call = WakeSessionCall {
                     session_id: proof.central_session_id.clone(),
@@ -208,9 +210,9 @@ impl WakeCoordinationPort for WakeCoordinator {
                         after_cursor: last_cursor.clone(),
                     },
                 };
-                let now = self.clock.monotonic_now();
-                let final_observation = now >= overall_deadline;
-                let rpc_deadline = now.after(WAKE_COMMAND_BUDGET);
+                let call_started = self.clock.monotonic_now();
+                let final_observation = call_started >= overall_deadline;
+                let rpc_deadline = call_started.after(WAKE_COMMAND_BUDGET);
                 // The observation at the deadline still needs time to reach Central.
                 let deadline = if final_observation {
                     rpc_deadline
@@ -223,12 +225,14 @@ impl WakeCoordinationPort for WakeCoordinator {
                         .await,
                     LostAnswer::Read {},
                 )?;
+                let reply_received = self.clock.monotonic_now();
                 match reply.result {
                     FirstFireResult::Failed(error) => {
                         return Err(WakeToolRefusal::Operation(Box::new(error)));
                     }
                     FirstFireResult::Answered(FirstFireAnswer::Fired { fired_at, .. })
-                        if final_observation && fired_at > caller_cutoff =>
+                        if final_observation
+                            && central_cutoff.is_some_and(|cutoff| fired_at > cutoff) =>
                     {
                         let cursor = last_cursor.ok_or(WakeToolRefusal::UnexpectedReply)?;
                         return Ok(FirstFireAnswer::TimedOut { cursor });
@@ -242,6 +246,15 @@ impl WakeCoordinationPort for WakeCoordinator {
                     FirstFireResult::Answered(FirstFireAnswer::TimedOut {
                         cursor: next_cursor,
                     }) => {
+                        if !observed_timeout {
+                            observed_timeout = true;
+                            central_cutoff = estimate_central_cutoff(
+                                &next_cursor,
+                                call_started,
+                                reply_received,
+                                overall_deadline,
+                            );
+                        }
                         if final_observation {
                             return Ok(FirstFireAnswer::TimedOut {
                                 cursor: next_cursor,
@@ -259,6 +272,24 @@ impl WakeCoordinationPort for WakeCoordinator {
             }
         })
     }
+}
+
+fn estimate_central_cutoff(
+    cursor: &FirstFireCursor,
+    call_started: ClockInstant,
+    reply_received: ClockInstant,
+    overall_deadline: ClockInstant,
+) -> Option<Timestamp> {
+    // Central stamps the observation between the outgoing call and its reply.
+    let central_ms = cursor.as_str().strip_prefix("obs-")?.parse::<i64>().ok()?;
+    let midpoint = call_started.after(reply_received.saturating_duration_since(call_started) / 2);
+    let remaining = i64::try_from(
+        overall_deadline
+            .saturating_duration_since(midpoint)
+            .as_millis(),
+    )
+    .ok()?;
+    Timestamp::from_timestamp_millis(central_ms.checked_add(remaining)?)
 }
 
 fn answered<Reply>(

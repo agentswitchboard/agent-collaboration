@@ -8,10 +8,13 @@
 
 use std::{pin::pin, time::Duration};
 
-use collaboration_protocol::{MachineId as ProtocolMachineId, PushId, RouterLink};
+use codex_router_host::provider_test_support::render_wake_notice;
+use collaboration_protocol::{PushKind, parse_push_line};
 use router_clock::RuntimeClock;
 use runtime_primitives::SyncTime;
-use switchboard_coordination_ports::message_tools::{MessageInboxArguments, MessageToolResult};
+use switchboard_coordination_ports::message_tools::{
+    MAX_INBOX_LIMIT, MessageInboxArguments, MessageInboxPage, MessageToolResult,
+};
 use switchboard_coordination_ports::wake_tools::{
     FirstFireAnswer, WakeAnswer, WakeListArguments, WakeOperationShowArguments, WakeShowArguments,
     WakeToolRefusal, WakeToolResult, WakeWaitFirstFireArguments,
@@ -109,31 +112,7 @@ async fn arranged_wake_fires_through_central_reaches_mac_and_settles_accepted_wi
     assert_eq!(delivery.state, WakeDeliveryState::Accepted);
     assert_eq!(delivery.occurrence_id, occurrence_id);
 
-    let delivery_link = RouterLink::new(
-        ProtocolMachineId::try_from(handover.request.target.machine_id.as_str().to_owned())
-            .unwrap(),
-        PushId::try_from(handover.request.message_id.as_str().to_owned()).unwrap(),
-    );
-    let inbox = client
-        .message_inbox(MessageInboxArguments {
-            caller_session_id: Some(stack.recipient.address.session_id.clone()),
-            limit: None,
-        })
-        .await
-        .unwrap();
-    let MessageToolResult::Returned(page) = inbox else {
-        panic!("the recipient could not read its inbox: {inbox:?}");
-    };
-    let retained = page
-        .messages
-        .iter()
-        .find(|message| message.message_id.as_str() == delivery_link.push_id().as_str())
-        .unwrap();
-    assert_eq!(retained.target, stack.recipient.address);
-    assert!(
-        matches!(&retained.body, MessageBody::Wake { wake_id, text, .. }
-        if wake_id == &wake.wake_id && text.as_str() == TEXT)
-    );
+    assert_exact_wake_lookup(&mut stack, &handover.request).await;
 
     let caller = Some(stack.caller.clone());
     let shown = client
@@ -188,6 +167,84 @@ async fn arranged_wake_fires_through_central_reaches_mac_and_settles_accepted_wi
         )
     ));
     stack.close().await;
+}
+
+#[expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "Unexpected fixture replies need a test diagnostic."
+)]
+async fn assert_exact_wake_lookup(stack: &mut JoinedWakeStack, request: &WakeDeliveryRequest) {
+    let label = "Joined wake Mac".to_owned().try_into().unwrap();
+    let rendered = render_wake_notice(&request.target.machine_id, &label, request).unwrap();
+    let notice = parse_push_line(&rendered).unwrap();
+    assert_eq!(notice.kind, PushKind::Wake);
+    assert_eq!(notice.link.push_id().as_str(), request.message_id.as_str());
+    assert!(rendered.contains("📖 Load full message"));
+    assert!(!rendered.contains(TEXT));
+    stack.seed_newer_inbox_messages(MAX_INBOX_LIMIT + 1).await;
+
+    let recent = MessageInboxArguments {
+        caller_session_id: Some(stack.recipient.address.session_id.clone()),
+        limit: Some(MAX_INBOX_LIMIT),
+        message_id: None,
+        link: None,
+    };
+    let result = stack.client.message_inbox(recent.clone()).await.unwrap();
+    let MessageToolResult::Returned(page) = result else {
+        panic!("the recipient could not read its inbox: {result:?}");
+    };
+    assert_eq!(page.messages.len(), usize::from(MAX_INBOX_LIMIT));
+    assert!(
+        page.messages
+            .iter()
+            .all(|message| message.message_id != request.message_id)
+    );
+
+    let exact = MessageInboxArguments {
+        limit: None,
+        link: Some(notice.link.to_string()),
+        ..recent
+    };
+    let result = stack.client.message_inbox(exact.clone()).await.unwrap();
+    let MessageToolResult::Returned(page) = result else {
+        panic!("the recipient could not resolve the wake link: {result:?}");
+    };
+    let [retained] = page.messages.as_slice() else {
+        panic!("the link should return one retained message: {page:?}");
+    };
+    assert_eq!(retained.target, request.target);
+    assert_eq!(retained.message_id, request.message_id);
+    assert!(
+        matches!(&retained.body, MessageBody::Wake { wake_id, text, .. }
+        if wake_id == &request.wake_id && text.as_str() == TEXT)
+    );
+
+    let explicit_id = stack
+        .client
+        .message_inbox(MessageInboxArguments {
+            link: None,
+            message_id: Some(request.message_id.clone()),
+            ..exact.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(explicit_id, MessageToolResult::Returned(page));
+
+    let another_caller = stack
+        .client
+        .message_inbox(MessageInboxArguments {
+            caller_session_id: Some(stack.other_recipient.address.session_id.clone()),
+            ..exact
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        another_caller,
+        MessageToolResult::Returned(MessageInboxPage {
+            messages: Vec::new()
+        })
+    );
 }
 
 #[tokio::test]

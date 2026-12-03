@@ -228,6 +228,18 @@ impl StoredDelivery {
 }
 
 impl InboxStore {
+    /// Looks up one retained message by primary key using the same visibility rules as the inbox.
+    pub async fn direct_inbox_message(
+        &mut self,
+        target: &SessionRef,
+        message_id: &MessageId,
+        now: Timestamp,
+    ) -> Result<StoreScan<Option<workspace_model::central_mail::MessageRecord>>, InboxStoreError>
+    {
+        self.project_delivery(message_id, |row| row.visible_to(target, now))
+            .await
+    }
+
     /// Lists the newest direct and wake messages retained for the recipient that are
     /// still shown at `now`. Expired messages that never reached the session
     /// are hidden before the limit applies (R24, MG-2).

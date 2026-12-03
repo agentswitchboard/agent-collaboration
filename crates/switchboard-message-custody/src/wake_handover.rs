@@ -2,6 +2,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Handover of a kept wake to one local harness session.
 
+use std::time::Duration;
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use router_clock::RuntimeClock;
@@ -21,6 +22,9 @@ use crate::{
     offer_taker::SharedRecipientInbox,
     recipient_inbox::InboxCustodyError,
 };
+
+const REOPEN_RETRY_LIMIT: usize = 5;
+const REOPEN_RETRY_BACKOFF: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WakeDeliveryRequest {
@@ -72,6 +76,8 @@ pub(super) struct WakeHandoverRunner {
     stop: watch::Receiver<CustodyRunState>,
     first_mark: runtime_primitives::SyncTime,
     unsettled: Vec<(MessageId, WakeSettlement)>,
+    #[cfg(test)]
+    reopen_failure: Option<InboxStoreError>,
 }
 
 impl WakeHandoverRunner {
@@ -89,6 +95,8 @@ impl WakeHandoverRunner {
             stop,
             first_mark,
             unsettled: Vec::new(),
+            #[cfg(test)]
+            reopen_failure: None,
         }
     }
 
@@ -175,12 +183,13 @@ impl WakeHandoverRunner {
                 expected: claim,
                 next: WakeHandoff::Waiting,
             };
-            let stopped = self.stop.borrow().stopped;
-            if stopped || self.clock.monotonic_now() >= deadline {
+            if self.stop.borrow().stopped {
+                self.reopen_before_stop(&row.message_id, claim, report)
+                    .await;
+                return false;
+            }
+            if self.clock.monotonic_now() >= deadline {
                 self.settle(row.message_id, reopen, report).await;
-                if stopped {
-                    return false;
-                }
                 continue;
             }
             // A claim is durable before the port can write. If we lose the answer, only
@@ -198,7 +207,7 @@ impl WakeHandoverRunner {
                 biased;
                 () = wait_for_stop(&mut self.stop) => {
                     if !port_polled {
-                        self.settle(row.message_id, reopen, report).await;
+                        self.reopen_before_stop(&row.message_id, claim, report).await;
                     }
                     return false;
                 },
@@ -258,6 +267,35 @@ impl WakeHandoverRunner {
             .store
             .compare_and_set_wake_handoff(id, expected, next, self.clock.utc_now())
             .await
+    }
+
+    async fn reopen_before_stop(
+        &mut self,
+        id: &MessageId,
+        expected: WakeHandoff,
+        report: ReportFailure<'_>,
+    ) {
+        for retry in 0..=REOPEN_RETRY_LIMIT {
+            match self.try_reopen(id, expected).await {
+                Ok(HandoffCommit::Committed | HandoffCommit::ChangedSinceRead) => return,
+                Err(error) => report(error.into()),
+            }
+            if retry < REOPEN_RETRY_LIMIT {
+                self.clock.sleep_for(REOPEN_RETRY_BACKOFF).await;
+            }
+        }
+    }
+
+    async fn try_reopen(
+        &mut self,
+        id: &MessageId,
+        expected: WakeHandoff,
+    ) -> Result<HandoffCommit, InboxStoreError> {
+        #[cfg(test)]
+        if let Some(error) = self.reopen_failure.take() {
+            return Err(error);
+        }
+        self.compare(id, expected, WakeHandoff::Waiting).await
     }
 
     async fn settle(

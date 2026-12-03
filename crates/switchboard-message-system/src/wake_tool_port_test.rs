@@ -310,44 +310,48 @@ fn a_wait_still_pending_at_the_final_poll_returns_the_final_cursor() {
     let end = FirstFireAnswer::TimedOut {
         cursor: cursor("last-observation"),
     };
-    assert_final_interval_answer(end.clone(), end, Duration::from_secs(1));
+    assert_final_interval_answer(1_763_380_803_000, end.clone(), end, Duration::from_secs(1));
 }
 
 #[test]
-fn a_fire_during_the_last_two_seconds_is_observed_at_the_deadline() {
-    let due_at = "2025-11-17T12:00:01Z".parse().unwrap();
+fn a_fire_within_the_cutoff_is_observed_when_central_is_ahead() {
+    let central_start_ms = 1_763_380_803_000;
+    let due_at = Timestamp::from_timestamp_millis(central_start_ms + 1_000).unwrap();
     let end = FirstFireAnswer::Fired {
         occurrence_id: OCCURRENCE.to_owned().try_into().unwrap(),
         due_at,
         fired_at: due_at,
     };
-    assert_final_interval_answer(end.clone(), end, Duration::from_secs(1));
+    assert_final_interval_answer(central_start_ms, end.clone(), end, Duration::from_secs(1));
 }
 
 #[test]
-fn a_fire_after_the_caller_cutoff_returns_the_prior_cursor() {
-    let fired_at = "2025-11-17T12:00:03Z".parse().unwrap();
+fn a_fire_after_the_cutoff_returns_the_prior_cursor_when_central_is_behind() {
+    let central_start_ms = 1_763_380_797_000;
+    let fired_at = Timestamp::from_timestamp_millis(central_start_ms + 3_000).unwrap();
     assert_final_interval_answer(
+        central_start_ms,
         FirstFireAnswer::Fired {
             occurrence_id: OCCURRENCE.to_owned().try_into().unwrap(),
-            due_at: "2025-11-17T12:00:00Z".parse().unwrap(),
+            due_at: Timestamp::from_timestamp_millis(central_start_ms).unwrap(),
             fired_at,
         },
         FirstFireAnswer::TimedOut {
-            cursor: cursor("first-observation"),
+            cursor: cursor(&format!("obs-{central_start_ms}")),
         },
         Duration::from_secs(2),
     );
 }
 
 fn assert_final_interval_answer(
+    central_start_ms: i64,
     final_reply: FirstFireAnswer,
     expected: FirstFireAnswer,
     elapsed_before_final_poll: Duration,
 ) {
     let (coordinator, link, clock) = fixture();
     let caller = session();
-    let first_cursor = cursor("first-observation");
+    let first_cursor = cursor(&format!("obs-{central_start_ms}"));
     link.waits
         .lock()
         .unwrap()

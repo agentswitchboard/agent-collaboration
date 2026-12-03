@@ -6,7 +6,7 @@
     reason = "A broken joined fixture must fail at its owning boundary."
 )]
 
-use std::{os::unix::fs::PermissionsExt as _, pin::Pin, sync::Arc};
+use std::{os::unix::fs::PermissionsExt as _, pin::Pin, sync::Arc, time::Duration};
 
 use central_link_client::WelcomeClockAnchor;
 use central_link_protocol::ReceiptResult;
@@ -28,7 +28,8 @@ use switchboard_coordination_ports::wake_tools::{
     WakeSendArguments, WakeToolResult,
 };
 use switchboard_machine_core_store::{
-    InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalStore, WakeHandoff, WakeHandoffRow,
+    InboxDecision, InboxOfferExpiry, InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalStore,
+    WakeHandoff, WakeHandoffRow,
 };
 use switchboard_message_custody::{
     custody_task::CustodyTaskEvent,
@@ -51,7 +52,7 @@ use workspace_ids::{MessageId, SessionId};
 use workspace_model::{
     Timestamp,
     automation_timing::{ExpiryRule, TimingRule},
-    central_mail::MessageDelivery,
+    central_mail::{MessageBody, MessageDelivery, MessageRecord},
     s4a_wake_wire::{OnExistingWake, WakeDeliveryView},
 };
 
@@ -512,6 +513,34 @@ impl JoinedWakeStack {
             .await
             .unwrap();
         assert!(stored.rows.is_empty());
+    }
+
+    pub(super) async fn seed_newer_inbox_messages(&mut self, count: u16) {
+        let arrived = self.clock.utc_now();
+        let expiry = InboxOfferExpiry::DirectWithExpiry(arrived + Duration::from_secs(120));
+        for index in 0..count {
+            let filler = MessageRecord::queued_central(
+                format!("019f0000-0000-7000-8000-00000000{index:04x}")
+                    .parse()
+                    .unwrap(),
+                self.recipient.address.clone(),
+                MessageBody::Direct {
+                    body: "Newer inbox message".to_owned().try_into().unwrap(),
+                    delivery: MessageDelivery::Auto,
+                    reply_to: None,
+                },
+                arrived,
+            );
+            self.inbox
+                .record_delivery(
+                    &filler,
+                    InboxDecision::Accepted,
+                    arrived.timestamp_millis(),
+                    expiry,
+                )
+                .await
+                .unwrap();
+        }
     }
 
     pub(super) async fn close(self) {
