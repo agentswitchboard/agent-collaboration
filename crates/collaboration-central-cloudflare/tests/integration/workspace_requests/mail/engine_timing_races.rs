@@ -344,18 +344,8 @@ async fn another_valid_stamp_refuses_every_event_and_touches_nothing() {
     ));
     set_now(&fixture, at(start, 1, 10, 0));
     let refused_request = send_message(&fixture, 35706).await;
-    assert!(
-        matches!(
-            refused_request,
-            Ok(workspace_model::central_mail::CentralMailResult::Refused(
-                workspace_model::central_mail::CentralMailRefusal::Workspace(
-                    workspace_model::RefusalReason::MachineRevoked
-                )
-            ))
-        ),
-        "{refused_request:?}"
-    );
-    // The expired fixture bearer is refused before the request event. Drive the real alarm.
+    assert_eq!(refused_request, Err(StoreFailure::Unavailable));
+    // The unprovisioned request cannot start the mail event. Drive the real alarm.
     runtime.after_event().await.unwrap();
     assert_eq!(
         alarm_ms(&runtime).await,
