@@ -226,6 +226,32 @@ fn checkpoint_3_mail_delivery_rechecks_allowance_bilateral_and_thread_invitation
         MailDeliveryDecision::Block(MailDeliveryBlock::RecipientWorkspaceAllowanceWithdrawn)
     );
 
+    // Cross-workspace DM and shared thread notice both block when recipient allowance is withdrawn,
+    // even while bilateral collaboration and the shared-thread invitation remain active.
+    assert_eq!(
+        admit_mail_delivery(&MailDeliveryCheck {
+            origin_workspace_id: ws_a.clone(),
+            recipient_workspace_id: ws_b.clone(),
+            recipient_allowance: MachineWorkspaceAllowance::Withdrawn,
+            bilateral_state: active,
+            scope: MailDeliveryScope::DirectMessage,
+        }),
+        MailDeliveryDecision::Block(MailDeliveryBlock::RecipientWorkspaceAllowanceWithdrawn)
+    );
+    assert_eq!(
+        admit_mail_delivery(&MailDeliveryCheck {
+            origin_workspace_id: ws_a.clone(),
+            recipient_workspace_id: ws_b.clone(),
+            recipient_allowance: MachineWorkspaceAllowance::Withdrawn,
+            bilateral_state: active,
+            scope: MailDeliveryScope::SharedThreadNotice {
+                thread_id: thread_id.clone(),
+                invitation_still_active: true,
+            },
+        }),
+        MailDeliveryDecision::Block(MailDeliveryBlock::RecipientWorkspaceAllowanceWithdrawn)
+    );
+
     // Cross-workspace DM & shared thread notice respect every predicate independently.
     for status in ALL_BILATERAL {
         let dm = admit_mail_delivery(&MailDeliveryCheck {

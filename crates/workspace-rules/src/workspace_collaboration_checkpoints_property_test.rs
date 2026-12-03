@@ -72,6 +72,8 @@ struct CheckpointWorld {
     allowances: [bool; WORKSPACES],
     bilaterals: BTreeMap<(usize, usize), OracleBilateral>,
     invitations: BTreeSet<(usize, usize)>,
+    /// `(thread_idx, invited_ws_idx)` pairs that were previously invited and later revoked.
+    revoked_invitations: BTreeSet<(usize, usize)>,
     in_flight: Vec<InFlightMail>,
 }
 
@@ -81,6 +83,7 @@ impl CheckpointWorld {
             allowances: [true; WORKSPACES],
             bilaterals: BTreeMap::new(),
             invitations: BTreeSet::new(),
+            revoked_invitations: BTreeSet::new(),
             in_flight: Vec::new(),
         }
     }
@@ -118,6 +121,16 @@ impl OracleBilateral {
             Self::Revoked => {
                 BilateralCollaborationStatus::State(WorkspaceCollaborationState::Revoked)
             }
+        }
+    }
+
+    /// Independent oracle projection into optional wire state (never calls production helpers).
+    const fn expected_wire_state(self) -> Option<WorkspaceCollaborationState> {
+        match self {
+            Self::Absent => None,
+            Self::Proposed => Some(WorkspaceCollaborationState::Proposed),
+            Self::Active => Some(WorkspaceCollaborationState::Active),
+            Self::Revoked => Some(WorkspaceCollaborationState::Revoked),
         }
     }
 }
@@ -409,6 +422,8 @@ fn check_cp3(
     let invited = item
         .thread_idx
         .is_some_and(|t| world.invitations.contains(&(t, item.recipient)));
+    // For DMs no invitation is required; for shared-thread notices the invitation must still be active.
+    let invitation_valid = item.thread_idx.is_none() || invited;
     let scope = match item.thread_idx {
         None => MailDeliveryScope::DirectMessage,
         Some(t) => MailDeliveryScope::SharedThreadNotice {
@@ -430,7 +445,8 @@ fn check_cp3(
         );
         if item.origin != item.recipient && bilat == OracleBilateral::Active {
             bump(&reach.cp3_cross_ws_allowance_blocked_with_active_collab);
-            if from_inflight {
+            // Single-cause isolation: bilateral is Active and (for notices) invitation is still active.
+            if from_inflight && invitation_valid {
                 bump(&reach.cp3_inflight_blocked_by_allowance_only);
             }
         }
@@ -471,7 +487,8 @@ fn check_cp3(
                     )
                 );
                 bump(&reach.cp3_cross_ws_bilateral_revoked_blocked_with_active_allowance);
-                if from_inflight {
+                // Single-cause isolation: recipient allowance is Active and (for notices) invitation is still active.
+                if from_inflight && invitation_valid {
                     bump(&reach.cp3_inflight_blocked_by_bilateral_only);
                 }
             }
@@ -489,9 +506,12 @@ fn check_cp3(
                             }
                         )
                     );
-                    bump(
-                        &reach.cp3_cross_ws_invitation_revoked_blocked_with_active_collab_and_allowance,
-                    );
+                    // Require genuine history: the thread was previously invited and then revoked.
+                    if world.revoked_invitations.contains(&(t, item.recipient)) {
+                        bump(
+                            &reach.cp3_cross_ws_invitation_revoked_blocked_with_active_collab_and_allowance,
+                        );
+                    }
                 }
                 Some(_) => {
                     assert_eq!(actual, MailDeliveryDecision::Deliver);
@@ -505,11 +525,11 @@ fn check_cp3(
 fn check_invite(
     tc: &hegel::TestCase,
     reach: &CheckpointReach,
+    world: &mut CheckpointWorld,
     a: usize,
     b: usize,
-    bilat: OracleBilateral,
-    invitations: &mut BTreeSet<(usize, usize)>,
 ) {
+    let bilat = world.bilateral(a, b);
     let is_person = tc.draw(gs::integers::<u8>().max_value(4)) != 0;
     let person_idx = usize::from(tc.draw(gs::integers::<u8>().max_value(3)));
     let t = if tc.draw(gs::integers::<u8>().max_value(3)) == 0 {
@@ -517,7 +537,7 @@ fn check_invite(
     } else {
         a
     };
-    let already = invitations.contains(&(t, b));
+    let already = world.invitations.contains(&(t, b));
     let actual = admit_shared_thread_invitation(&SharedThreadInvitationCheck {
         caller: make_caller(is_person, person_idx),
         host_workspace_id: ws(a),
@@ -564,7 +584,7 @@ fn check_invite(
                 WorkspaceCollaborationRefusal::CollaborationNotActive {
                     workspace_a_id: ws(lo),
                     workspace_b_id: ws(hi),
-                    state: bilat.to_prod().into_option(),
+                    state: bilat.expected_wire_state(),
                 }
             )
         );
@@ -587,22 +607,20 @@ fn check_invite(
                 invited_by_person_id: person_id(person_idx),
             }
         );
-        invitations.insert((t, b));
+        world.invitations.insert((t, b));
+        world.revoked_invitations.remove(&(t, b));
         bump(&reach.invite_ok);
     }
 }
 
-fn pick_pair_maybe_active(
+fn pick_pair_maybe_known(
     tc: &hegel::TestCase,
     bilaterals: &BTreeMap<(usize, usize), OracleBilateral>,
     fallback: (usize, usize),
 ) -> (usize, usize) {
-    let active_pairs: Vec<(usize, usize)> = bilaterals
-        .iter()
-        .filter_map(|(&k, &v)| (v == OracleBilateral::Active).then_some(k))
-        .collect();
-    if !active_pairs.is_empty() && tc.draw(gs::booleans()) {
-        let (lo, hi) = active_pairs[draw_index(tc, active_pairs.len())];
+    let pairs: Vec<(usize, usize)> = bilaterals.keys().copied().collect();
+    if !pairs.is_empty() && tc.draw(gs::booleans()) {
+        let (lo, hi) = pairs[draw_index(tc, pairs.len())];
         if tc.draw(gs::booleans()) {
             (lo, hi)
         } else {
@@ -620,16 +638,29 @@ fn hegel_campaign_2_three_checkpoints_and_shared_thread_isolation() {
     hegel::Hegel::new(|tc: hegel::TestCase| {
         let mut world = CheckpointWorld::new();
 
-        let steps = tc.draw(gs::integers::<u8>().min_value(1).max_value(50));
+        let steps = tc.draw(gs::integers::<u8>().min_value(20).max_value(50));
         for _ in 0..steps {
-            let op = tc.draw(gs::integers::<u8>().max_value(9));
+            let op = tc.draw(gs::integers::<u8>().max_value(7));
             let a = draw_ws(&tc);
             let b = draw_ws(&tc);
             match op {
-                0 | 1 => {
-                    let peer = (a + 1 + usize::from(tc.draw(gs::integers::<u8>().max_value(2))))
-                        % WORKSPACES;
-                    let key = ordered_pair(a, peer);
+                0 => {
+                    let non_terminal: Vec<(usize, usize)> = world
+                        .bilaterals
+                        .iter()
+                        .filter_map(|(&k, &v)| {
+                            matches!(v, OracleBilateral::Proposed | OracleBilateral::Active)
+                                .then_some(k)
+                        })
+                        .collect();
+                    let key = if !non_terminal.is_empty() && tc.draw(gs::booleans()) {
+                        non_terminal[draw_index(&tc, non_terminal.len())]
+                    } else {
+                        let peer =
+                            (a + 1 + usize::from(tc.draw(gs::integers::<u8>().max_value(2))))
+                                % WORKSPACES;
+                        ordered_pair(a, peer)
+                    };
                     let cur = world
                         .bilaterals
                         .get(&key)
@@ -650,32 +681,70 @@ fn hegel_campaign_2_three_checkpoints_and_shared_thread_isolation() {
                     };
                     world.bilaterals.insert(key, next);
                 }
-                2 => world.allowances[a] = !world.allowances[a],
-                3 => {
-                    let (host, invited_ws) = pick_pair_maybe_active(&tc, &world.bilaterals, (a, b));
-                    let bilat = world.bilateral(host, invited_ws);
-                    check_invite(&tc, &reach, host, invited_ws, bilat, &mut world.invitations);
+                1 => world.allowances[a] = !world.allowances[a],
+                2 => {
+                    let active_pairs: Vec<(usize, usize)> = world
+                        .bilaterals
+                        .iter()
+                        .filter_map(|(&k, &v)| (v == OracleBilateral::Active).then_some(k))
+                        .collect();
+                    let (host, invited_ws) = match tc.draw(gs::integers::<u8>().max_value(3)) {
+                        0 if !world.invitations.is_empty() => {
+                            let items: Vec<(usize, usize)> =
+                                world.invitations.iter().copied().collect();
+                            items[draw_index(&tc, items.len())]
+                        }
+                        1 | 2 if !active_pairs.is_empty() => {
+                            let (lo, hi) = active_pairs[draw_index(&tc, active_pairs.len())];
+                            if tc.draw(gs::booleans()) {
+                                (lo, hi)
+                            } else {
+                                (hi, lo)
+                            }
+                        }
+                        _ => (a, b),
+                    };
+                    check_invite(&tc, &reach, &mut world, host, invited_ws);
                 }
-                4 => {
-                    if !world.invitations.is_empty() && tc.draw(gs::booleans()) {
+                3 => {
+                    if !world.invitations.is_empty() {
                         let items: Vec<(usize, usize)> =
                             world.invitations.iter().copied().collect();
                         let victim = items[draw_index(&tc, items.len())];
-                        world.invitations.remove(&victim);
-                    } else {
-                        world.invitations.remove(&(a, b));
+                        if world.invitations.remove(&victim) {
+                            world.revoked_invitations.insert(victim);
+                        }
                     }
                 }
-                5 => {
-                    let (src, dst) = pick_pair_maybe_active(&tc, &world.bilaterals, (a, b));
+                4 => {
+                    let (src, dst) = pick_pair_maybe_known(&tc, &world.bilaterals, (a, b));
                     check_cp1(&reach, &mut world, src, dst);
                 }
-                6 | 7 => {
-                    let (src, dst) = pick_pair_maybe_active(&tc, &world.bilaterals, (a, b));
+                5 => {
+                    let (src, dst) = if !world.invitations.is_empty()
+                        && tc.draw(gs::integers::<u8>().max_value(2)) == 0
+                    {
+                        let items: Vec<(usize, usize)> =
+                            world.invitations.iter().copied().collect();
+                        items[draw_index(&tc, items.len())]
+                    } else {
+                        pick_pair_maybe_known(&tc, &world.bilaterals, (a, b))
+                    };
                     check_cp2(&tc, &reach, &mut world, src, dst);
                 }
-                8 => {
-                    let item = if !world.invitations.is_empty() && tc.draw(gs::booleans()) {
+                6 => {
+                    let item = if !world.revoked_invitations.is_empty()
+                        && tc.draw(gs::integers::<u8>().max_value(2)) != 0
+                    {
+                        let items: Vec<(usize, usize)> =
+                            world.revoked_invitations.iter().copied().collect();
+                        let (host, invited_ws) = items[draw_index(&tc, items.len())];
+                        InFlightMail {
+                            origin: host,
+                            recipient: invited_ws,
+                            thread_idx: Some(host),
+                        }
+                    } else if !world.invitations.is_empty() && tc.draw(gs::booleans()) {
                         let items: Vec<(usize, usize)> =
                             world.invitations.iter().copied().collect();
                         let (host, invited_ws) = items[draw_index(&tc, items.len())];
@@ -685,7 +754,7 @@ fn hegel_campaign_2_three_checkpoints_and_shared_thread_isolation() {
                             thread_idx: Some(host),
                         }
                     } else {
-                        let (src, dst) = pick_pair_maybe_active(&tc, &world.bilaterals, (a, b));
+                        let (src, dst) = pick_pair_maybe_known(&tc, &world.bilaterals, (a, b));
                         InFlightMail {
                             origin: src,
                             recipient: dst,
@@ -698,6 +767,9 @@ fn hegel_campaign_2_three_checkpoints_and_shared_thread_isolation() {
                     if !world.in_flight.is_empty() {
                         let item = world.in_flight[draw_index(&tc, world.in_flight.len())];
                         check_cp3(&reach, &world, item, true);
+                    } else {
+                        let (src, dst) = pick_pair_maybe_known(&tc, &world.bilaterals, (a, b));
+                        check_cp1(&reach, &mut world, src, dst);
                     }
                 }
             }

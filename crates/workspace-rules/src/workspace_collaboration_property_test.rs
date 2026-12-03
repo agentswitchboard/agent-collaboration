@@ -1,21 +1,24 @@
 //! Tier 2 Hegel property campaign 1 (`hegeltest = "=0.52.6"`): bilateral workspace collaboration
 //! governance (`Proposed -> Active -> Revoked`, pair uniqueness in either direction, dual-workspace
-//! approval, terminal revocation, JSON view round-trip).
+//! approval, terminal revocation, full state & metadata oracle comparison, JSON view round-trip).
 //!
-//! Expected outcomes are computed by an independent pure spec oracle inside this module without
-//! calling any production decision helper; every branch counter is asserted `> 0` across 320 sequences.
+//! Expected outcomes and full next-state metadata are computed by an independent pure spec oracle
+//! inside this module without calling any production decision helper; every branch counter is
+//! asserted `> 0` across 320 sequences.
 use crate::fixtures::id;
 use crate::workspace_collaboration_machine::{
-    BilateralProposalInput, WorkspaceCollaborationEffect, WorkspaceCollaborationEvent,
-    WorkspaceCollaborationMachine, WorkspaceCollaborationRecord,
-    WorkspaceCollaborationTransitionRefusal, propose_bilateral_collaboration,
+    BilateralProposalInput, CollaborationAcceptance, WorkspaceCollaborationEffect,
+    WorkspaceCollaborationEvent, WorkspaceCollaborationMachine, WorkspaceCollaborationPhase,
+    WorkspaceCollaborationRecord, WorkspaceCollaborationTransitionRefusal,
+    propose_bilateral_collaboration,
 };
 use hegel::generators as gs;
 use state_machine_core::{StateMachine, StateTag, TransitionError};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use workspace_model::workspace_collaboration_wire::{
-    CollaborationCaller, SessionRef, WorkspaceCollaborationRefusal, WorkspaceCollaborationView,
+    CollaborationCaller, CollaborationSide, SessionRef, WorkspaceCollaborationRefusal,
+    WorkspaceCollaborationState, WorkspaceCollaborationView,
 };
 use workspace_model::{
     PersonId, Timestamp, WorkspaceCollaborationId, WorkspaceId, decode_json, encode_json,
@@ -74,6 +77,18 @@ fn bump(counter: &AtomicUsize) {
     counter.fetch_add(1, Ordering::Relaxed);
 }
 
+#[derive(Clone, Copy, Debug)]
+struct StepCaller {
+    is_person: bool,
+    person_idx: usize,
+}
+
+impl StepCaller {
+    fn to_wire(self) -> CollaborationCaller {
+        make_caller(self.is_person, self.person_idx)
+    }
+}
+
 #[derive(Default)]
 struct GovernanceState {
     prod: BTreeMap<(usize, usize), WorkspaceCollaborationRecord>,
@@ -88,12 +103,17 @@ enum OraclePhase {
     Revoked,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct OracleCollab {
     collab_seq: u32,
     low: usize,
     high: usize,
     proposer: usize,
+    proposed_by_person: usize,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+    accepted: Option<(usize, usize, Timestamp)>,
+    revoked: Option<(usize, usize, Timestamp)>,
     phase: OraclePhase,
 }
 
@@ -122,22 +142,121 @@ struct GovernanceReach {
     revoke_refused_already_revoked: AtomicUsize,
 }
 
-fn verify_view_round_trip(record: &WorkspaceCollaborationRecord) {
+/// Compare every field of BOTH the returned `WorkspaceCollaborationRecord` AND the Serde JSON
+/// round-tripped `WorkspaceCollaborationView` against the independent pure oracle.
+fn assert_record_and_view_match_oracle(
+    record: &WorkspaceCollaborationRecord,
+    expected: &OracleCollab,
+) {
+    let expected_cid = collab_id(expected.collab_seq);
+    let expected_a = ws(expected.low);
+    let expected_b = ws(expected.high);
+    let expected_proposer_ws = ws(expected.proposer);
+    let expected_proposer_side = if expected.proposer == expected.low {
+        CollaborationSide::SideA
+    } else {
+        CollaborationSide::SideB
+    };
+    let expected_proposer_person = person_id(expected.proposed_by_person);
+    let (expected_state, expected_tag, expected_terminal) = match expected.phase {
+        OraclePhase::Proposed => (WorkspaceCollaborationState::Proposed, "proposed", false),
+        OraclePhase::Active => (WorkspaceCollaborationState::Active, "active", false),
+        OraclePhase::Revoked => (WorkspaceCollaborationState::Revoked, "revoked", true),
+    };
+    let expected_acceptance =
+        expected
+            .accepted
+            .map(|(acc_ws, acc_person, acc_at)| CollaborationAcceptance {
+                accepted_by_workspace_id: ws(acc_ws),
+                accepted_by_person_id: person_id(acc_person),
+                accepted_at: acc_at,
+            });
+    let expected_phase = match expected.phase {
+        OraclePhase::Proposed => WorkspaceCollaborationPhase::Proposed,
+        OraclePhase::Active => {
+            let acc = expected_acceptance
+                .clone()
+                .expect("oracle active requires acceptance");
+            WorkspaceCollaborationPhase::Active {
+                accepted_by_workspace_id: acc.accepted_by_workspace_id,
+                accepted_by_person_id: acc.accepted_by_person_id,
+                accepted_at: acc.accepted_at,
+            }
+        }
+        OraclePhase::Revoked => {
+            let (rev_ws, rev_person, rev_at) =
+                expected.revoked.expect("oracle revoked requires metadata");
+            WorkspaceCollaborationPhase::Revoked {
+                accepted: expected_acceptance.clone(),
+                revoked_by_workspace_id: ws(rev_ws),
+                revoked_by_person_id: person_id(rev_person),
+                revoked_at: rev_at,
+            }
+        }
+    };
+
+    assert_eq!(record.collaboration_id(), &expected_cid);
+    assert_eq!(record.pair().workspace_a_id(), &expected_a);
+    assert_eq!(record.pair().workspace_b_id(), &expected_b);
+    assert_eq!(record.proposed_by_side(), expected_proposer_side);
+    assert_eq!(record.proposed_by_workspace_id(), &expected_proposer_ws);
+    assert_eq!(record.proposed_by_person_id(), &expected_proposer_person);
+    assert_eq!(record.created_at(), expected.created_at);
+    assert_eq!(record.updated_at(), expected.updated_at);
+    assert_eq!(record.state(), expected_state);
+    assert_eq!(record.state_tag(), expected_tag);
+    assert_eq!(record.is_terminal(), expected_terminal);
+    assert_eq!(record.phase(), &expected_phase);
+
     let view = record.to_view();
     let encoded = encode_json(&view).unwrap();
     let decoded: WorkspaceCollaborationView = decode_json(&encoded).unwrap();
     assert_eq!(decoded, view);
-    assert_eq!(view.state(), record.state());
-    assert_eq!(view.workspace_a_id(), record.pair().workspace_a_id());
-    assert_eq!(view.workspace_b_id(), record.pair().workspace_b_id());
+    assert_eq!(decoded.collaboration_id(), &expected_cid);
+    assert_eq!(decoded.workspace_a_id(), &expected_a);
+    assert_eq!(decoded.workspace_b_id(), &expected_b);
+    assert_eq!(decoded.state(), expected_state);
+    assert_eq!(decoded.proposed_by_workspace_id(), &expected_proposer_ws);
+    assert_eq!(decoded.proposed_by_person_id(), &expected_proposer_person);
+    assert_eq!(
+        decoded.accepted_by_workspace_id(),
+        expected_acceptance
+            .as_ref()
+            .map(|a| &a.accepted_by_workspace_id)
+    );
+    assert_eq!(
+        decoded.accepted_by_person_id(),
+        expected_acceptance
+            .as_ref()
+            .map(|a| &a.accepted_by_person_id)
+    );
+    assert_eq!(
+        decoded.accepted_at(),
+        expected_acceptance.as_ref().map(|a| a.accepted_at)
+    );
+    assert_eq!(
+        decoded.revoked_by_workspace_id().cloned(),
+        expected.revoked.map(|(rev_ws, _, _)| ws(rev_ws))
+    );
+    assert_eq!(
+        decoded.revoked_by_person_id().cloned(),
+        expected
+            .revoked
+            .map(|(_, rev_person, _)| person_id(rev_person))
+    );
+    assert_eq!(
+        decoded.revoked_at(),
+        expected.revoked.map(|(_, _, rev_at)| rev_at)
+    );
+    assert_eq!(decoded.created_at(), expected.created_at);
+    assert_eq!(decoded.updated_at(), expected.updated_at);
 }
 
 fn step_governance_propose(
     tc: &hegel::TestCase,
     reach: &GovernanceReach,
     state: &mut GovernanceState,
-    is_person: bool,
-    caller: CollaborationCaller,
+    caller: StepCaller,
     at: Timestamp,
 ) {
     let p = draw_ws(tc);
@@ -147,14 +266,14 @@ fn step_governance_propose(
         state.prod.values(),
         BilateralProposalInput {
             collaboration_id: cid,
-            caller,
+            caller: caller.to_wire(),
             proposing_workspace_id: ws(p),
             peer_workspace_id: ws(q),
             at,
         },
     );
 
-    if !is_person {
+    if !caller.is_person {
         assert_eq!(
             actual,
             Err(WorkspaceCollaborationRefusal::PersonCallerRequired {})
@@ -211,31 +330,31 @@ fn step_governance_propose(
                 bump(&reach.propose_refused_duplicate_revoked);
             }
         }
+        assert_record_and_view_match_oracle(state.prod.get(&key).unwrap(), existing);
         return;
     }
 
     let (record, effect) = actual.expect("oracle expects propose ok");
     assert_eq!(effect, WorkspaceCollaborationEffect::RecordProposed);
-    assert_eq!(record.state_tag(), "proposed");
-    assert!(!record.is_terminal());
-    assert_eq!(record.pair().workspace_a_id(), &ws(key.0));
-    assert_eq!(record.pair().workspace_b_id(), &ws(key.1));
-    verify_view_round_trip(&record);
+    let expected = OracleCollab {
+        collab_seq: state.next_seq,
+        low: key.0,
+        high: key.1,
+        proposer: p,
+        proposed_by_person: caller.person_idx,
+        created_at: at,
+        updated_at: at,
+        accepted: None,
+        revoked: None,
+        phase: OraclePhase::Proposed,
+    };
+    assert_record_and_view_match_oracle(&record, &expected);
     bump(if p < q {
         &reach.propose_ok_ordered
     } else {
         &reach.propose_ok_reversed
     });
-    state.oracle.insert(
-        key,
-        OracleCollab {
-            collab_seq: state.next_seq,
-            low: key.0,
-            high: key.1,
-            proposer: p,
-            phase: OraclePhase::Proposed,
-        },
-    );
+    state.oracle.insert(key, expected);
     state.prod.insert(key, record);
     state.next_seq += 1;
 }
@@ -244,30 +363,31 @@ fn step_governance_accept(
     tc: &hegel::TestCase,
     reach: &GovernanceReach,
     state: &mut GovernanceState,
-    is_person: bool,
-    caller: CollaborationCaller,
+    caller: StepCaller,
     at: Timestamp,
 ) {
     let keys: Vec<(usize, usize)> = state.oracle.keys().copied().collect();
     let key = keys[draw_index(tc, keys.len())];
     let acting = draw_ws(tc);
     let expected = state.oracle.get(&key).unwrap().clone();
+    let current = state.prod.get(&key).unwrap();
     let actual = WorkspaceCollaborationMachine::transition(
-        state.prod.get(&key).unwrap(),
+        current,
         WorkspaceCollaborationEvent::Accept {
-            caller,
+            caller: caller.to_wire(),
             accepting_workspace_id: ws(acting),
             at,
         },
     );
 
-    if !is_person {
+    if !caller.is_person {
         assert_eq!(
             actual,
             Err(TransitionError::Domain(
                 WorkspaceCollaborationTransitionRefusal::PersonCallerRequired
             ))
         );
+        assert_record_and_view_match_oracle(current, &expected);
         bump(&reach.accept_refused_non_person);
     } else if acting != expected.low && acting != expected.high {
         assert_eq!(
@@ -278,6 +398,7 @@ fn step_governance_accept(
                 }
             ))
         );
+        assert_record_and_view_match_oracle(current, &expected);
         bump(&reach.accept_refused_outsider_workspace);
     } else {
         match expected.phase {
@@ -290,16 +411,19 @@ fn step_governance_accept(
                         }
                     ))
                 );
+                assert_record_and_view_match_oracle(current, &expected);
                 bump(&reach.accept_refused_proposer_self_approve);
             }
             OraclePhase::Proposed => {
                 let (next, effects) = actual.expect("oracle expects accept ok");
                 assert_eq!(effects, vec![WorkspaceCollaborationEffect::MarkActive]);
-                assert_eq!(next.state_tag(), "active");
-                assert!(!next.is_terminal());
-                verify_view_round_trip(&next);
+                let mut next_expected = expected;
+                next_expected.phase = OraclePhase::Active;
+                next_expected.updated_at = at;
+                next_expected.accepted = Some((acting, caller.person_idx, at));
+                assert_record_and_view_match_oracle(&next, &next_expected);
                 bump(&reach.accept_ok_peer);
-                state.oracle.get_mut(&key).unwrap().phase = OraclePhase::Active;
+                state.oracle.insert(key, next_expected);
                 state.prod.insert(key, next);
             }
             OraclePhase::Active => {
@@ -311,6 +435,7 @@ fn step_governance_accept(
                         }
                     ))
                 );
+                assert_record_and_view_match_oracle(current, &expected);
                 bump(&reach.accept_refused_already_active);
             }
             OraclePhase::Revoked => {
@@ -322,6 +447,7 @@ fn step_governance_accept(
                         }
                     ))
                 );
+                assert_record_and_view_match_oracle(current, &expected);
                 bump(&reach.accept_refused_already_revoked);
             }
         }
@@ -332,30 +458,31 @@ fn step_governance_revoke(
     tc: &hegel::TestCase,
     reach: &GovernanceReach,
     state: &mut GovernanceState,
-    is_person: bool,
-    caller: CollaborationCaller,
+    caller: StepCaller,
     at: Timestamp,
 ) {
     let keys: Vec<(usize, usize)> = state.oracle.keys().copied().collect();
     let key = keys[draw_index(tc, keys.len())];
     let acting = draw_ws(tc);
     let expected = state.oracle.get(&key).unwrap().clone();
+    let current = state.prod.get(&key).unwrap();
     let actual = WorkspaceCollaborationMachine::transition(
-        state.prod.get(&key).unwrap(),
+        current,
         WorkspaceCollaborationEvent::Revoke {
-            caller,
+            caller: caller.to_wire(),
             revoking_workspace_id: ws(acting),
             at,
         },
     );
 
-    if !is_person {
+    if !caller.is_person {
         assert_eq!(
             actual,
             Err(TransitionError::Domain(
                 WorkspaceCollaborationTransitionRefusal::PersonCallerRequired
             ))
         );
+        assert_record_and_view_match_oracle(current, &expected);
         bump(&reach.revoke_refused_non_person);
     } else if acting != expected.low && acting != expected.high {
         assert_eq!(
@@ -366,35 +493,40 @@ fn step_governance_revoke(
                 }
             ))
         );
+        assert_record_and_view_match_oracle(current, &expected);
         bump(&reach.revoke_refused_outsider_workspace);
     } else {
         match expected.phase {
             OraclePhase::Proposed => {
                 let (next, effects) = actual.expect("oracle expects revoke from proposed ok");
                 assert_eq!(effects, vec![WorkspaceCollaborationEffect::MarkRevoked]);
-                assert_eq!(next.state_tag(), "revoked");
-                assert!(next.is_terminal());
-                verify_view_round_trip(&next);
+                let mut next_expected = expected.clone();
+                next_expected.phase = OraclePhase::Revoked;
+                next_expected.updated_at = at;
+                next_expected.revoked = Some((acting, caller.person_idx, at));
+                assert_record_and_view_match_oracle(&next, &next_expected);
                 bump(if acting == expected.proposer {
                     &reach.revoke_ok_from_proposed_by_proposer
                 } else {
                     &reach.revoke_ok_from_proposed_by_peer
                 });
-                state.oracle.get_mut(&key).unwrap().phase = OraclePhase::Revoked;
+                state.oracle.insert(key, next_expected);
                 state.prod.insert(key, next);
             }
             OraclePhase::Active => {
                 let (next, effects) = actual.expect("oracle expects revoke from active ok");
                 assert_eq!(effects, vec![WorkspaceCollaborationEffect::MarkRevoked]);
-                assert_eq!(next.state_tag(), "revoked");
-                assert!(next.is_terminal());
-                verify_view_round_trip(&next);
+                let mut next_expected = expected.clone();
+                next_expected.phase = OraclePhase::Revoked;
+                next_expected.updated_at = at;
+                next_expected.revoked = Some((acting, caller.person_idx, at));
+                assert_record_and_view_match_oracle(&next, &next_expected);
                 bump(if acting == expected.low {
                     &reach.revoke_ok_from_active_by_side_a
                 } else {
                     &reach.revoke_ok_from_active_by_side_b
                 });
-                state.oracle.get_mut(&key).unwrap().phase = OraclePhase::Revoked;
+                state.oracle.insert(key, next_expected);
                 state.prod.insert(key, next);
             }
             OraclePhase::Revoked => {
@@ -406,6 +538,7 @@ fn step_governance_revoke(
                         }
                     ))
                 );
+                assert_record_and_view_match_oracle(current, &expected);
                 bump(&reach.revoke_refused_already_revoked);
             }
         }
@@ -425,20 +558,19 @@ fn hegel_campaign_1_bilateral_collaboration_governance() {
         let steps = tc.draw(gs::integers::<u8>().min_value(1).max_value(45));
         for step in 0..u32::from(steps) {
             let at = tick(step);
-            let is_person = tc.draw(gs::integers::<u8>().max_value(4)) != 0;
-            let caller = make_caller(
-                is_person,
-                usize::from(tc.draw(gs::integers::<u8>().max_value(3))),
-            );
+            let caller = StepCaller {
+                is_person: tc.draw(gs::integers::<u8>().max_value(4)) != 0,
+                person_idx: usize::from(tc.draw(gs::integers::<u8>().max_value(3))),
+            };
             let action = if state.prod.is_empty() {
                 0_u8
             } else {
                 tc.draw(gs::integers::<u8>().max_value(2))
             };
             match action {
-                0 => step_governance_propose(&tc, &reach, &mut state, is_person, caller, at),
-                1 => step_governance_accept(&tc, &reach, &mut state, is_person, caller, at),
-                _ => step_governance_revoke(&tc, &reach, &mut state, is_person, caller, at),
+                0 => step_governance_propose(&tc, &reach, &mut state, caller, at),
+                1 => step_governance_accept(&tc, &reach, &mut state, caller, at),
+                _ => step_governance_revoke(&tc, &reach, &mut state, caller, at),
             }
         }
     })
