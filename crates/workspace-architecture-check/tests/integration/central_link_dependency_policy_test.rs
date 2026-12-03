@@ -290,3 +290,35 @@ fn lease_adapter_declares_its_approved_edge_and_the_network_fixture_keeps_keycha
     );
     assert!(check(&approved).is_ok());
 }
+
+#[test]
+fn the_network_fixture_takes_the_loopback_sign_in_client_only_as_a_dev_edge() {
+    let enrollment = "switchboard-machine-enrollment";
+    let approved = fixture(
+        "switchboard-central-link-test",
+        declared(enrollment, Some("dev"), &["test-support"]),
+        enrollment,
+        Some(DependencyKind::Dev),
+    );
+    assert!(check(&approved).is_ok());
+    let without_client = fixture(
+        "switchboard-central-link-test",
+        declared(enrollment, Some("dev"), &[]),
+        enrollment,
+        Some(DependencyKind::Dev),
+    );
+    assert_eq!(
+        check(&without_client).unwrap_err().to_string(),
+        "BD1: forbidden link declared features switchboard-central-link-test -> switchboard-machine-enrollment"
+    );
+    let shipping = fixture(
+        "switchboard-central-link-test",
+        declared(enrollment, None, &["test-support"]),
+        enrollment,
+        Some(DependencyKind::Normal),
+    );
+    assert_eq!(
+        check(&shipping).unwrap_err().to_string(),
+        "BD1: forbidden link declared Normal dependency switchboard-central-link-test -> switchboard-machine-enrollment"
+    );
+}
