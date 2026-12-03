@@ -18,9 +18,7 @@ use switchboard_message_custody::{
         RecipientSessionDirectory, RecipientSessionSources,
     },
 };
-use switchboard_message_system::wake_tool_port::{
-    LocalSessionProofProvider, UnregisteredSessionProofProvider, WakeCoordinator,
-};
+use switchboard_message_system::wake_tool_port::{LocalSessionProofProvider, WakeCoordinator};
 use switchboard_message_system::{MessageFront, MessageRoots, MessageSystem, MessageSystemEvents};
 use switchboard_message_system::{
     schedule_run_port::ScheduleRunExecutionPort, schedule_tool_port::ScheduleCoordinator,
@@ -107,7 +105,10 @@ pub(super) async fn start_message_services(
         },
     ));
     let proof_provider: Arc<dyn LocalSessionProofProvider> =
-        Arc::new(UnregisteredSessionProofProvider);
+        Arc::new(inventories.provider_supervisor.as_deref().map_or_else(
+            Default::default,
+            crate::ExternalProviderSupervisor::wake_session_proof,
+        ));
     let mut events = MessageSystemEvents::new(events);
     if let Some(executor) = inventories.schedule_executor {
         events = events.with_schedule_run_executor(executor);
@@ -168,6 +169,9 @@ pub(super) async fn start_message_services(
 pub(crate) struct HostMessageStartup {
     router_root: std::path::PathBuf,
     secrets_root: std::path::PathBuf,
+    #[cfg(test)]
+    session_custody_fixture:
+        Option<codex_router_secret_store::data_key_custody::KeychainDataKeyCustody>,
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     fixture: Option<HostMessageSystemFixture>,
 }
@@ -177,6 +181,8 @@ impl HostMessageStartup {
         Self {
             router_root,
             secrets_root,
+            #[cfg(test)]
+            session_custody_fixture: None,
             #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
             fixture: None,
         }
@@ -188,9 +194,22 @@ impl HostMessageStartup {
     pub(super) fn session_key_custody(
         &self,
     ) -> codex_router_secret_store::data_key_custody::KeychainDataKeyCustody {
+        #[cfg(test)]
+        if let Some(custody) = &self.session_custody_fixture {
+            return custody.clone();
+        }
         codex_router_secret_store::data_key_custody::KeychainDataKeyCustody::production(
             self.secrets_root.clone(),
         )
+    }
+
+    #[cfg(all(test, debug_assertions, feature = "runtime-test-support"))]
+    pub(super) fn with_session_key_custody_fixture(
+        mut self,
+        custody: codex_router_secret_store::data_key_custody::KeychainDataKeyCustody,
+    ) -> Self {
+        self.session_custody_fixture = Some(custody);
+        self
     }
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     pub(crate) fn with_fixture(mut self, fixture: Option<HostMessageSystemFixture>) -> Self {
