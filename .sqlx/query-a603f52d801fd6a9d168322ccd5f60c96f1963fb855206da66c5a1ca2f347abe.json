@@ -1,0 +1,146 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT b.bot_id,\n       a.actor_kind,\n       b.workspace_id,\n       b.display_name,\n       b.harness_kind,\n       b.bot_state,\n       b.registered_by_person_id,\n       b.revoked_by_person_id,\n       b.revoked_at,\n       b.created_at,\n       b.updated_at\nFROM actor_switchboard_bots b\nJOIN actor_identities a ON a.actor_id = b.bot_id\nWHERE (?1 IS NULL OR b.workspace_id = ?1)\n  AND (?2 IS NULL OR b.bot_state = ?2)\n  AND (?3 IS NULL OR b.bot_id > ?3)\nORDER BY b.bot_id ASC\nLIMIT ?4\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "bot_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_switchboard_bots",
+            "name": "bot_id"
+          }
+        }
+      },
+      {
+        "name": "actor_kind",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_identities",
+            "name": "actor_kind"
+          }
+        }
+      },
+      {
+        "name": "workspace_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_switchboard_bots",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "display_name",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_switchboard_bots",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "name": "harness_kind",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_switchboard_bots",
+            "name": "harness_kind"
+          }
+        }
+      },
+      {
+        "name": "bot_state",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_switchboard_bots",
+            "name": "bot_state"
+          }
+        }
+      },
+      {
+        "name": "registered_by_person_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_switchboard_bots",
+            "name": "registered_by_person_id"
+          }
+        }
+      },
+      {
+        "name": "revoked_by_person_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_switchboard_bots",
+            "name": "revoked_by_person_id"
+          }
+        }
+      },
+      {
+        "name": "revoked_at",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_switchboard_bots",
+            "name": "revoked_at"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_switchboard_bots",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_switchboard_bots",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "a603f52d801fd6a9d168322ccd5f60c96f1963fb855206da66c5a1ca2f347abe"
+}

@@ -6,6 +6,7 @@
 //! `Link`/`Reference` notices, verifies the recorded parent in the owning workspace store) and
 //! delegates the admission decision exclusively to
 //! `workspace_rules::workspace_collaboration_checkpoints`.
+use crate::switchboard_bot_store as bot_store;
 use crate::workspace_collaboration_store as store;
 use central_storage::{ReadOutcome, SqlValue, Statement, StoreFailure};
 use fleet_runtime::FleetRuntime;
@@ -83,7 +84,7 @@ enum NoticeItemKind<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ResolvedNoticeResource<'a> {
+pub(crate) enum ResolvedNoticeResource<'a> {
     Thread(&'a ThreadId),
     InternalProject,
     InternalWorkLog,
@@ -243,7 +244,22 @@ pub(crate) async fn admit_mail_delivery_held<Host: CentralStore, Stores: Workspa
                 resolve_direct_sender_session(execution, &message.sender, resolved_sender).await?;
             let sender_ws = match sender_session {
                 Some(session) => store::read_session_home_workspace(host, &session).await?,
-                None => None,
+                None => match &message.sender {
+                    MessageSender::Actor(actor_id) => {
+                        match bot_store::read_switchboard_bot_by_actor_id(host, actor_id).await? {
+                            Some(bot) => {
+                                if bot.state()
+                                    != workspace_model::switchboard_bot_wire::SwitchboardBotState::Active
+                                {
+                                    return Ok(false);
+                                }
+                                Some(bot.workspace_id().clone())
+                            }
+                            None => None,
+                        }
+                    }
+                    MessageSender::Central => None,
+                },
             };
             let (origin_workspace_id, recipient_workspace_id) = match (sender_ws, recipient_ws) {
                 (None, None) => return Ok(true),
@@ -364,7 +380,7 @@ async fn resolve_direct_sender_session<Host: CentralStore, Stores: WorkspaceStor
     })
 }
 
-async fn read_bilateral_record_if_cross<Host: CentralStore>(
+pub(crate) async fn read_bilateral_record_if_cross<Host: CentralStore>(
     host: &Host,
     one: &WorkspaceId,
     other: &WorkspaceId,
@@ -389,7 +405,7 @@ async fn read_bilateral_record_if_cross<Host: CentralStore>(
     )
 }
 
-async fn read_bilateral_status_if_cross<Host: CentralStore>(
+pub(crate) async fn read_bilateral_status_if_cross<Host: CentralStore>(
     host: &Host,
     one: &WorkspaceId,
     other: &WorkspaceId,
@@ -397,7 +413,11 @@ async fn read_bilateral_status_if_cross<Host: CentralStore>(
     Ok(read_bilateral_record_if_cross(host, one, other).await?.0)
 }
 
-async fn resolve_cross_workspace_resource<'a, Host: CentralStore, Stores: WorkspaceStores>(
+pub(crate) async fn resolve_cross_workspace_resource<
+    'a,
+    Host: CentralStore,
+    Stores: WorkspaceStores,
+>(
     execution: &FleetRuntime<Host, Stores>,
     source_workspace_id: &WorkspaceId,
     item: &'a ItemRef,
@@ -557,7 +577,7 @@ pub(crate) fn decode_created_relation_thread(
     }
 }
 
-async fn classify_resource_visibility<Host: CentralStore, Stores: WorkspaceStores>(
+pub(crate) async fn classify_resource_visibility<Host: CentralStore, Stores: WorkspaceStores>(
     execution: &FleetRuntime<Host, Stores>,
     source_workspace_id: &WorkspaceId,
     recipient_workspace_id: &WorkspaceId,

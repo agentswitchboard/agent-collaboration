@@ -43,6 +43,9 @@ mod machine_login_test_control;
 pub use machine_connection_admission::{
     MachineLinkAdmission, MachineLinkRequestAuthority, RenewalTermination, project_renewal_refusal,
 };
+mod switchboard_bot_boundary;
+mod switchboard_bot_requests;
+mod switchboard_bot_store;
 mod workspace_caller;
 pub use workspace_caller::WorkspaceCaller;
 mod workspace_collaboration_checkpoints;

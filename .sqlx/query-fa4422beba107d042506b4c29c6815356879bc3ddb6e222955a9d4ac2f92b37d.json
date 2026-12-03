@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT approval_request_id,\n       bot_id,\n       bot_session_id,\n       origin_kind,\n       workspace_id,\n       machine_id,\n       summary,\n       state,\n       created_at,\n       updated_at\nFROM switchboard_bot_approval_requests\nWHERE (?1 IS NULL OR bot_id = ?1)\n  AND (?2 IS NULL OR workspace_id = ?2)\n  AND (?3 IS NULL OR approval_request_id > ?3)\nORDER BY approval_request_id ASC\nLIMIT ?4\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "approval_request_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_approval_requests",
+            "name": "approval_request_id"
+          }
+        }
+      },
+      {
+        "name": "bot_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_approval_requests",
+            "name": "bot_id"
+          }
+        }
+      },
+      {
+        "name": "bot_session_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_approval_requests",
+            "name": "bot_session_id"
+          }
+        }
+      },
+      {
+        "name": "origin_kind",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_approval_requests",
+            "name": "origin_kind"
+          }
+        }
+      },
+      {
+        "name": "workspace_id",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_approval_requests",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "machine_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_approval_requests",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "name": "summary",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_approval_requests",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_approval_requests",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_approval_requests",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_approval_requests",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "fa4422beba107d042506b4c29c6815356879bc3ddb6e222955a9d4ac2f92b37d"
+}

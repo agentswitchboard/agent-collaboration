@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT bot_session_id,\n       bot_id,\n       workspace_id,\n       session_state,\n       started_at,\n       ended_at,\n       created_at,\n       updated_at\nFROM switchboard_bot_internal_sessions\nWHERE bot_session_id = ?1\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "bot_session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_internal_sessions",
+            "name": "bot_session_id"
+          }
+        }
+      },
+      {
+        "name": "bot_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_internal_sessions",
+            "name": "bot_id"
+          }
+        }
+      },
+      {
+        "name": "workspace_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_internal_sessions",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "session_state",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_internal_sessions",
+            "name": "session_state"
+          }
+        }
+      },
+      {
+        "name": "started_at",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_internal_sessions",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "ended_at",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_internal_sessions",
+            "name": "ended_at"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_internal_sessions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "switchboard_bot_internal_sessions",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "5e502f0eb49e117b1fffcd16b40997e33b83eab6bf0c4b7dc40d8d1693f9a723"
+}
