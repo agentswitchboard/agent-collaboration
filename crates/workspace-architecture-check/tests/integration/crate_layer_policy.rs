@@ -1,5 +1,5 @@
 //! Allowed normal/build edges between workspace packages.
-use super::workspace_boundaries;
+use super::{session_owner_layers, workspace_boundaries};
 
 const LAYER_POLICY: [(&str, &[&str]); 56] = [
     ("workspace-ids", &[]),
@@ -417,7 +417,7 @@ const LAYER_POLICY: [(&str, &[&str]); 56] = [
             "collaboration-service",
         ],
     ),
-    workspace_boundaries::SESSION_REGISTRATION,
+    session_owner_layers::SESSION_REGISTRATION,
     (
         "codex-router-host",
         &[

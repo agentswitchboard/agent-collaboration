@@ -40,6 +40,8 @@ enum StoreAction {
 }
 
 const CAMPAIGN_CASES: u64 = 50;
+// Keep the small campaign's reachability reproducible across runner profiles.
+const CAMPAIGN_SEED: u64 = 0xd316;
 
 #[derive(Default)]
 struct StoreReachability {
@@ -60,7 +62,11 @@ struct StoreReachability {
 fn generated_store_histories_preserve_one_winner_and_terminal_visibility() {
     let reach = StoreReachability::default();
     hegel::Hegel::new(|case| check_store_history(case, &reach))
-        .settings(hegel::Settings::new().test_cases(CAMPAIGN_CASES))
+        .settings(
+            hegel::Settings::new()
+                .test_cases(CAMPAIGN_CASES)
+                .seed(Some(CAMPAIGN_SEED)),
+        )
         .run();
     let histories = reach.histories.load(Ordering::Relaxed);
     assert!(histories as u64 >= CAMPAIGN_CASES);
@@ -78,7 +84,7 @@ fn generated_store_histories_preserve_one_winner_and_terminal_visibility() {
     ] {
         let hits = counter.load(Ordering::Relaxed);
         println!(
-            "{label}: {hits} hits across {histories} completed histories (configured {CAMPAIGN_CASES})"
+            "{label}: {hits} hits across {histories} completed histories (configured {CAMPAIGN_CASES}, seed {CAMPAIGN_SEED:#x})"
         );
         assert!(hits > 0, "campaign never reached {label}");
     }

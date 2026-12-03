@@ -33,6 +33,9 @@ mod message_custody_policy;
 #[path = "test_support_policy.rs"]
 mod test_support_policy;
 
+#[path = "session_owner_layers.rs"]
+mod session_owner_layers;
+
 #[path = "workspace_boundaries.rs"]
 mod workspace_boundaries;
 
