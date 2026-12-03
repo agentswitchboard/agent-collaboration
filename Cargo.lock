@@ -6221,6 +6221,7 @@ name = "switchboard-coordination-ports"
 version = "0.1.179"
 dependencies = [
  "base64 0.22.1",
+ "central-link-protocol",
  "central-tool-port",
  "hegeltest",
  "schemars 1.2.2",

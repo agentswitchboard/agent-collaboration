@@ -222,7 +222,12 @@ const PURE_CRATES: [(&str, &[&str]); 11] = [
     ),
     (
         "switchboard-coordination-ports",
-        &["central-tool-port", "workspace-ids", "workspace-model"],
+        &[
+            "central-link-protocol",
+            "central-tool-port",
+            "workspace-ids",
+            "workspace-model",
+        ],
     ),
     (
         "switchboard-workspace-ports",

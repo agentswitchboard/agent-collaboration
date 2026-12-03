@@ -191,7 +191,7 @@ async fn served_message_send_distinguishes_unenrolled_front_from_missing_link() 
 
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 #[tokio::test]
-async fn shipping_host_serves_wake_send_with_the_unregistered_proof_configuration() {
+async fn shipping_host_serves_wake_and_schedule_tools_with_unregistered_proofs() {
     use super::message_startup::HostMessageSystemFixture;
     use collaboration_central_tokio::test_support::start_production_link_fixture;
     use collaboration_protocol::{
@@ -324,6 +324,21 @@ async fn shipping_host_serves_wake_send_with_the_unregistered_proof_configuratio
             .expect("served wake_send result on coordination"),
         WakeToolResult::Refused(WakeToolRefusal::NoCentralLink),
     );
+    {
+        use switchboard_coordination_ports::schedule_tools::{
+            ScheduleListArguments, ScheduleToolRefusal, ScheduleToolResult,
+        };
+        let schedule: ScheduleListArguments =
+            serde_json::from_value(json!({"callerSessionId":"wake-startup-proof"}))
+                .expect("typed schedule request");
+        assert_eq!(
+            client
+                .schedule_list(schedule)
+                .await
+                .expect("served schedule result on coordination"),
+            ScheduleToolResult::Refused(ScheduleToolRefusal::NoCentralLink),
+        );
+    }
     drop(client);
     runtime.shutdown().await.expect("shut down the Host");
     central.close().await.expect("shut down Central");

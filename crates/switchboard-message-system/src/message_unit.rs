@@ -1,13 +1,19 @@
 use std::{collections::BTreeSet, future::Future, path::PathBuf, sync::Arc};
 
+use crate::{
+    CentralWorkPort, schedule_run_driver::run_schedule_calls,
+    schedule_run_port::ScheduleRunExecutionPort,
+};
+use central_link_protocol::{HandledMacCalls, MacCallKind, schedule_rpc::ScheduleRunTarget};
+
 use futures_util::{
     FutureExt as _,
     future::{BoxFuture, Shared},
 };
 use router_clock::RuntimeClock;
 use switchboard_central_link::{
-    central_call_lane::CentralCallHandle, link_driver::LinkDriver, link_lane::link_lane_channel,
-    link_policy::LinkStatus,
+    central_call_lane::CentralCallHandle, link_driver::LinkDriver,
+    link_lane::link_lane_channel_with_handled_calls, link_policy::LinkStatus,
 };
 use switchboard_link_lease::{DiscoverySource, EnrollmentLeaseSource, LinkSettingsSource};
 use switchboard_machine_core_store::{
@@ -42,6 +48,7 @@ pub(crate) struct UnitBuildInputs {
     pub(crate) custody_events: Arc<dyn CustodyEventSink>,
     pub(crate) notice_port: Option<Arc<dyn ManagedNoticePort>>,
     pub(crate) wake_delivery: Option<Arc<dyn WakeDeliveryPort>>,
+    pub(crate) schedule_executor: Option<(Arc<dyn ScheduleRunExecutionPort>, CentralWorkPort)>,
     pub(crate) link_status: watch::Sender<LinkStatus>,
 }
 
@@ -50,6 +57,8 @@ pub(crate) struct UnitBuildInputs {
 pub(crate) enum MessageUnitBuildError {
     #[error("the sign-in client could not be constructed")]
     SignInClient,
+    #[error("the enrollment organization does not fit the link protocol")]
+    Organization,
     #[error("the custody outbox could not be opened")]
     Outbox,
     #[error("the custody inbox could not be opened")]
@@ -142,6 +151,7 @@ impl MessageUnit {
             custody_events,
             notice_port,
             wake_delivery,
+            schedule_executor,
             link_status,
         } = inputs;
         let UnitLinkInputs {
@@ -150,6 +160,14 @@ impl MessageUnit {
             run_driver,
         } = link;
         let machine_id = context.machine_id.clone();
+        let target = ScheduleRunTarget {
+            organization_id: context
+                .organization_id
+                .to_string()
+                .try_into()
+                .map_err(|_| MessageUnitBuildError::Organization)?,
+            machine_id: machine_id.clone(),
+        };
         let database = root.join(MACHINE_LOCAL_DATABASE);
         // Prepare every fallible resource before starting any of the tasks.
         let outbox_store = MachineLocalStore::open(&database)
@@ -162,7 +180,13 @@ impl MessageUnit {
                 return Err(MessageUnitBuildError::Inbox);
             }
         };
-        let (lane, driver_lane) = link_lane_channel();
+        let handled = if schedule_executor.is_some() {
+            HandledMacCalls::try_from(vec![MacCallKind::StartScheduleRun]).unwrap_or_default()
+        } else {
+            HandledMacCalls::default()
+        };
+        let (lane, driver_lane) = link_lane_channel_with_handled_calls(handled);
+        let mac_calls = lane.mac_calls();
         let central_calls = lane.central_calls();
         let custody = CustodyLink::new(
             Arc::new(lane),
@@ -209,17 +233,37 @@ impl MessageUnit {
         );
         let (driver_stop, driver_shutdown) = watch::channel(false);
         let driver_lease = lease.clone();
+        let schedule_shutdown = driver_shutdown.clone();
+        let link_run = run_driver(LinkDriver {
+            machine_id,
+            clock: clock.clone(),
+            lease_source: lease.clone(),
+            settings: settings_updates,
+            shutdown: driver_shutdown,
+            status: link_status,
+            lane: driver_lane,
+        });
         let driver = OwnedLinkTask::new(
             driver_stop,
-            tokio::spawn(run_driver(LinkDriver {
-                machine_id,
-                clock: clock.clone(),
-                lease_source: lease.clone(),
-                settings: settings_updates,
-                shutdown: driver_shutdown,
-                status: link_status,
-                lane: driver_lane,
-            })),
+            tokio::spawn(async move {
+                if let Some((executor, central)) = schedule_executor {
+                    let execution = run_schedule_calls(
+                        mac_calls,
+                        target,
+                        executor,
+                        central,
+                        clock,
+                        schedule_shutdown,
+                    );
+                    let mut link_run = std::pin::pin!(link_run);
+                    tokio::select! {
+                        () = &mut link_run => {}
+                        () = execution => link_run.await,
+                    }
+                } else {
+                    link_run.await;
+                }
+            }),
             move || driver_lease.seal_ending_reports(),
         );
         let (front, custody) = custody_task(custody, custody_events);

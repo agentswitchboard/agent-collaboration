@@ -1,5 +1,7 @@
 //! Resolves and submits claimed notices through the existing ACP delivery owner.
 
+#[path = "provider_schedule_delivery.rs"]
+mod provider_schedule_delivery;
 #[path = "provider_wake_delivery.rs"]
 mod provider_wake_delivery;
 

@@ -62,6 +62,10 @@ struct QueuePlanPause {
 }
 
 impl ProviderAcpDeliveryRoute {
+    pub(crate) fn ownership_check(&self) -> Arc<dyn LiveSessionOwnershipCheck> {
+        self.ownership.clone()
+    }
+
     #[must_use]
     pub fn queue_list(&self, session: &SessionRef) -> Vec<crate::ProviderQueuedInput> {
         let Some(snapshot) = self.supervisor.owner_session_snapshot(session) else {

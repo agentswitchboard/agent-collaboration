@@ -1,0 +1,121 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+//! Executes schedule tools over the enrolled Mac's work link.
+
+use std::{sync::Arc, time::Duration};
+
+use central_link_protocol::{
+    LinkCallRefusal,
+    schedule_rpc::{ScheduleCommandRpc, ScheduleSessionCall},
+};
+use router_clock::RuntimeClock;
+use switchboard_coordination_ports::schedule_tools::{
+    AdmittedLocalSession, LostAnswer, ScheduleAnswer, ScheduleCoordinationPort, ScheduleOperation,
+    ScheduleOperationFuture, ScheduleResult, ScheduleToolRefusal,
+};
+
+use crate::wake_tool_port::LocalSessionProofProvider;
+use crate::{CallEnding, CallNotReached, CentralWorkOutcome, CentralWorkPort};
+
+const SCHEDULE_COMMAND_BUDGET: Duration = Duration::from_secs(30);
+
+pub struct ScheduleCoordinator {
+    link: CentralWorkPort,
+    proof_provider: Arc<dyn LocalSessionProofProvider>,
+    clock: Arc<dyn RuntimeClock>,
+}
+
+impl ScheduleCoordinator {
+    #[must_use]
+    pub fn new(
+        link: CentralWorkPort,
+        proof_provider: Arc<dyn LocalSessionProofProvider>,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> Self {
+        Self {
+            link,
+            proof_provider,
+            clock,
+        }
+    }
+}
+
+impl ScheduleCoordinationPort for ScheduleCoordinator {
+    fn check_available(&self) -> Result<(), ScheduleToolRefusal> {
+        self.link
+            .is_connected()
+            .then_some(())
+            .ok_or(ScheduleToolRefusal::NoCentralLink)
+    }
+
+    fn run<'call>(
+        &'call self,
+        caller: &'call AdmittedLocalSession,
+        operation: ScheduleOperation,
+    ) -> ScheduleOperationFuture<'call, ScheduleAnswer> {
+        Box::pin(async move {
+            let proof = self
+                .proof_provider
+                .proof_for(caller)
+                .await
+                .map_err(|_| ScheduleToolRefusal::TransportUnavailable)?
+                .ok_or(ScheduleToolRefusal::NoCentralLink)?;
+            let lost = LostAnswer::of(&operation);
+            let call = ScheduleSessionCall {
+                session_id: proof.central_session_id,
+                secret: proof.secret,
+                input: operation,
+            };
+            let deadline = self.clock.monotonic_now().after(SCHEDULE_COMMAND_BUDGET);
+            let reply = self
+                .link
+                .call::<ScheduleCommandRpc>(proof.organization_id, call, deadline)
+                .await;
+            match schedule_reply(reply, lost)? {
+                ScheduleResult::Answered(answer) => Ok(answer),
+                ScheduleResult::Failed(error) => {
+                    Err(ScheduleToolRefusal::Operation(Box::new(error)))
+                }
+            }
+        })
+    }
+}
+
+fn schedule_reply(
+    outcome: CentralWorkOutcome<workspace_model::s4b_schedule_wire::ScheduleCommandReply>,
+    lost: LostAnswer,
+) -> Result<ScheduleResult, ScheduleToolRefusal> {
+    use ScheduleToolRefusal as Refusal;
+    match outcome {
+        CentralWorkOutcome::Answered(reply) => Ok(reply.result),
+        CentralWorkOutcome::RefusedByCentral(
+            LinkCallRefusal::SessionProofNotAccepted | LinkCallRefusal::AuthorityLapsed { .. },
+        )
+        | CentralWorkOutcome::RefusedByLink(_) => Err(Refusal::NoCentralLink),
+        CentralWorkOutcome::NotReached(CallNotReached::InvalidFrame)
+        | CentralWorkOutcome::AnswerLost(CallEnding::InvalidFrame) => Err(Refusal::UnexpectedReply),
+        CentralWorkOutcome::AnswerLost(
+            CallEnding::Shutdown | CallEnding::DriverDropped | CallEnding::CallerCancelled,
+        )
+        | CentralWorkOutcome::NotReached(_)
+        | CentralWorkOutcome::RefusedByCentral(
+            LinkCallRefusal::UnknownCall
+            | LinkCallRefusal::WrongTarget
+            | LinkCallRefusal::NotPermitted
+            | LinkCallRefusal::CentralFault,
+        ) => Err(Refusal::TransportUnavailable),
+        CentralWorkOutcome::AnswerLost(
+            CallEnding::Deadline
+            | CallEnding::WriterWindowElapsed
+            | CallEnding::CarrierClosed(_)
+            | CallEnding::TransportLost
+            | CallEnding::EnrollmentEnded(_)
+            | CallEnding::DeliveryConsumerStalled
+            | CallEnding::SettingsChanged,
+        ) => Err(Refusal::AnswerLost(lost)),
+    }
+}
+
+#[cfg(test)]
+#[path = "schedule_tool_port_test.rs"]
+mod tests;

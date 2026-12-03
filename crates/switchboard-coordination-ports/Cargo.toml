@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+central-link-protocol.workspace = true
 central-tool-port.workspace = true
 schemars.workspace = true
 serde.workspace = true

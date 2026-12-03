@@ -1,0 +1,191 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+//! Caller admission and dispatch for schedule coordination.
+
+use router_clock::RuntimeClock;
+use std::sync::Arc;
+use switchboard_coordination_ports::{
+    message_tools::MessageToolRefusal,
+    schedule_tools::{
+        AdmittedLocalSession, OperationId, ScheduleAnswer, ScheduleChange, ScheduleChangeArguments,
+        ScheduleCoordinationPort, ScheduleCreateArguments, ScheduleListArguments,
+        ScheduleOperation, ScheduleRunShowArguments, ScheduleRunsListArguments,
+        ScheduleShowArguments, ScheduleToolRefusal, ScheduleUpdateInstructionArguments,
+        ScheduleUpdateTimeoutArguments, SessionId,
+    },
+};
+
+use super::message_operations::MessageCallerAdmission;
+
+struct ScheduleServices {
+    admission: Arc<dyn MessageCallerAdmission>,
+    port: Arc<dyn ScheduleCoordinationPort>,
+    clock: Arc<dyn RuntimeClock>,
+}
+
+#[derive(Clone, Default)]
+pub struct ScheduleOperations(Option<Arc<ScheduleServices>>);
+
+impl ScheduleOperations {
+    pub fn new(
+        admission: Arc<dyn MessageCallerAdmission>,
+        port: Arc<dyn ScheduleCoordinationPort>,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> Self {
+        Self(Some(Arc::new(ScheduleServices {
+            admission,
+            port,
+            clock,
+        })))
+    }
+
+    fn services(&self) -> Result<&ScheduleServices, ScheduleToolRefusal> {
+        self.0.as_deref().ok_or(ScheduleToolRefusal::NoCentralLink)
+    }
+
+    pub async fn admit_caller(
+        &self,
+        reported: Option<SessionId>,
+    ) -> Result<AdmittedLocalSession, ScheduleToolRefusal> {
+        let services = self.services()?;
+        services.port.check_available()?;
+        services
+            .admission
+            .admit(reported)
+            .await
+            .map_err(admission_refusal)
+    }
+
+    fn operation_id(
+        &self,
+        supplied: Option<&OperationId>,
+    ) -> Result<OperationId, ScheduleToolRefusal> {
+        if let Some(id) = supplied {
+            return Ok(id.clone());
+        }
+        super::request_id_mint::mint_request_id(self.services()?.clock.as_ref())
+            .and_then(|id| OperationId::try_from(id.as_str().to_owned()).ok())
+            .ok_or(ScheduleToolRefusal::OperationIdUnavailable)
+    }
+
+    async fn run(
+        &self,
+        caller: &AdmittedLocalSession,
+        operation: ScheduleOperation,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        self.services()?.port.run(caller, operation).await
+    }
+
+    pub async fn create(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleCreateArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        let operation_id = self.operation_id(arguments.operation_id.as_ref())?;
+        self.run(caller, arguments.into_operation(|| operation_id))
+            .await
+    }
+
+    pub async fn list(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleListArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        self.run(caller, arguments.into_operation()).await
+    }
+
+    pub async fn show(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleShowArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        self.run(caller, arguments.into_operation()).await
+    }
+
+    pub async fn update_instruction(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleUpdateInstructionArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        let operation_id = self.operation_id(arguments.operation_id.as_ref())?;
+        self.run(caller, arguments.into_operation(|| operation_id))
+            .await
+    }
+
+    pub async fn update_timeout(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleUpdateTimeoutArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        let operation_id = self.operation_id(arguments.operation_id.as_ref())?;
+        self.run(caller, arguments.into_operation(|| operation_id))
+            .await
+    }
+
+    pub async fn disable(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleChangeArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        let operation_id = self.operation_id(arguments.operation_id.as_ref())?;
+        self.run(
+            caller,
+            arguments.into_operation(ScheduleChange::Disable, || operation_id),
+        )
+        .await
+    }
+
+    pub async fn enable(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleChangeArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        let operation_id = self.operation_id(arguments.operation_id.as_ref())?;
+        self.run(
+            caller,
+            arguments.into_operation(ScheduleChange::Enable, || operation_id),
+        )
+        .await
+    }
+
+    pub async fn runs_list(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleRunsListArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        self.run(caller, arguments.into_operation()).await
+    }
+
+    pub async fn run_show(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleRunShowArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        self.run(caller, arguments.into_operation()).await
+    }
+}
+
+fn admission_refusal(refusal: MessageToolRefusal) -> ScheduleToolRefusal {
+    match refusal {
+        MessageToolRefusal::InvalidCaller => ScheduleToolRefusal::InvalidCaller,
+        MessageToolRefusal::Caller(reason) => ScheduleToolRefusal::Caller(reason),
+        MessageToolRefusal::Front(reason) => ScheduleToolRefusal::Front(reason),
+        MessageToolRefusal::NoMessageLink => ScheduleToolRefusal::NoCentralLink,
+        MessageToolRefusal::TransportUnavailable
+        | MessageToolRefusal::InboxUnavailable
+        | MessageToolRefusal::ReadAnswerLost => ScheduleToolRefusal::TransportUnavailable,
+        MessageToolRefusal::InvalidAddress
+        | MessageToolRefusal::InvalidBody
+        | MessageToolRefusal::InvalidRequestId
+        | MessageToolRefusal::InvalidArguments
+        | MessageToolRefusal::InvalidInboxLimit => ScheduleToolRefusal::InvalidArguments,
+        MessageToolRefusal::RequestIdUnavailable => ScheduleToolRefusal::OperationIdUnavailable,
+        MessageToolRefusal::UnexpectedReply
+        | MessageToolRefusal::Submission(_)
+        | MessageToolRefusal::Recorded(_) => ScheduleToolRefusal::UnexpectedReply,
+    }
+}
+
+#[cfg(test)]
+#[path = "schedule_operations_test.rs"]
+mod tests;

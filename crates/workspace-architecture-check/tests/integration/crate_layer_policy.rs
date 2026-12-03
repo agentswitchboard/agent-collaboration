@@ -28,7 +28,12 @@ const LAYER_POLICY: [(&str, &[&str]); 55] = [
     ),
     (
         "switchboard-coordination-ports",
-        &["central-tool-port", "workspace-ids", "workspace-model"],
+        &[
+            "central-link-protocol",
+            "central-tool-port",
+            "workspace-ids",
+            "workspace-model",
+        ],
     ),
     (
         "switchboard-workspace-ports",
