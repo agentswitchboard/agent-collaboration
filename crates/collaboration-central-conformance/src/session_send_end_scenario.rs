@@ -262,3 +262,84 @@ fn send_effect(request: &RequestId) -> Statement {
         args: vec![SqlValue::Text(request.to_string())],
     }
 }
+
+/// Races a real Send frame against the host's authenticated Central-side End entry.
+pub async fn check_sender_end_through_owner(
+    (order, now): (SendEndOrder, Timestamp),
+    sender_link: RaceSessionSocket<'_>,
+    recipient_link: RaceSessionSocket<'_>,
+    organization: &OrganizationId,
+    read: impl AsyncFn(Statement) -> std::result::Result<ReadOutcome, StoreFailure>,
+    mut fence: impl AsyncFnMut(RaceFence) -> Result<()>,
+    apply_end: impl AsyncFnOnce(&SessionRequestProof) -> Result<()>,
+) -> Result<()> {
+    let (sender, proof) = bind(
+        sender_link.socket,
+        organization,
+        &sender_link.address.machine_id,
+        sender_link.address.session_id.as_str(),
+    )
+    .await?;
+    let (recipient, _) = bind(
+        recipient_link.socket,
+        organization,
+        &recipient_link.address.machine_id,
+        recipient_link.address.session_id.as_str(),
+    )
+    .await?;
+    let socket = sender_link.socket;
+    let before = send_request(0xe978, &recipient, now)?;
+    let accepted = write(socket, 0xe978, &sender, Some(&proof), &before).await?;
+    let CentralMailResult::Done(CentralMailAnswer::Queued { message_id }) = accepted else {
+        return Err("the sender must own a retained answer before its End".into());
+    };
+    let before_rows = vec![vec![
+        SqlValue::Text(message_id.to_string()),
+        SqlValue::Text(proof.central_session_id.to_string()),
+    ]];
+    let racing = send_request(0xe979, &recipient, now)?;
+    let refused =
+        CentralMailResult::Refused(CentralMailRefusal::Workspace(RefusalReason::SessionEnded));
+    fence(RaceFence::Arm).await?;
+    match order {
+        SendEndOrder::SendFirst => {
+            let (_, created) = tokio::try_join!(apply_end(&proof), async {
+                fence(RaceFence::Wait).await?;
+                let sent = write(socket, 0xe979, &sender, Some(&proof), &racing).await?;
+                let CentralMailResult::Done(CentralMailAnswer::Queued { message_id }) = sent else {
+                    return Err("Send refused while the Central-side End was held".into());
+                };
+                let created = vec![vec![
+                    SqlValue::Text(message_id.to_string()),
+                    SqlValue::Text(proof.central_session_id.to_string()),
+                ]];
+                assert_eq!(read(send_effect(&racing.request_id)).await?.rows, created);
+                fence(RaceFence::Release).await?;
+                Ok(created)
+            })?;
+            assert_eq!(read(send_effect(&racing.request_id)).await?.rows, created);
+        }
+        SendEndOrder::EndFirst => {
+            let (sent, _) = tokio::try_join!(
+                write(socket, 0xe979, &sender, Some(&proof), &racing),
+                async {
+                    fence(RaceFence::Wait).await?;
+                    apply_end(&proof).await?;
+                    assert!(read(send_effect(&racing.request_id)).await?.rows.is_empty());
+                    fence(RaceFence::Release).await
+                }
+            )?;
+            assert_eq!(sent, refused);
+            assert!(read(send_effect(&racing.request_id)).await?.rows.is_empty());
+        }
+    }
+    assert_eq!(
+        write(socket, 0xe97a, &sender, Some(&proof), &before).await?,
+        refused
+    );
+    assert_eq!(
+        read(send_effect(&before.request_id)).await?.rows,
+        before_rows
+    );
+    Ok(())
+}
