@@ -3,9 +3,23 @@
 use collaboration_protocol::McpEndpoint;
 use serde::Serialize;
 use switchboard_coordination_ports::notice_tools::NoticeCadenceSetArguments;
+use switchboard_workspace_ports::backlog_write_tools::{
+    BacklogAddArguments, BacklogCloseArguments, BacklogRemoveArguments, BacklogUpdateArguments,
+};
+use switchboard_workspace_ports::dependency_write_tools::{
+    DependencyAddArguments, DependencyRemoveArguments,
+};
 use switchboard_workspace_ports::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
 use switchboard_workspace_ports::link_tool_result::LinkToolOutput;
 use switchboard_workspace_ports::outgoing_write_tools::RequestStatusArguments;
+use switchboard_workspace_ports::reference_write_tools::{
+    ReferenceAddArguments, ReferenceLinkAddArguments, ReferenceLinkRemoveArguments,
+    ReferenceRemoveArguments,
+};
+use switchboard_workspace_ports::role_write_tools::{
+    RoleDeliverableGrantArguments, RoleDeliverableReleaseArguments, RoleProjectGrantArguments,
+    RoleProjectReleaseArguments,
+};
 use switchboard_workspace_ports::thread_write_tools::{
     ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
     ThreadResolveArguments,
@@ -246,6 +260,122 @@ impl CollaborationClient {
         arguments: IssueSetStatusArguments,
     ) -> Result<LinkToolOutput, ClientError> {
         self.link_call("issue_set_status", &arguments).await
+    }
+
+    /// Grants a project role in Central at once; a refusal arrives as the same typed output.
+    pub async fn role_project_grant(
+        &self,
+        arguments: RoleProjectGrantArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("role_project_grant", &arguments).await
+    }
+
+    /// Releases a project role in Central at once; a refusal arrives as the same typed output.
+    pub async fn role_project_release(
+        &self,
+        arguments: RoleProjectReleaseArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("role_project_release", &arguments).await
+    }
+
+    /// Grants a deliverable role in Central at once; a refusal arrives as the same typed output.
+    pub async fn role_deliverable_grant(
+        &self,
+        arguments: RoleDeliverableGrantArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("role_deliverable_grant", &arguments).await
+    }
+
+    /// Releases a deliverable role in Central at once; a refusal arrives as the same typed output.
+    pub async fn role_deliverable_release(
+        &self,
+        arguments: RoleDeliverableReleaseArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("role_deliverable_release", &arguments).await
+    }
+
+    /// Adds a deliverable dependency in Central at once; a refusal arrives as the same typed
+    /// output.
+    pub async fn dependency_add(
+        &self,
+        arguments: DependencyAddArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("dependency_add", &arguments).await
+    }
+
+    /// Removes a deliverable dependency in Central at once; a refusal arrives as the same typed
+    /// output.
+    pub async fn dependency_remove(
+        &self,
+        arguments: DependencyRemoveArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("dependency_remove", &arguments).await
+    }
+
+    /// Adds an open backlog item in Central at once; a refusal arrives as the same typed output.
+    pub async fn backlog_add(
+        &self,
+        arguments: BacklogAddArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("backlog_add", &arguments).await
+    }
+
+    /// Updates an open backlog item in Central at once; a refusal arrives as the same typed
+    /// output.
+    pub async fn backlog_update(
+        &self,
+        arguments: BacklogUpdateArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("backlog_update", &arguments).await
+    }
+
+    /// Removes a backlog item in Central at once; a refusal arrives as the same typed output.
+    pub async fn backlog_remove(
+        &self,
+        arguments: BacklogRemoveArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("backlog_remove", &arguments).await
+    }
+
+    /// Closes an open backlog item in Central at once; a refusal arrives as the same typed output.
+    pub async fn backlog_close(
+        &self,
+        arguments: BacklogCloseArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("backlog_close", &arguments).await
+    }
+
+    /// Adds a typed item reference in Central at once; a refusal arrives as the same typed output.
+    pub async fn reference_add(
+        &self,
+        arguments: ReferenceAddArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("reference_add", &arguments).await
+    }
+
+    /// Removes an item reference in Central at once; a refusal arrives as the same typed output.
+    pub async fn reference_remove(
+        &self,
+        arguments: ReferenceRemoveArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("reference_remove", &arguments).await
+    }
+
+    /// Adds an external URL link in Central at once; a refusal arrives as the same typed output.
+    pub async fn reference_link_add(
+        &self,
+        arguments: ReferenceLinkAddArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("reference_link_add", &arguments).await
+    }
+
+    /// Removes an external URL link in Central at once; a refusal arrives as the same typed
+    /// output.
+    pub async fn reference_link_remove(
+        &self,
+        arguments: ReferenceLinkRemoveArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("reference_link_remove", &arguments).await
     }
 
     /// Reads what became of one of the caller's own writes; a refusal arrives as the same

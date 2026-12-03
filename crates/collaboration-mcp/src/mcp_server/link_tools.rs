@@ -8,6 +8,15 @@ use collaboration_service::collaboration_application::link_answers::link_tool_ou
 use rmcp::{handler::server::tool::schema_for_type, model::ContentBlock, schemars};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use switchboard_workspace_ports::backlog_write_tools::{
+    BACKLOG_ADD_DESCRIPTION, BACKLOG_CLOSE_DESCRIPTION, BACKLOG_REMOVE_DESCRIPTION,
+    BACKLOG_UPDATE_DESCRIPTION, BacklogAddArguments, BacklogCloseArguments, BacklogRemoveArguments,
+    BacklogUpdateArguments,
+};
+use switchboard_workspace_ports::dependency_write_tools::{
+    DEPENDENCY_ADD_DESCRIPTION, DEPENDENCY_REMOVE_DESCRIPTION, DependencyAddArguments,
+    DependencyRemoveArguments,
+};
 use switchboard_workspace_ports::inbox_tools::{
     INBOX_ACKNOWLEDGE_DESCRIPTION, INBOX_FETCH_DESCRIPTION, InboxAcknowledgeArguments,
     InboxFetchArguments,
@@ -17,6 +26,17 @@ use switchboard_workspace_ports::link_tool_result::{
 };
 use switchboard_workspace_ports::outgoing_write_tools::{
     REQUEST_STATUS_DESCRIPTION, RequestStatusArguments,
+};
+use switchboard_workspace_ports::reference_write_tools::{
+    REFERENCE_ADD_DESCRIPTION, REFERENCE_LINK_ADD_DESCRIPTION, REFERENCE_LINK_REMOVE_DESCRIPTION,
+    REFERENCE_REMOVE_DESCRIPTION, ReferenceAddArguments, ReferenceLinkAddArguments,
+    ReferenceLinkRemoveArguments, ReferenceRemoveArguments,
+};
+use switchboard_workspace_ports::role_write_tools::{
+    ROLE_DELIVERABLE_GRANT_DESCRIPTION, ROLE_DELIVERABLE_RELEASE_DESCRIPTION,
+    ROLE_PROJECT_GRANT_DESCRIPTION, ROLE_PROJECT_RELEASE_DESCRIPTION,
+    RoleDeliverableGrantArguments, RoleDeliverableReleaseArguments, RoleProjectGrantArguments,
+    RoleProjectReleaseArguments,
 };
 use switchboard_workspace_ports::thread_write_tools::{
     THREAD_CREATE_DESCRIPTION, THREAD_JOIN_DESCRIPTION, THREAD_LEAVE_DESCRIPTION,
@@ -306,6 +326,132 @@ impl CollaborationMcpServer {
         let tools = self.application.link_tools();
         answer(input, |input| tools.request_status(input)).await
     }
+
+    #[tool(name = "role_project_grant", description = ROLE_PROJECT_GRANT_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn role_project_grant(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<RoleProjectGrantArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.grant_project_role(input)).await
+    }
+
+    #[tool(name = "role_project_release", description = ROLE_PROJECT_RELEASE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn role_project_release(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<RoleProjectReleaseArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.release_project_role(input)).await
+    }
+
+    #[tool(name = "role_deliverable_grant", description = ROLE_DELIVERABLE_GRANT_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn role_deliverable_grant(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<RoleDeliverableGrantArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.grant_deliverable_role(input)).await
+    }
+
+    #[tool(name = "role_deliverable_release", description = ROLE_DELIVERABLE_RELEASE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn role_deliverable_release(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<RoleDeliverableReleaseArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.release_deliverable_role(input)).await
+    }
+
+    #[tool(name = "dependency_add", description = DEPENDENCY_ADD_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn dependency_add(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<DependencyAddArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.add_dependency(input)).await
+    }
+
+    #[tool(name = "dependency_remove", description = DEPENDENCY_REMOVE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn dependency_remove(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<DependencyRemoveArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.remove_dependency(input)).await
+    }
+
+    #[tool(name = "backlog_add", description = BACKLOG_ADD_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn backlog_add(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<BacklogAddArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.add_backlog_item(input)).await
+    }
+
+    #[tool(name = "backlog_update", description = BACKLOG_UPDATE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn backlog_update(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<BacklogUpdateArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.update_backlog_item(input)).await
+    }
+
+    #[tool(name = "backlog_remove", description = BACKLOG_REMOVE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn backlog_remove(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<BacklogRemoveArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.remove_backlog_item(input)).await
+    }
+
+    #[tool(name = "backlog_close", description = BACKLOG_CLOSE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn backlog_close(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<BacklogCloseArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.close_backlog_item(input)).await
+    }
+
+    #[tool(name = "reference_add", description = REFERENCE_ADD_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn reference_add(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ReferenceAddArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.add_reference(input)).await
+    }
+
+    #[tool(name = "reference_remove", description = REFERENCE_REMOVE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn reference_remove(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ReferenceRemoveArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.remove_reference(input)).await
+    }
+
+    #[tool(name = "reference_link_add", description = REFERENCE_LINK_ADD_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn reference_link_add(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ReferenceLinkAddArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.add_reference_link(input)).await
+    }
+
+    #[tool(name = "reference_link_remove", description = REFERENCE_LINK_REMOVE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn reference_link_remove(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ReferenceLinkRemoveArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.remove_reference_link(input)).await
+    }
 }
 
 /// Runs the tool on decoded input, or words the decoding refusal, then converts the answer.
@@ -374,6 +520,9 @@ mod list_tests;
 #[cfg(test)]
 #[path = "link_tools_outgoing_test.rs"]
 mod outgoing_tests;
+#[cfg(test)]
+#[path = "link_tools_relation_writes_test.rs"]
+mod relation_write_tests;
 #[cfg(test)]
 #[path = "link_tools_show_test.rs"]
 mod show_tests;

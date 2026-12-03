@@ -1,6 +1,20 @@
 //! Each Central-backed tool's inputs mapped to its one request: no lookups, no extra calls.
 use central_tool_port::{ItemRef, ListQuery, RequestId, WorkspaceOperation, WorkspaceRequest};
+use switchboard_workspace_ports::backlog_write_tools::{
+    BacklogAddArguments, BacklogCloseArguments, BacklogRemoveArguments, BacklogUpdateArguments,
+};
+use switchboard_workspace_ports::dependency_write_tools::{
+    DependencyAddArguments, DependencyRemoveArguments,
+};
 use switchboard_workspace_ports::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
+use switchboard_workspace_ports::reference_write_tools::{
+    ReferenceAddArguments, ReferenceLinkAddArguments, ReferenceLinkRemoveArguments,
+    ReferenceRemoveArguments,
+};
+use switchboard_workspace_ports::role_write_tools::{
+    RoleDeliverableGrantArguments, RoleDeliverableReleaseArguments, RoleProjectGrantArguments,
+    RoleProjectReleaseArguments,
+};
 use switchboard_workspace_ports::thread_write_tools::{
     ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
     ThreadResolveArguments,
@@ -435,4 +449,218 @@ pub(super) fn workspace_list_request(input: WorkspaceListArguments) -> Workspace
             limit: input.limit,
         },
     }
+}
+
+/// `role_project_grant`: one immediate GrantProjectRole.
+pub(super) fn role_project_grant_request(
+    input: RoleProjectGrantArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::GrantProjectRole {
+            project_id: input.project_id,
+            role: input.role,
+            holder: input.holder,
+        },
+    )
+}
+
+/// `role_project_release`: one immediate ReleaseProjectRole.
+pub(super) fn role_project_release_request(
+    input: RoleProjectReleaseArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::ReleaseProjectRole {
+            project_id: input.project_id,
+            role: input.role,
+        },
+    )
+}
+
+/// `role_deliverable_grant`: one immediate GrantDeliverableRole.
+pub(super) fn role_deliverable_grant_request(
+    input: RoleDeliverableGrantArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::GrantDeliverableRole {
+            deliverable_id: input.deliverable_id,
+            role: input.role,
+            holder: input.holder,
+        },
+    )
+}
+
+/// `role_deliverable_release`: one immediate ReleaseDeliverableRole.
+pub(super) fn role_deliverable_release_request(
+    input: RoleDeliverableReleaseArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::ReleaseDeliverableRole {
+            deliverable_id: input.deliverable_id,
+            role: input.role,
+        },
+    )
+}
+
+/// `dependency_add`: one immediate AddDependency.
+pub(super) fn dependency_add_request(
+    input: DependencyAddArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::AddDependency {
+            blocking: input.blocking,
+            blocked: input.blocked,
+        },
+    )
+}
+
+/// `dependency_remove`: one immediate RemoveDependency.
+pub(super) fn dependency_remove_request(
+    input: DependencyRemoveArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::RemoveDependency {
+            dependency_id: input.dependency_id,
+        },
+    )
+}
+
+/// `backlog_add`: one immediate AddBacklogItem.
+pub(super) fn backlog_add_request(
+    input: BacklogAddArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::AddBacklogItem {
+            area_id: input.area_id,
+            title: input.title,
+            description: input.description.into(),
+        },
+    )
+}
+
+/// `backlog_update`: one immediate UpdateBacklogItem.
+pub(super) fn backlog_update_request(
+    input: BacklogUpdateArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::UpdateBacklogItem {
+            item_id: input.item_id,
+            title: input.title,
+            description: input.description.into(),
+        },
+    )
+}
+
+/// `backlog_remove`: one immediate RemoveBacklogItem.
+pub(super) fn backlog_remove_request(
+    input: BacklogRemoveArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::RemoveBacklogItem {
+            item_id: input.item_id,
+        },
+    )
+}
+
+/// `backlog_close`: one immediate CloseBacklogItem with optional closing reference link.
+pub(super) fn backlog_close_request(
+    input: BacklogCloseArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::CloseBacklogItem {
+            item_id: input.item_id,
+            note: input.note.into(),
+            link: input.link.map(Into::into),
+        },
+    )
+}
+
+/// `reference_add`: one immediate AddReference.
+pub(super) fn reference_add_request(
+    input: ReferenceAddArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::AddReference {
+            source: input.source,
+            target: input.target,
+            details: input.details,
+        },
+    )
+}
+
+/// `reference_remove`: one immediate RemoveReference.
+pub(super) fn reference_remove_request(
+    input: ReferenceRemoveArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::RemoveReference {
+            reference_id: input.reference_id,
+        },
+    )
+}
+
+/// `reference_link_add`: one immediate AddLink.
+pub(super) fn reference_link_add_request(
+    input: ReferenceLinkAddArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::AddLink {
+            source: input.source,
+            url: input.url,
+            title: input.title,
+            details: input.details,
+        },
+    )
+}
+
+/// `reference_link_remove`: one immediate RemoveLink.
+pub(super) fn reference_link_remove_request(
+    input: ReferenceLinkRemoveArguments,
+    request_id: RequestId,
+) -> WorkspaceRequest {
+    workspace_write(
+        input.workspace_id,
+        request_id,
+        WorkspaceOperation::RemoveLink {
+            link_id: input.link_id,
+        },
+    )
 }

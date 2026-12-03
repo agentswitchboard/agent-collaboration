@@ -51,6 +51,8 @@ mod link_tool_requests;
 mod notice_cadence;
 #[path = "link_tool_own_posts.rs"]
 mod own_pending_posts;
+#[path = "link_tool_relation_writes.rs"]
+mod relation_writes;
 
 struct LinkToolServices {
     admission: Arc<dyn MessageCallerAdmission>,
@@ -429,6 +431,9 @@ mod notice_cadence_tests;
 #[cfg(test)]
 #[path = "link_tool_own_posts_test.rs"]
 mod own_posts_tests;
+#[cfg(test)]
+#[path = "link_tool_relation_writes_test.rs"]
+mod relation_write_tests;
 #[cfg(test)]
 #[path = "link_tool_show_test.rs"]
 mod show_tests;

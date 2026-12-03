@@ -317,6 +317,70 @@ impl JoinedBoardStack {
             .rows
     }
 
+    /// Reads Central's workspace SQLite store read-only, for IDs no read tool surfaces yet
+    /// (such as `workspace_deliverable_dependencies.dependency_id`).
+    pub(super) async fn read_workspace_rows(
+        &self,
+        sql: &'static str,
+    ) -> Vec<sqlx::sqlite::SqliteRow> {
+        let Some(central) = self.central.as_ref() else {
+            panic!("Central was stopped");
+        };
+        let path = central
+            .root_path()
+            .join("modern")
+            .join("workspace-stores")
+            .join(format!("{}.sqlite", self.workspace));
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&path)
+            .read_only(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let rows = sqlx::query(sql).fetch_all(&pool).await.unwrap();
+        pool.close().await;
+        rows
+    }
+
+    /// Runs a read-only `WorkspaceOperation` through the Central port as the author and returns
+    /// Central's raw `WorkspaceResult` (including `NotFound` after removals).
+    pub(super) async fn read_in_workspace_result(
+        &self,
+        operation: WorkspaceOperation,
+    ) -> WorkspaceResult {
+        let submission = self
+            .mac
+            .front
+            .submit(
+                &self.author,
+                CentralToolPayload::Workspace(WorkspaceRequest {
+                    request_id: None,
+                    workspace_id: Some(self.workspace.clone()),
+                    operation,
+                }),
+            )
+            .await
+            .unwrap();
+        let CentralSubmission::Answered(ReplyPayload::Workspace(WorkspaceReply { result, .. })) =
+            submission
+        else {
+            panic!("Central did not answer the read request: {submission:?}");
+        };
+        result
+    }
+
+    /// Runs a read-only `WorkspaceOperation` through the Central port as the author, expecting
+    /// `WorkspaceResult::Done`.
+    pub(super) async fn read_in_workspace(&self, operation: WorkspaceOperation) -> WorkspaceAnswer {
+        let result = self.read_in_workspace_result(operation).await;
+        let WorkspaceResult::Done(answer) = result else {
+            panic!("Central did not answer Done for the read request: {result:?}");
+        };
+        answer
+    }
+
     /// Moves the clock to this Mac's wake for `mark` and answers the flush custody reports.
     pub(super) async fn flush_at(&mut self, mark: SyncTime) -> FlushReport {
         let wake = wake_for_mark(

@@ -267,14 +267,14 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer_on_every_endpoint(
 #[test]
 fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     let tools = CollaborationMcpServer::every_endpoint_tools();
-    assert_eq!(tools.len(), 53);
+    assert_eq!(tools.len(), 67);
     let mut names = tools
         .iter()
         .map(|tool| tool.name.as_ref())
         .collect::<Vec<_>>();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 53);
+    assert_eq!(names.len(), 67);
     assert!(names.contains(&"notice_cadence_set"));
     for board_write in [
         "area_update",
@@ -285,6 +285,20 @@ fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
         "issue_create",
         "issue_update",
         "issue_set_status",
+        "role_project_grant",
+        "role_project_release",
+        "role_deliverable_grant",
+        "role_deliverable_release",
+        "dependency_add",
+        "dependency_remove",
+        "backlog_add",
+        "backlog_update",
+        "backlog_remove",
+        "backlog_close",
+        "reference_add",
+        "reference_remove",
+        "reference_link_add",
+        "reference_link_remove",
     ] {
         assert!(names.contains(&board_write), "{board_write}");
     }

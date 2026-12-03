@@ -32,6 +32,7 @@ mod served_link_commands;
 mod served_message_commands;
 mod served_notice_commands;
 mod served_outgoing_commands;
+mod served_relation_write_commands;
 mod served_thread_commands;
 mod skill_cli_contract;
 mod whoami_machine_identity;

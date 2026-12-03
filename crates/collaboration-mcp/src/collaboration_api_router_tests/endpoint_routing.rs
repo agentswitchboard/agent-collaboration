@@ -55,7 +55,7 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
     // Assert
     assert_eq!(session.len(), 21, "{session:?}");
     assert_eq!(coordination.len(), 4, "{coordination:?}");
-    assert_eq!(workspace.len(), 28, "{workspace:?}");
+    assert_eq!(workspace.len(), 42, "{workspace:?}");
     assert_eq!(
         coordination,
         [
@@ -81,6 +81,20 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
         "issue_create",
         "issue_update",
         "issue_set_status",
+        "role_project_grant",
+        "role_project_release",
+        "role_deliverable_grant",
+        "role_deliverable_release",
+        "dependency_add",
+        "dependency_remove",
+        "backlog_add",
+        "backlog_update",
+        "backlog_remove",
+        "backlog_close",
+        "reference_add",
+        "reference_remove",
+        "reference_link_add",
+        "reference_link_remove",
         "request_status",
         "thread_post",
         "work_trail_add",
@@ -107,6 +121,20 @@ async fn a_tool_called_on_another_group_s_endpoint_is_an_unknown_tool() {
         "issue_create",
         "issue_update",
         "issue_set_status",
+        "role_project_grant",
+        "role_project_release",
+        "role_deliverable_grant",
+        "role_deliverable_release",
+        "dependency_add",
+        "dependency_remove",
+        "backlog_add",
+        "backlog_update",
+        "backlog_remove",
+        "backlog_close",
+        "reference_add",
+        "reference_remove",
+        "reference_link_add",
+        "reference_link_remove",
     ];
     let cases = [
         (McpEndpoint::Session, "thread_post"),
