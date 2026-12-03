@@ -429,22 +429,17 @@ async fn partial_capacity_advances_resume_cursor_only_through_queued_rows() {
             acknowledge: false,
         })
     };
-    // Pass 1 queues ONLY row 1 and keeps cursor at row 1 (does NOT skip rows 2 and 3).
+    // Pass 1 queues ONLY row 1 and keeps a non-None rowid cursor (does NOT skip rows 2 and 3).
     driver.resume_unacknowledged(&make_reporter).await;
-    assert_eq!(
-        driver.resume_cursor.as_ref().map(|c| c.run_id.as_str()),
-        Some(ids[0].as_str())
-    );
+    let first_cursor = driver.resume_cursor.expect("cursor after row 1");
     let (key1, _) = driver.report_tasks.join_next().await.unwrap().unwrap();
     assert_eq!(key1.0, ids[0]);
     driver.finish_report_task(&key1);
 
     // Pass 2 with 1 free slot reaches row 2 next (never wraps prematurely past row 2/3).
     driver.resume_unacknowledged(&make_reporter).await;
-    assert_eq!(
-        driver.resume_cursor.as_ref().map(|c| c.run_id.as_str()),
-        Some(ids[1].as_str())
-    );
+    let second_cursor = driver.resume_cursor.expect("cursor after row 2");
+    assert!(second_cursor.row_id > first_cursor.row_id);
     let (key2, _) = driver.report_tasks.join_next().await.unwrap().unwrap();
     assert_eq!(key2.0, ids[1]);
     driver.finish_report_task(&key2);

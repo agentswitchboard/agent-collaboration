@@ -31,6 +31,8 @@ use crate::schedule_attempt_book::{
 };
 
 const MAX_REPORT_TASKS: usize = 4 * MAX_RUNNING_ATTEMPTS;
+const PERSIST_RETRIES: usize = 4;
+const PERSIST_BACKOFF: Duration = Duration::from_secs(1);
 const REPORT_RESUME_BACKOFF: Duration = Duration::from_secs(5);
 
 type ReportKey = (ScheduleRunId, StartAttempt);
@@ -294,9 +296,18 @@ impl AttemptDriver {
                 });
                 let persist_store = self.attempt_store.clone();
                 let persist_start = start.clone();
+                let persist_clock = self.clock.clone();
+                let fallback_reporter = reporter.clone();
                 self.persist_tasks.spawn(async move {
-                    persist_outcomes(persist_store.as_ref(), &persist_start, observed, outgoing)
-                        .await;
+                    persist_outcomes(
+                        persist_store.as_ref(),
+                        persist_clock.as_ref(),
+                        fallback_reporter.as_ref(),
+                        &persist_start,
+                        observed,
+                        outgoing,
+                    )
+                    .await;
                 });
                 let clock = self.clock.clone();
                 self.active_reports.insert(key.clone());
@@ -402,19 +413,40 @@ impl ScheduleRunReporter for ObservedReporter<'_> {
 
 async fn persist_outcomes(
     store: &dyn ScheduleAttemptStorePort,
+    clock: &dyn RuntimeClock,
+    fallback_reporter: &dyn OutboundDelivery,
     start: &StartScheduleRun,
     mut observed: mpsc::Receiver<ObservedOutcome>,
     outgoing: mpsc::Sender<(Option<usize>, ScheduleRunOutcome)>,
 ) {
     while let Some(report) = observed.recv().await {
-        match store.record(start, &report.outcome, report.utc).await {
-            Ok(ScheduleOutcomeWrite::Recorded { count }) => {
+        let mut recorded = None;
+        for retry in 0..=PERSIST_RETRIES {
+            match store.record(start, &report.outcome, report.utc).await {
+                Ok(write) => {
+                    recorded = Some(write);
+                    break;
+                }
+                Err(_) if retry < PERSIST_RETRIES => {
+                    clock
+                        .sleep_until(clock.monotonic_now().after(PERSIST_BACKOFF))
+                        .await;
+                }
+                Err(_) => tracing::warn!("could not persist schedule outcome after retries"),
+            }
+        }
+        match recorded {
+            Some(ScheduleOutcomeWrite::Recorded { count }) => {
+                // If outgoing already closed after an outage, the row is persisted for resume.
                 let _ = outgoing.send((Some(count), report.outcome)).await;
             }
-            Ok(ScheduleOutcomeWrite::Duplicate | ScheduleOutcomeWrite::StaleAttempt) => {}
-            Err(_) => {
-                tracing::warn!("could not persist schedule outcome");
-                let _ = outgoing.send((None, report.outcome)).await;
+            Some(ScheduleOutcomeWrite::Duplicate | ScheduleOutcomeWrite::StaleAttempt) => {}
+            None => {
+                // If persistence failed AND the original delivery task already exited, deliver
+                // directly over the live Central link instead of dropping the outcome.
+                if let Err(unsent) = outgoing.send((None, report.outcome)).await {
+                    let _ = fallback_reporter.deliver(unsent.0.1).await;
+                }
             }
         }
     }

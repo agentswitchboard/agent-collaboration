@@ -10,5 +10,5 @@ CREATE TABLE schedule_run_attempts (
 );
 CREATE INDEX schedule_run_attempts_retention ON schedule_run_attempts(updated_at);
 CREATE INDEX schedule_run_attempts_pending
-    ON schedule_run_attempts(updated_at, run_id)
+    ON schedule_run_attempts(pending_delivery)
     WHERE pending_delivery = 1;

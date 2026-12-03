@@ -14,10 +14,9 @@ use crate::{MachineLocalStore, MachineLocalStoreError};
 
 pub const SCHEDULE_ATTEMPT_RETENTION: TimeDelta = TimeDelta::days(60);
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PendingScheduleCursor {
-    pub updated_at: String,
-    pub run_id: String,
+    pub row_id: i64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -189,28 +188,24 @@ impl ScheduleAttemptStore {
             });
         }
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
-        // Restrict to text cursor keys before LIMIT so ordering and cursor comparison agree
-        // in SQLite type affinity even if a damaged row stores a BLOB/non-text key.
+        // Keyset pagination on SQLite's built-in integer rowid is immune to BLOB, NULL,
+        // or invalid UTF-8 corruption in any data column.
         let rows = sqlx::query(
-            "SELECT run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at
+            "SELECT rowid AS cursor_row_id, run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at
              FROM schedule_run_attempts
              WHERE pending_delivery = 1
-               AND typeof(updated_at) = 'text'
-               AND typeof(run_id) = 'text'
-               AND (?1 IS NULL OR updated_at > ?1 OR (updated_at = ?1 AND run_id > ?2))
-             ORDER BY updated_at ASC, run_id ASC
-             LIMIT ?3",
+               AND (?1 IS NULL OR rowid > ?1)
+             ORDER BY rowid ASC
+             LIMIT ?2",
         )
-        .bind(after.map(|cursor| cursor.updated_at.as_str()))
-        .bind(after.map(|cursor| cursor.run_id.as_str()))
+        .bind(after.map(|cursor| cursor.row_id))
         .bind(limit_i64)
         .fetch_all(&mut self.0.connection)
         .await?;
         let full_page = rows.len() == limit;
         let last_cursor = rows.last().and_then(|row| {
             Some(PendingScheduleCursor {
-                updated_at: row.try_get::<String, _>("updated_at").ok()?,
-                run_id: row.try_get::<String, _>("run_id").ok()?,
+                row_id: row.try_get::<i64, _>("cursor_row_id").ok()?,
             })
         });
         let mut items = Vec::with_capacity(rows.len());

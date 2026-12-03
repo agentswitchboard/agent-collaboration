@@ -477,53 +477,62 @@ async fn live_observer_releases_delivery_ownership_after_outage_so_replay_resume
     );
 }
 
+struct ErrorStore {
+    on_record: Option<mpsc::UnboundedSender<()>>,
+}
+
+impl ScheduleAttemptStorePort for ErrorStore {
+    fn admit<'call>(
+        &'call self,
+        _: &'call StartScheduleRun,
+        _: bool,
+        _: Timestamp,
+    ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
+        Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+    }
+    fn record<'call>(
+        &'call self,
+        _: &'call StartScheduleRun,
+        _: &'call ScheduleRunOutcome,
+        _: Timestamp,
+    ) -> BoxFuture<'call, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
+        if let Some(tx) = &self.on_record {
+            let _ = tx.send(());
+        }
+        Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+    }
+    fn mark_acknowledged<'call>(
+        &'call self,
+        _: &'call ScheduleRunId,
+        _: StartAttempt,
+        _: usize,
+        _: Timestamp,
+    ) -> BoxFuture<'call, Result<(), ScheduleAttemptStoreError>> {
+        Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+    }
+    fn unacknowledged<'call>(
+        &'call self,
+        _: usize,
+        _: Option<&'call switchboard_machine_core_store::PendingScheduleCursor>,
+    ) -> BoxFuture<
+        'call,
+        Result<switchboard_machine_core_store::PendingSchedulePage, ScheduleAttemptStoreError>,
+    > {
+        Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+    }
+    fn prune(&self, _: Timestamp) -> BoxFuture<'_, Result<u64, ScheduleAttemptStoreError>> {
+        Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+    }
+}
+
 #[tokio::test]
 async fn failed_ack_write_does_not_report_progress() {
-    use switchboard_machine_core_store::{PendingScheduleCursor, PendingSchedulePage};
-    struct FailAckStore;
-    impl ScheduleAttemptStorePort for FailAckStore {
-        fn admit<'call>(
-            &'call self,
-            _: &'call StartScheduleRun,
-            _: bool,
-            _: Timestamp,
-        ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
-            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-        }
-        fn record<'call>(
-            &'call self,
-            _: &'call StartScheduleRun,
-            _: &'call ScheduleRunOutcome,
-            _: Timestamp,
-        ) -> BoxFuture<'call, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
-            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-        }
-        fn mark_acknowledged<'call>(
-            &'call self,
-            _: &'call ScheduleRunId,
-            _: StartAttempt,
-            _: usize,
-            _: Timestamp,
-        ) -> BoxFuture<'call, Result<(), ScheduleAttemptStoreError>> {
-            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-        }
-        fn unacknowledged<'call>(
-            &'call self,
-            _: usize,
-            _: Option<&'call PendingScheduleCursor>,
-        ) -> BoxFuture<'call, Result<PendingSchedulePage, ScheduleAttemptStoreError>> {
-            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-        }
-        fn prune(&self, _: Timestamp) -> BoxFuture<'_, Result<u64, ScheduleAttemptStoreError>> {
-            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-        }
-    }
     let start = scheduled_start(92);
     let clock = router_clock::ManualClock::new(start.due_at);
     let (outbound, _rx) = wire(None);
     let progressed = deliver_pending_list(
         outbound.as_ref(),
-        &FailAckStore,
+        &ErrorStore { on_record: None },
         &clock,
         &start.run_id,
         start.attempt,
@@ -536,5 +545,50 @@ async fn failed_ack_write_does_not_report_progress() {
     assert!(
         !progressed,
         "failed mark_acknowledged must not count as progress"
+    );
+}
+
+#[tokio::test]
+async fn failed_terminal_persistence_after_delivery_exit_still_delivers_directly() {
+    let start = scheduled_start(93);
+    let clock = Arc::new(router_clock::ManualClock::new(start.due_at));
+    let (obs_tx, obs_rx) = mpsc::channel(2);
+    // Simulate original delivery task already exited by dropping the outgoing receiver.
+    let (out_tx, out_rx) = mpsc::channel(2);
+    drop(out_rx);
+    let (fallback, mut received) = wire(None);
+    let (attempt_tx, mut attempt_rx) = mpsc::unbounded_channel();
+    obs_tx
+        .send(ObservedOutcome {
+            outcome: ScheduleRunOutcome::TurnFinished {},
+            utc: start.due_at,
+        })
+        .await
+        .unwrap();
+    drop(obs_tx);
+
+    let store = ErrorStore {
+        on_record: Some(attempt_tx),
+    };
+    let persist = persist_outcomes(
+        &store,
+        clock.as_ref(),
+        fallback.as_ref(),
+        &start,
+        obs_rx,
+        out_tx,
+    );
+    let advance = async {
+        for _ in 0..PERSIST_RETRIES {
+            attempt_rx.recv().await.unwrap();
+            tokio::task::yield_now().await;
+            clock.advance(PERSIST_BACKOFF).unwrap();
+        }
+        attempt_rx.recv().await.unwrap();
+    };
+    tokio::join!(persist, advance);
+    assert_eq!(
+        received.try_recv().unwrap(),
+        ScheduleRunOutcome::TurnFinished {}
     );
 }
