@@ -1,5 +1,6 @@
 //! Durable provider session metadata needed for load-on-demand and approvals.
 use crate::provider_operation_store::OneStatementWrite;
+use crate::provider_session_registration::StoredProviderRegistration;
 use crate::{ProviderOperationStore, ProviderOperationStoreError};
 use collaboration_protocol::{
     ConversationBindingIdentity, EndpointRef, OperationId, ProviderIdentity,
@@ -33,16 +34,16 @@ pub struct ProviderSessionResumeInputs {
 }
 
 /// The three resume inputs as their stored column values.
-struct StoredResumeInputs {
-    requested_mode: Option<String>,
-    work_roots_json: Option<String>,
-    scratch_folder: Option<String>,
+pub(crate) struct StoredResumeInputs {
+    pub(crate) requested_mode: Option<String>,
+    pub(crate) work_roots_json: Option<String>,
+    pub(crate) scratch_folder: Option<String>,
 }
 
 impl ProviderSessionResumeInputs {
     /// The requested mode is stored as the caller gave it (the protocol puts
     /// no rule on it); the folders are validated paths.
-    fn encode(&self) -> Result<StoredResumeInputs, ProviderOperationStoreError> {
+    pub(crate) fn encode(&self) -> Result<StoredResumeInputs, ProviderOperationStoreError> {
         let work_roots_json = self
             .work_roots
             .as_ref()
@@ -85,7 +86,7 @@ impl ProviderSessionResumeInputs {
 }
 
 impl ProviderSessionRecord {
-    fn validate(&self) -> Result<(), ProviderOperationStoreError> {
+    pub(crate) fn validate(&self) -> Result<(), ProviderOperationStoreError> {
         let endpoint_id = String::from(self.target.endpoint.endpoint_id.clone());
         if collaboration_protocol::ProviderKind::from_canonical_endpoint_id(&endpoint_id).is_none()
             || self.created_by.session().is_some_and(|session| {
@@ -171,12 +172,18 @@ impl ProviderOperationStore {
         if updated.rows_affected() != 1 {
             return Err(ProviderOperationStoreError::TransitionConflict);
         }
-        sqlx::query!(
+        let saved = sqlx::query!(
             "INSERT INTO provider_session_records (
                 target_service_id,target_endpoint_id,target_session_id,
                 working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
                 requested_mode,work_roots_json,scratch_folder
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            ) SELECT ?,?,?,?,?,?,?,?,?,?,?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM provider_session_records
+                WHERE target_session_id=? AND registration_phase IS NOT NULL
+                  AND NOT (target_service_id=? AND target_endpoint_id=?
+                      AND registration_phase='registered' AND ?)
+            )
             ON CONFLICT(target_service_id,target_endpoint_id,target_session_id) DO UPDATE SET
                 working_directory=excluded.working_directory,
                 requested_policy_json=excluded.requested_policy_json,
@@ -196,9 +203,16 @@ impl ProviderOperationStore {
             resume.requested_mode,
             resume.work_roots_json,
             resume.scratch_folder,
+            target_session_id,
+            target_service_id,
+            target_endpoint_id,
+            operation.operation_kind != ProviderOperationKind::ConversationCreate,
         )
         .execute(&mut *transaction)
         .await?;
+        if saved.rows_affected() != 1 {
+            return Err(ProviderOperationStoreError::SessionIdCollision);
+        }
         transaction.commit().await?;
         Ok(())
     }
@@ -219,12 +233,16 @@ impl ProviderOperationStore {
         let approver_json = serde_json::to_string(&record.approver)
             .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
         let resume = record.resume.encode()?;
-        sqlx::query!(
+        let saved = sqlx::query!(
             "INSERT INTO provider_session_records (
                 target_service_id,target_endpoint_id,target_session_id,
                 working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
                 requested_mode,work_roots_json,scratch_folder
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            ) SELECT ?,?,?,?,?,?,?,?,?,?,?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM provider_session_records
+                WHERE target_session_id=? AND registration_phase IS NOT NULL
+            )
             ON CONFLICT(target_service_id,target_endpoint_id,target_session_id) DO UPDATE SET
                 working_directory=excluded.working_directory,
                 requested_policy_json=excluded.requested_policy_json,
@@ -244,9 +262,13 @@ impl ProviderOperationStore {
             resume.requested_mode,
             resume.work_roots_json,
             resume.scratch_folder,
+            target_session_id,
         )
         .execute_as_transaction(self)
         .await?;
+        if saved.rows_affected() != 1 {
+            return Err(ProviderOperationStoreError::SessionIdCollision);
+        }
         Ok(())
     }
 
@@ -266,7 +288,8 @@ impl ProviderOperationStore {
         let updated = sqlx::query!(
             "UPDATE provider_session_records
              SET requested_mode=?, updated_at_ms=MAX(updated_at_ms,?)
-             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
+             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
+               AND (registration_phase IS NULL OR registration_phase='registered')",
             requested_mode,
             updated_at_ms,
             target_service_id,
@@ -290,7 +313,9 @@ impl ProviderOperationStore {
         let target_session_id = String::from(target.session_id.clone());
         let row = sqlx::query!(
             "SELECT working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                    requested_mode,work_roots_json,scratch_folder
+                    requested_mode,work_roots_json,scratch_folder,
+                    registration_phase,registration_attachment_json,registration_launch_json,
+                    central_session_id,central_secret_sealed,central_settlement_json
              FROM provider_session_records
              WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
             target_service_id,
@@ -299,7 +324,20 @@ impl ProviderOperationStore {
         )
         .fetch_optional(&mut self.connection)
         .await?;
-        row.map(|row| {
+        let Some(row) = row else { return Ok(None) };
+        if !(StoredProviderRegistration {
+            registration_phase: row.registration_phase,
+            registration_attachment_json: row.registration_attachment_json,
+            registration_launch_json: row.registration_launch_json,
+            central_session_id: row.central_session_id,
+            central_secret_sealed: row.central_secret_sealed,
+            central_settlement_json: row.central_settlement_json,
+        })
+        .allows_session_read(target)?
+        {
+            return Ok(None);
+        }
+        let record = {
             let working_directory = ProviderWorkingDirectory::try_from(row.working_directory)
                 .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
             let requested_policy = serde_json::from_str(&row.requested_policy_json)
@@ -322,9 +360,9 @@ impl ProviderOperationStore {
                 })?,
             };
             record.validate()?;
-            Ok(record)
-        })
-        .transpose()
+            record
+        };
+        Ok(Some(record))
     }
 
     /// The durable provider inventory is the source for every front door's
@@ -338,7 +376,9 @@ impl ProviderOperationStore {
         let rows = sqlx::query!(
             "SELECT target_session_id,working_directory,requested_policy_json,
                     created_by_json,approver_json,updated_at_ms,
-                    requested_mode,work_roots_json,scratch_folder
+                    requested_mode,work_roots_json,scratch_folder,
+                    registration_phase,registration_attachment_json,registration_launch_json,
+                    central_session_id,central_secret_sealed,central_settlement_json
              FROM provider_session_records
              WHERE target_service_id=? AND target_endpoint_id=?
              ORDER BY updated_at_ms DESC,target_session_id ASC",
@@ -347,33 +387,45 @@ impl ProviderOperationStore {
         )
         .fetch_all(&mut self.connection)
         .await?;
-        rows.into_iter()
-            .map(|row| {
-                let target = SessionRef {
-                    endpoint: endpoint.clone(),
-                    session_id: SessionId::try_from(row.target_session_id)
-                        .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                };
-                let record = ProviderSessionRecord {
-                    target,
-                    working_directory: ProviderWorkingDirectory::try_from(row.working_directory)
-                        .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                    requested_policy: serde_json::from_str(&row.requested_policy_json)
-                        .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                    created_by: serde_json::from_str(&row.created_by_json)
-                        .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                    approver: serde_json::from_str(&row.approver_json)
-                        .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                    updated_at_ms: row.updated_at_ms,
-                    resume: ProviderSessionResumeInputs::decode(StoredResumeInputs {
-                        requested_mode: row.requested_mode,
-                        work_roots_json: row.work_roots_json,
-                        scratch_folder: row.scratch_folder,
-                    })?,
-                };
-                record.validate()?;
-                Ok(record)
+        let mut sessions = Vec::new();
+        for row in rows {
+            let target = SessionRef {
+                endpoint: endpoint.clone(),
+                session_id: SessionId::try_from(row.target_session_id)
+                    .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
+            };
+            if !(StoredProviderRegistration {
+                registration_phase: row.registration_phase,
+                registration_attachment_json: row.registration_attachment_json,
+                registration_launch_json: row.registration_launch_json,
+                central_session_id: row.central_session_id,
+                central_secret_sealed: row.central_secret_sealed,
+                central_settlement_json: row.central_settlement_json,
             })
-            .collect()
+            .allows_session_read(&target)?
+            {
+                continue;
+            }
+            let record = ProviderSessionRecord {
+                target,
+                working_directory: ProviderWorkingDirectory::try_from(row.working_directory)
+                    .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
+                requested_policy: serde_json::from_str(&row.requested_policy_json)
+                    .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
+                created_by: serde_json::from_str(&row.created_by_json)
+                    .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
+                approver: serde_json::from_str(&row.approver_json)
+                    .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
+                updated_at_ms: row.updated_at_ms,
+                resume: ProviderSessionResumeInputs::decode(StoredResumeInputs {
+                    requested_mode: row.requested_mode,
+                    work_roots_json: row.work_roots_json,
+                    scratch_folder: row.scratch_folder,
+                })?,
+            };
+            record.validate()?;
+            sessions.push(record);
+        }
+        Ok(sessions)
     }
 }

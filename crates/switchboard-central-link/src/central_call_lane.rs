@@ -18,6 +18,7 @@ use crate::{
     central_call_policy::{
         CallEvent, CallGate, CallGateEvent, CallGatePolicy, CallPhase, CallPolicy, FrameExposure,
     },
+    lease_source::WorkLinkEnrollment,
     wire_write_fence::WireWriteFence,
 };
 
@@ -40,6 +41,21 @@ pub enum CentralCallSubmission {
 /// May submit a work call to the socket that currently owns registration.
 #[derive(Clone, Default)]
 pub struct CentralCallHandle(Arc<CallQueue>);
+
+/// An observation from the call gate. Scoped enqueue rechecks it under the
+/// same lock, including after a reconnect within the same enrollment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RegisteredWorkLink {
+    connection: ConnectionAttempt,
+    enrollment: WorkLinkEnrollment,
+}
+
+impl RegisteredWorkLink {
+    #[must_use]
+    pub const fn enrollment(&self) -> &WorkLinkEnrollment {
+        &self.enrollment
+    }
+}
 
 /// A receipt for an accepted call. Its ending belongs to this connection.
 pub struct AcceptedCentralCall {
@@ -164,6 +180,42 @@ impl Calls {
 
 impl CentralCallHandle {
     pub fn submit(&self, request: MacWorkCall, deadline: ClockInstant) -> CentralCallSubmission {
+        self.submit_work(request, deadline, None)
+    }
+
+    pub fn registered_work_link(&self) -> Result<RegisteredWorkLink, CallAdmissionRefusal> {
+        let calls = self.0.lock();
+        match &calls.gate {
+            CallGate::Open {
+                connection,
+                enrollment: Some(enrollment),
+            } => Ok(RegisteredWorkLink {
+                connection: connection.clone(),
+                enrollment: enrollment.clone(),
+            }),
+            CallGate::Open {
+                enrollment: None, ..
+            }
+            | CallGate::Unavailable => Err(CallAdmissionRefusal::Unavailable),
+            CallGate::EnrollmentEnded => Err(CallAdmissionRefusal::EnrollmentEnded),
+        }
+    }
+
+    pub fn submit_on(
+        &self,
+        link: &RegisteredWorkLink,
+        request: MacWorkCall,
+        deadline: ClockInstant,
+    ) -> CentralCallSubmission {
+        self.submit_work(request, deadline, Some(link))
+    }
+
+    fn submit_work(
+        &self,
+        request: MacWorkCall,
+        deadline: ClockInstant,
+        expected_link: Option<&RegisteredWorkLink>,
+    ) -> CentralCallSubmission {
         let mut calls = self.0.lock();
         let connection = match &calls.gate {
             CallGate::Unavailable => {
@@ -172,7 +224,18 @@ impl CentralCallHandle {
             CallGate::EnrollmentEnded => {
                 return CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::EnrollmentEnded);
             }
-            CallGate::Open(connection) => connection.clone(),
+            CallGate::Open {
+                connection,
+                enrollment,
+            } => {
+                if expected_link.is_some_and(|expected| {
+                    &expected.connection != connection
+                        || enrollment.as_ref() != Some(&expected.enrollment)
+                }) {
+                    return CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::Unavailable);
+                }
+                connection.clone()
+            }
         };
         let Some(clock) = calls.clock.clone() else {
             return CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::Unavailable);
@@ -236,15 +299,21 @@ impl CentralCallHandle {
         self.0.lock().apply_gate(CallGateEvent::EndEnrollment);
     }
 
-    pub(super) fn registered(&self, connection: ConnectionAttempt) {
-        self.0
-            .lock()
-            .apply_gate(CallGateEvent::Registered(connection));
+    pub(super) fn registered(
+        &self,
+        connection: ConnectionAttempt,
+        enrollment: Option<WorkLinkEnrollment>,
+    ) {
+        self.0.lock().apply_gate(CallGateEvent::Registered {
+            connection,
+            enrollment,
+        });
     }
 
     pub(super) fn retire(&self, connection: &ConnectionAttempt, cause: CallEnding) {
         let mut calls = self.0.lock();
-        if matches!(&calls.gate, CallGate::Open(current) if current == connection) {
+        if matches!(&calls.gate, CallGate::Open { connection: current, .. } if current == connection)
+        {
             let event = if matches!(cause, CallEnding::EnrollmentEnded(_)) {
                 CallGateEvent::EndEnrollment
             } else {
@@ -295,7 +364,8 @@ impl CentralCallHandle {
     ) -> Option<CallWrite<'socket>> {
         let mut calls = self.0.lock();
         calls.expire(now);
-        if !matches!(&calls.gate, CallGate::Open(current) if current == connection) {
+        if !matches!(&calls.gate, CallGate::Open { connection: current, .. } if current == connection)
+        {
             return None;
         }
         let index = calls.entries.iter().position(|entry| {

@@ -8,7 +8,9 @@ use std::{
 use central_link_client::EnrollmentEnd;
 use router_clock::{ClockInstant, RuntimeClock};
 use switchboard_central_link::{
-    lease_source::{ApprovalServiceTarget, LeaseFailure, LeaseFuture, LeaseSource},
+    lease_source::{
+        ApprovalServiceTarget, LeaseFailure, LeaseFuture, LeaseSource, WorkLinkEnrollment,
+    },
     link_policy::LeaseVersion,
 };
 use switchboard_machine_enrollment::{
@@ -280,6 +282,21 @@ impl LeaseSource<EnrollmentKey> for EnrollmentLeaseSource {
             .try_into()
             .map_err(|_| LeaseFailure::Fault)?;
         Ok(ApprovalServiceTarget { organization_id })
+    }
+
+    fn work_enrollment(
+        &self,
+        key: &EnrollmentKey,
+    ) -> Result<Option<WorkLinkEnrollment>, LeaseFailure> {
+        Ok(Some(WorkLinkEnrollment {
+            machine_id: key.machine_id.clone(),
+            organization_id: self.registration_target(key)?.organization_id,
+            enrollment_id: key
+                .enrollment_id
+                .to_string()
+                .try_into()
+                .map_err(|_| LeaseFailure::Fault)?,
+        }))
     }
 
     fn acquire<'source>(

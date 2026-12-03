@@ -522,6 +522,9 @@ impl CollaborationRuntime {
                 let system = startup
                     .start(worker_clock.clone(), recipient_directory.clone(), events)
                     .await;
+                if let Some(supervisor) = &external_provider_supervisor {
+                    supervisor.require_central_start_authority(system.central_calls());
+                }
                 let front = system.front();
                 let admission = super::message_startup::v0_message_admission(
                     front.clone(),

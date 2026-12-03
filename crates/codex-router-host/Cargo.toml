@@ -77,7 +77,10 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 central-storage.workspace = true
 central-tool-port.workspace = true
+central-person-link-client = { workspace = true, features = ["test-support"] }
+collaboration-central-conformance = { workspace = true, features = ["session-link-test-support", "signin-test-support"] }
 collaboration-central-tokio = { workspace = true, features = ["test-support"] }
+fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }
 workspace-ids.workspace = true
 central-link-client.workspace = true
 central-link-protocol.workspace = true

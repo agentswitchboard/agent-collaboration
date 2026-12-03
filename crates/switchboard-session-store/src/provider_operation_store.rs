@@ -112,6 +112,8 @@ pub enum ProviderOperationStoreError {
     NotFound,
     #[error("provider operation state does not permit this transition")]
     TransitionConflict,
+    #[error("the agent session id is already recorded on this Mac")]
+    SessionIdCollision,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT registration_phase,registration_attachment_json,registration_launch_json,\n                    central_session_id,central_secret_sealed,central_settlement_json\n             FROM provider_session_records\n             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
+  "describe": {
+    "columns": [
+      {
+        "name": "registration_phase",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "registration_phase"
+          }
+        }
+      },
+      {
+        "name": "registration_attachment_json",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "registration_attachment_json"
+          }
+        }
+      },
+      {
+        "name": "registration_launch_json",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "registration_launch_json"
+          }
+        }
+      },
+      {
+        "name": "central_session_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "central_session_id"
+          }
+        }
+      },
+      {
+        "name": "central_secret_sealed",
+        "ordinal": 4,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "central_secret_sealed"
+          }
+        }
+      },
+      {
+        "name": "central_settlement_json",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "central_settlement_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "5d226b193282dc500c142fa570d7bc59df005c1aeade9dd7c2b76da70646dc98"
+}

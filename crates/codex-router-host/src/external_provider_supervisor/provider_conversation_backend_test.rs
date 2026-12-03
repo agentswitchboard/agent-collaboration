@@ -1,6 +1,131 @@
 //! Start and show report the requested mode, the agent's actual mode and why
 //! they differ (D1 R3), through the supervisor and a scripted Claude agent.
 
+#[tokio::test]
+async fn managed_start_through_conversation_entry_refuses_before_operation_admission() {
+    use std::{os::unix::fs::DirBuilderExt as _, sync::Arc};
+
+    use collaboration_protocol::{
+        ConversationCreateRequest, ConversationOperationFailureKind, OperationId,
+        ProviderOperationEffect, ProviderRequestedPolicy, ProviderRequestedSettings, RouterAccess,
+    };
+    use collaboration_service::{
+        ApplicationFixture, collaboration_application::ConversationFailure,
+    };
+    use switchboard_message_system::{
+        CloseReport, MessageRoots, MessageSystem, MessageSystemEvents, MessageSystemStatus,
+        test_support::{KnownRecipient, RecordCustody},
+    };
+    use switchboard_session_store::ProviderOperationStore;
+    use tokio::sync::{Mutex, mpsc};
+
+    let root = tempfile::tempdir().unwrap();
+    let clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
+    let provider = crate::ExternalProviderRuntime::initialize(
+        crate::external_provider_runtime::acp_scripted_fixture::launch_fixture_agent(
+            "permission-mode-agent.ts",
+            vec![
+                root.path().join("provider.json").display().to_string(),
+                "claude".to_owned(),
+                "grants-directories".to_owned(),
+            ],
+        ),
+        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
+            acp_provider_adapters::ClaudeSkillSource::Annotated,
+        )),
+        clock.clone(),
+    )
+    .await
+    .unwrap();
+    let binding = super::super::tests::binding();
+    let store = Arc::new(Mutex::new(
+        ProviderOperationStore::open(&root.path().join("provider.sqlite"))
+            .await
+            .unwrap(),
+    ));
+    let supervisor = Arc::new(
+        crate::ExternalProviderSupervisor::new(
+            vec![provider.into_binding(binding.clone())],
+            store.clone(),
+            clock.clone(),
+        )
+        .unwrap(),
+    );
+    let (events, _received) = mpsc::unbounded_channel();
+    let state = root.path().join("machine");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&state)
+        .unwrap();
+    let system = MessageSystem::start(
+        MessageRoots::new(state, root.path().join("secrets")),
+        clock.clone(),
+        Arc::new(KnownRecipient("fixture-caller".parse().unwrap())),
+        MessageSystemEvents::new(Arc::new(RecordCustody(events))),
+    );
+    assert_eq!(
+        system
+            .status()
+            .wait_for(|sample| sample.status != MessageSystemStatus::Starting)
+            .await
+            .unwrap()
+            .status,
+        MessageSystemStatus::NotEnrolled,
+    );
+    supervisor.require_central_start_authority(system.central_calls());
+    let application = ApplicationFixture::new(
+        &String::from(binding.endpoint.service_id.clone()),
+        &String::from(binding.generation.service_epoch),
+    )
+    .unwrap()
+    .with_clock(clock)
+    .with_provider_conversation_backend(supervisor.clone())
+    .build();
+    let actor = super::super::tests::requester();
+    let operation_id = OperationId::generate();
+
+    let refusal = application
+        .conversations()
+        .conversation_create(ConversationCreateRequest {
+            operation_id: operation_id.clone(),
+            endpoint: binding.endpoint.clone(),
+            generation: None,
+            working_directory: root.path().display().to_string().try_into().unwrap(),
+            created_by: actor.clone().into(),
+            approver: actor.into(),
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WriteRestricted,
+            },
+            settings: Some(ProviderRequestedSettings {
+                mode: Some("plan".to_owned()),
+                ..Default::default()
+            }),
+            work_roots: Vec::new(),
+        })
+        .await;
+    let Err(ConversationFailure::Operation(refusal)) = refusal else {
+        panic!("expected a Host start refusal")
+    };
+    assert_eq!(refusal.kind, ConversationOperationFailureKind::Unavailable);
+    assert_eq!(refusal.effect, ProviderOperationEffect::None);
+    assert!(String::from(refusal.message).contains("enroll this Mac"));
+    assert!(
+        store
+            .lock()
+            .await
+            .inspect(&operation_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !root.path().join("provider.json").exists(),
+        "the scripted agent saw no session/new"
+    );
+    supervisor.shutdown().await.unwrap();
+    assert_eq!(system.close().await, CloseReport::Closed);
+}
+
 /// Oracle: R3 — start and show give the requested mode, the agent's actual
 /// mode and why they differ; Claude's auto stands in as acceptEdits.
 #[tokio::test]

@@ -15,14 +15,18 @@ workspace = true
 [dependencies]
 chrono.workspace = true
 collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }
+fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }
 serde.workspace = true
 serde_json.workspace = true
 sqlite-storage-maintenance = { path = "../sqlite-storage-maintenance", version = "0.1.118" }
 sqlx = { workspace = true, features = ["macros", "migrate", "sqlite"] }
 thiserror.workspace = true
 tokio.workspace = true
+workspace-ids = { path = "../workspace-ids", version = "0.1.156" }
 
 [dev-dependencies]
+codex-router-secret-store = { path = "../codex-router-secret-store", version = "0.1.156", features = ["test-support"] }
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 tempfile = "3.27.0"
 
 [[test]]

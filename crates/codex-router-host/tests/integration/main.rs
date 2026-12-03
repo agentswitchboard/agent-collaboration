@@ -16,6 +16,8 @@ mod host_replacement_cleanup;
 mod host_replacement_failures;
 #[cfg(debug_assertions)]
 mod joined_board_stack;
+#[cfg(debug_assertions)]
+mod joined_provider_registration;
 mod journal_failure_isolation;
 mod maintenance_authority;
 mod native_claude_catalogue;

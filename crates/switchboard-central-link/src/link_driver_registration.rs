@@ -47,10 +47,22 @@ where
         {
             ReplyAction::KeepSocket => {}
             ReplyAction::Publish(registered) => {
+                let Ok(enrollment) = self
+                    .lease_source
+                    .work_enrollment(self.registration.enrollment())
+                else {
+                    return false;
+                };
+                if enrollment
+                    .as_ref()
+                    .is_some_and(|key| key.machine_id != self.machine_id)
+                {
+                    return false;
+                }
                 if self.client.ready(attempt).is_err() {
                     return false;
                 }
-                admitted_lane.publish_registered(*registered, correlation_id);
+                admitted_lane.publish_registered(*registered, correlation_id, enrollment);
             }
             ReplyAction::CloseSocket => return false,
         }

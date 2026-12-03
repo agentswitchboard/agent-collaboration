@@ -13,6 +13,7 @@ use tokio::sync::watch;
 
 use crate::{MessageSystemObservation, MessageSystemReason, MessageSystemStatus, State};
 
+pub use switchboard_central_link::central_call_lane::RegisteredWorkLink;
 pub use switchboard_central_link::central_call_lane::{CallEnding, CallNotReached};
 
 /// The five ways a Central work call can end.
@@ -149,15 +150,52 @@ impl CentralWorkPort {
         request: Rpc::Request,
         deadline: ClockInstant,
     ) -> CentralWorkOutcome<Rpc::Reply> {
+        self.submit::<Rpc>(target, request, deadline, None).await
+    }
+
+    /// Samples the admission gate used by Central work, independently of
+    /// the operator status publication.
+    pub fn registered_link(&self) -> Result<RegisteredWorkLink, CentralWorkRefusal> {
+        let context = self.context.borrow();
+        let link = self.link.borrow();
+        context
+            .lane
+            .as_ref()
+            .ok_or(CallAdmissionRefusal::Unavailable)
+            .and_then(CentralCallHandle::registered_work_link)
+            .map_err(|gate| CentralWorkRefusal::project(&context, &link, gate))
+    }
+
+    pub async fn call_on<Rpc: MacWorkRpc>(
+        &self,
+        link: &RegisteredWorkLink,
+        target: Rpc::Target,
+        request: Rpc::Request,
+        deadline: ClockInstant,
+    ) -> CentralWorkOutcome<Rpc::Reply> {
+        self.submit::<Rpc>(target, request, deadline, Some(link))
+            .await
+    }
+
+    async fn submit<Rpc: MacWorkRpc>(
+        &self,
+        target: Rpc::Target,
+        request: Rpc::Request,
+        deadline: ClockInstant,
+        expected_link: Option<&RegisteredWorkLink>,
+    ) -> CentralWorkOutcome<Rpc::Reply> {
         let call = Rpc::work_request(target, request);
         let receipt = {
             // These borrows pin the supervisor generation and its live link
             // observation across the synchronous admission decision.
             let context = self.context.borrow();
             let link = self.link.borrow();
-            let submission = match &context.lane {
-                Some(lane) => lane.submit(call, deadline),
-                None => CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::Unavailable),
+            let submission = match (&context.lane, expected_link) {
+                (Some(lane), Some(expected)) => lane.submit_on(expected, call, deadline),
+                (Some(lane), None) => lane.submit(call, deadline),
+                (None, _) => {
+                    CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::Unavailable)
+                }
             };
             match submission {
                 CentralCallSubmission::Accepted(receipt) => receipt,

@@ -115,6 +115,7 @@ struct SupervisorInner {
     bindings: HashMap<EndpointRef, Arc<RuntimeBinding>>,
     store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn router_clock::RuntimeClock>,
+    central_start_admission: std::sync::OnceLock<switchboard_message_system::CentralWorkPort>,
     session_token_at_creation: Arc<dyn SessionTokenAtCreation>,
     live_operations: Arc<StdMutex<LiveOperations>>,
     operation_tasks: TaskTracker,
@@ -178,6 +179,14 @@ struct RuntimeBinding {
 }
 
 impl ExternalProviderSupervisor {
+    /// Host composition calls this before serving its provider entry points.
+    pub(crate) fn require_central_start_authority(
+        &self,
+        calls: switchboard_message_system::CentralWorkPort,
+    ) {
+        self.inner.central_start_admission.get_or_init(|| calls);
+    }
+
     pub(crate) fn queued_operation_registry(&self) -> &ProviderQueueOperationRegistry {
         &self.inner.queued_operations
     }
@@ -535,6 +544,7 @@ impl ExternalProviderSupervisor {
                 bindings: runtimes,
                 store,
                 clock,
+                central_start_admission: std::sync::OnceLock::new(),
                 session_token_at_creation,
                 live_operations,
                 operation_tasks: TaskTracker::new(),
