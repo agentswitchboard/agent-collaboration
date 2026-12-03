@@ -1,4 +1,8 @@
 //! Registered caller custody for the simulated socket fixtures.
+#![expect(
+    clippy::panic,
+    reason = "Fail at a damaged fixture enrollment or binding."
+)]
 use std::sync::Arc;
 
 use central_link_protocol::SessionRequestProof;

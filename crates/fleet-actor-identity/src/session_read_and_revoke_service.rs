@@ -16,9 +16,9 @@ use workspace_ids::{CentralSessionId, MachineId, SessionRef};
 use super::{SessionCallOutcome, SessionService, SessionServiceError, ended_at};
 use crate::session_list::DEFAULT_SESSION_LIST_WINDOW_MILLIS;
 use crate::{
-    ListSessionsPage, ListSessionsRequest, RegisteredSessionRecord, RegisteredSessionState,
-    RevokeSessionReply, RevokeSessionTarget, SessionEvent, SessionListCursor, SessionListError,
-    SessionListMode, SessionListScope, SessionReceipt, SessionState,
+    ListSessionsPage, ListSessionsRequest, RegisteredSessionRecord, RevokeSessionReply,
+    RevokeSessionTarget, SessionEvent, SessionListCursor, SessionListError, SessionListMode,
+    SessionListScope, SessionReceipt, SessionState,
 };
 
 impl<Transaction: OrganizationTransaction> SessionService<'_, Transaction>
@@ -108,18 +108,20 @@ where
         &mut self,
         address: &SessionRef,
     ) -> Result<SessionRecipientStanding, StoreFailure> {
-        let organization = self.repository.tx.organization_id().clone();
-        let record = self
-            .lookup_registered_session_by_address(&organization, address)
+        let stored = self
+            .repository
+            .by_address(&address.machine_id, &address.session_id)
             .await?;
-        let Some(record) = record else {
-            return Ok(SessionRecipientStanding::Missing);
-        };
-        Ok(match record.state {
-            RegisteredSessionState::Ended { .. } => SessionRecipientStanding::Ended,
-            RegisteredSessionState::Active {} => SessionRecipientStanding::Live {
-                session_id: record.session_id,
-            },
+        let enrollment_ended_at = self.enrollment_end_of(&stored).await?;
+        Ok(match stored.read_at(enrollment_ended_at) {
+            SessionState::Missing => SessionRecipientStanding::Missing,
+            SessionState::Ended { .. } => SessionRecipientStanding::Ended,
+            SessionState::Active(session) if self.may_use_workspace(&session).await? => {
+                SessionRecipientStanding::Live {
+                    session_id: session.launch.session_id,
+                }
+            }
+            SessionState::Active(_) => SessionRecipientStanding::WorkspaceNotAllowed,
         })
     }
 

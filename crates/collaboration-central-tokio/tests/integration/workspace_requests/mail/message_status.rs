@@ -335,20 +335,43 @@ async fn an_owning_direct_offer_resolves_a_person_without_a_session_outcome() {
         .unwrap();
     assert!(matches!(outcome, BatchOutcome::Applied { .. }));
 
-    let offer = central
-        .prepare_windowed_delivery(&fixture.caller.connection().attachment(), &message)
+    use collaboration_central_tokio::{NativeDirectMessageStore, ObjectStorage};
+    use fleet_mail::{DirectMessageStore, DirectOfferLookup};
+    use std::sync::Arc;
+    let organization = fixture.caller.organization_id();
+    let store = Arc::new(ObjectStorage::new(
+        fixture
+            .root
+            .path()
+            .join("central")
+            .join(format!("{}.sqlite", organization.as_str())),
+        Arc::new(fleet_storage_schema::workspace_migrations::central_migrator()),
+    ));
+    let mail = NativeDirectMessageStore::new(store.clone(), central.runtime().shared_clock());
+    let offer = mail
+        .read_offer(DirectOfferLookup {
+            message_id: message.clone(),
+            recipient: fixture.caller.caller().machine_id().clone(),
+            now: fixture.clock.utc_now(),
+        })
         .await
+        .unwrap()
         .unwrap();
-    let WindowedDeliveryDecision::Ready(delivery) = offer else {
-        panic!("a valid person sender must resolve to an offer");
-    };
     assert_eq!(
-        delivery.sender,
+        offer.sender,
         m::ResolvedSender::Person {
             person_id,
             display_name: None,
         }
     );
+    assert!(matches!(
+        central
+            .prepare_windowed_delivery(&fixture.caller.connection().attachment(), &message,)
+            .await
+            .unwrap(),
+        WindowedDeliveryDecision::Ineligible
+    ));
+    store.close().await;
 
     let accepted_at = fixture.clock.utc_now();
     let mark = fleet_mail::message_deadline::direct_receipt_mark(accepted_at, accepted_at).unwrap();

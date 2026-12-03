@@ -174,7 +174,17 @@ pub(super) async fn verify_mixed_registration_cp1_and_cp3() {
         WindowedDeliveryDecision::Ready(_)
     ));
 
-    // CP3 direction 1: sender unregistered `(None, Some(recipient_ws))` -> BLOCKED.
+    let sender = runtime.runtime().statement_host().read(Statement {
+        sql: "SELECT central_session_id FROM actor_machine_sessions WHERE machine_id=? AND agent_session_id=?",
+        args: vec![text(&pair.sess_a.machine_id), text(pair.sess_a.session_id.as_str())],
+    }).await.unwrap();
+    let [row] = sender.rows.as_slice() else {
+        panic!("expected the accepted message's canonical sender");
+    };
+    let [SqlValue::Text(restored_central_session_id)] = row.as_slice() else {
+        panic!("expected the sender's immutable id");
+    };
+    // A committed message loses its canonical sender subtype. Neither offer path may use it.
     assert!(matches!(
         runtime
             .runtime()
@@ -196,30 +206,21 @@ pub(super) async fn verify_mixed_registration_cp1_and_cp3() {
             .unwrap(),
         BatchOutcome::Applied { .. }
     ));
-    let WelcomeDeliveryPage::Ready(rows) = runtime
-        .windowed_welcome_page(&attachment, None)
-        .await
-        .unwrap()
-    else {
-        panic!("expected Ready empty welcome page for unregistered sender");
-    };
-    assert!(
-        !rows.iter().any(|r| r.message.message_id == message_id),
-        "CP3 welcome page must block (None, Some) mixed-registration direct mail"
-    );
+    assert!(matches!(
+        runtime.windowed_welcome_page(&attachment, None).await,
+        Err(StoreFailure::Corrupt { .. })
+    ));
     assert!(matches!(
         runtime
             .prepare_windowed_delivery(&attachment, &message_id)
-            .await
-            .unwrap(),
-        WindowedDeliveryDecision::Ineligible
+            .await,
+        Err(StoreFailure::Corrupt { .. })
     ));
 
     // CP3 direction 2: restore sender, unregister recipient `(Some(sender_ws), None)` -> BLOCKED.
     let restore_at = chrono::DateTime::from_timestamp(now_s, 0)
         .unwrap()
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let restored_central_session_id = id::<workspace_ids::CentralSessionId>(6195);
     assert!(matches!(
         runtime
             .runtime()
@@ -228,20 +229,9 @@ pub(super) async fn verify_mixed_registration_cp1_and_cp3() {
                 statements: vec![
                     GuardedStatement {
                         statement: Statement {
-                            sql: "INSERT INTO actor_identities (actor_id, actor_kind, notice_cadence, created_at, updated_at) VALUES (?, 'session', 'm15', ?, ?)",
-                            args: vec![
-                                text(&restored_central_session_id),
-                                text(&restore_at),
-                                text(&restore_at),
-                            ],
-                        },
-                        expect: RowExpectation::Exactly(1),
-                    },
-                    GuardedStatement {
-                        statement: Statement {
                             sql: "INSERT INTO actor_machine_sessions (central_session_id, machine_id, enrollment_id, agent_session_id, workspace_id, agent_program, session_kind, creator_kind, creator_actor_id, secret_hash, secret_binding_state, session_state, registered_at, settled_cause, settled_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'codex', 'ordinary', 'operator', NULL, 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI', 'confirmed', 'active', ?, NULL, NULL, ?, ?)",
                             args: vec![
-                                text(&restored_central_session_id),
+                                text(restored_central_session_id),
                                 text(&pair.machine_a),
                                 text(&pair.enrollment_a),
                                 text(pair.sess_a.session_id.as_str()),

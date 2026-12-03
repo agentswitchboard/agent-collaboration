@@ -1,5 +1,9 @@
 //! Session-wide cadence and per-item cancellation through owning requests.
 use super::*;
+use m::workspace_collaboration_wire::{
+    CollaborationCaller, WorkspaceCollaborationAnswer, WorkspaceCollaborationCommand,
+    WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
+};
 
 pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
     // Move the scenario epoch with a renewed signed statement and fresh machine connection.
@@ -14,14 +18,9 @@ pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
     .into_iter()
     .enumerate()
     {
-        let mut caller = f.caller.clone();
-        let mut address = session(&caller);
+        let mut address = session(&f.caller);
         address.session_id = format!("cadence-{index}").try_into().unwrap();
-        caller = collaboration_central_core::WorkspaceCaller::new(
-            caller.connection().clone(),
-            m::Caller::Session(address.clone()),
-        )
-        .unwrap();
+        let (caller, _) = f.bind_fixture_session(address.clone(), &f.workspace).await;
         request(
             f,
             &caller,
@@ -92,6 +91,44 @@ pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
     let m::ItemRef::Area(second_area) = second_area else {
         panic!("second area")
     };
+    let r = f.host.central(f.caller.organization_id()).await.unwrap();
+    let owner = CollaborationCaller::Person {
+        person_id: collaboration_central_conformance::signin_fixtures::OWNER
+            .parse()
+            .unwrap(),
+    };
+    let proposed = r
+        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+            caller: owner.clone(),
+            operation: WorkspaceCollaborationOperation::Propose {
+                request_id: id(41006),
+                proposing_workspace_id: f.workspace.clone(),
+                peer_workspace_id: second.workspace_id.clone(),
+            },
+        })
+        .await
+        .unwrap();
+    let WorkspaceCollaborationResult::Done {
+        answer: WorkspaceCollaborationAnswer::Proposed { collaboration, .. },
+    } = proposed
+    else {
+        panic!("the notice fixture needs a proposed collaboration");
+    };
+    assert!(matches!(
+        r.execute_workspace_collaboration(WorkspaceCollaborationCommand {
+            caller: owner.clone(),
+            operation: WorkspaceCollaborationOperation::Accept {
+                request_id: id(41007),
+                collaboration_id: collaboration.collaboration_id().clone(),
+                accepting_workspace_id: second.workspace_id.clone(),
+            },
+        })
+        .await
+        .unwrap(),
+        WorkspaceCollaborationResult::Done {
+            answer: WorkspaceCollaborationAnswer::Accepted { .. },
+        }
+    ));
     let mut threads = Vec::new();
     for index in 0..10_u32 {
         let workspace = if index < 5 {
@@ -122,6 +159,24 @@ pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
         let m::ItemRef::Thread(thread) = thread else {
             panic!("thread")
         };
+        if workspace == second.workspace_id {
+            assert!(matches!(
+                r.execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                    caller: owner.clone(),
+                    operation: WorkspaceCollaborationOperation::InviteWorkspaceToThread {
+                        request_id: id(41050 + index),
+                        host_workspace_id: workspace.clone(),
+                        thread_id: thread.clone(),
+                        invited_workspace_id: f.workspace.clone(),
+                    },
+                })
+                .await
+                .unwrap(),
+                WorkspaceCollaborationResult::Done {
+                    answer: WorkspaceCollaborationAnswer::SharedThreadInvited { .. },
+                }
+            ));
+        }
         for (recipient_index, (caller, _, _, _)) in recipients.iter().enumerate() {
             let reply = workspace_request(
                 f,

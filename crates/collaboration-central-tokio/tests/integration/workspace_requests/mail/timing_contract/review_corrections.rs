@@ -1,14 +1,9 @@
 //! Accepted review regressions through the real central owner.
 use super::*;
 pub(super) async fn exercise_shorter_cadence(f: &Fixture) {
-    let mut recipient = f.caller.clone();
-    let mut address = session(&recipient);
+    let mut address = session(&f.caller);
     address.session_id = "shorter-cadence".to_owned().try_into().unwrap();
-    recipient = collaboration_central_core::WorkspaceCaller::new(
-        recipient.connection().clone(),
-        m::Caller::Session(address.clone()),
-    )
-    .unwrap();
+    let (recipient, _) = f.bind_fixture_session(address.clone(), &f.workspace).await;
     assert!(matches!(
         request(
             f,
@@ -121,14 +116,9 @@ pub(super) async fn exercise_shorter_cadence(f: &Fixture) {
 
 pub(super) async fn exercise_late_drain(f: &Fixture) {
     use central_storage::{AlarmUpdate, GuardedStatement, RowExpectation, StatementBatch};
-    let mut caller = f.caller.clone();
-    let mut address = session(&caller);
+    let mut address = session(&f.caller);
     address.session_id = "late-drain-recipient".to_owned().try_into().unwrap();
-    caller = collaboration_central_core::WorkspaceCaller::new(
-        caller.connection().clone(),
-        m::Caller::Session(address.clone()),
-    )
-    .unwrap();
+    let (caller, _) = f.bind_fixture_session(address.clone(), &f.workspace).await;
     request(
         f,
         &caller,
@@ -273,14 +263,9 @@ pub(super) async fn exercise_cadence_change_after_clock_rollback(f: &mut Fixture
     };
     let activity: m::Timestamp = "2030-01-09T12:26:00Z".parse().unwrap();
     advance_to(f, activity).await;
-    let mut caller = f.caller.clone();
-    let mut address = session(&caller);
+    let mut address = session(&f.caller);
     address.session_id = "rollback-cadence".to_owned().try_into().unwrap();
-    caller = collaboration_central_core::WorkspaceCaller::new(
-        caller.connection().clone(),
-        m::Caller::Session(address.clone()),
-    )
-    .unwrap();
+    let (caller, _) = f.bind_fixture_session(address.clone(), &f.workspace).await;
     assert_eq!(
         request(
             f,

@@ -11,7 +11,7 @@ async fn non_agent_addressees_are_counted_as_skipped_and_change_remains_in_works
     let (observer, agent) = joined_observer(&f, &thread).await;
     let person: m::ActorIdentityId = id(7222);
     let other_person: m::ActorIdentityId = id(7223);
-    let runtime = f.host.central(&f.caller.organization_id()).await.unwrap();
+    let runtime = f.host.central(f.caller.organization_id()).await.unwrap();
     let stamp = "2026-11-13T00:00:00Z";
     let statements = [(&person, id::<m::PersonId>(7224)), (&other_person, id::<m::PersonId>(7234))]
         .into_iter()

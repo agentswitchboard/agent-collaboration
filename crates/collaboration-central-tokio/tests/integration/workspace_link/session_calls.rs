@@ -112,6 +112,7 @@ async fn tokio_checks_live_wake_and_schedule_recipients() -> Result<()> {
             &mut socket, &fixture.organization_id, INSTALLATION.parse()?,
             owner.runtime().now()?,
             async |statement| owner.runtime().statement_host().read(statement).await,
+            async |batch| owner.runtime().statement_host().run_batch(batch).await,
         ).await
     }.await;
     fixture.close().await?;

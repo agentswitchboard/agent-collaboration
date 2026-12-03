@@ -1,10 +1,11 @@
-//! Force both Send/End orders through different enrolled sockets.
+//! Force both Send/End orders on the enrolled links and inspect the owning store.
+use central_link_protocol::SessionRequestProof;
 use central_storage::{ReadOutcome, SqlValue, Statement, StoreFailure};
 use fleet_identity_protocol::OrganizationId;
 use reqwest_websocket::WebSocket;
-use workspace_ids::SessionRef;
+use workspace_ids::{RequestId, SessionRef};
 use workspace_model::{
-    Timestamp,
+    RefusalReason, Timestamp,
     central_mail::{CentralMailAnswer, CentralMailRefusal, CentralMailResult},
 };
 
@@ -19,6 +20,12 @@ pub enum SendEndOrder {
     EndFirst,
 }
 
+#[derive(Clone, Copy)]
+pub enum EndingSession {
+    Sender,
+    Recipient,
+}
+
 pub enum RaceFence {
     Arm,
     Wait,
@@ -31,7 +38,7 @@ pub struct RaceSessionSocket<'link> {
 }
 
 pub async fn check_send_end_order(
-    order: SendEndOrder,
+    (order, ending): (SendEndOrder, EndingSession),
     sender_link: RaceSessionSocket<'_>,
     recipient_link: RaceSessionSocket<'_>,
     organization: &OrganizationId,
@@ -61,6 +68,18 @@ pub async fn check_send_end_order(
         recipient_address.session_id.as_str(),
     )
     .await?;
+    if matches!(ending, EndingSession::Sender) {
+        return check_sender_end_order(
+            order,
+            sender_socket,
+            organization,
+            &sender,
+            (&recipient.0, now),
+            read,
+            fence,
+        )
+        .await;
+    }
     let key = match order {
         SendEndOrder::SendFirst => 0xe971,
         SendEndOrder::EndFirst => 0xe972,
@@ -119,7 +138,7 @@ pub async fn check_send_end_order(
             assert_eq!(
                 sent,
                 CentralMailResult::Refused(CentralMailRefusal::RecipientSessionEnded {
-                    target: recipient.0
+                    target: recipient.0.clone(),
                 })
             );
             assert!(read(message_rows()).await?.rows.is_empty());
@@ -127,4 +146,119 @@ pub async fn check_send_end_order(
         }
     }
     Ok(())
+}
+
+async fn check_sender_end_order(
+    order: SendEndOrder,
+    socket: &mut WebSocket,
+    organization: &OrganizationId,
+    (sender, proof): &(SessionRef, SessionRequestProof),
+    (recipient, now): (&SessionRef, Timestamp),
+    read: impl AsyncFn(Statement) -> std::result::Result<ReadOutcome, StoreFailure>,
+    mut fence: impl AsyncFnMut(RaceFence) -> Result<()>,
+) -> Result<()> {
+    let accepted_request = send_request(0xe973, recipient, now)?;
+    let accepted = write(socket, 0xe973, sender, Some(proof), &accepted_request).await?;
+    let CentralMailResult::Done(CentralMailAnswer::Queued { message_id }) = &accepted else {
+        return Err("the sender must accept a request before it ends".into());
+    };
+    let accepted_rows = vec![vec![
+        SqlValue::Text(message_id.to_string()),
+        SqlValue::Text(proof.central_session_id.to_string()),
+    ]];
+    let refused =
+        CentralMailResult::Refused(CentralMailRefusal::Workspace(RefusalReason::SessionEnded));
+    let state = || Statement {
+        sql: "SELECT session_state FROM actor_machine_sessions WHERE central_session_id=?",
+        args: vec![SqlValue::Text(proof.central_session_id.to_string())],
+    };
+    let new_request = send_request(0xe974, recipient, now)?;
+    match order {
+        SendEndOrder::SendFirst => {
+            let fresh = write(socket, 0xe974, sender, Some(proof), &new_request).await?;
+            let CentralMailResult::Done(CentralMailAnswer::Queued { message_id }) = fresh else {
+                return Err("the fresh Send should commit before the sender's End".into());
+            };
+            assert_eq!(
+                write(socket, 0xe975, sender, Some(proof), &accepted_request).await?,
+                accepted
+            );
+            let fresh_rows = vec![vec![
+                SqlValue::Text(message_id.to_string()),
+                SqlValue::Text(proof.central_session_id.to_string()),
+            ]];
+            fence(RaceFence::Arm).await?;
+            tokio::try_join!(end(socket, organization, proof), async {
+                fence(RaceFence::Wait).await?;
+                assert_eq!(
+                    read(state()).await?.rows,
+                    vec![vec![SqlValue::Text("active".into())]]
+                );
+                assert_eq!(
+                    read(send_effect(&new_request.request_id)).await?.rows,
+                    fresh_rows
+                );
+                fence(RaceFence::Release).await
+            })?;
+            assert_eq!(
+                read(send_effect(&new_request.request_id)).await?.rows,
+                fresh_rows
+            );
+        }
+        SendEndOrder::EndFirst => {
+            end(socket, organization, proof).await?;
+            fence(RaceFence::Arm).await?;
+            let (result, _) = tokio::try_join!(
+                write(socket, 0xe974, sender, Some(proof), &new_request),
+                async {
+                    fence(RaceFence::Wait).await?;
+                    assert_eq!(
+                        read(state()).await?.rows,
+                        vec![vec![SqlValue::Text("ended".into())]]
+                    );
+                    assert!(
+                        read(send_effect(&new_request.request_id))
+                            .await?
+                            .rows
+                            .is_empty()
+                    );
+                    fence(RaceFence::Release).await
+                }
+            )?;
+            assert_eq!(result, refused);
+            assert!(
+                read(send_effect(&new_request.request_id))
+                    .await?
+                    .rows
+                    .is_empty()
+            );
+        }
+    }
+    assert_eq!(
+        write(socket, 0xe976, sender, Some(proof), &accepted_request).await?,
+        refused
+    );
+    assert_eq!(
+        read(send_effect(&accepted_request.request_id)).await?.rows,
+        accepted_rows
+    );
+    let after_end = send_request(0xe977, recipient, now)?;
+    assert_eq!(
+        write(socket, 0xe977, sender, Some(proof), &after_end).await?,
+        refused
+    );
+    assert!(
+        read(send_effect(&after_end.request_id))
+            .await?
+            .rows
+            .is_empty()
+    );
+    Ok(())
+}
+
+fn send_effect(request: &RequestId) -> Statement {
+    Statement {
+        sql: "SELECT message_id, (SELECT caller FROM runtime_request_log WHERE request_id=?1) FROM mail_messages WHERE sender_request_id=?1 UNION ALL SELECT NULL,caller FROM runtime_request_log WHERE request_id=?1 AND NOT EXISTS(SELECT 1 FROM mail_messages WHERE sender_request_id=?1)",
+        args: vec![SqlValue::Text(request.to_string())],
+    }
 }

@@ -106,6 +106,7 @@ async fn workerd_checks_live_wake_and_schedule_recipients() -> Result<()> {
             workspace_model::Timestamp::from_timestamp(collaboration_central_conformance::signin_fixtures::NOW_SECONDS, 0)
                 .ok_or("fixture time outside range")?,
             async |statement| store.read(statement).await,
+            async |batch| store.run_batch(batch).await,
         ).await?;
         link.close().await
     }.await;

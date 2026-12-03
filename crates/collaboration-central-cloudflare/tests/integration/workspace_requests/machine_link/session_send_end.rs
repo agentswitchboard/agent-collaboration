@@ -4,7 +4,9 @@ use central_link_protocol::DataFrame;
 use central_storage::BatchOutcome;
 use collaboration_central_conformance::{
     session_link_scenarios::session_workspace_allowance_batch,
-    session_send_end_scenario::{RaceFence, RaceSessionSocket, SendEndOrder, check_send_end_order},
+    session_send_end_scenario::{
+        EndingSession, RaceFence, RaceSessionSocket, SendEndOrder, check_send_end_order,
+    },
     signin_fixtures as signed,
 };
 use fleet_contracts::MachineTokenDecision;
@@ -14,17 +16,35 @@ use workspace_ids::SessionRef;
 const RECIPIENT_MACHINE: &str = "019f0000-0000-7000-8000-00000000e983";
 
 #[tokio::test]
-async fn workerd_orders_direct_send_and_recipient_end_in_both_held_orders() -> Result<()> {
-    for (order, point, suffix) in [
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "A socket or allowance setup failure invalidates the causal witness."
+)]
+async fn workerd_orders_direct_send_and_session_end_in_both_held_orders() -> Result<()> {
+    for (order, ending, point, suffix) in [
         (
             SendEndOrder::SendFirst,
+            EndingSession::Recipient,
             "beforeSessionTransaction",
             "send-first",
         ),
         (
             SendEndOrder::EndFirst,
+            EndingSession::Recipient,
             "beforeCentralMailApplying",
             "end-first",
+        ),
+        (
+            SendEndOrder::SendFirst,
+            EndingSession::Sender,
+            "beforeSessionTransaction",
+            "send-before-sender-end",
+        ),
+        (
+            SendEndOrder::EndFirst,
+            EndingSession::Sender,
+            "beforeCentralMailApplying",
+            "sender-end-before-send",
         ),
     ] {
         let fixture = Fixture::with_production_dispatcher().await?;
@@ -72,7 +92,7 @@ async fn workerd_orders_direct_send_and_recipient_end_in_both_held_orders() -> R
                 DataFrame::Welcome { .. }
             ));
             check_send_end_order(
-                order,
+                (order, ending),
                 RaceSessionSocket {
                     socket: &mut sender.socket,
                     address: SessionRef {

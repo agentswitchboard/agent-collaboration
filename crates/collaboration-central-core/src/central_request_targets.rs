@@ -25,7 +25,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                         .session_recipient_standing(self.execution.organization(), session)
                         .await?
                     {
-                        SessionRecipientStanding::Live { .. } => SessionActorLiveness::Active,
+                        SessionRecipientStanding::Live { .. }
+                        | SessionRecipientStanding::WorkspaceNotAllowed => {
+                            SessionActorLiveness::Active
+                        }
                         SessionRecipientStanding::Ended => SessionActorLiveness::Ended,
                         SessionRecipientStanding::Missing => {
                             return Err(fleet_runtime_ports::workspace_decode_error::corrupt(
@@ -61,6 +64,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     Some(CentralMailRefusal::RecipientSessionEnded {
                         target: target.clone(),
                     })
+                }
+                SessionRecipientStanding::WorkspaceNotAllowed => {
+                    Some(CentralMailRefusal::Workspace(
+                        workspace_model::RefusalReason::WorkspaceNotAllowed,
+                    ))
                 }
                 SessionRecipientStanding::Live { .. } => None,
             },

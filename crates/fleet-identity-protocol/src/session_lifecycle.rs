@@ -24,6 +24,7 @@ pub enum SessionProofRefusal {
 pub enum SessionRecipientStanding {
     Missing,
     Ended,
+    WorkspaceNotAllowed,
     Live { session_id: CentralSessionId },
 }
 

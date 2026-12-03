@@ -43,6 +43,10 @@ pub async fn check_live_session_admission(
         session_id: sender.0.session_id.clone(),
     };
     let first = send_request(0xe701, &recipient.0, now)?;
+    let wrong_proof = SessionRequestProof {
+        central_session_id: sender.1.central_session_id.clone(),
+        secret: recipient.1.secret.clone(),
+    };
 
     for (key, caller, proof, refusal) in [
         (0xe711, &unknown, None, RefusalReason::NoSessionSecret),
@@ -61,10 +65,7 @@ pub async fn check_live_session_admission(
         (
             0xe713,
             &sender.0,
-            Some(&SessionRequestProof {
-                central_session_id: sender.1.central_session_id.clone(),
-                secret: recipient.1.secret.clone(),
-            }),
+            Some(&wrong_proof),
             RefusalReason::WrongSessionSecret,
         ),
     ] {
@@ -102,6 +103,23 @@ pub async fn check_live_session_admission(
     assert_eq!(
         status(socket, 0xe716, &sender.0, None, &first.request_id).await?,
         RequestStatusAnswer::Refused(RequestRefusal::Workspace(RefusalReason::NoSessionSecret))
+    );
+    assert_eq!(
+        write(socket, 0xe71d, &sender.0, Some(&wrong_proof), &first).await?,
+        CentralMailResult::Refused(CentralMailRefusal::Workspace(
+            RefusalReason::WrongSessionSecret
+        ))
+    );
+    assert_eq!(
+        status(
+            socket,
+            0xe71e,
+            &sender.0,
+            Some(&wrong_proof),
+            &first.request_id
+        )
+        .await?,
+        RequestStatusAnswer::Refused(RequestRefusal::Workspace(RefusalReason::WrongSessionSecret))
     );
     assert_eq!(
         status(

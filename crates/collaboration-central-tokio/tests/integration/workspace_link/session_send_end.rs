@@ -2,7 +2,9 @@ use super::{DataFrame, INSTALLATION, LinkFrame, Result, connect, receive, signed
 use central_storage::BatchOutcome;
 use collaboration_central_conformance::{
     session_link_scenarios::session_workspace_allowance_batch,
-    session_send_end_scenario::{RaceFence, RaceSessionSocket, SendEndOrder, check_send_end_order},
+    session_send_end_scenario::{
+        EndingSession, RaceFence, RaceSessionSocket, SendEndOrder, check_send_end_order,
+    },
 };
 use collaboration_central_tokio::test_support::start_session_link_fixture;
 use fleet_runtime::PausePoint;
@@ -12,17 +14,35 @@ use workspace_ids::SessionRef;
 const RECIPIENT_MACHINE: &str = "019f0000-0000-7000-8000-00000000e981";
 
 #[tokio::test]
-async fn tokio_orders_direct_send_and_recipient_end_in_both_held_orders() -> Result<()> {
-    for (order, point, suffix) in [
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "A socket or allowance setup failure invalidates the causal witness."
+)]
+async fn tokio_orders_direct_send_and_session_end_in_both_held_orders() -> Result<()> {
+    for (order, ending, point, suffix) in [
         (
             SendEndOrder::SendFirst,
+            EndingSession::Recipient,
             PausePoint::BeforeSessionTransaction,
             "send-first",
         ),
         (
             SendEndOrder::EndFirst,
+            EndingSession::Recipient,
             PausePoint::BeforeCentralMailApplying,
             "end-first",
+        ),
+        (
+            SendEndOrder::SendFirst,
+            EndingSession::Sender,
+            PausePoint::BeforeSessionTransaction,
+            "send-before-sender-end",
+        ),
+        (
+            SendEndOrder::EndFirst,
+            EndingSession::Sender,
+            PausePoint::BeforeCentralMailApplying,
+            "sender-end-before-send",
         ),
     ] {
         let fixture = start_session_link_fixture(signed_clock()?).await?;
@@ -58,7 +78,7 @@ async fn tokio_orders_direct_send_and_recipient_end_in_both_held_orders() -> Res
             ));
             let mut held: Option<fleet_runtime::HeldPause> = None;
             check_send_end_order(
-                order,
+                (order, ending),
                 RaceSessionSocket {
                     socket: &mut sender,
                     address: SessionRef {

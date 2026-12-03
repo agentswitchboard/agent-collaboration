@@ -16,14 +16,9 @@ pub(super) async fn exercise_continued_activity(
     .into_iter()
     .enumerate()
     {
-        let mut caller = f.caller.clone();
-        let mut address = session(&caller);
+        let mut address = session(&f.caller);
         address.session_id = format!("sustained-cadence-{index}").try_into().unwrap();
-        caller = collaboration_central_core::WorkspaceCaller::new(
-            caller.connection().clone(),
-            m::Caller::Session(address.clone()),
-        )
-        .unwrap();
+        let (caller, _) = f.bind_fixture_session(address.clone(), &f.workspace).await;
         assert!(matches!(
             request(
                 f,

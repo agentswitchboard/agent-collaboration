@@ -160,27 +160,27 @@ where
                             use workspace_model::s4a_wake_wire::{WakeErrorCode, WakeNextAction};
                             let refusal =
                                 match recipient_standing(self.repository.tx, target).await? {
-                                    SessionRecipientStanding::Missing => {
-                                        Err(WakeErrorCode::RecipientSessionMissing)
-                                    }
-                                    SessionRecipientStanding::Ended => {
-                                        Err(WakeErrorCode::RecipientSessionEnded)
+                                    SessionRecipientStanding::Missing => Err(Refusal::invalid(
+                                        WakeErrorCode::RecipientSessionMissing,
+                                        WakeFieldName::Target,
+                                        WakeNextAction::FixRequest,
+                                    )),
+                                    SessionRecipientStanding::Ended => Err(Refusal::invalid(
+                                        WakeErrorCode::RecipientSessionEnded,
+                                        WakeFieldName::Target,
+                                        WakeNextAction::FixRequest,
+                                    )),
+                                    SessionRecipientStanding::WorkspaceNotAllowed => {
+                                        Err(Refusal::not_authorized(WakeFieldName::Target))
                                     }
                                     SessionRecipientStanding::Live { session_id } => Ok(session_id),
                                 };
                             match refusal {
                                 Ok(session_id) => Some(session_id),
-                                Err(code) => {
+                                Err(refusal) => {
                                     return Ok(WakeCommandReply {
                                         subject,
-                                        result: WakeResult::Failed(
-                                            Refusal::invalid(
-                                                code,
-                                                WakeFieldName::Target,
-                                                WakeNextAction::FixRequest,
-                                            )
-                                            .about(&operation)?,
-                                        ),
+                                        result: WakeResult::Failed(refusal.about(&operation)?),
                                     });
                                 }
                             }

@@ -108,7 +108,7 @@ async fn unavailable_workspace_does_not_block_wakes_and_recovers_without_duplica
         ));
         let mut address = session(&f.caller);
         address.session_id = suffix.to_owned().try_into().unwrap();
-        let (observer, _) = f.bind_fixture_session(address, &workspace).await;
+        let (observer, _) = f.bind_fixture_session(address, workspace).await;
         assert!(matches!(
             call(
                 &f.host,
