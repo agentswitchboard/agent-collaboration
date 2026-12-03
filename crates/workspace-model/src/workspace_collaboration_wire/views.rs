@@ -159,25 +159,26 @@ impl JsonSchema for WorkspaceCollaborationView {
             };
             let created_at = generator.subschema_for::<Timestamp>();
             let updated_at = generator.subschema_for::<Timestamp>();
+            let mut required = vec![
+                "collaborationId",
+                "workspaceAId",
+                "workspaceBId",
+                "state",
+                "proposedByWorkspaceId",
+                "proposedByPersonId",
+                "createdAt",
+                "updatedAt",
+            ];
+            if has_acceptance {
+                required.extend(["acceptedByWorkspaceId", "acceptedByPersonId", "acceptedAt"]);
+            }
+            if has_revocation {
+                required.extend(["revokedByWorkspaceId", "revokedByPersonId", "revokedAt"]);
+            }
             json_schema!({
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                    "collaborationId",
-                    "workspaceAId",
-                    "workspaceBId",
-                    "state",
-                    "proposedByWorkspaceId",
-                    "proposedByPersonId",
-                    "acceptedByWorkspaceId",
-                    "acceptedByPersonId",
-                    "acceptedAt",
-                    "revokedByWorkspaceId",
-                    "revokedByPersonId",
-                    "revokedAt",
-                    "createdAt",
-                    "updatedAt"
-                ],
+                "required": required,
                 "properties": {
                     "collaborationId": collab_id,
                     "workspaceAId": ws_a,

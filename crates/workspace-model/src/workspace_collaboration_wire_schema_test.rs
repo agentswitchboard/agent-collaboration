@@ -201,7 +201,9 @@ fn matches_view_branch(branch: &Value, instance: &Value) -> bool {
         }
     }
     for (key, prop_schema) in props {
-        let val = &obj[key];
+        let Some(val) = obj.get(key) else {
+            continue;
+        };
         if let Some(expected_const) = prop_schema.get("const") {
             if val != expected_const {
                 return false;
@@ -218,6 +220,14 @@ fn matches_view_branch(branch: &Value, instance: &Value) -> bool {
     true
 }
 
+fn without_keys(mut value: Value, keys: &[&str]) -> Value {
+    let map = value.as_object_mut().unwrap();
+    for key in keys {
+        map.remove(*key);
+    }
+    value
+}
+
 #[test]
 fn collaboration_view_json_schema_enforces_all_four_lifecycle_branches() {
     let schema = serde_json::to_value(schemars::schema_for!(WorkspaceCollaborationView)).unwrap();
@@ -226,21 +236,44 @@ fn collaboration_view_json_schema_enforces_all_four_lifecycle_branches() {
         .expect("WorkspaceCollaborationView schema must use oneOf");
     assert_eq!(branches.len(), 4);
 
-    for branch in branches {
-        assert_eq!(branch["type"], json!("object"));
-        assert_eq!(branch["additionalProperties"], json!(false));
-        assert_eq!(branch["required"].as_array().unwrap().len(), 14);
-        assert!(branch["properties"]["workspaceAId"].is_object());
-        assert!(branch["properties"]["workspaceBId"].is_object());
-    }
+    let required_counts: Vec<usize> = branches
+        .iter()
+        .map(|branch| {
+            assert_eq!(branch["type"], json!("object"));
+            assert_eq!(branch["additionalProperties"], json!(false));
+            assert!(branch["properties"]["workspaceAId"].is_object());
+            assert!(branch["properties"]["workspaceBId"].is_object());
+            branch["required"].as_array().unwrap().len()
+        })
+        .collect();
+    assert_eq!(required_counts, vec![8, 11, 11, 14]);
 
-    // Every valid lifecycle fixture matches exactly one branch.
+    let accept_keys = ["acceptedByWorkspaceId", "acceptedByPersonId", "acceptedAt"];
+    let revoke_keys = ["revokedByWorkspaceId", "revokedByPersonId", "revokedAt"];
+    let all_optional_keys = [
+        "acceptedByWorkspaceId",
+        "acceptedByPersonId",
+        "acceptedAt",
+        "revokedByWorkspaceId",
+        "revokedByPersonId",
+        "revokedAt",
+    ];
+
+    // Every valid lifecycle fixture (with nulls OR omitted inactive keys) matches exactly 1 branch
+    // AND decodes cleanly in Rust.
     for valid in [
         proposed_view(),
+        without_keys(proposed_view(), &all_optional_keys),
         active_view(),
+        without_keys(active_view(), &revoke_keys),
         revoked_from_proposed_view(),
+        without_keys(revoked_from_proposed_view(), &accept_keys),
         revoked_from_active_view(),
     ] {
+        assert!(
+            serde_json::from_value::<WorkspaceCollaborationView>(valid.clone()).is_ok(),
+            "Rust decode must accept valid view: {valid}"
+        );
         let matches = branches
             .iter()
             .filter(|branch| matches_view_branch(branch, &valid))
@@ -251,7 +284,8 @@ fn collaboration_view_json_schema_enforces_all_four_lifecycle_branches() {
         );
     }
 
-    // Every lifecycle-invalid or container-invalid fixture matches zero branches.
+    // Every lifecycle-invalid, missing-required, or container-invalid fixture matches 0 branches
+    // AND is rejected by Rust decode.
     let mut active_null_accept = proposed_view();
     active_null_accept["state"] = json!("active");
 
@@ -279,7 +313,7 @@ fn collaboration_view_json_schema_enforces_all_four_lifecycle_branches() {
     let mut missing_field = proposed_view();
     missing_field.as_object_mut().unwrap().remove("updatedAt");
 
-    for invalid in [
+    let mut invalid_cases = vec![
         active_null_accept,
         proposed_with_accept,
         proposed_with_revoke,
@@ -290,7 +324,20 @@ fn collaboration_view_json_schema_enforces_all_four_lifecycle_branches() {
         extra_field,
         missing_field,
         json!([COLLAB, WS_A, WS_B]),
-    ] {
+    ];
+    for key in accept_keys {
+        invalid_cases.push(without_keys(active_view(), &[key]));
+    }
+    for key in revoke_keys {
+        invalid_cases.push(without_keys(revoked_from_proposed_view(), &[key]));
+        invalid_cases.push(without_keys(revoked_from_active_view(), &[key]));
+    }
+
+    for invalid in invalid_cases {
+        assert!(
+            serde_json::from_value::<WorkspaceCollaborationView>(invalid.clone()).is_err(),
+            "Rust decode must reject invalid view: {invalid}"
+        );
         let matches = branches
             .iter()
             .filter(|branch| matches_view_branch(branch, &invalid))

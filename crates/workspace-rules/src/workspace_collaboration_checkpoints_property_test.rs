@@ -663,6 +663,65 @@ fn pick_pair_maybe_known(
     }
 }
 
+fn step_inflight_shared_thread_revocation(
+    tc: &hegel::TestCase,
+    reach: &CheckpointReach,
+    world: &mut CheckpointWorld,
+    fallback: (usize, usize),
+) {
+    let ready_revoked: Vec<InFlightMail> = world
+        .in_flight
+        .iter()
+        .copied()
+        .filter(|m| {
+            world.allowances[m.recipient]
+                && world.bilateral(m.origin, m.recipient) == OracleBilateral::Active
+                && m.thread_idx
+                    .is_some_and(|t| world.revoked_invitations.contains(&(t, m.recipient)))
+        })
+        .collect();
+    if !ready_revoked.is_empty() {
+        let item = ready_revoked[draw_index(tc, ready_revoked.len())];
+        check_cp3(reach, world, item, true);
+        return;
+    }
+    let queued_active: Vec<InFlightMail> = world
+        .in_flight
+        .iter()
+        .copied()
+        .filter(|m| {
+            m.thread_idx
+                .is_some_and(|t| world.invitations.contains(&(t, m.recipient)))
+                && world.bilateral(m.origin, m.recipient) == OracleBilateral::Active
+        })
+        .collect();
+    if !queued_active.is_empty() {
+        let item = queued_active[draw_index(tc, queued_active.len())];
+        if tc.draw(gs::booleans()) {
+            check_cp3(reach, world, item, true);
+        } else if let Some(t) = item.thread_idx
+            && world.invitations.remove(&(t, item.recipient))
+        {
+            world.revoked_invitations.insert((t, item.recipient));
+        }
+        return;
+    }
+    let active_invites: Vec<(usize, usize)> = world
+        .invitations
+        .iter()
+        .copied()
+        .filter(|&(src, dst)| {
+            world.allowances[dst] && world.bilateral(src, dst) == OracleBilateral::Active
+        })
+        .collect();
+    if !active_invites.is_empty() {
+        let (src, dst) = active_invites[draw_index(tc, active_invites.len())];
+        check_cp2(tc, reach, world, src, dst);
+        return;
+    }
+    check_cp1(reach, world, fallback.0, fallback.1);
+}
+
 #[test]
 fn hegel_campaign_2_three_checkpoints_and_shared_thread_isolation() {
     let reach = CheckpointReach::default();
@@ -672,7 +731,7 @@ fn hegel_campaign_2_three_checkpoints_and_shared_thread_isolation() {
 
         let steps = tc.draw(gs::integers::<u8>().min_value(30).max_value(60));
         for _ in 0..steps {
-            let op = tc.draw(gs::integers::<u8>().max_value(7));
+            let op = tc.draw(gs::integers::<u8>().max_value(8));
             let a = draw_ws(&tc);
             let b = draw_ws(&tc);
             match op {
@@ -782,7 +841,15 @@ fn hegel_campaign_2_three_checkpoints_and_shared_thread_isolation() {
                     check_cp1(&reach, &mut world, src, dst);
                 }
                 5 => {
-                    let (src, dst) = if !world.invitations.is_empty()
+                    let revoked_invites: Vec<(usize, usize)> = world
+                        .invitations
+                        .iter()
+                        .copied()
+                        .filter(|&(s, d)| world.bilateral(s, d) == OracleBilateral::Revoked)
+                        .collect();
+                    let (src, dst) = if !revoked_invites.is_empty() && tc.draw(gs::booleans()) {
+                        revoked_invites[draw_index(&tc, revoked_invites.len())]
+                    } else if !world.invitations.is_empty()
                         && tc.draw(gs::integers::<u8>().max_value(2)) != 0
                     {
                         let items: Vec<(usize, usize)> =
@@ -825,30 +892,45 @@ fn hegel_campaign_2_three_checkpoints_and_shared_thread_isolation() {
                     };
                     check_cp3(&reach, &world, item, false);
                 }
-                _ => {
+                7 => {
                     if !world.in_flight.is_empty() {
-                        let revoked_notices: Vec<InFlightMail> = world
+                        let single_cause_blocked: Vec<InFlightMail> = world
                             .in_flight
                             .iter()
                             .copied()
                             .filter(|m| {
-                                m.thread_idx.is_some_and(|t| {
-                                    world.revoked_invitations.contains(&(t, m.recipient))
-                                })
+                                let inv_ok = m
+                                    .thread_idx
+                                    .is_none_or(|t| world.invitations.contains(&(t, m.recipient)));
+                                let bilat = world.bilateral(m.origin, m.recipient);
+                                inv_ok
+                                    && ((!world.allowances[m.recipient]
+                                        && bilat == OracleBilateral::Active)
+                                        || (world.allowances[m.recipient]
+                                            && bilat == OracleBilateral::Revoked))
                             })
                             .collect();
-                        let notices: Vec<InFlightMail> = world
+                        let deliverable_notices: Vec<InFlightMail> = world
                             .in_flight
                             .iter()
                             .copied()
-                            .filter(|m| m.thread_idx.is_some())
+                            .filter(|m| {
+                                world.allowances[m.recipient]
+                                    && world.bilateral(m.origin, m.recipient)
+                                        == OracleBilateral::Active
+                                    && m.thread_idx.is_some_and(|t| {
+                                        world.invitations.contains(&(t, m.recipient))
+                                    })
+                            })
                             .collect();
-                        let item = if !revoked_notices.is_empty() && tc.draw(gs::booleans()) {
-                            revoked_notices[draw_index(&tc, revoked_notices.len())]
-                        } else if !notices.is_empty() && tc.draw(gs::booleans()) {
-                            notices[draw_index(&tc, notices.len())]
-                        } else {
-                            world.in_flight[draw_index(&tc, world.in_flight.len())]
+                        let item = match tc.draw(gs::integers::<u8>().max_value(2)) {
+                            0 if !single_cause_blocked.is_empty() => {
+                                single_cause_blocked[draw_index(&tc, single_cause_blocked.len())]
+                            }
+                            1 if !deliverable_notices.is_empty() => {
+                                deliverable_notices[draw_index(&tc, deliverable_notices.len())]
+                            }
+                            _ => world.in_flight[draw_index(&tc, world.in_flight.len())],
                         };
                         check_cp3(&reach, &world, item, true);
                     } else {
@@ -856,127 +938,52 @@ fn hegel_campaign_2_three_checkpoints_and_shared_thread_isolation() {
                         check_cp1(&reach, &mut world, src, dst);
                     }
                 }
+                _ => step_inflight_shared_thread_revocation(&tc, &reach, &mut world, (a, b)),
             }
         }
     })
     .settings(hegel::Settings::new().test_cases(CAMPAIGN_CASES))
     .run();
 
-    for (name, counter) in [
-        ("cp1_same_ws_admitted", &reach.cp1_same_ws_admitted),
-        ("cp1_cross_ws_admitted", &reach.cp1_cross_ws_admitted),
-        (
-            "cp1_sender_allowance_refused_with_active_collab",
-            &reach.cp1_sender_allowance_refused_with_active_collab,
-        ),
-        (
-            "cp1_recipient_allowance_refused_with_active_collab",
-            &reach.cp1_recipient_allowance_refused_with_active_collab,
-        ),
-        (
-            "cp1_bilateral_absent_refused_with_active_allowances",
-            &reach.cp1_bilateral_absent_refused_with_active_allowances,
-        ),
-        (
-            "cp1_bilateral_proposed_refused_with_active_allowances",
-            &reach.cp1_bilateral_proposed_refused_with_active_allowances,
-        ),
-        (
-            "cp1_bilateral_revoked_refused_with_active_allowances",
-            &reach.cp1_bilateral_revoked_refused_with_active_allowances,
-        ),
-        (
-            "cp2_same_ws_internal_admitted",
-            &reach.cp2_same_ws_internal_admitted,
-        ),
-        (
-            "cp2_cross_ws_invited_thread_admitted",
-            &reach.cp2_cross_ws_invited_thread_admitted,
-        ),
-        (
-            "cp2_cross_ws_internal_project_refused_while_active",
-            &reach.cp2_cross_ws_internal_project_refused_while_active,
-        ),
-        (
-            "cp2_cross_ws_internal_worklog_refused_while_active",
-            &reach.cp2_cross_ws_internal_worklog_refused_while_active,
-        ),
-        (
-            "cp2_cross_ws_uninvited_thread_refused_while_active",
-            &reach.cp2_cross_ws_uninvited_thread_refused_while_active,
-        ),
-        (
-            "cp2_cross_ws_allowance_refused_with_active_collab_and_invite",
-            &reach.cp2_cross_ws_allowance_refused_with_active_collab_and_invite,
-        ),
-        (
-            "cp2_defensive_stale_invite_bilateral_absent_refused_with_active_allowance",
-            &reach.cp2_defensive_stale_invite_bilateral_absent_refused_with_active_allowance,
-        ),
-        (
-            "cp2_defensive_stale_invite_bilateral_proposed_refused_with_active_allowance",
-            &reach.cp2_defensive_stale_invite_bilateral_proposed_refused_with_active_allowance,
-        ),
-        (
-            "cp2_cross_ws_bilateral_revoked_refused_with_active_allowance",
-            &reach.cp2_cross_ws_bilateral_revoked_refused_with_active_allowance,
-        ),
-        ("cp3_same_ws_delivered", &reach.cp3_same_ws_delivered),
-        (
-            "cp3_cross_ws_dm_delivered",
-            &reach.cp3_cross_ws_dm_delivered,
-        ),
-        (
-            "cp3_inflight_shared_thread_delivered",
-            &reach.cp3_inflight_shared_thread_delivered,
-        ),
-        (
-            "cp3_cross_ws_allowance_blocked_with_active_collab",
-            &reach.cp3_cross_ws_allowance_blocked_with_active_collab,
-        ),
-        (
-            "cp3_cross_ws_bilateral_absent_blocked_with_active_allowance",
-            &reach.cp3_cross_ws_bilateral_absent_blocked_with_active_allowance,
-        ),
-        (
-            "cp3_cross_ws_bilateral_proposed_blocked_with_active_allowance",
-            &reach.cp3_cross_ws_bilateral_proposed_blocked_with_active_allowance,
-        ),
-        (
-            "cp3_cross_ws_bilateral_revoked_blocked_with_active_allowance",
-            &reach.cp3_cross_ws_bilateral_revoked_blocked_with_active_allowance,
-        ),
-        (
-            "cp3_inflight_invitation_revoked_blocked_with_active_collab_and_allowance",
-            &reach.cp3_inflight_invitation_revoked_blocked_with_active_collab_and_allowance,
-        ),
-        (
-            "cp3_inflight_blocked_by_allowance_only",
-            &reach.cp3_inflight_blocked_by_allowance_only,
-        ),
-        (
-            "cp3_inflight_blocked_by_bilateral_only",
-            &reach.cp3_inflight_blocked_by_bilateral_only,
-        ),
-        ("invite_ok", &reach.invite_ok),
-        (
-            "invite_refused_non_person",
-            &reach.invite_refused_non_person,
-        ),
-        ("invite_refused_same_ws", &reach.invite_refused_same_ws),
-        (
-            "invite_refused_wrong_host",
-            &reach.invite_refused_wrong_host,
-        ),
-        (
-            "invite_refused_inactive_collab",
-            &reach.invite_refused_inactive_collab,
-        ),
-        ("invite_refused_duplicate", &reach.invite_refused_duplicate),
-    ] {
-        assert!(
-            counter.load(Ordering::Relaxed) > 0,
-            "campaign 2 branch `{name}` was never reached across {CAMPAIGN_CASES} sequences"
-        );
+    macro_rules! check_floor {
+        ($field:ident) => {
+            assert!(
+                reach.$field.load(Ordering::Relaxed) > 0,
+                "campaign 2 branch `{}` was never reached across {CAMPAIGN_CASES} sequences",
+                stringify!($field)
+            );
+        };
     }
+    check_floor!(cp1_same_ws_admitted);
+    check_floor!(cp1_cross_ws_admitted);
+    check_floor!(cp1_sender_allowance_refused_with_active_collab);
+    check_floor!(cp1_recipient_allowance_refused_with_active_collab);
+    check_floor!(cp1_bilateral_absent_refused_with_active_allowances);
+    check_floor!(cp1_bilateral_proposed_refused_with_active_allowances);
+    check_floor!(cp1_bilateral_revoked_refused_with_active_allowances);
+    check_floor!(cp2_same_ws_internal_admitted);
+    check_floor!(cp2_cross_ws_invited_thread_admitted);
+    check_floor!(cp2_cross_ws_internal_project_refused_while_active);
+    check_floor!(cp2_cross_ws_internal_worklog_refused_while_active);
+    check_floor!(cp2_cross_ws_uninvited_thread_refused_while_active);
+    check_floor!(cp2_cross_ws_allowance_refused_with_active_collab_and_invite);
+    check_floor!(cp2_defensive_stale_invite_bilateral_absent_refused_with_active_allowance);
+    check_floor!(cp2_defensive_stale_invite_bilateral_proposed_refused_with_active_allowance);
+    check_floor!(cp2_cross_ws_bilateral_revoked_refused_with_active_allowance);
+    check_floor!(cp3_same_ws_delivered);
+    check_floor!(cp3_cross_ws_dm_delivered);
+    check_floor!(cp3_inflight_shared_thread_delivered);
+    check_floor!(cp3_cross_ws_allowance_blocked_with_active_collab);
+    check_floor!(cp3_cross_ws_bilateral_absent_blocked_with_active_allowance);
+    check_floor!(cp3_cross_ws_bilateral_proposed_blocked_with_active_allowance);
+    check_floor!(cp3_cross_ws_bilateral_revoked_blocked_with_active_allowance);
+    check_floor!(cp3_inflight_invitation_revoked_blocked_with_active_collab_and_allowance);
+    check_floor!(cp3_inflight_blocked_by_allowance_only);
+    check_floor!(cp3_inflight_blocked_by_bilateral_only);
+    check_floor!(invite_ok);
+    check_floor!(invite_refused_non_person);
+    check_floor!(invite_refused_same_ws);
+    check_floor!(invite_refused_wrong_host);
+    check_floor!(invite_refused_inactive_collab);
+    check_floor!(invite_refused_duplicate);
 }
