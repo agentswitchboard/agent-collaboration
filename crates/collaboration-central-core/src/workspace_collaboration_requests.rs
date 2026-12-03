@@ -13,7 +13,7 @@ use fleet_runtime_ports::{
 };
 use workspace_ids::{PersonId, RequestId, ThreadId, WorkspaceCollaborationId, WorkspaceId};
 use workspace_model::workspace_collaboration_wire::{
-    CanonicalWorkspacePair, CollaborationCaller, SharedThreadInvitationView,
+    CanonicalWorkspacePair, CollaborationCaller, SharedThreadCursor, SharedThreadInvitationView,
     SharedThreadInvitationViewParts, WorkspaceCollaborationAnswer, WorkspaceCollaborationCommand,
     WorkspaceCollaborationOperation, WorkspaceCollaborationRefusal, WorkspaceCollaborationResult,
     WorkspacePairError,
@@ -96,14 +96,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 workspace_id,
                 peer_workspace_id,
                 limit,
-                after_thread_id,
+                after,
             } => {
                 let fetch_limit = limit.get().saturating_add(1);
                 let mut invitations = store::list_shared_threads_by_invited(
                     self.execution.statement_host(),
                     workspace_id,
                     peer_workspace_id.as_ref(),
-                    after_thread_id.as_ref(),
+                    after.as_ref(),
                     fetch_limit,
                 )
                 .await?;
@@ -111,7 +111,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     self.execution.statement_host(),
                     workspace_id,
                     peer_workspace_id.as_ref(),
-                    after_thread_id.as_ref(),
+                    after.as_ref(),
                     fetch_limit,
                 )
                 .await?;
@@ -129,15 +129,21 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 if has_more {
                     invitations.truncate(usize::from(limit.get()));
                 }
-                let next_after_thread_id = has_more
-                    .then(|| invitations.last().map(|item| item.thread_id().clone()))
+                let next_after = has_more
+                    .then(|| {
+                        invitations.last().map(|item| SharedThreadCursor {
+                            thread_id: item.thread_id().clone(),
+                            host_workspace_id: item.host_workspace_id().clone(),
+                            invited_workspace_id: item.invited_workspace_id().clone(),
+                        })
+                    })
                     .flatten();
                 Ok(WorkspaceCollaborationResult::Done {
                     answer: WorkspaceCollaborationAnswer::SharedThreadsListed {
                         limit: *limit,
-                        after_thread_id: after_thread_id.clone(),
+                        after: after.clone(),
                         invitations,
-                        next_after_thread_id,
+                        next_after,
                     },
                 })
             }

@@ -6,6 +6,5 @@ JOIN workspace_collaborations c
 WHERE st.host_workspace_id = ?1
   AND c.state = 'active'
   AND (?2 IS NULL OR st.invited_workspace_id = ?2)
-  AND (?3 IS NULL OR st.thread_id > ?3)
-ORDER BY st.thread_id ASC, st.invited_workspace_id ASC
-LIMIT ?4
+ORDER BY st.thread_id ASC, st.host_workspace_id ASC, st.invited_workspace_id ASC
+LIMIT ?3

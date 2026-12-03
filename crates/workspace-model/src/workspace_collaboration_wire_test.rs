@@ -320,7 +320,11 @@ fn every_command_and_operation_round_trips_and_denies_unknown_fields() {
             "workspaceId": WS_A,
             "peerWorkspaceId": WS_B,
             "limit": 10,
-            "afterThreadId": THREAD,
+            "after": {
+                "threadId": THREAD,
+                "hostWorkspaceId": WS_A,
+                "invitedWorkspaceId": WS_B,
+            },
         }),
     ];
 
@@ -353,7 +357,7 @@ fn every_command_and_operation_round_trips_and_denies_unknown_fields() {
             workspace_id: WS_A.parse().unwrap(),
             peer_workspace_id: None,
             limit: CollaborationPageLimit::default(),
-            after_thread_id: None,
+            after: None,
         }
     );
 
@@ -560,9 +564,13 @@ fn every_answer_refusal_and_result_round_trips_and_denies_unknown_fields() {
         json!({
             "kind": "sharedThreadsListed",
             "limit": 20,
-            "afterThreadId": null,
+            "after": null,
             "invitations": [shared_thread_view_wire()],
-            "nextAfterThreadId": THREAD,
+            "nextAfter": {
+                "threadId": THREAD,
+                "hostWorkspaceId": WS_A,
+                "invitedWorkspaceId": WS_B,
+            },
         }),
     ];
     for answer in &answers {

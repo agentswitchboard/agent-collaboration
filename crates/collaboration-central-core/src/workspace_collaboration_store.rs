@@ -14,8 +14,9 @@ use workspace_ids::{
 };
 use workspace_model::Timestamp;
 use workspace_model::workspace_collaboration_wire::{
-    CanonicalWorkspacePair, SharedThreadInvitationView, SharedThreadInvitationViewParts,
-    WorkspaceCollaborationState, WorkspaceCollaborationView, WorkspaceCollaborationViewParts,
+    CanonicalWorkspacePair, SharedThreadCursor, SharedThreadInvitationView,
+    SharedThreadInvitationViewParts, WorkspaceCollaborationState, WorkspaceCollaborationView,
+    WorkspaceCollaborationViewParts,
 };
 use workspace_rules::workspace_collaboration_checkpoints::{
     BilateralCollaborationStatus, MachineWorkspaceAllowance,
@@ -46,8 +47,12 @@ pub(crate) const DELETE_SHARED_THREAD_SQL: &str =
     include_str!("workspace_collaboration_sql/delete_shared_thread.sql");
 pub(crate) const LIST_SHARED_THREADS_BY_INVITED_SQL: &str =
     include_str!("workspace_collaboration_sql/list_shared_threads_by_invited.sql");
+pub(crate) const LIST_SHARED_THREADS_BY_INVITED_AFTER_SQL: &str =
+    include_str!("workspace_collaboration_sql/list_shared_threads_by_invited_after.sql");
 pub(crate) const LIST_SHARED_THREADS_BY_HOST_SQL: &str =
     include_str!("workspace_collaboration_sql/list_shared_threads_by_host.sql");
+pub(crate) const LIST_SHARED_THREADS_BY_HOST_AFTER_SQL: &str =
+    include_str!("workspace_collaboration_sql/list_shared_threads_by_host_after.sql");
 pub(crate) const SELECT_SESSION_HOME_WORKSPACE_SQL: &str =
     include_str!("workspace_collaboration_sql/select_session_home_workspace.sql");
 pub(crate) const SELECT_MACHINE_ALLOWANCE_STATE_SQL: &str =
@@ -273,23 +278,34 @@ pub(crate) async fn list_shared_threads_by_invited<Host: CentralStore>(
     store: &Host,
     invited_workspace_id: &WorkspaceId,
     host_filter: Option<&WorkspaceId>,
-    after_thread_id: Option<&ThreadId>,
+    after: Option<&SharedThreadCursor>,
     limit_plus_one: u16,
 ) -> Result<Vec<SharedThreadInvitationView>, StoreFailure> {
     let limit = i64::from(limit_plus_one)
         .try_into()
         .map_err(|_| corrupt("workspace_shared_threads.limit"))?;
-    let rows = store
-        .read(Statement {
+    let statement = match after {
+        None => Statement {
             sql: LIST_SHARED_THREADS_BY_INVITED_SQL,
             args: vec![
                 text(invited_workspace_id),
                 optional_text(host_filter.map(WorkspaceId::as_str)),
-                optional_text(after_thread_id.map(ThreadId::as_str)),
                 SqlValue::Integer(limit),
             ],
-        })
-        .await?;
+        },
+        Some(cursor) => Statement {
+            sql: LIST_SHARED_THREADS_BY_INVITED_AFTER_SQL,
+            args: vec![
+                text(invited_workspace_id),
+                optional_text(host_filter.map(WorkspaceId::as_str)),
+                text(&cursor.thread_id),
+                text(&cursor.host_workspace_id),
+                text(&cursor.invited_workspace_id),
+                SqlValue::Integer(limit),
+            ],
+        },
+    };
+    let rows = store.read(statement).await?;
     rows.rows
         .iter()
         .map(|row| decode_shared_thread_view(&rows, row))
@@ -300,23 +316,34 @@ pub(crate) async fn list_shared_threads_by_host<Host: CentralStore>(
     store: &Host,
     host_workspace_id: &WorkspaceId,
     invited_filter: Option<&WorkspaceId>,
-    after_thread_id: Option<&ThreadId>,
+    after: Option<&SharedThreadCursor>,
     limit_plus_one: u16,
 ) -> Result<Vec<SharedThreadInvitationView>, StoreFailure> {
     let limit = i64::from(limit_plus_one)
         .try_into()
         .map_err(|_| corrupt("workspace_shared_threads.limit"))?;
-    let rows = store
-        .read(Statement {
+    let statement = match after {
+        None => Statement {
             sql: LIST_SHARED_THREADS_BY_HOST_SQL,
             args: vec![
                 text(host_workspace_id),
                 optional_text(invited_filter.map(WorkspaceId::as_str)),
-                optional_text(after_thread_id.map(ThreadId::as_str)),
                 SqlValue::Integer(limit),
             ],
-        })
-        .await?;
+        },
+        Some(cursor) => Statement {
+            sql: LIST_SHARED_THREADS_BY_HOST_AFTER_SQL,
+            args: vec![
+                text(host_workspace_id),
+                optional_text(invited_filter.map(WorkspaceId::as_str)),
+                text(&cursor.thread_id),
+                text(&cursor.host_workspace_id),
+                text(&cursor.invited_workspace_id),
+                SqlValue::Integer(limit),
+            ],
+        },
+    };
+    let rows = store.read(statement).await?;
     rows.rows
         .iter()
         .map(|row| decode_shared_thread_view(&rows, row))

@@ -1,17 +1,14 @@
-//! Dual-host V1 parity (Tokio): bilateral collaboration lifecycle, governance,
-//! non-person caller refusal, idempotency, reopen persistence, O(1) shared-thread
-//! discovery (100 / 1,000 / 10,000 unshared threads + EXPLAIN QUERY PLAN), and privacy.
+//! Dual-host V1 parity (Tokio): bilateral collaboration lifecycle, full governance parity
+//! (proposer & accepter revocation, outsider refusal on accept & revoke, non-person refusal),
+//! idempotent replay & `RequestIdReused` across all 5 mutating ops, and store reopen persistence.
 use super::support::*;
 use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
     StatementBatch,
 };
-use collaboration_central_core::LIST_SHARED_THREADS_BY_INVITED_SQL;
 use collaboration_central_tokio::TokioWorkspaceHost;
 use fleet_identity_protocol::OrganizationId;
-use router_clock::RuntimeClock;
-use std::time::Duration;
-use workspace_ids::{MachineId, PersonId, SessionRef, ThreadId, WorkspaceId};
+use workspace_ids::{MachineId, PersonId, ThreadId, WorkspaceId};
 use workspace_model as m;
 use workspace_model::workspace_collaboration_wire::{
     CollaborationCaller, CollaborationPageLimit, WorkspaceCollaborationAnswer,
@@ -19,13 +16,13 @@ use workspace_model::workspace_collaboration_wire::{
     WorkspaceCollaborationResult, WorkspaceCollaborationState,
 };
 
-fn person_caller(person: &str) -> CollaborationCaller {
+pub(super) fn person_caller(person: &str) -> CollaborationCaller {
     CollaborationCaller::Person {
         person_id: person.parse::<PersonId>().unwrap(),
     }
 }
 
-async fn create_named_workspace(
+pub(super) async fn create_named_workspace(
     host: &TokioWorkspaceHost,
     caller: &collaboration_central_core::WorkspaceCaller,
     request_num: u32,
@@ -194,61 +191,56 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
     let owner = person_caller(signed::OWNER);
 
     // 1. Non-person caller is refused with PersonCallerRequired.
-    let session_refusal = runtime
-        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-            caller: CollaborationCaller::Session {
-                session: session(&fixture.caller),
-            },
-            operation: WorkspaceCollaborationOperation::Propose {
-                request_id: id(3100),
-                proposing_workspace_id: ws_a.clone(),
-                peer_workspace_id: ws_b.clone(),
-            },
-        })
-        .await
-        .unwrap();
     assert_eq!(
-        session_refusal,
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: CollaborationCaller::Session {
+                    session: session(&fixture.caller),
+                },
+                operation: WorkspaceCollaborationOperation::Propose {
+                    request_id: id(3100),
+                    proposing_workspace_id: ws_a.clone(),
+                    peer_workspace_id: ws_b.clone(),
+                },
+            })
+            .await
+            .unwrap(),
         WorkspaceCollaborationResult::Refused {
             refusal: WorkspaceCollaborationRefusal::PersonCallerRequired {},
         }
     );
 
-    // 2. Same workspace refused.
-    let same_ws = runtime
-        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-            caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::Propose {
-                request_id: id(3101),
-                proposing_workspace_id: ws_a.clone(),
-                peer_workspace_id: ws_a.clone(),
-            },
-        })
-        .await
-        .unwrap();
+    // 2. Same workspace & missing workspace refused.
     assert_eq!(
-        same_ws,
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::Propose {
+                    request_id: id(3101),
+                    proposing_workspace_id: ws_a.clone(),
+                    peer_workspace_id: ws_a.clone(),
+                },
+            })
+            .await
+            .unwrap(),
         WorkspaceCollaborationResult::Refused {
             refusal: WorkspaceCollaborationRefusal::SameWorkspaceNotAllowed {
                 workspace_id: ws_a.clone(),
             },
         }
     );
-
-    // 3. Nonexistent workspace refused.
-    let missing = runtime
-        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-            caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::Propose {
-                request_id: id(3102),
-                proposing_workspace_id: ws_a.clone(),
-                peer_workspace_id: missing_ws.clone(),
-            },
-        })
-        .await
-        .unwrap();
     assert_eq!(
-        missing,
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::Propose {
+                    request_id: id(3102),
+                    proposing_workspace_id: ws_a.clone(),
+                    peer_workspace_id: missing_ws.clone(),
+                },
+            })
+            .await
+            .unwrap(),
         WorkspaceCollaborationResult::Refused {
             refusal: WorkspaceCollaborationRefusal::WorkspaceNotFound {
                 workspace_id: missing_ws,
@@ -256,7 +248,7 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
         }
     );
 
-    // 4. Propose ws_b -> ws_a (deliberately reversed order to verify canonical pair sorting).
+    // 3. Propose ws_b -> ws_a (reversed order verifies canonical pair) + idempotent replay + RequestIdReused.
     let propose_op = WorkspaceCollaborationOperation::Propose {
         request_id: id(3103),
         proposing_workspace_id: ws_b.clone(),
@@ -280,66 +272,82 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
     assert_eq!(collab.proposed_by_workspace_id(), &ws_b);
     assert_eq!(collab.proposed_by_person_id().as_str(), signed::OWNER);
 
-    // 5. Idempotent replay returns exact cached answer; reused request_id with different body refuses.
-    let replay = runtime
-        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-            caller: owner.clone(),
-            operation: propose_op,
-        })
-        .await
-        .unwrap();
-    assert_eq!(replay, proposed);
-    let reused = runtime
-        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-            caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::Propose {
-                request_id: id(3103),
-                proposing_workspace_id: ws_a.clone(),
-                peer_workspace_id: ws_c.clone(),
-            },
-        })
-        .await
-        .unwrap();
     assert_eq!(
-        reused,
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: propose_op,
+            })
+            .await
+            .unwrap(),
+        proposed
+    );
+    assert_eq!(
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::Propose {
+                    request_id: id(3103),
+                    proposing_workspace_id: ws_a.clone(),
+                    peer_workspace_id: ws_c.clone(),
+                },
+            })
+            .await
+            .unwrap(),
         WorkspaceCollaborationResult::Refused {
             refusal: WorkspaceCollaborationRefusal::RequestIdReused {},
         }
     );
 
-    // 6. Proposer self-approval and third-workspace accept/revoke are refused.
-    let self_accept = runtime
-        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-            caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::Accept {
-                request_id: id(3104),
-                collaboration_id: collab.collaboration_id().clone(),
-                accepting_workspace_id: ws_b.clone(),
-            },
-        })
-        .await
-        .unwrap();
+    // 4. Proposer self-approval and third-workspace Accept & Revoke are refused.
     assert_eq!(
-        self_accept,
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::Accept {
+                    request_id: id(3104),
+                    collaboration_id: collab.collaboration_id().clone(),
+                    accepting_workspace_id: ws_b.clone(),
+                },
+            })
+            .await
+            .unwrap(),
         WorkspaceCollaborationResult::Refused {
             refusal: WorkspaceCollaborationRefusal::ProposerCannotSelfApprove {
                 proposing_workspace_id: ws_b.clone(),
             },
         }
     );
-    let outsider = runtime
-        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-            caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::Accept {
-                request_id: id(3105),
-                collaboration_id: collab.collaboration_id().clone(),
-                accepting_workspace_id: ws_c.clone(),
-            },
-        })
-        .await
-        .unwrap();
     assert_eq!(
-        outsider,
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::Accept {
+                    request_id: id(3105),
+                    collaboration_id: collab.collaboration_id().clone(),
+                    accepting_workspace_id: ws_c.clone(),
+                },
+            })
+            .await
+            .unwrap(),
+        WorkspaceCollaborationResult::Refused {
+            refusal: WorkspaceCollaborationRefusal::WorkspaceNotInPair {
+                workspace_id: ws_c.clone(),
+            },
+        }
+    );
+    assert_eq!(
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::Revoke {
+                    request_id: id(3120),
+                    collaboration_id: collab.collaboration_id().clone(),
+                    revoking_workspace_id: ws_c.clone(),
+                },
+            })
+            .await
+            .unwrap(),
         WorkspaceCollaborationResult::Refused {
             refusal: WorkspaceCollaborationRefusal::WorkspaceNotInPair {
                 workspace_id: ws_c.clone(),
@@ -347,23 +355,23 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
         }
     );
 
-    // 7. Inviting a thread while Proposed (not yet Active) is refused.
+    // 5. Premature thread invite while Proposed refused.
     let area_a = fixture.area(3106).await;
-    let thread_a = fixture.thread(3107, area_a).await;
-    let premature_invite = runtime
-        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-            caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::InviteWorkspaceToThread {
-                request_id: id(3108),
-                host_workspace_id: ws_a.clone(),
-                thread_id: thread_a.clone(),
-                invited_workspace_id: ws_b.clone(),
-            },
-        })
-        .await
-        .unwrap();
+    let thread_a = fixture.thread(3107, area_a.clone()).await;
+    let thread_a2 = fixture.thread(3121, area_a).await;
     assert!(matches!(
-        premature_invite,
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::InviteWorkspaceToThread {
+                    request_id: id(3108),
+                    host_workspace_id: ws_a.clone(),
+                    thread_id: thread_a.clone(),
+                    invited_workspace_id: ws_b.clone(),
+                },
+            })
+            .await
+            .unwrap(),
         WorkspaceCollaborationResult::Refused {
             refusal: WorkspaceCollaborationRefusal::CollaborationNotActive {
                 state: Some(WorkspaceCollaborationState::Proposed),
@@ -372,47 +380,75 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
         }
     ));
 
-    // 8. Peer ws_a accepts -> Active.
+    // 6. Peer ws_a accepts -> Active + Accept idempotent replay & RequestIdReused.
+    let accept_op = WorkspaceCollaborationOperation::Accept {
+        request_id: id(3109),
+        collaboration_id: collab.collaboration_id().clone(),
+        accepting_workspace_id: ws_a.clone(),
+    };
     let accepted = runtime
         .execute_workspace_collaboration(WorkspaceCollaborationCommand {
             caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::Accept {
-                request_id: id(3109),
-                collaboration_id: collab.collaboration_id().clone(),
-                accepting_workspace_id: ws_a.clone(),
-            },
+            operation: accept_op.clone(),
         })
         .await
         .unwrap();
-    let active = match accepted {
+    let active = match &accepted {
         WorkspaceCollaborationResult::Done {
             answer: WorkspaceCollaborationAnswer::Accepted { collaboration, .. },
-        } => collaboration,
+        } => collaboration.clone(),
         other => panic!("expected Accepted, got {other:?}"),
     };
     assert_eq!(active.state(), WorkspaceCollaborationState::Active);
+    assert_eq!(active.accepted_by_workspace_id(), Some(&ws_a));
     assert_eq!(
         active.accepted_by_person_id().map(|p| p.as_str()),
         Some(signed::OWNER)
     );
     assert!(active.accepted_at().is_some());
-
-    // 9. Nonexistent thread in host workspace is refused; valid thread invite succeeds.
-    let missing_thread: ThreadId = id(3998);
-    let bad_thread = runtime
-        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-            caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::InviteWorkspaceToThread {
-                request_id: id(3110),
-                host_workspace_id: ws_a.clone(),
-                thread_id: missing_thread.clone(),
-                invited_workspace_id: ws_b.clone(),
-            },
-        })
-        .await
-        .unwrap();
     assert_eq!(
-        bad_thread,
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: accept_op,
+            })
+            .await
+            .unwrap(),
+        accepted
+    );
+    assert_eq!(
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::Accept {
+                    request_id: id(3109),
+                    collaboration_id: collab.collaboration_id().clone(),
+                    accepting_workspace_id: ws_b.clone(),
+                },
+            })
+            .await
+            .unwrap(),
+        WorkspaceCollaborationResult::Refused {
+            refusal: WorkspaceCollaborationRefusal::RequestIdReused {},
+        }
+    );
+
+    // 7. Missing thread refused; InviteWorkspaceToThread + idempotent replay + RequestIdReused;
+    //    RevokeSharedThreadInvitation + idempotent replay + RequestIdReused.
+    let missing_thread: ThreadId = id(3998);
+    assert_eq!(
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::InviteWorkspaceToThread {
+                    request_id: id(3110),
+                    host_workspace_id: ws_a.clone(),
+                    thread_id: missing_thread.clone(),
+                    invited_workspace_id: ws_b.clone(),
+                },
+            })
+            .await
+            .unwrap(),
         WorkspaceCollaborationResult::Refused {
             refusal: WorkspaceCollaborationRefusal::ThreadNotInHostWorkspace {
                 host_workspace_id: ws_a.clone(),
@@ -420,15 +456,16 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
             },
         }
     );
+    let invite_op = WorkspaceCollaborationOperation::InviteWorkspaceToThread {
+        request_id: id(3111),
+        host_workspace_id: ws_a.clone(),
+        thread_id: thread_a.clone(),
+        invited_workspace_id: ws_b.clone(),
+    };
     let invited = runtime
         .execute_workspace_collaboration(WorkspaceCollaborationCommand {
             caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::InviteWorkspaceToThread {
-                request_id: id(3111),
-                host_workspace_id: ws_a.clone(),
-                thread_id: thread_a.clone(),
-                invited_workspace_id: ws_b.clone(),
-            },
+            operation: invite_op.clone(),
         })
         .await
         .unwrap();
@@ -438,8 +475,100 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
             answer: WorkspaceCollaborationAnswer::SharedThreadInvited { .. }
         }
     ));
+    assert_eq!(
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: invite_op,
+            })
+            .await
+            .unwrap(),
+        invited
+    );
+    assert_eq!(
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::InviteWorkspaceToThread {
+                    request_id: id(3111),
+                    host_workspace_id: ws_a.clone(),
+                    thread_id: thread_a2.clone(),
+                    invited_workspace_id: ws_b.clone(),
+                },
+            })
+            .await
+            .unwrap(),
+        WorkspaceCollaborationResult::Refused {
+            refusal: WorkspaceCollaborationRefusal::RequestIdReused {},
+        }
+    );
 
-    // 10. Close and reopen owning SQLite host: both collaboration and shared-thread invitation persist.
+    // Invite thread_a2 then revoke its invitation and verify replay + RequestIdReused.
+    assert!(matches!(
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::InviteWorkspaceToThread {
+                    request_id: id(3122),
+                    host_workspace_id: ws_a.clone(),
+                    thread_id: thread_a2.clone(),
+                    invited_workspace_id: ws_b.clone(),
+                },
+            })
+            .await
+            .unwrap(),
+        WorkspaceCollaborationResult::Done {
+            answer: WorkspaceCollaborationAnswer::SharedThreadInvited { .. }
+        }
+    ));
+    let revoke_thread_op = WorkspaceCollaborationOperation::RevokeSharedThreadInvitation {
+        request_id: id(3123),
+        host_workspace_id: ws_a.clone(),
+        thread_id: thread_a2.clone(),
+        invited_workspace_id: ws_b.clone(),
+    };
+    let thread_revoked = runtime
+        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+            caller: owner.clone(),
+            operation: revoke_thread_op.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        thread_revoked,
+        WorkspaceCollaborationResult::Done {
+            answer: WorkspaceCollaborationAnswer::SharedThreadInvitationRevoked { .. }
+        }
+    ));
+    assert_eq!(
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: revoke_thread_op,
+            })
+            .await
+            .unwrap(),
+        thread_revoked
+    );
+    assert_eq!(
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::RevokeSharedThreadInvitation {
+                    request_id: id(3123),
+                    host_workspace_id: ws_a.clone(),
+                    thread_id: thread_a.clone(),
+                    invited_workspace_id: ws_b.clone(),
+                },
+            })
+            .await
+            .unwrap(),
+        WorkspaceCollaborationResult::Refused {
+            refusal: WorkspaceCollaborationRefusal::RequestIdReused {},
+        }
+    );
+
+    // 8. Close and reopen owning SQLite host: collaboration & surviving shared thread persist.
     let root_path = fixture.root.path().to_path_buf();
     let clock = fixture.clock.clone();
     let jwks_url = fixture.keys.url.clone();
@@ -449,7 +578,7 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
         .unwrap();
     let reopened_runtime = reopened.central(&org).await.unwrap();
 
-    let listed = reopened_runtime
+    match reopened_runtime
         .execute_workspace_collaboration(WorkspaceCollaborationCommand {
             caller: owner.clone(),
             operation: WorkspaceCollaborationOperation::List {
@@ -460,8 +589,8 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
             },
         })
         .await
-        .unwrap();
-    match listed {
+        .unwrap()
+    {
         WorkspaceCollaborationResult::Done {
             answer: WorkspaceCollaborationAnswer::Listed { collaborations, .. },
         } => {
@@ -477,19 +606,19 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
         }
         other => panic!("expected Listed after reopen, got {other:?}"),
     }
-    let shared_after_reopen = reopened_runtime
+    match reopened_runtime
         .execute_workspace_collaboration(WorkspaceCollaborationCommand {
             caller: owner.clone(),
             operation: WorkspaceCollaborationOperation::ListSharedThreads {
                 workspace_id: ws_b.clone(),
                 peer_workspace_id: Some(ws_a.clone()),
                 limit: CollaborationPageLimit::default(),
-                after_thread_id: None,
+                after: None,
             },
         })
         .await
-        .unwrap();
-    match shared_after_reopen {
+        .unwrap()
+    {
         WorkspaceCollaborationResult::Done {
             answer: WorkspaceCollaborationAnswer::SharedThreadsListed { invitations, .. },
         } => {
@@ -499,65 +628,163 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
         other => panic!("expected SharedThreadsListed after reopen, got {other:?}"),
     }
 
-    // 11. Either side revokes -> terminal Revoked; subsequent accept is refused with CollaborationAlreadyRevoked.
+    // 9. Third-workspace Revoke on Active collaboration is refused; ACCEPTING workspace (ws_a)
+    //    revokes -> terminal Revoked + Revoke idempotent replay & RequestIdReused.
+    assert_eq!(
+        reopened_runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::Revoke {
+                    request_id: id(3124),
+                    collaboration_id: collab.collaboration_id().clone(),
+                    revoking_workspace_id: ws_c.clone(),
+                },
+            })
+            .await
+            .unwrap(),
+        WorkspaceCollaborationResult::Refused {
+            refusal: WorkspaceCollaborationRefusal::WorkspaceNotInPair {
+                workspace_id: ws_c.clone(),
+            },
+        }
+    );
+    let revoke_op = WorkspaceCollaborationOperation::Revoke {
+        request_id: id(3112),
+        collaboration_id: collab.collaboration_id().clone(),
+        revoking_workspace_id: ws_a.clone(),
+    };
     let revoked = reopened_runtime
         .execute_workspace_collaboration(WorkspaceCollaborationCommand {
             caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::Revoke {
-                request_id: id(3112),
-                collaboration_id: collab.collaboration_id().clone(),
-                revoking_workspace_id: ws_b.clone(),
-            },
+            operation: revoke_op.clone(),
         })
         .await
         .unwrap();
-    match revoked {
+    match &revoked {
         WorkspaceCollaborationResult::Done {
             answer: WorkspaceCollaborationAnswer::Revoked { collaboration, .. },
         } => {
             assert_eq!(collaboration.state(), WorkspaceCollaborationState::Revoked);
-            assert_eq!(collaboration.revoked_by_workspace_id(), Some(&ws_b));
+            assert_eq!(collaboration.revoked_by_workspace_id(), Some(&ws_a));
             assert_eq!(
                 collaboration.revoked_by_person_id().map(|p| p.as_str()),
                 Some(signed::OWNER)
             );
             assert!(collaboration.revoked_at().is_some());
         }
-        other => panic!("expected Revoked, got {other:?}"),
+        other => panic!("expected Revoked by accepting workspace, got {other:?}"),
     }
-    let accept_after_revoke = reopened_runtime
+    assert_eq!(
+        reopened_runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: revoke_op,
+            })
+            .await
+            .unwrap(),
+        revoked
+    );
+    assert_eq!(
+        reopened_runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::Revoke {
+                    request_id: id(3112),
+                    collaboration_id: collab.collaboration_id().clone(),
+                    revoking_workspace_id: ws_b.clone(),
+                },
+            })
+            .await
+            .unwrap(),
+        WorkspaceCollaborationResult::Refused {
+            refusal: WorkspaceCollaborationRefusal::RequestIdReused {},
+        }
+    );
+
+    // 10. Also prove PROPOSING workspace can revoke an Active pair (ws_a proposes ws_c, ws_c accepts, ws_a revokes).
+    let collab_ac_id = match reopened_runtime
         .execute_workspace_collaboration(WorkspaceCollaborationCommand {
             caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::Accept {
-                request_id: id(3113),
-                collaboration_id: collab.collaboration_id().clone(),
-                accepting_workspace_id: ws_a.clone(),
+            operation: WorkspaceCollaborationOperation::Propose {
+                request_id: id(3125),
+                proposing_workspace_id: ws_a.clone(),
+                peer_workspace_id: ws_c.clone(),
             },
         })
         .await
-        .unwrap();
+        .unwrap()
+    {
+        WorkspaceCollaborationResult::Done {
+            answer: WorkspaceCollaborationAnswer::Proposed { collaboration, .. },
+        } => collaboration.collaboration_id().clone(),
+        other => panic!("expected Proposed for ws_a <-> ws_c, got {other:?}"),
+    };
+    assert!(matches!(
+        reopened_runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::Accept {
+                    request_id: id(3126),
+                    collaboration_id: collab_ac_id.clone(),
+                    accepting_workspace_id: ws_c.clone(),
+                },
+            })
+            .await
+            .unwrap(),
+        WorkspaceCollaborationResult::Done {
+            answer: WorkspaceCollaborationAnswer::Accepted { .. }
+        }
+    ));
+    assert!(matches!(
+        reopened_runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::Revoke {
+                    request_id: id(3127),
+                    collaboration_id: collab_ac_id,
+                    revoking_workspace_id: ws_a.clone(),
+                },
+            })
+            .await
+            .unwrap(),
+        WorkspaceCollaborationResult::Done {
+            answer: WorkspaceCollaborationAnswer::Revoked { collaboration, .. }
+        } if collaboration.state() == WorkspaceCollaborationState::Revoked
+            && collaboration.revoked_by_workspace_id() == Some(&ws_a)
+    ));
+
+    // 11. Accept after Revoked is refused; shared threads drop to zero immediately.
     assert_eq!(
-        accept_after_revoke,
+        reopened_runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::Accept {
+                    request_id: id(3113),
+                    collaboration_id: collab.collaboration_id().clone(),
+                    accepting_workspace_id: ws_a.clone(),
+                },
+            })
+            .await
+            .unwrap(),
         WorkspaceCollaborationResult::Refused {
             refusal: WorkspaceCollaborationRefusal::CollaborationAlreadyRevoked {
                 collaboration_id: collab.collaboration_id().clone(),
             },
         }
     );
-    // Shared threads drop to zero immediately once the bilateral collaboration is Revoked.
-    let shared_after_revoke = reopened_runtime
+    match reopened_runtime
         .execute_workspace_collaboration(WorkspaceCollaborationCommand {
             caller: owner,
             operation: WorkspaceCollaborationOperation::ListSharedThreads {
                 workspace_id: ws_b,
                 peer_workspace_id: Some(ws_a),
                 limit: CollaborationPageLimit::default(),
-                after_thread_id: None,
+                after: None,
             },
         })
         .await
-        .unwrap();
-    match shared_after_revoke {
+        .unwrap()
+    {
         WorkspaceCollaborationResult::Done {
             answer: WorkspaceCollaborationAnswer::SharedThreadsListed { invitations, .. },
         } => assert!(invitations.is_empty()),
@@ -565,307 +792,4 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
     }
 
     reopened.close().await;
-}
-
-#[tokio::test]
-async fn o1_shared_thread_discovery_across_100_1000_10000_unshared_threads_and_privacy() {
-    let fixture = Fixture::new().await;
-    let org = fixture.caller.organization_id().clone();
-    let runtime = fixture.host.central(&org).await.unwrap();
-    let owner = person_caller(signed::OWNER);
-
-    let ws_a = fixture.workspace.clone();
-    let ws_b = create_named_workspace(&fixture.host, &fixture.caller, 3201, "Invited Peer").await;
-
-    // Establish Active bilateral collaboration ws_a <-> ws_b.
-    let proposed = runtime
-        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-            caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::Propose {
-                request_id: id(3202),
-                proposing_workspace_id: ws_a.clone(),
-                peer_workspace_id: ws_b.clone(),
-            },
-        })
-        .await
-        .unwrap();
-    let collab_id = match proposed {
-        WorkspaceCollaborationResult::Done {
-            answer: WorkspaceCollaborationAnswer::Proposed { collaboration, .. },
-        } => collaboration.collaboration_id().clone(),
-        other => panic!("expected Proposed, got {other:?}"),
-    };
-    let accepted = runtime
-        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-            caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::Accept {
-                request_id: id(3203),
-                collaboration_id: collab_id,
-                accepting_workspace_id: ws_b.clone(),
-            },
-        })
-        .await
-        .unwrap();
-    assert!(matches!(
-        accepted,
-        WorkspaceCollaborationResult::Done {
-            answer: WorkspaceCollaborationAnswer::Accepted { .. }
-        }
-    ));
-
-    let area_a = fixture.area(3204).await;
-    let invited_t1 = fixture.thread(3205, area_a.clone()).await;
-    let invited_t2 = fixture.thread(3206, area_a.clone()).await;
-    for (req, thread_id) in [(3207, invited_t1.clone()), (3208, invited_t2.clone())] {
-        let res = runtime
-            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-                caller: owner.clone(),
-                operation: WorkspaceCollaborationOperation::InviteWorkspaceToThread {
-                    request_id: id(req),
-                    host_workspace_id: ws_a.clone(),
-                    thread_id,
-                    invited_workspace_id: ws_b.clone(),
-                },
-            })
-            .await
-            .unwrap();
-        assert!(matches!(
-            res,
-            WorkspaceCollaborationResult::Done {
-                answer: WorkspaceCollaborationAnswer::SharedThreadInvited { .. }
-            }
-        ));
-    }
-
-    // Bulk-insert unshared threads in ws_a at scales 100, 1,000, and 10,000.
-    let creator_actor = resolve_session_actor_id(&fixture.host, &org, "test-session").await;
-    let at = fixture
-        .clock
-        .utc_now()
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let mut inserted_so_far: i64 = 0;
-    for target_total in [100_i64, 1_000_i64, 10_000_i64] {
-        let start = inserted_so_far + 1;
-        let count = u64::try_from(target_total - inserted_so_far).unwrap();
-        fixture
-            .workspace_execute(
-                "WITH RECURSIVE seq(n) AS (VALUES(?1) UNION ALL SELECT n+1 FROM seq WHERE n < ?2) INSERT INTO workspace_threads (thread_id, area_id, title, creator, state, created_at, updated_at) SELECT printf('01890f2e-7b4c-7cc0-98c4-00aa%08x', n), ?3, printf('Unshared %d', n), ?4, 'open', ?5, ?5 FROM seq",
-                vec![
-                    SqlValue::Integer(start.try_into().unwrap()),
-                    SqlValue::Integer(target_total.try_into().unwrap()),
-                    text(&area_a),
-                    text(&creator_actor),
-                    text(&at),
-                ],
-                RowExpectation::Exactly(count),
-            )
-            .await;
-        inserted_so_far = target_total;
-
-        let listed = runtime
-            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-                caller: owner.clone(),
-                operation: WorkspaceCollaborationOperation::ListSharedThreads {
-                    workspace_id: ws_b.clone(),
-                    peer_workspace_id: Some(ws_a.clone()),
-                    limit: CollaborationPageLimit::default(),
-                    after_thread_id: None,
-                },
-            })
-            .await
-            .unwrap();
-        match listed {
-            WorkspaceCollaborationResult::Done {
-                answer: WorkspaceCollaborationAnswer::SharedThreadsListed { invitations, .. },
-            } => {
-                let mut found: Vec<ThreadId> = invitations
-                    .into_iter()
-                    .map(|v| v.thread_id().clone())
-                    .collect();
-                let mut expected = vec![invited_t1.clone(), invited_t2.clone()];
-                found.sort();
-                expected.sort();
-                assert_eq!(
-                    found, expected,
-                    "at {target_total} unshared threads, only the 2 invited threads may appear"
-                );
-            }
-            other => panic!("expected SharedThreadsListed at {target_total}, got {other:?}"),
-        }
-    }
-
-    // Verify EXPLAIN QUERY PLAN uses workspace_shared_threads_by_invited with zero table SCAN.
-    static PLAN_SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let plan_sql: &'static str = PLAN_SQL
-        .get_or_init(|| format!("EXPLAIN QUERY PLAN {LIST_SHARED_THREADS_BY_INVITED_SQL}"))
-        .as_str();
-    let plan = runtime
-        .runtime()
-        .statement_host()
-        .read(Statement {
-            sql: plan_sql,
-            args: vec![
-                text(&ws_b),
-                text(&ws_a),
-                SqlValue::Null,
-                SqlValue::Integer(100_i64.try_into().unwrap()),
-            ],
-        })
-        .await
-        .unwrap();
-    let details: Vec<String> = plan
-        .rows
-        .iter()
-        .filter_map(|row| match row.get(3) {
-            Some(SqlValue::Text(detail)) => Some(detail.clone()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        details
-            .iter()
-            .any(|detail| detail.contains("USING INDEX workspace_shared_threads_by_invited")),
-        "expected index workspace_shared_threads_by_invited, got {details:?}"
-    );
-    assert!(
-        details.iter().all(|detail| !detail.contains("SCAN")),
-        "unexpected full table SCAN in plan: {details:?}"
-    );
-
-    // Privacy while Active: internal project role grant, internal work log, and uninvited thread
-    // produce ZERO notices for a registered ws_b session.
-    let machine_b: MachineId = id(3300);
-    let enrollment_b = id::<WorkspaceId>(3301).to_string();
-    let now_s = fixture.clock.utc_now().timestamp();
-    seed_machine_for(&fixture.host, &org, &machine_b, 3301, now_s).await;
-    seed_allowance_and_session(
-        &fixture.host,
-        SessionSeed {
-            organization: &org,
-            machine_id: &machine_b,
-            enrollment_id: &enrollment_b,
-            session_id: "peer-b-privacy",
-            workspace_id: &ws_b,
-            allowance_id_num: 3310,
-            central_session_num: 3320,
-            now: now_s,
-        },
-    )
-    .await;
-    let sess_b = SessionRef {
-        machine_id: machine_b.clone(),
-        session_id: "peer-b-privacy".to_owned().try_into().unwrap(),
-    };
-    let caller_b = authenticated(
-        &fixture.host,
-        m::Caller::Session(sess_b.clone()),
-        &enrollment_b,
-        now_s,
-    )
-    .await;
-    // Register sess_b in access_actor_identities via a read on ws_b.
-    let _ = call(
-        &fixture.host,
-        &caller_b,
-        Some(ws_b.clone()),
-        3330,
-        m::WorkspaceOperation::List {
-            query: m::ListQuery::Areas {
-                include_archived: false,
-            },
-            cursor: m::ListCursor::start(m::ListOrder::OldestFirst),
-            limit: 10.try_into().unwrap(),
-        },
-    )
-    .await;
-    let actor_b = resolve_session_actor_id(&fixture.host, &org, "peer-b-privacy").await;
-
-    // 1) Internal project + granting project role to actor_b in ws_a.
-    let m::ItemRef::Project(project_a) = created(
-        call(
-            &fixture.host,
-            &fixture.caller,
-            Some(ws_a.clone()),
-            3331,
-            m::WorkspaceOperation::CreateProject {
-                area_id: area_a.clone(),
-                title: name("Internal Project"),
-                lead: None,
-                description: "Private to ws_a".to_owned().try_into().unwrap(),
-            },
-        )
-        .await,
-    ) else {
-        panic!("expected project created");
-    };
-    let _ = call(
-        &fixture.host,
-        &fixture.caller,
-        Some(ws_a.clone()),
-        3332,
-        m::WorkspaceOperation::GrantProjectRole {
-            project_id: project_a.clone(),
-            holder: m::ActorRef::Actor(actor_b.clone()),
-            role: m::ProjectRole::Advisor,
-        },
-    )
-    .await;
-
-    // 2) Internal work log entry on project_a in ws_a.
-    let _ = call(
-        &fixture.host,
-        &fixture.caller,
-        Some(ws_a.clone()),
-        3333,
-        m::WorkspaceOperation::WorkLogAdd {
-            project_id: project_a,
-            body: "Internal work log".to_owned().try_into().unwrap(),
-            category: m::WorkLogCategory::Log,
-            supersedes: None,
-            deliverable_id: None,
-            tags: vec![],
-        },
-    )
-    .await;
-
-    // 3) Uninvited thread post addressing actor_b in ws_a.
-    let uninvited_thread = fixture.thread(3334, area_a).await;
-    let _ = call(
-        &fixture.host,
-        &fixture.caller,
-        Some(ws_a.clone()),
-        3335,
-        m::WorkspaceOperation::ThreadPost {
-            thread_id: uninvited_thread,
-            body: "Private thread post".to_owned().try_into().unwrap(),
-            addressees: vec![m::Addressee::Actor {
-                actor_identity_id: actor_b.clone(),
-            }],
-        },
-    )
-    .await;
-
-    // Advance clock past notice window and fire alarms: ZERO windows & ZERO notices for actor_b!
-    fixture
-        .clock
-        .advance(Duration::from_secs(900))
-        .await
-        .unwrap();
-    let _ = runtime.after_event().await.unwrap();
-    let notice_count = runtime
-        .runtime()
-        .statement_host()
-        .read(Statement {
-            sql: "SELECT COUNT(*) FROM mail_messages WHERE recipient_actor = ? AND message_kind = 'notice'",
-            args: vec![text(&actor_b)],
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        notice_count.rows,
-        vec![vec![SqlValue::Integer(0.try_into().unwrap())]],
-        "internal project, internal work log, and uninvited thread must produce zero notices while Active"
-    );
-
-    fixture.host.close().await;
 }

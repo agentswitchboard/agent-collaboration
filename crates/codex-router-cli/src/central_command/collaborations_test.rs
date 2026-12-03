@@ -153,6 +153,12 @@ fn parses_all_seven_collaboration_subcommands() {
         WS_B,
         "--peer-workspace-id",
         WS_A,
+        "--after-thread-id",
+        THREAD,
+        "--after-host-workspace-id",
+        WS_A,
+        "--after-invited-workspace-id",
+        WS_B,
         "--json",
     ])
     .unwrap();
@@ -161,8 +167,52 @@ fn parses_all_seven_collaboration_subcommands() {
         CentralCommand::Collaboration(CollaborationCommand::ListThreads(args))
             if args.workspace_id.as_str() == WS_B
                 && args.peer_workspace_id.as_ref().map(|w| w.as_str()) == Some(WS_A)
+                && args.after_thread_id.as_ref().map(|t| t.as_str()) == Some(THREAD)
+                && args.after_host_workspace_id.as_ref().map(|w| w.as_str()) == Some(WS_A)
+                && args.after_invited_workspace_id.as_ref().map(|w| w.as_str()) == Some(WS_B)
                 && args.json
     ));
+
+    // Partial cursor flags must be refused.
+    for partial in [
+        &[
+            "collaboration",
+            "list-threads",
+            "--target",
+            "fleet.json",
+            "--workspace-id",
+            WS_B,
+            "--after-thread-id",
+            THREAD,
+        ][..],
+        &[
+            "collaboration",
+            "list-threads",
+            "--target",
+            "fleet.json",
+            "--workspace-id",
+            WS_B,
+            "--after-thread-id",
+            THREAD,
+            "--after-host-workspace-id",
+            WS_A,
+        ][..],
+        &[
+            "collaboration",
+            "list-threads",
+            "--target",
+            "fleet.json",
+            "--workspace-id",
+            WS_B,
+            "--after-invited-workspace-id",
+            WS_B,
+        ][..],
+    ] {
+        assert!(
+            matches!(parse(partial), Err(CentralCommandError::Arguments(_))),
+            "partial cursor flags must be refused: {partial:?}"
+        );
+    }
 
     let bad_state = parse(&[
         "collaboration",

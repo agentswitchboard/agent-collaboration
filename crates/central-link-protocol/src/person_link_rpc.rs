@@ -328,9 +328,9 @@ impl Rpc for DecidePersonApprovalRpc {
 }
 
 pub use workspace_model::workspace_collaboration_wire::{
-    CollaborationPageLimit, SharedThreadInvitationView, WorkspaceCollaborationAnswer,
-    WorkspaceCollaborationOperation, WorkspaceCollaborationRefusal, WorkspaceCollaborationResult,
-    WorkspaceCollaborationState, WorkspaceCollaborationView,
+    CollaborationPageLimit, SharedThreadCursor, SharedThreadInvitationView,
+    WorkspaceCollaborationAnswer, WorkspaceCollaborationOperation, WorkspaceCollaborationRefusal,
+    WorkspaceCollaborationResult, WorkspaceCollaborationState, WorkspaceCollaborationView,
 };
 
 pub struct WorkspaceCollaborationRpc;

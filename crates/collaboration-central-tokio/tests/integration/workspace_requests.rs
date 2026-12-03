@@ -523,3 +523,4 @@ pub(crate) mod engine_evidence;
 
 mod workspace_collaboration;
 mod workspace_collaboration_checkpoints;
+mod workspace_collaboration_discovery;

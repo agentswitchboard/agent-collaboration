@@ -2,7 +2,9 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Closed answers, typed refusals, and top-level outcomes for bilateral workspace collaboration.
 //! All tagged enums enforce map-only Serde decode to match their JSON Schema objects.
-use super::values::{CollaborationPageLimit, WorkspaceCollaborationState, deserialize_map_only};
+use super::values::{
+    CollaborationPageLimit, SharedThreadCursor, WorkspaceCollaborationState, deserialize_map_only,
+};
 use super::views::{SharedThreadInvitationView, WorkspaceCollaborationView};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -47,9 +49,9 @@ pub enum WorkspaceCollaborationAnswer {
     },
     SharedThreadsListed {
         limit: CollaborationPageLimit,
-        after_thread_id: Option<ThreadId>,
+        after: Option<SharedThreadCursor>,
         invitations: Vec<SharedThreadInvitationView>,
-        next_after_thread_id: Option<ThreadId>,
+        next_after: Option<SharedThreadCursor>,
     },
 }
 
@@ -94,9 +96,9 @@ impl<'de> Deserialize<'de> for WorkspaceCollaborationAnswer {
             },
             SharedThreadsListed {
                 limit: CollaborationPageLimit,
-                after_thread_id: Option<ThreadId>,
+                after: Option<SharedThreadCursor>,
                 invitations: Vec<SharedThreadInvitationView>,
-                next_after_thread_id: Option<ThreadId>,
+                next_after: Option<SharedThreadCursor>,
             },
         }
 

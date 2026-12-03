@@ -4,10 +4,11 @@ use std::io::Write;
 use central_person_link_client::{
     PersonLinkClient,
     collaborations::{
-        CollaborationPageLimit, RequestId, SharedThreadInvitationView, ThreadId,
-        WorkspaceCollaborationAnswer, WorkspaceCollaborationId, WorkspaceCollaborationOperation,
-        WorkspaceCollaborationRefusal, WorkspaceCollaborationResult, WorkspaceCollaborationState,
-        WorkspaceCollaborationView, WorkspaceId,
+        CollaborationPageLimit, RequestId, SharedThreadCursor, SharedThreadInvitationView,
+        ThreadId, WorkspaceCollaborationAnswer, WorkspaceCollaborationId,
+        WorkspaceCollaborationOperation, WorkspaceCollaborationRefusal,
+        WorkspaceCollaborationResult, WorkspaceCollaborationState, WorkspaceCollaborationView,
+        WorkspaceId,
     },
 };
 use clap::{Args, Subcommand};
@@ -193,8 +194,27 @@ pub(crate) struct ListSharedThreadsArguments {
     pub peer_workspace_id: Option<WorkspaceId>,
     #[arg(long, value_name = "LIMIT", value_parser = parse_page_limit, default_value = "50")]
     pub limit: CollaborationPageLimit,
-    #[arg(long, value_name = "THREAD_ID", value_parser = parse_thread_id)]
-    pub after: Option<ThreadId>,
+    #[arg(
+        long,
+        value_name = "THREAD_ID",
+        value_parser = parse_thread_id,
+        requires_all = ["after_host_workspace_id", "after_invited_workspace_id"]
+    )]
+    pub after_thread_id: Option<ThreadId>,
+    #[arg(
+        long,
+        value_name = "WORKSPACE_ID",
+        value_parser = parse_workspace_id,
+        requires_all = ["after_thread_id", "after_invited_workspace_id"]
+    )]
+    pub after_host_workspace_id: Option<WorkspaceId>,
+    #[arg(
+        long,
+        value_name = "WORKSPACE_ID",
+        value_parser = parse_workspace_id,
+        requires_all = ["after_thread_id", "after_host_workspace_id"]
+    )]
+    pub after_invited_workspace_id: Option<WorkspaceId>,
     #[arg(long)]
     pub json: bool,
 }
@@ -272,11 +292,30 @@ fn build_operation(
             }
         }
         CollaborationCommand::ListThreads(args) => {
+            let after = match (
+                args.after_thread_id,
+                args.after_host_workspace_id,
+                args.after_invited_workspace_id,
+            ) {
+                (None, None, None) => None,
+                (Some(thread_id), Some(host_workspace_id), Some(invited_workspace_id)) => {
+                    Some(SharedThreadCursor {
+                        thread_id,
+                        host_workspace_id,
+                        invited_workspace_id,
+                    })
+                }
+                _ => {
+                    return Err(CentralCommandError::Arguments(
+                        "shared-thread cursor requires all three of --after-thread-id, --after-host-workspace-id, and --after-invited-workspace-id".to_owned(),
+                    ));
+                }
+            };
             WorkspaceCollaborationOperation::ListSharedThreads {
                 workspace_id: args.workspace_id,
                 peer_workspace_id: args.peer_workspace_id,
                 limit: args.limit,
-                after_thread_id: args.after,
+                after,
             }
         }
     })
