@@ -183,6 +183,16 @@ impl CollaborationClient {
         .await
     }
 
+    /// Connects through the served API using the joined fixture's clock.
+    #[cfg(feature = "test-support")]
+    pub async fn connect_fixture(
+        directory: &Path,
+        name: &str,
+        clock: Arc<dyn router_clock::RuntimeClock>,
+    ) -> Result<Self, ClientError> {
+        Self::connect_with_clock(directory, name, "1", clock).await
+    }
+
     pub(crate) async fn connect_with_clock(
         directory: &Path,
         name: &str,

@@ -70,6 +70,24 @@ library, on `/mcp/workspace`, and once as raw MCP. Its journeys:
 - a post that ends unsent after 15 minutes;
 - a post Central refuses.
 
+`joined_wake_stack` (debug builds) drives the S4a wake lifecycle end-to-end on
+one `ManualClock` across real Tokio Central (`MachineLinkFixture`), real
+`RegisterFleetSessionRpc` session proofs, an enrolled Mac's real
+`MessageSystem` + SQLite inbox (`WakeHandoverRunner`), `WakeCoordinator`,
+`WakeOperations`, `/mcp/coordination`, and `CollaborationClient`. Its cases
+prove:
+
+- an arranged guarded wake firing on Central's due alarm, arriving on the Mac
+  over the real link, handing off through `WakeDeliveryPort`, returning
+  `Delivered` and `Seen` receipts to settle Central `WakeDeliveryState::Accepted`
+  while a concurrent `wake_wait_first_fire` resolves `Fired` and `wake_show` /
+  `wake_list` / `wake_operation_show` read back the settled state;
+- `CannotSteer` earning its single 5-minute retry with a fresh mail message and
+  retiring to `NotDelivered` on a second `CannotSteer`, while a generation-guard
+  mismatch (`UnknownSession`) settles immediately to `NotDelivered`;
+- the `UnregisteredSessionProofProvider` stand-in refusing `wake_send` with
+  `NoCentralLink` without forging a secret or creating any wake on Central.
+
 It waits on custody's reported events, never on time. A link outage is
 `MachineLinkFixture::interrupt_link` and `resume_link`, which stop and restart
 serving at the same address over the same stores. Its fixtures come from
