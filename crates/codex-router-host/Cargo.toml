@@ -41,6 +41,9 @@ switchboard-session-events.workspace = true
 switchboard-session-store.workspace = true
 switchboard-message-custody.workspace = true
 switchboard-message-system.workspace = true
+central-link-protocol.workspace = true
+fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }
+workspace-ids.workspace = true
 collaboration-contracts = { version = "0.1.105", path = "../collaboration-contracts" }
 sqlx = { workspace = true, features = ["sqlite"] }
 runtime-primitives = { workspace = true, features = ["tokio"] }
@@ -80,10 +83,7 @@ central-tool-port.workspace = true
 central-person-link-client = { workspace = true, features = ["test-support"] }
 collaboration-central-conformance = { workspace = true, features = ["session-link-test-support", "signin-test-support"] }
 collaboration-central-tokio = { workspace = true, features = ["test-support"] }
-fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }
-workspace-ids.workspace = true
 central-link-client.workspace = true
-central-link-protocol.workspace = true
 switchboard-central-link = { workspace = true, features = ["test-support"] }
 switchboard-link-lease.workspace = true
 switchboard-machine-enrollment = { path = "../switchboard-machine-enrollment", version = "0.1.158" }

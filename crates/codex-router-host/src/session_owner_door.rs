@@ -368,6 +368,20 @@ impl SessionOwnerDoor {
             .cloned()
     }
 
+    /// A durable Central ending withdraws the exact local generation.
+    pub(crate) async fn retire_centrally_settled(&self, target: &SessionRef) {
+        use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
+
+        if let Some(owner) = self.existing(target)
+            && let SessionLifecycle::Live { generation } = owner.snapshots().borrow().lifecycle
+        {
+            let _reported = owner.report_event(OwnerEvent::RunLost(generation));
+        }
+        if let Ok(session) = collaboration_protocol::ProviderIdentity::session_to_board(target) {
+            let _retired = self.hub.retire_ended_managed_attachment(&session).await;
+        }
+    }
+
     pub(crate) fn existing_provider_session(
         &self,
         provider_id: &str,

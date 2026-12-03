@@ -519,11 +519,15 @@ impl CollaborationRuntime {
                     }),
                     None => events,
                 };
+                let key_custody = startup.session_key_custody();
                 let system = startup
                     .start(worker_clock.clone(), recipient_directory.clone(), events)
                     .await;
                 if let Some(supervisor) = &external_provider_supervisor {
-                    supervisor.require_central_start_authority(system.central_calls());
+                    supervisor.require_central_start_authority(system.central_calls(), key_custody);
+                    supervisor
+                        .start_central_registration_reconciliation(system.status())
+                        .await;
                 }
                 let front = system.front();
                 let admission = super::message_startup::v0_message_admission(

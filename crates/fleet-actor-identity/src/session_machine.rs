@@ -76,6 +76,7 @@ fn register(
     match effective {
         SessionState::Missing => {
             let central_session_id = launch.session_id.clone();
+            let address = launch.address();
             Ok((
                 SessionState::Active(RegisteredSession {
                     launch,
@@ -86,6 +87,7 @@ fn register(
                 vec![SessionReceipt::Register(
                     RegisterFleetSessionReply::Registered {
                         central_session_id,
+                        address,
                         secret,
                     },
                 )],
@@ -105,6 +107,7 @@ fn register(
                 vec![SessionReceipt::Register(
                     RegisterFleetSessionReply::Registered {
                         central_session_id: session.launch.session_id.clone(),
+                        address: session.launch.address(),
                         secret,
                     },
                 )],
@@ -156,6 +159,7 @@ fn end(
         } => {
             let reply = EndFleetSessionReply::AlreadySettled {
                 central_session_id: session.launch.session_id.clone(),
+                address: session.launch.address(),
                 settlement: settlement(cause.clone(), at)?,
             };
             // A machine-revoked ending read at this moment is stored as it was read.
@@ -166,6 +170,7 @@ fn end(
             let at = settled_at(&session, now);
             let reply = EndFleetSessionReply::Settled {
                 central_session_id: session.launch.session_id.clone(),
+                address: session.launch.address(),
                 settlement: settlement(cause.clone(), at)?,
             };
             Ok((

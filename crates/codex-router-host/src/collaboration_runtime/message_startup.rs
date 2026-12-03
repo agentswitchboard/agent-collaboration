@@ -33,6 +33,13 @@ impl From<MessageRoots> for HostMessageStartup {
 }
 
 impl HostMessageStartup {
+    pub(super) fn session_key_custody(
+        &self,
+    ) -> codex_router_secret_store::data_key_custody::KeychainDataKeyCustody {
+        codex_router_secret_store::data_key_custody::KeychainDataKeyCustody::production(
+            self.roots.secrets_root().to_owned(),
+        )
+    }
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     pub(crate) fn with_fixture(mut self, fixture: Option<HostMessageSystemFixture>) -> Self {
         self.fixture = fixture;

@@ -19,6 +19,9 @@ pub(super) fn resume(
     let backend = supervisor.clone();
     supervisor.retain_operation(operation_id, failure_target, async move {
         let target = request.target.clone();
+        backend
+            .require_registered_target(deadline, &request.operation_id, &target)
+            .await?;
         let (binding, runtime) = backend.runtime_binding(
             &target.endpoint,
             &request.operation_id,

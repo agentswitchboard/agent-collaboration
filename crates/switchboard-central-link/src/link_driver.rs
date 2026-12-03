@@ -673,6 +673,7 @@ where
                 .during(async {
                     tokio::select! {
                         biased;
+                        () = admitted_lane.calls.retirement_requested(attempt) => SocketInput::Retire,
                         () = sleep_if_due(self.clock.as_ref(), deadline) => SocketInput::Timer,
                         input = next_socket_input(
                             socket,
@@ -691,9 +692,10 @@ where
             // Rotate first poll across the effect lanes. A Close already
             // read below ends the attempt before another lane can run.
             priority = match &input {
-                SocketInput::Timer | SocketInput::EventSpace | SocketInput::MacCallDropped => {
-                    priority
-                }
+                SocketInput::Retire
+                | SocketInput::Timer
+                | SocketInput::EventSpace
+                | SocketInput::MacCallDropped => priority,
                 SocketInput::Frame(..) => SocketPriority::AcquireLease,
                 SocketInput::Lease(_) => SocketPriority::AcceptCommand,
                 SocketInput::Command(_) => SocketPriority::AcceptCall,
@@ -701,6 +703,10 @@ where
                 SocketInput::MacCallReply => SocketPriority::ReadFrame,
             };
             match input {
+                SocketInput::Retire => {
+                    self.close(attempt, None);
+                    return Ok(());
+                }
                 SocketInput::Timer => {}
                 SocketInput::EventSpace => {
                     let authority_live = self

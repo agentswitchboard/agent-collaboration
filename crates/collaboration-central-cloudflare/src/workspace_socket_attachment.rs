@@ -44,12 +44,14 @@ pub(super) fn is_current_socket(state: &State, socket: &WebSocket, machine: &Mac
     let Some(physical_tag) = socket_tag(state, socket) else {
         return false;
     };
-    state
+    let mut open = state
         .get_websockets_with_tag(machine.as_str())
         .into_iter()
-        .find(socket_open)
-        .and_then(|current| socket_tag(state, &current))
-        .is_some_and(|tag| tag == physical_tag)
+        .filter(socket_open);
+    let Some(current) = open.next() else {
+        return false;
+    };
+    open.next().is_none() && socket_tag(state, &current).is_some_and(|tag| tag == physical_tag)
 }
 
 pub(super) fn socket_tag(state: &State, socket: &WebSocket) -> Option<String> {

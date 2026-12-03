@@ -49,6 +49,7 @@ fn timestamp(millis: i64) -> SessionTime {
 fn registered_as(id: &str, secret: u8) -> SessionReceipt {
     SessionReceipt::Register(RegisterFleetSessionReply::Registered {
         central_session_id: id.parse().unwrap(),
+        address: expected_address(),
         secret: SessionSecret::from_bytes(&[secret; 32]),
     })
 }
@@ -124,6 +125,7 @@ impl Ledger {
                     *self = Self::Ended(saved, cause, at);
                     EndFleetSessionReply::Settled {
                         central_session_id: saved.id.parse().unwrap(),
+                        address: expected_address(),
                         settlement,
                     }
                 }
@@ -132,6 +134,7 @@ impl Ledger {
                     *self = Self::Ended(saved, cause, at);
                     EndFleetSessionReply::AlreadySettled {
                         central_session_id: saved.id.parse().unwrap(),
+                        address: expected_address(),
                         settlement,
                     }
                 }

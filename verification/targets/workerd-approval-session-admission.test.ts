@@ -2,17 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { z } from "zod";
 import { commandPath, holder, raiseRequest, uuid } from "./workerd-approval-store-witness.ts";
+import { registeredSchema } from "./workerd-session-cases.ts";
 import { centralTestBundle, WorkerdStorage } from "./workerd-storage.ts";
 
 const applyingTime = Date.parse("2026-11-22T10:00:00.000Z");
 const database = `${holder.organization}.authenticated-approval`;
 // The workspace the session storage case seeds and allows for its machine.
 const sessionWorkspace = "019ac1c0-0000-7000-8000-0000000008f0";
-const registeredSchema = z.object({
-  result: z.literal("registered"),
-  centralSessionId: z.uuidv7(),
-  secret: z.string(),
-});
 const sessionAnswerSchema = z.object({ reply: z.unknown() });
 const approvalAnswerSchema = z.object({
   reply: z.object({ result: z.unknown(), offers: z.array(z.object({ requestId: z.string() })) }),
@@ -43,11 +39,12 @@ async function registerSession(
   ordinal: number,
   parent?: { readonly sessionId: string; readonly secret: string },
 ): Promise<{ readonly sessionId: string; readonly secret: string }> {
+  const agentSessionId = `approval-agent-${ordinal}`;
   const registered = registeredSchema.parse(
     await callSession(central, {
       kind: "register",
       request: {
-        agentSessionId: `approval-agent-${ordinal}`,
+        agentSessionId,
         workspaceId: parent === undefined ? sessionWorkspace : null,
         agentProgram: "codex",
         creator:
@@ -68,6 +65,7 @@ async function registerSession(
       secretSeed: ordinal,
     }),
   );
+  assert.deepEqual(registered.address, { machineId: holder.machine, sessionId: agentSessionId });
   return { sessionId: registered.centralSessionId, secret: registered.secret };
 }
 

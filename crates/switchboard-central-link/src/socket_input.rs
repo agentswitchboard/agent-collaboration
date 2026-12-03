@@ -20,6 +20,7 @@ use crate::{
 };
 
 pub(super) enum SocketInput<Binding> {
+    Retire,
     Timer,
     Frame(Option<Result<Message, WebSocketError>>, Option<EventPermit>),
     EventSpace,

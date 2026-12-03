@@ -2,6 +2,7 @@
 
 use super::SessionOwnerDoor;
 use crate::{
+    provider_session_registration::{ProviderLaunchRegistration, RegistrationFailure},
     session_owner_execution::SessionOwnerExecution,
     session_owner_lifecycle_reports::{BoundSessionHarness, LifecycleObservationScope},
 };
@@ -54,6 +55,8 @@ pub(crate) enum OwnerCreateFailure {
         permission_mode: PermissionModeReport,
     },
     ClosedAfterInvalidSetting(InvalidRequestedSetting),
+    Registration(RegistrationFailure),
+    RegistrationBeforeLaunch(RegistrationFailure),
 }
 
 struct ProvisionalCreate {
@@ -70,6 +73,7 @@ struct ProvisionalCreate {
     response: Option<oneshot::Sender<Result<OwnerCreateReport, OwnerCreateFailure>>>,
     stop: CancellationToken,
     configuring: Option<CancellationToken>,
+    registration: Option<ProviderLaunchRegistration>,
 }
 
 impl SessionOwnerDoor {
@@ -92,6 +96,19 @@ impl SessionOwnerDoor {
         setup: OpenSetup,
         requested: RequestedProviderSettings,
         work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
+    ) -> Result<OwnerCreateReport, OwnerCreateFailure> {
+        self.create_with_registration(endpoint, operation, setup, requested, work_roots, None)
+            .await
+    }
+
+    pub(crate) async fn create_with_registration(
+        self: &Arc<Self>,
+        endpoint: EndpointRef,
+        operation: OperationId,
+        setup: OpenSetup,
+        requested: RequestedProviderSettings,
+        work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
+        registration: Option<ProviderLaunchRegistration>,
     ) -> Result<OwnerCreateReport, OwnerCreateFailure> {
         if self.retired.is_cancelled() {
             return Err(OwnerCreateFailure::TransportUnavailable);
@@ -130,6 +147,7 @@ impl SessionOwnerDoor {
             response: Some(response),
             stop: stop.clone(),
             configuring: None,
+            registration,
         };
         let door = Arc::downgrade(self);
         let incarnation = launch.owner.address.incarnation;
@@ -190,15 +208,29 @@ impl ProvisionalCreate {
         let door = self.door.upgrade().ok_or(OwnerTaskError::ExecutorStopped)?;
         let (setup, requested) = self.input.take().ok_or(OwnerTaskError::ExecutorStopped)?;
         let completion = completions.reserve(address)?;
+        if let Some(registration) = &self.registration
+            && let Err(failure) = registration.validate_launch_link()
+        {
+            save(
+                &self.prepared,
+                Some(Err(OwnerCreateFailure::RegistrationBeforeLaunch(failure))),
+            );
+            return Ok(Some(OwnerEvent::Create(CreateProgress::Failed {
+                operation,
+                remote: RemoteEffect::None,
+            })));
+        }
         let bound = self.bound.as_mut().ok_or(OwnerTaskError::ExecutorStopped)?;
         let reply = Box::new(CreateOpeningReply {
             operation,
             completion,
             prepared: self.prepared.clone(),
-            #[cfg(test)]
             stop: self.stop.clone(),
-            #[cfg(test)]
             tasks: door.tasks.clone(),
+            registration: self
+                .registration
+                .take()
+                .map(|registration| (self.endpoint.clone(), registration)),
             #[cfg(test)]
             preparation_fixture: door.preparation_fixture.clone(),
         });
@@ -509,16 +541,15 @@ struct CreateOpeningReply {
     operation: Uuid,
     completion: OwnerCompletion,
     prepared: Arc<Mutex<Option<PreparedCreate>>>,
-    #[cfg(test)]
     stop: CancellationToken,
-    #[cfg(test)]
     tasks: tokio_util::task::TaskTracker,
+    registration: Option<(EndpointRef, ProviderLaunchRegistration)>,
     #[cfg(test)]
     preparation_fixture: Arc<crate::session_owner_preparation_fixture::PreparationFixture>,
 }
 
 impl ReservedReply<OpeningFact> for CreateOpeningReply {
-    fn send(self: Box<Self>, reply: OpeningFact) {
+    fn send(mut self: Box<Self>, reply: OpeningFact) {
         let operation = self.operation;
         let (prepared, progress) = match reply {
             OpeningFact::Created { attempt, session } if attempt.0 == operation => (
@@ -545,6 +576,58 @@ impl ReservedReply<OpeningFact> for CreateOpeningReply {
             ),
             _ => return,
         };
+        if let Some((endpoint, registration)) = self.registration.take()
+            && let CreateProgress::ProviderId { provider_id, .. } = &progress
+        {
+            let Ok(session_id) = SessionId::try_from(provider_id.clone()) else {
+                save(
+                    &self.prepared,
+                    Some(Err(OwnerCreateFailure::Registration(
+                        RegistrationFailure::UnsupportedProgram,
+                    ))),
+                );
+                self.completion
+                    .send(OwnerEvent::Create(CreateProgress::Failed {
+                        operation,
+                        remote: RemoteEffect::Applied,
+                    }));
+                return;
+            };
+            let Self {
+                stop,
+                tasks,
+                completion,
+                prepared: slot,
+                ..
+            } = *self;
+            tasks.spawn(async move {
+                if stop.is_cancelled() {
+                    return;
+                }
+                let result = registration
+                    .register_opening(
+                        SessionRef {
+                            endpoint,
+                            session_id,
+                        },
+                        &stop,
+                    )
+                    .await;
+                let (prepared, progress) = match result {
+                    Ok(()) => (prepared, progress),
+                    Err(failure) => (
+                        Err(OwnerCreateFailure::Registration(failure)),
+                        CreateProgress::Failed {
+                            operation,
+                            remote: RemoteEffect::Applied,
+                        },
+                    ),
+                };
+                save(&slot, Some(prepared));
+                completion.send(OwnerEvent::Create(progress));
+            });
+            return;
+        }
         #[cfg(test)]
         if prepared.is_ok()
             && let Some(release) = self.preparation_fixture.hold_create()

@@ -37,6 +37,7 @@ pub(crate) use provider_owner_prompt::{SessionQueuePlan, WarmRun};
 mod provider_prompt_contents;
 pub use provider_prompt_contents::{PromptBusyPolicy, ProviderPromptContentsRequest};
 mod provider_conversation_backend;
+mod provider_conversation_start;
 mod provider_create_result;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use provider_create_result::provider_create_failure;
@@ -115,7 +116,9 @@ struct SupervisorInner {
     bindings: HashMap<EndpointRef, Arc<RuntimeBinding>>,
     store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn router_clock::RuntimeClock>,
-    central_start_admission: std::sync::OnceLock<switchboard_message_system::CentralWorkPort>,
+    central_start_admission:
+        std::sync::OnceLock<crate::provider_session_registration::ProviderSessionRegistration>,
+    central_registration_stop: CancellationToken,
     session_token_at_creation: Arc<dyn SessionTokenAtCreation>,
     live_operations: Arc<StdMutex<LiveOperations>>,
     operation_tasks: TaskTracker,
@@ -183,8 +186,46 @@ impl ExternalProviderSupervisor {
     pub(crate) fn require_central_start_authority(
         &self,
         calls: switchboard_message_system::CentralWorkPort,
+        custody: codex_router_secret_store::data_key_custody::KeychainDataKeyCustody,
     ) {
-        self.inner.central_start_admission.get_or_init(|| calls);
+        self.inner.central_start_admission.get_or_init(|| {
+            crate::provider_session_registration::ProviderSessionRegistration::new(
+                calls,
+                custody,
+                self.inner.store.clone(),
+                self.inner.clock.clone(),
+            )
+        });
+    }
+
+    pub(crate) async fn start_central_registration_reconciliation(
+        &self,
+        status: tokio::sync::watch::Receiver<switchboard_message_system::MessageSystemObservation>,
+    ) {
+        let Some(registrar) = self.inner.central_start_admission.get().cloned() else {
+            return;
+        };
+        let Ok(startup_rows) = registrar.install_read_scope_and_snapshot().await else {
+            tracing::warn!("Central session registration startup scan was unavailable");
+            return;
+        };
+        let inner = Arc::downgrade(&self.inner);
+        let stopped = self.inner.central_registration_stop.clone();
+        self.inner.operation_tasks.spawn(async move {
+            tokio::select! {
+                () = stopped.cancelled() => {},
+                () = registrar.watch_registrations(startup_rows, status, stopped.clone(), move |target| {
+                    let inner = inner.clone();
+                    async move {
+                        if let Some(inner) = inner.upgrade()
+                            && let Some(binding) = inner.bindings.get(&target.endpoint)
+                        {
+                            binding.owners.retire_centrally_settled(&target).await;
+                        }
+                    }
+                }) => {},
+            }
+        });
     }
 
     pub(crate) fn queued_operation_registry(&self) -> &ProviderQueueOperationRegistry {
@@ -545,6 +586,7 @@ impl ExternalProviderSupervisor {
                 store,
                 clock,
                 central_start_admission: std::sync::OnceLock::new(),
+                central_registration_stop: CancellationToken::new(),
                 session_token_at_creation,
                 live_operations,
                 operation_tasks: TaskTracker::new(),
@@ -720,6 +762,7 @@ impl ExternalProviderSupervisor {
     }
 
     pub async fn shutdown(&self) -> Result<(), &'static str> {
+        self.inner.central_registration_stop.cancel();
         let _cancel_operation_cleanup = self.inner.operation_cleanup_cancel.clone().drop_guard();
         for binding in self.inner.bindings.values() {
             binding.retirement.cancel();

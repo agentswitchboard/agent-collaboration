@@ -13,7 +13,12 @@ use sqlx::{
     Connection, Row, SqliteConnection,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
 };
-use std::{collections::HashSet, num::NonZeroU32, path::Path, time::Duration};
+use std::{
+    collections::HashSet,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use sqlite_storage_maintenance::{
     CommitSignal, SignaledTransaction, TransactionStart, configure_new_database_options,
@@ -115,11 +120,16 @@ pub use uncertain_operations::StoredUncertainOperation;
 
 pub struct ProviderOperationStore {
     pub(crate) connection: SqliteConnection,
+    pub(crate) database_path: PathBuf,
     commits: CommitSignal,
+    pub(crate) registration_read_scope:
+        Option<crate::provider_session_registration::RegistrationReadScope>,
     /// Test support (StoreFault, design note §11.8): the next terminal write
     /// of this operation fails without touching its row.
     #[cfg(any(test, feature = "test-support"))]
     terminal_write_fault: Option<OperationId>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) registration_receipt_fault: bool,
     #[cfg(any(test, feature = "test-support"))]
     dispatch_mark_fault: Option<OperationId>,
     #[cfg(any(test, feature = "test-support"))]
@@ -187,9 +197,13 @@ impl ProviderOperationStore {
         validate_schema(&mut connection).await?;
         Ok(Self {
             connection,
+            database_path: path.to_owned(),
             commits: CommitSignal::new(),
+            registration_read_scope: None,
             #[cfg(any(test, feature = "test-support"))]
             terminal_write_fault: None,
+            #[cfg(any(test, feature = "test-support"))]
+            registration_receipt_fault: false,
             #[cfg(any(test, feature = "test-support"))]
             dispatch_mark_fault: None,
             #[cfg(any(test, feature = "test-support"))]

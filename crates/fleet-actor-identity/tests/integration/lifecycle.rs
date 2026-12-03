@@ -12,6 +12,7 @@ use super::fixtures::{
     Operation, Receipt, SessionStoreFixture, answered_register, id, presented, register,
     registered, secret, workspace,
 };
+use super::session_requests::fixture_address;
 
 pub(super) fn end_by_address(agent_session: &str) -> Operation {
     Operation::End(EndFleetSession {
@@ -88,6 +89,7 @@ async fn one_register_per_address_then_end_by_address_repeats_the_same_settlemen
         Receipt::End(SessionCallOutcome::Answered(
             EndFleetSessionReply::Settled {
                 central_session_id: session_id.clone(),
+                address: fixture_address(&store.caller.machine_id, "agent-a"),
                 settlement: settlement.clone(),
             }
         ))
@@ -97,6 +99,7 @@ async fn one_register_per_address_then_end_by_address_repeats_the_same_settlemen
         Receipt::End(SessionCallOutcome::Answered(
             EndFleetSessionReply::AlreadySettled {
                 central_session_id: session_id,
+                address: fixture_address(&store.caller.machine_id, "agent-a"),
                 settlement,
             }
         ))

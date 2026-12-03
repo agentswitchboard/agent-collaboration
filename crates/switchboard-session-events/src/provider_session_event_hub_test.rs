@@ -9,6 +9,99 @@ use collaboration_contracts::{HubEvent, SessionEventHub};
 use switchboard_session_store::ProviderOperationStore;
 
 #[tokio::test]
+async fn cached_history_requires_the_current_managed_enrollment() {
+    use collaboration_contracts::SessionEventHubError;
+    use std::sync::RwLock;
+    use switchboard_session_store::{
+        ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderSessionBinding,
+        ProviderSessionRecord,
+    };
+
+    let root = tempfile::tempdir().expect("root");
+    let mut store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+        .await
+        .expect("store");
+    let board_session = |session_id| -> SessionRef {
+        serde_json::from_value(serde_json::json!({
+            "endpoint":{"serviceId":"019abcde-f001-7a23-8b45-6789abcdef24","endpointId":"claude-local"},
+            "sessionId":session_id
+        })).expect("session")
+    };
+    let managed = board_session("cache-managed");
+    let transient = board_session("cache-transient");
+    let owner: collaboration_protocol::ProviderIdentity =
+        serde_json::from_value(serde_json::json!({"humanId":"owner"})).expect("owner");
+    let attachment: ProviderRegistrationAttachment = serde_json::from_value(serde_json::json!({
+        "machine_id":"019abcde-f001-7a23-8b45-6789abcdef25",
+        "organization_id":"019abcde-f001-7a23-8b45-6789abcdef26",
+        "enrollment_id":"019abcde-f001-7a23-8b45-6789abcdef27",
+        "workspace_id":"019abcde-f001-7a23-8b45-6789abcdef28"
+    }))
+    .expect("attachment");
+    let launch: ProviderRegistrationLaunch = serde_json::from_value(serde_json::json!({
+        "agent_program":"claude", "session_kind":{"kind":"ordinary"}, "creator":{"kind":"router_operator"}
+    })).expect("launch");
+    let record = ProviderSessionRecord {
+        target: super::to_stored_session(&managed).expect("stored target"),
+        working_directory: root.path().display().to_string().try_into().expect("cwd"),
+        requested_policy: collaboration_protocol::ProviderRequestedPolicy {
+            access: collaboration_protocol::RouterAccess::WriteRestricted,
+        },
+        created_by: owner.clone(),
+        approver: owner,
+        updated_at_ms: 10,
+        resume: Default::default(),
+    };
+    store
+        .record_provider_launch(&record, &attachment, &launch)
+        .await
+        .expect("launch");
+    let binding = ProviderSessionBinding::new(
+        "019abcde-f001-7a23-8b45-6789abcdef29"
+            .parse()
+            .expect("Central id"),
+        vec![11, 22, 33],
+    )
+    .expect("sealed bytes");
+    store
+        .save_provider_registration(&record.target, &attachment, &binding, 11)
+        .await
+        .expect("registered row");
+    let current = Arc::new(RwLock::new(attachment.enrollment_id));
+    let observed = current.clone();
+    store.restrict_registered_reads(move |_, attachment| {
+        *observed.read().expect("enrollment") == attachment.enrollment_id
+    });
+    let hub = ProviderSessionEventHub::new(
+        Arc::new(Mutex::new(store)),
+        Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+    );
+    for session in [&managed, &transient] {
+        hub.publish(session.clone(), started_item("retained event"))
+            .await
+            .expect("publish");
+        assert!(hub.attach(session.clone()).await.is_ok());
+        assert!(hub.state(session.clone()).await.is_ok());
+    }
+
+    *current.write().expect("replace enrollment") = "019abcde-f001-7a23-8b45-6789abcdef30"
+        .to_owned()
+        .try_into()
+        .expect("replacement");
+
+    assert!(matches!(
+        hub.attach(managed.clone()).await,
+        Err(SessionEventHubError::SessionNotFound)
+    ));
+    assert!(matches!(
+        hub.state(managed).await,
+        Err(SessionEventHubError::SessionNotFound)
+    ));
+    assert!(hub.attach(transient.clone()).await.is_ok());
+    assert!(hub.state(transient).await.is_ok());
+}
+
+#[tokio::test]
 async fn publish_uses_injected_clock_for_inventory_activity() {
     let root = tempfile::tempdir().expect("root");
     let mut store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))

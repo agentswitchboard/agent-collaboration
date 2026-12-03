@@ -19,6 +19,9 @@ pub struct ProviderRegistrationAttachment {
     pub workspace_id: WorkspaceId,
 }
 
+pub(crate) type RegistrationReadScope =
+    Box<dyn Fn(&SessionRef, &ProviderRegistrationAttachment) -> bool + Send + Sync>;
+
 /// The creator's identity is durable. Its presented secret is loaded from
 /// the creator's registered row when making the actual call.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -77,6 +80,10 @@ impl fmt::Debug for ProviderSessionBinding {
 pub enum ProviderSessionEnding {
     /// Central never bound the address, or refused without settling it.
     Unbound,
+    /// The enrollment ended before this Mac received an individual settlement.
+    EnrollmentEnded {
+        central_session_id: CentralSessionId,
+    },
     Settled {
         central_session_id: CentralSessionId,
         settlement: SessionSettlement,
@@ -121,11 +128,9 @@ impl StoredProviderRegistration {
     pub(crate) fn allows_session_read(
         self,
         target: &SessionRef,
+        scope: Option<&RegistrationReadScope>,
     ) -> Result<bool, ProviderOperationStoreError> {
-        Ok(matches!(
-            self.decode(target)?,
-            ProviderRegistrationState::Legacy | ProviderRegistrationState::Registered { .. }
-        ))
+        Ok(self.decode(target)?.allows_session_read(target, scope))
     }
 
     pub(crate) fn decode(
@@ -161,6 +166,14 @@ impl StoredProviderRegistration {
                     ending: ProviderSessionEnding::Unbound,
                 })
             }
+            (Some("ended"), Some(attachment), None, Some(central_id), None, None) => {
+                Ok(ProviderRegistrationState::Ended {
+                    attachment: decode_json(attachment)?,
+                    ending: ProviderSessionEnding::EnrollmentEnded {
+                        central_session_id: decode_central_id(central_id)?,
+                    },
+                })
+            }
             (Some("ended"), Some(attachment), None, Some(central_id), None, Some(settlement)) => {
                 Ok(ProviderRegistrationState::Ended {
                     attachment: decode_json(attachment)?,
@@ -171,6 +184,22 @@ impl StoredProviderRegistration {
                 })
             }
             _ => Err(ProviderOperationStoreError::InvalidRecord),
+        }
+    }
+}
+
+impl ProviderRegistrationState {
+    pub(crate) fn allows_session_read(
+        &self,
+        target: &SessionRef,
+        scope: Option<&RegistrationReadScope>,
+    ) -> bool {
+        match self {
+            Self::Legacy => true,
+            Self::Registered { attachment, .. } => {
+                scope.is_none_or(|admits| admits(target, attachment))
+            }
+            Self::Launched { .. } | Self::Ended { .. } => false,
         }
     }
 }

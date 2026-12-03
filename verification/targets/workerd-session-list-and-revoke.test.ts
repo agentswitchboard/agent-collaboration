@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { z } from "zod";
+import { registeredSchema, type Registered } from "./workerd-session-cases.ts";
 import { WorkerdStorage, centralTestBundle } from "./workerd-storage.ts";
 
 const fixtureTime = Date.parse("2026-11-22T10:00:00.000Z");
@@ -26,11 +27,6 @@ const responseSchema = z.strictObject({
     z.strictObject({ statement: z.enum(["address", "other"]), rowsRead: z.int().nonnegative() }),
   ),
 });
-const registeredSchema = z.strictObject({
-  result: z.literal("registered"),
-  centralSessionId: z.uuidv7(),
-  secret: z.string(),
-});
 const listPageSchema = z.strictObject({
   result: z.literal("ok"),
   sessions: z.array(
@@ -50,7 +46,6 @@ const listPageSchema = z.strictObject({
 });
 
 type SessionResponse = z.infer<typeof responseSchema>;
-type Registered = z.infer<typeof registeredSchema>;
 type ListPage = z.infer<typeof listPageSchema>;
 
 let central: WorkerdStorage;
@@ -216,6 +211,7 @@ test("Workerd owner revoke by address retains R4/R14 lookup records", async () =
   const active = await register(object, registerCommand(address.sessionId, 101, 2), {
     now: fixtureTime + 20,
   });
+  assert.deepEqual(active.address, address);
 
   const revoked = await revokeByTarget(object, { kind: "address", address }, fixtureTime + 30);
   assert.deepEqual(revoked.reply, {
@@ -319,6 +315,7 @@ async function seedWalkFixture(object: string): Promise<WalkFixture> {
     enrollment: otherEnrollmentId,
     now: fixtureTime + 110,
   });
+  assert.deepEqual(machineB.address, { machineId: otherMachineId, sessionId: "do-machine-b" });
   preWalkIds.add(machineB.centralSessionId);
 
   return {

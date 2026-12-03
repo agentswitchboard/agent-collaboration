@@ -1,6 +1,6 @@
 //! Hibernating machine connections dispatch independent requests through the owning core.
 use super::workspace_pending_mac_calls::PendingMacCalls;
-use super::workspace_socket_attachment::{SOCKET_TAG_PREFIX, SocketAttachment};
+use super::workspace_socket_attachment::{SOCKET_TAG_PREFIX, SocketAttachment, socket_open};
 use super::{CentralObject, OrgRuntime, OrganizationId};
 use super::{workspace_link_text::send, workspace_machine_link_io::renew};
 use central_link_protocol::{
@@ -108,20 +108,36 @@ impl CentralObject {
         }
         let tag = connection.machine_id().as_str();
         let physical_tag = format!("{SOCKET_TAG_PREFIX}{}", self.link_ids.new_id());
-        let older = match runtime
+        match runtime
             .register_active_machine(&connection.attachment(), || {
-                let older = self.state.get_websockets_with_tag(tag);
+                // A typed session call takes this same organization turn before
+                // applying. Retire the old physical carriers before admitting the
+                // replacement so no observer can choose between open sockets.
+                for older in self
+                    .state
+                    .get_websockets_with_tag(tag)
+                    .into_iter()
+                    .filter(socket_open)
+                {
+                    if self
+                        .close_machine_link(&older, 1000, Some("machine link replaced"))
+                        .is_err()
+                        || socket_open(&older)
+                    {
+                        return false;
+                    }
+                }
                 self.mail_offers.begin_welcome(physical_tag.clone());
                 self.state
                     .accept_websocket_with_tags(&pair.server, &[tag, &physical_tag]);
-                older
+                true
             })
             .await
         {
-            Ok(Ok(older)) => older,
+            Ok(Ok(true)) => {}
             Ok(Err(_)) => return Response::error("machine refused", 401),
-            Err(_) => return Response::error("machine admission unavailable", 503),
-        };
+            Ok(Ok(false)) | Err(_) => return Response::error("machine admission unavailable", 503),
+        }
         #[cfg(feature = "test-support")]
         super::workspace_machine_link_io::hold_welcome(
             &runtime,
@@ -129,13 +145,10 @@ impl CentralObject {
         )
         .await;
         if let Err(error) = send(&pair.server, welcome) {
-            self.mail_offers.forget(&physical_tag);
+            let _ = self.close_machine_link(&pair.server, 1011, Some("Welcome write failed"));
             return Err(error);
         }
         self.mail_offers.forget(&physical_tag);
-        for socket in older {
-            let _ = self.close_machine_link(&socket, 1000, Some("machine link replaced"));
-        }
         #[cfg(feature = "test-support")]
         super::workspace_machine_link_io::hold_welcome(
             &runtime,
@@ -265,11 +278,11 @@ impl CentralObject {
             IncomingRequests::Single(request) => {
                 Some(String::from(request.correlation_id().clone()))
             }
-            IncomingRequests::Receipts { correlation_id, .. } => {
+            IncomingRequests::Receipts { correlation_id, .. }
+            | IncomingRequests::Typed { correlation_id, .. } => {
                 Some(String::from(correlation_id.clone()))
             }
             IncomingRequests::Batch(_)
-            | IncomingRequests::Typed { .. }
             | IncomingRequests::MacReply { .. }
             | IncomingRequests::Renewal { .. }
             | IncomingRequests::Status { .. }

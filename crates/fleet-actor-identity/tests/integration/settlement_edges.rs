@@ -9,6 +9,7 @@ use fleet_identity_protocol::{
 
 use super::fixtures::{Operation, Receipt, SessionStoreFixture, register, registered};
 use super::lifecycle::{end_by_address, end_by_id, ended_since};
+use super::session_requests::fixture_address;
 
 /// The first ending after central's clock moved back is stored at the
 /// registration, and every later read decodes it (the row requires an ending
@@ -59,6 +60,7 @@ async fn a_first_settlement_after_the_clock_moved_back_is_stored_at_the_registra
         Receipt::End(SessionCallOutcome::Answered(
             EndFleetSessionReply::Settled {
                 central_session_id: ended.clone(),
+                address: fixture_address(&store.caller.machine_id, "ended"),
                 settlement: at_registration(EndedSessionCause::EndedForGood {}),
             }
         ))
@@ -76,6 +78,7 @@ async fn a_first_settlement_after_the_clock_moved_back_is_stored_at_the_registra
         Receipt::End(SessionCallOutcome::Answered(
             EndFleetSessionReply::AlreadySettled {
                 central_session_id: ended.clone(),
+                address: fixture_address(&store.caller.machine_id, "ended"),
                 settlement: at_registration(EndedSessionCause::EndedForGood {}),
             }
         ))

@@ -103,6 +103,7 @@ struct Calls {
     gate: CallGate,
     clock: Option<Arc<dyn RuntimeClock>>,
     entries: VecDeque<CallEntry>,
+    close_requested: Option<ConnectionAttempt>,
 }
 
 #[derive(Default)]
@@ -110,6 +111,7 @@ struct CallQueue {
     state: Mutex<Calls>,
     writer_changed: Notify,
     deadlines_changed: Notify,
+    close_requested: Notify,
 }
 
 impl CallQueue {
@@ -179,6 +181,27 @@ impl Calls {
 }
 
 impl CentralCallHandle {
+    /// Withdraw work admission and wake the driver for that physical socket.
+    pub fn request_retirement(&self, link: &RegisteredWorkLink) {
+        let mut calls = self.0.lock();
+        if matches!(&calls.gate, CallGate::Open { connection, enrollment: Some(enrollment) }
+            if connection == &link.connection && enrollment == &link.enrollment)
+        {
+            calls.close_requested = Some(link.connection.clone());
+            self.0.close_requested.notify_one();
+        }
+    }
+
+    pub(super) async fn retirement_requested(&self, attempt: &ConnectionAttempt) {
+        loop {
+            let changed = self.0.close_requested.notified();
+            if self.0.lock().close_requested.as_ref() == Some(attempt) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     pub fn submit(&self, request: MacWorkCall, deadline: ClockInstant) -> CentralCallSubmission {
         self.submit_work(request, deadline, None)
     }
@@ -189,14 +212,11 @@ impl CentralCallHandle {
             CallGate::Open {
                 connection,
                 enrollment: Some(enrollment),
-            } => Ok(RegisteredWorkLink {
+            } if calls.close_requested.as_ref() != Some(connection) => Ok(RegisteredWorkLink {
                 connection: connection.clone(),
                 enrollment: enrollment.clone(),
             }),
-            CallGate::Open {
-                enrollment: None, ..
-            }
-            | CallGate::Unavailable => Err(CallAdmissionRefusal::Unavailable),
+            CallGate::Open { .. } | CallGate::Unavailable => Err(CallAdmissionRefusal::Unavailable),
             CallGate::EnrollmentEnded => Err(CallAdmissionRefusal::EnrollmentEnded),
         }
     }
@@ -228,6 +248,9 @@ impl CentralCallHandle {
                 connection,
                 enrollment,
             } => {
+                if calls.close_requested.as_ref() == Some(connection) {
+                    return CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::Unavailable);
+                }
                 if expected_link.is_some_and(|expected| {
                     &expected.connection != connection
                         || enrollment.as_ref() != Some(&expected.enrollment)
@@ -312,6 +335,9 @@ impl CentralCallHandle {
 
     pub(super) fn retire(&self, connection: &ConnectionAttempt, cause: CallEnding) {
         let mut calls = self.0.lock();
+        if calls.close_requested.as_ref() == Some(connection) {
+            calls.close_requested = None;
+        }
         if matches!(&calls.gate, CallGate::Open { connection: current, .. } if current == connection)
         {
             let event = if matches!(cause, CallEnding::EnrollmentEnded(_)) {
@@ -364,7 +390,8 @@ impl CentralCallHandle {
     ) -> Option<CallWrite<'socket>> {
         let mut calls = self.0.lock();
         calls.expire(now);
-        if !matches!(&calls.gate, CallGate::Open { connection: current, .. } if current == connection)
+        if calls.close_requested.as_ref() == Some(connection)
+            || !matches!(&calls.gate, CallGate::Open { connection: current, .. } if current == connection)
         {
             return None;
         }
@@ -408,7 +435,15 @@ impl CentralCallHandle {
         };
         let event = match result {
             TypedCallResult::Answered { reply } => match entry.expected.check(reply) {
-                Ok(checked) => CallEvent::Answered(Box::new(checked)),
+                Ok(checked) => {
+                    if matches!(&calls.gate, CallGate::Open { connection, enrollment: Some(enrollment) }
+                        if connection == attempt && !checked.matches_machine(&enrollment.machine_id))
+                    {
+                        log::debug!("ignored Central session reply for a different machine");
+                        return;
+                    }
+                    CallEvent::Answered(Box::new(checked))
+                }
                 Err(mismatch) => {
                     log::debug!("ignored mismatched Central work reply: {mismatch}");
                     return;

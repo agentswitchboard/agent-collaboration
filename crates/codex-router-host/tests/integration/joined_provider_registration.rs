@@ -198,11 +198,14 @@ async fn mac_work_port_reaches_register_crash_recovery_end_and_ended_since() {
     assert_eq!(store.session_record(&record.target).await.unwrap(), None);
     let RegisterFleetSessionReply::Registered {
         central_session_id,
+        address: registered_address,
         secret: original_secret,
     } = stack.register(request.clone()).await
     else {
         panic!("the allowed initial registration must succeed");
     };
+    assert_eq!(registered_address.machine_id, enrollment.machine_id);
+    assert_eq!(registered_address.session_id, request.agent_session_id);
     assert_eq!(
         stack.register(request.clone()).await,
         RegisterFleetSessionReply::AlreadyRegistered {}
@@ -236,12 +239,14 @@ async fn mac_work_port_reaches_register_crash_recovery_end_and_ended_since() {
         .await;
     let RegisterFleetSessionReply::Registered {
         central_session_id: recovered_id,
+        address: recovered_address,
         secret: recovered_secret,
     } = recovered
     else {
         panic!("the matching Unconfirmed registration must recover");
     };
     assert_eq!(recovered_id, central_session_id);
+    assert_eq!(recovered_address, registered_address);
     assert!(
         recovered_secret != original_secret,
         "recovery must rotate the secret"
@@ -299,6 +304,7 @@ async fn mac_work_port_reaches_register_crash_recovery_end_and_ended_since() {
     };
     let CentralWorkOutcome::Answered(EndFleetSessionReply::Settled {
         central_session_id: ended_id,
+        address: ended_address,
         settlement,
     }) = call_port
         .call_on::<EndFleetSessionRpc>(
@@ -312,6 +318,7 @@ async fn mac_work_port_reaches_register_crash_recovery_end_and_ended_since() {
         panic!("End must settle the registered address")
     };
     assert_eq!(ended_id, central_session_id);
+    assert_eq!(ended_address, registered_address);
     let replay = call_port
         .call_on::<EndFleetSessionRpc>(
             &link,
@@ -321,7 +328,7 @@ async fn mac_work_port_reaches_register_crash_recovery_end_and_ended_since() {
         )
         .await;
     assert!(
-        matches!(replay, CentralWorkOutcome::Answered(EndFleetSessionReply::AlreadySettled { central_session_id: id, settlement: original }) if id == central_session_id && original == settlement)
+        matches!(replay, CentralWorkOutcome::Answered(EndFleetSessionReply::AlreadySettled { central_session_id: id, address, settlement: original }) if id == central_session_id && address == registered_address && original == settlement)
     );
     let CentralWorkOutcome::Answered(page) = call_port
         .call_on::<EndedSessionsSinceRpc>(
@@ -430,6 +437,7 @@ async fn person_link_withdrawal_refuses_new_registration_and_delegate_on_the_liv
     );
     let RegisterFleetSessionReply::Registered {
         central_session_id: parent,
+        address,
         secret,
     } = stack
         .register(ordinary("withdrawal-parent", Some(workspace.clone())))
@@ -437,6 +445,8 @@ async fn person_link_withdrawal_refuses_new_registration_and_delegate_on_the_liv
     else {
         panic!("the allowed parent workspace must register");
     };
+    assert_eq!(address.machine_id, machine_id);
+    assert_eq!(address.session_id.as_str(), "withdrawal-parent");
     let delegate = |session_id: &str| RegisterFleetSession {
         agent_session_id: session_id.parse::<SessionId>().unwrap(),
         workspace_id: None,
