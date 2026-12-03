@@ -66,8 +66,9 @@ pub(super) fn assert_one_receipt_confirmation(network: &PacketFlight, message: &
 /// read before the case ends: the receiver is drained until custody's sender
 /// is gone. Every round consumed its own confirmation, so one still queued is
 /// a second confirmation; a flush must have no issues, and a custody failure
-/// or operator event fails the case. The wire count is taken again once
-/// custody can send nothing more.
+/// or operator event fails the case. The wire count is taken again once the
+/// joined link driver can write nothing more and the packet observer has
+/// recorded the step it last wrote in.
 pub(super) async fn finish_and_assert_canonical_state(
     case: NetworkCustody,
     settled: &[(RequestId, MessageId)],
@@ -124,8 +125,15 @@ pub(super) async fn finish_and_assert_canonical_state(
             .any(|outcome| matches!(outcome, ReceiptFrameOutcome::Confirmed { .. })),
         "a receipt was confirmed more than once: {unconsumed:?}"
     );
-    for (_, message) in settled {
-        assert_one_receipt_confirmation(&link.network, message);
-    }
+    // Custody may have handed the driver a duplicate receipt and stopped before
+    // its reply, so the wire is the last witness. Join the driver, so the Mac
+    // can write nothing more, then let the packet observer finish the step
+    // that driver last wrote in: it records a step's segments only after the
+    // step returns.
+    let network = link.network.clone();
     link.close().await;
+    network.step().await;
+    for (_, message) in settled {
+        assert_one_receipt_confirmation(&network, message);
+    }
 }
