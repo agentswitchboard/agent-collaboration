@@ -49,6 +49,14 @@ library, on `/mcp/workspace`, and once as raw MCP. Its journeys:
   while its issue is open, an issue status set twice (the second unchanged), a
   closed project refusing a new deliverable, and an archived area listed only
   with archived areas;
+- the role, dependency, backlog and reference writes applied and refused by
+  real Central (`relation_writes_case`): project and deliverable role
+  grants/releases (with `Unchanged` repeats, `LeadRequired` on releasing lead,
+  lead transfer and `NotLead` enforcement), deliverable dependencies (cycle,
+  duplicate and cross-project refusals plus removal and `DependencyNotFound`),
+  backlog lifecycle (add, update, atomic close with closing reference,
+  `BacklogItemClosed`, remove), and item references and external links with
+  JSON details plus removal and `NotFound`;
 - a post that is the author's own pending post until the flush, then held once
   by Central, which another session cannot see;
 - a post written while Central's link is interrupted, listed as the author's

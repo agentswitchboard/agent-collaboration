@@ -42,6 +42,20 @@ pub const WORKSPACE_CLI_HELP: &str = concat!(
     "  inbox fetch --workspace-id UUID [--thread-id UUID] [--after N] --limit N [--json]\n",
     "  inbox acknowledge --workspace-id UUID [--thread-id UUID] --through N [--request-id UUID] [--json]\n",
     "  workspace list [--include-archived] [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
+    "  role project-grant --workspace-id UUID --project-id UUID --role lead|advisor --holder JSON [--request-id UUID] [--json]\n",
+    "  role project-release --workspace-id UUID --project-id UUID --role lead|advisor [--request-id UUID] [--json]\n",
+    "  role deliverable-grant --workspace-id UUID --deliverable-id UUID --role implementer|verifier|reviewer --holder JSON [--request-id UUID] [--json]\n",
+    "  role deliverable-release --workspace-id UUID --deliverable-id UUID --role implementer|verifier|reviewer [--request-id UUID] [--json]\n",
+    "  dependency add --workspace-id UUID --blocking UUID --blocked UUID [--request-id UUID] [--json]\n",
+    "  dependency remove --workspace-id UUID DEPENDENCY_ID [--request-id UUID] [--json]\n",
+    "  backlog add --workspace-id UUID --area-id UUID --title TEXT --description TEXT [--request-id UUID] [--json]\n",
+    "  backlog update --workspace-id UUID ITEM_ID --title TEXT --description TEXT [--request-id UUID] [--json]\n",
+    "  backlog remove --workspace-id UUID ITEM_ID [--request-id UUID] [--json]\n",
+    "  backlog close --workspace-id UUID ITEM_ID --note TEXT [--link JSON] [--request-id UUID] [--json]\n",
+    "  reference add --workspace-id UUID --source JSON --target JSON [--details JSON] [--request-id UUID] [--json]\n",
+    "  reference remove --workspace-id UUID REFERENCE_ID [--request-id UUID] [--json]\n",
+    "  reference link-add --workspace-id UUID --source JSON --url URL --title TEXT [--details JSON] [--request-id UUID] [--json]\n",
+    "  reference link-remove --workspace-id UUID LINK_ID [--request-id UUID] [--json]\n",
 );
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]

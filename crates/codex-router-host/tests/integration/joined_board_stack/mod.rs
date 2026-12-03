@@ -20,5 +20,6 @@ mod inbox_scopes_case;
 mod offline_post_case;
 mod outbox_overlay_case;
 mod refused_write_case;
+mod relation_writes_case;
 mod stack_fixture;
 mod unsent_write_case;

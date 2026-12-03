@@ -12,9 +12,9 @@ use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToo
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::print_output;
 use crate::{
-    area_commands, deliverable_commands, inbox_commands, issue_commands, notice_commands,
-    post_commands, project_commands, request_commands, thread_commands, work_trail_commands,
-    workspace_commands,
+    area_commands, backlog_commands, deliverable_commands, dependency_commands, inbox_commands,
+    issue_commands, notice_commands, post_commands, project_commands, reference_commands,
+    request_commands, role_commands, thread_commands, work_trail_commands, workspace_commands,
 };
 
 /// One group: its name, the commands it carries, and its runner.
@@ -79,6 +79,26 @@ const LINK_COMMAND_GROUPS: &[LinkCommandGroup] = &[
         name: "notice",
         commands: notice_commands::NOTICE_COMMANDS,
         run: notice_commands::run_notice_command,
+    },
+    LinkCommandGroup {
+        name: "role",
+        commands: role_commands::ROLE_COMMANDS,
+        run: role_commands::run_role_command,
+    },
+    LinkCommandGroup {
+        name: "dependency",
+        commands: dependency_commands::DEPENDENCY_COMMANDS,
+        run: dependency_commands::run_dependency_command,
+    },
+    LinkCommandGroup {
+        name: "backlog",
+        commands: backlog_commands::BACKLOG_COMMANDS,
+        run: backlog_commands::run_backlog_command,
+    },
+    LinkCommandGroup {
+        name: "reference",
+        commands: reference_commands::REFERENCE_COMMANDS,
+        run: reference_commands::run_reference_command,
     },
 ];
 
