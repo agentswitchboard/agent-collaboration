@@ -15,7 +15,11 @@ use central_link_protocol::{
     RequestStatusQuery,
 };
 use router_clock::{ClockInstant, RuntimeClock};
-use switchboard_message_custody::custody_status::CustodyRequestStatus;
+use switchboard_message_custody::{
+    custody_status::CustodyRequestStatus,
+    flush_clock::{shared_time_at, wake_for_mark},
+    flush_marks::{FLUSH_JITTER_MILLIS, mark_in_window},
+};
 use tokio::task::JoinHandle;
 use workspace_ids::MessageId;
 use workspace_model::central_mail::MessageStatus;
@@ -290,6 +294,16 @@ async fn evict_mid_offer(case: &mut NetworkCustody, round: u8, hold: OfferHold) 
     let already_settled = matches!(status, CustodyRequestStatus::Answered(_));
     if already_settled {
         assert_eq!(case.finish_write(&receipt).await, message);
+    } else {
+        // When the answer is also in flight, let this send window close
+        // before cutting the link. The replacement then keeps the offer
+        // before the next mark competes to send its receipt and write replay.
+        let anchor = case.link.admission.clock_anchor;
+        let shared = shared_time_at(anchor, case.link.clock.monotonic_now());
+        if let Some(mark) = mark_in_window(shared) {
+            let last_send = wake_for_mark(anchor, mark, FLUSH_JITTER_MILLIS - 1);
+            case.advance_to(last_send.after(Duration::from_millis(1)));
+        }
     }
     assert!(
         case.inbox

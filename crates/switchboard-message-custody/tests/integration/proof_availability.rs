@@ -20,7 +20,7 @@ use switchboard_machine_core_store::{
     OutboxStorage, PendingWriteState,
 };
 use switchboard_message_custody::{
-    custody_link::CustodyLink,
+    custody_link::{CustodyLink, CustodyLinkError},
     outbox_dispatch::OutboxDispatcher,
     outbox_work::OutboxWork,
     recipient_inbox::RecipientInbox,
@@ -294,7 +294,7 @@ async fn a_missing_proof_on_the_first_orphan_keeps_later_status_probes_live() {
             clock.clone(),
         );
         let custody = CustodyLink::new(lane.clone(), clock, Arc::new(NoFlushJitter), work, inbox);
-        let (_calls, group, mut events) = start_worker(custody);
+        let (calls, group, mut events) = start_worker(custody);
         let report = flush_event(&mut events, "the later orphan's checked status").await;
         assert!(
             matches!(report.answered.as_slice(), [answered] if answered.request == healthy.request && answered.reply == answer)
@@ -302,6 +302,10 @@ async fn a_missing_proof_on_the_first_orphan_keeps_later_status_probes_live() {
         assert!(matches!(
             lane.take_calls().as_slice(),
             [ScriptedCommand::RequestStatus(command)] if command.query.request_id == healthy.request
+        ));
+        assert!(matches!(
+            calls.pending_writes(oldest.caller.clone()).await,
+            Err(CustodyLinkError::LocalSessionBinding(reason)) if reason == failure
         ));
         let mut saved = open_outbox(&path).await;
         assert_eq!(
