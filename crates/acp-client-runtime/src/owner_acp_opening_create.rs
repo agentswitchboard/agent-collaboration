@@ -44,6 +44,9 @@ impl OwnerOpenings {
             offer,
             stopped,
         } = *start;
+        let provisional_permission = (registration
+            == switchboard_harness_contracts::CreateRegistration::AwaitCentral)
+            .then(|| self.wire.provisional_permissions.start(&instance, &offer));
         let receipt = match self
             .wire
             .offer_create(self.owner.incarnation, setup, &offer)
@@ -95,14 +98,10 @@ impl OwnerOpenings {
                         );
                     }
                     let provider_id = session.provider_id();
-                    if registration
-                        == switchboard_harness_contracts::CreateRegistration::AwaitCentral
-                    {
-                        session.provisional_permission = Some(
-                            wire.provisional_permissions
-                                .identify(&instance, provider_id.clone()),
-                        );
+                    if let Some(permission) = &provisional_permission {
+                        permission.identify(provider_id.clone());
                     }
+                    session.provisional_permission = provisional_permission;
                     let accepted = {
                         let mut attempts = lock(&attempts);
                         let result =

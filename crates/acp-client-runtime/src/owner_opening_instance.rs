@@ -5,10 +5,17 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
-/// Tracks managed openings after the provider gives an ID and before Host adoption.
+/// Tracks admitted managed opens before Host adoption.
 /// These matches can explain a refusal without installing a callback route.
 #[derive(Default)]
-pub(crate) struct ProvisionalPermissionRoutes(Mutex<Vec<(OpeningInstance, String)>>);
+pub(crate) struct ProvisionalPermissionRoutes(
+    Mutex<Vec<(OpeningInstance, ProvisionalPermissionPhase)>>,
+);
+
+enum ProvisionalPermissionPhase {
+    AwaitingIdentity(OpeningOffer),
+    Identified(String),
+}
 
 pub(crate) struct ProvisionalPermissionRoute {
     routes: Arc<ProvisionalPermissionRoutes>,
@@ -16,15 +23,18 @@ pub(crate) struct ProvisionalPermissionRoute {
 }
 
 impl ProvisionalPermissionRoutes {
-    pub(crate) fn identify(
+    pub(crate) fn start(
         self: &Arc<Self>,
         instance: &OpeningInstance,
-        provider_id: String,
+        offer: &OpeningOffer,
     ) -> ProvisionalPermissionRoute {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((instance.clone(), provider_id));
+            .push((
+                instance.clone(),
+                ProvisionalPermissionPhase::AwaitingIdentity(offer.clone()),
+            ));
         ProvisionalPermissionRoute {
             routes: Arc::clone(self),
             instance: instance.clone(),
@@ -36,10 +46,28 @@ impl ProvisionalPermissionRoutes {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter(|(_, provider_id)| provider_id == session)
+            .filter(|(_, phase)| match phase {
+                ProvisionalPermissionPhase::AwaitingIdentity(offer) => offer.is_taken(),
+                ProvisionalPermissionPhase::Identified(provider_id) => provider_id == session,
+            })
             .take(2)
             .count()
             == 1
+    }
+}
+
+impl ProvisionalPermissionRoute {
+    pub(crate) fn identify(&self, provider_id: String) {
+        if let Some((_, phase)) = self
+            .routes
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter_mut()
+            .find(|(instance, _)| instance.is_same_as(&self.instance))
+        {
+            *phase = ProvisionalPermissionPhase::Identified(provider_id);
+        }
     }
 }
 
@@ -79,6 +107,10 @@ impl OpeningOffer {
         self.0
             .compare_exchange(UNCLAIMED, TAKEN, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
+    }
+
+    fn is_taken(&self) -> bool {
+        self.0.load(Ordering::Acquire) == TAKEN
     }
 
     /// Withdraw an untaken offer and report whether the writer took it first.

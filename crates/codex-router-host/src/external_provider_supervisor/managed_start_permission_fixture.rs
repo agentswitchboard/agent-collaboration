@@ -27,8 +27,7 @@ pub(super) fn provisional_permission_provider(
             "permission-before-id",
             "pending",
         ))
-        .expect_message(json!({"jsonrpc":"2.0","id":"permission-before-id",
-            "error":{"code":-32601,"message":"Method not found"}}))
+        .expect_message(not_registered_reply("permission-before-id"))
         .respond("start", created)
         .wait_for_socket_signal(&root.join("ask.sock"))
         .send(provisional_permission_request(
