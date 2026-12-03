@@ -190,6 +190,8 @@ struct AttemptDriver {
     active_reports: HashSet<ReportKey>,
     pending_followup: HashSet<ReportKey>,
     fallback_outcomes: BTreeMap<ReportKey, Vec<ScheduleRunOutcome>>,
+    fallback_cursor: Option<ReportKey>,
+    prefer_fallback_first: bool,
     persist_events_tx: mpsc::UnboundedSender<PersistNotice>,
     persist_events_rx: mpsc::UnboundedReceiver<PersistNotice>,
     resume_cursor: Option<PendingScheduleCursor>,
@@ -212,6 +214,8 @@ impl AttemptDriver {
             active_reports: HashSet::new(),
             pending_followup: HashSet::new(),
             fallback_outcomes: BTreeMap::new(),
+            fallback_cursor: None,
+            prefer_fallback_first: false,
             persist_events_tx,
             persist_events_rx,
             resume_cursor: None,
@@ -249,21 +253,20 @@ impl AttemptDriver {
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) -> bool {
         self.active_reports.remove(&done.key);
-        if done.settled_fallback > 0
+        if done.drained_fallback > 0
             && let Some(queue) = self.fallback_outcomes.get_mut(&done.key)
         {
-            let remove = done.settled_fallback.min(queue.len());
+            let remove = done.drained_fallback.min(queue.len());
             queue.drain(..remove);
             if queue.is_empty() {
                 self.fallback_outcomes.remove(&done.key);
             }
         }
-        let progressed = done.progressed || done.settled_fallback > 0;
         let had_followup = self.pending_followup.remove(&done.key);
-        if progressed && (had_followup || self.fallback_outcomes.contains_key(&done.key)) {
+        if done.progressed && (had_followup || self.fallback_outcomes.contains_key(&done.key)) {
             self.schedule_delivery_for(done.key, make_reporter, Vec::new());
         }
-        progressed
+        done.progressed
     }
 
     fn admit<'a>(
@@ -313,41 +316,90 @@ impl AttemptDriver {
         &mut self,
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) {
-        let fallback_keys: Vec<ReportKey> = self.fallback_outcomes.keys().cloned().collect();
-        for key in fallback_keys {
-            if self.report_tasks.len() >= MAX_REPORT_TASKS {
-                return;
-            }
-            if !self.active_reports.contains(&key) {
-                self.schedule_delivery_for(key, make_reporter, Vec::new());
-            }
-        }
-        let free_slots = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
-        if free_slots == 0 {
+        let total_free = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
+        if total_free == 0 {
             return;
         }
-        // Bound the query to free_slots so resume_cursor never advances past unqueued rows.
-        let page = match self
-            .attempt_store
-            .unacknowledged(free_slots, self.resume_cursor.as_ref())
-            .await
-        {
-            Ok(page) => page,
-            Err(_) => {
-                tracing::warn!("could not read unacknowledged schedule outcomes");
-                return;
-            }
+        // Share capacity fairly between volatile fallback entries and durable persisted reports
+        // so blocked fallback entries can never starve healthy persisted rows.
+        self.prefer_fallback_first = !self.prefer_fallback_first;
+        let fallback_cap = if self.fallback_outcomes.is_empty() {
+            0
+        } else if total_free == 1 {
+            usize::from(self.prefer_fallback_first)
+        } else {
+            total_free / 2
         };
-        // Advance the cursor across pages so failing reports on page 1 never starve later rows.
-        self.resume_cursor = page.next_cursor;
-        for item in page.items {
+        if fallback_cap > 0 {
+            self.schedule_fallback_slice(fallback_cap, make_reporter);
+        }
+        let persisted_slots = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
+        if persisted_slots > 0 {
+            // Bound the query to persisted_slots so resume_cursor never skips unqueued rows.
+            match self
+                .attempt_store
+                .unacknowledged(persisted_slots, self.resume_cursor.as_ref())
+                .await
+            {
+                Ok(page) => {
+                    self.resume_cursor = page.next_cursor;
+                    for item in page.items {
+                        if self.report_tasks.len() >= MAX_REPORT_TASKS {
+                            break;
+                        }
+                        let key = (item.run_id, item.attempt);
+                        if !self.active_reports.contains(&key) {
+                            self.schedule_delivery_for(key, make_reporter, Vec::new());
+                        }
+                    }
+                }
+                Err(_) => tracing::warn!("could not read unacknowledged schedule outcomes"),
+            }
+        }
+        // Use any leftover slots not consumed by persisted reports for remaining fallback entries.
+        let remaining_free = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
+        if remaining_free > 0 && !self.fallback_outcomes.is_empty() {
+            self.schedule_fallback_slice(remaining_free, make_reporter);
+        }
+    }
+
+    fn schedule_fallback_slice(
+        &mut self,
+        limit: usize,
+        make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+    ) {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let mut keys: Vec<ReportKey> = match &self.fallback_cursor {
+            Some(cursor) => self
+                .fallback_outcomes
+                .range((Excluded(cursor.clone()), Unbounded))
+                .filter(|(k, _)| !self.active_reports.contains(*k))
+                .map(|(k, _)| k.clone())
+                .take(limit)
+                .collect(),
+            None => self
+                .fallback_outcomes
+                .keys()
+                .filter(|k| !self.active_reports.contains(*k))
+                .take(limit)
+                .cloned()
+                .collect(),
+        };
+        if keys.is_empty() && self.fallback_cursor.is_some() {
+            keys = self
+                .fallback_outcomes
+                .keys()
+                .filter(|k| !self.active_reports.contains(*k))
+                .take(limit)
+                .cloned()
+                .collect();
+        }
+        self.fallback_cursor = keys.last().cloned();
+        for key in keys {
             if self.report_tasks.len() >= MAX_REPORT_TASKS {
                 break;
             }
-            let key = (item.run_id, item.attempt);
-            if !self.active_reports.contains(&key) {
-                self.schedule_delivery_for(key, make_reporter, Vec::new());
-            }
+            self.schedule_delivery_for(key, make_reporter, Vec::new());
         }
     }
 
@@ -470,7 +522,10 @@ async fn persist_outcomes(
     while let Some(report) = observed.recv().await {
         let mut recorded = None;
         for retry in 0..=PERSIST_RETRIES {
-            match store.record(start, &report.outcome, report.utc).await {
+            match store
+                .record(&start.run_id, start.attempt, &report.outcome, report.utc)
+                .await
+            {
                 Ok(write) => {
                     recorded = Some(write);
                     break;

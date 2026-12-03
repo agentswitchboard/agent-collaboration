@@ -14,6 +14,7 @@ use central_link_protocol::{
 use futures_util::future::BoxFuture;
 use router_clock::RuntimeClock;
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt};
+use switchboard_machine_core_store::ScheduleOutcomeWrite;
 
 use crate::schedule_attempt_book::ScheduleAttemptStorePort;
 use crate::{CallEnding, CallNotReached, CentralWorkOutcome, CentralWorkPort};
@@ -23,7 +24,7 @@ pub(crate) type ReportKey = (ScheduleRunId, StartAttempt);
 pub(crate) struct ReportTaskDone {
     pub(crate) key: ReportKey,
     pub(crate) progressed: bool,
-    pub(crate) settled_fallback: usize,
+    pub(crate) drained_fallback: usize,
 }
 
 pub(crate) async fn acknowledge_outcome(
@@ -53,6 +54,21 @@ pub(crate) async fn deliver_for_key(
     fallback: Vec<ScheduleRunOutcome>,
     explicit_replay: Vec<ScheduleRunOutcome>,
 ) -> ReportTaskDone {
+    // Retry persisting queued fallback outcomes first so they become durable the moment
+    // SQLite recovers, even while the Central link is still unavailable.
+    let mut persisted_fallback = 0;
+    for outcome in &fallback {
+        match store.record(&key.0, key.1, outcome, clock.utc_now()).await {
+            Ok(
+                ScheduleOutcomeWrite::Recorded { .. }
+                | ScheduleOutcomeWrite::Duplicate
+                | ScheduleOutcomeWrite::StaleAttempt,
+            ) => persisted_fallback += 1,
+            Err(_) => break,
+        }
+    }
+    let remaining_fallback: Vec<_> = fallback.into_iter().skip(persisted_fallback).collect();
+
     let mut progressed = false;
     let can_deliver_fallback = match store.pending_for(&key.0, key.1).await {
         Ok(Some(pending)) => {
@@ -77,7 +93,7 @@ pub(crate) async fn deliver_for_key(
                         return ReportTaskDone {
                             key,
                             progressed,
-                            settled_fallback: 0,
+                            drained_fallback: persisted_fallback,
                         };
                     }
                 }
@@ -85,13 +101,13 @@ pub(crate) async fn deliver_for_key(
             true
         }
         Err(_) => matches!(
-            fallback.first(),
+            remaining_fallback.first(),
             Some(ScheduleRunOutcome::TurnAccepted { .. } | ScheduleRunOutcome::StartFailed { .. })
         ),
     };
     let mut settled_fallback = 0;
     if can_deliver_fallback {
-        for outcome in fallback {
+        for outcome in remaining_fallback {
             if !reporter.deliver(outcome).await {
                 break;
             }
@@ -100,8 +116,8 @@ pub(crate) async fn deliver_for_key(
     }
     ReportTaskDone {
         key,
-        progressed,
-        settled_fallback,
+        progressed: progressed || settled_fallback > 0,
+        drained_fallback: persisted_fallback + settled_fallback,
     }
 }
 

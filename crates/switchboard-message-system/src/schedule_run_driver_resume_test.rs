@@ -180,7 +180,7 @@ async fn saturated_report_tasks_immediately_refuse_unclaimed_starts_with_capacit
             ReportTaskDone {
                 key,
                 progressed: false,
-                settled_fallback: 0,
+                drained_fallback: 0,
             }
         });
     }
@@ -230,7 +230,8 @@ impl ScheduleAttemptStorePort for MutexHeldStore {
 
     fn record<'call>(
         &'call self,
-        start: &'call StartScheduleRun,
+        run_id: &'call ScheduleRunId,
+        attempt: StartAttempt,
         outcome: &'call ScheduleRunOutcome,
         now: Timestamp,
     ) -> BoxFuture<'call, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
@@ -242,9 +243,7 @@ impl ScheduleAttemptStorePort for MutexHeldStore {
             if let Some(gate) = self.release_record.lock().await.take() {
                 let _ = gate.await;
             }
-            store
-                .record_outcome(&start.run_id, start.attempt, outcome, now)
-                .await
+            store.record_outcome(run_id, attempt, outcome, now).await
         })
     }
 
@@ -434,7 +433,7 @@ async fn partial_capacity_advances_resume_cursor_only_through_queued_rows() {
             ReportTaskDone {
                 key,
                 progressed: false,
-                settled_fallback: 0,
+                drained_fallback: 0,
             }
         });
     }
@@ -568,25 +567,35 @@ async fn fallback_completion_never_drops_or_overtakes_held_acceptance() {
         "TurnFinished must never be sent ahead of held TurnAccepted"
     );
 
-    // Step 3: TurnAccepted delivery fails in outage and exits; fallback retains TurnFinished.
+    // Step 3: TurnAccepted delivery fails in outage; TurnFinished is persisted durably when SQLite
+    // is healthy, or retained in fallback while unavailable, and NEVER overtakes TurnAccepted!
     release_outage.send(()).unwrap();
     let failed = driver.report_tasks.join_next().await.unwrap().unwrap();
     assert!(!failed.progressed);
-    assert_eq!(failed.settled_fallback, 0);
+    assert_eq!(failed.drained_fallback, 0);
     driver.finish_report_task(failed, &outage_rep);
     assert_eq!(
         driver.fallback_outcomes.get(&key),
         Some(&vec![ScheduleRunOutcome::TurnFinished {}])
     );
 
-    // Step 4: Link recovers; resume_unacknowledged delivers TurnAccepted FIRST, then TurnFinished!
+    // Step 3b: On a subsequent pass while the link is STILL offline (outage_rep), TurnFinished
+    // persists durably to SQLite and drains out of volatile fallback_outcomes without tight-looping!
+    driver.resume_unacknowledged(&outage_rep).await;
+    let persisted = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert!(!persisted.progressed);
+    assert_eq!(persisted.drained_fallback, 1);
+    driver.finish_report_task(persisted, &outage_rep);
+    assert!(!driver.fallback_outcomes.contains_key(&key));
+
+    // Step 4: Link recovers (even across a fresh reopened driver); delivers TurnAccepted then TurnFinished!
+    let mut reopened = reopened_driver(&path, executor(), clock.clone()).await;
     let (restored, mut received) = wire(None);
     let restored_rep = fixed_reporter(restored);
-    driver.resume_unacknowledged(&restored_rep).await;
-    let recovered = driver.report_tasks.join_next().await.unwrap().unwrap();
+    reopened.resume_unacknowledged(&restored_rep).await;
+    let recovered = reopened.report_tasks.join_next().await.unwrap().unwrap();
     assert!(recovered.progressed);
-    assert_eq!(recovered.settled_fallback, 1);
-    driver.finish_report_task(recovered, &restored_rep);
+    reopened.finish_report_task(recovered, &restored_rep);
     assert_eq!(
         received.try_recv().unwrap(),
         ScheduleRunOutcome::TurnAccepted {
@@ -597,9 +606,8 @@ async fn fallback_completion_never_drops_or_overtakes_held_acceptance() {
         received.try_recv().unwrap(),
         ScheduleRunOutcome::TurnFinished {}
     );
-    assert!(!driver.fallback_outcomes.contains_key(&key));
     assert!(
-        driver
+        reopened
             .attempt_store
             .unacknowledged(10, None)
             .await
@@ -607,4 +615,45 @@ async fn fallback_completion_never_drops_or_overtakes_held_acceptance() {
             .items
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn full_fallback_queue_shares_capacity_with_healthy_persisted_reports() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(MACHINE_LOCAL_DATABASE);
+    let healthy = scheduled_start(95);
+    let clock = Arc::new(router_clock::ManualClock::new(healthy.due_at));
+    seed_accepted(&path, &healthy, healthy.due_at).await;
+    let mut driver = reopened_driver(&path, executor(), clock.clone()).await;
+    // Fill 32 volatile fallback entries ahead of the healthy persisted report.
+    for ordinal in 0..MAX_REPORT_TASKS {
+        let blocked = scheduled_start(300 + u16::try_from(ordinal).unwrap());
+        driver.fallback_outcomes.insert(
+            (blocked.run_id, blocked.attempt),
+            vec![ScheduleRunOutcome::TurnFinished {}],
+        );
+    }
+    let healthy_id = healthy.run_id.clone();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let make_reporter = move |run_id: ScheduleRunId, _| -> Arc<dyn OutboundDelivery> {
+        Arc::new(Wire {
+            arrived: tx.clone(),
+            hold_acceptance: tokio::sync::Mutex::new(None),
+            acknowledge: run_id == healthy_id,
+        })
+    };
+    driver.resume_unacknowledged(&make_reporter).await;
+    let mut delivered_healthy = false;
+    while let Some(joined) = driver.report_tasks.join_next().await {
+        let done = joined.unwrap();
+        if done.key.0 == healthy.run_id && done.progressed {
+            delivered_healthy = true;
+        }
+        driver.finish_report_task(done, &make_reporter);
+    }
+    assert!(
+        delivered_healthy,
+        "healthy persisted report must not be starved by 32 fallback entries"
+    );
+    assert!(rx.try_recv().is_ok());
 }

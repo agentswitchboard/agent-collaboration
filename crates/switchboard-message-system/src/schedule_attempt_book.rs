@@ -30,7 +30,8 @@ pub trait ScheduleAttemptStorePort: Send + Sync {
 
     fn record<'call>(
         &'call self,
-        start: &'call StartScheduleRun,
+        run_id: &'call ScheduleRunId,
+        attempt: StartAttempt,
         outcome: &'call ScheduleRunOutcome,
         now: Timestamp,
     ) -> BoxFuture<'call, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>>;
@@ -87,14 +88,15 @@ impl ScheduleAttemptStorePort for Mutex<ScheduleAttemptStore> {
 
     fn record<'call>(
         &'call self,
-        start: &'call StartScheduleRun,
+        run_id: &'call ScheduleRunId,
+        attempt: StartAttempt,
         outcome: &'call ScheduleRunOutcome,
         now: Timestamp,
     ) -> BoxFuture<'call, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
         Box::pin(async move {
             self.lock()
                 .await
-                .record_outcome(&start.run_id, start.attempt, outcome, now)
+                .record_outcome(run_id, attempt, outcome, now)
                 .await
         })
     }

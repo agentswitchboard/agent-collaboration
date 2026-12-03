@@ -533,7 +533,8 @@ async fn failed_ack_write_does_not_report_progress() {
         }
         fn record<'call>(
             &'call self,
-            _: &'call StartScheduleRun,
+            _: &'call ScheduleRunId,
+            _: StartAttempt,
             _: &'call ScheduleRunOutcome,
             _: Timestamp,
         ) -> BoxFuture<'call, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
