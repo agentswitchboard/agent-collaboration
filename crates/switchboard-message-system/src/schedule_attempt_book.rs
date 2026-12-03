@@ -16,10 +16,13 @@ use switchboard_machine_core_store::{
 use tokio::sync::{Mutex, watch};
 
 pub(crate) const MAX_RUNNING_ATTEMPTS: usize = 8;
-/// Bounds mutex wait on StartScheduleRun admission so mutex wait (2s) plus SQLite busy_timeout
-/// (1s) stays strictly below Central's 5-second StartScheduleRun reply deadline.
+/// Bounds local mutex wait on StartScheduleRun admission using the advisory `reply_budget_ms`
+/// hint (minus `SQLITE_BUSY_MARGIN`) when present, capped at 2 seconds. Because wire backpressure
+/// or network transit can still elapse after Central encodes the frame, this bound is advisory;
+/// Central's `AnswerLost` same-attempt recovery and `ScheduleAttemptStore` idempotency keep late
+/// admission safe without duplicate execution.
 pub(crate) const ADMIT_LOCK_BUDGET: Duration = Duration::from_secs(2);
-/// Room reserved for SQLite busy_timeout (1s) so admission cannot outlive Central's timer.
+/// Room reserved for SQLite busy_timeout (1s) when pacing local mutex wait from `reply_budget_ms`.
 pub(crate) const SQLITE_BUSY_MARGIN: Duration = Duration::from_secs(1);
 
 pub(crate) fn lock_budget_for(start: &StartScheduleRun) -> Option<Duration> {

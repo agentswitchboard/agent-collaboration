@@ -217,8 +217,11 @@ pub struct StartScheduleRun {
     pub frozen_instruction: PostText,
     pub run_timeout_seconds: RunTimeoutSeconds,
     pub open_if_unloaded: OpensUnloadedSession,
-    /// Remaining Central reply budget in milliseconds, stamped right before writing the frame on
-    /// the link so the Mac bounds admission without relying on cross-machine UTC clock sync.
+    /// Advisory remaining Central reply budget in milliseconds, stamped right before the first
+    /// socket write poll so the Mac can pace local admission without cross-machine UTC clock sync.
+    /// Socket backpressure and network flight delay can still consume time after encoding; Central
+    /// treats any reply timeout as `AnswerLost` and preserves same-attempt recovery so late Mac
+    /// admission settles safely without duplicate execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_budget_ms: Option<u32>,
 }

@@ -2,7 +2,13 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Delivers schedule run outcomes to Central and classifies settled vs deferred replies.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use central_link_protocol::{
     LinkCallRefusal, MacCall, MacCallReply,
@@ -99,6 +105,10 @@ pub(crate) async fn validate_start(
     Ok((start, MacCallReply::StartScheduleRun(receipt)))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "observer coordinates execution, clock, channels, invocation flag, and timeout"
+)]
 pub(crate) async fn observe_attempt(
     executor: &dyn ScheduleRunExecutionPort,
     start: StartScheduleRun,
@@ -107,6 +117,7 @@ pub(crate) async fn observe_attempt(
     accepted: watch::Sender<Option<ClockInstant>>,
     mut deadline: watch::Receiver<Option<ClockInstant>>,
     timeout: Duration,
+    invoked: Arc<AtomicBool>,
 ) {
     let reporter = ObservedReporter {
         pending,
@@ -114,6 +125,9 @@ pub(crate) async fn observe_attempt(
         accepted,
         timeout,
     };
+    // Mark invocation immediately before polling the provider so graceful shutdown only settles
+    // StartFailed(MacOffline) for claims it can prove never entered provider execution.
+    invoked.store(true, Ordering::SeqCst);
     // Dropping the observer releases the slot without cancelling the provider turn.
     tokio::select! {
         biased;

@@ -13,7 +13,10 @@ use futures_util::future::BoxFuture;
 use router_clock::RuntimeClock;
 use std::{
     collections::{BTreeMap, HashSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use switchboard_central_link::mac_call_lane::MacCallHandle;
@@ -93,7 +96,11 @@ async fn run_schedule_calls_with_reporter(
                 driver.drain_and_flush_on_stop().await;
                 return;
             }
-            Some(_) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {}
+            Some(joined) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {
+                if let Ok(key) = joined {
+                    driver.dispatched_handoffs.remove(&key);
+                }
+            }
             Some(_) = driver.persist_tasks.join_next(), if !driver.persist_tasks.is_empty() => {}
             Some(notice) = driver.persist_events_rx.recv() => {
                 driver.handle_persist_notice(notice, &make_reporter);
@@ -163,7 +170,8 @@ struct AttemptDriver {
     attempt_store: Arc<dyn ScheduleAttemptStorePort>,
     // Independently polled Tokio tasks prevent SQLite mutex self-deadlock and keep
     // at most one ordered delivery task active per (run_id, attempt).
-    jobs: JoinSet<()>,
+    jobs: JoinSet<ReportKey>,
+    dispatched_handoffs: BTreeMap<ReportKey, Arc<AtomicBool>>,
     admit_tasks: JoinSet<AdmittedCall>,
     persist_tasks: JoinSet<()>,
     persist_stop: watch::Sender<bool>,
@@ -194,6 +202,7 @@ impl AttemptDriver {
             clock,
             attempt_store,
             jobs: JoinSet::new(),
+            dispatched_handoffs: BTreeMap::new(),
             admit_tasks: JoinSet::new(),
             persist_tasks: JoinSet::new(),
             persist_stop,
@@ -341,11 +350,33 @@ impl AttemptDriver {
         }
     }
 
+    async fn record_unstarted_claim(&mut self, key: ReportKey) {
+        let failed = ScheduleRunOutcome::StartFailed {
+            reason: StartFailureReason::MacOffline,
+        };
+        if self
+            .attempt_store
+            .record(&key.0, key.1, &failed, self.clock.utc_now())
+            .await
+            .is_err()
+        {
+            let queue = self.fallback_outcomes.entry(key).or_default();
+            if !queue.contains(&failed) {
+                queue.push(failed);
+            }
+        }
+    }
+
     async fn drain_and_flush_on_stop(&mut self) {
         // Quiesce observers so their channels close, wake persist workers from retry backoff,
-        // and settle any already-committed admissions that never reached provider dispatch.
+        // and settle any committed claims proven never to have entered provider execution.
         self.jobs.abort_all();
         while self.jobs.join_next().await.is_some() {}
+        for (key, invoked) in std::mem::take(&mut self.dispatched_handoffs) {
+            if !invoked.load(Ordering::SeqCst) {
+                self.record_unstarted_claim(key).await;
+            }
+        }
         self.fallback_flush_tasks.abort_all();
         while self.fallback_flush_tasks.join_next().await.is_some() {}
         self.resume_scan_tasks.abort_all();
@@ -356,21 +387,8 @@ impl AttemptDriver {
             let Ok(admitted) = joined else { continue };
             (admitted.reply)(Err(LinkCallRefusal::CentralFault));
             if matches!(admitted.admission, Ok(StartAdmission::Execute)) {
-                let key = (admitted.start.run_id, admitted.start.attempt);
-                let failed = ScheduleRunOutcome::StartFailed {
-                    reason: StartFailureReason::MacOffline,
-                };
-                if self
-                    .attempt_store
-                    .record(&key.0, key.1, &failed, self.clock.utc_now())
-                    .await
-                    .is_err()
-                {
-                    let queue = self.fallback_outcomes.entry(key).or_default();
-                    if !queue.contains(&failed) {
-                        queue.push(failed);
-                    }
-                }
+                self.record_unstarted_claim((admitted.start.run_id, admitted.start.attempt))
+                    .await;
             }
         }
         self.persist_stop.send_replace(true);
@@ -566,6 +584,10 @@ impl AttemptDriver {
                 let executor = self.executor.clone();
                 let clock = self.clock.clone();
                 let execution = start.clone();
+                let invoked = Arc::new(AtomicBool::new(false));
+                self.dispatched_handoffs
+                    .insert(key.clone(), Arc::clone(&invoked));
+                let job_key = key;
                 self.jobs.spawn(async move {
                     observe_attempt(
                         executor.as_ref(),
@@ -575,8 +597,10 @@ impl AttemptDriver {
                         accepted,
                         deadline,
                         timeout,
+                        invoked,
                     )
                     .await;
+                    job_key
                 });
                 let persist_store = self.attempt_store.clone();
                 let persist_clock = self.clock.clone();

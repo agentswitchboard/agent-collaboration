@@ -758,3 +758,82 @@ async fn delayed_outbound_frame_respects_remaining_reply_budget() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn graceful_stop_records_start_failed_for_queued_but_uninvoked_observer() {
+    use std::sync::atomic::AtomicUsize;
+
+    use switchboard_machine_core_store::ScheduleAttemptClaim;
+
+    struct CountingExecutor(AtomicUsize);
+    impl ScheduleRunExecutionPort for CountingExecutor {
+        fn execute<'run>(
+            &'run self,
+            _start: StartScheduleRun,
+            _reporter: &'run dyn ScheduleRunReporter,
+        ) -> ScheduleRunFuture<'run> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(MACHINE_LOCAL_DATABASE);
+    let uninvoked = scheduled_start(409);
+    let invoked = scheduled_start(410);
+    let clock = Arc::new(ManualClock::new(uninvoked.due_at));
+    let mut raw = ScheduleAttemptStore::open(&path).await.unwrap();
+    assert_eq!(
+        raw.admit_and_claim(&uninvoked.run_id, uninvoked.attempt, uninvoked.due_at)
+            .await
+            .unwrap(),
+        ScheduleAttemptClaim::Execute
+    );
+    assert_eq!(
+        raw.admit_and_claim(&invoked.run_id, invoked.attempt, invoked.due_at)
+            .await
+            .unwrap(),
+        ScheduleAttemptClaim::Execute
+    );
+    let executor = Arc::new(CountingExecutor(AtomicUsize::new(0)));
+    let mut driver = AttemptDriver::new(executor.clone(), clock.clone(), Arc::new(Mutex::new(raw)));
+
+    // Dispatch `invoked` and yield so its observer enters executor.execute(...) before stop.
+    driver.dispatch(invoked.clone(), StartAdmission::Execute, &|_, _| {
+        Arc::new(DiscardDelivery)
+    });
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(executor.0.load(Ordering::SeqCst), 1);
+
+    // Dispatch `uninvoked` and immediately stop WITHOUT yielding so its observer never runs.
+    driver.dispatch(uninvoked.clone(), StartAdmission::Execute, &|_, _| {
+        Arc::new(DiscardDelivery)
+    });
+    driver.drain_and_flush_on_stop().await;
+    assert_eq!(executor.0.load(Ordering::SeqCst), 1);
+
+    // `uninvoked` must have StartFailed(MacOffline) persisted (never stranded empty), while
+    // `invoked` must NOT falsely get StartFailed because provider execution already began.
+    let mut reopened = ScheduleAttemptStore::open(&path).await.unwrap();
+    let settled = reopened
+        .pending_for(&uninvoked.run_id, uninvoked.attempt)
+        .await
+        .unwrap()
+        .expect("queued-but-uninvoked observer must record StartFailed(MacOffline) on stop");
+    assert_eq!(
+        settled.outcomes,
+        vec![ScheduleRunOutcome::StartFailed {
+            reason: workspace_model::s4b_schedule_wire::StartFailureReason::MacOffline,
+        }]
+    );
+    assert!(
+        reopened
+            .pending_for(&invoked.run_id, invoked.attempt)
+            .await
+            .unwrap()
+            .is_none(),
+        "already-invoked observer must never falsely record StartFailed(MacOffline)"
+    );
+}
