@@ -179,13 +179,13 @@ async fn mac_work_port_reaches_register_crash_recovery_end_and_ended_since() {
     };
     let attachment = ProviderRegistrationAttachment {
         machine_id: enrollment.machine_id.clone(),
-        enrollment_id: enrollment.enrollment_id.clone(),
-        organization_id: enrollment.organization_id.clone(),
+        enrollment_id: enrollment.enrollment_id.as_str().parse().unwrap(),
+        organization_id: enrollment.organization_id.as_str().parse().unwrap(),
         workspace_id: stack.workspace.clone(),
     };
     let launch = ProviderRegistrationLaunch {
-        agent_program: request.agent_program.clone(),
-        session_kind: request.session_kind.clone(),
+        agent_program: switchboard_session_store::StoredHarness::Claude,
+        session_kind: switchboard_session_store::StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,
     };
     let mut store = ProviderOperationStore::open(&stack.session_database)
@@ -231,8 +231,14 @@ async fn mac_work_port_reaches_register_crash_recovery_end_and_ended_since() {
     let recovered = stack
         .register(RegisterFleetSession {
             workspace_id: Some(reopened_attachment.workspace_id),
-            agent_program: reopened_launch.agent_program,
-            session_kind: reopened_launch.session_kind,
+            agent_program: serde_json::from_value(
+                serde_json::to_value(reopened_launch.agent_program).unwrap(),
+            )
+            .unwrap(),
+            session_kind: serde_json::from_value(
+                serde_json::to_value(reopened_launch.session_kind).unwrap(),
+            )
+            .unwrap(),
             mode: RegisterMode::CrashRecovery {},
             ..request.clone()
         })
@@ -353,7 +359,8 @@ async fn mac_work_port_reaches_register_crash_recovery_end_and_ended_since() {
     assert_eq!(item.settlement, settlement);
     let ending = ProviderSessionEnding::Settled {
         central_session_id: item.central_session_id.clone(),
-        settlement: item.settlement.clone(),
+        settlement: serde_json::from_value(serde_json::to_value(&item.settlement).unwrap())
+            .unwrap(),
     };
     assert!(
         store

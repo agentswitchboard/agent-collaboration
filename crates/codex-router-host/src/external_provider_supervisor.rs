@@ -36,8 +36,8 @@ mod provider_owner_prompt;
 pub(crate) use provider_owner_prompt::{SessionQueuePlan, WarmRun};
 mod provider_prompt_contents;
 pub use provider_prompt_contents::{PromptBusyPolicy, ProviderPromptContentsRequest};
+mod central_registration_composition;
 mod provider_conversation_backend;
-mod provider_conversation_start;
 mod provider_create_result;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use provider_create_result::provider_create_failure;
@@ -117,7 +117,7 @@ struct SupervisorInner {
     store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn router_clock::RuntimeClock>,
     central_start_admission:
-        std::sync::OnceLock<crate::provider_session_registration::ProviderSessionRegistration>,
+        std::sync::OnceLock<switchboard_session_registration::ProviderSessionRegistration>,
     central_registration_stop: CancellationToken,
     session_token_at_creation: Arc<dyn SessionTokenAtCreation>,
     live_operations: Arc<StdMutex<LiveOperations>>,

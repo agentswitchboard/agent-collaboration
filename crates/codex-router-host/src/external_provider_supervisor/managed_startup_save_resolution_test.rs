@@ -1,0 +1,293 @@
+//! Drive startup key custody and ambiguous save receipts through the real Host and Central.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use codex_router_secret_store::data_key_custody::{
+    KeychainAccess, KeychainAccessError, KeychainDataKeyCustody,
+};
+use collaboration_central_conformance::session_link_scenarios::{
+    SESSION_WORKSPACE, session_records,
+};
+use collaboration_central_tokio::test_support::start_session_link_fixture;
+use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess, SessionRef};
+use router_clock::{ManualClock, RuntimeClock};
+use switchboard_message_system::{
+    CloseReport,
+    test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
+};
+use switchboard_session_store::{
+    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
+    ProviderRegistrationLaunch, ProviderRegistrationState, ProviderSessionEnding,
+    ProviderSessionRecord, StoredHarness, StoredSessionKind,
+};
+
+use super::{EnrolledFixtureKey, HostConversationFixture, start_register_wire_tap};
+
+#[derive(Clone, Copy)]
+enum SaveFault {
+    ReceiptLostAfterCommit,
+    WriteFailedBeforeCommit,
+}
+
+#[tokio::test]
+async fn startup_retries_key_load_and_reopens_an_indeterminate_committed_save() {
+    exercise_startup_save(SaveFault::ReceiptLostAfterCommit).await;
+}
+
+#[tokio::test]
+async fn startup_reopens_an_indeterminate_failed_save_and_ends_the_known_address() {
+    exercise_startup_save(SaveFault::WriteFailedBeforeCommit).await;
+}
+
+async fn exercise_startup_save(save_fault: SaveFault) {
+    let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
+    let central = start_session_link_fixture(clock.clone()).await.unwrap();
+    let central_ref = &central;
+    let enrolled = EnrolledFixtureMac::enroll(
+        central.root_path(),
+        "startup-save-resolution",
+        clock.clone(),
+        central.organization_id.as_str().parse().unwrap(),
+        |machine| async move {
+            let (enrollment, token) = central_ref
+                .grant_machine(machine.as_str(), "019f0000-0000-7000-8000-00000000cf69")
+                .await
+                .unwrap();
+            (
+                enrollment.parse().unwrap(),
+                switchboard_machine_enrollment::SecretValue::new(token).unwrap(),
+            )
+        },
+    )
+    .await;
+    central
+        .allow_session_workspace(enrolled.address.machine_id.as_str())
+        .await
+        .unwrap();
+    let (address, wire) = start_register_wire_tap(
+        central
+            .url(central.organization_id.as_str())
+            .replacen("http://", "ws://", 1),
+        central.organization_id.as_str(),
+        None,
+    )
+    .await;
+    let mac = enrolled
+        .start(
+            address,
+            clock.clone(),
+            Arc::new(KnownRecipient(enrolled.address.session_id.clone())),
+            None,
+        )
+        .await;
+    let link = mac.system.central_calls().registered_link().unwrap();
+    let enrollment = link.enrollment();
+    let host_root = tempfile::tempdir().unwrap();
+    let database = host_root.path().join("provider.sqlite");
+    let mut endpoint = crate::external_provider_supervisor::tests::binding().endpoint;
+    endpoint.endpoint_id = "claude-local".to_owned().try_into().unwrap();
+    let target = SessionRef {
+        endpoint,
+        session_id: "startup-save-resolution".to_owned().try_into().unwrap(),
+    };
+    let actor: ProviderIdentity =
+        serde_json::from_value(serde_json::json!({"humanId":"prior-admitted-operator"})).unwrap();
+    let mut previous_host = ProviderOperationStore::open(&database).await.unwrap();
+    previous_host
+        .record_provider_launch(
+            &ProviderSessionRecord {
+                target: target.clone(),
+                working_directory: host_root.path().display().to_string().try_into().unwrap(),
+                requested_policy: ProviderRequestedPolicy {
+                    access: RouterAccess::WriteRestricted,
+                },
+                created_by: actor.clone(),
+                approver: actor,
+                updated_at_ms: clock.utc_now().timestamp_millis(),
+                resume: Default::default(),
+            },
+            &ProviderRegistrationAttachment {
+                machine_id: enrollment.machine_id.clone(),
+                enrollment_id: enrollment.enrollment_id.as_str().parse().unwrap(),
+                organization_id: enrollment.organization_id.as_str().parse().unwrap(),
+                workspace_id: SESSION_WORKSPACE.parse().unwrap(),
+            },
+            &ProviderRegistrationLaunch {
+                agent_program: StoredHarness::Claude,
+                session_kind: StoredSessionKind::Ordinary {},
+                creator: ProviderRegistrationCreator::RouterOperator,
+            },
+        )
+        .await
+        .unwrap();
+    previous_host.close().await.unwrap();
+
+    let keychain = Arc::new(TemporarilyUnavailableKey::default());
+    let custody =
+        KeychainDataKeyCustody::with_keychain(enrolled.root().join("secrets"), keychain.clone());
+    let host =
+        HostConversationFixture::start(host_root.path(), &mac.system, clock.clone(), custody).await;
+    {
+        let mut store = host.store.lock().await;
+        store.fail_next_registration_reopen_for_test();
+        match save_fault {
+            SaveFault::ReceiptLostAfterCommit => store.lose_next_registration_receipt_for_test(),
+            SaveFault::WriteFailedBeforeCommit => store.fail_next_registration_save_for_test(),
+        }
+    }
+    let central_host = central
+        .host
+        .central(&central.organization_id)
+        .await
+        .unwrap();
+    let central_store = central_host.runtime().statement_host();
+    let sweep = Duration::from_secs(30);
+    host.supervisor
+        .start_central_registration_reconciliation(mac.system.status())
+        .await;
+    clock
+        .not_due_check_now(clock.monotonic_now().after(sweep))
+        .await;
+    assert_eq!(keychain.reads.load(Ordering::Relaxed), 1);
+    assert!(
+        central_store
+            .read(session_records())
+            .await
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    {
+        let mut store = host.store.lock().await;
+        assert!(matches!(
+            store.provider_registration_state(&target).await.unwrap(),
+            Some(ProviderRegistrationState::Launched { .. })
+        ));
+        assert!(store.session_record(&target).await.unwrap().is_none());
+        assert_eq!(store.registration_reopens_for_test(), 0);
+    }
+
+    clock.advance(sweep).unwrap();
+    clock
+        .not_due_check_now(clock.monotonic_now().after(sweep))
+        .await;
+    {
+        let mut store = host.store.lock().await;
+        let state = store.provider_registration_state(&target).await.unwrap();
+        match save_fault {
+            SaveFault::ReceiptLostAfterCommit => assert!(matches!(
+                state,
+                Some(ProviderRegistrationState::Registered { .. })
+            )),
+            SaveFault::WriteFailedBeforeCommit => assert!(matches!(
+                state,
+                Some(ProviderRegistrationState::Launched { .. })
+            )),
+        }
+        assert_eq!(
+            store.registration_reopens_for_test(),
+            1,
+            "the first receipt check was indeterminate"
+        );
+    }
+    let central_rows = central_store.read(session_records()).await.unwrap().rows;
+    assert_eq!(central_rows.len(), 1);
+    assert_eq!(
+        central_rows[0][1],
+        central_storage::SqlValue::Text("active".to_owned())
+    );
+
+    clock.advance(sweep).unwrap();
+    clock
+        .not_due_check_now(clock.monotonic_now().after(sweep))
+        .await;
+    let mut store = host.store.lock().await;
+    assert_eq!(
+        store.registration_reopens_for_test(),
+        2,
+        "the startup duty must re-read the row"
+    );
+    let state = store.provider_registration_state(&target).await.unwrap();
+    let (central_id, central_state, expected_ends) = match save_fault {
+        SaveFault::ReceiptLostAfterCommit => {
+            let Some(ProviderRegistrationState::Registered { binding, .. }) = state else {
+                panic!("the committed binding must survive the receipt failure");
+            };
+            (binding.central_session_id, "active", 0)
+        }
+        SaveFault::WriteFailedBeforeCommit => {
+            let Some(ProviderRegistrationState::Ended {
+                ending:
+                    ProviderSessionEnding::Settled {
+                        central_session_id, ..
+                    },
+                ..
+            }) = state
+            else {
+                panic!("the launched row must settle through End");
+            };
+            assert!(store.session_record(&target).await.unwrap().is_none());
+            (central_session_id, "ended", 1)
+        }
+    };
+    drop(store);
+    let rows = central_store.read(session_records()).await.unwrap().rows;
+    assert_eq!(
+        rows,
+        vec![vec![
+            central_storage::SqlValue::Text(central_id.to_string()),
+            central_storage::SqlValue::Text(central_state.to_owned()),
+            central_storage::SqlValue::Text(String::from(target.session_id)),
+        ]]
+    );
+    assert!(
+        !host_root.path().join("provider.json").exists(),
+        "startup must not send session/new"
+    );
+    host.supervisor.shutdown().await.unwrap();
+    assert_eq!(mac.system.close().await, CloseReport::Closed);
+    let frames = wire.await.unwrap();
+    assert_eq!(
+        (
+            frames.register_session,
+            frames.initial_registers,
+            frames.end_session
+        ),
+        (1, 0, expected_ends)
+    );
+    central.close().await.unwrap();
+}
+
+#[derive(Default)]
+struct TemporarilyUnavailableKey {
+    reads: AtomicUsize,
+}
+
+impl KeychainAccess for TemporarilyUnavailableKey {
+    fn read_secret(
+        &self,
+        service: &str,
+        account: &str,
+    ) -> Result<Option<Vec<u8>>, KeychainAccessError> {
+        if self.reads.fetch_add(1, Ordering::Relaxed) == 0 {
+            Err(KeychainAccessError::Unavailable)
+        } else {
+            EnrolledFixtureKey.read_secret(service, account)
+        }
+    }
+
+    fn add_secret(
+        &self,
+        service: &str,
+        account: &str,
+        secret: &[u8],
+    ) -> Result<(), KeychainAccessError> {
+        EnrolledFixtureKey.add_secret(service, account, secret)
+    }
+}

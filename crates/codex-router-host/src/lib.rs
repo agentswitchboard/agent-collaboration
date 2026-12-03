@@ -32,7 +32,6 @@ mod provider_acp_restore_seam_tests;
 mod provider_acp_route_claim;
 mod provider_queue_operation_registry;
 mod provider_session_command_port;
-mod provider_session_registration;
 mod provider_session_scratch;
 mod provider_session_setup;
 #[cfg(any(test, feature = "test-support"))]

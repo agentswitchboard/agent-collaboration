@@ -297,6 +297,7 @@ fn fixture_metadata(
         ("host", "codex-router-host"),
         ("mcp", "collaboration-mcp"),
         ("session-store", "switchboard-session-store"),
+        ("session-registration", "switchboard-session-registration"),
         ("harness-contracts", "switchboard-harness-contracts"),
         ("harness-carrier", "switchboard-harness-shared-mechanics"),
         ("deciding-code", "provider-session-machines"),
@@ -402,6 +403,14 @@ fn harness_contracts_reject_workspace_dependencies() {
                     dependencies: Vec::new(),
                 },
                 CargoPackage {
+                    id: "session-registration".to_owned(),
+                    name: "switchboard-session-registration".to_owned(),
+                    manifest_path: PathBuf::from("/workspace/session-registration/Cargo.toml"),
+                    package_features: Default::default(),
+                    source: None,
+                    dependencies: Vec::new(),
+                },
+                CargoPackage {
                     id: "harness".to_owned(),
                     name: contract.to_owned(),
                     manifest_path: PathBuf::from("/workspace/harness/Cargo.toml"),
@@ -437,6 +446,7 @@ fn harness_contracts_reject_workspace_dependencies() {
             workspace_members: [
                 "store",
                 "events",
+                "session-registration",
                 "harness",
                 "deciding-code",
                 "harness-carrier",
@@ -653,6 +663,26 @@ fn session_owner_packages_reject_unlisted_workspace_edges() {
 }
 
 #[test]
+fn session_registration_wires_host_to_the_existing_storage_owner() {
+    for (source, destination) in [
+        ("host", "session-registration"),
+        ("session-registration", "session-store"),
+        ("session-store", "workspace-ids"),
+    ] {
+        let approved = fixture_graph(source, destination, vec![Some(DependencyKind::Normal)]);
+        assert!(approved.check_policy().is_ok());
+        assert!(workspace_boundaries::check_boundaries(&approved).is_ok());
+    }
+    let upward = fixture_graph(
+        "session-registration",
+        "host",
+        vec![Some(DependencyKind::Normal)],
+    );
+    assert!(upward.check_policy().is_err());
+    assert!(workspace_boundaries::check_boundaries(&upward).is_err());
+}
+
+#[test]
 fn session_owner_policy_covers_inactive_optional_declarations() {
     for (kind, expected) in [
         (
@@ -699,6 +729,11 @@ fn session_owner_policy_covers_inactive_optional_declarations() {
                     "manifest_path": "/workspace/events/Cargo.toml"
                 },
                 {
+                    "id": "session-registration",
+                    "name": "switchboard-session-registration",
+                    "manifest_path": "/workspace/session-registration/Cargo.toml"
+                },
+                {
                     "id": "harness",
                     "name": "switchboard-harness-contracts",
                     "manifest_path": "/workspace/harness/Cargo.toml"
@@ -714,7 +749,7 @@ fn session_owner_policy_covers_inactive_optional_declarations() {
                     "manifest_path": "/workspace/clock/Cargo.toml"
                 }
             ],
-            "workspace_members": ["store", "events", "harness", "harness-carrier", "clock"],
+            "workspace_members": ["store", "events", "session-registration", "harness", "harness-carrier", "clock"],
             "resolve": {"nodes": [{"id": "store", "deps": resolved}]}
         }))
         .expect("default-feature Cargo metadata with the optional dependency inactive");

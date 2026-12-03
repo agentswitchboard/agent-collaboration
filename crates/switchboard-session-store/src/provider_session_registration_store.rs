@@ -14,6 +14,25 @@ impl ProviderOperationStore {
     pub fn lose_next_registration_receipt_for_test(&mut self) {
         self.registration_receipt_fault = true;
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_registration_save_for_test(&mut self) {
+        self.registration_save_fault = true;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_registration_reopen_for_test(&mut self) {
+        self.registration_reopen_fault
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn registration_reopens_for_test(&self) -> usize {
+        self.registration_reopens
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn restrict_registered_reads(
         &mut self,
         current_enrollment: impl Fn(&SessionRef, &ProviderRegistrationAttachment) -> bool
@@ -139,6 +158,22 @@ impl ProviderOperationStore {
         &self,
         target: &SessionRef,
     ) -> Result<Option<ProviderRegistrationState>, ProviderOperationStoreError> {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            use std::sync::atomic::Ordering;
+
+            self.registration_reopens.fetch_add(1, Ordering::Relaxed);
+            if self
+                .registration_reopen_fault
+                .swap(false, Ordering::Relaxed)
+            {
+                return Err(ProviderOperationStoreError::Database(
+                    sqlx::Error::Protocol(
+                        "fixture could not reopen the registration row".to_owned(),
+                    ),
+                ));
+            }
+        }
         let options = SqliteConnectOptions::new()
             .filename(&self.database_path)
             .read_only(true);
@@ -180,6 +215,14 @@ impl ProviderOperationStore {
         binding: &ProviderSessionBinding,
         now_ms: i64,
     ) -> Result<(), ProviderOperationStoreError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if std::mem::take(&mut self.registration_save_fault) {
+            return Err(ProviderOperationStoreError::Database(
+                sqlx::Error::Protocol(
+                    "fixture refused the registration save before writing".to_owned(),
+                ),
+            ));
+        }
         if now_ms < 0 {
             return Err(ProviderOperationStoreError::InvalidRecord);
         }

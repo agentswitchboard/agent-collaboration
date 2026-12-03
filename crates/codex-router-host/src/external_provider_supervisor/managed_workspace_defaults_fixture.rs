@@ -1,10 +1,10 @@
 //! Local default selection refusals through the enrolled V16 Host fixture.
 
 use super::{HostConversationFixture, fixture_session_key_custody, router_default, start_request};
-use crate::provider_session_registration::RegistrationFailure;
 use router_clock::ManualClock;
 use serde_json::json;
 use std::{path::Path, sync::Arc};
+use switchboard_session_registration::RegistrationFailure;
 
 pub(super) async fn assert_unavailable_defaults(
     system: &switchboard_message_system::MessageSystem,
@@ -37,7 +37,7 @@ pub(super) async fn assert_unavailable_defaults(
             .central_start_admission
             .get()
             .unwrap()
-            .admit_exact_start(request, authority);
+            .admit_fixture_start(request, authority);
         match (settings.get("sessions"), answer) {
             (None, Err(RegistrationFailure::RouterDefaultWorkspaceMissing))
             | (Some(_), Err(RegistrationFailure::RouterDefaultWorkspaceInvalid)) => {}

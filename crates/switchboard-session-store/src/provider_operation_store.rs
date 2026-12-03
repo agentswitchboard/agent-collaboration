@@ -131,6 +131,12 @@ pub struct ProviderOperationStore {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) registration_receipt_fault: bool,
     #[cfg(any(test, feature = "test-support"))]
+    pub(crate) registration_save_fault: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) registration_reopen_fault: std::sync::atomic::AtomicBool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) registration_reopens: std::sync::atomic::AtomicUsize,
+    #[cfg(any(test, feature = "test-support"))]
     dispatch_mark_fault: Option<OperationId>,
     #[cfg(any(test, feature = "test-support"))]
     dispatch_mark_receipt_fault: Option<OperationId>,
@@ -204,6 +210,12 @@ impl ProviderOperationStore {
             terminal_write_fault: None,
             #[cfg(any(test, feature = "test-support"))]
             registration_receipt_fault: false,
+            #[cfg(any(test, feature = "test-support"))]
+            registration_save_fault: false,
+            #[cfg(any(test, feature = "test-support"))]
+            registration_reopen_fault: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            registration_reopens: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             dispatch_mark_fault: None,
             #[cfg(any(test, feature = "test-support"))]

@@ -42,19 +42,25 @@ impl ProvisionalPermissionRoutes {
     }
 
     pub(crate) fn is_provisional(&self, session: &str) -> bool {
-        self.0
+        let routes = self
+            .0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|(_, phase)| match phase {
-                ProvisionalPermissionPhase::AwaitingIdentity(offer) => offer.is_taken(),
-                ProvisionalPermissionPhase::Identified(provider_id) => provider_id == session,
-            })
-            .take(2)
-            .count()
-            == 1
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut identified = routes.iter().filter(|(_, phase)| {
+            matches!(phase, ProvisionalPermissionPhase::Identified(provider_id) if provider_id == session)
+        });
+        if identified.next().is_some() {
+            return identified.next().is_none();
+        }
+        routes.iter().filter(|(_, phase)| {
+            matches!(phase, ProvisionalPermissionPhase::AwaitingIdentity(offer) if offer.is_taken())
+        }).take(2).count() == 1
     }
 }
+
+#[cfg(test)]
+#[path = "owner_opening_instance_test.rs"]
+mod tests;
 
 impl ProvisionalPermissionRoute {
     pub(crate) fn identify(&self, provider_id: String) {

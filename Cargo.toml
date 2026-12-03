@@ -72,6 +72,7 @@ members = [
     "crates/switchboard-session-payloads",
     "crates/switchboard-session-calls",
     "crates/switchboard-session-store",
+    "crates/switchboard-session-registration",
     "crates/switchboard-machine-core-store",
     "crates/switchboard-message-custody",
     "crates/collaboration-protocol",
@@ -168,6 +169,7 @@ switchboard-machine-core-store = { path = "crates/switchboard-machine-core-store
 switchboard-message-custody = { path = "crates/switchboard-message-custody", version = "0.1.158" }
 switchboard-session-events = { path = "crates/switchboard-session-events", version = "0.1.158" }
 switchboard-session-store = { path = "crates/switchboard-session-store", version = "0.1.158" }
+switchboard-session-registration = { path = "crates/switchboard-session-registration", version = "0.1.179" }
 runtime-primitives = { version = "0.4.0", git = "https://github.com/agent-collaboration/agent-fleet-sync.git", rev = "b75d072c116afa46cfa82facd34db6317f380687", default-features = false }
 aes-gcm = { version = "=0.11.1", features = ["zeroize"] }
 apple-native-keyring-store = { version = "=1.0.2", default-features = false, features = ["keychain"] }

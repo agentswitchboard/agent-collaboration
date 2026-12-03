@@ -14,8 +14,8 @@ use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
 };
+use switchboard_session_registration::DefaultSessionWorkspace;
 use thiserror::Error;
-use workspace_ids::WorkspaceId;
 
 /// Name of the settings file at the Router root.
 pub const ROUTER_SETTINGS_FILE_NAME: &str = "settings.jsonc";
@@ -114,12 +114,12 @@ pub fn read_router_settings_section_json(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SessionSettingsSection {
-    default_workspace_id: Option<WorkspaceId>,
+    default_workspace_id: Option<DefaultSessionWorkspace>,
 }
 
 pub(crate) fn read_default_session_workspace(
     router_root: &Path,
-) -> Result<Option<WorkspaceId>, RouterSettingsError> {
+) -> Result<Option<DefaultSessionWorkspace>, RouterSettingsError> {
     Ok(read_router_settings_section::<SessionSettingsSection>(
         router_root,
         RouterSettingsSection::Sessions,

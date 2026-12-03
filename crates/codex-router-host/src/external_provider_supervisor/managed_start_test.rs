@@ -34,7 +34,7 @@ use super::tests::{
     HostConversationFixture, RegisterReplyHold, fixture_session_key_custody,
     start_register_wire_tap,
 };
-use crate::provider_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
+use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
 
 use super::permission_fixture::{
     assert_fixture_healthy, assert_no_retained_permission, assert_provisional_permission_refused,
@@ -130,7 +130,7 @@ async fn admitted_start_is_provisional_until_central_answer_and_close_keeps_regi
         .central_start_admission
         .get()
         .unwrap()
-        .admit_exact_start(
+        .admit_fixture_start(
             request.clone(),
             ProviderStartAuthority::Operator {
                 workspace: OperatorWorkspaceSelection::Named(selected),
@@ -414,8 +414,8 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
         serde_json::from_value(serde_json::json!({"humanId":"prior-admitted-operator"})).unwrap();
     let attachment = ProviderRegistrationAttachment {
         machine_id: enrollment.machine_id.clone(),
-        enrollment_id: enrollment.enrollment_id.clone(),
-        organization_id: enrollment.organization_id.clone(),
+        enrollment_id: enrollment.enrollment_id.as_str().parse().unwrap(),
+        organization_id: enrollment.organization_id.as_str().parse().unwrap(),
         workspace_id: workspace.clone(),
     };
     let mut before_restart = ProviderOperationStore::open(&database).await.unwrap();
@@ -439,8 +439,8 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
             },
             &attachment,
             &ProviderRegistrationLaunch {
-                agent_program: HarnessKind::Claude,
-                session_kind: SessionKind::Ordinary {},
+                agent_program: switchboard_session_store::StoredHarness::Claude,
+                session_kind: switchboard_session_store::StoredSessionKind::Ordinary {},
                 creator: ProviderRegistrationCreator::RouterOperator,
             },
         )
@@ -553,7 +553,8 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
                 ending,
                 ProviderSessionEnding::Settled {
                     central_session_id,
-                    settlement
+                    settlement: serde_json::from_value(serde_json::to_value(settlement).unwrap())
+                        .unwrap(),
                 }
             );
             break;

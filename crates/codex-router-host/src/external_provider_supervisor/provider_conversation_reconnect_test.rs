@@ -15,18 +15,18 @@ use collaboration_protocol::{
     ProviderOperationStage, ProviderRequestedPolicy, ProviderRequestedSettings, RouterAccess,
     SessionRef,
 };
-use fleet_identity_protocol::{
-    EndSessionTarget, EndedSessionCause, RouterEndCause, SessionSettlement,
-};
+use fleet_identity_protocol::{EndSessionTarget, RouterEndCause};
 use router_clock::{ManualClock, RuntimeClock};
 use switchboard_machine_enrollment::SecretValue;
 use switchboard_message_system::{
     CloseReport, MessageSystemStatus,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
 };
-use switchboard_session_store::{ProviderRegistrationState, ProviderSessionEnding};
+use switchboard_session_store::{
+    ProviderRegistrationState, ProviderSessionEnding, StoredEndCause, StoredSessionSettlement,
+};
 
-use crate::provider_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
+use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
 
 use super::super::permission_fixture::{
     assert_fixture_healthy, assert_no_retained_permission, assert_provisional_permission_refused,
@@ -185,7 +185,7 @@ async fn lost_initial_register_reply_retires_its_carrier_and_ends_on_the_replace
         assert!(
             matches!(store.provider_registration_state(&target).await.unwrap(),
             Some(ProviderRegistrationState::Ended { ending: ProviderSessionEnding::Settled {
-                central_session_id, settlement: SessionSettlement::Ended { cause: EndedSessionCause::GivenUp {}, .. },
+                central_session_id, settlement: StoredSessionSettlement::Ended { cause: StoredEndCause::GivenUp {}, .. },
             }, .. }) if central_session_id == committed.central_id)
         );
         assert!(store.session_record(&target).await.unwrap().is_none());
@@ -467,7 +467,7 @@ async fn start_admitted_fixture(host: &HostConversationFixture, root: &Path) -> 
         .central_start_admission
         .get()
         .unwrap()
-        .admit_exact_start(
+        .admit_fixture_start(
             request,
             ProviderStartAuthority::Operator {
                 workspace: OperatorWorkspaceSelection::Named(SESSION_WORKSPACE.parse().unwrap()),

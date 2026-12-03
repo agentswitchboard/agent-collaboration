@@ -18,6 +18,14 @@ mod sealed {
     pub trait Work {}
 }
 
+/// The authority attached to the lease used by a registered Mac socket.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkLinkEnrollment {
+    pub machine_id: workspace_ids::MachineId,
+    pub organization_id: fleet_identity_protocol::OrganizationId,
+    pub enrollment_id: fleet_identity_protocol::EnrollmentId,
+}
+
 /// A registered RPC that the Mac's work lane can start.
 ///
 /// ```compile_fail,E0277

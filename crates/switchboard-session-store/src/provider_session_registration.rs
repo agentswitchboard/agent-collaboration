@@ -3,19 +3,24 @@
 
 use crate::ProviderOperationStoreError;
 use collaboration_protocol::{ProviderKind, SessionRef};
-use fleet_identity_protocol::{
-    EnrollmentId, HarnessKind, OrganizationId, SessionKind, SessionSettlement,
-};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fmt;
 use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
+
+#[path = "provider_registration_facts.rs"]
+mod facts;
+
+pub use facts::{
+    RegistrationEnrollmentId, RegistrationOrganizationId, StoredEndCause, StoredHarness,
+    StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderRegistrationAttachment {
     pub machine_id: MachineId,
-    pub organization_id: OrganizationId,
-    pub enrollment_id: EnrollmentId,
+    pub organization_id: RegistrationOrganizationId,
+    pub enrollment_id: RegistrationEnrollmentId,
     pub workspace_id: WorkspaceId,
 }
 
@@ -36,8 +41,8 @@ pub enum ProviderRegistrationCreator {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderRegistrationLaunch {
-    pub agent_program: HarnessKind,
-    pub session_kind: SessionKind,
+    pub agent_program: StoredHarness,
+    pub session_kind: StoredSessionKind,
     pub creator: ProviderRegistrationCreator,
 }
 
@@ -86,7 +91,7 @@ pub enum ProviderSessionEnding {
     },
     Settled {
         central_session_id: CentralSessionId,
-        settlement: SessionSettlement,
+        settlement: StoredSessionSettlement,
     },
 }
 
@@ -213,8 +218,8 @@ impl ProviderRegistrationLaunch {
         let provider = ProviderKind::from_canonical_endpoint_id(&endpoint);
         if matches!(
             (&self.agent_program, provider),
-            (HarnessKind::Claude, Some(ProviderKind::ClaudeCode))
-                | (HarnessKind::Cursor, Some(ProviderKind::Cursor))
+            (StoredHarness::Claude, Some(ProviderKind::ClaudeCode))
+                | (StoredHarness::Cursor, Some(ProviderKind::Cursor))
         ) {
             Ok(())
         } else {

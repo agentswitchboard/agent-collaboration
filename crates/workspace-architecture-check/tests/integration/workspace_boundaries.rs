@@ -82,7 +82,12 @@ pub(super) const HARNESS_SHARED_MECHANICS: (&str, &[&str]) = (
 const HARNESS_LAYERS: [(&str, &[&str]); 2] = [HARNESS_CONTRACTS, HARNESS_SHARED_MECHANICS];
 pub(super) const SESSION_STORE: (&str, &[&str]) = (
     "switchboard-session-store",
-    &["collaboration-protocol", "sqlite-storage-maintenance"],
+    &[
+        "collaboration-protocol",
+        "sqlite-storage-maintenance",
+        // Registration rows persist canonical machine, Central session, and workspace IDs.
+        "workspace-ids",
+    ],
 );
 pub(super) const SESSION_EVENTS: (&str, &[&str]) = (
     "switchboard-session-events",
@@ -93,6 +98,19 @@ pub(super) const SESSION_EVENTS: (&str, &[&str]) = (
         "router-clock",
         "session-event-model",
         "switchboard-session-store",
+    ],
+);
+pub(super) const SESSION_REGISTRATION: (&str, &[&str]) = (
+    "switchboard-session-registration",
+    &[
+        "central-link-protocol",
+        "collaboration-protocol",
+        "codex-router-secret-store",
+        "fleet-identity-protocol",
+        "router-clock",
+        "switchboard-message-system",
+        "switchboard-session-store",
+        "workspace-ids",
     ],
 );
 pub(super) const TIMER_CRATES: [(&str, &[&str]); 3] = [
@@ -355,6 +373,7 @@ pub(super) fn check_boundaries(
     check_closed_workspace_edges(graph, DIRECTORY_LAYER.0, DIRECTORY_LAYER.1)?;
     check_closed_workspace_edges(graph, SESSION_STORE.0, SESSION_STORE.1)?;
     check_closed_workspace_edges(graph, SESSION_EVENTS.0, SESSION_EVENTS.1)?;
+    check_closed_workspace_edges(graph, SESSION_REGISTRATION.0, SESSION_REGISTRATION.1)?;
     check_harness_layers(graph)?;
     check_job_reachability(
         graph,
@@ -471,7 +490,7 @@ pub(super) fn check_declared_session_owner_edges(
         .iter()
         .filter(|package| metadata.workspace_members.contains(&package.id))
         .collect();
-    for (owner, allowed) in [SESSION_STORE, SESSION_EVENTS]
+    for (owner, allowed) in [SESSION_STORE, SESSION_EVENTS, SESSION_REGISTRATION]
         .into_iter()
         .chain(HARNESS_LAYERS)
     {

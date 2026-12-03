@@ -18,5 +18,7 @@ pub use provider_session_record::{ProviderSessionRecord, ProviderSessionResumeIn
 pub use provider_session_registration::{
     ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
     ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
+    RegistrationEnrollmentId, RegistrationOrganizationId, StoredEndCause, StoredHarness,
+    StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
 };
 pub use provider_store_error::ProviderOperationStoreError;

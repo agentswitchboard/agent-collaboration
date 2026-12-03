@@ -1,15 +1,18 @@
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess, SessionRef};
-use fleet_identity_protocol::{
-    EndedSessionCause, HarnessKind, SessionKind, SessionSettlement, SessionTime,
-};
 use serde_json::json;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
-use std::fs;
+use std::{
+    fs,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use switchboard_session_store::{
     ProviderOperationStore, ProviderOperationStoreError, ProviderRegistrationAttachment,
     ProviderRegistrationCreator, ProviderRegistrationLaunch, ProviderRegistrationState,
     ProviderSessionBinding, ProviderSessionEnding, ProviderSessionRecord,
     ProviderSessionResumeInputs,
+};
+use switchboard_session_store::{
+    StoredEndCause, StoredHarness, StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
 };
 
 type TestResult<Value = ()> = Result<Value, Box<dyn std::error::Error>>;
@@ -36,8 +39,56 @@ enum StoreAction {
     StaleSave,
 }
 
-#[hegel::test(test_cases = 50)]
-fn generated_store_histories_preserve_one_winner_and_terminal_visibility(case: hegel::TestCase) {
+const CAMPAIGN_CASES: u64 = 50;
+
+#[derive(Default)]
+struct StoreReachability {
+    histories: AtomicUsize,
+    collision: AtomicUsize,
+    stale_save: AtomicUsize,
+    save_after_end: AtomicUsize,
+    settle_launched: AtomicUsize,
+    settle_registered: AtomicUsize,
+    settle_again: AtomicUsize,
+    reopen_missing: AtomicUsize,
+    reopen_launched: AtomicUsize,
+    reopen_registered: AtomicUsize,
+    reopen_ended: AtomicUsize,
+}
+
+#[test]
+fn generated_store_histories_preserve_one_winner_and_terminal_visibility() {
+    let reach = StoreReachability::default();
+    hegel::Hegel::new(|case| check_store_history(case, &reach))
+        .settings(hegel::Settings::new().test_cases(CAMPAIGN_CASES))
+        .run();
+    let histories = reach.histories.load(Ordering::Relaxed);
+    assert!(histories as u64 >= CAMPAIGN_CASES);
+    for (label, counter) in [
+        ("launch collision", &reach.collision),
+        ("stale save on launched row", &reach.stale_save),
+        ("save after end", &reach.save_after_end),
+        ("settle launched row", &reach.settle_launched),
+        ("settle registered row", &reach.settle_registered),
+        ("settle ended row again", &reach.settle_again),
+        ("reopen with no row", &reach.reopen_missing),
+        ("reopen launched row", &reach.reopen_launched),
+        ("reopen registered row", &reach.reopen_registered),
+        ("reopen ended row", &reach.reopen_ended),
+    ] {
+        let hits = counter.load(Ordering::Relaxed);
+        println!(
+            "{label}: {hits} hits across {histories} completed histories (configured {CAMPAIGN_CASES})"
+        );
+        assert!(hits > 0, "campaign never reached {label}");
+    }
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "A failed fixture action aborts this generated history at the failing step."
+)]
+fn check_store_history(case: hegel::TestCase, reach: &StoreReachability) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -48,13 +99,13 @@ fn generated_store_histories_preserve_one_winner_and_terminal_visibility(case: h
         let mut store = ProviderOperationStore::open(&path).await.unwrap();
         let original = record("claude-local", "generated-conversation").unwrap();
         let attachment = attachment().unwrap();
-        let launch = launch(HarnessKind::Claude);
+        let launch = launch(StoredHarness::Claude);
         let binding =
             ProviderSessionBinding::new(CENTRAL_ID.parse().unwrap(), vec![11, 29, 47]).unwrap();
         let ending = ProviderSessionEnding::Settled {
             central_session_id: binding.central_session_id.clone(),
-            settlement: SessionSettlement::Ended {
-                cause: EndedSessionCause::GivenUp {},
+            settlement: StoredSessionSettlement::Ended {
+                cause: StoredEndCause::GivenUp {},
                 time: "2026-12-03T11:30:00.000Z".to_owned().try_into().unwrap(),
             },
         };
@@ -78,6 +129,7 @@ fn generated_store_histories_preserve_one_winner_and_terminal_visibility(case: h
                 _ => StoreAction::StaleSave,
             };
             let now = i64::from(step) + 10;
+            let before = model;
             match action {
                 StoreAction::Launch => {
                     let result = store
@@ -174,8 +226,27 @@ fn generated_store_histories_preserve_one_winner_and_terminal_visibility(case: h
                     })
                 ),
             }
+            // Count only after the equivalent store operation and readback pass.
+            let reached = match (action, before) {
+                (
+                    StoreAction::Launch,
+                    ExpectedRow::Provisional | ExpectedRow::Visible | ExpectedRow::Final,
+                ) => &reach.collision,
+                (StoreAction::Save, ExpectedRow::Final) => &reach.save_after_end,
+                (StoreAction::Settle, ExpectedRow::Provisional) => &reach.settle_launched,
+                (StoreAction::Settle, ExpectedRow::Visible) => &reach.settle_registered,
+                (StoreAction::Settle, ExpectedRow::Final) => &reach.settle_again,
+                (StoreAction::Reopen, ExpectedRow::Missing) => &reach.reopen_missing,
+                (StoreAction::Reopen, ExpectedRow::Provisional) => &reach.reopen_launched,
+                (StoreAction::Reopen, ExpectedRow::Visible) => &reach.reopen_registered,
+                (StoreAction::Reopen, ExpectedRow::Final) => &reach.reopen_ended,
+                (StoreAction::StaleSave, ExpectedRow::Provisional) => &reach.stale_save,
+                _ => continue,
+            };
+            reached.fetch_add(1, Ordering::Relaxed);
         }
         store.close().await.unwrap();
+        reach.histories.fetch_add(1, Ordering::Relaxed);
     });
 }
 
@@ -211,10 +282,10 @@ fn attachment() -> TestResult<ProviderRegistrationAttachment> {
     })
 }
 
-fn launch(agent_program: HarnessKind) -> ProviderRegistrationLaunch {
+fn launch(agent_program: StoredHarness) -> ProviderRegistrationLaunch {
     ProviderRegistrationLaunch {
         agent_program,
-        session_kind: SessionKind::Ordinary {},
+        session_kind: StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,
     }
 }
@@ -230,7 +301,7 @@ async fn registration_reopens_each_phase_and_settles_once() -> TestResult {
     let mut store = ProviderOperationStore::open(&path).await?;
     let original = record("claude-local", "managed-conversation")?;
     let attachment = attachment()?;
-    let launch = launch(HarnessKind::Claude);
+    let launch = launch(StoredHarness::Claude);
     let custody = MemoryDataKeyCustody::holding(PooledCredentialDataKey::from_bytes([0x53; 32]));
     let sealer = SessionSecretSealer::load(&custody).await?;
     let secret = SessionSecret::copy_from("del16-storage-plaintext-canary-7f5536c5")
@@ -317,9 +388,9 @@ async fn registration_reopens_each_phase_and_settles_once() -> TestResult {
 
     let ending = ProviderSessionEnding::Settled {
         central_session_id: binding.central_session_id.clone(),
-        settlement: SessionSettlement::Ended {
-            cause: EndedSessionCause::Revoked {},
-            time: SessionTime::try_from("2026-12-03T11:20:00.000Z".to_owned())?,
+        settlement: StoredSessionSettlement::Ended {
+            cause: StoredEndCause::Revoked {},
+            time: StoredSessionTime::try_from("2026-12-03T11:20:00.000Z".to_owned())?,
         },
     };
     assert!(
@@ -371,8 +442,8 @@ async fn concurrent_launches_with_the_same_agent_id_leave_one_incumbent() -> Tes
     let claude_record = record("claude-local", "shared-id")?;
     let cursor_record = record("cursor-local", "shared-id")?;
     let attachment = attachment()?;
-    let claude_launch = launch(HarnessKind::Claude);
-    let cursor_launch = launch(HarnessKind::Cursor);
+    let claude_launch = launch(StoredHarness::Claude);
+    let cursor_launch = launch(StoredHarness::Cursor);
 
     let (claude_save, cursor_save) = tokio::join!(
         claude_store.record_provider_launch(&claude_record, &attachment, &claude_launch),
@@ -420,7 +491,7 @@ async fn a_registered_phase_with_no_binding_is_an_invalid_record() -> TestResult
     let mut store = ProviderOperationStore::open(&path).await?;
     let record = record("claude-local", "incomplete-binding")?;
     store
-        .record_provider_launch(&record, &attachment()?, &launch(HarnessKind::Claude))
+        .record_provider_launch(&record, &attachment()?, &launch(StoredHarness::Claude))
         .await?;
     store.close().await?;
 

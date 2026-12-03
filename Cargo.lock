@@ -1417,6 +1417,7 @@ dependencies = [
  "switchboard-message-custody",
  "switchboard-message-system",
  "switchboard-session-events",
+ "switchboard-session-registration",
  "switchboard-session-store",
  "tempfile",
  "thiserror 2.0.18",
@@ -6165,7 +6166,6 @@ version = "0.1.179"
 dependencies = [
  "central-link-client",
  "central-link-protocol",
- "fleet-identity-protocol",
  "futures-util",
  "hegeltest",
  "http-body-util",
@@ -6436,13 +6436,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchboard-session-registration"
+version = "0.1.179"
+dependencies = [
+ "central-link-protocol",
+ "codex-router-secret-store",
+ "collaboration-protocol",
+ "fleet-identity-protocol",
+ "router-clock",
+ "serde",
+ "switchboard-message-system",
+ "switchboard-session-store",
+ "tokio",
+ "tokio-util",
+ "workspace-ids",
+]
+
+[[package]]
 name = "switchboard-session-store"
 version = "0.1.179"
 dependencies = [
  "chrono",
  "codex-router-secret-store",
  "collaboration-protocol",
- "fleet-identity-protocol",
  "hegeltest",
  "serde",
  "serde_json",
@@ -6451,6 +6467,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "uuid",
  "workspace-ids",
 ]
 

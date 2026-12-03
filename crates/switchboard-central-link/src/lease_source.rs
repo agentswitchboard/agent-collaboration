@@ -4,9 +4,7 @@ use std::{future::Future, pin::Pin, time::Duration};
 
 use central_link_client::EnrollmentEnd;
 use central_link_protocol::MachineTokenText;
-pub use central_link_protocol::approval_rpc::ApprovalServiceTarget;
-use fleet_identity_protocol::{EnrollmentId, OrganizationId};
-use workspace_ids::MachineId;
+pub use central_link_protocol::{WorkLinkEnrollment, approval_rpc::ApprovalServiceTarget};
 
 use crate::link_policy::{LeaseVersion, LeaseWindow};
 
@@ -28,14 +26,6 @@ pub enum LeaseFailure {
 /// A lease acquisition tied to the caller's exact enrollment binding.
 pub type LeaseFuture<'source, Binding> =
     Pin<Box<dyn Future<Output = Result<LinkLease<Binding>, LeaseFailure>> + Send + 'source>>;
-
-/// The authority attached to the lease used by a registered socket.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WorkLinkEnrollment {
-    pub machine_id: MachineId,
-    pub organization_id: OrganizationId,
-    pub enrollment_id: EnrollmentId,
-}
 
 /// The enrollment owner supplies committed leases and retires the exact credential
 /// binding (organization, machine and enrollment). That owner completes any

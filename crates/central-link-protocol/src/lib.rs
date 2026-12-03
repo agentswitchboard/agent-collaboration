@@ -56,6 +56,7 @@ pub use mac_call_capabilities::{
 };
 pub use mac_work_call::{
     MacReplyExpectation, MacReplyMismatch, MacWorkCall, MacWorkReply, MacWorkRpc, NonMacWorkCall,
+    WorkLinkEnrollment,
 };
 pub use socket_direct_mail::{
     LiveOfferOutcome, NotOffered, SOCKET_DIRECT_MAIL_LIMIT, SocketDirectMailOffers,

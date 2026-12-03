@@ -26,7 +26,8 @@ use workspace_ids::CentralSessionId;
 
 use super::{
     CALL_BUDGET, ProviderSessionRegistration, RegistrationFailure, attachment_uses_enrollment,
-    attachment_uses_link, calls::RegistrationAttempt,
+    attachment_uses_link,
+    calls::{RegisterFailure, RegistrationAttempt, SaveDisposition, save_disposition},
 };
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
@@ -75,6 +76,7 @@ struct StartupRegistration {
 enum StartupDuty {
     Register(ProviderRegistrationLaunch),
     Validate(ProviderSessionBinding),
+    VerifySaved(ProviderSessionBinding),
     EndBinding(CentralSessionId),
     CleanUncertain(RegisteredWorkLink),
 }
@@ -100,7 +102,28 @@ impl StartupRegistration {
 }
 
 impl ProviderSessionRegistration {
-    pub(crate) async fn install_read_scope_and_snapshot(
+    pub async fn start_reconciliation<Close>(
+        &self,
+        status: watch::Receiver<MessageSystemObservation>,
+        stopped: CancellationToken,
+        tasks: &tokio_util::task::TaskTracker,
+        close_local: impl Fn(SessionRef) -> Close + Send + Sync + 'static,
+    ) -> Result<(), RegistrationFailure>
+    where
+        Close: Future<Output = ()> + Send,
+    {
+        let startup_rows = self.install_read_scope_and_snapshot().await?;
+        let registrar = self.clone();
+        tasks.spawn(async move {
+            tokio::select! {
+                () = stopped.cancelled() => {},
+                () = registrar.watch_registrations(startup_rows, status, stopped.clone(), close_local) => {},
+            }
+        });
+        Ok(())
+    }
+
+    async fn install_read_scope_and_snapshot(
         &self,
     ) -> Result<Vec<(SessionRef, ProviderRegistrationState)>, RegistrationFailure> {
         let mut store = self.store.lock().await;
@@ -120,7 +143,7 @@ impl ProviderSessionRegistration {
         Ok(rows)
     }
 
-    pub(crate) async fn watch_registrations<Close: Future<Output = ()>>(
+    async fn watch_registrations<Close: Future<Output = ()>>(
         &self,
         startup_rows: Vec<(SessionRef, ProviderRegistrationState)>,
         mut status: watch::Receiver<MessageSystemObservation>,
@@ -199,9 +222,11 @@ impl ProviderSessionRegistration {
         } = pending;
         if replacement_for(attachment, link) {
             let ending = match duty {
-                StartupDuty::Validate(binding) => ProviderSessionEnding::EnrollmentEnded {
-                    central_session_id: binding.central_session_id.clone(),
-                },
+                StartupDuty::Validate(binding) | StartupDuty::VerifySaved(binding) => {
+                    ProviderSessionEnding::EnrollmentEnded {
+                        central_session_id: binding.central_session_id.clone(),
+                    }
+                }
                 StartupDuty::EndBinding(central_session_id) => {
                     ProviderSessionEnding::EnrollmentEnded {
                         central_session_id: central_session_id.clone(),
@@ -234,7 +259,7 @@ impl ProviderSessionRegistration {
                 let Ok(creator) = self.recover_creator(link, &launch.creator).await else {
                     return Some(duty.clone());
                 };
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 self.before_recovery.reached().await;
                 match self
                     .register(
@@ -247,11 +272,39 @@ impl ProviderSessionRegistration {
                     )
                     .await
                 {
-                    Err(RegistrationFailure::LinkChanged) => Some(duty.clone()),
-                    Err(RegistrationFailure::PossiblySent) => {
+                    Err(
+                        RegisterFailure::Refused(RegistrationFailure::LinkChanged)
+                        | RegisterFailure::KeyUnavailableBeforeSend,
+                    ) => Some(duty.clone()),
+                    Err(RegisterFailure::Refused(RegistrationFailure::PossiblySent)) => {
                         Some(StartupDuty::CleanUncertain(link.clone()))
                     }
+                    Err(RegisterFailure::VerifySaved(binding)) => {
+                        Some(StartupDuty::VerifySaved(binding))
+                    }
+                    Err(RegisterFailure::EndUncommitted(id)) => Some(StartupDuty::EndBinding(id)),
                     _ => None,
+                }
+            }
+            StartupDuty::VerifySaved(expected) => {
+                let reopened = self
+                    .store
+                    .lock()
+                    .await
+                    .reopen_registration_state(target)
+                    .await;
+                match reopened.map(|state| save_disposition(state, attachment, expected)) {
+                    Ok(SaveDisposition::Launched) => {
+                        self.end_unreadable_binding(
+                            link,
+                            pending,
+                            &expected.central_session_id,
+                            close_local,
+                        )
+                        .await
+                    }
+                    Ok(SaveDisposition::Committed | SaveDisposition::Other) => None,
+                    Err(_) => Some(duty.clone()),
                 }
             }
             StartupDuty::Validate(binding) => {
@@ -398,9 +451,12 @@ impl ProviderSessionRegistration {
                 if let Some((target, attachment)) = candidates.get(&session.central_session_id)
                     && session.agent_session_id.as_str() == String::from(target.session_id.clone())
                 {
+                    let Ok(settlement) = super::calls::stored_settlement(session.settlement) else {
+                        return;
+                    };
                     let ending = ProviderSessionEnding::Settled {
                         central_session_id: session.central_session_id.clone(),
-                        settlement: session.settlement,
+                        settlement,
                     };
                     let settled = self
                         .store
@@ -488,6 +544,6 @@ fn replacement_for(
 ) -> bool {
     let enrollment = current.enrollment();
     attachment.machine_id == enrollment.machine_id
-        && attachment.organization_id == enrollment.organization_id
-        && attachment.enrollment_id != enrollment.enrollment_id
+        && attachment.organization_id.as_str() == enrollment.organization_id.as_str()
+        && attachment.enrollment_id.as_str() != enrollment.enrollment_id.as_str()
 }

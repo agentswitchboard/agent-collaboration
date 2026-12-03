@@ -118,13 +118,13 @@ async fn host_retries_startup_recovery_when_the_selected_carrier_retires_before_
     };
     let attachment = ProviderRegistrationAttachment {
         machine_id: enrollment.machine_id.clone(),
-        enrollment_id: enrollment.enrollment_id.clone(),
-        organization_id: enrollment.organization_id.clone(),
+        enrollment_id: enrollment.enrollment_id.as_str().parse().unwrap(),
+        organization_id: enrollment.organization_id.as_str().parse().unwrap(),
         workspace_id: workspace,
     };
     let launch = ProviderRegistrationLaunch {
-        agent_program: HarnessKind::Claude,
-        session_kind: SessionKind::Ordinary {},
+        agent_program: switchboard_session_store::StoredHarness::Claude,
+        session_kind: switchboard_session_store::StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,
     };
     let actor: ProviderIdentity =

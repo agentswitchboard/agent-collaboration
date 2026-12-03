@@ -39,7 +39,7 @@ use switchboard_session_store::{
 use workspace_ids::WorkspaceId;
 
 use super::tests::{HostConversationFixture, fixture_session_key_custody, start_register_wire_tap};
-use crate::provider_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
+use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
 
 const OVERRIDE_WORKSPACE: &str = "019f0000-0000-7000-8000-00000000c5f1";
 const COLLABORATION: &str = "019f0000-0000-7000-8000-00000000cf54";
@@ -427,7 +427,7 @@ async fn submit_start(
         .central_start_admission
         .get()
         .unwrap()
-        .admit_exact_start(request, authority)
+        .admit_fixture_start(request, authority)
         .unwrap_or_else(|error| panic!("{}", error.message()));
     host.supervisor.create_admitted(admitted).await.unwrap();
     ConversationOperationWaitRequest {

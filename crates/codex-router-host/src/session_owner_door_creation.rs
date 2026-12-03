@@ -2,7 +2,6 @@
 
 use super::SessionOwnerDoor;
 use crate::{
-    provider_session_registration::{ProviderLaunchRegistration, RegistrationFailure},
     session_owner_execution::SessionOwnerExecution,
     session_owner_lifecycle_reports::{BoundSessionHarness, LifecycleObservationScope},
 };
@@ -27,6 +26,7 @@ use provider_session_machines::{
 };
 use session_event_model::ProviderSettingFailureReason;
 use std::sync::{Arc, Mutex};
+use switchboard_session_registration::{ProviderLaunchRegistration, RegistrationFailure};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;

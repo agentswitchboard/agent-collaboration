@@ -1,4 +1,4 @@
-//! Host-side admission and durable registration for external provider sessions.
+//! Mac session registration, custody and recovery over the enrolled work link.
 
 use std::{sync::Arc, time::Duration};
 
@@ -8,8 +8,8 @@ use codex_router_secret_store::{
 };
 use collaboration_protocol::{ConversationCreateRequest, ProviderKind, SessionRef};
 use fleet_identity_protocol::{
-    EndSessionTarget, HarnessKind, PresentedSessionSecret, RegisterSessionRefusal, RouterEndCause,
-    SessionCreator, SessionKind,
+    EndSessionTarget, PresentedSessionSecret, RegisterSessionRefusal, RouterEndCause,
+    SessionCreator,
 };
 use router_clock::RuntimeClock;
 use switchboard_message_system::{
@@ -18,15 +18,20 @@ use switchboard_message_system::{
 use switchboard_session_store::{
     ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
     ProviderRegistrationLaunch, ProviderRegistrationState, ProviderSessionBinding,
-    ProviderSessionRecord,
+    ProviderSessionRecord, StoredHarness, StoredSessionKind,
 };
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
-use crate::router_settings::RouterSettingsError;
-
 const CALL_BUDGET: Duration = Duration::from_secs(15);
+
+/// The validated workspace choice read from the Router settings file.
+#[derive(Clone, serde::Deserialize)]
+#[serde(transparent)]
+pub struct DefaultSessionWorkspace(WorkspaceId);
+
+pub struct InvalidDefaultSessionWorkspace;
 
 #[path = "provider_registration_calls.rs"]
 mod calls;
@@ -34,30 +39,30 @@ mod calls;
 mod recovery;
 
 #[derive(Clone)]
-pub(crate) struct ProviderSessionRegistration {
+pub struct ProviderSessionRegistration {
     calls: CentralWorkPort,
     custody: KeychainDataKeyCustody,
     store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn RuntimeClock>,
     default_workspace: Result<Option<WorkspaceId>, RegistrationFailure>,
     read_custody: recovery::StartupReadCustody,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     before_initial: RegistrationPause,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     before_recovery: RegistrationPause,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type RegistrationHold = (
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
 );
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Default)]
 struct RegistrationPause(Arc<std::sync::Mutex<Option<RegistrationHold>>>);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl RegistrationPause {
     fn hold(
         &self,
@@ -89,26 +94,19 @@ impl RegistrationPause {
 
 /// Created only at the trusted post-admission entrance. Public DTOs do not
 /// carry this type. Moving it consumes the exact request together with its authority.
-pub(crate) struct AdmittedProviderStart {
+pub struct AdmittedProviderStart {
     request: ConversationCreateRequest,
     authority: ProviderStartAuthority<WorkspaceId>,
     link: RegisteredWorkLink,
 }
 
 impl AdmittedProviderStart {
-    pub(crate) fn operation_id(&self) -> &collaboration_protocol::OperationId {
+    pub fn operation_id(&self) -> &collaboration_protocol::OperationId {
         &self.request.operation_id
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Approvals A5 owns the future public proof intake."
-    )
-)]
-pub(crate) enum ProviderStartAuthority<OperatorWorkspace = OperatorWorkspaceSelection> {
+pub enum ProviderStartAuthority<OperatorWorkspace = OperatorWorkspaceSelection> {
     Operator {
         workspace: OperatorWorkspace,
     },
@@ -119,19 +117,12 @@ pub(crate) enum ProviderStartAuthority<OperatorWorkspace = OperatorWorkspaceSele
     },
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Approvals A5 owns the future public proof intake."
-    )
-)]
-pub(crate) enum OperatorWorkspaceSelection {
+pub enum OperatorWorkspaceSelection {
     Named(WorkspaceId),
     RouterDefault,
 }
 
-pub(crate) struct ProviderLaunchRegistration {
+pub struct ProviderLaunchRegistration {
     registrar: ProviderSessionRegistration,
     link: RegisteredWorkLink,
     attachment: ProviderRegistrationAttachment,
@@ -141,7 +132,7 @@ pub(crate) struct ProviderLaunchRegistration {
 }
 
 #[derive(Clone)]
-pub(crate) enum RegistrationFailure {
+pub enum RegistrationFailure {
     LinkChanged,
     WorkspaceRequired,
     RouterDefaultWorkspaceMissing,
@@ -156,7 +147,7 @@ pub(crate) enum RegistrationFailure {
 }
 
 impl RegistrationFailure {
-    pub(crate) fn message(self) -> &'static str {
+    pub fn message(self) -> &'static str {
         use RegisterSessionRefusal as Refusal;
         match self {
             Self::LinkChanged => "Central's enrolled link changed during this start",
@@ -195,32 +186,31 @@ impl RegistrationFailure {
 }
 
 impl ProviderSessionRegistration {
-    pub(crate) fn new(
+    pub fn new(
         calls: CentralWorkPort,
         custody: KeychainDataKeyCustody,
         store: Arc<Mutex<ProviderOperationStore>>,
         clock: Arc<dyn RuntimeClock>,
-        default_workspace: Result<Option<WorkspaceId>, RouterSettingsError>,
+        default_workspace: Result<Option<DefaultSessionWorkspace>, InvalidDefaultSessionWorkspace>,
     ) -> Self {
         Self {
             calls,
             custody,
             store,
             clock,
-            default_workspace: default_workspace.map_err(|error| {
-                tracing::warn!(%error, "Router default session workspace unavailable");
-                RegistrationFailure::RouterDefaultWorkspaceInvalid
-            }),
+            default_workspace: default_workspace
+                .map(|workspace| workspace.map(|workspace| workspace.0))
+                .map_err(|_| RegistrationFailure::RouterDefaultWorkspaceInvalid),
             read_custody: recovery::StartupReadCustody::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             before_initial: RegistrationPause::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             before_recovery: RegistrationPause::default(),
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn hold_before_initial_register_for_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_before_initial_register_for_test(
         &self,
     ) -> (
         tokio::sync::oneshot::Receiver<()>,
@@ -229,8 +219,8 @@ impl ProviderSessionRegistration {
         self.before_initial.hold()
     }
 
-    #[cfg(test)]
-    pub(crate) fn hold_before_recovery_register_for_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_before_recovery_register_for_test(
         &self,
     ) -> (
         tokio::sync::oneshot::Receiver<()>,
@@ -239,18 +229,18 @@ impl ProviderSessionRegistration {
         self.before_recovery.hold()
     }
 
-    pub(crate) fn registered_link(&self) -> Result<RegisteredWorkLink, CentralWorkRefusal> {
+    pub fn registered_link(&self) -> Result<RegisteredWorkLink, CentralWorkRefusal> {
         self.calls.registered_link()
     }
 
     #[cfg_attr(
-        not(test),
+        not(any(test, feature = "test-support")),
         expect(
             dead_code,
             reason = "Approvals A5 owns the future public proof intake."
         )
     )]
-    pub(crate) fn admit_exact_start(
+    fn admit_exact_start(
         &self,
         request: ConversationCreateRequest,
         authority: ProviderStartAuthority,
@@ -286,7 +276,16 @@ impl ProviderSessionRegistration {
         })
     }
 
-    pub(crate) async fn prepare_start(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn admit_fixture_start(
+        &self,
+        request: ConversationCreateRequest,
+        authority: ProviderStartAuthority,
+    ) -> Result<AdmittedProviderStart, RegistrationFailure> {
+        self.admit_exact_start(request, authority)
+    }
+
+    pub async fn prepare_start(
         &self,
         admitted: AdmittedProviderStart,
     ) -> Result<(ConversationCreateRequest, PreparedRegistration), RegistrationFailure> {
@@ -300,8 +299,8 @@ impl ProviderSessionRegistration {
         }
         let provider = String::from(request.endpoint.endpoint_id.clone());
         let agent_program = match ProviderKind::from_canonical_endpoint_id(&provider) {
-            Some(ProviderKind::ClaudeCode) => HarnessKind::Claude,
-            Some(ProviderKind::Cursor) => HarnessKind::Cursor,
+            Some(ProviderKind::ClaudeCode) => StoredHarness::Claude,
+            Some(ProviderKind::Cursor) => StoredHarness::Cursor,
             Some(ProviderKind::Antigravity) | None => {
                 return Err(RegistrationFailure::UnsupportedProgram);
             }
@@ -314,8 +313,16 @@ impl ProviderSessionRegistration {
         let enrollment = link.enrollment();
         let attachment = ProviderRegistrationAttachment {
             machine_id: enrollment.machine_id.clone(),
-            organization_id: enrollment.organization_id.clone(),
-            enrollment_id: enrollment.enrollment_id.clone(),
+            organization_id: enrollment
+                .organization_id
+                .as_str()
+                .parse()
+                .map_err(|_| RegistrationFailure::Store)?,
+            enrollment_id: enrollment
+                .enrollment_id
+                .as_str()
+                .parse()
+                .map_err(|_| RegistrationFailure::Store)?,
             workspace_id: workspace,
         };
         let launch = ProviderRegistrationLaunch {
@@ -352,7 +359,7 @@ impl ProviderSessionRegistration {
                 return Ok(WorkStartFacts {
                     workspace,
                     creator: SessionCreator::RouterOperator {},
-                    session_kind: SessionKind::Ordinary {},
+                    session_kind: StoredSessionKind::Ordinary {},
                 });
             }
             ProviderStartAuthority::Session {
@@ -397,11 +404,11 @@ impl ProviderSessionRegistration {
         };
         let central_id = binding.central_session_id;
         let session_kind = if delegate {
-            SessionKind::Delegate {
+            StoredSessionKind::Delegate {
                 parent: central_id.clone(),
             }
         } else {
-            SessionKind::Ordinary {}
+            StoredSessionKind::Ordinary {}
         };
         let workspace = match (workspace, delegate) {
             (Some(selected), _) => selected,
@@ -443,10 +450,10 @@ impl ProviderSessionRegistration {
 struct WorkStartFacts {
     workspace: WorkspaceId,
     creator: SessionCreator,
-    session_kind: SessionKind,
+    session_kind: StoredSessionKind,
 }
 
-pub(crate) struct PreparedRegistration {
+pub struct PreparedRegistration {
     registrar: ProviderSessionRegistration,
     link: RegisteredWorkLink,
     attachment: ProviderRegistrationAttachment,
@@ -455,7 +462,7 @@ pub(crate) struct PreparedRegistration {
 }
 
 impl PreparedRegistration {
-    pub(crate) fn with_record(
+    pub fn with_record(
         self,
         record: impl FnOnce(SessionRef, i64) -> ProviderSessionRecord + Send + 'static,
     ) -> ProviderLaunchRegistration {
@@ -471,7 +478,7 @@ impl PreparedRegistration {
 }
 
 impl ProviderLaunchRegistration {
-    pub(crate) fn validate_launch_link(&self) -> Result<(), RegistrationFailure> {
+    pub fn validate_launch_link(&self) -> Result<(), RegistrationFailure> {
         if self.registrar.registered_link().as_ref().ok() == Some(&self.link) {
             Ok(())
         } else {
@@ -479,7 +486,7 @@ impl ProviderLaunchRegistration {
         }
     }
 
-    pub(crate) async fn register_opening(
+    pub async fn register_opening(
         self,
         target: SessionRef,
         stopped: &CancellationToken,
@@ -497,7 +504,7 @@ impl ProviderLaunchRegistration {
                 }
                 _ => RegistrationFailure::Store,
             })?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.registrar.before_initial.reached().await;
         self.registrar
             .register(
@@ -509,6 +516,7 @@ impl ProviderLaunchRegistration {
                 calls::RegistrationAttempt::Initial(stopped),
             )
             .await
+            .map_err(calls::RegisterFailure::into_start_failure)
     }
 }
 
@@ -524,8 +532,8 @@ fn attachment_uses_enrollment(
     enrollment: &WorkLinkEnrollment,
 ) -> bool {
     attachment.machine_id == enrollment.machine_id
-        && attachment.organization_id == enrollment.organization_id
-        && attachment.enrollment_id == enrollment.enrollment_id
+        && attachment.organization_id.as_str() == enrollment.organization_id.as_str()
+        && attachment.enrollment_id.as_str() == enrollment.enrollment_id.as_str()
 }
 
 fn secret_context(

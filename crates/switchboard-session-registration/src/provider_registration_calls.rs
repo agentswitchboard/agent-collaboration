@@ -5,24 +5,76 @@ use super::{
     secret_context,
 };
 use central_link_protocol::session_lifecycle_rpc::{EndFleetSessionRpc, RegisterFleetSessionRpc};
-use codex_router_secret_store::session_secret_sealer::{SessionSecret, SessionSecretSealer};
+use codex_router_secret_store::{
+    model::SecretStoreError,
+    session_secret_sealer::{SessionSecret, SessionSecretSealer},
+};
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::{
-    EndFleetSession, EndFleetSessionReply, EndSessionTarget, RegisterFleetSession,
-    RegisterFleetSessionReply, RegisterMode, RouterEndCause, SessionCreator,
+    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSessionCause, HarnessKind,
+    RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, RouterEndCause, SessionCreator,
+    SessionKind, SessionSettlement,
 };
 use switchboard_message_system::{
     CallNotReached, CentralWorkOutcome, CentralWorkRefusalStatus, RegisteredWorkLink,
 };
 use switchboard_session_store::{
     ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationState,
-    ProviderSessionBinding, ProviderSessionEnding,
+    ProviderSessionBinding, ProviderSessionEnding, StoredEndCause, StoredHarness,
+    StoredSessionKind, StoredSessionSettlement,
 };
 use tokio_util::sync::CancellationToken;
 
 pub(super) enum RegistrationAttempt<'run> {
     Initial(&'run CancellationToken),
     CrashRecovery,
+}
+
+pub(super) enum RegisterFailure {
+    Refused(RegistrationFailure),
+    KeyUnavailableBeforeSend,
+    VerifySaved(ProviderSessionBinding),
+    EndUncommitted(workspace_ids::CentralSessionId),
+}
+
+impl From<RegistrationFailure> for RegisterFailure {
+    fn from(failure: RegistrationFailure) -> Self {
+        Self::Refused(failure)
+    }
+}
+
+impl RegisterFailure {
+    pub(super) fn into_start_failure(self) -> RegistrationFailure {
+        match self {
+            Self::Refused(failure) => failure,
+            Self::KeyUnavailableBeforeSend | Self::VerifySaved(_) | Self::EndUncommitted(_) => {
+                RegistrationFailure::Store
+            }
+        }
+    }
+}
+
+pub(super) enum SaveDisposition {
+    Committed,
+    Launched,
+    Other,
+}
+
+pub(super) fn save_disposition(
+    state: Option<ProviderRegistrationState>,
+    attachment: &ProviderRegistrationAttachment,
+    expected: &ProviderSessionBinding,
+) -> SaveDisposition {
+    match state {
+        Some(ProviderRegistrationState::Registered {
+            attachment: saved,
+            binding,
+        }) if &saved == attachment && &binding == expected => SaveDisposition::Committed,
+        Some(ProviderRegistrationState::Launched {
+            attachment: saved, ..
+        }) if &saved == attachment => SaveDisposition::Launched,
+        _ => SaveDisposition::Other,
+    }
 }
 
 impl ProviderSessionRegistration {
@@ -34,25 +86,35 @@ impl ProviderSessionRegistration {
         launch: ProviderRegistrationLaunch,
         creator: SessionCreator,
         attempt: RegistrationAttempt<'_>,
-    ) -> Result<(), RegistrationFailure> {
+    ) -> Result<(), RegisterFailure> {
         let initial = matches!(attempt, RegistrationAttempt::Initial(_));
         let agent_session_id: workspace_ids::SessionId = String::from(target.session_id.clone())
             .try_into()
             .map_err(|_| RegistrationFailure::UnsupportedProgram)?;
         let sealer = match SessionSecretSealer::load(&self.custody).await {
             Ok(sealer) => sealer,
+            Err(SecretStoreError::KeyUnavailable) if !initial => {
+                return Err(RegisterFailure::KeyUnavailableBeforeSend);
+            }
             Err(_) => {
                 if initial {
                     self.finish_unbound(target, attachment).await?;
                 }
-                return Err(RegistrationFailure::Store);
+                return Err(RegistrationFailure::Store.into());
             }
         };
         let request = RegisterFleetSession {
             agent_session_id: agent_session_id.clone(),
             workspace_id: Some(attachment.workspace_id.clone()),
-            agent_program: launch.agent_program,
-            session_kind: launch.session_kind,
+            agent_program: match launch.agent_program {
+                StoredHarness::Codex => HarnessKind::Codex,
+                StoredHarness::Claude => HarnessKind::Claude,
+                StoredHarness::Cursor => HarnessKind::Cursor,
+            },
+            session_kind: match launch.session_kind {
+                StoredSessionKind::Ordinary {} => SessionKind::Ordinary {},
+                StoredSessionKind::Delegate { parent } => SessionKind::Delegate { parent },
+            },
             creator,
             mode: if initial {
                 RegisterMode::Initial {}
@@ -65,13 +127,13 @@ impl ProviderSessionRegistration {
             if let RegistrationAttempt::Initial(stopped) = attempt
                 && stopped.is_cancelled()
             {
-                return Err(RegistrationFailure::LinkChanged);
+                return Err(RegistrationFailure::LinkChanged.into());
             }
             let outcome = self
                 .calls
                 .call_on::<RegisterFleetSessionRpc>(
                     &sending_link,
-                    attachment.organization_id.clone(),
+                    sending_link.enrollment().organization_id.clone(),
                     request.clone(),
                     self.clock.monotonic_now().after(CALL_BUDGET),
                 )
@@ -81,7 +143,7 @@ impl ProviderSessionRegistration {
                     if initial {
                         self.finish_unbound(target, attachment).await?;
                     }
-                    return Err(RegistrationFailure::UnsupportedProgram);
+                    return Err(RegistrationFailure::UnsupportedProgram.into());
                 }
                 (
                     CentralWorkOutcome::NotReached(_) | CentralWorkOutcome::RefusedByLink(_),
@@ -113,7 +175,7 @@ impl ProviderSessionRegistration {
                 } else {
                     self.calls.request_retirement(&sending_link);
                 }
-                return Err(RegistrationFailure::PossiblySent);
+                return Err(RegistrationFailure::PossiblySent.into());
             }
             CentralWorkOutcome::Answered(answer) => {
                 self.finish_unbound(target, attachment).await?;
@@ -126,24 +188,25 @@ impl ProviderSessionRegistration {
                         RegistrationFailure::Refused(reason)
                     }
                     _ => RegistrationFailure::Authority,
-                });
+                }
+                .into());
             }
             CentralWorkOutcome::RefusedByCentral(_) => {
                 self.finish_unbound(target, attachment).await?;
-                return Err(RegistrationFailure::Authority);
+                return Err(RegistrationFailure::Authority.into());
             }
             CentralWorkOutcome::RefusedByLink(_) | CentralWorkOutcome::NotReached(_) => {
-                return Err(RegistrationFailure::LinkChanged);
+                return Err(RegistrationFailure::LinkChanged.into());
             }
         };
-        let secret =
-            SessionSecret::copy_from(secret.expose_secret()).ok_or(RegistrationFailure::Store)?;
-        let context = secret_context(target, attachment, &central_id)?;
-        let sealed = sealer
-            .seal(&context, &secret)
-            .map_err(|_| RegistrationFailure::Store)?;
-        let binding = ProviderSessionBinding::new(central_id, sealed)
-            .map_err(|_| RegistrationFailure::Store)?;
+        let binding = secret_context(target, attachment, &central_id)
+            .ok()
+            .zip(SessionSecret::copy_from(secret.expose_secret()))
+            .and_then(|(context, secret)| sealer.seal(&context, &secret).ok())
+            .and_then(|sealed| ProviderSessionBinding::new(central_id.clone(), sealed).ok());
+        let Some(binding) = binding else {
+            return Err(RegisterFailure::EndUncommitted(central_id));
+        };
         let mut store = self.store.lock().await;
         if store
             .save_provider_registration(target, attachment, &binding, self.now_ms())
@@ -152,30 +215,31 @@ impl ProviderSessionRegistration {
         {
             return Ok(());
         }
-        let durable = store
-            .reopen_registration_state(target)
-            .await
-            .map_err(|_| RegistrationFailure::Store)?;
-        if matches!(&durable, Some(ProviderRegistrationState::Registered { attachment: saved, binding: committed }) if saved == attachment && committed == &binding)
-        {
-            return Ok(());
+        match store.reopen_registration_state(target).await {
+            Ok(state) => match save_disposition(state, attachment, &binding) {
+                SaveDisposition::Committed => return Ok(()),
+                SaveDisposition::Other => {}
+                SaveDisposition::Launched => {
+                    drop(store);
+                    let settled = self
+                        .end(
+                            &sending_link,
+                            target,
+                            attachment,
+                            EndSessionTarget::CentralId {
+                                session_id: central_id.clone(),
+                            },
+                            RouterEndCause::GivenUp {},
+                        )
+                        .await;
+                    if settled.is_err() {
+                        return Err(RegisterFailure::EndUncommitted(central_id));
+                    }
+                }
+            },
+            Err(_) => return Err(RegisterFailure::VerifySaved(binding)),
         }
-        if matches!(&durable, Some(ProviderRegistrationState::Launched { attachment: saved, .. }) if saved == attachment)
-        {
-            drop(store);
-            let _settled = self
-                .end(
-                    &sending_link,
-                    target,
-                    attachment,
-                    EndSessionTarget::CentralId {
-                        session_id: binding.central_session_id,
-                    },
-                    RouterEndCause::GivenUp {},
-                )
-                .await;
-        }
-        Err(RegistrationFailure::Store)
+        Err(RegistrationFailure::Store.into())
     }
 
     async fn await_unsent_initial(
@@ -270,7 +334,7 @@ impl ProviderSessionRegistration {
             .calls
             .call_on::<EndFleetSessionRpc>(
                 link,
-                attachment.organization_id.clone(),
+                link.enrollment().organization_id.clone(),
                 EndFleetSession {
                     target: end_target,
                     cause,
@@ -295,7 +359,7 @@ impl ProviderSessionRegistration {
             {
                 ProviderSessionEnding::Settled {
                     central_session_id,
-                    settlement,
+                    settlement: stored_settlement(settlement)?,
                 }
             }
             CentralWorkOutcome::Answered(EndFleetSessionReply::NoSuchSession {}) if by_address => {
@@ -330,4 +394,21 @@ impl ProviderSessionRegistration {
             .map_err(|_| RegistrationFailure::Store)?;
         Ok(())
     }
+}
+
+pub(super) fn stored_settlement(
+    settlement: SessionSettlement,
+) -> Result<StoredSessionSettlement, RegistrationFailure> {
+    let SessionSettlement::Ended { cause, time } = settlement;
+    Ok(StoredSessionSettlement::Ended {
+        cause: match cause {
+            EndedSessionCause::EndedForGood {} => StoredEndCause::EndedForGood {},
+            EndedSessionCause::GivenUp {} => StoredEndCause::GivenUp {},
+            EndedSessionCause::Revoked {} => StoredEndCause::Revoked {},
+            EndedSessionCause::MachineRevoked {} => StoredEndCause::MachineRevoked {},
+        },
+        time: String::from(time)
+            .try_into()
+            .map_err(|_| RegistrationFailure::Store)?,
+    })
 }

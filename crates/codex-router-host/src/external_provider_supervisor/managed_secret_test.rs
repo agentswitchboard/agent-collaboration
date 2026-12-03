@@ -21,9 +21,8 @@ use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE
 use collaboration_central_tokio::test_support::{MachineLinkFixture, start_session_link_fixture};
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess, SessionRef};
 use fleet_identity_protocol::{
-    EndSessionTarget, EndedSessionCause, HarnessKind, RegisterFleetSession,
-    RegisterFleetSessionReply, RegisterMode, RouterEndCause, SessionCreator, SessionKind,
-    SessionSettlement,
+    EndSessionTarget, HarnessKind, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode,
+    RouterEndCause, SessionCreator, SessionKind,
 };
 use router_clock::{ManualClock, RuntimeClock};
 use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -35,7 +34,7 @@ use switchboard_message_system::{
 use switchboard_session_store::{
     ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
     ProviderRegistrationLaunch, ProviderRegistrationState, ProviderSessionBinding,
-    ProviderSessionEnding, ProviderSessionRecord,
+    ProviderSessionEnding, ProviderSessionRecord, StoredEndCause, StoredSessionSettlement,
 };
 use tokio::sync::oneshot;
 
@@ -169,8 +168,8 @@ async fn exercise_missing_session_key(carrier: MissingKeyCarrier) {
     };
     let attachment = ProviderRegistrationAttachment {
         machine_id: enrollment.machine_id.clone(),
-        enrollment_id: enrollment.enrollment_id.clone(),
-        organization_id: enrollment.organization_id.clone(),
+        enrollment_id: enrollment.enrollment_id.as_str().parse().unwrap(),
+        organization_id: enrollment.organization_id.as_str().parse().unwrap(),
         workspace_id: workspace,
     };
     let context = SessionSecretContext::new(
@@ -207,8 +206,8 @@ async fn exercise_missing_session_key(carrier: MissingKeyCarrier) {
             },
             &attachment,
             &ProviderRegistrationLaunch {
-                agent_program: HarnessKind::Claude,
-                session_kind: SessionKind::Ordinary {},
+                agent_program: switchboard_session_store::StoredHarness::Claude,
+                session_kind: switchboard_session_store::StoredSessionKind::Ordinary {},
                 creator: ProviderRegistrationCreator::RouterOperator,
             },
         )
@@ -364,8 +363,8 @@ async fn exercise_missing_session_key(carrier: MissingKeyCarrier) {
         attachment,
         ending: ProviderSessionEnding::Settled {
             central_session_id,
-            settlement: SessionSettlement::Ended {
-                cause: EndedSessionCause::GivenUp {},
+            settlement: StoredSessionSettlement::Ended {
+                cause: StoredEndCause::GivenUp {},
                 time: expected_ended_at.clone().try_into().unwrap(),
             },
         },
