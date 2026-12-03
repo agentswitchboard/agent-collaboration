@@ -205,6 +205,24 @@ where
         rows.into_iter().map(StoredRun::decode).collect()
     }
 
+    pub(crate) async fn latest_run(
+        &mut self,
+        id: &AutomationId,
+    ) -> Result<Option<ScheduleRunRecord>, StoreFailure> {
+        query_as::<_, StoredRun>(
+            "SELECT r.*, s.target_machine_id AS owner_machine, s.target_session_id AS owner_session
+             FROM automation_schedule_runs r JOIN automation_schedules s ON s.automation_id = r.schedule_id
+             WHERE r.schedule_id = ?
+             ORDER BY r.run_id DESC LIMIT 1",
+        )
+        .bind(id.as_str().to_owned())
+        .fetch_optional(self.tx.executor())
+        .await
+        .map_err(read_failure)?
+        .map(StoredRun::decode)
+        .transpose()
+    }
+
     pub(crate) async fn unended_runs(
         &mut self,
         id: &AutomationId,

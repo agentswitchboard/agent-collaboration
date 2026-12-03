@@ -63,10 +63,14 @@ where
         return Ok(ScheduleDueResult::Stale);
     }
     let mut previous_run = PreviousRun::Ended;
+    if let Some(latest) = repository.latest_run(id).await?
+        && latest.due_at < occurrence
+        && predecessor_spanned_mark(&latest, occurrence)
+    {
+        previous_run = PreviousRun::NotEnded;
+    }
     for predecessor in repository.unended_runs(id).await? {
-        // Overlap is determined at the scheduled occurrence, even when Central processes
-        // the mark slightly late after the predecessor's timeout has passed.
-        if expired_predecessor_event(&predecessor, occurrence).is_none() {
+        if predecessor.due_at < occurrence && predecessor_spanned_mark(&predecessor, occurrence) {
             previous_run = PreviousRun::NotEnded;
         }
         if let Some(event) = expired_predecessor_event(&predecessor, context.now) {
@@ -195,6 +199,26 @@ where
         repository.save_run(Some(&run), &next).await?;
     }
     Ok(())
+}
+
+/// Whether a predecessor run was still active at `occurrence`, regardless of whether
+/// Central already settled its timeout or completion before processing `occurrence`.
+fn predecessor_spanned_mark(run: &crate::ScheduleRunRecord, occurrence: EngineTime) -> bool {
+    let window_open =
+        || retry_takeup_deadline(run.due_at).is_none_or(|closes| occurrence <= closes);
+    match run.state {
+        ScheduleRunState::Running { timeout_at, .. } => timeout_at > occurrence,
+        ScheduleRunState::TimedOut { started_at, .. } => started_at
+            .checked_add_signed(run.effective_timeout.duration())
+            .is_none_or(|timeout_at| timeout_at > occurrence),
+        ScheduleRunState::Finished { finished_at, .. }
+        | ScheduleRunState::Failed { finished_at, .. } => finished_at > occurrence,
+        ScheduleRunState::Due {}
+        | ScheduleRunState::Starting { .. }
+        | ScheduleRunState::Retrying { .. }
+        | ScheduleRunState::StartUnconfirmed { .. } => window_open(),
+        ScheduleRunState::Missed { .. } => false,
+    }
 }
 
 fn expired_predecessor_event(

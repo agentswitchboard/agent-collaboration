@@ -19,8 +19,8 @@ mod outbox_store;
 mod outbox_views;
 mod schedule_attempt_store;
 pub use schedule_attempt_store::{
-    PendingScheduleAttempt, ScheduleAttemptClaim, ScheduleAttemptStore, ScheduleAttemptStoreError,
-    ScheduleOutcomeWrite,
+    PendingScheduleAttempt, PendingScheduleCursor, PendingSchedulePage, ScheduleAttemptClaim,
+    ScheduleAttemptStore, ScheduleAttemptStoreError, ScheduleOutcomeWrite,
 };
 mod sender_outcome;
 mod store_scan;

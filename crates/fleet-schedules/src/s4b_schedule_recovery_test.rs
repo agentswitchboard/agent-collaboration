@@ -355,92 +355,102 @@ async fn a_schedule_due_before_the_run_batch_settles_its_expired_predecessor_fir
 }
 
 #[tokio::test]
-async fn late_alarm_handling_preserves_overlap_miss_at_mark_while_settling_expired_predecessor() {
-    let mut connection = store().await;
-    let target = session("target");
-    let mut ids = SequenceIds(0);
-    // 300-second timeout; accepted at due+10s so timeout_at = due+5m10s (after the due+5m mark).
-    let mut create_command = create(&target, "existingSession", json!({"kind":"none"}), 1);
-    create_command["runTimeoutSeconds"] = json!(300);
-    let schedule =
-        created(execute(&mut connection, &owner(), create_command, &mut ids, mark(0)).await);
-    let due = schedule.next_due_at().unwrap();
-    let mut tx = Lent(&mut connection);
-    let mut service = ScheduleService::new(&mut tx);
-    let mut context = Context {
-        now: due,
-        ids: &mut ids,
-    };
-    let ScheduleDueResult::Applied {
-        start: Some(first), ..
-    } = service
-        .fire_schedule(schedule.schedule_id(), due, &|_| true, &mut context)
-        .await
-        .unwrap()
-    else {
-        panic!("expected the first start")
-    };
-    let accepted_at = due + chrono::TimeDelta::seconds(10);
-    context.now = accepted_at;
-    service
-        .report_run_outcome(
-            &target.machine_id,
-            &first.run_id,
-            first.attempt,
-            RunOutcome::Accepted { accepted_at },
-            &mut context,
-        )
-        .await
-        .unwrap();
+async fn late_alarm_handling_preserves_overlap_miss_at_mark_in_both_transaction_orders() {
+    for settle_timeout_first in [false, true] {
+        let mut connection = store().await;
+        let target = session("target");
+        let mut ids = SequenceIds(0);
+        // 300-second timeout; accepted at due+10s so timeout_at = due+5m10s (after the due+5m mark).
+        let mut create_command = create(&target, "existingSession", json!({"kind":"none"}), 1);
+        create_command["runTimeoutSeconds"] = json!(300);
+        let schedule =
+            created(execute(&mut connection, &owner(), create_command, &mut ids, mark(0)).await);
+        let due = schedule.next_due_at().unwrap();
+        let mut tx = Lent(&mut connection);
+        let mut service = ScheduleService::new(&mut tx);
+        let mut context = Context {
+            now: due,
+            ids: &mut ids,
+        };
+        let ScheduleDueResult::Applied {
+            start: Some(first), ..
+        } = service
+            .fire_schedule(schedule.schedule_id(), due, &|_| true, &mut context)
+            .await
+            .unwrap()
+        else {
+            panic!("expected the first start")
+        };
+        let accepted_at = due + chrono::TimeDelta::seconds(10);
+        let timeout_at = accepted_at + chrono::TimeDelta::seconds(300);
+        context.now = accepted_at;
+        service
+            .report_run_outcome(
+                &target.machine_id,
+                &first.run_id,
+                first.attempt,
+                RunOutcome::Accepted { accepted_at },
+                &mut context,
+            )
+            .await
+            .unwrap();
 
-    // Central handles the next mark (due+5m00s) late at due+5m20s, after timeout_at (due+5m10s).
-    let next_mark = due + chrono::TimeDelta::minutes(5);
-    context.now = next_mark + chrono::TimeDelta::seconds(20);
-    let ScheduleDueResult::Applied {
-        recorded_run,
-        start,
-    } = service
-        .fire_schedule(schedule.schedule_id(), next_mark, &|_| true, &mut context)
-        .await
-        .unwrap()
-    else {
-        panic!("expected overlap miss to apply")
-    };
-    assert!(recorded_run);
-    assert!(
-        start.is_none(),
-        "predecessor was still running at the 10:05:00 mark"
-    );
-    let previous = service
-        .repository
-        .run(first.run_id.as_str())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        previous.state,
-        ScheduleRunState::TimedOut {
-            started_at: accepted_at,
-            timed_out_at: context.now,
+        let next_mark = due + chrono::TimeDelta::minutes(5);
+        if settle_timeout_first {
+            context.now = timeout_at;
+            assert!(matches!(
+                service
+                    .progress_run(&first.run_id, timeout_at, &|_| true, &mut context)
+                    .await
+                    .unwrap(),
+                ScheduleDueResult::Applied { .. }
+            ));
         }
-    );
-    let runs = service
-        .repository
-        .list_runs(crate::s4b_schedule_repository::RunListRead {
-            schedule: Some(schedule.schedule_id()),
-            after: None,
-            state: None,
-            limit: 10,
-            visibility: crate::s4b_schedule_repository::Visibility::for_actor(&owner()).unwrap(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(runs.len(), 2);
-    assert_eq!(
-        runs[0].state,
-        ScheduleRunState::Missed {
-            missed_at: context.now,
-            reason: crate::MissedReason::PreviousRunStillRunning,
-        }
-    );
+        // Central handles the next mark (due+5m00s) late at due+5m20s, after timeout_at (due+5m10s).
+        context.now = next_mark + chrono::TimeDelta::seconds(20);
+        let ScheduleDueResult::Applied {
+            recorded_run,
+            start,
+        } = service
+            .fire_schedule(schedule.schedule_id(), next_mark, &|_| true, &mut context)
+            .await
+            .unwrap()
+        else {
+            panic!("expected overlap miss to apply")
+        };
+        assert!(recorded_run);
+        assert!(
+            start.is_none(),
+            "predecessor was still running at the 10:05:00 mark (settle_timeout_first={settle_timeout_first})"
+        );
+        let previous = service
+            .repository
+            .run(first.run_id.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(previous.state, ScheduleRunState::TimedOut { started_at, .. } if started_at == accepted_at)
+        );
+        let runs = service
+            .repository
+            .list_runs(crate::s4b_schedule_repository::RunListRead {
+                schedule: Some(schedule.schedule_id()),
+                after: None,
+                state: None,
+                limit: 10,
+                visibility: crate::s4b_schedule_repository::Visibility::for_actor(&owner())
+                    .unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(
+            runs[0].state,
+            ScheduleRunState::Missed {
+                missed_at: context.now,
+                reason: crate::MissedReason::PreviousRunStillRunning,
+            }
+        );
+    }
 }

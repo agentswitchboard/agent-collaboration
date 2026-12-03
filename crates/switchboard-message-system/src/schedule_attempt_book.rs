@@ -7,8 +7,8 @@ use switchboard_coordination_ports::schedule_tools::{
     ScheduleRunOutcome, StartScheduleRun, Timestamp,
 };
 use switchboard_machine_core_store::{
-    PendingScheduleAttempt, ScheduleAttemptClaim, ScheduleAttemptStore, ScheduleAttemptStoreError,
-    ScheduleOutcomeWrite,
+    PendingScheduleCursor, PendingSchedulePage, ScheduleAttemptClaim, ScheduleAttemptStore,
+    ScheduleAttemptStoreError, ScheduleOutcomeWrite,
 };
 use tokio::sync::Mutex;
 
@@ -43,10 +43,11 @@ pub trait ScheduleAttemptStorePort: Send + Sync {
         now: Timestamp,
     ) -> BoxFuture<'call, Result<(), ScheduleAttemptStoreError>>;
 
-    fn unacknowledged(
-        &self,
+    fn unacknowledged<'call>(
+        &'call self,
         limit: usize,
-    ) -> BoxFuture<'_, Result<Vec<PendingScheduleAttempt>, ScheduleAttemptStoreError>>;
+        after: Option<&'call PendingScheduleCursor>,
+    ) -> BoxFuture<'call, Result<PendingSchedulePage, ScheduleAttemptStoreError>>;
 
     fn prune(&self, now: Timestamp) -> BoxFuture<'_, Result<u64, ScheduleAttemptStoreError>>;
 }
@@ -107,11 +108,12 @@ impl ScheduleAttemptStorePort for Mutex<ScheduleAttemptStore> {
         })
     }
 
-    fn unacknowledged(
-        &self,
+    fn unacknowledged<'call>(
+        &'call self,
         limit: usize,
-    ) -> BoxFuture<'_, Result<Vec<PendingScheduleAttempt>, ScheduleAttemptStoreError>> {
-        Box::pin(async move { self.lock().await.unacknowledged(limit).await })
+        after: Option<&'call PendingScheduleCursor>,
+    ) -> BoxFuture<'call, Result<PendingSchedulePage, ScheduleAttemptStoreError>> {
+        Box::pin(async move { self.lock().await.unacknowledged(limit, after).await })
     }
 
     fn prune(&self, now: Timestamp) -> BoxFuture<'_, Result<u64, ScheduleAttemptStoreError>> {

@@ -15,6 +15,18 @@ use crate::{MachineLocalStore, MachineLocalStoreError};
 pub const SCHEDULE_ATTEMPT_RETENTION: TimeDelta = TimeDelta::days(60);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingScheduleCursor {
+    pub updated_at: String,
+    pub run_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingSchedulePage {
+    pub items: Vec<PendingScheduleAttempt>,
+    pub next_cursor: Option<PendingScheduleCursor>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingScheduleAttempt {
     pub run_id: ScheduleRunId,
     pub attempt: StartAttempt,
@@ -168,28 +180,43 @@ impl ScheduleAttemptStore {
     pub async fn unacknowledged(
         &mut self,
         limit: usize,
-    ) -> Result<Vec<PendingScheduleAttempt>, ScheduleAttemptStoreError> {
+        after: Option<&PendingScheduleCursor>,
+    ) -> Result<PendingSchedulePage, ScheduleAttemptStoreError> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok(PendingSchedulePage {
+                items: Vec::new(),
+                next_cursor: after.cloned(),
+            });
         }
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = sqlx::query_as::<_, StoredAttemptRow>(
             "SELECT run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at
              FROM schedule_run_attempts
              WHERE pending_delivery = 1
+               AND (?1 IS NULL OR updated_at > ?1 OR (updated_at = ?1 AND run_id > ?2))
              ORDER BY updated_at ASC, run_id ASC
-             LIMIT ?",
+             LIMIT ?3",
         )
-        .bind(limit)
+        .bind(after.map(|cursor| cursor.updated_at.as_str()))
+        .bind(after.map(|cursor| cursor.run_id.as_str()))
+        .bind(limit_i64)
         .fetch_all(&mut self.0.connection)
         .await?;
-        let mut pending = Vec::with_capacity(rows.len());
+        let full_page = rows.len() == limit;
+        let last_cursor = rows.last().map(|raw| PendingScheduleCursor {
+            updated_at: raw.6.clone(),
+            run_id: raw.0.clone(),
+        });
+        let mut items = Vec::with_capacity(rows.len());
         for raw in rows {
-            let (run_id, row) = decode_row(raw)?;
+            let Ok((run_id, row)) = decode_row(raw) else {
+                // Isolate damaged pending rows so healthy restart reports continue draining.
+                continue;
+            };
             if let Some(remaining) = row.outcomes.get(row.acknowledged_count..)
                 && !remaining.is_empty()
             {
-                pending.push(PendingScheduleAttempt {
+                items.push(PendingScheduleAttempt {
                     run_id,
                     attempt: row.attempt,
                     acknowledged_count: row.acknowledged_count,
@@ -197,7 +224,10 @@ impl ScheduleAttemptStore {
                 });
             }
         }
-        Ok(pending)
+        Ok(PendingSchedulePage {
+            items,
+            next_cursor: full_page.then_some(last_cursor).flatten(),
+        })
     }
 
     pub async fn prune(&mut self, now: Timestamp) -> Result<u64, ScheduleAttemptStoreError> {

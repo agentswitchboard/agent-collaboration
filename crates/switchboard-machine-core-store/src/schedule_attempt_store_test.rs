@@ -43,7 +43,7 @@ async fn an_accepted_claim_and_terminal_outcome_survive_reopen_and_prune_on_day_
         );
     }
     assert_eq!(
-        store.unacknowledged(10).await.unwrap(),
+        store.unacknowledged(10, None).await.unwrap().items,
         vec![PendingScheduleAttempt {
             run_id: id.clone(),
             attempt,
@@ -56,7 +56,7 @@ async fn an_accepted_claim_and_terminal_outcome_survive_reopen_and_prune_on_day_
 
     let mut store = ScheduleAttemptStore::open(&database).await.unwrap();
     assert_eq!(
-        store.unacknowledged(10).await.unwrap(),
+        store.unacknowledged(10, None).await.unwrap().items,
         vec![PendingScheduleAttempt {
             run_id: id.clone(),
             attempt,
@@ -65,7 +65,7 @@ async fn an_accepted_claim_and_terminal_outcome_survive_reopen_and_prune_on_day_
         }]
     );
     store.mark_acknowledged(&id, attempt, 2, now).await.unwrap();
-    assert_eq!(store.unacknowledged(10).await.unwrap(), vec![]);
+    assert_eq!(store.unacknowledged(10, None).await.unwrap().items, vec![]);
     assert_eq!(
         store.admit_and_claim(&id, attempt, now).await.unwrap(),
         ScheduleAttemptClaim::Replay(outcomes.to_vec())
@@ -135,4 +135,56 @@ async fn empty_claims_survive_restart_and_impossible_reports_are_rejected() {
         store.replay(&id, StartAttempt::AT_MARK).await.unwrap(),
         Some(vec![])
     );
+}
+
+#[tokio::test]
+async fn pending_scan_isolates_corrupt_rows_and_paginates_past_failing_pages() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(crate::MACHINE_LOCAL_DATABASE);
+    let base: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
+    let mut store = ScheduleAttemptStore::open(&path).await.unwrap();
+    // Insert a damaged row ahead of 33 healthy pending rows.
+    sqlx::query(
+        "INSERT INTO schedule_run_attempts(run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at)
+         VALUES ('not-a-uuid', 0, 'not-json', 0, 1, '2029-12-31T00:00:00.000000000Z', '2029-12-31T00:00:00.000000000Z')",
+    )
+    .execute(&mut store.0.connection)
+    .await
+    .unwrap();
+    let mut ids = Vec::new();
+    for ordinal in 1_u16..=33 {
+        let id: ScheduleRunId = format!("019f0000-0000-7000-8000-00000000{ordinal:04x}")
+            .try_into()
+            .unwrap();
+        let at = base + TimeDelta::seconds(i64::from(ordinal));
+        store
+            .admit_and_claim(&id, StartAttempt::AT_MARK, at)
+            .await
+            .unwrap();
+        store
+            .record_outcome(
+                &id,
+                StartAttempt::AT_MARK,
+                &ScheduleRunOutcome::TurnAccepted { accepted_at: at },
+                at,
+            )
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+
+    let first = store.unacknowledged(32, None).await.unwrap();
+    // Page 1 contains the corrupt row (skipped) + first 31 healthy rows, and returns a cursor.
+    assert_eq!(first.items.len(), 31);
+    assert_eq!(first.items[0].run_id, ids[0]);
+    assert!(first.next_cursor.is_some());
+
+    let second = store
+        .unacknowledged(32, first.next_cursor.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(second.items.len(), 2);
+    assert_eq!(second.items[0].run_id, ids[31]);
+    assert_eq!(second.items[1].run_id, ids[32]);
+    assert_eq!(second.next_cursor, None);
 }
