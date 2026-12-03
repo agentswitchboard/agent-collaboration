@@ -71,12 +71,23 @@ impl SystemReceiptKind {
             Self::Automation => false,
         }
     }
+
+    /// Only a fired wake records its session hand-over: its wake delivery is settled from it.
+    /// Every other system message answers a `seen` receipt as not applicable.
+    fn records_hand_over(self) -> bool {
+        match self {
+            Self::Wake => true,
+            Self::Notice | Self::DeliveryOutcome | Self::Automation => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum SystemSettlement {
     Queued,
     Delivered,
+    /// A wake message's hand-over to its session completed (the Router's `seen` receipt).
+    Seen,
     Refused(MessageRefusal),
     Cancelled,
 }
@@ -86,6 +97,7 @@ impl StoredSystemState {
         match (self.state.as_str(), self.failure_reason.as_deref()) {
             ("queued", None) => Ok(SystemSettlement::Queued),
             ("delivered", None) => Ok(SystemSettlement::Delivered),
+            ("seen", None) if kind.records_hand_over() => Ok(SystemSettlement::Seen),
             ("failed", Some(reason)) => {
                 serde_json::from_value(serde_json::Value::String(reason.to_owned()))
                     .map(SystemSettlement::Refused)
@@ -159,6 +171,18 @@ macro_rules! system_update_query {
         )
     };
 }
+macro_rules! system_seen_query {
+    ($emit:ident,$message:expr,$target:expr,$prior:expr,$completed:expr,$now:expr) => {
+        $emit!(
+            "src/queries/apply_system_seen.sql",
+            format_utc_millis($completed),
+            format_utc_millis($now),
+            $message.to_string(),
+            $target.to_string(),
+            $prior.to_owned()
+        )
+    };
+}
 macro_rules! system_expiry_query {
     ($emit:ident,$message:expr,$target:expr,$kind:expr,$deadline:expr,$now:expr) => {
         $emit!(
@@ -188,13 +212,17 @@ where
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
-    let (incoming, next_tag, refusal) = match receipt {
-        ReceiptKind::Delivered { .. } => (SystemSettlement::Delivered, "delivered", None),
+    let (incoming, next_tag, refusal, seen_at) = match receipt {
+        ReceiptKind::Delivered { .. } => (SystemSettlement::Delivered, "delivered", None, None),
         ReceiptKind::Refused { reason } => (
             SystemSettlement::Refused(reason),
             "failed",
             Some(enum_text(reason)?),
+            None,
         ),
+        ReceiptKind::Seen { completed_at } if kind.records_hand_over() => {
+            (SystemSettlement::Seen, "seen", None, Some(completed_at))
+        }
         ReceiptKind::Seen { .. } => {
             return Ok(ApplyReceipt::Stop(ReceiptResult::NotApplicable));
         }
@@ -216,18 +244,36 @@ where
         return Ok(ApplyReceipt::Stop(ReceiptResult::NoSuchMessage));
     };
     let settlement = stored.decode_settlement(kind)?;
+    macro_rules! bind_system_settlement_write {
+        ($file:literal, $($arg:expr),+ $(,)?) => {
+            query::<T::Database>(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $file)))$(.bind($arg))+
+        };
+    }
+    // The Router keeps a wake in its inbox first (`delivered`) and hands it to the session
+    // after: the hand-over still settles a message already in the Router's custody.
+    if let (SystemSettlement::Delivered, Some(completed_at)) = (settlement, seen_at) {
+        let written = system_seen_query!(
+            bind_system_settlement_write,
+            message,
+            target,
+            "delivered",
+            completed_at,
+            now
+        )
+        .execute(transaction.executor())
+        .await?;
+        require_one_affected_row::<T>(written)?;
+        return Ok(ApplyReceipt::Applied {
+            ready: None,
+            retired_recipient: None,
+        });
+    }
     if settlement != SystemSettlement::Queued {
         return Ok(ApplyReceipt::Stop(if settlement == incoming {
             ReceiptResult::Recorded
         } else {
             ReceiptResult::AlreadySettled
         }));
-    }
-
-    macro_rules! bind_system_settlement_write {
-        ($file:literal, $($arg:expr),+ $(,)?) => {
-            query::<T::Database>(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $file)))$(.bind($arg))+
-        };
     }
     if let ReceiptWindow::Closed { stored_deadline } = stored.receipt_window(kind, now)? {
         // The expiry alarm has not run yet. Settle the expiry here, in the
@@ -246,17 +292,33 @@ where
         retire_system_expiry(transaction, message, now).await?;
         return Ok(ApplyReceipt::Stop(ReceiptResult::AlreadySettled));
     }
-    let written = system_update_query!(
-        bind_system_settlement_write,
-        message,
-        target,
-        kind.storage_tag(),
-        next_tag,
-        refusal,
-        now
-    )
-    .execute(transaction.executor())
-    .await?;
+    let written = match seen_at {
+        Some(completed_at) => {
+            system_seen_query!(
+                bind_system_settlement_write,
+                message,
+                target,
+                "queued",
+                completed_at,
+                now
+            )
+            .execute(transaction.executor())
+            .await?
+        }
+        None => {
+            system_update_query!(
+                bind_system_settlement_write,
+                message,
+                target,
+                kind.storage_tag(),
+                next_tag,
+                refusal,
+                now
+            )
+            .execute(transaction.executor())
+            .await?
+        }
+    };
     require_one_affected_row::<T>(written)?;
     retire_system_expiry(transaction, message, now).await?;
     // System writers continue to rely on the post-event completion for publication.

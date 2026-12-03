@@ -11,9 +11,10 @@
 use super::{
     LostAnswer, MessageCallerRefusal, MessageFrontRefusal, WakeToolRefusal, WakeToolResult,
 };
+use workspace_model::automation_timing::FinishReason;
 use workspace_model::s4a_wake_wire::{
     CancelDeliveryOutcome, DeliveryEvidence, FirstFireAnswer, WakeAnswer, WakeDeliveryState,
-    WakeOperationKind, WakeOperationStatus,
+    WakeLifecycleCommand, WakeOperationKind, WakeOperationStatus,
 };
 
 macro_rules! wake_rules {
@@ -188,6 +189,27 @@ fn answer_text(answer: &WakeAnswer) -> String {
             "Resumed wake {wake_id} · {}.",
             due_text(next_due_at.as_ref())
         ),
+        WakeAnswer::Finished {
+            requested,
+            wake_id,
+            reason,
+            latest_change_id,
+            delivery_outcome,
+            ..
+        } => format!(
+            "Wake {wake_id} was not {}: Central finished it instead ({}) · change \
+             {latest_change_id}. Nothing more will fire. {}",
+            match requested {
+                WakeLifecycleCommand::Pause => "paused",
+                WakeLifecycleCommand::Resume => "resumed",
+                WakeLifecycleCommand::Cancel => "cancelled",
+            },
+            match reason {
+                FinishReason::TimeLimit => "its end time had come",
+                FinishReason::Completed => "no occurrence was left before its end",
+            },
+            cancel_outcome_text(*delivery_outcome)
+        ),
         WakeAnswer::DeliveriesListed {
             deliveries,
             next_after_delivery_id,
@@ -287,6 +309,7 @@ fn recorded_receipt_text(operation: &str, answer: &WakeAnswer) -> String {
         | WakeAnswer::Cancelled { .. }
         | WakeAnswer::Paused { .. }
         | WakeAnswer::Resumed { .. }
+        | WakeAnswer::Finished { .. }
         | WakeAnswer::DeliveriesListed { .. }
         | WakeAnswer::DeliveryShown { .. }
         | WakeAnswer::DeliveryReconciled(_)

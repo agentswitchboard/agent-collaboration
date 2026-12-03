@@ -169,6 +169,8 @@ fn answered_kind(answer: &WakeAnswer) -> Option<WakeOperationKind> {
         WakeAnswer::Cancelled { .. } => Some(WakeOperationKind::Cancel),
         WakeAnswer::Paused { .. } => Some(WakeOperationKind::Pause),
         WakeAnswer::Resumed { .. } => Some(WakeOperationKind::Resume),
+        // Recorded for the very lifecycle command it answers, never another.
+        WakeAnswer::Finished { requested, .. } => Some(requested.kind()),
         WakeAnswer::DeliveryReconciled(_) => Some(WakeOperationKind::DeliveryReconcile),
         WakeAnswer::DeliveryDiscarded { .. } => Some(WakeOperationKind::DeliveryDiscard),
         WakeAnswer::Listed { .. }

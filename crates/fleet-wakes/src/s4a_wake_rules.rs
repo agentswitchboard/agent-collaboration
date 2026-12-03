@@ -244,7 +244,17 @@ fn explicit_expiry(
     if !supported_time(at) {
         return Err(WakeRefusal::out_of_range(field));
     }
+    // A wake's times are stored to the millisecond. An end finer than that would be cut on
+    // storage, possibly onto its own due time, so it is refused rather than stored altered.
+    if !whole_milliseconds(at) {
+        return Err(WakeRefusal::invalid(field));
+    }
     Ok(Some((at, field)))
+}
+
+/// Whether `time` has no part finer than a millisecond, as every stored wake time is kept.
+fn whole_milliseconds(time: EngineTime) -> bool {
+    time.timestamp_subsec_nanos().is_multiple_of(1_000_000)
 }
 
 /// An explicit end must be after `start` and at most `max_seconds` after it.

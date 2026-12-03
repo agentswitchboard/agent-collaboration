@@ -123,21 +123,6 @@ impl Refusal {
         )
     }
 
-    /// The command found the wake with no occurrence left before its end: Central finished it
-    /// (`current`) instead of doing what the command asked of a wake in `required`. Nothing
-    /// is left to do; showing the wake gives its final state.
-    pub(crate) fn finished_instead(current: WakeState, required: WakeState) -> Self {
-        Self::new(
-            WakeErrorCode::NoOccurrence,
-            WakeErrorStage::Lifecycle,
-            WakeErrorClass::PreconditionFailed {
-                current_state: WakeObservedState::Wake { state: current },
-                required_state: WakeObservedState::Wake { state: required },
-            },
-            WakeNextAction::NoneNeeded,
-        )
-    }
-
     pub(crate) fn delivery_state(
         code: WakeErrorCode,
         current: WakeDeliveryState,

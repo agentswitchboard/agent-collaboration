@@ -24,8 +24,8 @@ use sqlx_core::{
 use workspace_ids::ChangeId;
 use workspace_model::automation_timing::{DeliveryId, WakeState};
 use workspace_model::s4a_wake_wire::{
-    OnExistingWake as WireOnExisting, WakeAnswer, WakeErrorCode, WakeFieldName, WakeNextAction,
-    WakeOperation, WakeResult,
+    OnExistingWake as WireOnExisting, WakeAnswer, WakeErrorCode, WakeFieldName,
+    WakeLifecycleCommand, WakeNextAction, WakeOperation, WakeResult,
 };
 
 impl<Transaction: OrganizationTransaction> S4aWakeService<'_, Transaction>
@@ -166,7 +166,7 @@ where
         operation: &WakeOperation,
         context: &mut Context<'_>,
     ) -> WriteResult {
-        let (operation_id, wake_id, expected, event, kind) = match operation {
+        let (operation_id, wake_id, expected, event, kind, requested) = match operation {
             WakeOperation::Cancel {
                 operation_id,
                 wake_id,
@@ -177,6 +177,7 @@ where
                 expected_change_id,
                 WakeEvent::Cancel { by: caller.clone() },
                 "cancelled",
+                WakeLifecycleCommand::Cancel,
             ),
             WakeOperation::Pause {
                 operation_id,
@@ -188,6 +189,7 @@ where
                 expected_change_id,
                 WakeEvent::Pause { by: caller.clone() },
                 "paused",
+                WakeLifecycleCommand::Pause,
             ),
             WakeOperation::Resume {
                 operation_id,
@@ -199,6 +201,7 @@ where
                 expected_change_id,
                 WakeEvent::Resume { by: caller.clone() },
                 "resumed",
+                WakeLifecycleCommand::Resume,
             ),
             WakeOperation::Send { .. }
             | WakeOperation::List { .. }
@@ -240,7 +243,8 @@ where
             return Err(corrupt("s4a wake lifecycle without a report"));
         };
         // A paused wake whose last occurrence went by while it was paused has nothing left to
-        // resume: the machine finishes it, and the reply says so rather than `resumed`.
+        // resume: the machine finishes it. Either way the command did not do what it asked,
+        // and the recorded answer says what Central did instead.
         let finished_by_command = !past_end
             && prior.wake.state.holds_slot()
             && matches!(next.state, WakeState::Finished { .. });
@@ -251,26 +255,34 @@ where
         } else {
             kind
         };
+        let mut latest_change_id = prior.latest_change_id.clone();
         if next != prior.wake {
             self.stop_deliveries(&prior, &effects, context).await?;
-            self.record_change(
-                &prior,
-                next.clone(),
-                kind,
-                context,
-                json!({
-                    "operationId": operation_id,
-                }),
-            )
-            .await?;
+            latest_change_id = self
+                .record_change(
+                    &prior,
+                    next.clone(),
+                    kind,
+                    context,
+                    json!({
+                        "operationId": operation_id,
+                    }),
+                )
+                .await?
+                .latest_change_id;
         }
-        if past_end {
-            return failed(from_domain(
-                &crate::s4a_wake_model::WakeRefusal::WakeExpired,
-            ));
-        }
-        if finished_by_command {
-            return failed(Refusal::finished_instead(next.state, prior.wake.state));
+        if past_end || finished_by_command {
+            let WakeState::Finished { reason } = next.state else {
+                return Err(corrupt("s4a wake lifecycle finished without a reason"));
+            };
+            return Ok(WakeResult::Answered(WakeAnswer::Finished {
+                operation_id: operation_id.clone(),
+                requested,
+                wake_id: wake_id.clone(),
+                reason,
+                latest_change_id,
+                delivery_outcome: cancel_outcome(report.delivery),
+            }));
         }
         let answer = match operation {
             WakeOperation::Cancel { .. } => WakeAnswer::Cancelled {

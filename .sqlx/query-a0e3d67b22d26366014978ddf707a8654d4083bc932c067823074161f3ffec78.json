@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE mail_messages SET state='seen', seen_completed_at=?1, updated_at=?2\nWHERE message_id=?3 AND target_machine_id=?4 AND message_kind='wake' AND state=?5\n  AND failure_reason IS NULL AND seen_completed_at IS NULL\n  AND (?5='delivered' OR delivery_window_ends_at > ?2)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "a0e3d67b22d26366014978ddf707a8654d4083bc932c067823074161f3ffec78"
+}

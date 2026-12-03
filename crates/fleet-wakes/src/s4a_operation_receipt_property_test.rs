@@ -5,7 +5,7 @@ use super::*;
 use crate::s4a_test_fixtures::{as_session, at, owner};
 use hegel::generators as gs;
 use std::collections::BTreeMap;
-use workspace_model::s4a_wake_wire::{WakeAnswer, WakeErrorCode};
+use workspace_model::s4a_wake_wire::{WakeAnswer, WakeErrorCode, WakeLifecycleCommand};
 
 fn drawn_caller(index: u8) -> WakeCaller {
     match index {
@@ -167,6 +167,37 @@ fn a_stored_receipt_whose_answer_belongs_to_another_kind_of_write_is_corrupt() {
         ..receipt
     };
     assert_eq!(fitting.stored().unwrap().decode().unwrap(), fitting);
+}
+
+#[test]
+fn a_finished_receipt_is_recorded_only_under_the_command_it_names() {
+    // Arrange: a pause Central answered by finishing the wake.
+    let pause = drawn_operation(2, 2);
+    let finished = |requested| {
+        WakeResult::Answered(WakeAnswer::Finished {
+            operation_id: pause.operation_id().unwrap().clone(),
+            requested,
+            wake_id: WAKE.parse().unwrap(),
+            reason: workspace_model::automation_timing::FinishReason::TimeLimit,
+            latest_change_id: "01890f2e-7b4c-7cc0-98c4-0000000000e9".parse().unwrap(),
+            delivery_outcome: workspace_model::s4a_wake_wire::CancelDeliveryOutcome::NoDelivery,
+        })
+    };
+    let receipt = |result| RecordedReceipt {
+        identity: OperationIdentity::of(&owner(), &pause).unwrap().unwrap(),
+        result,
+        recorded_at: at("2026-12-02T10:00:00Z"),
+    };
+    let own = receipt(finished(WakeLifecycleCommand::Pause));
+
+    // Act / Assert
+    assert_eq!(own.stored().unwrap().decode().unwrap(), own);
+    assert!(replay_fits(&own.result, &pause.subject()));
+    let other = receipt(finished(WakeLifecycleCommand::Resume));
+    assert!(matches!(
+        other.stored().unwrap().decode(),
+        Err(StoreFailure::Corrupt { .. })
+    ));
 }
 
 #[test]

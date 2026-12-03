@@ -17,7 +17,7 @@ use crate::central_mail::MessageDelivery;
 use crate::{PostText, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use workspace_ids::WakeId;
+use workspace_ids::{ChangeId, WakeId};
 
 /// What Central recorded for one operation id. A lost or uncertain write is recovered from
 /// here: an applied operation returns the very answer Central recorded for it, so a lost
@@ -122,6 +122,20 @@ pub enum WakeAnswer {
         wake_id: WakeId,
         next_due_at: Option<Timestamp>,
     },
+    /// The pause, resume or cancel found the wake with nothing left to run, and Central
+    /// finished it instead of doing what was `requested`: its end had come (`timeLimit`), or
+    /// a paused wake's last occurrence went by while it was paused (`completed`). The finish
+    /// is recorded as `latestChangeId`; a repeat of the request returns this same answer.
+    Finished {
+        operation_id: OperationId,
+        requested: WakeLifecycleCommand,
+        wake_id: WakeId,
+        #[schemars(with = "FinishReasonSchema")]
+        reason: FinishReason,
+        latest_change_id: ChangeId,
+        /// What finishing did to the wake's latest delivery.
+        delivery_outcome: CancelDeliveryOutcome,
+    },
     /// One page of a wake's deliveries, echoing the page it answers: at most `limit`
     /// deliveries after `afterDeliveryId`, in ascending delivery id order (UUIDv7 keyset
     /// order), each above `afterDeliveryId`. `nextAfterDeliveryId` is at or above the last
@@ -159,6 +173,7 @@ impl WakeAnswer {
             | Self::Cancelled { operation_id, .. }
             | Self::Paused { operation_id, .. }
             | Self::Resumed { operation_id, .. }
+            | Self::Finished { operation_id, .. }
             | Self::DeliveryDiscarded { operation_id, .. } => Some(operation_id),
             Self::DeliveryReconciled(reconciled) => Some(reconciled.operation_id()),
             Self::Listed { .. }
@@ -228,6 +243,12 @@ impl WakeAnswer {
                 wake_id,
                 ..
             } => kind(WakeOperationKind::Resume) && operation(operation_id) && wake(wake_id),
+            Self::Finished {
+                operation_id,
+                requested,
+                wake_id,
+                ..
+            } => kind(requested.kind()) && operation(operation_id) && wake(wake_id),
             Self::DeliveriesListed {
                 wake_id,
                 limit,
@@ -279,6 +300,27 @@ impl WakeAnswer {
                     && operation(operation_id)
                     && status.concerns(operation_id)
             }
+        }
+    }
+}
+
+/// The lifecycle command a wake answered `finished` to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum WakeLifecycleCommand {
+    Pause,
+    Resume,
+    Cancel,
+}
+
+impl WakeLifecycleCommand {
+    /// The operation kind of the request this command was.
+    #[must_use]
+    pub fn kind(self) -> WakeOperationKind {
+        match self {
+            Self::Pause => WakeOperationKind::Pause,
+            Self::Resume => WakeOperationKind::Resume,
+            Self::Cancel => WakeOperationKind::Cancel,
         }
     }
 }

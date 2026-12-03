@@ -142,6 +142,38 @@ fn a_matching_wake_reply_crosses_the_link_and_mismatches_are_refused() {
 }
 
 #[test]
+fn a_finished_reply_is_taken_only_for_the_lifecycle_command_it_names() {
+    // Arrange: Central answered the cancel by finishing the wake on its time limit.
+    let request = command(cancel(OPERATION, WAKE));
+    let finished = |requested: &str| -> WakeCommandReply {
+        serde_json::from_value(json!({
+            "subject": request.operation.subject(),
+            "result": {"kind": "answered", "value": {
+                "kind": "finished", "operationId": OPERATION, "requested": requested,
+                "wakeId": WAKE, "reason": "timeLimit",
+                "latestChangeId": "019f0000-0000-7000-8000-0000000000c1",
+                "deliveryOutcome": "noDelivery",
+            }},
+        }))
+        .unwrap()
+    };
+
+    // Act
+    let own = WakeCommandRpc::check_reply(
+        WakeReplyExpectation::from_command(&request),
+        finished("cancel"),
+    );
+    let pause = WakeCommandRpc::check_reply(
+        WakeReplyExpectation::from_command(&request),
+        finished("pause"),
+    );
+
+    // Assert
+    assert_eq!(own.map(CheckedWakeReply::into_wire), Ok(finished("cancel")));
+    assert_eq!(pause, Err(WakeReplyMismatch::AnswerDoesNotFit));
+}
+
+#[test]
 fn a_read_reply_must_answer_the_read_that_was_sent() {
     let request = command(json!({"kind": "list", "limit": 5}));
     let listed: WakeCommandReply = serde_json::from_value(json!({

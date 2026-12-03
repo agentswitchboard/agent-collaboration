@@ -30,7 +30,26 @@ fn system_receipt_files_fit_the_owning_schema() -> Result<(), Box<dyn std::error
         format_utc_millis(now),
         now
     );
+    let _ = system_seen_query!(check_system_update, message, target, "delivered", now, now);
     Ok(())
+}
+
+#[test]
+fn only_a_wake_records_its_session_hand_over() {
+    use SystemReceiptKind::{Automation, DeliveryOutcome, Notice, Wake};
+
+    let seen = |kind| {
+        StoredSystemState {
+            state: "seen".to_owned(),
+            failure_reason: None,
+            delivery_window_ends_at: None,
+        }
+        .decode_settlement(kind)
+    };
+    assert!(matches!(seen(Wake), Ok(SystemSettlement::Seen)));
+    for kind in [Notice, DeliveryOutcome, Automation] {
+        assert!(seen(kind).is_err(), "only a wake is ever seen");
+    }
 }
 
 fn queued_with_deadline(deadline: Option<&str>) -> StoredSystemState {

@@ -156,13 +156,39 @@ async fn a_late_write_that_fails_takes_the_earlier_wake_change_back_with_the_tra
     );
 }
 
+/// A directory this test alone created, removed with everything in it when the test ends,
+/// whether it passes or unwinds.
+struct FixtureDirectory(std::path::PathBuf);
+
+impl FixtureDirectory {
+    /// Claims the first free name: `create_dir` fails on a name that exists, so no other run
+    /// (concurrent or left over) can share it.
+    fn claim(prefix: &str) -> Self {
+        let base = std::env::temp_dir();
+        let mut attempt = 0_u64;
+        loop {
+            let path = base.join(format!("{prefix}-{}-{attempt}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+                Err(error) => panic!("cannot create the fixture directory: {error}"),
+            }
+        }
+    }
+}
+
+impl Drop for FixtureDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[tokio::test]
 async fn two_connections_cannot_both_take_a_slot_or_both_move_one_wake() {
-    // Arrange: two connections to one database file.
-    let path =
-        std::env::temp_dir().join(format!("s4a-wake-contention-{}.sqlite", std::process::id()));
+    // Arrange: two connections to one database file in a directory of this test's own.
+    let directory = FixtureDirectory::claim("s4a-wake-contention");
     let options = sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(&path)
+        .filename(directory.0.join("central.sqlite"))
         .create_if_missing(true);
     let mut first = sqlx::SqliteConnection::connect_with(&options)
         .await
@@ -270,9 +296,78 @@ async fn two_connections_cannot_both_take_a_slot_or_both_move_one_wake() {
     );
     first.close().await.unwrap();
     second.close().await.unwrap();
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-    }
+    drop(directory);
+}
+
+#[tokio::test]
+async fn a_wake_end_finer_than_a_millisecond_is_refused_and_a_whole_one_round_trips() {
+    // Arrange: a one-shot due at 10:05, ending a moment after its due time.
+    let mut connection = store().await;
+    register(&mut connection, "target", 1).await;
+    let mut ids = Ids(0);
+    let creator = as_session("creator");
+    let ending = |id: u16, end: &str| {
+        operation(json!({
+            "kind": "send", "operationId": op_id(id), "target": target("target"),
+            "timing": {"kind": "at", "at": "2026-12-02T10:05:00Z"},
+            "expiry": {"kind": "at", "at": end},
+            "text": "check", "deliveryMode": "queue", "onExisting": "refuse",
+        }))
+    };
+
+    // Act
+    let finer = run(
+        &mut connection,
+        &mut ids,
+        &creator,
+        ending(1, "2026-12-02T10:05:00.000500Z"),
+        at(0),
+    )
+    .await;
+    let whole = run(
+        &mut connection,
+        &mut ids,
+        &creator,
+        ending(2, "2026-12-02T10:05:00.001Z"),
+        at(0),
+    )
+    .await;
+
+    // Assert: the finer end would have been cut onto the due time itself on storage.
+    let WakeResult::Failed(error) = &finer.result else {
+        panic!("expected a refusal, got {finer:?}");
+    };
+    assert_eq!(error.code, WakeErrorCode::InvalidField);
+    assert_eq!(
+        error.class,
+        workspace_model::s4a_wake_wire::WakeErrorClass::InvalidRequest {
+            field: workspace_model::s4a_wake_wire::WakeFieldName::ExpiryAt
+        }
+    );
+    let wake_id = created_wake(whole);
+    let WakeAnswer::Shown { wake, .. } = answer(
+        run(
+            &mut connection,
+            &mut ids,
+            &creator,
+            operation(json!({"kind": "show", "wakeId": wake_id})),
+            at(1),
+        )
+        .await,
+    ) else {
+        panic!("expected shown");
+    };
+    let due: EngineTime = "2026-12-02T10:05:00Z".parse().unwrap();
+    let end: EngineTime = "2026-12-02T10:05:00.001Z".parse().unwrap();
+    assert_eq!((wake.next_due_at, wake.expires_at), (Some(due), end));
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) FROM automation_wakes WHERE wake_kind='s4a'"
+        )
+        .await,
+        1
+    );
 }
 
 async fn plan(

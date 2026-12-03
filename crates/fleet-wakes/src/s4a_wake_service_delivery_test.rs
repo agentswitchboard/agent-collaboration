@@ -73,7 +73,10 @@ pub(super) async fn seed_delivery(
 }
 
 /// What the mail owner recorded for one wake message: its state, the Router's refusal and the
-/// session's completed hand-over.
+/// session's completed hand-over. These are exactly the columns fleet-mail's system receipt
+/// settlement writes for a wake (`apply_system_receipt.sql`, `apply_system_seen.sql`); the
+/// collaboration-central-tokio case `wake_receipt_settlement` drives that real handler to the
+/// same rows, `delivered_arrived_at` left unset.
 struct Mail {
     state: &'static str,
     failure_reason: Option<&'static str>,
@@ -93,10 +96,10 @@ async fn mail(connection: &mut SqliteConnection, number: u16, row: &Mail) {
         .execute(&mut *connection)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,body,state,failure_reason,seen_completed_at,created_at,updated_at,delivered_arrived_at) VALUES (?,'central',?,'target','wake','check',?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,body,state,failure_reason,seen_completed_at,created_at,updated_at,delivery_window_ends_at) VALUES (?,'central',?,'target','wake','check',?,?,?,?,?,?)")
         .bind(format!("019f0000-0000-7000-8000-0000000b{number:04x}"))
         .bind(MACHINE).bind(row.state).bind(row.failure_reason).bind(row.seen_completed_at)
-        .bind("2026-12-02T10:05:00.000Z").bind("2026-12-02T10:07:00.000Z").bind("2026-12-02T10:06:00.000Z")
+        .bind("2026-12-02T10:05:00.000Z").bind("2026-12-02T10:07:00.000Z").bind("2026-12-03T10:05:00.000Z")
         .execute(&mut *connection).await.unwrap();
     sqlx::query("PRAGMA foreign_keys = ON")
         .execute(&mut *connection)

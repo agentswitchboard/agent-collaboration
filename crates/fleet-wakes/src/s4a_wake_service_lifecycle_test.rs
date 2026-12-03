@@ -8,7 +8,7 @@ use crate::s4a_wake_model::{DeliveryView, WakeDeliveryLink, WakeFirstFire};
 use central_storage::{ReadOutcome, SqlValue, Statement};
 use workspace_model::automation_timing::{ExpiryRule, FinishReason, TimingRule};
 use workspace_model::central_mail as mail;
-use workspace_model::s4a_wake_wire::{WakeErrorClass, WakeObservedState};
+use workspace_model::s4a_wake_wire::{WakeLifecycleCommand, WakeOperationStatus};
 
 /// A one-shot due five minutes after it is sent, ending by default a day after that.
 fn one_shot(id: u16, to: &str, text: &str) -> WakeOperation {
@@ -24,11 +24,12 @@ fn lifecycle(kind: &str, id: u16, wake_id: &WakeId) -> WakeOperation {
     operation(json!({"kind": kind, "operationId": op_id(id), "wakeId": wake_id}))
 }
 
-async fn shown_state(
+/// The wake's state and latest change, as `show` reports them.
+async fn shown(
     connection: &mut SqliteConnection,
     ids: &mut Ids,
     wake_id: &WakeId,
-) -> WakeState {
+) -> (WakeState, workspace_ids::ChangeId) {
     let WakeAnswer::Shown { wake, .. } = answer(
         run(
             connection,
@@ -41,22 +42,61 @@ async fn shown_state(
     ) else {
         panic!("expected shown");
     };
-    wake.state
+    (wake.state, wake.latest_change_id)
 }
 
-/// The precondition a refusal names as the wake's state now.
-fn refused_state(reply: &WakeCommandReply) -> WakeState {
-    let WakeResult::Failed(error) = &reply.result else {
-        panic!("expected a refusal, got {reply:?}");
-    };
-    let WakeErrorClass::PreconditionFailed {
-        current_state: WakeObservedState::Wake { state },
+async fn shown_state(
+    connection: &mut SqliteConnection,
+    ids: &mut Ids,
+    wake_id: &WakeId,
+) -> WakeState {
+    shown(connection, ids, wake_id).await.0
+}
+
+/// A `finished` answer: what was asked, why Central finished the wake, and the change it
+/// recorded.
+fn finished(
+    reply: &WakeCommandReply,
+) -> (WakeLifecycleCommand, FinishReason, workspace_ids::ChangeId) {
+    let WakeResult::Answered(WakeAnswer::Finished {
+        requested,
+        reason,
+        latest_change_id,
         ..
-    } = &error.class
+    }) = &reply.result
     else {
-        panic!("expected a wake precondition, got {error:?}");
+        panic!("expected finished, got {reply:?}");
     };
-    *state
+    (*requested, *reason, latest_change_id.clone())
+}
+
+/// The same request again, later: it must return the very answer Central recorded, and
+/// an operation lookup must report it applied.
+async fn assert_replayed(
+    connection: &mut SqliteConnection,
+    ids: &mut Ids,
+    request: WakeOperation,
+    first: &WakeCommandReply,
+) {
+    let caller = as_session("creator");
+    let operation_id = request.operation_id().unwrap().clone();
+    let repeat = run(connection, ids, &caller, request, at(95)).await;
+    assert_eq!(&repeat, first, "a repeat returns the recorded answer");
+    let lookup = json!({"kind": "operationShow", "operationId": operation_id});
+    let WakeAnswer::OperationShown { status, .. } =
+        answer(run(connection, ids, &caller, operation(lookup), at(95)).await)
+    else {
+        panic!("expected an operation");
+    };
+    let WakeResult::Answered(recorded) = &first.result else {
+        panic!("expected an answer");
+    };
+    assert_eq!(
+        status,
+        WakeOperationStatus::Applied {
+            answer: Box::new(recorded.clone())
+        }
+    );
 }
 
 #[tokio::test]
@@ -65,8 +105,19 @@ async fn a_pause_or_resume_at_the_end_finishes_the_wake_on_its_time_limit_and_sa
     let mut connection = store().await;
     register(&mut connection, "target", 1).await;
     register(&mut connection, "other", 2).await;
+    register(&mut connection, "third", 3).await;
     let mut ids = Ids(0);
     let creator = as_session("creator");
+    let cancelled = created_wake(
+        run(
+            &mut connection,
+            &mut ids,
+            &creator,
+            send(7, "third", "c"),
+            at(0),
+        )
+        .await,
+    );
     let active = created_wake(
         run(
             &mut connection,
@@ -118,15 +169,45 @@ async fn a_pause_or_resume_at_the_end_finishes_the_wake_on_its_time_limit_and_sa
         at(61),
     )
     .await;
+    let cancel = run(
+        &mut connection,
+        &mut ids,
+        &creator,
+        lifecycle("cancel", 8, &cancelled),
+        at(60),
+    )
+    .await;
 
-    // Assert: each reply names the stored state, and the slot is free again.
-    for (reply, wake_id) in [(&pause, &active), (&resume, &paused)] {
-        assert_eq!(refused(reply), WakeErrorCode::WakeExpired);
-        assert_eq!(refused_state(reply), time_limit);
+    // Assert: each answer says what Central did and names the change it recorded, a repeat
+    // gets that same answer back, and the slot is free again.
+    let cases = [
+        (
+            &pause,
+            &active,
+            WakeLifecycleCommand::Pause,
+            lifecycle("pause", 4, &active),
+        ),
+        (
+            &resume,
+            &paused,
+            WakeLifecycleCommand::Resume,
+            lifecycle("resume", 5, &paused),
+        ),
+        (
+            &cancel,
+            &cancelled,
+            WakeLifecycleCommand::Cancel,
+            lifecycle("cancel", 8, &cancelled),
+        ),
+    ];
+    for (reply, wake_id, requested, request) in cases {
+        let (asked, reason, change) = finished(reply);
+        assert_eq!((asked, reason), (requested, FinishReason::TimeLimit));
         assert_eq!(
-            shown_state(&mut connection, &mut ids, wake_id).await,
-            time_limit
+            shown(&mut connection, &mut ids, wake_id).await,
+            (time_limit, change)
         );
+        assert_replayed(&mut connection, &mut ids, request, reply).await;
     }
     assert_eq!(
         count(
@@ -134,7 +215,7 @@ async fn a_pause_or_resume_at_the_end_finishes_the_wake_on_its_time_limit_and_sa
             "SELECT COUNT(*) FROM automation_events WHERE event_kind='time_limit'"
         )
         .await,
-        2
+        3
     );
     assert!(matches!(
         answer(
@@ -189,16 +270,27 @@ async fn resuming_a_paused_one_shot_whose_only_occurrence_went_by_finishes_it_an
     )
     .await;
 
-    // Assert: never `resumed` beside a finished wake.
+    // Assert: never `resumed` beside a finished wake, and never a refusal that says nothing
+    // changed: the answer is the recorded finish, and a repeat returns it.
     let completed = WakeState::Finished {
         reason: FinishReason::Completed,
     };
-    assert_eq!(refused(&resume), WakeErrorCode::NoOccurrence);
-    assert_eq!(refused_state(&resume), completed);
+    let (asked, reason, change) = finished(&resume);
     assert_eq!(
-        shown_state(&mut connection, &mut ids, &wake_id).await,
-        completed
+        (asked, reason),
+        (WakeLifecycleCommand::Resume, FinishReason::Completed)
     );
+    assert_eq!(
+        shown(&mut connection, &mut ids, &wake_id).await,
+        (completed, change)
+    );
+    assert_replayed(
+        &mut connection,
+        &mut ids,
+        lifecycle("resume", 3, &wake_id),
+        &resume,
+    )
+    .await;
     assert_eq!(
         count(&mut connection, "SELECT COUNT(*) FROM automation_wakes WHERE wake_kind='s4a' AND state IN ('active','paused')").await,
         0
