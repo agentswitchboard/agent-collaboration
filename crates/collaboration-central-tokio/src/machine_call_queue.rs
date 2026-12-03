@@ -133,10 +133,16 @@ impl QueuedMacCall {
         }
     }
 
-    pub(crate) fn frame(&self) -> LinkFrame {
+    pub(crate) fn frame_at(&self, now: ClockInstant) -> LinkFrame {
+        let mut request = self.request.clone();
+        if let MacCall::StartScheduleRun(envelope) = &mut *request {
+            let remaining = self.waiter.deadline.saturating_duration_since(now);
+            envelope.body.reply_budget_ms =
+                Some(u32::try_from(remaining.as_millis()).unwrap_or(u32::MAX));
+        }
         LinkFrame::Data(DataFrame::CallMac {
             correlation_id: self.correlation.wire_id().clone(),
-            request: self.request.clone(),
+            request,
         })
     }
 }
@@ -414,3 +420,7 @@ impl Drop for PendingMacCall {
         self.calls.state().pending.retire(&self.correlation);
     }
 }
+
+#[cfg(test)]
+#[path = "machine_call_queue_test.rs"]
+mod tests;

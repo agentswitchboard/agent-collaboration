@@ -169,7 +169,7 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
             let socket =
                 schedule_socket(state, &start.machine_id).ok_or(CallFailure::NeverReached)?;
             let expectation = expect_start_schedule_run_receipt(organization.clone(), &start);
-            let request =
+            let mut request =
                 MacCall::StartScheduleRun(start_schedule_run_envelope(organization.clone(), start));
             let address = MacCallAddress::from(&request);
             let deadline = clock.now().after(TYPED_LINK_CALL_TIMEOUT);
@@ -189,6 +189,14 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
                         return Err(CallFailure::NeverReached);
                     }
                     Err(_) => return Err(CallFailure::NeverReached),
+                }
+                let remaining = deadline.saturating_duration_since(clock.now());
+                if remaining.is_zero() {
+                    return Err(CallFailure::NeverReached);
+                }
+                if let MacCall::StartScheduleRun(envelope) = &mut request {
+                    envelope.body.reply_budget_ms =
+                        Some(u32::try_from(remaining.as_millis()).unwrap_or(u32::MAX));
                 }
                 let tag = socket_tag(state, &socket).ok_or(CallFailure::NeverReached)?;
                 self.pending.begin_mac_call(

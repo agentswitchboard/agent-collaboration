@@ -53,6 +53,7 @@ async fn only_the_addressed_mac_gets_the_start_and_correlated_receipt() {
         frozen_instruction: "scheduled prompt".to_owned().try_into().unwrap(),
         open_if_unloaded: Default::default(),
         run_timeout_seconds: Default::default(),
+        reply_budget_ms: None,
     };
     let mut envelope = start_schedule_run_envelope(this_mac.organization_id.clone(), start.clone());
     envelope.body.machine_id = OTHER_MACHINE.parse().unwrap();
@@ -137,6 +138,7 @@ pub(super) fn scheduled_start(ordinal: u16) -> StartScheduleRun {
         frozen_instruction: "scheduled prompt".to_owned().try_into().unwrap(),
         open_if_unloaded: Default::default(),
         run_timeout_seconds: 1.try_into().unwrap(),
+        reply_budget_ms: None,
     }
 }
 

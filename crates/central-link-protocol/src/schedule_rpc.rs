@@ -217,6 +217,10 @@ pub struct StartScheduleRun {
     pub frozen_instruction: PostText,
     pub run_timeout_seconds: RunTimeoutSeconds,
     pub open_if_unloaded: OpensUnloadedSession,
+    /// Remaining Central reply budget in milliseconds, stamped right before writing the frame on
+    /// the link so the Mac bounds admission without relying on cross-machine UTC clock sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_budget_ms: Option<u32>,
 }
 
 impl StartScheduleRun {

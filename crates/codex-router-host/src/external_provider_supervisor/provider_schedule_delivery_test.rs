@@ -127,6 +127,7 @@ async fn an_unloaded_record_is_loaded_before_the_frozen_prompt_and_reports_its_c
                 frozen_instruction: "frozen scheduled text".to_owned().try_into().unwrap(),
                 open_if_unloaded: Default::default(),
                 run_timeout_seconds: Default::default(),
+                reply_budget_ms: None,
             },
             &outcomes,
         )

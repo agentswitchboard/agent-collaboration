@@ -385,10 +385,14 @@ async fn overlapping_contended_admissions_preserve_recovery_within_single_lock_b
             .unwrap(),
         ScheduleAttemptClaim::Execute
     );
-    let bounded = Arc::new(BoundedAttemptStore::new(raw_store, clock.clone()));
-    let executor = Arc::new(CountingExecutor(AtomicUsize::new(0)));
     let (calls_tx, calls_rx) = mpsc::unbounded_channel();
     let (stop_tx, stop_rx) = watch::channel(false);
+    let bounded = Arc::new(BoundedAttemptStore::new(
+        raw_store,
+        clock.clone(),
+        stop_rx.clone(),
+    ));
+    let executor = Arc::new(CountingExecutor(AtomicUsize::new(0)));
     let this_mac = target();
 
     let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
@@ -509,5 +513,248 @@ async fn overlapping_contended_admissions_preserve_recovery_within_single_lock_b
         executor.0.load(Ordering::SeqCst),
         1,
         "only the fresh start may execute; the preserved empty recovery claim must never duplicate"
+    );
+}
+
+#[tokio::test]
+async fn graceful_stop_records_start_failed_for_committed_but_undispatched_admission() {
+    use std::sync::atomic::AtomicUsize;
+
+    struct PauseAfterCommitStore {
+        inner: Arc<Mutex<ScheduleAttemptStore>>,
+        committed: Notify,
+        release_return: Notify,
+    }
+    impl ScheduleAttemptStorePort for PauseAfterCommitStore {
+        fn admit<'call>(
+            &'call self,
+            start: &'call StartScheduleRun,
+            available: bool,
+            now: Timestamp,
+        ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
+            Box::pin(async move {
+                let res = self.inner.admit(start, available, now).await;
+                self.committed.notify_one();
+                self.release_return.notified().await;
+                res
+            })
+        }
+        fn record<'call>(
+            &'call self,
+            run_id: &'call ScheduleRunId,
+            attempt: StartAttempt,
+            outcome: &'call ScheduleRunOutcome,
+            now: Timestamp,
+        ) -> BoxFuture<'call, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
+            self.inner.record(run_id, attempt, outcome, now)
+        }
+        fn mark_acknowledged<'call>(
+            &'call self,
+            run_id: &'call ScheduleRunId,
+            attempt: StartAttempt,
+            count: usize,
+            now: Timestamp,
+        ) -> BoxFuture<'call, Result<(), ScheduleAttemptStoreError>> {
+            self.inner.mark_acknowledged(run_id, attempt, count, now)
+        }
+        fn pending_for<'call>(
+            &'call self,
+            run_id: &'call ScheduleRunId,
+            attempt: StartAttempt,
+        ) -> BoxFuture<'call, Result<Option<PendingScheduleAttempt>, ScheduleAttemptStoreError>>
+        {
+            self.inner.pending_for(run_id, attempt)
+        }
+        fn unacknowledged<'call>(
+            &'call self,
+            limit: usize,
+            after: Option<&'call PendingScheduleCursor>,
+        ) -> BoxFuture<'call, Result<PendingSchedulePage, ScheduleAttemptStoreError>> {
+            self.inner.unacknowledged(limit, after)
+        }
+        fn prune<'call>(
+            &'call self,
+            now: Timestamp,
+        ) -> BoxFuture<'call, Result<u64, ScheduleAttemptStoreError>> {
+            self.inner.prune(now)
+        }
+    }
+
+    struct CountingExecutor(AtomicUsize);
+    impl ScheduleRunExecutionPort for CountingExecutor {
+        fn execute<'run>(
+            &'run self,
+            _start: StartScheduleRun,
+            _reporter: &'run dyn ScheduleRunReporter,
+        ) -> ScheduleRunFuture<'run> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(MACHINE_LOCAL_DATABASE);
+    let start = scheduled_start(406);
+    let clock = Arc::new(ManualClock::new(start.due_at));
+    let raw_store = Arc::new(Mutex::new(ScheduleAttemptStore::open(&path).await.unwrap()));
+    let store = Arc::new(PauseAfterCommitStore {
+        inner: raw_store,
+        committed: Notify::new(),
+        release_return: Notify::new(),
+    });
+    let executor = Arc::new(CountingExecutor(AtomicUsize::new(0)));
+    let (calls_tx, calls_rx) = mpsc::unbounded_channel();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let this_mac = target();
+
+    let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
+        ChannelCalls(calls_rx),
+        this_mac.clone(),
+        executor.clone(),
+        clock.clone(),
+        store.clone(),
+        stop_rx,
+        |_, _| Arc::new(DiscardDelivery),
+    ));
+
+    let (reply_tx, reply_rx) = oneshot::channel();
+    calls_tx
+        .send(ReceivedCall {
+            request: Box::new(MacCall::StartScheduleRun(start_schedule_run_envelope(
+                this_mac.organization_id.clone(),
+                start.clone(),
+            ))),
+            reply: Box::new(move |res| {
+                let _ = reply_tx.send(res);
+            }),
+        })
+        .unwrap();
+
+    // Wait until admit_and_claim HAS COMMITTED to SQLite, then trigger graceful stop BEFORE
+    // admit_task returns so stop wins the biased select ahead of finish_admit_task.
+    store.committed.notified().await;
+    stop_tx.send_replace(true);
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    store.release_return.notify_one();
+    loop_task.await.unwrap();
+
+    assert_eq!(reply_rx.await.unwrap(), Err(LinkCallRefusal::CentralFault));
+    assert_eq!(executor.0.load(Ordering::SeqCst), 0);
+
+    // Reopening SQLite must find StartFailed(MacOffline) persisted, NOT a stranded empty claim!
+    let mut reopened = ScheduleAttemptStore::open(&path).await.unwrap();
+    let pending = reopened
+        .pending_for(&start.run_id, start.attempt)
+        .await
+        .unwrap()
+        .expect("committed-but-undispatched claim must carry StartFailed outcome");
+    assert_eq!(
+        pending.outcomes,
+        vec![ScheduleRunOutcome::StartFailed {
+            reason: workspace_model::s4b_schedule_wire::StartFailureReason::MacOffline,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn delayed_outbound_frame_respects_remaining_reply_budget() {
+    use crate::schedule_attempt_book::BoundedAttemptStore;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(MACHINE_LOCAL_DATABASE);
+    let mut expired = scheduled_start(407);
+    expired.reply_budget_ms = Some(800); // Below 1s SQLite busy margin -> immediate refusal.
+    let mut tight = scheduled_start(408);
+    tight.reply_budget_ms = Some(1500); // Only 500ms lock budget left after 1s SQLite margin.
+
+    let clock = Arc::new(ManualClock::new(expired.due_at));
+    let raw_store = ScheduleAttemptStore::open(&path).await.unwrap();
+    let (calls_tx, calls_rx) = mpsc::unbounded_channel();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let bounded = Arc::new(BoundedAttemptStore::new(
+        raw_store,
+        clock.clone(),
+        stop_rx.clone(),
+    ));
+    let this_mac = target();
+
+    let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
+        ChannelCalls(calls_rx),
+        this_mac.clone(),
+        Arc::new(FinishImmediately),
+        clock.clone(),
+        bounded.clone(),
+        stop_rx,
+        |_, _| Arc::new(DiscardDelivery),
+    ));
+
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+
+    // Case A: Severely delayed frame (800ms remaining < 1s SQLite margin) refuses immediately
+    // even when the store mutex is completely free!
+    let (expired_tx, expired_rx) = oneshot::channel();
+    calls_tx
+        .send(ReceivedCall {
+            request: Box::new(MacCall::StartScheduleRun(start_schedule_run_envelope(
+                this_mac.organization_id.clone(),
+                expired.clone(),
+            ))),
+            reply: Box::new(move |res| {
+                let _ = expired_tx.send(res);
+            }),
+        })
+        .unwrap();
+    assert_eq!(
+        expired_rx.await.unwrap(),
+        Err(LinkCallRefusal::CentralFault),
+        "delayed frame below SQLite margin must refuse immediately"
+    );
+
+    // Case B: Delayed frame with 1500ms remaining gets only 500ms lock budget (NOT a fresh 2s).
+    let guard = bounded.store_mutex().lock().await;
+    let (tight_tx, tight_rx) = oneshot::channel();
+    calls_tx
+        .send(ReceivedCall {
+            request: Box::new(MacCall::StartScheduleRun(start_schedule_run_envelope(
+                this_mac.organization_id.clone(),
+                tight.clone(),
+            ))),
+            reply: Box::new(move |res| {
+                let _ = tight_tx.send(res);
+            }),
+        })
+        .unwrap();
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    clock.advance(Duration::from_millis(500)).unwrap();
+    assert_eq!(
+        tight_rx.await.unwrap(),
+        Err(LinkCallRefusal::CentralFault),
+        "delayed frame must expire at remaining_ms - 1000ms instead of a fresh 2s lock budget"
+    );
+    drop(guard);
+
+    stop_tx.send_replace(true);
+    loop_task.await.unwrap();
+
+    let mut reopened = ScheduleAttemptStore::open(&path).await.unwrap();
+    assert!(
+        reopened
+            .pending_for(&expired.run_id, expired.attempt)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        reopened
+            .pending_for(&tight.run_id, tight.attempt)
+            .await
+            .unwrap()
+            .is_none()
     );
 }

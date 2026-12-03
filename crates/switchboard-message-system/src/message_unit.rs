@@ -182,6 +182,7 @@ impl MessageUnit {
                 return Err(MessageUnitBuildError::Inbox);
             }
         };
+        let (driver_stop, driver_shutdown) = watch::channel(false);
         let schedule_executor = if let Some((executor, central)) = schedule_executor {
             let store = match ScheduleAttemptStore::open(&database).await {
                 Ok(store) => store,
@@ -194,7 +195,11 @@ impl MessageUnit {
             Some((
                 executor,
                 central,
-                Arc::new(BoundedAttemptStore::new(store, clock.clone())),
+                Arc::new(BoundedAttemptStore::new(
+                    store,
+                    clock.clone(),
+                    driver_shutdown.clone(),
+                )),
             ))
         } else {
             None
@@ -250,7 +255,6 @@ impl MessageUnit {
             tokio::spawn(settings_source.run(settings_shutdown)),
             || {},
         );
-        let (driver_stop, driver_shutdown) = watch::channel(false);
         let driver_lease = lease.clone();
         let schedule_shutdown = driver_shutdown.clone();
         let link_run = run_driver(LinkDriver {

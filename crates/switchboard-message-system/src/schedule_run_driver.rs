@@ -25,10 +25,11 @@ use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
 };
+use workspace_model::s4b_schedule_wire::StartFailureReason;
 
 use crate::CentralWorkPort;
 use crate::schedule_attempt_book::{
-    MAX_RUNNING_ATTEMPTS, ScheduleAttemptStorePort, StartAdmission,
+    MAX_RUNNING_ATTEMPTS, ScheduleAttemptStorePort, StartAdmission, lock_budget_for,
 };
 use crate::schedule_run_port::ScheduleRunExecutionPort;
 use crate::schedule_run_reporter::{
@@ -224,7 +225,7 @@ impl AttemptDriver {
         receipt: MacCallReply,
         reply: Box<dyn FnOnce(Result<MacCallReply, LinkCallRefusal>) + Send>,
     ) {
-        if self.admit_tasks.len() >= MAX_REPORT_TASKS {
+        if self.admit_tasks.len() >= MAX_REPORT_TASKS || lock_budget_for(&start).is_none() {
             reply(Err(LinkCallRefusal::CentralFault));
             return;
         }
@@ -342,17 +343,36 @@ impl AttemptDriver {
 
     async fn drain_and_flush_on_stop(&mut self) {
         // Quiesce observers so their channels close, wake persist workers from retry backoff,
-        // and wait for every already-observed outcome before the final SQLite flush.
+        // and settle any already-committed admissions that never reached provider dispatch.
         self.jobs.abort_all();
         while self.jobs.join_next().await.is_some() {}
-        self.admit_tasks.abort_all();
-        while self.admit_tasks.join_next().await.is_some() {}
         self.fallback_flush_tasks.abort_all();
         while self.fallback_flush_tasks.join_next().await.is_some() {}
         self.resume_scan_tasks.abort_all();
         while self.resume_scan_tasks.join_next().await.is_some() {}
         self.prune_tasks.abort_all();
         while self.prune_tasks.join_next().await.is_some() {}
+        while let Some(joined) = self.admit_tasks.join_next().await {
+            let Ok(admitted) = joined else { continue };
+            (admitted.reply)(Err(LinkCallRefusal::CentralFault));
+            if matches!(admitted.admission, Ok(StartAdmission::Execute)) {
+                let key = (admitted.start.run_id, admitted.start.attempt);
+                let failed = ScheduleRunOutcome::StartFailed {
+                    reason: StartFailureReason::MacOffline,
+                };
+                if self
+                    .attempt_store
+                    .record(&key.0, key.1, &failed, self.clock.utc_now())
+                    .await
+                    .is_err()
+                {
+                    let queue = self.fallback_outcomes.entry(key).or_default();
+                    if !queue.contains(&failed) {
+                        queue.push(failed);
+                    }
+                }
+            }
+        }
         self.persist_stop.send_replace(true);
         while self.persist_tasks.join_next().await.is_some() {}
         while let Ok(notice) = self.persist_events_rx.try_recv() {

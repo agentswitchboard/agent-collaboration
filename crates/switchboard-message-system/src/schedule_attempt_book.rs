@@ -13,23 +13,40 @@ use switchboard_machine_core_store::{
     PendingScheduleAttempt, PendingScheduleCursor, PendingSchedulePage, ScheduleAttemptClaim,
     ScheduleAttemptStore, ScheduleAttemptStoreError, ScheduleOutcomeWrite,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 pub(crate) const MAX_RUNNING_ATTEMPTS: usize = 8;
 /// Bounds mutex wait on StartScheduleRun admission so mutex wait (2s) plus SQLite busy_timeout
 /// (1s) stays strictly below Central's 5-second StartScheduleRun reply deadline.
 pub(crate) const ADMIT_LOCK_BUDGET: Duration = Duration::from_secs(2);
+/// Room reserved for SQLite busy_timeout (1s) so admission cannot outlive Central's timer.
+pub(crate) const SQLITE_BUSY_MARGIN: Duration = Duration::from_secs(1);
+
+pub(crate) fn lock_budget_for(start: &StartScheduleRun) -> Option<Duration> {
+    match start.reply_budget_ms {
+        Some(ms) => Duration::from_millis(u64::from(ms))
+            .checked_sub(SQLITE_BUSY_MARGIN)
+            .map(|remaining| remaining.min(ADMIT_LOCK_BUDGET)),
+        None => Some(ADMIT_LOCK_BUDGET),
+    }
+}
 
 pub(crate) struct BoundedAttemptStore {
     store: Mutex<ScheduleAttemptStore>,
     clock: Arc<dyn RuntimeClock>,
+    stop: watch::Receiver<bool>,
 }
 
 impl BoundedAttemptStore {
-    pub(crate) fn new(store: ScheduleAttemptStore, clock: Arc<dyn RuntimeClock>) -> Self {
+    pub(crate) fn new(
+        store: ScheduleAttemptStore,
+        clock: Arc<dyn RuntimeClock>,
+        stop: watch::Receiver<bool>,
+    ) -> Self {
         Self {
             store: Mutex::new(store),
             clock,
+            stop,
         }
     }
 
@@ -47,12 +64,34 @@ impl ScheduleAttemptStorePort for BoundedAttemptStore {
         now: Timestamp,
     ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
         Box::pin(async move {
-            let deadline = self.clock.monotonic_now().after(ADMIT_LOCK_BUDGET);
-            let Ok(mut store) = timeout_at(self.clock.as_ref(), deadline, self.store.lock()).await
-            else {
-                // Lock was not acquired; we could not inspect any existing claim, so refuse as
-                // StoreBusy (CentralFault) to preserve same-attempt recovery without duplicate runs.
+            let Some(budget) = lock_budget_for(start) else {
                 return Ok(StartAdmission::StoreBusy);
+            };
+            let mut stop = self.stop.clone();
+            if *stop.borrow() {
+                return Ok(StartAdmission::StoreBusy);
+            }
+            let mut store = if budget.is_zero() {
+                let Ok(guard) = self.store.try_lock() else {
+                    return Ok(StartAdmission::StoreBusy);
+                };
+                guard
+            } else {
+                let deadline = self.clock.monotonic_now().after(budget);
+                tokio::select! {
+                    biased;
+                    () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => {
+                        return Ok(StartAdmission::StoreBusy);
+                    }
+                    locked = timeout_at(self.clock.as_ref(), deadline, self.store.lock()) => {
+                        let Ok(guard) = locked else {
+                            // Lock was not acquired; we could not inspect any existing claim, so refuse as
+                            // StoreBusy (CentralFault) to preserve same-attempt recovery without duplicate runs.
+                            return Ok(StartAdmission::StoreBusy);
+                        };
+                        guard
+                    }
+                }
             };
             if !available {
                 return Ok(match store.replay(&start.run_id, start.attempt).await? {
