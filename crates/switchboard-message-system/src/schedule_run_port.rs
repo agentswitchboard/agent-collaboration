@@ -10,6 +10,11 @@ pub use crate::schedule_attempt_book::{ScheduleAttemptStorePort, StartAdmission}
 pub type ScheduleRunFuture<'run> = Pin<Box<dyn Future<Output = ()> + Send + 'run>>;
 
 pub trait ScheduleRunReporter: Send + Sync {
+    /// Marks the point of no return immediately before submitting the prompt to the provider.
+    /// Graceful shutdown only records `StartFailed(MacOffline)` for claims where neither this nor
+    /// any outcome report was reached.
+    fn mark_submission_started(&self) {}
+
     /// Retains the outcome in order and hands it to the link's delivery task.
     fn report(&self, outcome: ScheduleRunOutcome) -> ScheduleRunFuture<'_>;
 }

@@ -144,3 +144,85 @@ fn submission_that_may_have_crossed_the_provider_boundary_never_authorizes_a_ret
         SubmissionEvidence::Started
     );
 }
+
+#[tokio::test]
+async fn cancellation_during_session_preparation_never_marks_submission_started() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::Notify;
+
+    struct HoldingLoadBackend {
+        target: SessionRef,
+        entered_load: Notify,
+    }
+    impl ScheduledSessionBackend for HoldingLoadBackend {
+        fn candidates(&self, _: &SessionId) -> Vec<SessionRef> {
+            vec![self.target.clone()]
+        }
+        fn snapshot(&self, _: &SessionRef) -> Option<SessionSnapshot> {
+            None
+        }
+        fn recorded<'call>(
+            &'call self,
+            _: &'call SessionRef,
+        ) -> BoxFuture<'call, Result<bool, ScheduledSessionReadFailed>> {
+            Box::pin(std::future::ready(Ok(true)))
+        }
+        fn load<'call>(&'call self, _: &'call SessionRef) -> BoxFuture<'call, ScheduledLoad> {
+            Box::pin(async move {
+                self.entered_load.notify_one();
+                std::future::pending().await
+            })
+        }
+        fn submit<'call>(
+            &'call self,
+            _: &'call SessionRef,
+            _: ScheduledPrompt,
+        ) -> BoxFuture<'call, ScheduledSubmission> {
+            Box::pin(std::future::ready(ScheduledSubmission::ProviderStarted))
+        }
+    }
+
+    struct TrackedOutcomes {
+        submission_started: AtomicBool,
+    }
+    impl ScheduledPromptOutcomes for TrackedOutcomes {
+        fn mark_submission_started(&self) {
+            self.submission_started.store(true, Ordering::SeqCst);
+        }
+        fn report(&self, _: ScheduleRunOutcome) -> BoxFuture<'_, ()> {
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let backend = Arc::new(HoldingLoadBackend {
+        target: target("first-provider"),
+        entered_load: Notify::new(),
+    });
+    let runner = Arc::new(ScheduledPromptRunner::new(
+        backend.clone(),
+        Arc::new(NoHub),
+        Arc::new(router_clock::ManualClock::new(
+            "2030-01-01T12:00:00Z".parse().unwrap(),
+        )),
+    ));
+    let outcomes = Arc::new(TrackedOutcomes {
+        submission_started: AtomicBool::new(false),
+    });
+    let task = tokio::spawn({
+        let runner = Arc::clone(&runner);
+        let outcomes = Arc::clone(&outcomes);
+        async move {
+            runner
+                .execute("schedule-target", "scheduled work", outcomes.as_ref())
+                .await;
+        }
+    });
+
+    backend.entered_load.notified().await;
+    task.abort();
+    let _ = task.await;
+    assert!(
+        !outcomes.submission_started.load(Ordering::SeqCst),
+        "cancellation during session load preparation must never mark submission started"
+    );
+}

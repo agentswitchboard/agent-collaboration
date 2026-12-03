@@ -69,6 +69,9 @@ pub trait ScheduledSessionBackend: Send + Sync {
 }
 
 pub trait ScheduledPromptOutcomes: Send + Sync {
+    /// Marks the point of no return immediately before submitting the prompt to the backend.
+    fn mark_submission_started(&self) {}
+
     fn report(&self, outcome: ScheduleRunOutcome) -> BoxFuture<'_, ()>;
 }
 
@@ -107,6 +110,7 @@ impl ScheduledPromptRunner {
             }
         };
         let input = prompt.input_id.clone();
+        reporter.mark_submission_started();
         let started = match submission_evidence(self.backend.submit(&target, prompt).await) {
             SubmissionEvidence::Started => {
                 reporter

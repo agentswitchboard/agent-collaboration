@@ -760,80 +760,97 @@ async fn delayed_outbound_frame_respects_remaining_reply_budget() {
 }
 
 #[tokio::test]
-async fn graceful_stop_records_start_failed_for_queued_but_uninvoked_observer() {
-    use std::sync::atomic::AtomicUsize;
-
+async fn graceful_stop_settles_unsubmitted_and_preparation_claims_but_preserves_submitted() {
     use switchboard_machine_core_store::ScheduleAttemptClaim;
 
-    struct CountingExecutor(AtomicUsize);
-    impl ScheduleRunExecutionPort for CountingExecutor {
+    struct PreparationExecutor {
+        prep_run: ScheduleRunId,
+        submitted_run: ScheduleRunId,
+        prep_entered: Notify,
+        submitted_entered: Notify,
+    }
+    impl ScheduleRunExecutionPort for PreparationExecutor {
         fn execute<'run>(
             &'run self,
-            _start: StartScheduleRun,
-            _reporter: &'run dyn ScheduleRunReporter,
+            start: StartScheduleRun,
+            reporter: &'run dyn ScheduleRunReporter,
         ) -> ScheduleRunFuture<'run> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Box::pin(std::future::ready(()))
+            Box::pin(async move {
+                if start.run_id == self.prep_run {
+                    // Actively awaiting session preparation BEFORE mark_submission_started().
+                    self.prep_entered.notify_one();
+                    std::future::pending::<()>().await;
+                } else if start.run_id == self.submitted_run {
+                    // Passed preparation and entered provider submission point of no return.
+                    reporter.mark_submission_started();
+                    self.submitted_entered.notify_one();
+                    std::future::pending::<()>().await;
+                }
+            })
         }
     }
 
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join(MACHINE_LOCAL_DATABASE);
-    let uninvoked = scheduled_start(409);
-    let invoked = scheduled_start(410);
-    let clock = Arc::new(ManualClock::new(uninvoked.due_at));
+    let queued = scheduled_start(409);
+    let preparing = scheduled_start(410);
+    let submitted = scheduled_start(411);
+    let clock = Arc::new(ManualClock::new(queued.due_at));
     let mut raw = ScheduleAttemptStore::open(&path).await.unwrap();
-    assert_eq!(
-        raw.admit_and_claim(&uninvoked.run_id, uninvoked.attempt, uninvoked.due_at)
-            .await
-            .unwrap(),
-        ScheduleAttemptClaim::Execute
-    );
-    assert_eq!(
-        raw.admit_and_claim(&invoked.run_id, invoked.attempt, invoked.due_at)
-            .await
-            .unwrap(),
-        ScheduleAttemptClaim::Execute
-    );
-    let executor = Arc::new(CountingExecutor(AtomicUsize::new(0)));
+    for s in [&queued, &preparing, &submitted] {
+        assert_eq!(
+            raw.admit_and_claim(&s.run_id, s.attempt, s.due_at)
+                .await
+                .unwrap(),
+            ScheduleAttemptClaim::Execute
+        );
+    }
+    let executor = Arc::new(PreparationExecutor {
+        prep_run: preparing.run_id.clone(),
+        submitted_run: submitted.run_id.clone(),
+        prep_entered: Notify::new(),
+        submitted_entered: Notify::new(),
+    });
     let mut driver = AttemptDriver::new(executor.clone(), clock.clone(), Arc::new(Mutex::new(raw)));
 
-    // Dispatch `invoked` and yield so its observer enters executor.execute(...) before stop.
-    driver.dispatch(invoked.clone(), StartAdmission::Execute, &|_, _| {
+    // 1. Dispatch `preparing` and wait until it is actively held in session preparation.
+    driver.dispatch(preparing.clone(), StartAdmission::Execute, &|_, _| {
         Arc::new(DiscardDelivery)
     });
-    for _ in 0..8 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(executor.0.load(Ordering::SeqCst), 1);
+    executor.prep_entered.notified().await;
 
-    // Dispatch `uninvoked` and immediately stop WITHOUT yielding so its observer never runs.
-    driver.dispatch(uninvoked.clone(), StartAdmission::Execute, &|_, _| {
+    // 2. Dispatch `submitted` and wait until it crosses mark_submission_started().
+    driver.dispatch(submitted.clone(), StartAdmission::Execute, &|_, _| {
+        Arc::new(DiscardDelivery)
+    });
+    executor.submitted_entered.notified().await;
+
+    // 3. Dispatch `queued` and stop immediately without yielding so its observer never runs.
+    driver.dispatch(queued.clone(), StartAdmission::Execute, &|_, _| {
         Arc::new(DiscardDelivery)
     });
     driver.drain_and_flush_on_stop().await;
-    assert_eq!(executor.0.load(Ordering::SeqCst), 1);
 
-    // `uninvoked` must have StartFailed(MacOffline) persisted (never stranded empty), while
-    // `invoked` must NOT falsely get StartFailed because provider execution already began.
     let mut reopened = ScheduleAttemptStore::open(&path).await.unwrap();
-    let settled = reopened
-        .pending_for(&uninvoked.run_id, uninvoked.attempt)
-        .await
-        .unwrap()
-        .expect("queued-but-uninvoked observer must record StartFailed(MacOffline) on stop");
-    assert_eq!(
-        settled.outcomes,
-        vec![ScheduleRunOutcome::StartFailed {
-            reason: workspace_model::s4b_schedule_wire::StartFailureReason::MacOffline,
-        }]
-    );
+    for (label, s) in [("queued", &queued), ("preparing", &preparing)] {
+        let settled = reopened
+            .pending_for(&s.run_id, s.attempt)
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("{label} claim must record StartFailed(MacOffline) on stop"));
+        assert_eq!(
+            settled.outcomes,
+            vec![ScheduleRunOutcome::StartFailed {
+                reason: workspace_model::s4b_schedule_wire::StartFailureReason::MacOffline,
+            }]
+        );
+    }
     assert!(
         reopened
-            .pending_for(&invoked.run_id, invoked.attempt)
+            .pending_for(&submitted.run_id, submitted.attempt)
             .await
             .unwrap()
             .is_none(),
-        "already-invoked observer must never falsely record StartFailed(MacOffline)"
+        "claim past mark_submission_started must preserve empty claim without false StartFailed"
     );
 }

@@ -66,6 +66,10 @@ impl ScheduleRunExecutionPort for ManagedAcpScheduleAdapter {
 struct LinkReporter<'run>(&'run dyn ScheduleRunReporter);
 
 impl ScheduledPromptOutcomes for LinkReporter<'_> {
+    fn mark_submission_started(&self) {
+        self.0.mark_submission_started();
+    }
+
     fn report(&self, outcome: ScheduleRunOutcome) -> ScheduleRunFuture<'_> {
         self.0.report(outcome)
     }

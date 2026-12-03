@@ -124,10 +124,8 @@ pub(crate) async fn observe_attempt(
         clock,
         accepted,
         timeout,
+        invoked,
     };
-    // Mark invocation immediately before polling the provider so graceful shutdown only settles
-    // StartFailed(MacOffline) for claims it can prove never entered provider execution.
-    invoked.store(true, Ordering::SeqCst);
     // Dropping the observer releases the slot without cancelling the provider turn.
     tokio::select! {
         biased;
@@ -144,10 +142,16 @@ struct ObservedReporter<'run> {
     clock: &'run dyn RuntimeClock,
     accepted: watch::Sender<Option<ClockInstant>>,
     timeout: Duration,
+    invoked: Arc<AtomicBool>,
 }
 
 impl ScheduleRunReporter for ObservedReporter<'_> {
+    fn mark_submission_started(&self) {
+        self.invoked.store(true, Ordering::SeqCst);
+    }
+
     fn report(&self, outcome: ScheduleRunOutcome) -> ScheduleRunFuture<'_> {
+        self.invoked.store(true, Ordering::SeqCst);
         Box::pin(async move {
             let now = self.clock.monotonic_now();
             if matches!(outcome, ScheduleRunOutcome::TurnAccepted { .. })
