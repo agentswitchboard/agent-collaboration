@@ -18,9 +18,9 @@ const RECIPIENT_MACHINE: &str = "019f0000-0000-7000-8000-00000000e983";
 #[tokio::test]
 #[expect(
     clippy::panic_in_result_fn,
-    reason = "A socket or allowance setup failure invalidates the causal witness."
+    reason = "A socket or allowance setup failure invalidates the recipient race and sender lifetime checks."
 )]
-async fn workerd_orders_direct_send_and_session_end_in_both_held_orders() -> Result<()> {
+async fn workerd_orders_recipient_end_races_and_same_stream_sender_lifetime() -> Result<()> {
     for (order, ending, point, suffix) in [
         (
             SendEndOrder::SendFirst,

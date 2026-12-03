@@ -23,7 +23,7 @@ use workspace_ids::SessionRef;
 const RECIPIENT_MACHINE: &str = "019f0000-0000-7000-8000-00000000e981";
 
 #[tokio::test]
-async fn tokio_orders_direct_send_and_session_end_in_both_held_orders() -> Result<()> {
+async fn tokio_orders_recipient_end_races_and_same_stream_sender_lifetime() -> Result<()> {
     check_orders(false).await
 }
 

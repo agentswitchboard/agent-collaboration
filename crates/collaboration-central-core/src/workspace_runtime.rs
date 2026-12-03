@@ -13,7 +13,7 @@ use fleet_runtime::{FleetRuntime, TurnGuard};
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_workspace_access::WorkspaceAccess;
 use std::sync::Arc;
-use workspace_model::{ActorIdentityId, RefusalReason};
+use workspace_model::RefusalReason;
 
 /// Composes one Fleet runtime with the retained organization features.
 pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
@@ -274,7 +274,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     pub(crate) async fn authenticate_request_session(
         &self,
         caller: &WorkspaceCaller,
-    ) -> Result<Result<Option<ActorIdentityId>, RefusalReason>, ApplyingRequestFailure> {
+    ) -> Result<Result<Option<crate::CheckedRequestSession>, RefusalReason>, ApplyingRequestFailure>
+    {
         let (claimed, proof) = match caller.presented_session() {
             Ok(Some(presented)) => presented,
             Ok(None) => return Ok(Ok(None)),
@@ -296,5 +297,25 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     SessionProofRefusal::WorkspaceNotAllowed => RefusalReason::WorkspaceNotAllowed,
                 })
             })
+    }
+
+    /// Finish an admitted read, replay, or workspace-owned write before exposing
+    /// its answer or handing off the workspace effect.
+    pub(crate) async fn confirm_request_session(
+        &self,
+        confirmation: Option<central_storage::GuardedStatement>,
+    ) -> Result<(), StoreFailure> {
+        if let Some(statement) = confirmation {
+            crate::central_statement_values::applied(
+                self.execution
+                    .statement_host()
+                    .run_batch(central_storage::StatementBatch {
+                        statements: vec![statement],
+                        alarm: central_storage::AlarmUpdate::Unchanged,
+                    })
+                    .await?,
+            )?;
+        }
+        Ok(())
     }
 }

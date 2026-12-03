@@ -1,7 +1,7 @@
 //! Live session request admission through the stamped organization loan.
 use std::{future::Future, pin::Pin};
 
-use central_engine_model::{Context, EngineTime};
+use central_engine_model::EngineTime;
 use central_storage::StoreFailure;
 use collaboration_central_core::{ValidatedMachineConnection, recheck_lent_link_authority};
 use fleet_actor_identity::SessionService;
@@ -111,8 +111,8 @@ where
         let proof = proof.clone();
         let inputs = self.inputs.clone();
         Box::pin(async move {
-            // This uses the same stamped organization loan as typed Wake. A
-            // proof can confirm a secret but cannot change an engine deadline.
+            // Read proof in the stamped organization loan. The operation that
+            // admits it will apply the returned guarded transition.
             let committed = self
                 .approvals
                 .transactions
@@ -134,19 +134,17 @@ where
                                 .ok_or_else(|| {
                                     corrupt("actor_machine_sessions.authentication_time")
                                 })?;
-                            let mut ids = ApplyingIds(inputs.ids.as_ref());
-                            let mut context = Context { now, ids: &mut ids };
                             let presented =
                                 fleet_identity_protocol::PresentedSessionSecret::Secret {
                                     secret: proof.secret,
                                 };
                             let checked = SessionService::in_transaction(loan)
-                                .authenticate_link_session(
+                                .plan_link_session(
                                     &machine,
                                     &proof.central_session_id,
                                     &presented,
                                     &claimed,
-                                    &mut context,
+                                    now,
                                 )
                                 .await?;
                             Ok(Ok(checked))
@@ -162,12 +160,16 @@ where
                 .output
                 .map_err(ApplyingRequestFailure::Authority)?;
             Ok(match checked {
-                Ok(admitted) => Ok(admitted
-                    .scoped_session()
-                    .session_id
-                    .as_str()
-                    .parse()
-                    .map_err(|_| corrupt("actor_machine_sessions.central_session_id"))?),
+                Ok(admitted) => Ok(collaboration_central_core::CheckedRequestSession::new(
+                    admitted
+                        .session
+                        .scoped_session()
+                        .session_id
+                        .as_str()
+                        .parse()
+                        .map_err(|_| corrupt("actor_machine_sessions.central_session_id"))?,
+                    admitted.confirmation,
+                )),
                 Err(reason) => Err(reason),
             })
         })

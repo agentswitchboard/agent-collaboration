@@ -119,6 +119,7 @@ where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database>,
     String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>: Type<T::Database> + for<'q> Encode<'q, T::Database>,
     &'static str: ColumnIndex<<T::Database as Database>::Row>,
 {
     let target = command.send.to;
@@ -148,6 +149,9 @@ where
         direct_deadline_occurrence(cutoff).ok_or_else(|| corrupt("mail_messages.cancel_due_at"))?;
     let timing = DueOwnerTiming::at(due_key(DueKind::DirectMessage, &message_id), mark)
         .map_err(|_| corrupt("mail_messages.cancel_due_at"))?;
+    if let Some(confirmation) = command.confirmation {
+        fleet_engine::apply_guarded_statements(tx, vec![confirmation]).await?;
+    }
     let result = insert_send!(
         bind_direct_mail_write,
         message,

@@ -1,6 +1,6 @@
 //! The applying boundary for the organization's session commands.
 use central_engine_model::{Context, EngineTime, Machine, TransitionError, supported_time};
-use central_storage::StoreFailure;
+use central_storage::{GuardedStatement, StoreFailure};
 use fleet_identity_protocol::{
     EnrollmentId, PresentedSessionSecret, SessionKind, SessionProofRefusal, SessionSecret,
 };
@@ -39,6 +39,11 @@ pub enum SessionCallOutcome<Reply> {
 pub struct AppliedSessionEnd {
     pub reply: fleet_identity_protocol::EndFleetSessionReply,
     pub ended_session: Option<CentralSessionId>,
+}
+
+pub struct LinkSessionPlan {
+    pub session: AuthenticatedSession,
+    pub confirmation: Option<GuardedStatement>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -180,8 +185,8 @@ where
             .ok())
     }
 
-    /// Authenticate an ordinary link caller and bind its claimed address to the
-    /// stored session before confirming its secret.
+    /// Authenticate and confirm inside a loan that already owns the operation's
+    /// admission. Ordinary request planning uses `plan_link_session`.
     pub async fn authenticate_link_session(
         &mut self,
         connection: &ValidatedMachineConnection,
@@ -194,6 +199,35 @@ where
             .await
     }
 
+    /// Read the caller binding and prepare the guarded F9 write for the transaction
+    /// that admits the operation. Checking proof does not commit that write.
+    pub async fn plan_link_session(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        session_id: &CentralSessionId,
+        presented: &PresentedSessionSecret,
+        address: &SessionRef,
+        now: EngineTime,
+    ) -> Result<Result<LinkSessionPlan, SessionProofRefusal>, StoreFailure> {
+        let live = match self
+            .checked_session(connection, session_id, presented, Some(address))
+            .await?
+        {
+            Ok(live) => live,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let confirmation = (live.binding == SecretBindingState::Unconfirmed)
+            .then(|| crate::session_repository::plan_secret_confirmation(&live, now));
+        Ok(Ok(LinkSessionPlan {
+            session: AuthenticatedSession::from_checked_connection(
+                connection,
+                session_id.clone(),
+                live.launch.address(),
+            ),
+            confirmation,
+        }))
+    }
+
     async fn authenticate_session(
         &mut self,
         connection: &ValidatedMachineConnection,
@@ -202,18 +236,8 @@ where
         address: Option<&SessionRef>,
         context: &mut Context<'_>,
     ) -> Result<Result<AuthenticatedSession, SessionProofRefusal>, StoreFailure> {
-        if self.repository.tx.organization_id() != connection.organization_id() {
-            return Ok(Err(match presented {
-                PresentedSessionSecret::Nothing {} => SessionProofRefusal::NoSecret,
-                PresentedSessionSecret::Secret { .. } => SessionProofRefusal::NoSuchSession,
-            }));
-        }
-        let caller = SessionLookupScope {
-            machine_id: connection.machine_id().clone(),
-            enrollment_id: connection.enrollment_id().clone(),
-        };
         let live = match self
-            .check_session_proof(&caller, session_id, presented, address)
+            .checked_session(connection, session_id, presented, address)
             .await?
         {
             Ok(live) => live,
@@ -226,6 +250,27 @@ where
             session_id.clone(),
             address,
         )))
+    }
+
+    async fn checked_session(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        session_id: &CentralSessionId,
+        presented: &PresentedSessionSecret,
+        address: Option<&SessionRef>,
+    ) -> Result<Result<RegisteredSession, SessionProofRefusal>, StoreFailure> {
+        if self.repository.tx.organization_id() != connection.organization_id() {
+            return Ok(Err(match presented {
+                PresentedSessionSecret::Nothing {} => SessionProofRefusal::NoSecret,
+                PresentedSessionSecret::Secret { .. } => SessionProofRefusal::NoSuchSession,
+            }));
+        }
+        let caller = SessionLookupScope {
+            machine_id: connection.machine_id().clone(),
+            enrollment_id: connection.enrollment_id().clone(),
+        };
+        self.check_session_proof(&caller, session_id, presented, address)
+            .await
     }
 
     /// Read the R5 decision. The calling operation owns when to confirm F9.

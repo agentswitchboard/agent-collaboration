@@ -46,7 +46,7 @@ pub use machine_connection_admission::{
 mod workspace_caller;
 pub use fleet_workspace_access::ActorIdentityPlan;
 pub use workspace_caller::PersonActorPlanFuture;
-pub use workspace_caller::{SessionAdmissionFuture, WorkspaceCaller};
+pub use workspace_caller::{CheckedRequestSession, SessionAdmissionFuture, WorkspaceCaller};
 mod workspace_collaboration_checkpoints;
 mod workspace_collaboration_requests;
 mod workspace_collaboration_store;

@@ -77,6 +77,27 @@ async fn workerd_protects_live_session_mail_and_retained_answers() -> Result<()>
 }
 
 #[tokio::test]
+async fn workerd_confirms_session_proof_only_at_admission() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = async {
+        let mut link = ConnectedLink::open(&fixture).await?;
+        let store = fixture.runtime();
+        collaboration_central_conformance::session_admission_scenarios::check_confirmation_boundary(
+            &mut link.socket,
+            &fixture.organization,
+            MACHINE_ID.parse()?,
+            workspace_model::Timestamp::from_timestamp(collaboration_central_conformance::signin_fixtures::NOW_SECONDS, 0)
+                .ok_or("fixture time outside range")?,
+            async |statement| store.read(statement).await,
+            async |batch| store.run_batch(batch).await,
+        ).await?;
+        link.close().await
+    }.await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
 async fn workerd_preserves_canonical_actor_history_after_end() -> Result<()> {
     let fixture = Fixture::with_production_dispatcher().await?;
     let observed = async {

@@ -111,9 +111,10 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     match directory {
         DirectoryRequest::Show { workspace_id } => {
             let _central = runtime.execution.take_central_turn().await;
-            if let Err(reason) = runtime.authenticate_request_session(caller).await? {
-                return Ok(reply(m::WorkspaceResult::Refused(reason)));
-            }
+            let confirmation = match runtime.authenticate_request_session(caller).await? {
+                Ok(checked) => checked.and_then(|session| session.confirmation),
+                Err(reason) => return Ok(reply(m::WorkspaceResult::Refused(reason))),
+            };
             if let Err(refusal) = runtime
                 .access()
                 .admit_workspace(
@@ -130,7 +131,9 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
             }
             let directory_store =
                 CentralWorkspaceDirectory::new(runtime.execution.statement_host());
-            Ok(show_directory_workspace(&directory_store, workspace_id).await?)
+            let response = show_directory_workspace(&directory_store, workspace_id).await?;
+            runtime.confirm_request_session(confirmation).await?;
+            Ok(response)
         }
         DirectoryRequest::List {
             search,
@@ -139,9 +142,10 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
             limit,
         } => {
             let _central = runtime.execution.take_central_turn().await;
-            if let Err(reason) = runtime.authenticate_request_session(caller).await? {
-                return Ok(reply(m::WorkspaceResult::Refused(reason)));
-            }
+            let confirmation = match runtime.authenticate_request_session(caller).await? {
+                Ok(checked) => checked.and_then(|session| session.confirmation),
+                Err(reason) => return Ok(reply(m::WorkspaceResult::Refused(reason))),
+            };
             if let Err(refusal) = runtime
                 .access()
                 .admit_workspace(
@@ -165,6 +169,7 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
             let answer = directory_store
                 .read_machine_workspace_page(&allowed, search, include_archived, cursor, limit)
                 .await?;
+            runtime.confirm_request_session(confirmation).await?;
             Ok(reply(m::WorkspaceResult::Done(answer)))
         }
         DirectoryRequest::Create { .. } | DirectoryRequest::Change { .. } => {
@@ -208,7 +213,7 @@ async fn write<Host: CentralStore, Stores: WorkspaceStores>(
     // is checked after replay, so a retried archive replays its answer instead
     // of being refused.
     let _turn = runtime.execution.take_central_turn().await;
-    let authenticated_actor = match runtime.authenticate_request_session(caller).await? {
+    let checked = match runtime.authenticate_request_session(caller).await? {
         Ok(actor) => actor,
         Err(reason) => return Ok(reply(m::WorkspaceResult::Refused(reason))),
     };
@@ -233,9 +238,9 @@ async fn write<Host: CentralStore, Stores: WorkspaceStores>(
         }
         _ => fleet_runtime::workspace_request_log::digest(&request.operation)?,
     };
-    let actor = match authenticated_actor {
-        Some(actor) => actor,
-        None => runtime.access().resolve_identity(&identity).await?,
+    let (actor, confirmation) = match checked {
+        Some(session) => (session.actor, session.confirmation),
+        None => (runtime.access().resolve_identity(&identity).await?, None),
     };
     let logged = runtime
         .execution
@@ -245,6 +250,12 @@ async fn write<Host: CentralStore, Stores: WorkspaceStores>(
         ))
         .await?;
     if let Some(answer) = fleet_runtime::workspace_request_log::replay(&logged, &actor, &digest)? {
+        if !matches!(
+            answer,
+            m::WorkspaceResult::Refused(m::RefusalReason::RequestIdReused)
+        ) {
+            runtime.confirm_request_session(confirmation).await?;
+        }
         return Ok(reply(answer));
     }
     let mut statements = Vec::new();
@@ -314,6 +325,9 @@ async fn write<Host: CentralStore, Stores: WorkspaceStores>(
             return Err(corrupt("directory write").into());
         }
     };
+    if matches!(answer, m::WorkspaceResult::Done(_)) {
+        statements.extend(confirmation);
+    }
     statements.extend(fleet_request_log::retain_organization_request(
         request_id,
         &actor,

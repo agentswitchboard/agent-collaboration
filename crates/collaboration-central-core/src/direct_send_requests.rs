@@ -13,7 +13,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         &self,
         organization: &fleet_identity_protocol::OrganizationId,
         identity: Identity,
-        authenticated_actor: Option<workspace_model::ActorIdentityId>,
+        checked: Option<crate::CheckedRequestSession>,
         request: mail::CentralMailRequest,
         now: Timestamp,
         digest: String,
@@ -22,13 +22,14 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             CentralMailAnswer as Answer, CentralMailRefusal as Refusal, CentralMailResult as Reply,
         };
         let cutoff = fleet_runtime::workspace_request_log::strict_cutoff(now);
-        let existing_actor = match authenticated_actor {
-            Some(actor) => Some(actor),
-            None => {
+        let (existing_actor, confirmation) = match checked {
+            Some(session) => (Some(session.actor), session.confirmation),
+            None => (
                 self.access()
                     .read_existing_identity_actor(&identity)
-                    .await?
-            }
+                    .await?,
+                None,
+            ),
         };
         let request_key = DirectSendRequestKey {
             request_id: request.request_id.clone(),
@@ -54,7 +55,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                     .execution
                     .statement_host()
                     .run_batch(StatementBatch {
-                        statements: vec![],
+                        statements: confirmation.into_iter().collect(),
                         alarm: crate::engine::query_registry::alarm_update(),
                     })
                     .await;
@@ -121,6 +122,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 sent_at,
                 accepted_at: now,
                 ids: self.execution.shared_ids(),
+                confirmation,
             })
             .await;
         let answer = match result {

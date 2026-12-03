@@ -2,7 +2,7 @@
 //! Every write is guarded on the state it was decided from, so a write that
 //! finds the row changed affects nothing and fails the transaction.
 use central_engine_model::EngineTime;
-use central_storage::StoreFailure;
+use central_storage::{GuardedStatement, StoreFailure};
 use fleet_identity_protocol::{EnrollmentId, SessionKind};
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
@@ -14,6 +14,29 @@ use workspace_ids::{CentralSessionId, MachineId};
 
 use crate::session_row::{StoredSessionRow, end_name, program_name};
 use crate::{RecordedSessionCreator, RegisteredSession, SecretBindingState, SessionState};
+
+pub(crate) fn plan_secret_confirmation(
+    session: &RegisteredSession,
+    now: EngineTime,
+) -> GuardedStatement {
+    use fleet_runtime_ports::guarded_statements::{exact, text};
+
+    exact(
+        concat!(
+            include_str!("../src/queries/confirm_session_secret.sql"),
+            " AND machine_id=? AND enrollment_id=? AND agent_session_id=? AND workspace_id=?",
+        ),
+        vec![
+            text(format_utc_millis(now)),
+            text(session.launch.session_id.as_str()),
+            text(session.secret_hash.stored()),
+            text(session.launch.machine_id.as_str()),
+            text(session.launch.enrollment_id.as_str()),
+            text(session.launch.agent_session_id.as_str()),
+            text(session.launch.workspace_id.as_str()),
+        ],
+    )
+}
 
 pub(crate) struct SessionRepository<'a, Transaction> {
     pub(crate) tx: &'a mut Transaction,

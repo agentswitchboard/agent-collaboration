@@ -2,16 +2,20 @@
 use central_link_protocol::{
     CentralLinkRpc, DataFrame, LinkFrame, LinkRequest, ReplyPayload, RequestPayload,
     RequestRefusal, RequestScope, RequestStatusAnswer, RequestStatusQuery, SessionRequestProof,
-    session_lifecycle_rpc::EndFleetSessionRpc,
+    session_lifecycle_rpc::{EndFleetSessionRpc, RegisterFleetSessionRpc},
 };
-use central_storage::{ReadOutcome, SqlValue, Statement, StoreFailure};
+use central_storage::{
+    AlarmUpdate, BatchOutcome, GuardedStatement, ReadOutcome, RowExpectation, SqlValue, Statement,
+    StatementBatch, StoreFailure,
+};
 use fleet_identity_protocol::{
-    EndFleetSession, EndFleetSessionReply, EndSessionTarget, OrganizationId, RouterEndCause,
+    EndFleetSession, EndFleetSessionReply, EndSessionTarget, OrganizationId,
+    RegisterFleetSessionReply, RegisterMode, RouterEndCause,
 };
 use reqwest_websocket::WebSocket;
 use workspace_ids::{MachineId, RequestId, SessionRef};
 use workspace_model::{
-    Caller, RefusalReason, Timestamp,
+    Caller, RefusalReason, Timestamp, WorkspaceRequest, WorkspaceResult,
     central_mail::{
         CentralMailAnswer, CentralMailOperation, CentralMailRefusal, CentralMailRequest,
         CentralMailResult, MessageDelivery,
@@ -22,8 +26,239 @@ use crate::{
     ConformanceResult as Result,
     approval_link_scenarios::{receive_frame, send_frame},
     machine_link_boundary::mail_fixture_correlation,
-    session_link_scenarios::{answer, register_session},
+    session_link_scenarios::{SESSION_WORKSPACE, answer, call, register, register_session},
 };
+
+pub async fn check_confirmation_boundary(
+    socket: &mut WebSocket,
+    organization: &OrganizationId,
+    machine: MachineId,
+    now: Timestamp,
+    read: impl AsyncFn(Statement) -> std::result::Result<ReadOutcome, StoreFailure>,
+    apply: impl AsyncFn(StatementBatch) -> std::result::Result<BatchOutcome, StoreFailure>,
+) -> Result<()> {
+    let (sender, original) = bind(socket, organization, &machine, "confirmation-sender").await?;
+    let (recipient, recipient_proof) =
+        bind(socket, organization, &machine, "confirmation-recipient").await?;
+    let (ended, ended_proof) = bind(socket, organization, &machine, "confirmation-ended").await?;
+    end(socket, organization, &ended_proof).await?;
+    let wrong = SessionRequestProof {
+        central_session_id: original.central_session_id.clone(),
+        secret: recipient_proof.secret.clone(),
+    };
+    let malformed: WorkspaceRequest = serde_json::from_value(serde_json::json!({
+        "requestId": "019f0000-0000-7000-8000-00000000e820",
+        "operation": {"kind":"createArea", "name":"Invalid scope", "description":"Fixture"}
+    }))?;
+    for (key, caller, proof, reason) in [
+        (0xe831, &sender, None, RefusalReason::NoSessionSecret),
+        (
+            0xe832,
+            &sender,
+            Some(&wrong),
+            RefusalReason::WrongSessionSecret,
+        ),
+        (
+            0xe833,
+            &ended,
+            Some(&ended_proof),
+            RefusalReason::SessionEnded,
+        ),
+        (
+            0xe834,
+            &sender,
+            Some(&original),
+            RefusalReason::InvalidInput {
+                field: "workspaceId".into(),
+            },
+        ),
+    ] {
+        assert_eq!(
+            workspace_result(socket, key, caller, proof, &malformed).await?,
+            WorkspaceResult::Refused(reason)
+        );
+    }
+
+    let forbidden = "019f0000-0000-7000-8000-00000000e821";
+    let at = now.to_rfc3339();
+    assert!(matches!(apply(StatementBatch {
+        statements: vec![GuardedStatement {
+            statement: Statement {
+                sql: "INSERT INTO directory_workspaces(workspace_id,name,state,created_at,updated_at) VALUES (?,'Unallowed confirmation target','active',?,?)",
+                args: vec![SqlValue::Text(forbidden.into()), SqlValue::Text(at.clone()), SqlValue::Text(at)],
+            },
+            expect: RowExpectation::Exactly(1),
+        }],
+        alarm: AlarmUpdate::Unchanged,
+    }).await?, BatchOutcome::Applied { .. }));
+    let directory_show = |workspace: &str| -> Result<WorkspaceRequest> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "workspaceId": workspace, "operation":{"kind":"show","item":{"kind":"workspace","id":workspace}},
+        }))?)
+    };
+    assert_eq!(
+        workspace_result(
+            socket,
+            0xe835,
+            &sender,
+            Some(&original),
+            &directory_show(forbidden)?
+        )
+        .await?,
+        WorkspaceResult::Refused(RefusalReason::WorkspaceNotAllowed),
+    );
+
+    let unbound = SessionRef {
+        machine_id: machine.clone(),
+        session_id: "confirmation-unknown".parse()?,
+    };
+    let unbound_send = send_request(0xe822, &unbound, now)?;
+    assert_eq!(
+        write(socket, 0xe836, &sender, Some(&original), &unbound_send).await?,
+        CentralMailResult::Refused(CentralMailRefusal::UnknownSession { target: unbound }),
+    );
+    assert_binding_state(&read, &original, "unconfirmed").await?;
+
+    let direct = send_request(0xe823, &recipient, now)?;
+    let due = Timestamp::from_timestamp((now.timestamp().div_euclid(300) + 1) * 300, 0)
+        .ok_or("confirmation fixture time outside range")?;
+    let timer: CentralMailRequest = serde_json::from_value(serde_json::json!({
+        "requestId": "019f0000-0000-7000-8000-00000000e824",
+        "operation": {"kind":"setWake", "target":recipient, "dueAt":due, "text":"Confirmation fixture"},
+    }))?;
+    let trigger = |sql| StatementBatch {
+        statements: vec![GuardedStatement {
+            statement: Statement { sql, args: vec![] },
+            expect: RowExpectation::Any,
+        }],
+        alarm: AlarmUpdate::Unchanged,
+    };
+    assert!(matches!(apply(trigger("CREATE TRIGGER confirmation_rollback BEFORE INSERT ON runtime_request_log BEGIN SELECT RAISE(ABORT, 'confirmation fixture abort'); END")).await?, BatchOutcome::Applied { .. }));
+    for (key, request) in [(0xe837, &direct), (0xe838, &timer)] {
+        assert_eq!(
+            write(socket, key, &sender, Some(&original), request).await?,
+            CentralMailResult::CentralUnavailable,
+        );
+        assert_binding_state(&read, &original, "unconfirmed").await?;
+        assert!(read(retained(&request.request_id)).await?.rows.is_empty());
+    }
+    assert!(read(messages()).await?.rows.is_empty());
+    assert!(
+        read(Statement {
+            sql: "SELECT wake_id FROM automation_wakes",
+            args: vec![]
+        })
+        .await?
+        .rows
+        .is_empty()
+    );
+    assert!(matches!(
+        apply(trigger("DROP TRIGGER confirmation_rollback")).await?,
+        BatchOutcome::Applied { .. }
+    ));
+
+    let mut retry = register(sender.session_id.as_str())?;
+    retry.mode = RegisterMode::CrashRecovery {};
+    let recovered = call::<RegisterFleetSessionRpc>(socket, organization, retry).await?;
+    let RegisterFleetSessionReply::Registered {
+        central_session_id,
+        address,
+        secret,
+    } = answer::<RegisterFleetSessionRpc>(recovered, organization)?
+    else {
+        return Err("a refused or rolled-back call consumed crash recovery".into());
+    };
+    assert_eq!(central_session_id, original.central_session_id);
+    assert_eq!(address, sender);
+    assert_ne!(secret, original.secret);
+    let current = SessionRequestProof {
+        central_session_id,
+        secret,
+    };
+    assert_eq!(
+        write(socket, 0xe839, &sender, Some(&original), &direct).await?,
+        CentralMailResult::Refused(CentralMailRefusal::Workspace(
+            RefusalReason::WrongSessionSecret
+        )),
+    );
+    assert_binding_state(&read, &current, "unconfirmed").await?;
+    let accepted = write(socket, 0xe83a, &sender, Some(&current), &direct).await?;
+    let CentralMailResult::Done(CentralMailAnswer::Queued { message_id }) = accepted else {
+        return Err(format!("the rotated binding did not admit Send: {accepted:?}").into());
+    };
+    assert_binding_state(&read, &current, "confirmed").await?;
+    assert_eq!(
+        read(messages()).await?.rows,
+        vec![vec![SqlValue::Text(message_id.to_string())]]
+    );
+    assert_eq!(
+        read(retained(&direct.request_id)).await?.rows,
+        vec![vec![SqlValue::Text(current.central_session_id.to_string())]]
+    );
+    assert!(matches!(
+        workspace_result(
+            socket,
+            0xe83b,
+            &recipient,
+            Some(&recipient_proof),
+            &directory_show(SESSION_WORKSPACE)?
+        )
+        .await?,
+        WorkspaceResult::Done(_),
+    ));
+    assert_binding_state(&read, &recipient_proof, "confirmed").await
+}
+
+async fn assert_binding_state(
+    read: &impl AsyncFn(Statement) -> std::result::Result<ReadOutcome, StoreFailure>,
+    proof: &SessionRequestProof,
+    expected: &str,
+) -> Result<()> {
+    let state = read(Statement {
+        sql: "SELECT secret_binding_state FROM actor_machine_sessions WHERE central_session_id=?",
+        args: vec![SqlValue::Text(proof.central_session_id.to_string())],
+    })
+    .await?;
+    assert_eq!(state.rows, vec![vec![SqlValue::Text(expected.into())]]);
+    Ok(())
+}
+
+async fn workspace_result(
+    socket: &mut WebSocket,
+    key: u32,
+    caller: &SessionRef,
+    proof: Option<&SessionRequestProof>,
+    body: &WorkspaceRequest,
+) -> Result<WorkspaceResult> {
+    let correlation = mail_fixture_correlation(key)?;
+    let mut request = LinkRequest::new(
+        correlation.clone(),
+        Caller::Session(caller.clone()),
+        RequestPayload::Workspace(body.clone()),
+    )?;
+    if let Some(proof) = proof {
+        request = request.with_session_proof(proof.clone());
+    }
+    send_frame(
+        socket,
+        LinkFrame::Data(DataFrame::Request {
+            request: Box::new(request),
+        }),
+    )
+    .await?;
+    let DataFrame::Reply {
+        correlation_id,
+        result,
+    } = receive_request_answer(socket).await?
+    else {
+        return Err("expected the ordinary workspace reply".into());
+    };
+    assert_eq!(correlation_id, correlation);
+    let ReplyPayload::Workspace(reply) = *result else {
+        return Err("expected the workspace result".into());
+    };
+    Ok(reply.result)
+}
 
 pub async fn check_live_session_admission(
     socket: &mut WebSocket,

@@ -90,7 +90,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         Stores: Transport<WorkspaceServiceProtocol>,
     {
         let _turn = self.execution.take_central_turn().await;
-        let authenticated_actor = match self.authenticate_request_session(caller).await {
+        let checked = match self.authenticate_request_session(caller).await {
             Ok(Ok(actor)) => actor,
             Ok(Err(reason)) => {
                 return Ok(RequestStatusAnswer::Refused(RequestRefusal::Workspace(
@@ -126,9 +126,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         {
             return Ok(RequestStatusAnswer::NotFound);
         }
-        let actor = match authenticated_actor {
-            Some(actor) => Some(actor),
-            None => self.access().existing_caller_actor(caller.caller()).await?,
+        let (actor, confirmation) = match checked {
+            Some(session) => (Some(session.actor), session.confirmation),
+            None => (
+                self.access().existing_caller_actor(caller.caller()).await?,
+                None,
+            ),
         };
         let Some(actor) = actor else {
             return Ok(RequestStatusAnswer::NotFound);
@@ -179,7 +182,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .await?;
             retained_organization_decision(&rows, &actor)?
         };
-        Ok(match decision {
+        let answer = match decision {
             None
             | Some(OrganizationDecision::PrivateAdmin(
                 OrganizationAdminResult::Applied { .. } | OrganizationAdminResult::Refused { .. },
@@ -227,7 +230,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             ) => {
                 return Err(corrupt("request log answer"));
             }
-        })
+        };
+        self.confirm_request_session(confirmation).await?;
+        Ok(answer)
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::{ApplyingRequestFailure, ValidatedMachineConnection};
 use central_link_protocol::SessionRequestProof;
-use central_storage::StoreFailure;
+use central_storage::{GuardedStatement, StoreFailure};
 use fleet_identity_protocol::{OrganizationId, SessionProofRefusal};
 use std::{future::Future, pin::Pin};
 use workspace_model::{ActorIdentityId, Caller, RefusalReason};
@@ -9,13 +9,29 @@ pub type SessionAdmissionFuture<'call> = Pin<
     Box<
         dyn Future<
                 Output = Result<
-                    Result<ActorIdentityId, SessionProofRefusal>,
+                    Result<CheckedRequestSession, SessionProofRefusal>,
                     ApplyingRequestFailure,
                 >,
             > + Send
             + 'call,
     >,
 >;
+
+/// The actor and optional F9 transition prepared by the session owner.
+/// The applying path consumes the transition while holding the organization turn.
+pub struct CheckedRequestSession {
+    pub(crate) actor: ActorIdentityId,
+    pub(crate) confirmation: Option<GuardedStatement>,
+}
+
+impl CheckedRequestSession {
+    pub fn new(actor: ActorIdentityId, confirmation: Option<GuardedStatement>) -> Self {
+        Self {
+            actor,
+            confirmation,
+        }
+    }
+}
 
 pub type PersonActorPlanFuture<'call> = Pin<
     Box<

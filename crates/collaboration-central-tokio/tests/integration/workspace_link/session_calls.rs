@@ -84,6 +84,28 @@ async fn tokio_protects_live_session_mail_and_retained_answers() -> Result<()> {
 }
 
 #[tokio::test]
+async fn tokio_confirms_session_proof_only_at_admission() -> Result<()> {
+    let fixture = start_session_link_fixture(signed_clock()?).await?;
+    let observed = async {
+        let mut socket = connect(&fixture).await?;
+        let owner = fixture.host.central(&fixture.organization_id).await?;
+        let store = owner.runtime().statement_host();
+        collaboration_central_conformance::session_admission_scenarios::check_confirmation_boundary(
+            &mut socket,
+            &fixture.organization_id,
+            INSTALLATION.parse()?,
+            owner.runtime().now()?,
+            async |statement| store.read(statement).await,
+            async |batch| store.run_batch(batch).await,
+        )
+        .await
+    }
+    .await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
 async fn tokio_preserves_canonical_actor_history_after_end() -> Result<()> {
     let fixture = start_session_link_fixture(signed_clock()?).await?;
     let observed = async {

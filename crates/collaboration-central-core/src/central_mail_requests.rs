@@ -54,7 +54,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     ) -> Result<mail::CentralMailResult, ApplyingRequestFailure> {
         use mail::{CentralMailRefusal as Refusal, CentralMailResult as Result};
         let _turn = self.execution.take_central_turn().await;
-        let authenticated_actor = match self.authenticate_request_session(caller).await? {
+        let checked = match self.authenticate_request_session(caller).await? {
             Ok(actor) => actor,
             Err(reason) => return Ok(Result::Refused(Refusal::Workspace(reason))),
         };
@@ -89,13 +89,17 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .execute_direct_send(
                     caller.organization_id(),
                     identity,
-                    authenticated_actor,
+                    checked,
                     request,
                     now,
                     digest,
                 )
                 .await?);
         }
+        let (authenticated_actor, confirmation) = match checked {
+            Some(session) => (Some(session.actor), session.confirmation),
+            None => (None, None),
+        };
         let rows = self
             .execution
             .statement_host()
@@ -129,7 +133,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     self.execution
                         .statement_host()
                         .run_batch(StatementBatch {
-                            statements: vec![],
+                            statements: confirmation.into_iter().collect(),
                             alarm: alarm_update(),
                         })
                         .await?,
@@ -192,7 +196,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             self.plan_timer_request(&request.operation, now).await?
         };
         let (mut statements, answer) = match decision {
-            Ok((statements, answer)) => (statements, Result::Done(answer)),
+            Ok((mut statements, answer)) => {
+                statements.extend(confirmation);
+                (statements, Result::Done(answer))
+            }
             Err(reason) => (vec![], Result::Refused(reason)),
         };
 
