@@ -15,7 +15,12 @@ mod global_harness_selection;
 mod host_replacement_cleanup;
 mod host_replacement_failures;
 #[cfg(debug_assertions)]
+#[path = "joined_wake_stack/fixture_sessions.rs"]
+mod joined_automation_sessions;
+#[cfg(debug_assertions)]
 mod joined_board_stack;
+#[cfg(debug_assertions)]
+mod joined_schedule_stack;
 #[cfg(debug_assertions)]
 mod joined_wake_stack;
 mod journal_failure_isolation;
