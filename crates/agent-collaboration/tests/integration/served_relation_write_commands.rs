@@ -644,17 +644,23 @@ fn run_unserved(arguments: &[&str]) -> std::process::Output {
 }
 
 /// Runs a parser-refusal probe fully isolated from ambient harness sessions and any shared
-/// Router service directory. Places `--service-directory` before the subcommand arguments so
-/// trailing missing-value probes (such as a final `--details`) stay at the end of `argv`.
+/// Router service directory. Places `--service-directory` immediately after `group` and `verb`
+/// (index 2) so carried-verb dispatch (including `role project-grant` / `role deliverable-*`)
+/// is preserved while trailing missing-value probes (such as a final `--details`) stay at the
+/// end of `argv`.
 #[expect(clippy::unwrap_used, reason = "the CLI fixture must execute")]
 fn run_isolated_validation(arguments: &[&str]) -> std::process::Output {
     use std::os::unix::fs::PermissionsExt as _;
 
     let directory = tempfile::tempdir_in("/tmp").unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let (group, rest) = arguments.split_first().unwrap();
+    assert!(
+        arguments.len() >= 2,
+        "validation probe requires group and verb: {arguments:?}"
+    );
+    let (prefix, rest) = arguments.split_at(2);
     std::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
-        .arg(group)
+        .args(prefix)
         .arg("--service-directory")
         .arg(directory.path())
         .args(rest)
@@ -672,73 +678,91 @@ fn bad_relation_write_arguments_are_usage_errors_before_any_call() {
     let disallowed_link = format!(r#"{{"kind":"reference","id":"{OTHER}"}}"#);
     let disallowed_source = format!(r#"{{"kind":"area","id":"{OTHER}"}}"#);
     let valid_target = format!(r#"{{"kind":"project","id":"{OTHER}"}}"#);
-    let cases: [&[&str]; 6] = [
-        &[
-            "role",
-            "project-grant",
-            "--workspace-id",
-            WORKSPACE,
-            "--project-id",
-            ITEM,
-            "--role",
-            "implementer",
-            "--holder",
-            r#"{"kind":"me"}"#,
-        ],
-        &[
-            "role",
-            "deliverable-release",
-            "--workspace-id",
-            WORKSPACE,
-            "--deliverable-id",
-            ITEM,
-            "--role",
-            "lead",
-        ],
-        &[
-            "backlog",
-            "add",
-            "--workspace-id",
-            WORKSPACE,
-            "--area-id",
-            ITEM,
-            "--title",
-            "Work",
-            "--description",
-            "   ",
-        ],
-        &[
-            "backlog",
-            "close",
-            "--workspace-id",
-            WORKSPACE,
-            ITEM,
-            "--note",
-            "   ",
-        ],
-        &[
-            "backlog",
-            "close",
-            "--workspace-id",
-            WORKSPACE,
-            ITEM,
-            "--note",
-            "Done",
-            "--link",
-            &disallowed_link,
-        ],
-        &[
-            "reference",
-            "add",
-            "--workspace-id",
-            WORKSPACE,
-            "--source",
-            &disallowed_source,
-            "--target",
-            &valid_target,
-        ],
+    let cases: [(&[&str], &[&str]); 6] = [
+        (
+            &[
+                "role",
+                "project-grant",
+                "--workspace-id",
+                WORKSPACE,
+                "--project-id",
+                ITEM,
+                "--role",
+                "implementer",
+                "--holder",
+                r#"{"kind":"me"}"#,
+            ],
+            &["--role", "implementer"],
+        ),
+        (
+            &[
+                "role",
+                "deliverable-release",
+                "--workspace-id",
+                WORKSPACE,
+                "--deliverable-id",
+                ITEM,
+                "--role",
+                "lead",
+            ],
+            &["--role", "lead"],
+        ),
+        (
+            &[
+                "backlog",
+                "add",
+                "--workspace-id",
+                WORKSPACE,
+                "--area-id",
+                ITEM,
+                "--title",
+                "Work",
+                "--description",
+                "   ",
+            ],
+            &["--description"],
+        ),
+        (
+            &[
+                "backlog",
+                "close",
+                "--workspace-id",
+                WORKSPACE,
+                ITEM,
+                "--note",
+                "   ",
+            ],
+            &["--note"],
+        ),
+        (
+            &[
+                "backlog",
+                "close",
+                "--workspace-id",
+                WORKSPACE,
+                ITEM,
+                "--note",
+                "Done",
+                "--link",
+                &disallowed_link,
+            ],
+            &["--link"],
+        ),
+        (
+            &[
+                "reference",
+                "add",
+                "--workspace-id",
+                WORKSPACE,
+                "--source",
+                &disallowed_source,
+                "--target",
+                &valid_target,
+            ],
+            &["--source"],
+        ),
     ];
-    for arguments in cases {
+    for (arguments, expected_terms) in cases {
         let output = run_isolated_validation(&[arguments, &["--json"]].concat());
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");
         let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
@@ -748,6 +772,18 @@ fn bad_relation_write_arguments_are_usage_errors_before_any_call() {
             )
         });
         assert_eq!(answer["error"]["stage"], "validation", "{answer}");
+        assert_eq!(answer["error"]["kind"], "invalidField", "{answer}");
+        let message = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            !message.contains("not available in this build"),
+            "{arguments:?} fell through to retired-command refusal: {answer}"
+        );
+        for term in expected_terms {
+            assert!(
+                message.contains(term),
+                "{arguments:?} validation error must mention `{term}`: {answer}"
+            );
+        }
     }
 }
 
