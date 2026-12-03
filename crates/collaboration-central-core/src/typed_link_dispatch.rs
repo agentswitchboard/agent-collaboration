@@ -311,7 +311,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 return Err(StoreFailure::Unavailable);
             }
         };
-        if matches!(request, Some(CentralCall::WorkspaceCollaboration(_))) {
+        if matches!(
+            request,
+            Some(CentralCall::WorkspaceCollaboration(_) | CentralCall::SwitchboardBot(_))
+        ) {
             return Ok(TypedCentralCallDispatch::Reply(
                 DispatchedCentralCall::refused(LinkCallRefusal::NotPermitted),
             ));

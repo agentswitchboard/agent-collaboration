@@ -140,3 +140,74 @@ fn workspace_collaboration_codec_round_trips_and_rejects_positional_body() {
         panic!("expected workspace collaboration reply");
     };
 }
+
+#[test]
+fn switchboard_bot_codec_round_trips_and_rejects_positional_body() {
+    use crate::{
+        CentralCallReply, CentralLinkRpc, DataFrame, LinkFrame, TypedCallResult, encode_text,
+    };
+    use fleet_rpc::Envelope;
+    use workspace_model::switchboard_bot_wire::{
+        SwitchboardBotAnswer, SwitchboardBotHarnessKind, SwitchboardBotResult, SwitchboardBotState,
+        SwitchboardBotView, SwitchboardBotViewParts,
+    };
+
+    assert_named_body(
+        "switchboardBot",
+        json!({
+            "kind": "registerBot",
+            "requestId": CORRELATION,
+            "homeWorkspaces": [WORKSPACE],
+            "displayName": "Deploy Bot",
+            "harnessKind": "pi_durable"
+        }),
+        json!([
+            "registerBot",
+            CORRELATION,
+            [WORKSPACE],
+            "Deploy Bot",
+            "pi_durable"
+        ]),
+    );
+
+    let ts: workspace_model::Timestamp = "2026-12-03T10:00:00Z".parse().unwrap();
+    let view = SwitchboardBotView::try_from(SwitchboardBotViewParts {
+        bot_id: CORRELATION.parse().unwrap(),
+        workspace_id: WORKSPACE.parse().unwrap(),
+        display_name: "Deploy Bot".to_owned().try_into().unwrap(),
+        harness_kind: SwitchboardBotHarnessKind::PiDurable,
+        state: SwitchboardBotState::Active,
+        registered_by_person_id: ORGANIZATION.parse().unwrap(),
+        revoked_by_person_id: None,
+        revoked_at: None,
+        created_at: ts,
+        updated_at: ts,
+    })
+    .unwrap();
+    let frame = LinkFrame::Data(DataFrame::CentralCallReply {
+        correlation_id: CORRELATION.parse().unwrap(),
+        result: Box::new(TypedCallResult::Answered {
+            reply: super::SwitchboardBotRpc::reply(Envelope {
+                target: ORGANIZATION.to_owned().try_into().unwrap(),
+                body: Box::new(SwitchboardBotResult::Done {
+                    answer: SwitchboardBotAnswer::Registered {
+                        request_id: CORRELATION.parse().unwrap(),
+                        bot: Box::new(view),
+                    },
+                }),
+            }),
+        }),
+    });
+    let encoded = encode_text(&frame, FrameDirection::ToRouter).unwrap();
+    let decoded = decode_text(&encoded, FrameDirection::ToRouter).unwrap();
+    assert_eq!(decoded, frame);
+    let LinkFrame::Data(DataFrame::CentralCallReply { result, .. }) = decoded else {
+        panic!("expected reply");
+    };
+    let TypedCallResult::Answered {
+        reply: CentralCallReply::SwitchboardBot(_),
+    } = *result
+    else {
+        panic!("expected switchboard bot reply");
+    };
+}

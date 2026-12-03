@@ -30,9 +30,11 @@ use crate::{
     person_socket::{PersonSocket, encode_call, receive_event, send_call, upgrade},
 };
 
+mod bot_calls;
 mod collaboration_calls;
 mod machine_calls;
 
+pub use bot_calls::SwitchboardBotOutcome;
 pub use collaboration_calls::WorkspaceCollaborationOutcome;
 
 const CALL_BUDGET: Duration = Duration::from_secs(30);
