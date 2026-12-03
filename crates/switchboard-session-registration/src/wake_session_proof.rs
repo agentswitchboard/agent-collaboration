@@ -4,7 +4,7 @@ use std::sync::{OnceLock, Weak};
 
 use codex_router_secret_store::model::SecretStoreError;
 use switchboard_message_system::{
-    CentralWorkNextMove, RegisteredWorkLink,
+    CentralWorkNextMove, CentralWorkRefusal, RegisteredWorkLink,
     wake_tool_port::{
         AdmittedLocalSession, LocalSessionCentralProof, LocalSessionProofProvider,
         WakeOperationFuture, WakeToolRefusal,
@@ -113,16 +113,12 @@ impl ProviderSessionRegistration {
         if attachment.machine_id != address.machine_id {
             return Ok(None);
         }
-        let link = match self.registered_link() {
-            Ok(link) => link,
-            Err(refusal) => {
-                return match refusal.valid_move() {
-                    CentralWorkNextMove::Wait => Err(WakeToolRefusal::NoCentralLink),
-                    CentralWorkNextMove::EnrollThisMac
-                    | CentralWorkNextMove::EnrollThisMacAgain
-                    | CentralWorkNextMove::NoneForThisRun => Ok(None),
-                };
-            }
+        let Some(link) = self
+            .registered_link()
+            .map(Some)
+            .or_else(project_wake_link_refusal)?
+        else {
+            return Ok(None);
         };
         if !attachment_uses_link(attachment, &link) {
             return Ok(None);
@@ -133,3 +129,19 @@ impl ProviderSessionRegistration {
         }
     }
 }
+
+fn project_wake_link_refusal(
+    refusal: CentralWorkRefusal,
+) -> Result<Option<RegisteredWorkLink>, WakeToolRefusal> {
+    match refusal.valid_move() {
+        // A later Host run can still hand off the durable Wake after this run stops.
+        CentralWorkNextMove::Wait | CentralWorkNextMove::NoneForThisRun => {
+            Err(WakeToolRefusal::NoCentralLink)
+        }
+        CentralWorkNextMove::EnrollThisMac | CentralWorkNextMove::EnrollThisMacAgain => Ok(None),
+    }
+}
+
+#[cfg(test)]
+#[path = "wake_session_proof_test.rs"]
+mod tests;
