@@ -10,7 +10,8 @@ use central_link_protocol::{
         CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult, DecidePersonApproval,
         ListOrganizationWorkspaces, ListPersonApprovals, OrganizationWorkspace,
         PERSON_WORKSPACE_PAGE_LIMIT, PersonWorkspacePageLimit, ReadPersonApproval,
-        WorkspaceCreateDescription, WorkspaceCreateName,
+        WorkspaceCollaborationOperation, WorkspaceCollaborationResult, WorkspaceCreateDescription,
+        WorkspaceCreateName,
     },
 };
 use fleet_rpc::Envelope;
@@ -178,6 +179,20 @@ impl PersonLinkClient {
             return Err(PersonLinkError::Protocol);
         };
         Ok(result)
+    }
+
+    pub async fn workspace_collaboration(
+        &mut self,
+        operation: WorkspaceCollaborationOperation,
+    ) -> Result<WorkspaceCollaborationResult, PersonLinkError> {
+        let reply = self
+            .call(PersonCall::WorkspaceCollaboration(operation))
+            .await
+            .map_err(CallFailure::read_error)?;
+        let PersonReply::WorkspaceCollaboration(result) = reply else {
+            return Err(PersonLinkError::Protocol);
+        };
+        Ok(*result)
     }
 
     pub async fn list_approvals(

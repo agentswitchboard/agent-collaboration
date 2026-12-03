@@ -11,6 +11,7 @@ use crate::{
         ListOrganizationWorkspacesRpc, ListPersonApprovalsRpc, LookupOrganizationWorkspaceRpc,
         ReadOrganizationChangeRecordsRpc, ReadPersonApprovalRpc,
         RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc,
+        WorkspaceCollaborationRpc,
     },
     session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
 };
@@ -275,6 +276,7 @@ register_calls! {
     "listPersonApprovals" => ListPersonApprovals(ListPersonApprovalsRpc),
     "readPersonApproval" => ReadPersonApproval(ReadPersonApprovalRpc),
     "decidePersonApproval" => DecidePersonApproval(DecidePersonApprovalRpc),
+    "workspaceCollaboration" => WorkspaceCollaboration(WorkspaceCollaborationRpc),
     "registerRun" => RegisterRun(RegisterRunRpc),
     "raise" => Raise(RaiseApprovalRpc),
     "stop" => Stop(StopApprovalRpc),

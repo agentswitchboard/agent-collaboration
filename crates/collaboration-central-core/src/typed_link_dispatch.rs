@@ -305,6 +305,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 return Err(StoreFailure::Unavailable);
             }
         };
+        if matches!(request, Some(CentralCall::WorkspaceCollaboration(_))) {
+            return Ok(DispatchedCentralCall::refused(
+                LinkCallRefusal::NotPermitted,
+            ));
+        }
         let (Some(dispatcher), Some(request)) = (self.link_call_dispatcher.as_deref(), request)
         else {
             return Ok(DispatchedCentralCall::refused(LinkCallRefusal::UnknownCall));

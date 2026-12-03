@@ -114,6 +114,13 @@ pub enum PersonFrame {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, SetMachineWorkspaceAllowance>,
     },
+    WorkspaceCollaboration {
+        correlation: CorrelationId,
+        request: Envelope<
+            OrganizationId,
+            workspace_model::workspace_collaboration_wire::WorkspaceCollaborationOperation,
+        >,
+    },
     Approval {
         correlation: CorrelationId,
         operation: ApprovalPersonOperation,
@@ -215,6 +222,14 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     request,
                 }
             }
+            CentralCall::WorkspaceCollaboration(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::WorkspaceCollaboration {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
             CentralCall::ListPersonApprovals(request) => approval(
                 connection,
                 correlation_id,
@@ -249,6 +264,7 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::RevokeOrganizationMachineEnrollment(_)
             | CentralCall::ListOrganizationMachines(_)
             | CentralCall::SetMachineWorkspaceAllowance(_)
+            | CentralCall::WorkspaceCollaboration(_)
             | CentralCall::RegisterRun(_)
             | CentralCall::Raise(_)
             | CentralCall::Stop(_)

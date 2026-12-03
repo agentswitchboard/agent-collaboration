@@ -10,7 +10,8 @@ use central_link_protocol::{
         ListOrganizationWorkspacesRpc, ListPersonApprovals, ListPersonApprovalsRpc,
         OrganizationMachinePage, OrganizationWorkspacePage, ReadPersonApproval,
         ReadPersonApprovalRpc, SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
-        SetMachineWorkspaceAllowanceRpc,
+        SetMachineWorkspaceAllowanceRpc, WorkspaceCollaborationOperation,
+        WorkspaceCollaborationResult, WorkspaceCollaborationRpc,
     },
 };
 use fleet_identity_protocol::OrganizationId;
@@ -32,6 +33,7 @@ pub(crate) enum PersonCall {
     DecideApproval(DecidePersonApproval),
     ListMachines(ListOrganizationMachines),
     SetMachineWorkspaceAllowance(SetMachineWorkspaceAllowance),
+    WorkspaceCollaboration(WorkspaceCollaborationOperation),
 }
 
 #[derive(Debug)]
@@ -43,6 +45,7 @@ pub(crate) enum PersonReply {
     Decision(ApprovalDecideReply),
     Machines(OrganizationMachinePage),
     MachineAllowance(SetMachineWorkspaceAllowanceResult),
+    WorkspaceCollaboration(Box<WorkspaceCollaborationResult>),
 }
 
 impl PersonCall {
@@ -64,6 +67,9 @@ impl PersonCall {
             }
             Self::SetMachineWorkspaceAllowance(body) => {
                 SetMachineWorkspaceAllowanceRpc::request(Envelope { target, body })
+            }
+            Self::WorkspaceCollaboration(body) => {
+                WorkspaceCollaborationRpc::request(Envelope { target, body })
             }
         }
     }
@@ -101,6 +107,10 @@ impl PersonCall {
             Self::SetMachineWorkspaceAllowance(_) => {
                 take_organization_reply::<SetMachineWorkspaceAllowanceRpc>(target, reply)
                     .map(PersonReply::MachineAllowance)
+            }
+            Self::WorkspaceCollaboration(_) => {
+                take_organization_reply::<WorkspaceCollaborationRpc>(target, reply)
+                    .map(PersonReply::WorkspaceCollaboration)
             }
         }
     }

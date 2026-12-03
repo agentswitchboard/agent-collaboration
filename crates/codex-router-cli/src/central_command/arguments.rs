@@ -21,6 +21,7 @@ pub(crate) enum CentralCommand {
     Machines(MachinesListArguments),
     Machine(MachineAllowanceArguments),
     Approvals(ApprovalCommand),
+    Collaboration(super::collaborations::CollaborationCommand),
     Help(String),
 }
 impl CentralCommand {
@@ -36,6 +37,9 @@ impl CentralCommand {
                 CentralAction::Machines(args) => Self::Machines(args),
                 CentralAction::Machine { action } => Self::Machine(action.into_arguments()),
                 CentralAction::Approvals { action } => Self::Approvals(action.into_command()?),
+                CentralAction::Collaboration { action } => {
+                    Self::Collaboration(action.into_command())
+                }
             }),
             Err(error)
                 if matches!(
@@ -79,6 +83,11 @@ enum CentralAction {
     Approvals {
         #[command(subcommand)]
         action: ApprovalAction,
+    },
+    /// Manage bilateral workspace collaborations and shared-thread invitations.
+    Collaboration {
+        #[command(subcommand)]
+        action: super::collaborations::CollaborationAction,
     },
 }
 #[derive(Args, Clone, Debug, Eq, PartialEq)]
