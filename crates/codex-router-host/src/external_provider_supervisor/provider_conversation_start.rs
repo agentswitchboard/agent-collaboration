@@ -26,6 +26,7 @@ impl ExternalProviderSupervisor {
         &self,
         calls: switchboard_message_system::CentralWorkPort,
         custody: codex_router_secret_store::data_key_custody::KeychainDataKeyCustody,
+        router_root: &std::path::Path,
     ) {
         self.inner.central_start_admission.get_or_init(|| {
             crate::provider_session_registration::ProviderSessionRegistration::new(
@@ -33,6 +34,7 @@ impl ExternalProviderSupervisor {
                 custody,
                 self.inner.store.clone(),
                 self.inner.clock.clone(),
+                crate::router_settings::read_default_session_workspace(router_root),
             )
         });
     }

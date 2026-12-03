@@ -68,6 +68,8 @@ pub struct OwnerOpenedSession {
     pub(crate) buffer: Arc<ProjectionBuffer>,
     pub(crate) projection: Option<ProviderItemProjection>,
     pub(crate) in_folder: Option<crate::in_folder_allowance::InFolderGrant>,
+    pub(crate) provisional_permission:
+        Option<crate::owner_opening_instance::ProvisionalPermissionRoute>,
     #[cfg(any(test, feature = "test-observation"))]
     pub(crate) observed_tool_calls: crate::owner_session_stream::TestToolCallRecords,
     #[cfg(any(test, feature = "test-observation"))]
@@ -116,6 +118,7 @@ impl OwnerOpenedSession {
             buffer: Arc::default(),
             projection: None,
             in_folder,
+            provisional_permission: None,
             #[cfg(any(test, feature = "test-observation"))]
             observed_tool_calls: config.observed_tool_calls.clone(),
             #[cfg(any(test, feature = "test-observation"))]

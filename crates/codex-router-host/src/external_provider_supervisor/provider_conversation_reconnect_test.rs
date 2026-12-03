@@ -26,7 +26,7 @@ use switchboard_message_system::{
 };
 use switchboard_session_store::{ProviderRegistrationState, ProviderSessionEnding};
 
-use crate::provider_session_registration::ProviderStartAuthority;
+use crate::provider_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
 
 use super::{HostConversationFixture, fixture_session_key_custody};
 
@@ -443,7 +443,7 @@ async fn start_admitted_fixture(host: &HostConversationFixture, root: &Path) -> 
         .admit_exact_start(
             request,
             ProviderStartAuthority::Operator {
-                workspace: SESSION_WORKSPACE.parse().unwrap(),
+                workspace: OperatorWorkspaceSelection::Named(SESSION_WORKSPACE.parse().unwrap()),
             },
         )
         .unwrap_or_else(|error| {

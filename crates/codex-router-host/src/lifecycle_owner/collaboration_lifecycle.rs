@@ -60,8 +60,9 @@ impl CollaborationLifecycle {
                 .router_root()
                 .zip(router_secret_root)
                 .map(|(root, secrets)| {
-                    let startup = crate::collaboration_runtime::HostMessageStartup::from(
-                        switchboard_message_system::MessageRoots::new(root.to_owned(), secrets),
+                    let startup = crate::collaboration_runtime::HostMessageStartup::new(
+                        root.to_owned(),
+                        secrets,
                     );
                     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
                     let startup = startup.with_fixture(config.message_system_fixture());

@@ -17,6 +17,7 @@ impl OwnerOpenings {
     pub(super) fn open_create(
         &self,
         attempt: CreateAttempt,
+        registration: switchboard_harness_contracts::CreateRegistration,
         setup: OpenSetup,
         requested: RequestedProviderSettings,
         reply: LifecycleReply<OpeningFact>,
@@ -85,17 +86,23 @@ impl OwnerOpenings {
                 result = receipt => Some(result),
             };
             let fact = match result {
-                Some(Ok(Ok(session))) => {
+                Some(Ok(Ok(mut session))) => {
                     #[cfg(any(test, feature = "test-observation"))]
-                    let session = {
-                        let mut session = session;
+                    {
                         session.opening_disposal = wire.take_opening_disposal_for_test(
                             crate::owner_wire::OpeningDisposalKind::SdkSession,
                             &attempts,
                         );
-                        session
-                    };
+                    }
                     let provider_id = session.provider_id();
+                    if registration
+                        == switchboard_harness_contracts::CreateRegistration::AwaitCentral
+                    {
+                        session.provisional_permission = Some(
+                            wire.provisional_permissions
+                                .identify(&instance, provider_id.clone()),
+                        );
+                    }
                     let accepted = {
                         let mut attempts = lock(&attempts);
                         let result =

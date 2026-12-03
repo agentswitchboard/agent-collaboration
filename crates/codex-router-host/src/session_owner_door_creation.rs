@@ -243,6 +243,11 @@ impl ProvisionalCreate {
         let request = OpenRequest::Create {
             owner: address,
             attempt: CreateAttempt(operation),
+            registration: if reply.registration.is_some() {
+                provider_session_machines::harness_lifecycle::CreateRegistration::AwaitCentral
+            } else {
+                provider_session_machines::harness_lifecycle::CreateRegistration::Standalone
+            },
             setup,
             requested,
         };

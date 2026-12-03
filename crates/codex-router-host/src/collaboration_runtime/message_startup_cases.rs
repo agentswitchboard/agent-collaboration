@@ -7,7 +7,7 @@ use switchboard_coordination_ports::message_tools::{
     MessageSendOutcome, MessageToolRefusal, MessageToolResult,
 };
 use switchboard_machine_core_store::MACHINE_LOCAL_DATABASE;
-use switchboard_message_system::{FrontRefusal, MessageRoots, MessageSystemStatus};
+use switchboard_message_system::{FrontRefusal, MessageSystemStatus};
 
 use super::{
     CollaborationRuntime, CollaborationRuntimeInputs, HostCollaborationInputs,
@@ -29,7 +29,7 @@ fn clock() -> Arc<ManualClock> {
 
 async fn start_host(
     root: &Path,
-    roots: Option<MessageRoots>,
+    roots: Option<super::HostMessageStartup>,
     clock: Arc<ManualClock>,
 ) -> CollaborationRuntime {
     CollaborationRuntime::start_for_host_with_router_proxy_endpoint(
@@ -44,7 +44,7 @@ async fn start_host(
                 remote_control_server_name: None,
                 owner_human_id: None,
             },
-            message_roots: roots.map(Into::into),
+            message_roots: roots,
             antigravity_conversations_directory: Some(root.join("antigravity-conversations")),
             router_proxy_endpoint: SocketAddr::from(([127, 0, 0, 1], 1)),
             remote_access: None,
@@ -64,7 +64,7 @@ async fn start_host(
 #[tokio::test]
 async fn unenrolled_host_refuses_message_custody_and_serves_collaboration() {
     let root = private_root();
-    let roots = MessageRoots::new(root.path().to_owned(), root.path().join("secrets"));
+    let roots = super::HostMessageStartup::new(root.path().to_owned(), root.path().join("secrets"));
     let runtime = start_host(root.path(), Some(roots), clock()).await;
     let mut status = runtime
         .message_system
@@ -127,8 +127,9 @@ async fn served_message_send_distinguishes_unenrolled_front_from_missing_link() 
         ),
     ] {
         let root = private_root();
-        let roots = configured
-            .then(|| MessageRoots::new(root.path().to_owned(), root.path().join("secrets")));
+        let roots = configured.then(|| {
+            super::HostMessageStartup::new(root.path().to_owned(), root.path().join("secrets"))
+        });
         let runtime = start_host(root.path(), roots, clock()).await;
         if let Some(system) = &runtime.message_system {
             drop(

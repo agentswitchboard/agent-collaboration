@@ -109,6 +109,7 @@ impl Fixture {
             buffer: Arc::default(),
             projection: None,
             in_folder: None,
+            provisional_permission: None,
             observed_tool_calls: Arc::default(),
             opening_disposal: Some(self.disposal_token()),
         })

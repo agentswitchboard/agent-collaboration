@@ -21,9 +21,9 @@ use tokio_tungstenite::{
         http::header::AUTHORIZATION,
     },
 };
-use workspace_ids::CentralSessionId;
+use workspace_ids::{CentralSessionId, SessionId, WorkspaceId};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(in crate::external_provider_supervisor::provider_conversation_backend) struct CentralWireCounts
 {
     pub(in crate::external_provider_supervisor::provider_conversation_backend) register_run: usize,
@@ -32,6 +32,8 @@ pub(in crate::external_provider_supervisor::provider_conversation_backend) struc
         usize,
     pub(in crate::external_provider_supervisor::provider_conversation_backend) initial_registers:
         usize,
+    pub(in crate::external_provider_supervisor::provider_conversation_backend) initial_workspaces:
+        Vec<(SessionId, Option<WorkspaceId>)>,
     pub(in crate::external_provider_supervisor::provider_conversation_backend) end_session: usize,
 }
 
@@ -147,7 +149,7 @@ async fn start_two_carrier_tap(
     let counts = tokio::spawn(async move {
         let (incoming, _) = listener.accept().await.unwrap();
         let first = observe_carrier(incoming, &upstream_url, first_observation).await;
-        assert!(retired.send(first).is_ok());
+        assert!(retired.send(first.clone()).is_ok());
         let (incoming, _) = listener.accept().await.unwrap();
         let second = observe_carrier(
             incoming,
@@ -262,6 +264,9 @@ impl CarrierObservation {
                 counts.register_session += 1;
                 if matches!(register.body.mode, RegisterMode::Initial {}) {
                     counts.initial_registers += 1;
+                    counts
+                        .initial_workspaces
+                        .push((register.body.agent_session_id, register.body.workspace_id));
                 }
             }
             CentralCall::EndFleetSession(end) => {

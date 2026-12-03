@@ -46,15 +46,26 @@ impl HostConversationFixture {
         clock: Arc<ManualClock>,
         custody: KeychainDataKeyCustody,
     ) -> Self {
+        let launch = crate::external_provider_runtime::acp_scripted_fixture::launch_fixture_agent(
+            "permission-mode-agent.ts",
+            vec![
+                root.join("provider.json").display().to_string(),
+                "claude".to_owned(),
+                "grants-directories".to_owned(),
+            ],
+        );
+        Self::start_with_launch(root, system, clock, custody, launch).await
+    }
+
+    pub(super) async fn start_with_launch(
+        root: &Path,
+        system: &MessageSystem,
+        clock: Arc<ManualClock>,
+        custody: KeychainDataKeyCustody,
+        launch: crate::ExternalProviderLaunch,
+    ) -> Self {
         let provider = crate::ExternalProviderRuntime::initialize(
-            crate::external_provider_runtime::acp_scripted_fixture::launch_fixture_agent(
-                "permission-mode-agent.ts",
-                vec![
-                    root.join("provider.json").display().to_string(),
-                    "claude".to_owned(),
-                    "grants-directories".to_owned(),
-                ],
-            ),
+            launch,
             Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
                 acp_provider_adapters::ClaudeSkillSource::Annotated,
             )),
@@ -78,7 +89,7 @@ impl HostConversationFixture {
             )
             .unwrap(),
         );
-        supervisor.require_central_start_authority(system.central_calls(), custody);
+        supervisor.require_central_start_authority(system.central_calls(), custody, root);
         let application = ApplicationFixture::new(
             &String::from(binding.endpoint.service_id.clone()),
             &String::from(binding.generation.service_epoch.clone()),

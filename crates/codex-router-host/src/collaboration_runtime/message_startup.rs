@@ -17,27 +17,30 @@ use switchboard_message_system::{MessageFront, MessageRoots, MessageSystem, Mess
 
 #[derive(Clone)]
 pub(crate) struct HostMessageStartup {
-    roots: MessageRoots,
+    router_root: std::path::PathBuf,
+    secrets_root: std::path::PathBuf,
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     fixture: Option<HostMessageSystemFixture>,
 }
 
-impl From<MessageRoots> for HostMessageStartup {
-    fn from(roots: MessageRoots) -> Self {
+impl HostMessageStartup {
+    pub(crate) fn new(router_root: std::path::PathBuf, secrets_root: std::path::PathBuf) -> Self {
         Self {
-            roots,
+            router_root,
+            secrets_root,
             #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
             fixture: None,
         }
     }
-}
+    pub(super) fn router_root(&self) -> &std::path::Path {
+        &self.router_root
+    }
 
-impl HostMessageStartup {
     pub(super) fn session_key_custody(
         &self,
     ) -> codex_router_secret_store::data_key_custody::KeychainDataKeyCustody {
         codex_router_secret_store::data_key_custody::KeychainDataKeyCustody::production(
-            self.roots.secrets_root().to_owned(),
+            self.secrets_root.clone(),
         )
     }
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
@@ -53,10 +56,11 @@ impl HostMessageStartup {
         directory: Arc<dyn RecipientSessionDirectory>,
         events: MessageSystemEvents,
     ) -> MessageSystem {
+        let roots = MessageRoots::new(self.router_root, self.secrets_root);
         if let Some(fixture) = self.fixture {
-            return (fixture.0)(self.roots, clock, directory, events).await;
+            return (fixture.0)(roots, clock, directory, events).await;
         }
-        MessageSystem::start(self.roots, clock, directory, events)
+        MessageSystem::start(roots, clock, directory, events)
     }
 
     #[cfg(not(all(debug_assertions, feature = "runtime-test-support")))]
@@ -66,7 +70,8 @@ impl HostMessageStartup {
         directory: Arc<dyn RecipientSessionDirectory>,
         events: MessageSystemEvents,
     ) -> std::future::Ready<MessageSystem> {
-        std::future::ready(MessageSystem::start(self.roots, clock, directory, events))
+        let roots = MessageRoots::new(self.router_root, self.secrets_root);
+        std::future::ready(MessageSystem::start(roots, clock, directory, events))
     }
 }
 

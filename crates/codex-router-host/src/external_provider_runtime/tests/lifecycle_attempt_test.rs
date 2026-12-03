@@ -52,6 +52,8 @@ async fn acp_invalid_create_setting_is_known_unsent_and_offers_only_correction()
             OpenRequest::Create {
                 owner,
                 attempt,
+                registration:
+                    provider_session_machines::harness_lifecycle::CreateRegistration::Standalone,
                 setup: OpenSetup {
                     cwd: fixture._root.path().to_owned(),
                     work_roots: Default::default(),

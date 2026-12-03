@@ -29,7 +29,6 @@ use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use router_clock::{ManualClock, RuntimeClock};
 use serde::Deserialize;
 use serde_json::json;
-use switchboard_central_link::DialAddress;
 use switchboard_message_system::{
     CloseReport,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
@@ -39,8 +38,8 @@ use switchboard_session_store::{
 };
 use workspace_ids::WorkspaceId;
 
-use super::tests::{HostConversationFixture, fixture_session_key_custody};
-use crate::provider_session_registration::ProviderStartAuthority;
+use super::tests::{HostConversationFixture, fixture_session_key_custody, start_register_wire_tap};
+use crate::provider_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
 
 const OVERRIDE_WORKSPACE: &str = "019f0000-0000-7000-8000-00000000c5f1";
 const COLLABORATION: &str = "019f0000-0000-7000-8000-00000000cf54";
@@ -91,12 +90,14 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
             (workspace_id,name,state,created_at,updated_at) VALUES (?,'Delegate workspace','active',?,?)",
         &[OVERRIDE_WORKSPACE, "2030-03-17T17:46:40.000Z", "2030-03-17T17:46:40.000Z"],
     ).await;
-    let address = DialAddress::test_loopback(
-        &central
+    let (address, wire) = start_register_wire_tap(
+        central
             .url(central.organization_id.as_str())
             .replacen("http://", "ws://", 1),
+        central.organization_id.as_str(),
+        None,
     )
-    .unwrap();
+    .await;
     let mac = enrolled
         .start(
             address,
@@ -105,7 +106,13 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
             None,
         )
         .await;
+    assert_unavailable_defaults(&mac.system, &clock, enrolled.root()).await;
     let host_root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        crate::router_settings_path(host_root.path()),
+        json!({"sessions":{"defaultWorkspaceId":SESSION_WORKSPACE}}).to_string(),
+    )
+    .unwrap();
     let host = HostConversationFixture::start(
         host_root.path(),
         &mac.system,
@@ -117,7 +124,7 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
         .start_central_registration_reconciliation(mac.system.status())
         .await;
 
-    let parent = start_created(&host, host_root.path(), operator(&original)).await;
+    let parent = start_created(&host, host_root.path(), router_default()).await;
     let parent_binding = assert_registered_workspace(&host, &parent, &original).await;
     assert_central_workspace(workspace_store, &parent_binding, &original, None).await;
     let parent_lifecycle = host
@@ -194,6 +201,9 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
         ),
         "{active:?}"
     );
+    let named = start_created(&host, host_root.path(), operator(&alternative)).await;
+    let named_binding = assert_registered_workspace(&host, &named, &alternative).await;
+    assert_central_workspace(workspace_store, &named_binding, &alternative, None).await;
     assert_refused(
         &host,
         host_root.path(),
@@ -354,12 +364,41 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
     signin.close().await;
     host.supervisor.shutdown().await.unwrap();
     assert_eq!(mac.system.close().await, CloseReport::Closed);
+    let frames = wire.await.unwrap();
+    for (session, workspace) in [(parent, original), (named, alternative)] {
+        let session_id = String::from(session.session_id).try_into().unwrap();
+        assert_eq!(
+            frames
+                .initial_workspaces
+                .iter()
+                .filter(|(id, _)| id == &session_id)
+                .collect::<Vec<_>>(),
+            vec![&(session_id, Some(workspace))],
+        );
+    }
+    assert!(
+        frames
+            .initial_workspaces
+            .iter()
+            .all(|(_, workspace)| workspace.is_some())
+    );
     central.close().await.unwrap();
 }
 
+use defaults_fixture::assert_unavailable_defaults;
+
+#[path = "managed_workspace_defaults_fixture.rs"]
+mod defaults_fixture;
+
 fn operator(workspace: &WorkspaceId) -> ProviderStartAuthority {
     ProviderStartAuthority::Operator {
-        workspace: workspace.clone(),
+        workspace: OperatorWorkspaceSelection::Named(workspace.clone()),
+    }
+}
+
+fn router_default() -> ProviderStartAuthority {
+    ProviderStartAuthority::Operator {
+        workspace: OperatorWorkspaceSelection::RouterDefault,
     }
 }
 
@@ -380,7 +419,29 @@ async fn submit_start(
     root: &Path,
     authority: ProviderStartAuthority,
 ) -> ConversationOperationWaitRequest {
-    let caller = match &authority {
+    let request = start_request(host, root, &authority);
+    let operation_id = request.operation_id.clone();
+    let admitted = host
+        .supervisor
+        .inner
+        .central_start_admission
+        .get()
+        .unwrap()
+        .admit_exact_start(request, authority)
+        .unwrap_or_else(|error| panic!("{}", error.message()));
+    host.supervisor.create_admitted(admitted).await.unwrap();
+    ConversationOperationWaitRequest {
+        operation_id,
+        timeout_seconds: 30.try_into().unwrap(),
+    }
+}
+
+fn start_request(
+    host: &HostConversationFixture,
+    root: &Path,
+    authority: &ProviderStartAuthority,
+) -> ConversationCreateRequest {
+    let caller = match authority {
         ProviderStartAuthority::Operator { .. } => serde_json::from_value::<ProviderIdentity>(
             json!({"humanId":"admitted-workspace-operator"}),
         )
@@ -389,9 +450,8 @@ async fn submit_start(
             ProviderIdentity::Session(creator.clone())
         }
     };
-    let operation_id = OperationId::generate();
-    let request = ConversationCreateRequest {
-        operation_id: operation_id.clone(),
+    ConversationCreateRequest {
+        operation_id: OperationId::generate(),
         endpoint: host.binding.endpoint.clone(),
         generation: None,
         working_directory: root.display().to_string().try_into().unwrap(),
@@ -405,19 +465,6 @@ async fn submit_start(
             ..Default::default()
         }),
         work_roots: Vec::new(),
-    };
-    let admitted = host
-        .supervisor
-        .inner
-        .central_start_admission
-        .get()
-        .unwrap()
-        .admit_exact_start(request, authority)
-        .unwrap_or_else(|error| panic!("{}", error.message()));
-    host.supervisor.create_admitted(admitted).await.unwrap();
-    ConversationOperationWaitRequest {
-        operation_id,
-        timeout_seconds: 30.try_into().unwrap(),
     }
 }
 

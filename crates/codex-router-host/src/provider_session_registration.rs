@@ -24,6 +24,8 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
+use crate::router_settings::RouterSettingsError;
+
 const CALL_BUDGET: Duration = Duration::from_secs(15);
 
 #[path = "provider_registration_calls.rs"]
@@ -37,6 +39,7 @@ pub(crate) struct ProviderSessionRegistration {
     custody: KeychainDataKeyCustody,
     store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn RuntimeClock>,
+    default_workspace: Result<Option<WorkspaceId>, RegistrationFailure>,
     read_custody: recovery::StartupReadCustody,
     #[cfg(test)]
     before_initial: RegistrationPause,
@@ -88,7 +91,7 @@ impl RegistrationPause {
 /// carry this type. Moving it consumes the exact request together with its authority.
 pub(crate) struct AdmittedProviderStart {
     request: ConversationCreateRequest,
-    authority: ProviderStartAuthority,
+    authority: ProviderStartAuthority<WorkspaceId>,
     link: RegisteredWorkLink,
 }
 
@@ -105,15 +108,27 @@ impl AdmittedProviderStart {
         reason = "Approvals A5 owns the future public proof intake."
     )
 )]
-pub(crate) enum ProviderStartAuthority {
+pub(crate) enum ProviderStartAuthority<OperatorWorkspace = OperatorWorkspaceSelection> {
     Operator {
-        workspace: WorkspaceId,
+        workspace: OperatorWorkspace,
     },
     Session {
         creator: SessionRef,
         workspace: Option<WorkspaceId>,
         delegate: bool,
     },
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Approvals A5 owns the future public proof intake."
+    )
+)]
+pub(crate) enum OperatorWorkspaceSelection {
+    Named(WorkspaceId),
+    RouterDefault,
 }
 
 pub(crate) struct ProviderLaunchRegistration {
@@ -129,6 +144,8 @@ pub(crate) struct ProviderLaunchRegistration {
 pub(crate) enum RegistrationFailure {
     LinkChanged,
     WorkspaceRequired,
+    RouterDefaultWorkspaceMissing,
+    RouterDefaultWorkspaceInvalid,
     Authority,
     UnsupportedProgram,
     AlreadyRegistered,
@@ -145,6 +162,12 @@ impl RegistrationFailure {
             Self::LinkChanged => "Central's enrolled link changed during this start",
             Self::WorkspaceRequired | Self::Refused(Refusal::WorkspaceRequired {}) => {
                 "select a workspace before starting the session"
+            }
+            Self::RouterDefaultWorkspaceMissing => {
+                "set sessions.defaultWorkspaceId in Router settings.jsonc or select a workspace"
+            }
+            Self::RouterDefaultWorkspaceInvalid => {
+                "fix sessions.defaultWorkspaceId in Router settings.jsonc or select a workspace"
             }
             Self::Authority
             | Self::Refused(Refusal::CreatorNotAllowed {} | Refusal::ParentNotValid {}) => {
@@ -177,12 +200,17 @@ impl ProviderSessionRegistration {
         custody: KeychainDataKeyCustody,
         store: Arc<Mutex<ProviderOperationStore>>,
         clock: Arc<dyn RuntimeClock>,
+        default_workspace: Result<Option<WorkspaceId>, RouterSettingsError>,
     ) -> Self {
         Self {
             calls,
             custody,
             store,
             clock,
+            default_workspace: default_workspace.map_err(|error| {
+                tracing::warn!(%error, "Router default session workspace unavailable");
+                RegistrationFailure::RouterDefaultWorkspaceInvalid
+            }),
             read_custody: recovery::StartupReadCustody::default(),
             #[cfg(test)]
             before_initial: RegistrationPause::default(),
@@ -230,6 +258,27 @@ impl ProviderSessionRegistration {
         let link = self
             .registered_link()
             .map_err(|_| RegistrationFailure::LinkChanged)?;
+        let authority = match authority {
+            ProviderStartAuthority::Operator { workspace } => {
+                let workspace = match workspace {
+                    OperatorWorkspaceSelection::Named(workspace) => workspace,
+                    OperatorWorkspaceSelection::RouterDefault => self
+                        .default_workspace
+                        .clone()?
+                        .ok_or(RegistrationFailure::RouterDefaultWorkspaceMissing)?,
+                };
+                ProviderStartAuthority::Operator { workspace }
+            }
+            ProviderStartAuthority::Session {
+                creator,
+                workspace,
+                delegate,
+            } => ProviderStartAuthority::Session {
+                creator,
+                workspace,
+                delegate,
+            },
+        };
         Ok(AdmittedProviderStart {
             request,
             authority,
@@ -296,7 +345,7 @@ impl ProviderSessionRegistration {
     async fn start_facts(
         &self,
         link: &RegisteredWorkLink,
-        authority: ProviderStartAuthority,
+        authority: ProviderStartAuthority<WorkspaceId>,
     ) -> Result<WorkStartFacts, RegistrationFailure> {
         let (creator, workspace, delegate) = match authority {
             ProviderStartAuthority::Operator { workspace } => {
