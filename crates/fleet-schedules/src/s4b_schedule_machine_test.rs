@@ -7,8 +7,8 @@ use crate::s4b_test_fixtures::{
     SequenceIds, VersionFourIds, admitted, as_session, at, context, every, five_minutely,
     instruction, owner, until,
 };
-use agent_automation::TimingRule;
 use central_engine_test_support::checked_step;
+use workspace_model::automation_timing::TimingRule;
 
 fn step(schedule: &ScheduleRecord, event: ScheduleEvent, now: &str) -> Step {
     checked_step::<ScheduleMachine>(schedule, event, at(now), 0x400)

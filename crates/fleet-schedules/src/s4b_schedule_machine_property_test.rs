@@ -5,10 +5,10 @@
 use super::*;
 use crate::s4b_schedule_model::ScheduleEnd;
 use crate::s4b_test_fixtures::{admitted, as_session, at, every, instruction, owner, until};
-use agent_automation::TimingRule;
 use central_engine_test_support::checked_step;
 use chrono::Duration;
 use hegel::generators as gs;
+use workspace_model::automation_timing::TimingRule;
 
 const START: &str = "2026-12-02T10:00:00Z";
 

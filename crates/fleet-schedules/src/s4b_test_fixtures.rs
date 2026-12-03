@@ -6,9 +6,9 @@ use crate::s4b_schedule_model::{
     ThreadOwnership,
 };
 use crate::s4b_schedule_rules::admit_schedule;
-use agent_automation::TimingRule;
 use central_engine_model::{Context, EngineTime, IdSource};
 use workspace_ids::SessionRef;
+use workspace_model::automation_timing::TimingRule;
 
 /// An RFC 3339 instant.
 pub(crate) fn at(text: &str) -> EngineTime {

@@ -78,6 +78,8 @@ pub(crate) mod direct_mail;
 #[cfg(feature = "test-support")]
 #[path = "object_storage_receipt_witness.rs"]
 mod receipt_witness;
+#[path = "workspace_s4b_schedules.rs"]
+pub(crate) mod s4b_schedules;
 pub(crate) mod session_transaction_owner;
 pub(crate) struct NativeTransaction<'a>(&'a mut sqlx::SqliteConnection);
 

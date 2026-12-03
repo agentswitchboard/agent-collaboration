@@ -27,8 +27,9 @@ pub use schedule_errors::{
     ScheduleErrorStage, ScheduleFieldName, ScheduleNextAction, ScheduleOperationError,
 };
 pub use schedule_values::{
-    DEFAULT_SCHEDULE_PAGE_LIMIT, MAX_SCHEDULE_PAGE_LIMIT, RunFailureSummary, RunTimeoutSeconds,
-    SchedulePageLimit, ScheduleWireValueError, StartAttempt,
+    DEFAULT_SCHEDULE_PAGE_LIMIT, MAX_RUN_LIST_PAGE_BYTES, MAX_SCHEDULE_LIST_PAGE_BYTES,
+    MAX_SCHEDULE_PAGE_LIMIT, RunFailureSummary, RunTimeoutSeconds, SchedulePageLimit,
+    ScheduleWireValueError, StartAttempt,
 };
 pub use schedule_views::{
     MissedReason, RunViewMismatch, ScheduleRunStateKind, ScheduleRunSummaryParts,

@@ -2980,19 +2980,20 @@ dependencies = [
 name = "fleet-schedules"
 version = "0.1.179"
 dependencies = [
- "agent-automation",
  "central-engine-model",
  "central-engine-test-support",
  "central-storage",
  "chrono",
  "fleet-contracts",
  "fleet-engine",
+ "fleet-lent-transaction",
  "fleet-runtime-ports",
  "fleet-timer-policy",
  "hegeltest",
  "serde",
  "serde_json",
  "sqlx",
+ "tokio",
  "uuid",
  "workspace-ids",
  "workspace-model",

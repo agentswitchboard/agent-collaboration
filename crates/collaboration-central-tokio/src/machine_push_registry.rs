@@ -181,6 +181,21 @@ impl MachinePushRegistry {
             .is_some_and(|socket| !socket.replaced.is_cancelled())
     }
 
+    pub(crate) fn supports_schedule_start(
+        &self,
+        organization: &OrganizationId,
+        machine: &MachineId,
+    ) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(organization.clone(), machine.clone()))
+            .and_then(|sockets| sockets.last())
+            .is_some_and(|socket| {
+                !socket.replaced.is_cancelled() && socket.calls.supports_schedule_start()
+            })
+    }
+
     pub(crate) fn mail_claim_retired(&self, organization: &OrganizationId, machine: MachineId) {
         let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(socket) = sockets

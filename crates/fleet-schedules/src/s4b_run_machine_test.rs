@@ -52,6 +52,7 @@ fn a_connected_mac_is_sent_the_frozen_instruction_for_the_try_at_the_mark() {
     assert_eq!(
         effects,
         vec![ScheduleRunEffect::SendStartToMac(RunStart {
+            due_at: run.due_at,
             run_id: run.run_id,
             schedule_id: run.schedule_id,
             target: run.target,

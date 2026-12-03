@@ -94,6 +94,7 @@ pub struct RunStart {
     pub schedule_id: AutomationId,
     pub target: SessionRef,
     pub instruction_text: PostText,
+    pub due_at: EngineTime,
     pub attempt: StartAttempt,
 }
 
@@ -324,6 +325,7 @@ fn try_start(
                 schedule_id: run.schedule_id.clone(),
                 target: run.target.clone(),
                 instruction_text: run.instruction_text.clone(),
+                due_at: run.due_at,
                 attempt,
             }),
         )),

@@ -1,0 +1,196 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+//! Applies a due schedule or run and returns the start to send after commit.
+
+use crate::s4b_due_entries::projected_run_due;
+use central_engine_model::{Context, EngineTime, Machine, TransitionError};
+use central_storage::StoreFailure;
+use fleet_lent_transaction::CentralTransaction;
+use fleet_runtime_ports::workspace_decode_error::corrupt;
+use sqlx::{ColumnIndex, Database, Decode, Encode, IntoArguments, Type};
+use workspace_ids::{AutomationId, MachineId};
+
+use crate::s4b_schedule_repository::ScheduleRepository;
+use crate::{
+    MacConnection, PreviousRun, RunStart, ScheduleEffect, ScheduleEvent, ScheduleMachine,
+    ScheduleRefusal, ScheduleRunEffect, ScheduleRunEvent, ScheduleRunId, ScheduleRunMachine,
+    ScheduleRunState, StartAttempt, StartFailureReason,
+};
+
+pub enum ScheduleDueResult {
+    Stale,
+    Applied {
+        recorded_run: bool,
+        start: Option<RunStart>,
+    },
+}
+
+pub(crate) async fn fire_schedule<T: CentralTransaction>(
+    repository: &mut ScheduleRepository<'_, T>,
+    id: &AutomationId,
+    occurrence: EngineTime,
+    connected: &(dyn Fn(&MachineId) -> bool + Sync),
+    context: &mut Context<'_>,
+) -> Result<ScheduleDueResult, StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    let Some(schedule) = repository.schedule(id).await? else {
+        return Ok(ScheduleDueResult::Stale);
+    };
+    let previous_run = if repository.has_unended_run(id).await? {
+        PreviousRun::NotEnded
+    } else {
+        PreviousRun::Ended
+    };
+    let event = ScheduleEvent::Due {
+        occurrence,
+        previous_run,
+    };
+    let Some((next, effects)) = checked(ScheduleMachine::transition(&schedule, event, context))?
+    else {
+        return Ok(ScheduleDueResult::Stale);
+    };
+    repository.save_schedule(Some(&schedule), &next).await?;
+    let mut start = None;
+    let mut recorded_run = false;
+    for effect in effects {
+        match effect {
+            ScheduleEffect::RecordRun(run) => {
+                let mac = connection(connected, &run.target.machine_id);
+                let event = ScheduleRunEvent::DispatchAttempt { mac };
+                let (next, effects) =
+                    checked(ScheduleRunMachine::transition(&run, event, context))?
+                        .ok_or_else(|| corrupt("new schedule run"))?;
+                repository.save_run(None, &next).await?;
+                start = run_start(effects);
+                recorded_run = true;
+            }
+            ScheduleEffect::RecordMissedRun(run) => {
+                repository.save_run(None, &run).await?;
+                recorded_run = true;
+            }
+            ScheduleEffect::ScheduleAt(_) | ScheduleEffect::ClearSchedule => {}
+        }
+    }
+    Ok(ScheduleDueResult::Applied {
+        recorded_run,
+        start,
+    })
+}
+
+pub(crate) async fn progress_run<T: CentralTransaction>(
+    repository: &mut ScheduleRepository<'_, T>,
+    id: &ScheduleRunId,
+    occurrence: EngineTime,
+    connected: &(dyn Fn(&MachineId) -> bool + Sync),
+    context: &mut Context<'_>,
+) -> Result<ScheduleDueResult, StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    let Some(run) = repository.run(id.as_str()).await? else {
+        return Ok(ScheduleDueResult::Stale);
+    };
+    if projected_run_due(&run)? != Some(occurrence) {
+        return Ok(ScheduleDueResult::Stale);
+    }
+    let mac = || connection(connected, &run.target.machine_id);
+    let event = match run.state {
+        ScheduleRunState::Due {} => ScheduleRunEvent::DispatchAttempt { mac: mac() },
+        ScheduleRunState::Retrying { .. } => ScheduleRunEvent::RetryDue {
+            mark: occurrence,
+            mac: mac(),
+        },
+        ScheduleRunState::Running { timeout_at, .. } => {
+            ScheduleRunEvent::TimeoutDue { at: timeout_at }
+        }
+        ScheduleRunState::Starting { .. }
+        | ScheduleRunState::Finished { .. }
+        | ScheduleRunState::TimedOut { .. }
+        | ScheduleRunState::Failed { .. }
+        | ScheduleRunState::Missed { .. } => return Ok(ScheduleDueResult::Stale),
+    };
+    let Some((next, effects)) = checked(ScheduleRunMachine::transition(&run, event, context))?
+    else {
+        return Ok(ScheduleDueResult::Stale);
+    };
+    repository.save_run(Some(&run), &next).await?;
+    Ok(ScheduleDueResult::Applied {
+        recorded_run: false,
+        start: run_start(effects),
+    })
+}
+
+pub(crate) async fn record_start_dispatch_failed<T: CentralTransaction>(
+    repository: &mut ScheduleRepository<'_, T>,
+    id: &ScheduleRunId,
+    attempt: StartAttempt,
+    context: &mut Context<'_>,
+) -> Result<(), StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    let Some(run) = repository.run(id.as_str()).await? else {
+        return Ok(());
+    };
+    let event = ScheduleRunEvent::StartRejected {
+        attempt,
+        reason: StartFailureReason::MacOffline,
+    };
+    if let Some((next, _)) = checked(ScheduleRunMachine::transition(&run, event, context))? {
+        repository.save_run(Some(&run), &next).await?;
+    }
+    Ok(())
+}
+
+fn connection(
+    connected: &(dyn Fn(&MachineId) -> bool + Sync),
+    machine: &MachineId,
+) -> MacConnection {
+    if connected(machine) {
+        MacConnection::Connected
+    } else {
+        MacConnection::Offline
+    }
+}
+
+pub(crate) fn checked<Output>(
+    step: Result<Output, TransitionError<ScheduleRefusal>>,
+) -> Result<Option<Output>, StoreFailure> {
+    match step {
+        Ok(output) => Ok(Some(output)),
+        Err(TransitionError::NotAllowed { .. } | TransitionError::Stale) => Ok(None),
+        Err(TransitionError::Domain(ScheduleRefusal::InvalidIdentifier {})) => {
+            Err(StoreFailure::Unavailable)
+        }
+        Err(TransitionError::Domain(_)) => Err(corrupt("schedule transition")),
+    }
+}
+
+fn run_start(effects: Vec<ScheduleRunEffect>) -> Option<RunStart> {
+    effects.into_iter().find_map(|effect| match effect {
+        ScheduleRunEffect::SendStartToMac(start) => Some(start),
+        ScheduleRunEffect::ScheduleRetryAt(_)
+        | ScheduleRunEffect::ScheduleTimeoutAt(_)
+        | ScheduleRunEffect::ClearSchedule => None,
+    })
+}

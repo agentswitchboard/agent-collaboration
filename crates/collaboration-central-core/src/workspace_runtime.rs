@@ -2,6 +2,7 @@
 pub(crate) mod engine_admin_dispatch;
 pub(crate) mod engine_dispatch;
 mod s4a_dispatch;
+mod s4b_dispatch;
 
 use crate::person_approval_application::{PersonApprovalAnswer, PersonApprovalApplication};
 use central_storage::StoreFailure;
@@ -30,6 +31,7 @@ pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     pub(crate) person_approval_transactions: Option<Arc<dyn crate::PersonApprovalTransactions>>,
     /// The host's transaction loan for S4a wakes; without it, due S4a rows fail as Central
     /// store failures and nothing fires.
+    pub(crate) s4b_schedules: Option<Arc<dyn crate::S4bScheduleTransactions>>,
     pub(crate) s4a_wakes: Option<Arc<dyn crate::S4aWakeTransactions>>,
     pub(crate) signin_authority: crate::organization_authority_cache::OrganizationAuthority,
     #[cfg(feature = "test-support")]
@@ -59,6 +61,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             signin_authority: Default::default(),
             person_approval_transactions: None,
             s4a_wakes: None,
+            s4b_schedules: None,
             mail_delivery_ready: Arc::new(|_| {}),
             mail_claim_retired: Arc::new(|_| {}),
             enrollment_invalidated: Arc::new(|_| {}),
@@ -135,6 +138,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         self.s4a_wakes = Some(transactions);
         self
     }
+    pub fn with_s4b_schedule_transactions(
+        mut self,
+        transactions: Arc<dyn crate::S4bScheduleTransactions>,
+    ) -> Self {
+        self.s4b_schedules = Some(transactions);
+        self
+    }
+
     pub fn with_mail_retirement_observer(
         mut self,
         observer: Arc<dyn Fn(fleet_contracts::MailClaimRetired) + Send + Sync>,

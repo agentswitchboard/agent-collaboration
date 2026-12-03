@@ -4,17 +4,64 @@
 //! start Central sends a run's Mac, and the report the Mac sends back (schedules page, "One run,
 //! start to finish"). Each reply is accepted only when it answers the request it correlates
 //! with; anything else is a lost answer at the link boundary.
-use fleet_identity_protocol::OrganizationId;
+pub use fleet_identity_protocol::{OrganizationId, SessionSecret};
 use fleet_rpc::{CorrelatedDispatchError, CorrelatedRpc, Envelope, Rpc, dispatch_correlated};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt::{self, Debug};
 use std::future::Future;
+pub use workspace_ids::CentralSessionId;
 use workspace_ids::{AutomationId, MachineId, SessionId};
 use workspace_model::PostText;
 use workspace_model::s4b_schedule_wire::{
-    RunFailureSummary, ScheduleCommand, ScheduleCommandReply, ScheduleRequestSubject,
-    ScheduleResult, ScheduleRunId, StartAttempt, StartFailureReason,
+    MAX_RUN_LIST_PAGE_BYTES, MAX_SCHEDULE_LIST_PAGE_BYTES, RunFailureSummary, ScheduleCommandReply,
+    ScheduleOperation, ScheduleRequestSubject, ScheduleResult, ScheduleRunId, StartAttempt,
+    StartFailureReason,
 };
+
+const _: () =
+    assert!(MAX_SCHEDULE_LIST_PAGE_BYTES + 64 * 1024 <= crate::LINK_MAX_EGRESS_TEXT_BYTES);
+const _: () = assert!(MAX_RUN_LIST_PAGE_BYTES + 64 * 1024 <= crate::LINK_MAX_EGRESS_TEXT_BYTES);
+
+/// One schedule call from a session on the Mac: the session's central id, the secret it was
+/// issued, and what it asks. The secret is a presented credential, never printed.
+#[derive(Clone, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduleSessionCall<Secret, Input> {
+    pub session_id: CentralSessionId,
+    pub secret: Secret,
+    pub input: Input,
+}
+
+impl<Secret, Input: Debug> Debug for ScheduleSessionCall<Secret, Input> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ScheduleSessionCall")
+            .field("session_id", &self.session_id)
+            .field("input", &self.input)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'de, Secret: Deserialize<'de>, Input: Deserialize<'de>> Deserialize<'de>
+    for ScheduleSessionCall<Secret, Input>
+{
+    fn deserialize<Wire: Deserializer<'de>>(wire: Wire) -> Result<Self, Wire::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct NamedFields<Secret, Input> {
+            session_id: CentralSessionId,
+            secret: Secret,
+            input: Input,
+        }
+        let fields: NamedFields<Secret, Input> = crate::link_typed_calls::named_map(wire)?;
+        Ok(Self {
+            session_id: fields.session_id,
+            secret: fields.secret,
+            input: fields.input,
+        })
+    }
+}
 
 /// Why a reply was refused at the link boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -43,7 +90,7 @@ pub struct ScheduleCommandRpc;
 
 impl Rpc for ScheduleCommandRpc {
     type Target = OrganizationId;
-    type Request = ScheduleCommand;
+    type Request = ScheduleSessionCall<SessionSecret, ScheduleOperation>;
     type Reply = ScheduleCommandReply;
 }
 
@@ -54,7 +101,7 @@ impl CorrelatedRpc for ScheduleCommandRpc {
 
     fn reply_context(request: &Self::Request) -> Self::ReplyContext {
         ScheduleReplyExpectation {
-            subject: request.operation.subject(),
+            subject: request.input.subject(),
         }
     }
 
@@ -301,7 +348,7 @@ pub struct StartScheduleRunReceipt {
 /// The one run and try a start, a report or its reply is about. Private: a start's receipt is
 /// checked only inside its whole envelope, by [`StartScheduleRunExpectation::check_reply`].
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct RunAttemptExpectation {
+pub(crate) struct RunAttemptExpectation {
     run_id: ScheduleRunId,
     attempt: StartAttempt,
 }
@@ -312,11 +359,11 @@ impl RunAttemptExpectation {
     }
 }
 
-// Central's start for one try of one run, sent to the run's Mac. Private to this module: the
+// Central's start for one try of one run, sent to the run's Mac. The marker stays in this crate: the
 // only ways in are `start_schedule_run_envelope`, `dispatch_start_schedule_run` and
 // `expect_start_schedule_run_receipt`, so the generic dispatch can never skip the check that
 // the start's session is on the addressed Mac. It is correlated, never an independent reply.
-struct StartScheduleRunRpc;
+pub(crate) struct StartScheduleRunRpc;
 
 impl Rpc for StartScheduleRunRpc {
     type Target = ScheduleRunTarget;

@@ -5,11 +5,20 @@ mod automation_timer;
 mod due_queries;
 mod finish;
 mod request_plan;
+mod s4b_due_entries;
 mod s4b_run_machine;
 mod s4b_run_model;
+mod s4b_run_reports;
+mod s4b_schedule_errors;
+mod s4b_schedule_execution;
 mod s4b_schedule_machine;
 mod s4b_schedule_model;
+mod s4b_schedule_reads;
+mod s4b_schedule_repository;
 mod s4b_schedule_rules;
+mod s4b_schedule_service;
+mod s4b_schedule_store_rows;
+mod s4b_schedule_views;
 #[cfg(test)]
 mod s4b_test_fixtures;
 mod stored_rows;
@@ -39,3 +48,8 @@ pub use s4b_schedule_rules::{
 pub use stored_rows::AutomationRow;
 pub use timed_store::AutomationStore;
 pub use timing::set_automation_refusal;
+
+pub use s4b_due_entries::{s4b_run_due_key, s4b_schedule_due_key};
+pub use s4b_run_reports::{RunOutcome, RunReportResult};
+pub use s4b_schedule_execution::ScheduleDueResult;
+pub use s4b_schedule_service::ScheduleService;

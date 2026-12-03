@@ -68,7 +68,10 @@ pub async fn call_machine<R: MacLinkRpc>(
 ) -> MacCallResult<R> {
     let target = request.target.clone();
     let call = R::request(request);
-    if matches!(call, MacCall::DeliverEnding(_) | MacCall::ApprovalNotice(_)) {
+    if matches!(
+        call,
+        MacCall::DeliverEnding(_) | MacCall::ApprovalNotice(_) | MacCall::StartScheduleRun(_)
+    ) {
         return Err(CallFailure::NeverReached);
     }
     let answer = invoke_mac_call(env, organization, machine_id, call, MACHINE_CALL_PATH).await?;
@@ -348,8 +351,11 @@ impl CentralObject {
         let fixture_ending = false;
         #[cfg(feature = "test-support")]
         let fixture_ending = request.path() == FIXTURE_ENDING_CALL_PATH;
-        let is_raw_notice = matches!(&*invocation.request, MacCall::ApprovalNotice(_));
-        let result = if is_raw_notice || is_raw_ending && !fixture_ending {
+        let is_service_owned = matches!(
+            &*invocation.request,
+            MacCall::ApprovalNotice(_) | MacCall::StartScheduleRun(_)
+        );
+        let result = if is_service_owned || is_raw_ending && !fixture_ending {
             Err(CallFailure::NeverReached)
         } else {
             self.send_mac_call(organization, invocation, deadline).await
@@ -443,7 +449,7 @@ impl CentralObject {
     }
 }
 
-fn matching_attachment(
+pub(super) fn matching_attachment(
     socket: &WebSocket,
     address: &MacCallAddress,
     organization: &OrganizationId,

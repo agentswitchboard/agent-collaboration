@@ -218,6 +218,15 @@ impl MacCallSender {
         (holder, state.delivery.handles(MacCallKind::ApprovalNotice))
     }
 
+    pub(crate) fn supports_schedule_start(&self) -> bool {
+        !self.calls.ended.is_cancelled()
+            && self
+                .calls
+                .state()
+                .delivery
+                .handles(MacCallKind::StartScheduleRun)
+    }
+
     pub(crate) fn enqueue(
         &self,
         correlation: FreshCorrelationId,

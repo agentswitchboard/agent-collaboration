@@ -1,11 +1,11 @@
 use crate::stored_rows::decode_automations;
-use agent_automation::TimingRule;
 use central_storage::{GuardedStatement, ReadOutcome, Statement, StoreFailure};
 use fleet_engine::{DueItemKey, DueKind, DueOwnerTiming, DueTableChange, plan_due_table_change};
 use fleet_runtime_ports::guarded_statements::{exact, text};
 use fleet_runtime_ports::stored_values::{encode_json, format_utc_millis};
 use mail::{CentralMailAnswer as Answer, CentralMailRefusal as Refusal};
 use workspace_ids::{AutomationId, SessionRef};
+use workspace_model::automation_timing::TimingRule;
 use workspace_model::{PostText, Timestamp, central_mail as mail};
 /// Storage failures are outer errors and retained refusals are inner results.
 /// The caller owns admission and commit.
@@ -24,7 +24,7 @@ pub fn plan_set_automation(
     let at = || text(format_utc_millis(now));
     let first = match crate::timing::first_due(timing, now) {
         Ok(Some(first)) => first,
-        Ok(None) | Err(agent_automation::TimingError::OutOfRange) => {
+        Ok(None) | Err(workspace_model::automation_timing::TimingError::OutOfRange) => {
             return Ok(Err(Refusal::NoOccurrence));
         }
         Err(_) => {
@@ -91,7 +91,7 @@ pub fn plan_set_automation(
 
 pub fn disable_automation_read(automation_id: &AutomationId) -> Statement {
     Statement {
-        sql: "SELECT automation_id,target,timing_rule,anchor_at,expires_at,evaluated_through_at,text,next_due_at,state,created_at FROM automation_schedules WHERE automation_id=?",
+        sql: "SELECT automation_id,target,timing_rule,anchor_at,expires_at,evaluated_through_at,text,next_due_at,state,created_at FROM automation_schedules WHERE automation_id=? AND schedule_kind='timer'",
         args: vec![text(automation_id)],
     }
 }
@@ -117,7 +117,7 @@ pub fn plan_disable_automation(
         vec![]
     } else {
         vec![exact(
-            "UPDATE automation_schedules SET state='disabled',updated_at=? WHERE automation_id=? AND state='active'",
+            "UPDATE automation_schedules SET state='disabled',updated_at=? WHERE automation_id=? AND state='active' AND schedule_kind='timer'",
             vec![at(), text(automation_id)],
         )]
     };

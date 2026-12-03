@@ -9,13 +9,13 @@ use crate::s4b_schedule_model::{
     ScheduleLifecycleState, ScheduleRecord, ScheduleRefusal, ThreadOwnership, mint,
 };
 use crate::timing::{first_due, valid_rule};
-use agent_automation::{TimingError, TimingRule};
 use central_engine_model::{
     CENTRAL_RECORD_RETENTION_MILLIS, Context, EngineTime, aligned_at_or_after, on_five_minute_grid,
     supported_time,
 };
 use chrono::Duration;
 use workspace_ids::SessionRef;
+use workspace_model::automation_timing::{TimingError, TimingRule};
 use workspace_model::central_mail::TimingRequirement;
 
 /// How far ahead a cron in a named time zone is checked for off-grid instants at admission.

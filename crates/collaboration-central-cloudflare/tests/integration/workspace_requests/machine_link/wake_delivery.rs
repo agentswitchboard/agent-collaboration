@@ -5,6 +5,8 @@ use super::fixture::Fixture;
 mod s4a_wake_links;
 #[path = "s4a_wake_rpc.rs"]
 mod s4a_wake_rpc;
+#[path = "s4b_schedule_rpc.rs"]
+mod s4b_schedule_rpc;
 use collaboration_central_conformance::{
     ConformanceResult as Result,
     wake_delivery_scenarios::{

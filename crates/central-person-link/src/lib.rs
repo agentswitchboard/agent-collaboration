@@ -260,6 +260,8 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
             | CentralCall::WakeCommand(_)
+            | CentralCall::ScheduleCommand(_)
+            | CentralCall::ReportScheduleRunOutcome(_)
             | CentralCall::WaitWakeFirstFire(_) => {
                 refusal(correlation_id, LinkCallRefusal::WrongTarget)
             }

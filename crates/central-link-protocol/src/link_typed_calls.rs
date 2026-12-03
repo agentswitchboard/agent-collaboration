@@ -12,6 +12,7 @@ use crate::{
         ReadOrganizationChangeRecordsRpc, ReadPersonApprovalRpc,
         RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc,
     },
+    schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc, StartScheduleRunRpc},
     session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
@@ -138,9 +139,20 @@ pub trait MacLinkRpc: Rpc + registration::Mac {
     fn take_reply(reply: MacCallReply) -> Option<Envelope<Self::Target, Self::Reply>>;
 }
 
+// A private marker can be registered without exposing it in the public variant type.
+macro_rules! request_envelope {
+    ($marker:path) => { Envelope<<$marker as Rpc>::Target, <$marker as Rpc>::Request> };
+    ($marker:path, $target:ty, $request:ty, $reply:ty) => { Envelope<$target, $request> };
+}
+
+macro_rules! reply_envelope {
+    ($marker:path) => { Envelope<<$marker as Rpc>::Target, <$marker as Rpc>::Reply> };
+    ($marker:path, $target:ty, $request:ty, $reply:ty) => { Envelope<$target, $reply> };
+}
+
 macro_rules! register_calls {
     ($request:ident, $request_name:literal, $request_reader:ident, $reply:ident, $reply_name:literal, $reply_reader:ident, $protocol:ident; $(
-        $(#[$condition:meta])* $name:literal => $variant:ident($marker:path)
+        $(#[$condition:meta])* $name:literal => $variant:ident($marker:path $(, $target:ty, $body_type:ty, $reply_type:ty)?)
     ),* $(,)?) => {
         #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
         #[serde(tag = "call", content = "envelope", deny_unknown_fields)]
@@ -148,7 +160,7 @@ macro_rules! register_calls {
             $(
                 $(#[$condition])*
                 #[serde(rename = $name)]
-                $variant(Envelope<<$marker as Rpc>::Target, <$marker as Rpc>::Request>),
+                $variant(request_envelope!($marker $(, $target, $body_type, $reply_type)?)),
             )*
         }
 
@@ -158,7 +170,7 @@ macro_rules! register_calls {
             $(
                 $(#[$condition])*
                 #[serde(rename = $name)]
-                $variant(Envelope<<$marker as Rpc>::Target, <$marker as Rpc>::Reply>),
+                $variant(reply_envelope!($marker $(, $target, $body_type, $reply_type)?)),
             )*
         }
 
@@ -168,7 +180,7 @@ macro_rules! register_calls {
             $(
                 $(#[$condition])*
                 #[serde(rename = $name)]
-                $variant(Envelope<<$marker as Rpc>::Target, <$marker as Rpc>::Request>),
+                $variant(request_envelope!($marker $(, $target, $body_type, $reply_type)?)),
             )*
         }
 
@@ -178,7 +190,7 @@ macro_rules! register_calls {
             $(
                 $(#[$condition])*
                 #[serde(rename = $name)]
-                $variant(Envelope<<$marker as Rpc>::Target, <$marker as Rpc>::Reply>),
+                $variant(reply_envelope!($marker $(, $target, $body_type, $reply_type)?)),
             )*
         }
 
@@ -286,6 +298,8 @@ register_calls! {
     "registerFleetSession" => RegisterFleetSession(RegisterFleetSessionRpc),
     "endFleetSession" => EndFleetSession(EndFleetSessionRpc),
     "endedSessionsSince" => EndedSessionsSince(EndedSessionsSinceRpc),
+    "scheduleCommand" => ScheduleCommand(ScheduleCommandRpc),
+    "reportScheduleRunOutcome" => ReportScheduleRunOutcome(ReportScheduleRunOutcomeRpc),
     "wakeCommand" => WakeCommand(WakeCommandRpc),
     "waitWakeFirstFire" => WaitWakeFirstFire(WaitWakeFirstFireRpc),
 }
@@ -294,6 +308,7 @@ register_calls! {
     MacCall, "MacCall", MacCallReader, MacCallReply, "MacCallReply", MacCallReplyReader, MacLinkRpc;
     "deliverEnding" => DeliverEnding(DeliverEndingRpc),
     "approvalNotice" => ApprovalNotice(ApprovalNoticeRpc),
+    "startScheduleRun" => StartScheduleRun(StartScheduleRunRpc, crate::schedule_rpc::ScheduleRunTarget, crate::schedule_rpc::StartScheduleRun, crate::schedule_rpc::StartScheduleRunReceipt),
     #[cfg(any(test, feature = "test-support"))] "macProbe" => MacProbe(test_calls::MacProbe),
 }
 
@@ -304,6 +319,7 @@ impl MacCall {
         match self {
             Self::DeliverEnding(_) => Some(crate::MacCallKind::DeliverEnding),
             Self::ApprovalNotice(_) => Some(crate::MacCallKind::ApprovalNotice),
+            Self::StartScheduleRun(_) => Some(crate::MacCallKind::StartScheduleRun),
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(_) => None,
         }
