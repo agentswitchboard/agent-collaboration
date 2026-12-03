@@ -5,6 +5,8 @@ use super::*;
 use crate::schedule_run_reporter::{ReportDisposition, classify_report, deliver_pending_list};
 use crate::{CallEnding, CallNotReached, CentralWorkOutcome};
 use central_link_protocol::schedule_rpc::{ScheduleRunReportResult, start_schedule_run_envelope};
+use switchboard_coordination_ports::schedule_tools::Timestamp;
+use switchboard_machine_core_store::ScheduleOutcomeWrite;
 use tokio::sync::oneshot;
 
 #[path = "schedule_run_driver_resume_test.rs"]

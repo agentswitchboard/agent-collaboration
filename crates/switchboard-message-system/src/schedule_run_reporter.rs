@@ -8,23 +8,102 @@ use central_link_protocol::{
     LinkCallRefusal,
     schedule_rpc::{
         ReportScheduleRunOutcome, ReportScheduleRunOutcomeRpc, ScheduleRunOutcome,
-        ScheduleRunReportReply, ScheduleRunReportResult, ScheduleRunTarget,
+        ScheduleRunReportReply, ScheduleRunReportResult, ScheduleRunTarget, StartScheduleRun,
     },
 };
 use futures_util::future::BoxFuture;
 use router_clock::RuntimeClock;
-use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt};
+use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt, Timestamp};
 use switchboard_machine_core_store::ScheduleOutcomeWrite;
+use tokio::sync::mpsc;
 
 use crate::schedule_attempt_book::ScheduleAttemptStorePort;
 use crate::{CallEnding, CallNotReached, CentralWorkOutcome, CentralWorkPort};
 
+const PERSIST_RETRIES: usize = 4;
+const PERSIST_BACKOFF: Duration = Duration::from_secs(1);
+
 pub(crate) type ReportKey = (ScheduleRunId, StartAttempt);
+
+pub(crate) struct ObservedOutcome {
+    pub(crate) outcome: ScheduleRunOutcome,
+    pub(crate) utc: Timestamp,
+}
+
+pub(crate) enum PersistNotice {
+    Persisted(ReportKey),
+    Unpersisted {
+        key: ReportKey,
+        outcome: ScheduleRunOutcome,
+    },
+}
 
 pub(crate) struct ReportTaskDone {
     pub(crate) key: ReportKey,
     pub(crate) progressed: bool,
-    pub(crate) drained_fallback: usize,
+    pub(crate) drained_fallback: Vec<ScheduleRunOutcome>,
+}
+
+pub(crate) async fn persist_outcomes(
+    store: &dyn ScheduleAttemptStorePort,
+    clock: &dyn RuntimeClock,
+    start: &StartScheduleRun,
+    mut observed: mpsc::Receiver<ObservedOutcome>,
+    notices: mpsc::UnboundedSender<PersistNotice>,
+) {
+    let key = (start.run_id.clone(), start.attempt);
+    while let Some(report) = observed.recv().await {
+        let mut recorded = None;
+        for retry in 0..=PERSIST_RETRIES {
+            match store
+                .record(&start.run_id, start.attempt, &report.outcome, report.utc)
+                .await
+            {
+                Ok(write) => {
+                    recorded = Some(write);
+                    break;
+                }
+                Err(_) if retry < PERSIST_RETRIES => {
+                    clock
+                        .sleep_until(clock.monotonic_now().after(PERSIST_BACKOFF))
+                        .await;
+                }
+                Err(_) => tracing::warn!("could not persist schedule outcome after retries"),
+            }
+        }
+        match recorded {
+            Some(ScheduleOutcomeWrite::Recorded { .. }) => {
+                let _ = notices.send(PersistNotice::Persisted(key.clone()));
+            }
+            Some(ScheduleOutcomeWrite::Duplicate | ScheduleOutcomeWrite::StaleAttempt) => {}
+            None => {
+                let _ = notices.send(PersistNotice::Unpersisted {
+                    key: key.clone(),
+                    outcome: report.outcome,
+                });
+            }
+        }
+    }
+}
+
+pub(crate) async fn persist_fallback_outcomes(
+    store: &dyn ScheduleAttemptStorePort,
+    clock: &dyn RuntimeClock,
+    key: &ReportKey,
+    outcomes: &[ScheduleRunOutcome],
+) -> Vec<ScheduleRunOutcome> {
+    let mut persisted = Vec::new();
+    for outcome in outcomes {
+        match store.record(&key.0, key.1, outcome, clock.utc_now()).await {
+            Ok(
+                ScheduleOutcomeWrite::Recorded { .. }
+                | ScheduleOutcomeWrite::Duplicate
+                | ScheduleOutcomeWrite::StaleAttempt,
+            ) => persisted.push(outcome.clone()),
+            Err(_) => break,
+        }
+    }
+    persisted
 }
 
 pub(crate) async fn acknowledge_outcome(
@@ -56,18 +135,8 @@ pub(crate) async fn deliver_for_key(
 ) -> ReportTaskDone {
     // Retry persisting queued fallback outcomes first so they become durable the moment
     // SQLite recovers, even while the Central link is still unavailable.
-    let mut persisted_fallback = 0;
-    for outcome in &fallback {
-        match store.record(&key.0, key.1, outcome, clock.utc_now()).await {
-            Ok(
-                ScheduleOutcomeWrite::Recorded { .. }
-                | ScheduleOutcomeWrite::Duplicate
-                | ScheduleOutcomeWrite::StaleAttempt,
-            ) => persisted_fallback += 1,
-            Err(_) => break,
-        }
-    }
-    let remaining_fallback: Vec<_> = fallback.into_iter().skip(persisted_fallback).collect();
+    let mut drained_fallback = persist_fallback_outcomes(store, clock, &key, &fallback).await;
+    let remaining_fallback: Vec<_> = fallback.into_iter().skip(drained_fallback.len()).collect();
 
     let mut progressed = false;
     let can_deliver_fallback = match store.pending_for(&key.0, key.1).await {
@@ -93,7 +162,7 @@ pub(crate) async fn deliver_for_key(
                         return ReportTaskDone {
                             key,
                             progressed,
-                            drained_fallback: persisted_fallback,
+                            drained_fallback,
                         };
                     }
                 }
@@ -105,19 +174,20 @@ pub(crate) async fn deliver_for_key(
             Some(ScheduleRunOutcome::TurnAccepted { .. } | ScheduleRunOutcome::StartFailed { .. })
         ),
     };
-    let mut settled_fallback = 0;
+    let mut settled_fallback = false;
     if can_deliver_fallback {
         for outcome in remaining_fallback {
-            if !reporter.deliver(outcome).await {
+            if !reporter.deliver(outcome.clone()).await {
                 break;
             }
-            settled_fallback += 1;
+            drained_fallback.push(outcome);
+            settled_fallback = true;
         }
     }
     ReportTaskDone {
         key,
-        progressed: progressed || settled_fallback > 0,
-        drained_fallback: persisted_fallback + settled_fallback,
+        progressed: progressed || settled_fallback,
+        drained_fallback,
     }
 }
 

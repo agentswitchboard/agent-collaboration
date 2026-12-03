@@ -17,10 +17,8 @@ use std::{
     time::Duration,
 };
 use switchboard_central_link::mac_call_lane::MacCallHandle;
-use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt, Timestamp};
-use switchboard_machine_core_store::{
-    PendingScheduleCursor, ScheduleAttemptStoreError, ScheduleOutcomeWrite,
-};
+use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt};
+use switchboard_machine_core_store::{PendingScheduleCursor, ScheduleAttemptStoreError};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
@@ -32,12 +30,11 @@ use crate::schedule_attempt_book::{
 };
 use crate::schedule_run_port::{ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunReporter};
 use crate::schedule_run_reporter::{
-    OutboundDelivery, ReportKey, ReportTaskDone, Reporter, deliver_for_key,
+    ObservedOutcome, OutboundDelivery, PersistNotice, ReportKey, ReportTaskDone, Reporter,
+    deliver_for_key, persist_fallback_outcomes, persist_outcomes,
 };
 
 const MAX_REPORT_TASKS: usize = 4 * MAX_RUNNING_ATTEMPTS;
-const PERSIST_RETRIES: usize = 4;
-const PERSIST_BACKOFF: Duration = Duration::from_secs(1);
 const REPORT_RESUME_BACKOFF: Duration = Duration::from_secs(5);
 
 pub(crate) async fn run_schedule_calls(
@@ -117,7 +114,10 @@ async fn run_schedule_calls_with_reporter(
     loop {
         tokio::select! {
             biased;
-            () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => return,
+            () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => {
+                driver.drain_and_flush_on_stop().await;
+                return;
+            }
             Some(_) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {}
             Some(_) = driver.persist_tasks.join_next(), if !driver.persist_tasks.is_empty() => {}
             Some(notice) = driver.persist_events_rx.recv() => {
@@ -142,7 +142,10 @@ async fn run_schedule_calls_with_reporter(
                 next_prune = driver.clock.monotonic_now().after(Duration::from_secs(86400));
             }
             incoming = calls.next_call() => {
-                let Some(ReceivedCall { request, reply }) = incoming else { return };
+                let Some(ReceivedCall { request, reply }) = incoming else {
+                    driver.drain_and_flush_on_stop().await;
+                    return;
+                };
                 let (start, mut receipt) = match validate_start(&this_mac, *request).await {
                     Ok(start) => start,
                     Err(reason) => {
@@ -168,14 +171,6 @@ async fn run_schedule_calls_with_reporter(
             }
         }
     }
-}
-
-enum PersistNotice {
-    Persisted(ReportKey),
-    Unpersisted {
-        key: ReportKey,
-        outcome: ScheduleRunOutcome,
-    },
 }
 
 struct AttemptDriver {
@@ -253,11 +248,10 @@ impl AttemptDriver {
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) -> bool {
         self.active_reports.remove(&done.key);
-        if done.drained_fallback > 0
+        if !done.drained_fallback.is_empty()
             && let Some(queue) = self.fallback_outcomes.get_mut(&done.key)
         {
-            let remove = done.drained_fallback.min(queue.len());
-            queue.drain(..remove);
+            queue.retain(|outcome| !done.drained_fallback.contains(outcome));
             if queue.is_empty() {
                 self.fallback_outcomes.remove(&done.key);
             }
@@ -267,6 +261,46 @@ impl AttemptDriver {
             self.schedule_delivery_for(done.key, make_reporter, Vec::new());
         }
         done.progressed
+    }
+
+    async fn flush_fallback_to_store(&mut self) {
+        let entries: Vec<(ReportKey, Vec<ScheduleRunOutcome>)> = self
+            .fallback_outcomes
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (key, outcomes) in entries {
+            let persisted = persist_fallback_outcomes(
+                self.attempt_store.as_ref(),
+                self.clock.as_ref(),
+                &key,
+                &outcomes,
+            )
+            .await;
+            if !persisted.is_empty() {
+                if let Some(queue) = self.fallback_outcomes.get_mut(&key) {
+                    queue.retain(|outcome| !persisted.contains(outcome));
+                    if queue.is_empty() {
+                        self.fallback_outcomes.remove(&key);
+                    }
+                }
+                if self.active_reports.contains(&key) {
+                    self.pending_followup.insert(key);
+                }
+            }
+        }
+    }
+
+    async fn drain_and_flush_on_stop(&mut self) {
+        while let Ok(notice) = self.persist_events_rx.try_recv() {
+            if let PersistNotice::Unpersisted { key, outcome } = notice {
+                let queue = self.fallback_outcomes.entry(key).or_default();
+                if !queue.contains(&outcome) {
+                    queue.push(outcome);
+                }
+            }
+        }
+        self.flush_fallback_to_store().await;
     }
 
     fn admit<'a>(
@@ -316,6 +350,9 @@ impl AttemptDriver {
         &mut self,
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) {
+        // Persist any queued fallback outcomes independently of wire ownership so recovered
+        // SQLite never stays volatile while an earlier acceptance call is still in-flight.
+        self.flush_fallback_to_store().await;
         let total_free = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
         if total_free == 0 {
             return;
@@ -452,11 +489,6 @@ impl AttemptDriver {
     }
 }
 
-struct ObservedOutcome {
-    outcome: ScheduleRunOutcome,
-    utc: Timestamp,
-}
-
 async fn observe_attempt(
     executor: &dyn ScheduleRunExecutionPort,
     start: StartScheduleRun,
@@ -508,48 +540,6 @@ impl ScheduleRunReporter for ObservedReporter<'_> {
                 })
                 .await;
         })
-    }
-}
-
-async fn persist_outcomes(
-    store: &dyn ScheduleAttemptStorePort,
-    clock: &dyn RuntimeClock,
-    start: &StartScheduleRun,
-    mut observed: mpsc::Receiver<ObservedOutcome>,
-    notices: mpsc::UnboundedSender<PersistNotice>,
-) {
-    let key = (start.run_id.clone(), start.attempt);
-    while let Some(report) = observed.recv().await {
-        let mut recorded = None;
-        for retry in 0..=PERSIST_RETRIES {
-            match store
-                .record(&start.run_id, start.attempt, &report.outcome, report.utc)
-                .await
-            {
-                Ok(write) => {
-                    recorded = Some(write);
-                    break;
-                }
-                Err(_) if retry < PERSIST_RETRIES => {
-                    clock
-                        .sleep_until(clock.monotonic_now().after(PERSIST_BACKOFF))
-                        .await;
-                }
-                Err(_) => tracing::warn!("could not persist schedule outcome after retries"),
-            }
-        }
-        match recorded {
-            Some(ScheduleOutcomeWrite::Recorded { .. }) => {
-                let _ = notices.send(PersistNotice::Persisted(key.clone()));
-            }
-            Some(ScheduleOutcomeWrite::Duplicate | ScheduleOutcomeWrite::StaleAttempt) => {}
-            None => {
-                let _ = notices.send(PersistNotice::Unpersisted {
-                    key: key.clone(),
-                    outcome: report.outcome,
-                });
-            }
-        }
     }
 }
 
