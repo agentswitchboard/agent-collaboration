@@ -1,8 +1,8 @@
-use std::{collections::BTreeSet, future::Future, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, future::Future, path::PathBuf, sync::Arc};
 
 use crate::{
-    CentralWorkPort, schedule_run_driver::run_schedule_calls,
-    schedule_run_port::ScheduleRunExecutionPort,
+    CentralWorkPort, schedule_attempt_book::BoundedAttemptStore,
+    schedule_run_driver::run_schedule_calls, schedule_run_port::ScheduleRunExecutionPort,
 };
 use central_link_protocol::{HandledMacCalls, MacCallKind, schedule_rpc::ScheduleRunTarget};
 
@@ -191,7 +191,11 @@ impl MessageUnit {
                     return Err(MessageUnitBuildError::ScheduleAttempts);
                 }
             };
-            Some((executor, central, Arc::new(tokio::sync::Mutex::new(store))))
+            Some((
+                executor,
+                central,
+                Arc::new(BoundedAttemptStore::new(store, clock.clone())),
+            ))
         } else {
             None
         };
@@ -268,12 +272,11 @@ impl MessageUnit {
                     target,
                     executor,
                     central,
-                    clock.clone(),
+                    clock,
                     store,
                     schedule_shutdown,
                 )
             }),
-            clock,
         );
         let (front, custody) = custody_task(custody, custody_events);
         Ok(Self {
@@ -287,20 +290,17 @@ impl MessageUnit {
     }
 }
 
-const SCHEDULE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(2);
-
 fn spawn_driver_task(
     stop: watch::Sender<bool>,
     on_join: impl FnOnce() + Send + 'static,
     link_run: impl Future<Output = ()> + Send + 'static,
     execution: Option<impl Future<Output = ()> + Send + 'static>,
-    clock: Arc<dyn RuntimeClock>,
 ) -> OwnedLinkTask {
     OwnedLinkTask::new(
         stop,
         tokio::spawn(async move {
             if let Some(execution) = execution {
-                run_link_and_schedule(link_run, execution, clock.as_ref()).await;
+                run_link_and_schedule(link_run, execution).await;
             } else {
                 link_run.await;
             }
@@ -312,20 +312,10 @@ fn spawn_driver_task(
 async fn run_link_and_schedule(
     link_run: impl Future<Output = ()>,
     execution: impl Future<Output = ()>,
-    clock: &dyn RuntimeClock,
 ) {
-    let mut link_run = std::pin::pin!(link_run);
-    let mut execution = std::pin::pin!(execution);
-    tokio::select! {
-        () = &mut link_run => {
-            let deadline = clock.monotonic_now().after(SCHEDULE_SHUTDOWN_BUDGET);
-            tokio::select! {
-                () = &mut execution => {}
-                () = clock.sleep_until(deadline) => {}
-            }
-        }
-        () = &mut execution => link_run.await,
-    }
+    // Use the full outer StopBudgets::driver window owned by stop_part so a slow schedule flush
+    // is neither prematurely cut short nor misreported as Joined on timeout.
+    tokio::join!(link_run, execution);
 }
 
 #[cfg(test)]

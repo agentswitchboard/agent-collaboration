@@ -70,7 +70,7 @@ async fn restart_resumes_unacknowledged_terminal_outcome_without_start_reoffer()
     let mut reopened = reopened_driver(&path, executor.clone(), clock.clone()).await;
     let (outbound, mut received) = wire(None);
     let rep = fixed_reporter(outbound);
-    reopened.resume_unacknowledged(&rep).await;
+    drive_resume(&mut reopened, &rep).await;
     let done = reopened.report_tasks.join_next().await.unwrap().unwrap();
     assert!(done.progressed);
     assert_eq!(done.key, (start.run_id.clone(), start.attempt));
@@ -133,14 +133,14 @@ async fn failing_first_page_does_not_starve_thirty_third_healthy_report() {
         })
     };
     let mut driver = reopened_driver(&path, executor(), clock.clone()).await;
-    driver.resume_unacknowledged(&make_reporter).await;
+    drive_resume(&mut driver, &make_reporter).await;
     while let Some(joined) = driver.report_tasks.join_next().await {
         let done = joined.unwrap();
         assert!(!done.progressed);
         driver.finish_report_task(done, &make_reporter);
     }
     assert!(driver.resume_cursor.is_some());
-    driver.resume_unacknowledged(&make_reporter).await;
+    drive_resume(&mut driver, &make_reporter).await;
     let done = driver.report_tasks.join_next().await.unwrap().unwrap();
     assert!(done.progressed);
     assert_eq!(done.key.0, ids[32]);
@@ -443,20 +443,20 @@ async fn partial_capacity_advances_resume_cursor_only_through_queued_rows() {
         hold_acceptance: tokio::sync::Mutex::new(None),
         acknowledge: false,
     }));
-    driver.resume_unacknowledged(&rep).await;
+    drive_resume(&mut driver, &rep).await;
     let first_cursor = driver.resume_cursor.expect("cursor after row 1");
     let done1 = driver.report_tasks.join_next().await.unwrap().unwrap();
     assert_eq!(done1.key.0, ids[0]);
     driver.finish_report_task(done1, &rep);
 
-    driver.resume_unacknowledged(&rep).await;
+    drive_resume(&mut driver, &rep).await;
     let second_cursor = driver.resume_cursor.expect("cursor after row 2");
     assert!(second_cursor.row_id > first_cursor.row_id);
     let done2 = driver.report_tasks.join_next().await.unwrap().unwrap();
     assert_eq!(done2.key.0, ids[1]);
     driver.finish_report_task(done2, &rep);
 
-    driver.resume_unacknowledged(&rep).await;
+    drive_resume(&mut driver, &rep).await;
     let done3 = driver.report_tasks.join_next().await.unwrap().unwrap();
     assert_eq!(done3.key.0, ids[2]);
 }
@@ -570,7 +570,7 @@ async fn fallback_completion_never_drops_or_overtakes_held_acceptance() {
     // Step 3: Even WHILE TurnAccepted is STILL held in flight (active_reports owns key),
     // a resume tick spawns a background flush that persists TurnFinished to recovered SQLite!
     assert!(driver.active_reports.contains(&key));
-    driver.resume_unacknowledged(&outage_rep).await;
+    drive_resume(&mut driver, &outage_rep).await;
     let flushed = driver
         .fallback_flush_tasks
         .join_next()
@@ -591,7 +591,7 @@ async fn fallback_completion_never_drops_or_overtakes_held_acceptance() {
     let mut reopened = reopened_driver(&path, executor(), clock.clone()).await;
     let (restored, mut received) = wire(None);
     let restored_rep = fixed_reporter(restored);
-    reopened.resume_unacknowledged(&restored_rep).await;
+    drive_resume(&mut reopened, &restored_rep).await;
     let recovered = reopened.report_tasks.join_next().await.unwrap().unwrap();
     assert!(recovered.progressed);
     assert!(recovered.drained_fallback.is_empty());
@@ -653,7 +653,7 @@ async fn graceful_stop_flushes_queued_fallback_while_acceptance_in_flight() {
     let mut reopened = reopened_driver(&path, executor(), clock.clone()).await;
     let (restored, mut received) = wire(None);
     let restored_rep = fixed_reporter(restored);
-    reopened.resume_unacknowledged(&restored_rep).await;
+    drive_resume(&mut reopened, &restored_rep).await;
     let recovered = reopened.report_tasks.join_next().await.unwrap().unwrap();
     assert!(recovered.progressed);
     reopened.finish_report_task(recovered, &restored_rep);
@@ -756,7 +756,7 @@ async fn full_fallback_queue_shares_capacity_with_healthy_persisted_reports() {
             acknowledge: run_id == healthy_id,
         })
     };
-    driver.resume_unacknowledged(&make_reporter).await;
+    drive_resume(&mut driver, &make_reporter).await;
     let flushed = driver
         .fallback_flush_tasks
         .join_next()

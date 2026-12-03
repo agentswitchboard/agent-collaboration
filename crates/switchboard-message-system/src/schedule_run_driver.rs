@@ -10,7 +10,7 @@ use central_link_protocol::{
     },
 };
 use futures_util::future::BoxFuture;
-use router_clock::{ClockInstant, RuntimeClock};
+use router_clock::RuntimeClock;
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
@@ -18,7 +18,9 @@ use std::{
 };
 use switchboard_central_link::mac_call_lane::MacCallHandle;
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt};
-use switchboard_machine_core_store::{PendingScheduleCursor, ScheduleAttemptStoreError};
+use switchboard_machine_core_store::{
+    PendingScheduleCursor, PendingSchedulePage, ScheduleAttemptStoreError,
+};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
@@ -28,10 +30,10 @@ use crate::CentralWorkPort;
 use crate::schedule_attempt_book::{
     MAX_RUNNING_ATTEMPTS, ScheduleAttemptStorePort, StartAdmission,
 };
-use crate::schedule_run_port::{ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunReporter};
+use crate::schedule_run_port::ScheduleRunExecutionPort;
 use crate::schedule_run_reporter::{
-    ObservedOutcome, OutboundDelivery, PersistNotice, ReportKey, ReportTaskDone, Reporter,
-    deliver_for_key, flush_fallback_entries, persist_outcomes,
+    OutboundDelivery, PersistNotice, ReportKey, ReportTaskDone, Reporter, deliver_for_key,
+    flush_fallback_entries, observe_attempt, persist_outcomes,
 };
 
 const MAX_REPORT_TASKS: usize = 4 * MAX_RUNNING_ATTEMPTS;
@@ -128,22 +130,26 @@ async fn run_schedule_calls_with_reporter(
                     driver.finish_fallback_flush(flushed);
                 }
             }
+            Some(joined) = driver.resume_scan_tasks.join_next(), if !driver.resume_scan_tasks.is_empty() => {
+                if let Ok(page) = joined {
+                    driver.finish_resume_scan(page, &make_reporter);
+                }
+            }
+            Some(_) = driver.prune_tasks.join_next(), if !driver.prune_tasks.is_empty() => {}
             Some(joined) = driver.report_tasks.join_next(), if !driver.report_tasks.is_empty() => {
                 if let Ok(done) = joined {
                     let progressed = driver.finish_report_task(done, &make_reporter);
                     if progressed {
-                        driver.resume_unacknowledged(&make_reporter).await;
+                        driver.resume_unacknowledged(&make_reporter);
                     }
                 }
             }
             () = driver.clock.sleep_until(next_resume) => {
-                driver.resume_unacknowledged(&make_reporter).await;
+                driver.resume_unacknowledged(&make_reporter);
                 next_resume = driver.clock.monotonic_now().after(REPORT_RESUME_BACKOFF);
             }
             () = driver.clock.sleep_until(next_prune) => {
-                if driver.attempt_store.prune(driver.clock.utc_now()).await.is_err() {
-                    tracing::warn!("could not prune retained schedule attempts");
-                }
+                driver.spawn_prune();
                 next_prune = driver.clock.monotonic_now().after(Duration::from_secs(86400));
             }
             incoming = calls.next_call() => {
@@ -188,6 +194,8 @@ struct AttemptDriver {
     persist_tasks: JoinSet<()>,
     persist_stop: watch::Sender<bool>,
     fallback_flush_tasks: JoinSet<Vec<(ReportKey, Vec<ScheduleRunOutcome>)>>,
+    resume_scan_tasks: JoinSet<Result<PendingSchedulePage, ScheduleAttemptStoreError>>,
+    prune_tasks: JoinSet<()>,
     report_tasks: JoinSet<ReportTaskDone>,
     active_reports: HashSet<ReportKey>,
     pending_followup: HashSet<ReportKey>,
@@ -215,6 +223,8 @@ impl AttemptDriver {
             persist_tasks: JoinSet::new(),
             persist_stop,
             fallback_flush_tasks: JoinSet::new(),
+            resume_scan_tasks: JoinSet::new(),
+            prune_tasks: JoinSet::new(),
             report_tasks: JoinSet::new(),
             active_reports: HashSet::new(),
             pending_followup: HashSet::new(),
@@ -310,6 +320,10 @@ impl AttemptDriver {
         while self.jobs.join_next().await.is_some() {}
         self.fallback_flush_tasks.abort_all();
         while self.fallback_flush_tasks.join_next().await.is_some() {}
+        self.resume_scan_tasks.abort_all();
+        while self.resume_scan_tasks.join_next().await.is_some() {}
+        self.prune_tasks.abort_all();
+        while self.prune_tasks.join_next().await.is_some() {}
         self.persist_stop.send_replace(true);
         while self.persist_tasks.join_next().await.is_some() {}
         while let Ok(notice) = self.persist_events_rx.try_recv() {
@@ -373,19 +387,30 @@ impl AttemptDriver {
         });
     }
 
-    async fn resume_unacknowledged(
+    fn spawn_prune(&mut self) {
+        if !self.prune_tasks.is_empty() {
+            return;
+        }
+        let store = self.attempt_store.clone();
+        let now = self.clock.utc_now();
+        self.prune_tasks.spawn(async move {
+            if store.prune(now).await.is_err() {
+                tracing::warn!("could not prune retained schedule attempts");
+            }
+        });
+    }
+
+    fn resume_unacknowledged(
         &mut self,
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) {
-        // Persist queued fallback outcomes in a background task independent of wire ownership
-        // and start intake so contended SQLite writes can never stall StartScheduleRun replies.
+        // Keep all periodic SQLite work off the intake loop so StartScheduleRun intake stays
+        // responsive even when SQLite is contended.
         self.spawn_fallback_flush();
         let total_free = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
         if total_free == 0 {
             return;
         }
-        // Share capacity fairly between volatile fallback entries and durable persisted reports
-        // so blocked fallback entries can never starve healthy persisted rows.
         self.prefer_fallback_first = !self.prefer_fallback_first;
         let fallback_cap = if self.fallback_outcomes.is_empty() {
             0
@@ -398,29 +423,38 @@ impl AttemptDriver {
             self.schedule_fallback_slice(fallback_cap, make_reporter);
         }
         let persisted_slots = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
-        if persisted_slots > 0 {
-            // Bound the query to persisted_slots so resume_cursor never skips unqueued rows.
-            match self
-                .attempt_store
-                .unacknowledged(persisted_slots, self.resume_cursor.as_ref())
-                .await
-            {
-                Ok(page) => {
-                    self.resume_cursor = page.next_cursor;
-                    for item in page.items {
-                        if self.report_tasks.len() >= MAX_REPORT_TASKS {
-                            break;
-                        }
-                        let key = (item.run_id, item.attempt);
-                        if !self.active_reports.contains(&key) {
-                            self.schedule_delivery_for(key, make_reporter, Vec::new());
-                        }
+        if persisted_slots > 0 && self.resume_scan_tasks.is_empty() {
+            let store = self.attempt_store.clone();
+            let cursor = self.resume_cursor;
+            self.resume_scan_tasks
+                .spawn(async move { store.unacknowledged(persisted_slots, cursor.as_ref()).await });
+        }
+    }
+
+    fn finish_resume_scan(
+        &mut self,
+        result: Result<PendingSchedulePage, ScheduleAttemptStoreError>,
+        make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+    ) {
+        match result {
+            Ok(page) => {
+                let mut skipped = false;
+                for item in page.items {
+                    if self.report_tasks.len() >= MAX_REPORT_TASKS {
+                        skipped = true;
+                        break;
+                    }
+                    let key = (item.run_id, item.attempt);
+                    if !self.active_reports.contains(&key) {
+                        self.schedule_delivery_for(key, make_reporter, Vec::new());
                     }
                 }
-                Err(_) => tracing::warn!("could not read unacknowledged schedule outcomes"),
+                if !skipped {
+                    self.resume_cursor = page.next_cursor;
+                }
             }
+            Err(_) => tracing::warn!("could not read unacknowledged schedule outcomes"),
         }
-        // Use any leftover slots not consumed by persisted reports for remaining fallback entries.
         let remaining_free = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
         if remaining_free > 0 && !self.fallback_outcomes.is_empty() {
             self.schedule_fallback_slice(remaining_free, make_reporter);
@@ -515,60 +549,6 @@ impl AttemptDriver {
             }
             StartAdmission::Replay(_) | StartAdmission::Full => {}
         }
-    }
-}
-
-async fn observe_attempt(
-    executor: &dyn ScheduleRunExecutionPort,
-    start: StartScheduleRun,
-    clock: &dyn RuntimeClock,
-    pending: mpsc::Sender<ObservedOutcome>,
-    accepted: watch::Sender<Option<ClockInstant>>,
-    mut deadline: watch::Receiver<Option<ClockInstant>>,
-    timeout: Duration,
-) {
-    let reporter = ObservedReporter {
-        pending,
-        clock,
-        accepted,
-        timeout,
-    };
-    // Dropping the observer releases the slot without cancelling the provider turn.
-    tokio::select! {
-        biased;
-        () = async {
-            let at = deadline.wait_for(Option::is_some).await.ok().and_then(|next| *next);
-            if let Some(at) = at { clock.sleep_until(at).await; }
-        } => {}
-        () = executor.execute(start, &reporter) => {}
-    }
-}
-
-struct ObservedReporter<'run> {
-    pending: mpsc::Sender<ObservedOutcome>,
-    clock: &'run dyn RuntimeClock,
-    accepted: watch::Sender<Option<ClockInstant>>,
-    timeout: Duration,
-}
-
-impl ScheduleRunReporter for ObservedReporter<'_> {
-    fn report(&self, outcome: ScheduleRunOutcome) -> ScheduleRunFuture<'_> {
-        Box::pin(async move {
-            let now = self.clock.monotonic_now();
-            if matches!(outcome, ScheduleRunOutcome::TurnAccepted { .. })
-                && self.accepted.borrow().is_none()
-            {
-                self.accepted.send_replace(Some(now.after(self.timeout)));
-            }
-            // Enqueue without awaiting SQLite so a slow local write cannot stall turn observation.
-            let _ = self
-                .pending
-                .send(ObservedOutcome {
-                    outcome,
-                    utc: self.clock.utc_now(),
-                })
-                .await;
-        })
     }
 }
 

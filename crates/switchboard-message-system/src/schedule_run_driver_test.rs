@@ -2,6 +2,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use super::*;
+use crate::schedule_run_port::{ScheduleRunFuture, ScheduleRunReporter};
 use crate::schedule_run_reporter::{ReportDisposition, classify_report, deliver_pending_list};
 use crate::{CallEnding, CallNotReached, CentralWorkOutcome};
 use central_link_protocol::schedule_rpc::{ScheduleRunReportResult, start_schedule_run_envelope};
@@ -20,6 +21,18 @@ const MACHINE: &str = "019a0000-0000-7000-8000-000000000002";
 const OTHER_MACHINE: &str = "019a0000-0000-7000-8000-000000000003";
 const RUN: &str = "019a0000-0000-7000-8000-000000000004";
 const SCHEDULE: &str = "019a0000-0000-7000-8000-000000000005";
+
+async fn drive_resume(
+    driver: &mut AttemptDriver,
+    make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+) {
+    driver.resume_unacknowledged(make_reporter);
+    while let Some(joined) = driver.resume_scan_tasks.join_next().await {
+        if let Ok(page) = joined {
+            driver.finish_resume_scan(page, make_reporter);
+        }
+    }
+}
 
 #[tokio::test]
 async fn only_the_addressed_mac_gets_the_start_and_correlated_receipt() {
@@ -500,7 +513,7 @@ async fn live_observer_releases_delivery_ownership_after_outage_so_replay_resume
 
     let (restored, mut received) = wire(None);
     let restored_rep = fixed_reporter(restored);
-    driver.resume_unacknowledged(&restored_rep).await;
+    drive_resume(&mut driver, &restored_rep).await;
     let replayed = driver.report_tasks.join_next().await.unwrap().unwrap();
     assert!(replayed.progressed);
     assert_eq!(replayed.key, (start.run_id.clone(), start.attempt));

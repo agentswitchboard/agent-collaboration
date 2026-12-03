@@ -345,3 +345,104 @@ async fn periodic_flush_does_not_block_new_start_intake() {
     stop_tx.send_replace(true);
     loop_task.await.unwrap();
 }
+
+#[tokio::test]
+async fn bounded_attempt_store_bounds_admit_under_mutex_contention() {
+    use crate::schedule_attempt_book::{ADMIT_LOCK_BUDGET, BoundedAttemptStore};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(MACHINE_LOCAL_DATABASE);
+    let contended = scheduled_start(404);
+    let later = scheduled_start(405);
+    let clock = Arc::new(ManualClock::new(contended.due_at));
+    let raw_store = ScheduleAttemptStore::open(&path).await.unwrap();
+    let bounded = Arc::new(BoundedAttemptStore::new(raw_store, clock.clone()));
+    let (calls_tx, calls_rx) = mpsc::unbounded_channel();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let this_mac = target();
+
+    let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
+        ChannelCalls(calls_rx),
+        this_mac.clone(),
+        Arc::new(FinishImmediately),
+        clock.clone(),
+        bounded.clone(),
+        stop_rx,
+        |_, _| Arc::new(DiscardDelivery),
+    ));
+
+    // Let t=0 initial ticks settle, then hold the production store mutex directly (reproducing
+    // contention from background SQLite writes / resume scans).
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    let guard = bounded.store_mutex().lock().await;
+
+    // Trigger periodic resume scan while the mutex is held: intake must NOT stall behind it.
+    clock.advance(REPORT_RESUME_BACKOFF).unwrap();
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+
+    // Send a fresh StartScheduleRun while the production mutex is held.
+    let (reply_tx, reply_rx) = oneshot::channel();
+    calls_tx
+        .send(ReceivedCall {
+            request: Box::new(MacCall::StartScheduleRun(start_schedule_run_envelope(
+                this_mac.organization_id.clone(),
+                contended.clone(),
+            ))),
+            reply: Box::new(move |res| {
+                let _ = reply_tx.send(res);
+            }),
+        })
+        .unwrap();
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+
+    // Advancing only ADMIT_LOCK_BUDGET (2s < 5s Central reply deadline) must reply CapacityFull
+    // without touching SQLite or letting admission slip past Central's deadline.
+    clock.advance(ADMIT_LOCK_BUDGET).unwrap();
+    let reply = reply_rx.await.unwrap().expect("bounded reply");
+    let MacCallReply::StartScheduleRun(receipt) = reply else {
+        panic!("expected StartScheduleRun reply");
+    };
+    assert_eq!(
+        receipt.body.admission,
+        StartScheduleRunAdmission::CapacityFull
+    );
+
+    // Release the production mutex: no partial claim exists for `contended`, and a fresh start admits.
+    drop(guard);
+    let (reply2_tx, reply2_rx) = oneshot::channel();
+    calls_tx
+        .send(ReceivedCall {
+            request: Box::new(MacCall::StartScheduleRun(start_schedule_run_envelope(
+                this_mac.organization_id.clone(),
+                later.clone(),
+            ))),
+            reply: Box::new(move |res| {
+                let _ = reply2_tx.send(res);
+            }),
+        })
+        .unwrap();
+    let reply2 = reply2_rx.await.unwrap().expect("uncontended reply");
+    let MacCallReply::StartScheduleRun(receipt2) = reply2 else {
+        panic!("expected StartScheduleRun reply");
+    };
+    assert_eq!(receipt2.body.admission, StartScheduleRunAdmission::Accepted);
+
+    stop_tx.send_replace(true);
+    loop_task.await.unwrap();
+
+    let mut reopened = ScheduleAttemptStore::open(&path).await.unwrap();
+    assert!(
+        reopened
+            .pending_for(&contended.run_id, contended.attempt)
+            .await
+            .unwrap()
+            .is_none(),
+        "CapacityFull admission timeout must never leave a committed SQLite claim"
+    );
+}

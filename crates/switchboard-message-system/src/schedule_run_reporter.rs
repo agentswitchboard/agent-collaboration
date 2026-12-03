@@ -12,12 +12,13 @@ use central_link_protocol::{
     },
 };
 use futures_util::future::BoxFuture;
-use router_clock::RuntimeClock;
+use router_clock::{ClockInstant, RuntimeClock};
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt, Timestamp};
 use switchboard_machine_core_store::ScheduleOutcomeWrite;
 use tokio::sync::{mpsc, watch};
 
 use crate::schedule_attempt_book::ScheduleAttemptStorePort;
+use crate::schedule_run_port::{ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunReporter};
 use crate::{CallEnding, CallNotReached, CentralWorkOutcome, CentralWorkPort};
 
 const PERSIST_RETRIES: usize = 4;
@@ -42,6 +43,60 @@ pub(crate) struct ReportTaskDone {
     pub(crate) key: ReportKey,
     pub(crate) progressed: bool,
     pub(crate) drained_fallback: Vec<ScheduleRunOutcome>,
+}
+
+pub(crate) async fn observe_attempt(
+    executor: &dyn ScheduleRunExecutionPort,
+    start: StartScheduleRun,
+    clock: &dyn RuntimeClock,
+    pending: mpsc::Sender<ObservedOutcome>,
+    accepted: watch::Sender<Option<ClockInstant>>,
+    mut deadline: watch::Receiver<Option<ClockInstant>>,
+    timeout: Duration,
+) {
+    let reporter = ObservedReporter {
+        pending,
+        clock,
+        accepted,
+        timeout,
+    };
+    // Dropping the observer releases the slot without cancelling the provider turn.
+    tokio::select! {
+        biased;
+        () = async {
+            let at = deadline.wait_for(Option::is_some).await.ok().and_then(|next| *next);
+            if let Some(at) = at { clock.sleep_until(at).await; }
+        } => {}
+        () = executor.execute(start, &reporter) => {}
+    }
+}
+
+struct ObservedReporter<'run> {
+    pending: mpsc::Sender<ObservedOutcome>,
+    clock: &'run dyn RuntimeClock,
+    accepted: watch::Sender<Option<ClockInstant>>,
+    timeout: Duration,
+}
+
+impl ScheduleRunReporter for ObservedReporter<'_> {
+    fn report(&self, outcome: ScheduleRunOutcome) -> ScheduleRunFuture<'_> {
+        Box::pin(async move {
+            let now = self.clock.monotonic_now();
+            if matches!(outcome, ScheduleRunOutcome::TurnAccepted { .. })
+                && self.accepted.borrow().is_none()
+            {
+                self.accepted.send_replace(Some(now.after(self.timeout)));
+            }
+            // Enqueue without awaiting SQLite so a slow local write cannot stall turn observation.
+            let _ = self
+                .pending
+                .send(ObservedOutcome {
+                    outcome,
+                    utc: self.clock.utc_now(),
+                })
+                .await;
+        })
+    }
 }
 
 pub(crate) async fn persist_outcomes(
