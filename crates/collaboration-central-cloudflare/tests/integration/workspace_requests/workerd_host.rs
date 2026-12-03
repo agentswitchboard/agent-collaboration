@@ -650,6 +650,88 @@ impl RemoteRuntime {
         self.control("workspace-collaboration-command", &command)
             .await?
     }
+    pub async fn execute_switchboard_bot(
+        &self,
+        command: workspace_model::switchboard_bot_wire::SwitchboardBotCommand,
+    ) -> Result<workspace_model::switchboard_bot_wire::SwitchboardBotResult, StoreFailure> {
+        self.apply_clock().await;
+        self.control("switchboard-bot-command", &command).await?
+    }
+    pub async fn admit_switchboard_bot_workspace_access(
+        &self,
+        bot_id: &workspace_ids::SwitchboardBotId,
+        target_workspace_id: &WorkspaceId,
+    ) -> Result<bool, StoreFailure> {
+        self.apply_clock().await;
+        self.control(
+            "switchboard-bot-boundary",
+            &serde_json::json!({
+                "kind": "workspaceAccess",
+                "botId": bot_id,
+                "targetWorkspaceId": target_workspace_id,
+            }),
+        )
+        .await?
+    }
+    pub async fn admit_switchboard_bot_direct_send(
+        &self,
+        bot_id: &workspace_ids::SwitchboardBotId,
+        peer_workspace_id: &WorkspaceId,
+    ) -> Result<bool, StoreFailure> {
+        self.apply_clock().await;
+        self.control(
+            "switchboard-bot-boundary",
+            &serde_json::json!({
+                "kind": "directSend",
+                "botId": bot_id,
+                "peerWorkspaceId": peer_workspace_id,
+            }),
+        )
+        .await?
+    }
+    pub async fn admit_switchboard_bot_notice_fanout(
+        &self,
+        source_workspace_id: &WorkspaceId,
+        bot_id: &workspace_ids::SwitchboardBotId,
+        thread_id: Option<&workspace_ids::ThreadId>,
+        item: &workspace_model::ItemRef,
+    ) -> Result<bool, StoreFailure> {
+        self.apply_clock().await;
+        self.control(
+            "switchboard-bot-boundary",
+            &serde_json::json!({
+                "kind": "noticeFanout",
+                "sourceWorkspaceId": source_workspace_id,
+                "botId": bot_id,
+                "threadId": thread_id,
+                "item": item,
+            }),
+        )
+        .await?
+    }
+    pub async fn admit_switchboard_bot_mail_delivery(
+        &self,
+        origin_workspace_id: &WorkspaceId,
+        bot_id: &workspace_ids::SwitchboardBotId,
+        notice_item: Option<(&workspace_model::ItemRef, Option<&workspace_ids::ThreadId>)>,
+    ) -> Result<bool, StoreFailure> {
+        self.apply_clock().await;
+        let (item, thread_id) = match notice_item {
+            Some((item, tid)) => (Some(item), tid),
+            None => (None, None),
+        };
+        self.control(
+            "switchboard-bot-boundary",
+            &serde_json::json!({
+                "kind": "mailDelivery",
+                "originWorkspaceId": origin_workspace_id,
+                "botId": bot_id,
+                "item": item,
+                "threadId": thread_id,
+            }),
+        )
+        .await?
+    }
     pub async fn windowed_welcome_ids(
         &self,
         token: &str,

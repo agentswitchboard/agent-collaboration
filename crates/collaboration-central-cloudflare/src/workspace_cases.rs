@@ -328,6 +328,91 @@ pub(super) async fn control(
                 request.json().await?;
             Response::from_json(&runtime.execute_workspace_collaboration(command).await)
         }
+        "/test/switchboard-bot-command" => {
+            let command: workspace_model::switchboard_bot_wire::SwitchboardBotCommand =
+                request.json().await?;
+            Response::from_json(&runtime.execute_switchboard_bot(command).await)
+        }
+        "/test/switchboard-bot-boundary" => {
+            #[derive(Deserialize)]
+            #[serde(
+                tag = "kind",
+                rename_all = "camelCase",
+                rename_all_fields = "camelCase",
+                deny_unknown_fields
+            )]
+            enum BotBoundaryProbe {
+                WorkspaceAccess {
+                    bot_id: workspace_ids::SwitchboardBotId,
+                    target_workspace_id: workspace_ids::WorkspaceId,
+                },
+                DirectSend {
+                    bot_id: workspace_ids::SwitchboardBotId,
+                    peer_workspace_id: workspace_ids::WorkspaceId,
+                },
+                NoticeFanout {
+                    source_workspace_id: workspace_ids::WorkspaceId,
+                    bot_id: workspace_ids::SwitchboardBotId,
+                    thread_id: Option<workspace_ids::ThreadId>,
+                    item: workspace_model::ItemRef,
+                },
+                MailDelivery {
+                    origin_workspace_id: workspace_ids::WorkspaceId,
+                    bot_id: workspace_ids::SwitchboardBotId,
+                    item: Option<workspace_model::ItemRef>,
+                    thread_id: Option<workspace_ids::ThreadId>,
+                },
+            }
+            let probe: BotBoundaryProbe = request.json().await?;
+            let result = match probe {
+                BotBoundaryProbe::WorkspaceAccess {
+                    bot_id,
+                    target_workspace_id,
+                } => {
+                    runtime
+                        .admit_switchboard_bot_workspace_access(&bot_id, &target_workspace_id)
+                        .await
+                }
+                BotBoundaryProbe::DirectSend {
+                    bot_id,
+                    peer_workspace_id,
+                } => {
+                    runtime
+                        .admit_switchboard_bot_direct_send(&bot_id, &peer_workspace_id)
+                        .await
+                }
+                BotBoundaryProbe::NoticeFanout {
+                    source_workspace_id,
+                    bot_id,
+                    thread_id,
+                    item,
+                } => {
+                    runtime
+                        .admit_switchboard_bot_notice_fanout(
+                            &source_workspace_id,
+                            &bot_id,
+                            thread_id.as_ref(),
+                            &item,
+                        )
+                        .await
+                }
+                BotBoundaryProbe::MailDelivery {
+                    origin_workspace_id,
+                    bot_id,
+                    item,
+                    thread_id,
+                } => {
+                    runtime
+                        .admit_switchboard_bot_mail_delivery(
+                            &origin_workspace_id,
+                            &bot_id,
+                            item.as_ref().map(|item| (item, thread_id.as_ref())),
+                        )
+                        .await
+                }
+            };
+            Response::from_json(&result)
+        }
         "/test/windowed-welcome-ids" => {
             let token: String = request.json().await?;
             let result: std::result::Result<
