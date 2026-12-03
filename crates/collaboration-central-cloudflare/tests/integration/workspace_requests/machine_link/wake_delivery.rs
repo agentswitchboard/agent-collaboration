@@ -3,6 +3,8 @@ use super::fixture::Fixture;
 
 #[path = "s4a_wake_links.rs"]
 mod s4a_wake_links;
+#[path = "s4a_wake_rpc.rs"]
+mod s4a_wake_rpc;
 use collaboration_central_conformance::{
     ConformanceResult as Result,
     wake_delivery_scenarios::{

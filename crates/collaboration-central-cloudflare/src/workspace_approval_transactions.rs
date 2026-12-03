@@ -129,7 +129,7 @@ impl OrganizationApprovalTransactions for WorkerApprovalTransactions {
                         ApprovalTransactionFailure::fixture_rejected_write(),
                     ));
                 }
-                if wrote && alarm.publishes_with_commit() {
+                if alarm.publishes_with_commit(wrote) {
                     statement_store::publish_approval_alarm(&transaction, policy)
                         .await
                         .map_err(|failure| WorkerApprovalAbort::Applying(failure.into()))?;

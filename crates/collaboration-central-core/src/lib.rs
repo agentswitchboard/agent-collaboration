@@ -77,6 +77,8 @@ pub use s4a_wake_composition::{
     ExpiredWakeMail, RejectedS4aDue, S4aDueApplied, S4aDueKind, S4aDueRollback, S4aDueWork,
     S4aWakeTransactions, apply_receipt_with_wakes,
 };
+mod s4a_wake_session_calls;
+pub use s4a_wake_session_calls::{apply_session_wake_command, observe_session_first_fire};
 mod workspace_drain;
 pub use workspace_drain::DrainResult;
 mod central_organization_identity;

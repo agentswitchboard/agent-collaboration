@@ -154,7 +154,7 @@ impl OrganizationApprovalTransactions for NativeSessionTransactions {
                         ApprovalTransactionFailure::fixture_rejected_write(),
                     ));
                 }
-                let inputs = if wrote && alarm.publishes_with_commit() {
+                let inputs = if alarm.publishes_with_commit(wrote) {
                     Some(ObjectStorage::read_engine_inputs(connection).await?)
                 } else {
                     None

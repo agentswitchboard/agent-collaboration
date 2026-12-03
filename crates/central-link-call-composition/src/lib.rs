@@ -18,6 +18,7 @@ mod composition_test_store;
 mod organization_dispatch;
 mod organization_loan;
 mod parent_session_dispatch;
+mod wake_dispatch;
 
 pub use apply_failure::{
     OrganizationLoanFailure, SessionApplyFailure, SessionApplyFault, SessionApplyResult,

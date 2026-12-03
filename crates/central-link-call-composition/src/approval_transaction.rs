@@ -17,16 +17,25 @@ use sqlx_core::{
 use std::{convert::Infallible, future::Future, pin::Pin};
 use workspace_ids::ActorIdentityId;
 
+/// When the organization loan's commit publishes the Engine alarm, recomputed over every due
+/// row in the store.
 #[derive(Clone, Debug)]
 pub enum ApprovalAlarmPublication {
+    /// With the commit of a loan that wrote a lent statement.
     WithCommit,
+    /// With every commit: the apply changes due rows through the loan's executor, which the
+    /// host never sees as a lent statement (an S4a wake write).
+    WithEveryCommit,
+    /// Never with the commit: the due batch publishes once at its end.
     AtDueBatchEnd,
 }
 
 impl ApprovalAlarmPublication {
-    pub const fn publishes_with_commit(&self) -> bool {
+    /// Whether a commit publishes the alarm, given whether the loan wrote a lent statement.
+    pub const fn publishes_with_commit(&self, wrote_lent_statement: bool) -> bool {
         match self {
-            Self::WithCommit => true,
+            Self::WithCommit => wrote_lent_statement,
+            Self::WithEveryCommit => true,
             Self::AtDueBatchEnd => false,
         }
     }

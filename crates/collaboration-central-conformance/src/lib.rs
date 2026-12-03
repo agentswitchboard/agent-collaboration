@@ -21,6 +21,8 @@ mod machine_allowance_fixture;
 #[cfg(feature = "session-link-test-support")]
 pub mod parent_approval_scenarios;
 #[cfg(feature = "session-link-test-support")]
+pub mod s4a_wake_rpc_scenarios;
+#[cfg(feature = "session-link-test-support")]
 pub mod session_link_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod wake_delivery_scenarios;

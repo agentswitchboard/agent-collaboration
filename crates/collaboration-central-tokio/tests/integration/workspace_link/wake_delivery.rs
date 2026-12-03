@@ -11,6 +11,9 @@ use collaboration_central_conformance::{
 };
 use std::cell::{Cell, RefCell};
 
+#[path = "s4a_wake_rpc.rs"]
+mod s4a_wake_rpc;
+
 async fn wake_fixture() -> Result<NativeApprovalFixture> {
     Ok(NativeApprovalFixture {
         link: start_session_link_fixture(signed_clock()?).await?,

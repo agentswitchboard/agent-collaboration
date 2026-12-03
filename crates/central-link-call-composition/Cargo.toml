@@ -37,8 +37,10 @@ zeroize.workspace = true
 
 [dev-dependencies]
 fleet-storage-schema.workspace = true
+serde_json.workspace = true
 sqlx = { workspace = true, features = ["sqlite", "migrate"] }
 tokio.workspace = true
+workspace-model.workspace = true
 
 [lints]
 workspace = true
