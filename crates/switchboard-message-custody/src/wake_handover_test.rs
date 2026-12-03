@@ -1,0 +1,143 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+
+use std::{
+    future::{Future, ready},
+    pin::Pin,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
+
+use router_clock::{ClockInstant, ManualClock};
+use runtime_primitives::{Clock, SyncTime};
+use switchboard_machine_core_store::{
+    InboxDecision, InboxOfferExpiry, InboxStore, MachineLocalStore,
+};
+use tokio::sync::Mutex;
+use workspace_model::central_mail::{MessageBody, MessageRecord};
+
+use super::*;
+use crate::{
+    custody_run_group::CustodyStop, recipient_inbox::RecipientInbox,
+    recipient_sessions::UnavailableSessionInventory,
+};
+
+struct NeverOffer(AtomicUsize);
+
+impl WakeDeliveryPort for NeverOffer {
+    fn deliver_wake(&self, _: WakeDeliveryRequest) -> WakeDeliveryFuture<'_> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Box::pin(ready(Ok(WakeHandoverOutcome::Deferred)))
+    }
+}
+
+struct ClaimDeadlineClock {
+    clock: Arc<ManualClock>,
+    utc_reads: AtomicUsize,
+}
+
+impl Clock for ClaimDeadlineClock {
+    fn now(&self) -> SyncTime {
+        self.clock.now()
+    }
+}
+
+impl RuntimeClock for ClaimDeadlineClock {
+    fn utc_now(&self) -> Timestamp {
+        // The first sample mints the claim ID. The second timestamps its SQLite write.
+        if self.utc_reads.fetch_add(1, Ordering::Relaxed) == 1 {
+            let moved = self.clock.advance(Duration::from_secs(61));
+            assert!(moved.is_ok(), "{moved:?}");
+        }
+        self.clock.utc_now()
+    }
+
+    fn monotonic_now(&self) -> ClockInstant {
+        self.clock.monotonic_now()
+    }
+
+    fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.clock.sleep_until(deadline)
+    }
+}
+
+#[tokio::test]
+async fn an_elapsed_mark_during_claim_commit_reopens_the_wake_without_calling_the_port() {
+    let root = tempfile::tempdir().unwrap();
+    let clock =
+        Arc::new(ManualClock::starting_at(SyncTime::from_unix_millis(1_763_380_800_000)).unwrap());
+    let target = SessionRef {
+        machine_id: "019f0000-0000-7000-8000-000000000011".parse().unwrap(),
+        session_id: "target".parse().unwrap(),
+    };
+    let record = MessageRecord::queued_central(
+        "019f0000-0000-7000-8000-000000000012".parse().unwrap(),
+        target.clone(),
+        MessageBody::Wake {
+            wake_id: "019f0000-0000-7000-8000-000000000013".parse().unwrap(),
+            text: PostText::try_from("read the result".to_owned()).unwrap(),
+            delivery: Some(MessageDelivery::Auto),
+            generation_guard: None,
+        },
+        clock.utc_now(),
+    );
+    let mut store = InboxStore::new(
+        MachineLocalStore::open(&root.path().join("machine.sqlite"))
+            .await
+            .unwrap(),
+    );
+    store
+        .record_delivery(
+            &record,
+            InboxDecision::Accepted,
+            clock.now().unix_millis(),
+            InboxOfferExpiry::SystemWithoutExpiry,
+        )
+        .await
+        .unwrap();
+    let directory = crate::recipient_sessions::CombinedRecipientSessionDirectory::new(
+        crate::recipient_sessions::RecipientSessionSources {
+            codex: Arc::new(UnavailableSessionInventory),
+            managed_providers: Arc::new(UnavailableSessionInventory),
+            claude_terminal: Arc::new(UnavailableSessionInventory),
+            antigravity_cli: Arc::new(UnavailableSessionInventory),
+        },
+    );
+    let inbox = Arc::new(Mutex::new(RecipientInbox::new(
+        store,
+        target.machine_id,
+        Arc::new(directory),
+        clock.clone(),
+    )));
+    let stop = CustodyStop::new();
+    let mark_end = next_mark_after(clock.now());
+    let claim_clock = Arc::new(ClaimDeadlineClock {
+        clock: clock.clone(),
+        utc_reads: AtomicUsize::new(0),
+    });
+    let mut runner = WakeHandoverRunner {
+        port: None,
+        inbox: inbox.clone(),
+        clock: claim_clock.clone(),
+        stop: stop.0.subscribe(),
+        first_mark: clock.now(),
+        unsettled: Vec::new(),
+    };
+    let offer = NeverOffer(AtomicUsize::new(0));
+    let mut errors = Vec::new();
+    let mut report = |error| errors.push(error);
+    assert!(runner.visit_mark(&offer, mark_end, &mut report).await);
+
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(clock.now() > mark_end);
+    // Minting, claiming and restoring all sampled the clock.
+    assert_eq!(claim_clock.utc_reads.load(Ordering::Relaxed), 3);
+    assert_eq!(offer.0.load(Ordering::Relaxed), 0);
+    let scan = inbox.lock().await.store.scan_wake_handoffs().await.unwrap();
+    assert!(scan.corrupt_rows.is_empty());
+    let [row] = scan.healthy.as_slice() else {
+        panic!("expected the kept wake")
+    };
+    assert_eq!(row.message_id, record.message_id);
+    assert_eq!(row.handoff, WakeHandoff::Waiting);
+}

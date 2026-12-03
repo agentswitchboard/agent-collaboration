@@ -471,6 +471,7 @@ impl CollaborationRuntime {
                 unmaterialized_threads: unmaterialized_threads.clone(),
                 native_gate: publication.admission_gate(),
                 service_id: service_id.clone(),
+                machine_label: machine_identity.machine_label().clone(),
                 provider_store: provider_store.clone(),
                 provider_supervisor: external_provider_supervisor.clone(),
                 claude_code_sessions,

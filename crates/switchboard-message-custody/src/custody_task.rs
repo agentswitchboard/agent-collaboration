@@ -84,7 +84,12 @@ pub fn custody_task(
             worker_stopped.clone(),
         )
     });
-    let wake_handover = WakeHandoverRunner::from_custody(&custody, worker_stopped.clone());
+    let wake_handover = WakeHandoverRunner::new(
+        custody.wake_delivery_port.clone(),
+        custody.inbox.clone(),
+        custody.clock.clone(),
+        worker_stopped.clone(),
+    );
     let remote_tools = Arc::new(Mutex::new(JoinSet::new()));
     let worker_tools = remote_tools.clone();
     let stop_worker = stop.clone();
@@ -117,7 +122,9 @@ pub fn custody_task(
                             .await;
                     }
                 },
-                wake_handover.run(wake_sink.as_ref()),
+                wake_handover.run(|error| {
+                    wake_sink.record_event(CustodyTaskEvent::Failed(error.into()));
+                }),
             );
         });
         exit.run(member).await;

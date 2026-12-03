@@ -305,24 +305,50 @@ async fn first_fire_repolls_only_after_the_interval_and_continues_from_centrals_
     }
 }
 
-#[tokio::test]
-async fn a_wait_ends_at_its_clock_deadline_with_the_last_observed_cursor() {
-    let (coordinator, link, clock) = fixture();
-    let caller = session();
+#[test]
+fn a_wait_still_pending_at_the_final_poll_returns_the_final_cursor() {
     let end = FirstFireAnswer::TimedOut {
         cursor: cursor("last-observation"),
     };
+    assert_final_interval_answer(end);
+}
+
+#[test]
+fn a_fire_during_the_last_two_seconds_is_observed_at_the_deadline() {
+    let due_at = "2025-11-17T12:00:01Z".parse().unwrap();
+    assert_final_interval_answer(FirstFireAnswer::Fired {
+        occurrence_id: OCCURRENCE.to_owned().try_into().unwrap(),
+        due_at,
+        fired_at: due_at,
+    });
+}
+
+fn assert_final_interval_answer(end: FirstFireAnswer) {
+    let (coordinator, link, clock) = fixture();
+    let caller = session();
+    let first_cursor = cursor("first-observation");
     link.waits
         .lock()
         .unwrap()
-        .push_back(FirstFireResult::Answered(end.clone()));
+        .push_back(FirstFireResult::Answered(FirstFireAnswer::TimedOut {
+            cursor: first_cursor.clone(),
+        }));
     let mut wait = coordinator.wait_first_fire(&caller, wait_for(2));
     assert!(poll_once(&mut wait).is_pending());
     clock.advance(Duration::from_secs(1)).unwrap();
     assert!(poll_once(&mut wait).is_pending());
+    link.waits
+        .lock()
+        .unwrap()
+        .push_back(FirstFireResult::Answered(end.clone()));
     clock.advance(Duration::from_secs(1)).unwrap();
     assert_eq!(poll_once(&mut wait), Poll::Ready(Ok(end)));
-    assert_eq!(link.observed_waits.lock().unwrap().len(), 1);
+    let calls = link.observed_waits.lock().unwrap();
+    let [_, (_, final_call, deadline)] = calls.as_slice() else {
+        panic!("expected an initial and final observation");
+    };
+    assert_eq!(final_call.input.after_cursor, Some(first_cursor));
+    assert_eq!(*deadline, clock.monotonic_now().after(WAKE_COMMAND_BUDGET));
 }
 
 #[tokio::test]

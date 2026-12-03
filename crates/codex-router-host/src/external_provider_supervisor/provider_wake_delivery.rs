@@ -5,8 +5,9 @@
 use std::sync::Arc;
 
 use collaboration_protocol::{
-    ConversationOperationFailure, ConversationOperationFailureKind, OperationId,
-    ProviderOperationEffect, SessionId, SessionRef,
+    ConversationOperationFailure, ConversationOperationFailureKind, MAX_PUSH_LINE_BYTES,
+    MachineId as ProtocolMachineId, MachineLabel, OperationId, ProviderOperationEffect, PushId,
+    RouterLink, SessionId, SessionRef, escape_push_line_field,
 };
 use provider_session_machines::{
     session_lifecycle_machine::SessionLifecycle, session_owner::RevokeReason,
@@ -31,6 +32,7 @@ use crate::{
 struct ManagedAcpWakeAdapter {
     supervisor: Arc<ExternalProviderSupervisor>,
     machine: MachineId,
+    machine_label: MachineLabel,
     proof_provider: Arc<dyn LocalSessionProofProvider>,
 }
 
@@ -38,13 +40,15 @@ impl ExternalProviderSupervisor {
     pub(crate) fn wake_delivery_port(
         self: &Arc<Self>,
         machine: MachineId,
+        machine_label: MachineLabel,
         proof_provider: Arc<dyn LocalSessionProofProvider>,
     ) -> Arc<dyn WakeDeliveryPort> {
-        Arc::new(ManagedAcpWakeAdapter {
-            supervisor: self.clone(),
+        Arc::new(ManagedAcpWakeAdapter::new(
+            self.clone(),
             machine,
+            machine_label,
             proof_provider,
-        })
+        ))
     }
 }
 
@@ -66,9 +70,11 @@ impl WakeDeliveryPort for ManagedAcpWakeAdapter {
             else {
                 return Ok(WakeHandoverOutcome::Deferred);
             };
-            let Ok(content) =
-                session_event_model::PromptContent::text(request.text.as_str().to_owned())
+            let Some(rendered) = render_wake_notice(&self.machine, &self.machine_label, &request)
             else {
+                return Ok(WakeHandoverOutcome::Deferred);
+            };
+            let Ok(content) = session_event_model::PromptContent::text(rendered) else {
                 return Ok(WakeHandoverOutcome::Deferred);
             };
             // A proved non-write can be retried through a fresh provider operation on a later mark.
@@ -103,6 +109,20 @@ impl WakeDeliveryPort for ManagedAcpWakeAdapter {
 }
 
 impl ManagedAcpWakeAdapter {
+    fn new(
+        supervisor: Arc<ExternalProviderSupervisor>,
+        machine: MachineId,
+        machine_label: MachineLabel,
+        proof_provider: Arc<dyn LocalSessionProofProvider>,
+    ) -> Self {
+        Self {
+            supervisor,
+            machine,
+            machine_label,
+            proof_provider,
+        }
+    }
+
     async fn resolve(
         &self,
         request: &WakeDeliveryRequest,
@@ -150,6 +170,48 @@ impl ManagedAcpWakeAdapter {
             },
         ))
     }
+}
+
+const WAKE_PREVIEW_SCALARS: usize = 100;
+const WAKE_EXPANSION: &str = " 📖 Load full message → ";
+
+fn render_wake_notice(
+    machine: &MachineId,
+    machine_label: &MachineLabel,
+    request: &WakeDeliveryRequest,
+) -> Option<String> {
+    let link = RouterLink::new(
+        ProtocolMachineId::try_from(machine.as_str().to_owned()).ok()?,
+        PushId::try_from(request.wake_id.as_str().to_owned()).ok()?,
+    );
+    let text = request.text.as_str();
+    let total = text.chars().count();
+    let mut preview: String = text.chars().take(WAKE_PREVIEW_SCALARS).collect();
+    let mut shown = total.min(WAKE_PREVIEW_SCALARS);
+    let mut label = machine_label.as_str().to_owned();
+    loop {
+        let machine = escape_notice_field(&label).replace(" @", " \\u{40}");
+        let escaped = escape_notice_field(&preview);
+        let omitted = total - shown;
+        let line = if omitted == 0 {
+            format!("⏰ Router wake @{machine} · \"{escaped}\" · {link}")
+        } else {
+            format!("⏰ Router wake @{machine} · \"{escaped}…\" (+{omitted}){WAKE_EXPANSION}{link}")
+        };
+        if line.len() <= MAX_PUSH_LINE_BYTES {
+            return Some(line);
+        }
+        if preview.pop().is_some() {
+            shown -= 1;
+        } else if label.pop().is_none() {
+            return None;
+        }
+    }
+}
+
+fn escape_notice_field(field: &str) -> String {
+    // A literal expansion prompt in a label or body is part of the preview.
+    escape_push_line_field(field).replace(WAKE_EXPANSION, " \\u{1f4d6} Load full message → ")
 }
 
 async fn check_generation(

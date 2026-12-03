@@ -36,20 +36,74 @@ impl LocalSessionProofProvider for Proof {
     }
 }
 
-#[tokio::test]
-async fn guarded_wakes_require_the_current_central_session_and_distinguish_unavailability() {
-    let machine = MACHINE.parse().unwrap();
-    let mut request = WakeDeliveryRequest {
+fn wake_request(text: &str) -> WakeDeliveryRequest {
+    WakeDeliveryRequest {
         message_id: "019a0000-0000-7000-8000-000000000013".parse().unwrap(),
         wake_id: "019a0000-0000-7000-8000-000000000014".parse().unwrap(),
         target: workspace_ids::SessionRef {
             machine_id: MACHINE.parse().unwrap(),
             session_id: "managed".parse().unwrap(),
         },
-        text: "check the job".to_owned().try_into().unwrap(),
+        text: text.to_owned().try_into().unwrap(),
         delivery: MessageDelivery::Auto,
         generation_guard: Some(GENERATION.parse().unwrap()),
-    };
+    }
+}
+
+#[test]
+fn renders_short_wake_with_the_exact_link_and_escaped_fields() {
+    let request = wake_request("Read \"latest\"");
+    let machine = "Build · Mac".to_owned().try_into().unwrap();
+    let rendered = render_wake_notice(&request.target.machine_id, &machine, &request).unwrap();
+    let link = assert_wake_line(&request, &rendered);
+    assert_eq!(
+        rendered,
+        format!("⏰ Router wake @Build \\u{{b7}} Mac · \"Read \\\"latest\\\"\" · {link}")
+    );
+}
+
+#[test]
+fn a_long_wake_keeps_the_expansion_suffix_and_counts_omitted_scalars() {
+    let request = wake_request(&"🛰".repeat(105));
+    let machine = "Build Mac".to_owned().try_into().unwrap();
+    let rendered = render_wake_notice(&request.target.machine_id, &machine, &request).unwrap();
+    let link = assert_wake_line(&request, &rendered);
+    assert!(rendered.ends_with(&format!("…\" (+5) 📖 Load full message → {link}")));
+    assert!(rendered.contains(&"🛰".repeat(100)));
+}
+
+#[test]
+fn the_escaped_preview_shrinks_to_the_byte_budget() {
+    let request = wake_request(&"·".repeat(105));
+    let machine = "🛰".repeat(120).try_into().unwrap();
+    let rendered = render_wake_notice(&request.target.machine_id, &machine, &request).unwrap();
+    let link = assert_wake_line(&request, &rendered);
+    let shown = rendered.matches("\\u{b7}").count();
+    assert!(shown > 0 && shown < 100);
+    assert!(rendered.ends_with(&format!(
+        "…\" (+{}) 📖 Load full message → {link}",
+        105 - shown
+    )));
+}
+
+fn assert_wake_line(request: &WakeDeliveryRequest, rendered: &str) -> RouterLink {
+    use collaboration_protocol::{ParsedPushLine, PushKind, parse_push_line};
+    let link = RouterLink::parse(&format!("router://{MACHINE}/push/{}", request.wake_id)).unwrap();
+    assert!(rendered.len() <= MAX_PUSH_LINE_BYTES);
+    assert_eq!(
+        parse_push_line(rendered),
+        Some(ParsedPushLine {
+            kind: PushKind::Wake,
+            link: link.clone()
+        })
+    );
+    link
+}
+
+#[tokio::test]
+async fn guarded_wakes_require_the_current_central_session_and_distinguish_unavailability() {
+    let machine = MACHINE.parse().unwrap();
+    let mut request = wake_request("check the job");
     let unknown = Err(WakeHandoverOutcome::Refused(MessageRefusal::UnknownSession));
     for (proof, expected) in [
         (Proof::Issued(GENERATION), Ok(())),

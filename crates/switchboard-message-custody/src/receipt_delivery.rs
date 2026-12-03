@@ -14,8 +14,9 @@ use central_link_protocol::{
 use router_clock::ClockInstant;
 use std::collections::BTreeSet;
 use switchboard_machine_core_store::{
-    DirectHandoff, HandoffCommit, HandoffReceiptState, InboxDecision, InboxReceipt,
-    InboxRefusalReason, InboxStore, InboxStoreError, NoticeRefusalReason, WakeHandoff,
+    DirectHandoff, DirectHandoffRow, HandoffCommit, HandoffReceiptState, InboxDecision,
+    InboxReceipt, InboxRefusalReason, InboxStore, InboxStoreError, NoticeRefusalReason,
+    WakeHandoff, WakeHandoffRow,
 };
 use workspace_ids::MessageId;
 use workspace_model::{Timestamp, central_mail::MessageRefusal};
@@ -114,52 +115,15 @@ impl ReceiptDelivery {
             self.flight = ReceiptFlight::AwaitingAnswer(frame.clone());
             return Ok(Some(frame));
         }
-        let mut receipts = pending
-            .into_iter()
-            .take(MAX_RECEIPTS)
-            .map(receipt_for_decision)
-            .collect::<Result<Vec<_>, _>>()?;
-        if receipts.len() < MAX_RECEIPTS && store.has_handoff_receipt_owed().await? {
-            let rows = inbox_scan(store.scan_direct_handoffs().await?, operator_events);
-            let free = MAX_RECEIPTS - receipts.len();
-            let initial_in_frame: BTreeSet<_> = receipts
-                .iter()
-                .map(|receipt| receipt.message_id.clone())
-                .collect();
-            receipts.extend(
-                rows.into_iter()
-                    .filter_map(|row| {
-                        let kind = owed_handoff_receipt(row.handoff)?;
-                        (row.delivery_receipt_confirmed
-                            || initial_in_frame.contains(&row.message_id))
-                        .then_some(Receipt {
-                            message_id: row.message_id,
-                            kind,
-                        })
-                    })
-                    .take(free),
-            );
-            let free = MAX_RECEIPTS - receipts.len();
-            if free > 0 {
-                let wakes = inbox_scan(store.scan_wake_handoffs().await?, operator_events);
-                receipts.extend(
-                    wakes
-                        .into_iter()
-                        .filter_map(|row| {
-                            // A final wake receipt follows the acknowledged Delivered receipt.
-                            if !row.delivery_receipt_confirmed {
-                                return None;
-                            }
-                            let (kind, _) = wake_receipt(row.handoff)?;
-                            Some(Receipt {
-                                message_id: row.message_id,
-                                kind,
-                            })
-                        })
-                        .take(free),
-                );
-            }
-        }
+        let (direct, wakes) = if store.has_handoff_receipt_owed().await? {
+            (
+                inbox_scan(store.scan_direct_handoffs().await?, operator_events),
+                inbox_scan(store.scan_wake_handoffs().await?, operator_events),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let receipts = frame_receipts(pending, direct, wakes)?;
         if receipts.is_empty() {
             self.flight = ReceiptFlight::Idle;
             return Ok(None);
@@ -306,6 +270,69 @@ impl ReceiptDelivery {
         self.flight = ReceiptFlight::Idle;
         Ok(ReceiptFrameOutcome::Confirmed { results })
     }
+}
+
+/// Reserve one slot for each eligible final-receipt bucket. Use the rest in
+/// custody, direct and wake order, with arrival order inside each bucket.
+fn frame_receipts(
+    pending: Vec<InboxReceipt>,
+    direct: Vec<DirectHandoffRow>,
+    wakes: Vec<WakeHandoffRow>,
+) -> Result<Vec<Receipt>, ReceiptDeliveryError> {
+    let mut wake_receipts = wakes
+        .into_iter()
+        .filter_map(|row| {
+            // Wakes require an acknowledged Delivered receipt from an earlier frame.
+            if !row.delivery_receipt_confirmed {
+                return None;
+            }
+            let (kind, _) = wake_receipt(row.handoff)?;
+            Some(Receipt {
+                message_id: row.message_id,
+                kind,
+            })
+        })
+        .peekable();
+    let wake_slots = usize::from(wake_receipts.peek().is_some());
+    let custody_and_direct = MAX_RECEIPTS - wake_slots;
+
+    // A direct final receipt may follow its Delivered receipt in this frame.
+    let initial_with_direct_reservation: BTreeSet<_> = pending
+        .iter()
+        .take(custody_and_direct - 1)
+        .map(|receipt| &receipt.message_id)
+        .collect();
+    let direct_slots = usize::from(direct.iter().any(|row| {
+        (row.delivery_receipt_confirmed
+            || initial_with_direct_reservation.contains(&row.message_id))
+            && owed_handoff_receipt(row.handoff).is_some()
+    }));
+    let mut receipts = pending
+        .into_iter()
+        .take(custody_and_direct - direct_slots)
+        .map(receipt_for_decision)
+        .collect::<Result<Vec<_>, _>>()?;
+    let initial_in_frame: BTreeSet<_> = receipts
+        .iter()
+        .map(|receipt| receipt.message_id.clone())
+        .collect();
+    receipts.extend(
+        direct
+            .into_iter()
+            .filter_map(|row| {
+                if !row.delivery_receipt_confirmed && !initial_in_frame.contains(&row.message_id) {
+                    return None;
+                }
+                let kind = owed_handoff_receipt(row.handoff)?;
+                Some(Receipt {
+                    message_id: row.message_id,
+                    kind,
+                })
+            })
+            .take(custody_and_direct - receipts.len()),
+    );
+    receipts.extend(wake_receipts.take(MAX_RECEIPTS - receipts.len()));
+    Ok(receipts)
 }
 
 /// The pending final receipt and how to record Central's answer on the same wake claim.

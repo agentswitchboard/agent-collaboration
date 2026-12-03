@@ -15,10 +15,8 @@ pub use workspace_model::central_mail::{MessageDelivery, MessageRefusal};
 use workspace_model::{PostText, Timestamp};
 
 use crate::{
-    custody_link::CustodyLink,
     custody_operator::inbox_scan,
     custody_run_group::{CustodyRunState, wait_for_stop},
-    custody_task::{CustodyEventSink, CustodyTaskEvent},
     flush_marks::next_mark_after,
     offer_taker::SharedRecipientInbox,
     recipient_inbox::InboxCustodyError,
@@ -65,6 +63,8 @@ struct WakeSettlement {
     next: WakeHandoff,
 }
 
+type ReportFailure<'report> = &'report mut (dyn FnMut(InboxCustodyError) + Send);
+
 pub(super) struct WakeHandoverRunner {
     port: Option<Arc<dyn WakeDeliveryPort>>,
     inbox: SharedRecipientInbox,
@@ -75,26 +75,29 @@ pub(super) struct WakeHandoverRunner {
 }
 
 impl WakeHandoverRunner {
-    pub(super) fn from_custody(
-        custody: &CustodyLink,
+    pub(super) fn new(
+        port: Option<Arc<dyn WakeDeliveryPort>>,
+        inbox: SharedRecipientInbox,
+        clock: Arc<dyn RuntimeClock>,
         stop: watch::Receiver<CustodyRunState>,
     ) -> Self {
+        let first_mark = next_mark_after(clock.now());
         Self {
-            port: custody.wake_delivery_port.clone(),
-            inbox: custody.inbox.clone(),
-            clock: custody.clock.clone(),
+            port,
+            inbox,
+            clock,
             stop,
-            first_mark: next_mark_after(custody.clock.now()),
+            first_mark,
             unsettled: Vec::new(),
         }
     }
 
-    pub(super) async fn run(mut self, sink: &dyn CustodyEventSink) {
+    pub(super) async fn run(mut self, mut report: impl FnMut(InboxCustodyError) + Send) {
         let Some(port) = self.port.take() else {
             return;
         };
         let mut mark = self.first_mark;
-        if let Ok(rows) = self.scan(sink).await {
+        if let Ok(rows) = self.scan(&mut report).await {
             for row in rows {
                 if matches!(row.handoff, WakeHandoff::Writing { .. }) {
                     self.settle(
@@ -103,7 +106,7 @@ impl WakeHandoverRunner {
                             expected: row.handoff,
                             next: WakeHandoff::NotKnown,
                         },
-                        sink,
+                        &mut report,
                     )
                     .await;
                 }
@@ -120,7 +123,7 @@ impl WakeHandoverRunner {
                 continue;
             }
             let following = next_mark_after(mark);
-            if now < following && !self.visit_mark(port.as_ref(), following, sink).await {
+            if now < following && !self.visit_mark(port.as_ref(), following, &mut report).await {
                 return;
             }
             mark = next_mark_after(now);
@@ -132,12 +135,12 @@ impl WakeHandoverRunner {
         &mut self,
         port: &dyn WakeDeliveryPort,
         following: runtime_primitives::SyncTime,
-        sink: &dyn CustodyEventSink,
+        report: ReportFailure<'_>,
     ) -> bool {
         for (id, settlement) in std::mem::take(&mut self.unsettled) {
-            self.settle(id, settlement, sink).await;
+            self.settle(id, settlement, report).await;
         }
-        let Ok(rows) = self.scan(sink).await else {
+        let Ok(rows) = self.scan(report).await else {
             return true;
         };
         let waiting: Vec<_> = rows
@@ -164,9 +167,21 @@ impl WakeHandoverRunner {
                 Ok(HandoffCommit::Committed) => {}
                 Ok(HandoffCommit::ChangedSinceRead) => continue,
                 Err(error) => {
-                    report(sink, error);
+                    report(error.into());
                     continue;
                 }
+            }
+            if self.clock.monotonic_now() >= deadline {
+                self.settle(
+                    row.message_id,
+                    WakeSettlement {
+                        expected: claim,
+                        next: WakeHandoff::Waiting,
+                    },
+                    report,
+                )
+                .await;
+                continue;
             }
             // A claim is durable before the port can write. If we lose the answer, only
             // an explicit Deferred can reopen it for another offer.
@@ -178,11 +193,17 @@ impl WakeHandoverRunner {
                 delivery: row.delivery,
                 generation_guard: row.generation_guard,
             };
+            let mut port_polled = false;
             let outcome = tokio::select! {
                 biased;
                 () = wait_for_stop(&mut self.stop) => return false,
-                () = self.clock.sleep_until(deadline) => Err(WakeHandoverUncertain),
-                answer = port.deliver_wake(request) => answer,
+                () = self.clock.sleep_until(deadline) => {
+                    if port_polled { Err(WakeHandoverUncertain) } else { Ok(WakeHandoverOutcome::Deferred) }
+                },
+                answer = async {
+                    port_polled = true;
+                    port.deliver_wake(request).await
+                } => answer,
             };
             let next = match outcome {
                 Ok(WakeHandoverOutcome::Accepted { accepted_at }) => WakeHandoff::Seen {
@@ -202,19 +223,19 @@ impl WakeHandoverRunner {
                     expected: claim,
                     next,
                 },
-                sink,
+                report,
             )
             .await;
         }
         true
     }
 
-    async fn scan(&self, sink: &dyn CustodyEventSink) -> Result<Vec<WakeHandoffRow>, ()> {
+    async fn scan(&self, report: ReportFailure<'_>) -> Result<Vec<WakeHandoffRow>, ()> {
         let mut inbox = self.inbox.lock().await;
         match inbox.store.scan_wake_handoffs().await {
             Ok(scan) => Ok(inbox_scan(scan, &mut inbox.operator_events)),
             Err(error) => {
-                report(sink, error);
+                report(error.into());
                 Err(())
             }
         }
@@ -238,20 +259,18 @@ impl WakeHandoverRunner {
         &mut self,
         id: MessageId,
         settlement: WakeSettlement,
-        sink: &dyn CustodyEventSink,
+        report: ReportFailure<'_>,
     ) {
         if let Err(error) = self
             .compare(&id, settlement.expected, settlement.next)
             .await
         {
             self.unsettled.push((id, settlement));
-            report(sink, error);
+            report(error.into());
         }
     }
 }
 
-fn report(sink: &dyn CustodyEventSink, error: InboxStoreError) {
-    sink.record_event(CustodyTaskEvent::Failed(
-        InboxCustodyError::Store(error).into(),
-    ));
-}
+#[cfg(all(test, debug_assertions))]
+#[path = "wake_handover_test.rs"]
+mod tests;

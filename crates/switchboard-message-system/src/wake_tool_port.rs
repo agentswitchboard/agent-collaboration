@@ -209,11 +209,15 @@ impl WakeCoordinationPort for WakeCoordinator {
                         after_cursor: cursor,
                     },
                 };
-                let deadline = self
-                    .clock
-                    .monotonic_now()
-                    .after(WAKE_COMMAND_BUDGET)
-                    .min(overall_deadline);
+                let now = self.clock.monotonic_now();
+                let final_observation = now >= overall_deadline;
+                let rpc_deadline = now.after(WAKE_COMMAND_BUDGET);
+                // The observation at the deadline still needs time to reach Central.
+                let deadline = if final_observation {
+                    rpc_deadline
+                } else {
+                    rpc_deadline.min(overall_deadline)
+                };
                 let reply = answered(
                     self.link
                         .observe(proof.organization_id.clone(), call, deadline)
@@ -233,20 +237,18 @@ impl WakeCoordinationPort for WakeCoordinator {
                     FirstFireResult::Answered(FirstFireAnswer::TimedOut {
                         cursor: next_cursor,
                     }) => {
-                        let now = self.clock.monotonic_now();
-                        if now < overall_deadline {
-                            self.clock
-                                .sleep_until(
-                                    now.after(WAKE_WAIT_POLL_INTERVAL).min(overall_deadline),
-                                )
-                                .await;
-                        }
-                        if self.clock.monotonic_now() >= overall_deadline {
+                        if final_observation {
                             return Ok(FirstFireAnswer::TimedOut {
                                 cursor: next_cursor,
                             });
                         }
                         cursor = Some(next_cursor);
+                        let next_poll = self
+                            .clock
+                            .monotonic_now()
+                            .after(WAKE_WAIT_POLL_INTERVAL)
+                            .min(overall_deadline);
+                        self.clock.sleep_until(next_poll).await;
                     }
                 }
             }

@@ -28,6 +28,7 @@ pub(super) struct HostMessageInventory {
     pub(super) unmaterialized_threads: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
     pub(super) native_gate: collaboration_runtime::NativeGenerationGate,
     pub(super) service_id: collaboration_protocol::UuidIdentity,
+    pub(super) machine_label: collaboration_protocol::MachineLabel,
     pub(super) provider_store:
         Option<Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>>,
     pub(super) provider_supervisor: Option<Arc<crate::ExternalProviderSupervisor>>,
@@ -93,6 +94,7 @@ pub(super) async fn start_message_services(
     if let Some(supervisor) = inventories.provider_supervisor {
         let notice_supervisor = supervisor.clone();
         let wake_proof = proof_provider.clone();
+        let machine_label = inventories.machine_label;
         events = events
             .with_managed_notice(move |machine| {
                 Arc::new(crate::ManagedAcpNoticeAdapter::new(
@@ -101,7 +103,11 @@ pub(super) async fn start_message_services(
                 ))
             })
             .with_wake_delivery(move |machine| {
-                supervisor.wake_delivery_port(machine.clone(), wake_proof.clone())
+                supervisor.wake_delivery_port(
+                    machine.clone(),
+                    machine_label.clone(),
+                    wake_proof.clone(),
+                )
             });
     }
     let system = startup
