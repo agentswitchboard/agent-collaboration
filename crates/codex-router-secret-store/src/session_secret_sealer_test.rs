@@ -81,6 +81,57 @@ async fn a_sealed_secret_opens_only_for_its_own_session_row() {
 }
 
 #[tokio::test]
+async fn a_different_existing_key_cannot_open_the_session_envelope() {
+    let original_sealer = fixture_sealer().await;
+    let replacement_sealer = SessionSecretSealer::load(&MemoryDataKeyCustody::holding(
+        PooledCredentialDataKey::from_bytes([0x32; 32]),
+    ))
+    .await
+    .expect("different existing key");
+    let context = context();
+    let secret = secret();
+    let sealed = original_sealer.seal(&context, &secret).expect("seal");
+
+    assert!(matches!(
+        replacement_sealer.open(&context, &sealed),
+        Err(SecretStoreError::CredentialAuthenticationFailed)
+    ));
+    assert_eq!(
+        original_sealer
+            .open(&context, &sealed)
+            .expect("original key")
+            .expose_secret(),
+        secret.expose_secret()
+    );
+}
+
+#[tokio::test]
+async fn a_same_length_ciphertext_change_fails_authentication() {
+    let sealer = fixture_sealer().await;
+    let context = context();
+    let secret = secret();
+    let sealed = sealer.seal(&context, &secret).expect("seal");
+    let mut altered = sealed.clone();
+    *altered.last_mut().expect("authentication tag") ^= 1;
+
+    assert!(matches!(
+        sealer.open(&context, &altered),
+        Err(SecretStoreError::CredentialAuthenticationFailed)
+    ));
+    assert!(matches!(
+        sealer.open(&context, &[]),
+        Err(SecretStoreError::InvalidCredentialEnvelope)
+    ));
+    assert_eq!(
+        sealer
+            .open(&context, &sealed)
+            .expect("intact envelope")
+            .expose_secret(),
+        secret.expose_secret()
+    );
+}
+
+#[tokio::test]
 async fn session_and_enrollment_rows_cannot_open_each_others_ciphertext() {
     // Arrange: both sealers share the one data key.
     let key = PooledCredentialDataKey::from_bytes(TEST_KEY);

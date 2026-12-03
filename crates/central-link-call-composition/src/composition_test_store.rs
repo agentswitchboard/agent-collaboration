@@ -176,11 +176,14 @@ impl CompositionStore {
         loan.commit().await;
         let SessionCallOutcome::Answered(RegisterFleetSessionReply::Registered {
             central_session_id,
+            address,
             secret,
         }) = registered
         else {
             panic!("the fixture session must register, got {registered:?}");
         };
+        assert_eq!(&address.machine_id, machine.machine_id());
+        assert_eq!(address.session_id.as_str(), agent);
         (central_session_id, secret)
     }
 

@@ -70,10 +70,13 @@ impl SessionOwnerState {
             }
             OwnerDeadline::Publication(id) => self.ports.awaiting_apply.contains(id),
             OwnerDeadline::Rebase(id) => self.ports.rebase == Some(*id),
-            OwnerDeadline::Create(operation) => self
-                .ports
-                .create
-                .is_some_and(|pending| pending.operation() == *operation),
+            OwnerDeadline::Create(_) | OwnerDeadline::CreateSetup(_) => {
+                self.ports
+                    .create
+                    .and_then(super::super::PendingCreate::wire_deadline)
+                    .as_ref()
+                    == Some(deadline)
+            }
         }
     }
 
@@ -242,7 +245,13 @@ impl OwnerTransition {
             OwnerDeadline::Publication(id) => self.publication_gap(id, PublicationGap::Expired),
             OwnerDeadline::Rebase(id) if self.next.ports.rebase == Some(id) => self.offer_rebase(),
             OwnerDeadline::Rebase(_) => Err(OwnerRejection::IgnoredLate),
-            OwnerDeadline::Create(operation) => self.expire_create(operation),
+            create @ (OwnerDeadline::Create(operation) | OwnerDeadline::CreateSetup(operation)) => {
+                if self.next.has_pending_deadline(&create) {
+                    self.expire_create(operation)
+                } else {
+                    Err(OwnerRejection::IgnoredLate)
+                }
+            }
         }
     }
 

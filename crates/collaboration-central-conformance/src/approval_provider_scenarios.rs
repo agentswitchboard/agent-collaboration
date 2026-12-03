@@ -257,11 +257,12 @@ pub async fn create_bound(
             Some(SESSION_WORKSPACE.parse()?),
         ),
     };
+    let agent_session_id = format!("approval-provider-{ordinal}");
     let registered = call::<RegisterFleetSessionRpc>(
         socket,
         organization,
         RegisterFleetSession {
-            agent_session_id: format!("approval-provider-{ordinal}").parse()?,
+            agent_session_id: agent_session_id.parse()?,
             workspace_id,
             agent_program: fleet_identity_protocol::HarnessKind::Codex,
             session_kind,
@@ -273,8 +274,9 @@ pub async fn create_bound(
     match answer::<RegisterFleetSessionRpc>(registered, organization)? {
         RegisterFleetSessionReply::Registered {
             central_session_id,
+            address,
             secret,
-        } => Ok((central_session_id, secret)),
+        } if address.session_id.as_str() == agent_session_id => Ok((central_session_id, secret)),
         other => Err(format!("provider's Central session was not registered: {other:?}").into()),
     }
 }

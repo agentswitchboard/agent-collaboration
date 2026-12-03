@@ -1,0 +1,471 @@
+//! Recovery of the rows present at Host startup and later Central settlements.
+
+use std::{collections::BTreeMap, future::Future, time::Duration};
+
+use central_link_protocol::session_lifecycle_rpc::EndedSessionsSinceRpc;
+use collaboration_protocol::SessionRef;
+use fleet_identity_protocol::{
+    EndSessionTarget, EndedSessionsSince, PresentedSessionSecret, RouterEndCause, SessionCreator,
+};
+use switchboard_message_system::{
+    CentralWorkOutcome, MessageSystemObservation, MessageSystemStatus, RegisteredWorkLink,
+    WorkLinkEnrollment,
+};
+use switchboard_session_store::{
+    ProviderRegistrationCreator, ProviderRegistrationState, ProviderSessionEnding,
+};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+use workspace_ids::CentralSessionId;
+
+use super::{
+    CALL_BUDGET, ProviderSessionRegistration, RegistrationFailure, attachment_uses_enrollment,
+    attachment_uses_link,
+    registration_state::{
+        RegisterFailure, RegistrationAttempt, RegistrationEndDuty, SaveDisposition, StartupDuty,
+        StartupRegistration, save_disposition,
+    },
+    replacement_for,
+};
+
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
+
+impl ProviderSessionRegistration {
+    pub async fn start_reconciliation<Close>(
+        &self,
+        status: watch::Receiver<MessageSystemObservation>,
+        stopped: CancellationToken,
+        tasks: &tokio_util::task::TaskTracker,
+        close_local: impl Fn(SessionRef) -> Close + Send + Sync + 'static,
+    ) -> Result<(), RegistrationFailure>
+    where
+        Close: Future<Output = ()> + Send,
+    {
+        let startup_rows = self.install_read_scope_and_snapshot().await?;
+        let registrar = self.clone();
+        tasks.spawn(async move {
+            tokio::select! {
+                () = stopped.cancelled() => {},
+                () = registrar.watch_registrations(startup_rows, status, stopped.clone(), close_local) => {},
+            }
+        });
+        Ok(())
+    }
+
+    async fn install_read_scope_and_snapshot(
+        &self,
+    ) -> Result<Vec<(SessionRef, ProviderRegistrationState)>, RegistrationFailure> {
+        let mut store = self.store.lock().await;
+        let calls = self.calls.clone();
+        let read_custody = self.read_custody.clone();
+        store.restrict_registered_reads(move |target, attachment| {
+            read_custody.allows(target)
+                && calls
+                    .registered_link()
+                    .is_ok_and(|link| attachment_uses_link(attachment, &link))
+        });
+        let rows = store
+            .unsettled_provider_registrations()
+            .await
+            .map_err(|_| RegistrationFailure::Store)?;
+        self.read_custody.install(&rows);
+        Ok(rows)
+    }
+
+    async fn watch_registrations<Close: Future<Output = ()>>(
+        &self,
+        startup_rows: Vec<(SessionRef, ProviderRegistrationState)>,
+        mut status: watch::Receiver<MessageSystemObservation>,
+        stopped: CancellationToken,
+        close_local: impl Fn(SessionRef) -> Close,
+    ) {
+        // The snapshot precedes API serving. A launch made later in this Host
+        // lifetime can never become eligible for CrashRecovery in this task.
+        let mut startup_rows: Vec<_> = startup_rows
+            .into_iter()
+            .filter_map(StartupRegistration::from_row)
+            .collect();
+        let mut last_link = None;
+        loop {
+            if stopped.is_cancelled() {
+                break;
+            }
+            let observation = *status.borrow_and_update();
+            if let Ok(link) = self.registered_link() {
+                if let Some(old_link) = last_link.as_ref()
+                    && !same_enrollment(old_link, &link)
+                {
+                    self.retire_enrollment(old_link.enrollment(), &close_local)
+                        .await;
+                }
+                startup_rows = self
+                    .recover_startup_rows(&link, startup_rows, &close_local)
+                    .await;
+                self.catch_up_endings(&link, &close_local).await;
+                last_link = Some(link);
+            } else if observation.status == MessageSystemStatus::EnrollmentEnded {
+                let ending = self
+                    .calls
+                    .ended_enrollment()
+                    .or_else(|| last_link.take().map(|link| link.enrollment().clone()));
+                if let Some(ending) = ending {
+                    self.retire_enrollment(&ending, &close_local).await;
+                }
+            }
+            let next_sweep = self.clock.monotonic_now().after(RECONCILE_INTERVAL);
+            tokio::select! {
+                biased;
+                () = stopped.cancelled() => break,
+                changed = status.changed() => if changed.is_err() { break },
+                () = self.clock.sleep_until(next_sweep) => {},
+            }
+        }
+    }
+
+    async fn recover_startup_rows<Close: Future<Output = ()>>(
+        &self,
+        link: &RegisteredWorkLink,
+        rows: Vec<StartupRegistration>,
+        close_local: &impl Fn(SessionRef) -> Close,
+    ) -> Vec<StartupRegistration> {
+        let mut waiting = Vec::new();
+        for mut pending in rows {
+            if let Some(next) = self.recover_startup_row(link, &pending, close_local).await {
+                pending.duty = next;
+                waiting.push(pending);
+            }
+        }
+        waiting
+    }
+
+    async fn recover_startup_row<Close: Future<Output = ()>>(
+        &self,
+        link: &RegisteredWorkLink,
+        pending: &StartupRegistration,
+        close_local: &impl Fn(SessionRef) -> Close,
+    ) -> Option<StartupDuty> {
+        let StartupRegistration {
+            target,
+            attachment,
+            duty,
+        } = pending;
+        if replacement_for(attachment, link) {
+            let ending = match duty {
+                StartupDuty::Validate(binding) | StartupDuty::VerifySaved(binding) => {
+                    ProviderSessionEnding::EnrollmentEnded {
+                        central_session_id: binding.central_session_id.clone(),
+                    }
+                }
+                StartupDuty::EndBinding(central_session_id) => {
+                    ProviderSessionEnding::EnrollmentEnded {
+                        central_session_id: central_session_id.clone(),
+                    }
+                }
+                StartupDuty::Register(_) | StartupDuty::CleanUncertain(_) => {
+                    ProviderSessionEnding::Unbound
+                }
+            };
+            let retired = self
+                .store
+                .lock()
+                .await
+                .settle_provider_registration(target, attachment, &ending, self.now_ms())
+                .await;
+            if retired.is_err() {
+                return Some(duty.clone());
+            }
+            self.read_custody.checked(target);
+            if matches!(retired, Ok(true)) {
+                close_local(target.clone()).await;
+            }
+            return None;
+        }
+        if !attachment_uses_link(attachment, link) {
+            return Some(duty.clone());
+        }
+        match duty {
+            StartupDuty::Register(launch) => {
+                let Ok(creator) = self.recover_creator(link, &launch.creator).await else {
+                    return Some(duty.clone());
+                };
+                #[cfg(any(test, feature = "test-support"))]
+                self.before_recovery.reached().await;
+                match self
+                    .register(
+                        link,
+                        target,
+                        attachment,
+                        launch.clone(),
+                        creator,
+                        RegistrationAttempt::CrashRecovery,
+                    )
+                    .await
+                {
+                    Err(
+                        RegisterFailure::Refused(RegistrationFailure::LinkChanged)
+                        | RegisterFailure::KeyUnavailableBeforeSend,
+                    ) => Some(duty.clone()),
+                    Err(RegisterFailure::EndPending(RegistrationEndDuty::PossiblyWritten {
+                        originating_link,
+                        ..
+                    })) => Some(StartupDuty::CleanUncertain(originating_link)),
+                    Err(RegisterFailure::VerifySaved(binding)) => {
+                        Some(StartupDuty::VerifySaved(binding))
+                    }
+                    Err(RegisterFailure::EndPending(RegistrationEndDuty::UncommittedBinding(
+                        id,
+                    ))) => Some(StartupDuty::EndBinding(id)),
+                    _ => None,
+                }
+            }
+            StartupDuty::VerifySaved(expected) => {
+                let reopened = self
+                    .store
+                    .lock()
+                    .await
+                    .reopen_registration_state(target)
+                    .await;
+                match reopened.map(|state| save_disposition(state, attachment, expected)) {
+                    Ok(SaveDisposition::Launched) => {
+                        self.end_unreadable_binding(
+                            link,
+                            pending,
+                            &expected.central_session_id,
+                            close_local,
+                        )
+                        .await
+                    }
+                    Ok(SaveDisposition::Committed | SaveDisposition::Other) => None,
+                    Err(_) => Some(duty.clone()),
+                }
+            }
+            StartupDuty::Validate(binding) => {
+                if self.open_binding(target, attachment, binding).await.is_ok() {
+                    self.read_custody.checked(target);
+                    return None;
+                }
+                self.end_unreadable_binding(link, pending, &binding.central_session_id, close_local)
+                    .await
+            }
+            StartupDuty::EndBinding(central_session_id) => {
+                self.end_unreadable_binding(link, pending, central_session_id, close_local)
+                    .await
+            }
+            StartupDuty::CleanUncertain(originating_link) => {
+                let Ok(agent_session_id) = String::from(target.session_id.clone()).try_into()
+                else {
+                    return None;
+                };
+                if self
+                    .end_uncertain_start(originating_link, target, attachment, agent_session_id)
+                    .await
+                    .is_err()
+                {
+                    return Some(duty.clone());
+                }
+                None
+            }
+        }
+    }
+
+    async fn end_unreadable_binding<Close: Future<Output = ()>>(
+        &self,
+        link: &RegisteredWorkLink,
+        pending: &StartupRegistration,
+        central_session_id: &CentralSessionId,
+        close_local: &impl Fn(SessionRef) -> Close,
+    ) -> Option<StartupDuty> {
+        let end_target = EndSessionTarget::CentralId {
+            session_id: central_session_id.clone(),
+        };
+        if self
+            .end(
+                link,
+                &pending.target,
+                &pending.attachment,
+                end_target,
+                RouterEndCause::GivenUp {},
+            )
+            .await
+            .is_err()
+        {
+            return Some(StartupDuty::EndBinding(central_session_id.clone()));
+        }
+        self.read_custody.checked(&pending.target);
+        close_local(pending.target.clone()).await;
+        None
+    }
+
+    async fn recover_creator(
+        &self,
+        link: &RegisteredWorkLink,
+        creator: &ProviderRegistrationCreator,
+    ) -> Result<SessionCreator, RegistrationFailure> {
+        let ProviderRegistrationCreator::Session { central_session_id } = creator else {
+            return Ok(SessionCreator::RouterOperator {});
+        };
+        let rows = self
+            .store
+            .lock()
+            .await
+            .unsettled_provider_registrations()
+            .await
+            .map_err(|_| RegistrationFailure::Store)?;
+        for (target, state) in rows {
+            if let ProviderRegistrationState::Registered {
+                attachment,
+                binding,
+            } = state
+                && &binding.central_session_id == central_session_id
+                && attachment_uses_link(&attachment, link)
+            {
+                let secret = self.open_binding(&target, &attachment, &binding).await?;
+                return Ok(SessionCreator::Session {
+                    session_id: central_session_id.clone(),
+                    presented: PresentedSessionSecret::Secret { secret },
+                });
+            }
+        }
+        Err(RegistrationFailure::Authority)
+    }
+
+    async fn catch_up_endings<Close: Future<Output = ()>>(
+        &self,
+        link: &RegisteredWorkLink,
+        close_local: &impl Fn(SessionRef) -> Close,
+    ) {
+        let Ok(rows) = self
+            .store
+            .lock()
+            .await
+            .unsettled_provider_registrations()
+            .await
+        else {
+            return;
+        };
+        let mut candidates = BTreeMap::new();
+        for (target, state) in rows {
+            if let ProviderRegistrationState::Registered {
+                attachment,
+                binding,
+            } = state
+                && attachment_uses_link(&attachment, link)
+            {
+                candidates.insert(binding.central_session_id, (target, attachment));
+            }
+        }
+        if candidates.is_empty() {
+            return;
+        }
+        let Ok(since) = "1970-01-01T00:00:00.000Z".to_owned().try_into() else {
+            return;
+        };
+        let mut request = EndedSessionsSince {
+            since,
+            after: None,
+            limit: Default::default(),
+        };
+        let deadline = self.clock.monotonic_now().after(CALL_BUDGET);
+        loop {
+            let CentralWorkOutcome::Answered(page) = self
+                .calls
+                .call_on::<EndedSessionsSinceRpc>(
+                    link,
+                    link.enrollment().organization_id.clone(),
+                    request.clone(),
+                    deadline,
+                )
+                .await
+            else {
+                return;
+            };
+            for session in page.sessions {
+                if let Some((target, attachment)) = candidates.get(&session.central_session_id)
+                    && session.agent_session_id.as_str() == String::from(target.session_id.clone())
+                {
+                    let Ok(settlement) = super::calls::stored_settlement(session.settlement) else {
+                        return;
+                    };
+                    let ending = ProviderSessionEnding::Settled {
+                        central_session_id: session.central_session_id.clone(),
+                        settlement,
+                    };
+                    let settled = self
+                        .store
+                        .lock()
+                        .await
+                        .settle_provider_registration(target, attachment, &ending, self.now_ms())
+                        .await;
+                    if matches!(settled, Ok(true)) {
+                        close_local(target.clone()).await;
+                    }
+                    candidates.remove(&session.central_session_id);
+                }
+            }
+            let Some(next) = page.next else {
+                return;
+            };
+            if candidates.is_empty()
+                || next.since < request.since
+                || (next.since == request.since
+                    && request
+                        .after
+                        .as_ref()
+                        .is_some_and(|after| &next.after <= after))
+            {
+                return;
+            }
+            request.since = next.since;
+            request.after = Some(next.after);
+        }
+    }
+
+    async fn retire_enrollment<Close: Future<Output = ()>>(
+        &self,
+        enrollment: &WorkLinkEnrollment,
+        close_local: &impl Fn(SessionRef) -> Close,
+    ) {
+        let Ok(rows) = self
+            .store
+            .lock()
+            .await
+            .unsettled_provider_registrations()
+            .await
+        else {
+            return;
+        };
+        for (target, state) in rows {
+            let (attachment, ending) = match state {
+                ProviderRegistrationState::Launched { attachment, .. } => {
+                    (attachment, ProviderSessionEnding::Unbound)
+                }
+                ProviderRegistrationState::Registered {
+                    attachment,
+                    binding,
+                } => (
+                    attachment,
+                    ProviderSessionEnding::EnrollmentEnded {
+                        central_session_id: binding.central_session_id,
+                    },
+                ),
+                _ => continue,
+            };
+            if !attachment_uses_enrollment(&attachment, enrollment) {
+                continue;
+            }
+            let settled = self
+                .store
+                .lock()
+                .await
+                .settle_provider_registration(&target, &attachment, &ending, self.now_ms())
+                .await;
+            if matches!(settled, Ok(true)) {
+                close_local(target).await;
+            }
+        }
+    }
+}
+
+fn same_enrollment(first: &RegisteredWorkLink, second: &RegisteredWorkLink) -> bool {
+    first.enrollment() == second.enrollment()
+}

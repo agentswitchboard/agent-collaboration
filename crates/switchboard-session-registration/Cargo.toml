@@ -1,0 +1,26 @@
+[package]
+name = "switchboard-session-registration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[features]
+test-support = []
+
+[dependencies]
+central-link-protocol.workspace = true
+codex-router-secret-store = { path = "../codex-router-secret-store", version = "0.1.4" }
+collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }
+fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }
+router-clock.workspace = true
+serde.workspace = true
+switchboard-message-system.workspace = true
+switchboard-session-store.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+workspace-ids.workspace = true
+
+[lints]
+workspace = true

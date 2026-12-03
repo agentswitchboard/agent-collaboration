@@ -12,6 +12,8 @@ use workspace_package_tree_policy::{
     SERVICE_SUPPORT_PACKAGES, check_package_targets, check_package_tree, check_package_tree_output,
 };
 
+use super::session_owner_layers::{SESSION_EVENTS, SESSION_REGISTRATION, SESSION_STORE};
+
 #[path = "link_reachability.rs"]
 mod link_reachability;
 
@@ -80,21 +82,6 @@ pub(super) const HARNESS_SHARED_MECHANICS: (&str, &[&str]) = (
     &[HARNESS_CONTRACTS.0, "state-machine-core"],
 );
 const HARNESS_LAYERS: [(&str, &[&str]); 2] = [HARNESS_CONTRACTS, HARNESS_SHARED_MECHANICS];
-pub(super) const SESSION_STORE: (&str, &[&str]) = (
-    "switchboard-session-store",
-    &["collaboration-protocol", "sqlite-storage-maintenance"],
-);
-pub(super) const SESSION_EVENTS: (&str, &[&str]) = (
-    "switchboard-session-events",
-    &[
-        "collaboration-contracts",
-        "collaboration-protocol",
-        "message-board",
-        "router-clock",
-        "session-event-model",
-        "switchboard-session-store",
-    ],
-);
 pub(super) const TIMER_CRATES: [(&str, &[&str]); 3] = [
     (
         FLEET_WAKES,
@@ -355,6 +342,7 @@ pub(super) fn check_boundaries(
     check_closed_workspace_edges(graph, DIRECTORY_LAYER.0, DIRECTORY_LAYER.1)?;
     check_closed_workspace_edges(graph, SESSION_STORE.0, SESSION_STORE.1)?;
     check_closed_workspace_edges(graph, SESSION_EVENTS.0, SESSION_EVENTS.1)?;
+    check_closed_workspace_edges(graph, SESSION_REGISTRATION.0, SESSION_REGISTRATION.1)?;
     check_harness_layers(graph)?;
     check_job_reachability(
         graph,
@@ -471,7 +459,7 @@ pub(super) fn check_declared_session_owner_edges(
         .iter()
         .filter(|package| metadata.workspace_members.contains(&package.id))
         .collect();
-    for (owner, allowed) in [SESSION_STORE, SESSION_EVENTS]
+    for (owner, allowed) in [SESSION_STORE, SESSION_EVENTS, SESSION_REGISTRATION]
         .into_iter()
         .chain(HARNESS_LAYERS)
     {

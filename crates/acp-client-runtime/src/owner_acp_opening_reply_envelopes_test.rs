@@ -179,6 +179,7 @@ async fn admit(
                     OpenRequest::Create {
                         owner,
                         attempt: create,
+                        registration: switchboard_harness_contracts::CreateRegistration::Standalone,
                         requested: Default::default(),
                         setup: setup(),
                     },

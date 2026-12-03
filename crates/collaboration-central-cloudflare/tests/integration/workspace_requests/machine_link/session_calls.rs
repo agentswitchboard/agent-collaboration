@@ -228,6 +228,259 @@ async fn rechecks_session_authority_after_outer_restore_on_workerd() -> Result<(
 }
 
 #[tokio::test]
+async fn workerd_retires_old_register_before_replacement_welcome_and_unseen_end() -> Result<()> {
+    use super::fixture::send;
+    use central_link_protocol::{
+        CentralLinkRpc, CorrelationId, DataFrame, session_lifecycle_rpc::RegisterFleetSessionRpc,
+    };
+    use collaboration_central_conformance::{
+        machine_link_boundary::expect_close,
+        session_link_scenarios::{register, register_session},
+    };
+    use fleet_identity_protocol::EndFleetSessionReply;
+    use fleet_rpc::Envelope;
+
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = async {
+        let mut original = ConnectedLink::open(&fixture).await?;
+        let runtime = fixture.runtime();
+        let before_sessions = runtime.read(session_mutation_records()).await?.rows;
+        let before_identities = runtime.read(session_identity_records()).await?.rows;
+        let applying = "beforeSessionTransaction";
+        let welcome = "beforeMachineLinkWelcome";
+        let old_agent = "displaced-before-workerd-apply";
+        let old_correlation: CorrelationId = "019f0000-0000-7000-8000-00000000cf51".parse()?;
+        let handled: u64 = runtime
+            .control(
+                "hold-engine",
+                &serde_json::json!({"point": "afterMachineFrameHandled", "key": old_correlation}),
+            )
+            .await?;
+        if !runtime.control::<bool>("hold-central", &applying).await? {
+            return Err("could not hold the old Register before application".into());
+        }
+        send(
+            &mut original.socket,
+            &DataFrame::CallCentral {
+                correlation_id: old_correlation,
+                request: Box::new(RegisterFleetSessionRpc::request(Envelope {
+                    target: fixture.organization.clone(),
+                    body: register(old_agent)?,
+                })),
+            },
+        )
+        .await?;
+        tokio::select! {
+            held = runtime.control::<bool>("until-held-central", &applying) => {
+                if !held? { return Err("old Register did not reach the applying barrier".into()); }
+            }
+            _ = read_fixture_frame(&mut original.socket, "old Register before replacement") => {
+                return Err("old Register answered before the applying barrier".into());
+            }
+        }
+        if !runtime.control::<bool>("hold-central", &welcome).await? {
+            return Err("could not hold the replacement Welcome".into());
+        }
+
+        let (replacement, old_close): (Result<ConnectedLink>, Result<()>) =
+            futures_util::join!(ConnectedLink::open(&fixture), async {
+                if !runtime
+                    .control::<bool>("until-held-central", &welcome)
+                    .await?
+                {
+                    return Err("replacement did not reach the Welcome barrier".into());
+                }
+                let old_close = expect_close(&mut original.socket, 1000).await;
+                if !runtime.control::<bool>("release-central", &welcome).await? {
+                    return Err("replacement Welcome did not release".into());
+                }
+                old_close.map_err(|error| {
+                    format!(
+                        "the original socket was not retired before replacement Welcome: {error}"
+                    )
+                    .into()
+                })
+            });
+        let ending: Result<ConnectedLink> = async {
+            old_close?;
+            let mut replacement = replacement?;
+            if end_workerd_address(&fixture, &mut replacement, old_agent).await?
+                != (EndFleetSessionReply::NoSuchSession {})
+            {
+                return Err(
+                    "replacement End did not answer NoSuchSession for the held address".into(),
+                );
+            }
+            if runtime.read(session_mutation_records()).await?.rows != before_sessions
+                || runtime.read(session_identity_records()).await?.rows != before_identities
+            {
+                return Err(
+                    "replacement End wrote a session or an identity for an unseen address".into(),
+                );
+            }
+            Ok(replacement)
+        }
+        .await;
+        if !runtime
+            .control::<bool>("release-central", &applying)
+            .await?
+        {
+            return Err("the old Register applying barrier did not release".into());
+        }
+        let mut replacement = ending?;
+        if !runtime
+            .control::<bool>("until-held-engine", &handled)
+            .await?
+        {
+            return Err("the old Register handler did not finish".into());
+        }
+        let after_sessions = runtime.read(session_mutation_records()).await;
+        let after_identities = runtime.read(session_identity_records()).await;
+        if !runtime.control::<bool>("release-engine", &handled).await? {
+            return Err("the old Register handler checkpoint did not release".into());
+        }
+        if after_sessions?.rows != before_sessions || after_identities?.rows != before_identities {
+            return Err(
+                "the displaced Register wrote after replacement End answered NoSuchSession".into(),
+            );
+        }
+
+        let control_agent = "allowed-workerd-replacement";
+        let (control_id, _) = register_session(
+            &mut replacement.socket,
+            &fixture.organization,
+            control_agent,
+        )
+        .await?;
+        fixture.host.c2_evict(&fixture.organization).await?;
+        let reopened = runtime.read(session_records()).await?.rows;
+        if reopened
+            != vec![vec![
+                SqlValue::Text(control_id.as_str().to_owned()),
+                SqlValue::Text("active".into()),
+                SqlValue::Text(control_agent.into()),
+            ]]
+        {
+            return Err(format!(
+                "the owning store reopened with unexpected sessions: {reopened:?}"
+            )
+            .into());
+        }
+        replacement.close().await
+    }
+    .await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn workerd_replacement_end_settles_a_committed_register_after_discarding_its_answer()
+-> Result<()> {
+    use collaboration_central_conformance::session_link_scenarios::register_session;
+    use fleet_identity_protocol::{EndFleetSessionReply, EndedSessionCause, SessionSettlement};
+
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = async {
+        let mut original = ConnectedLink::open(&fixture).await?;
+        let runtime = fixture.runtime();
+        let agent_id = "workerd-register-with-discarded-answer";
+        // Consume the correlated wire reply at the test's transport boundary.
+        // The caller of End receives only the original agent address.
+        register_session(&mut original.socket, &fixture.organization, agent_id)
+            .await
+            .map(drop)?;
+        let active = runtime.read(session_records()).await?.rows;
+        let [row] = active.as_slice() else {
+            return Err("expected exactly one committed Register row".into());
+        };
+        let [
+            SqlValue::Text(stored_id),
+            SqlValue::Text(state),
+            SqlValue::Text(agent),
+        ] = row.as_slice()
+        else {
+            return Err("unexpected persisted Register row shape".into());
+        };
+        if state != "active" || agent != agent_id {
+            return Err(
+                "Workerd did not commit the active address before the discarded reply".into(),
+            );
+        }
+
+        let mut replacement = ConnectedLink::open(&fixture).await?;
+        if !matches!(end_workerd_address(&fixture, &mut replacement, agent_id).await?,
+            EndFleetSessionReply::Settled {
+                central_session_id, address,
+                settlement: SessionSettlement::Ended { cause: EndedSessionCause::GivenUp {}, .. },
+            } if central_session_id.as_str() == stored_id
+                && address.machine_id.as_str() == MACHINE_ID
+                && address.session_id.as_str() == agent_id
+        ) {
+            return Err("replacement End did not settle the committed address as GivenUp".into());
+        }
+        fixture.host.c2_evict(&fixture.organization).await?;
+        let reopened = runtime.read(session_records()).await?.rows;
+        if reopened
+            != vec![vec![
+                SqlValue::Text(stored_id.clone()),
+                SqlValue::Text("ended".into()),
+                SqlValue::Text(agent_id.into()),
+            ]]
+        {
+            return Err(format!(
+                "the replacement settlement did not survive Workerd reopen: {reopened:?}"
+            )
+            .into());
+        }
+        replacement.close().await
+    }
+    .await;
+    fixture.close().await?;
+    observed
+}
+
+async fn end_workerd_address(
+    fixture: &Fixture,
+    link: &mut ConnectedLink,
+    agent_id: &str,
+) -> Result<fleet_identity_protocol::EndFleetSessionReply> {
+    use super::fixture::receive;
+    use central_link_protocol::{
+        CentralLinkRpc, DataFrame, TypedCallResult, session_lifecycle_rpc::EndFleetSessionRpc,
+    };
+    use collaboration_central_conformance::session_link_scenarios::SessionLinkCall;
+    use fleet_identity_protocol::{EndFleetSession, EndSessionTarget, RouterEndCause};
+
+    let correlation = send_session_call(
+        &mut link.socket,
+        &fixture.organization,
+        SessionLinkCall::End(EndFleetSession {
+            target: EndSessionTarget::Address {
+                agent_session_id: agent_id.parse()?,
+            },
+            cause: RouterEndCause::GivenUp {},
+        }),
+    )
+    .await?;
+    let DataFrame::CentralCallReply {
+        correlation_id,
+        result,
+    } = receive(&mut link.socket).await?
+    else {
+        return Err("replacement did not receive a typed End answer".into());
+    };
+    let TypedCallResult::Answered { reply } = *result else {
+        return Err("replacement End was refused".into());
+    };
+    EndFleetSessionRpc::take_reply(reply)
+        .filter(|answer| correlation_id == correlation && answer.target == fixture.organization)
+        .map(|answer| answer.body)
+        .ok_or_else(|| {
+            "replacement End answer did not match the correlation and organization".into()
+        })
+}
+
+#[tokio::test]
 async fn workerd_central_fault_rolls_back_register_and_keeps_the_link_open() -> Result<()> {
     let fixture = Fixture::with_production_dispatcher().await?;
     let observed: Result<()> = async {

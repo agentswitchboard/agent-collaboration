@@ -35,8 +35,8 @@ pub use typed_link_application::{
 pub use typed_link_application::{FixtureApprovalAnswer, FixtureApprovalDecision};
 pub use typed_link_dispatch::{
     DispatchedCentralCall, MacCallResult, TYPED_LINK_CALL_TIMEOUT, TargetCheckedCentralCall,
-    dispatch_fallible_central_call, dispatch_fallible_correlated_central_call,
-    dispatch_registered_central_call, finish_mac_call,
+    TypedCentralCallDispatch, dispatch_fallible_central_call,
+    dispatch_fallible_correlated_central_call, dispatch_registered_central_call, finish_mac_call,
 };
 #[cfg(feature = "test-support")]
 mod machine_login_test_control;

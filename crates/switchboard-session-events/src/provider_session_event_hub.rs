@@ -428,6 +428,7 @@ impl SessionEventHub for ProviderSessionEventHub {
     }
     fn attach(&self, session: SessionRef) -> HubFuture<'_, SessionEventAttachment> {
         Box::pin(async move {
+            self.check_managed_visibility(&session).await?;
             let already_loaded = self.histories.lock().await.contains_key(&session);
             let stored = if already_loaded {
                 true
@@ -439,24 +440,29 @@ impl SessionEventHub for ProviderSessionEventHub {
                 return Err(SessionEventHubError::SessionNotFound);
             }
             let history = histories
-                .entry(session)
+                .entry(session.clone())
                 .or_insert_with(|| {
                     Arc::new(Mutex::new(SessionHistory::new(self.subscriber_capacity)))
                 })
                 .clone();
             drop(histories);
-            let history = history.lock().await;
-            Ok(SessionEventAttachment {
-                snapshot: history.snapshot(),
-                receiver: history.sender.subscribe(),
-                epoch: history.replay_epoch,
-                latest_issued_sequence: history.next_sequence - 1,
-            })
+            let attachment = {
+                let history = history.lock().await;
+                SessionEventAttachment {
+                    snapshot: history.snapshot(),
+                    receiver: history.sender.subscribe(),
+                    epoch: history.replay_epoch,
+                    latest_issued_sequence: history.next_sequence - 1,
+                }
+            };
+            self.check_managed_visibility(&session).await?;
+            Ok(attachment)
         })
     }
 
     fn state(&self, session: SessionRef) -> HubFuture<'_, SessionState> {
         Box::pin(async move {
+            self.check_managed_visibility(&session).await?;
             if let Some(history) = self.histories.lock().await.get(&session).cloned() {
                 return Ok(history.lock().await.state.clone());
             }
@@ -525,6 +531,55 @@ impl SessionEventHub for ProviderSessionEventHub {
 }
 
 impl ProviderSessionEventHub {
+    /// Retire subscribers of an exact durable managed ending and retain its history.
+    pub async fn retire_ended_managed_attachment(
+        &self,
+        session: &SessionRef,
+    ) -> Result<(), SessionEventHubError> {
+        let target = to_stored_session(session)?;
+        let state = self
+            .store
+            .lock()
+            .await
+            .provider_registration_state(&target)
+            .await
+            .map_err(|_| SessionEventHubError::Unavailable)?;
+        if !matches!(
+            state,
+            Some(switchboard_session_store::ProviderRegistrationState::Ended { .. })
+        ) {
+            return Ok(());
+        }
+        let history = self.histories.lock().await.get(session).cloned();
+        if let Some(history) = history {
+            history
+                .lock()
+                .await
+                .reset_owner_history(false)
+                .map_err(|_| SessionEventHubError::Unavailable)?;
+        }
+        Ok(())
+    }
+
+    async fn check_managed_visibility(
+        &self,
+        session: &SessionRef,
+    ) -> Result<(), SessionEventHubError> {
+        let target = to_stored_session(session)?;
+        let denied = self
+            .store
+            .lock()
+            .await
+            .managed_session_read_denied(&target)
+            .await
+            .map_err(|_| SessionEventHubError::Unavailable)?;
+        if denied {
+            Err(SessionEventHubError::SessionNotFound)
+        } else {
+            Ok(())
+        }
+    }
+
     async fn persisted_session_exists(
         &self,
         session: &SessionRef,

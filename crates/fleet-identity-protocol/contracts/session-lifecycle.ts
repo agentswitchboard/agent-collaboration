@@ -9,7 +9,7 @@ export type EndFleetSession = {
 
 export type EndFleetSessionReply =
 /**  This end settled the session. */
-{ result: "settled"; centralSessionId: CentralSessionId; settlement: SessionSettlement } | { result: "alreadySettled"; centralSessionId: CentralSessionId; settlement: SessionSettlement } |
+{ result: "settled"; centralSessionId: CentralSessionId; address: SessionRef; settlement: SessionSettlement } | { result: "alreadySettled"; centralSessionId: CentralSessionId; address: SessionRef; settlement: SessionSettlement } |
 /**  Central never registered the target; nothing was written (D103 B). */
 { result: "noSuchSession" };
 
@@ -77,6 +77,9 @@ export type EndedSessionsSince_Serialize = {
 
 export type HarnessKind = "codex" | "claude" | "cursor";
 
+/**  The Router install's durable identity, shared with central. */
+export type MachineId = string;
+
 export type PresentedSessionSecret = { kind: "secret"; secret: SessionSecret } | { kind: "nothing" };
 
 export type RegisterFleetSession = RegisterFleetSession_Serialize | RegisterFleetSession_Deserialize;
@@ -85,7 +88,7 @@ export type RegisterFleetSession = RegisterFleetSession_Serialize | RegisterFlee
  *  The creator answers come first, in the order of R5, before anything
  *  about the new session is read.
  */
-export type RegisterFleetSessionReply = { result: "registered"; centralSessionId: CentralSessionId; secret: SessionSecret } |
+export type RegisterFleetSessionReply = { result: "registered"; centralSessionId: CentralSessionId; address: SessionRef; secret: SessionSecret } |
 /**
  *  The address already names a live session, and this register
  *  changed nothing.
@@ -162,6 +165,17 @@ export type SessionCreator = { kind: "session"; sessionId: CentralSessionId; pre
 export type SessionId = string;
 
 export type SessionKind = { kind: "ordinary" } | { kind: "delegate"; parent: CentralSessionId };
+
+/**
+ *  The one session address (owner, 2026-11-18): the Router install that holds
+ *  the session, by its machine id, and the provider's session id. Used on the
+ *  wire, at central and by agents. It has no endpoint: which harness holds a
+ *  session is the Router's own business.
+ */
+export type SessionRef = {
+	machineId: MachineId,
+	sessionId: SessionId,
+};
 
 /**  The 32-byte bearer secret, kept in its canonical wire spelling. */
 export type SessionSecret = string;

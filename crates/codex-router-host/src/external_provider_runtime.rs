@@ -502,7 +502,7 @@ impl ExternalProviderRuntime {
     }
 
     #[cfg(test)]
-    fn active_approval_count(&self) -> usize {
+    pub(crate) fn active_approval_count(&self) -> usize {
         self.client.active_approval_count()
     }
 

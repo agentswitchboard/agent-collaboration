@@ -109,11 +109,17 @@ fn the_call_gate_table_covers_open_withdrawal_and_new_bindings() {
     let stale = attempt(clock);
     let states = [
         CallGate::Unavailable,
-        CallGate::Open(current.clone()),
+        CallGate::Open {
+            connection: current.clone(),
+            enrollment: None,
+        },
         CallGate::EnrollmentEnded,
     ];
     let events = [
-        CallGateEvent::Registered(current.clone()),
+        CallGateEvent::Registered {
+            connection: current.clone(),
+            enrollment: None,
+        },
         CallGateEvent::Withdraw(current.clone()),
         CallGateEvent::Withdraw(stale.clone()),
         CallGateEvent::EndEnrollment,
@@ -127,7 +133,13 @@ fn the_call_gate_table_covers_open_withdrawal_and_new_bindings() {
     });
     check_state_machine_transitions::<CallGatePolicy>(cases).unwrap();
     assert_eq!(
-        CallGatePolicy::transition(&CallGate::Open(current), CallGateEvent::Withdraw(stale)),
+        CallGatePolicy::transition(
+            &CallGate::Open {
+                connection: current,
+                enrollment: None
+            },
+            CallGateEvent::Withdraw(stale)
+        ),
         Err(TransitionError::Stale)
     );
 }

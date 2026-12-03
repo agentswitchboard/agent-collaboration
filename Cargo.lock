@@ -1368,6 +1368,7 @@ dependencies = [
  "axum",
  "central-link-client",
  "central-link-protocol",
+ "central-person-link-client",
  "central-storage",
  "central-tool-port",
  "chrono",
@@ -1379,6 +1380,7 @@ dependencies = [
  "codex-router-secret-store",
  "codex-router-state",
  "codex-router-test-support",
+ "collaboration-central-conformance",
  "collaboration-central-tokio",
  "collaboration-client",
  "collaboration-contracts",
@@ -1387,6 +1389,7 @@ dependencies = [
  "collaboration-protocol",
  "collaboration-runtime",
  "collaboration-service",
+ "fleet-identity-protocol",
  "futures-util",
  "hegeltest",
  "httparse",
@@ -1416,6 +1419,7 @@ dependencies = [
  "switchboard-message-custody",
  "switchboard-message-system",
  "switchboard-session-events",
+ "switchboard-session-registration",
  "switchboard-session-store",
  "tempfile",
  "thiserror 2.0.18",
@@ -6435,11 +6439,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchboard-session-registration"
+version = "0.1.179"
+dependencies = [
+ "central-link-protocol",
+ "codex-router-secret-store",
+ "collaboration-protocol",
+ "fleet-identity-protocol",
+ "router-clock",
+ "serde",
+ "switchboard-message-system",
+ "switchboard-session-store",
+ "tokio",
+ "tokio-util",
+ "workspace-ids",
+]
+
+[[package]]
 name = "switchboard-session-store"
 version = "0.1.179"
 dependencies = [
  "chrono",
+ "codex-router-secret-store",
  "collaboration-protocol",
+ "hegeltest",
  "serde",
  "serde_json",
  "sqlite-storage-maintenance",
@@ -6447,6 +6470,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "uuid",
+ "workspace-ids",
 ]
 
 [[package]]

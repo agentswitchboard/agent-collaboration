@@ -209,6 +209,9 @@ pub enum RoutedTool {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CreateProgress {
+    AwaitingRegistration {
+        operation: Uuid,
+    },
     ProviderId {
         operation: Uuid,
         provider_id: String,
@@ -233,16 +236,53 @@ pub enum CreateProgress {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::session_owner) enum PendingCreate {
     Opening(Uuid),
-    Adopting(Uuid),
-    Activating(Uuid),
+    AwaitingRegistration(Uuid),
+    Adopting {
+        operation: Uuid,
+        wire_budget: CreateWireBudget,
+    },
+    Activating {
+        operation: Uuid,
+        wire_budget: CreateWireBudget,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::session_owner) enum CreateWireBudget {
+    Original,
+    AfterRegistration,
 }
 
 impl PendingCreate {
     pub const fn operation(self) -> Uuid {
         match self {
-            Self::Opening(operation) | Self::Adopting(operation) | Self::Activating(operation) => {
-                operation
+            Self::Opening(operation)
+            | Self::AwaitingRegistration(operation)
+            | Self::Adopting { operation, .. }
+            | Self::Activating { operation, .. } => operation,
+        }
+    }
+
+    pub const fn wire_deadline(self) -> Option<OwnerDeadline> {
+        match self {
+            Self::Opening(operation)
+            | Self::Adopting {
+                operation,
+                wire_budget: CreateWireBudget::Original,
             }
+            | Self::Activating {
+                operation,
+                wire_budget: CreateWireBudget::Original,
+            } => Some(OwnerDeadline::Create(operation)),
+            Self::Adopting {
+                operation,
+                wire_budget: CreateWireBudget::AfterRegistration,
+            }
+            | Self::Activating {
+                operation,
+                wire_budget: CreateWireBudget::AfterRegistration,
+            } => Some(OwnerDeadline::CreateSetup(operation)),
+            Self::AwaitingRegistration(_) => None,
         }
     }
 }
@@ -575,6 +615,7 @@ pub enum OwnerDeadline {
     Publication(BatchId),
     Rebase(BatchId),
     Create(Uuid),
+    CreateSetup(Uuid),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

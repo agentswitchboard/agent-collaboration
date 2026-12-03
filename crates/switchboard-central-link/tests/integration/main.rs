@@ -20,7 +20,7 @@ use futures_util::{FutureExt, SinkExt, StreamExt};
 use router_clock::{ClockInstant, ManualClock};
 use switchboard_central_link::{
     DialAddress,
-    lease_source::{LeaseFailure, LeaseFuture, LeaseSource, LinkLease},
+    lease_source::{LeaseFailure, LeaseFuture, LeaseSource, LinkLease, WorkLinkEnrollment},
     link_driver::{DriverSettings, LinkDriver},
     link_lane::{LinkLaneHandle, link_lane_channel_with_handled_calls},
     link_policy::{LeaseVersion, LeaseWindow, LinkStatus},
@@ -69,6 +69,7 @@ struct FakeSource {
     acquired: mpsc::UnboundedSender<Option<LeaseVersion>>,
     ended: mpsc::UnboundedSender<(u8, EnrollmentEnd)>,
     initial_gate: Mutex<Option<InitialLeaseGate>>,
+    projects_work_enrollment: bool,
 }
 
 type InitialLeaseGate = oneshot::Receiver<Result<(), LeaseFailure>>;
@@ -83,6 +84,20 @@ impl LeaseSource<u8> for FakeSource {
             .try_into()
             .map_err(|_| LeaseFailure::Fault)?;
         Ok(switchboard_central_link::lease_source::ApprovalServiceTarget { organization_id })
+    }
+
+    fn work_enrollment(&self, binding: &u8) -> Result<Option<WorkLinkEnrollment>, LeaseFailure> {
+        if !self.projects_work_enrollment {
+            return Ok(None);
+        }
+        let enrollment_id = format!("01890f2e-7b4c-7cc0-98c4-0000000010{binding:02x}")
+            .try_into()
+            .map_err(|_| LeaseFailure::Fault)?;
+        Ok(Some(WorkLinkEnrollment {
+            machine_id: machine(),
+            organization_id: self.registration_target(binding)?.organization_id,
+            enrollment_id,
+        }))
     }
 
     fn acquire<'a>(
@@ -159,6 +174,18 @@ impl Fixture {
         handled_calls: HandledMacCalls,
         initial_gate: Option<InitialLeaseGate>,
     ) -> Self {
+        Self::start(handled_calls, initial_gate, false).await
+    }
+
+    async fn with_work_enrollment() -> Self {
+        Self::start(HandledMacCalls::default(), None, true).await
+    }
+
+    async fn start(
+        handled_calls: HandledMacCalls,
+        initial_gate: Option<InitialLeaseGate>,
+        projects_work_enrollment: bool,
+    ) -> Self {
         let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dial = DialAddress::test_loopback(&format!(
@@ -182,6 +209,7 @@ impl Fixture {
                     acquired: acquired_tx,
                     ended: ended_tx,
                     initial_gate: Mutex::new(initial_gate),
+                    projects_work_enrollment,
                 }),
                 settings: settings_rx,
                 shutdown: shutdown_rx,

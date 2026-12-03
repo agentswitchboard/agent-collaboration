@@ -16,8 +16,10 @@ const ORGANIZATION: &str = "019a3dce-2000-7000-8000-000000000010";
 const SESSION: &str = "019a3dce-2000-7000-8000-000000000011";
 const OTHER_SESSION: &str = "019a3dce-2000-7000-8000-000000000012";
 const WORKSPACE: &str = "019a3dce-2000-7000-8000-000000000013";
+const MACHINE: &str = "019a3dce-2000-7000-8000-000000000014";
 const SECRET: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const TIME: &str = "2026-11-22T20:01:02.003Z";
+const AGENT_SESSION: &str = "harness/thread";
 
 fn refused(reason: &str) -> Value {
     json!({"result":"refused","reason":{"kind":reason}})
@@ -150,12 +152,27 @@ fn register_checks_creator_kind_and_workspace_before_emitting_or_returning_a_rep
             None,
         );
     }
+
+    let registered = json!({"result":"registered","centralSessionId":SESSION,
+        "address":{"machineId":MACHINE,"sessionId":AGENT_SESSION},"secret":SECRET});
+    check_pair::<RegisterFleetSessionRpc>(
+        register(&operator, &ordinary, &named),
+        &registered,
+        None,
+    );
+    let mut other_address = registered;
+    other_address["address"]["sessionId"] = json!("harness/another-thread");
+    check_pair::<RegisterFleetSessionRpc>(
+        register(&operator, &ordinary, &named),
+        &other_address,
+        Some(Mismatch::AgentSessionMismatch),
+    );
 }
 
 #[test]
 fn end_checks_the_named_session_and_the_new_cause_before_emitting_or_returning_a_reply() {
     let central_id = json!({"kind":"centralId","sessionId":SESSION});
-    let address = json!({"kind":"address","agentSessionId":"harness/thread"});
+    let address = json!({"kind":"address","agentSessionId":AGENT_SESSION});
     let central_done = end(&central_id, "endedForGood");
     let central_give_up = end(&central_id, "givenUp");
     let address_give_up = end(&address, "givenUp");
@@ -202,6 +219,15 @@ fn end_checks_the_named_session_and_the_new_cause_before_emitting_or_returning_a
     ] {
         check_pair::<EndFleetSessionRpc>(request.clone(), reply, expected);
     }
+
+    for mut wrong_address in [freshly_given_up, already_revoked] {
+        wrong_address["address"]["sessionId"] = json!("harness/another-thread");
+        check_pair::<EndFleetSessionRpc>(
+            address_give_up.clone(),
+            &wrong_address,
+            Some(SessionReplyMismatch::AgentSessionMismatch),
+        );
+    }
 }
 
 #[test]
@@ -211,7 +237,7 @@ fn the_checked_end_reply_exposes_the_settled_session_and_its_settlement() {
         "endedForGood",
     );
     let address = end(
-        &json!({"kind":"address","agentSessionId":"harness/thread"}),
+        &json!({"kind":"address","agentSessionId":AGENT_SESSION}),
         "givenUp",
     );
     let organization = serde_json::from_value(json!(ORGANIZATION)).unwrap();
@@ -221,6 +247,7 @@ fn the_checked_end_reply_exposes_the_settled_session_and_its_settlement() {
     );
     let Poll::Ready(Ok(EndSessionOutcome::Settled {
         central_session_id,
+        address: physical_address,
         settlement:
             SessionSettlement::Ended {
                 cause: EndedSessionCause::EndedForGood {},
@@ -231,6 +258,8 @@ fn the_checked_end_reply_exposes_the_settled_session_and_its_settlement() {
         panic!("expected the central-id settlement and its cause")
     };
     assert_eq!(central_session_id.as_str(), SESSION);
+    assert_eq!(physical_address.machine_id.as_str(), MACHINE);
+    assert_eq!(physical_address.session_id.as_str(), AGENT_SESSION);
     assert_eq!(time.as_str(), TIME);
 
     let organization = serde_json::from_value(json!(ORGANIZATION)).unwrap();
@@ -240,6 +269,7 @@ fn the_checked_end_reply_exposes_the_settled_session_and_its_settlement() {
     );
     let Poll::Ready(Ok(EndSessionOutcome::AlreadySettled {
         central_session_id,
+        address: physical_address,
         settlement:
             SessionSettlement::Ended {
                 cause: EndedSessionCause::Revoked {},
@@ -250,11 +280,13 @@ fn the_checked_end_reply_exposes_the_settled_session_and_its_settlement() {
         panic!("expected the stored settlement on the address path")
     };
     assert_eq!(central_session_id.as_str(), OTHER_SESSION);
+    assert_eq!(physical_address.machine_id.as_str(), MACHINE);
+    assert_eq!(physical_address.session_id.as_str(), AGENT_SESSION);
 }
 
 fn register(creator: &Value, kind: &Value, workspace: &Value) -> Value {
     json!({
-        "agentSessionId":"harness/thread", "workspaceId":workspace, "agentProgram":"codex",
+        "agentSessionId":AGENT_SESSION, "workspaceId":workspace, "agentProgram":"codex",
         "sessionKind":kind, "creator":creator, "mode":{"kind":"initial"},
     })
 }
@@ -265,6 +297,7 @@ fn end(target: &Value, cause: &str) -> Value {
 
 fn settlement(result: &str, session: &str, cause: &str) -> Value {
     json!({"result":result,"centralSessionId":session,
+        "address":{"machineId":MACHINE,"sessionId":AGENT_SESSION},
         "settlement":{"state":"ended","cause":{"kind":cause},"time":TIME}})
 }
 

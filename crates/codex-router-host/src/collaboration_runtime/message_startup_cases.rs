@@ -10,7 +10,7 @@ use switchboard_coordination_ports::wake_tools::{
     WakeSendArguments, WakeToolRefusal, WakeToolResult,
 };
 use switchboard_machine_core_store::MACHINE_LOCAL_DATABASE;
-use switchboard_message_system::{FrontRefusal, MessageRoots, MessageSystemStatus};
+use switchboard_message_system::{FrontRefusal, MessageSystemStatus};
 
 use super::message_startup::HostMessageStartup;
 use super::{
@@ -68,8 +68,8 @@ async fn start_host(
 #[tokio::test]
 async fn unenrolled_host_refuses_message_custody_and_serves_collaboration() {
     let root = private_root();
-    let roots = MessageRoots::new(root.path().to_owned(), root.path().join("secrets"));
-    let runtime = start_host(root.path(), Some(roots.into()), clock()).await;
+    let startup = HostMessageStartup::new(root.path().to_owned(), root.path().join("secrets"));
+    let runtime = start_host(root.path(), Some(startup), clock()).await;
     let mut status = runtime
         .message_system
         .as_ref()
@@ -131,9 +131,9 @@ async fn served_message_send_distinguishes_unenrolled_front_from_missing_link() 
         ),
     ] {
         let root = private_root();
-        let roots = configured
-            .then(|| MessageRoots::new(root.path().to_owned(), root.path().join("secrets")));
-        let runtime = start_host(root.path(), roots.map(Into::into), clock()).await;
+        let startup = configured
+            .then(|| HostMessageStartup::new(root.path().to_owned(), root.path().join("secrets")));
+        let runtime = start_host(root.path(), startup, clock()).await;
         if let Some(system) = &runtime.message_system {
             drop(
                 system
@@ -248,8 +248,8 @@ async fn shipping_host_serves_wake_send_with_the_unregistered_proof_configuratio
                 .system
         })
     });
-    let roots = MessageRoots::new(root.path().to_owned(), root.path().join("secrets"));
-    let startup = HostMessageStartup::from(roots).with_fixture(Some(link_fixture));
+    let startup = HostMessageStartup::new(root.path().to_owned(), root.path().join("secrets"))
+        .with_fixture(Some(link_fixture));
     let runtime = start_host(root.path(), Some(startup), clock.clone()).await;
     assert_eq!(
         runtime.message_status().map(|state| state.status),

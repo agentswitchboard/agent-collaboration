@@ -21,8 +21,13 @@ sqlite-storage-maintenance = { path = "../sqlite-storage-maintenance", version =
 sqlx = { workspace = true, features = ["macros", "migrate", "sqlite"] }
 thiserror.workspace = true
 tokio.workspace = true
+uuid.workspace = true
+# Canonical IDs persisted for the machine, the Central session, and the workspace.
+workspace-ids.workspace = true
 
 [dev-dependencies]
+codex-router-secret-store = { path = "../codex-router-secret-store", version = "0.1.156", features = ["test-support"] }
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 tempfile = "3.27.0"
 
 [[test]]

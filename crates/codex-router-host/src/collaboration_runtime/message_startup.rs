@@ -91,8 +91,9 @@ pub(super) async fn start_message_services(
     let proof_provider: Arc<dyn LocalSessionProofProvider> =
         Arc::new(UnregisteredSessionProofProvider);
     let mut events = MessageSystemEvents::new(events);
-    if let Some(supervisor) = inventories.provider_supervisor {
+    if let Some(supervisor) = &inventories.provider_supervisor {
         let notice_supervisor = supervisor.clone();
+        let wake_supervisor = supervisor.clone();
         let wake_proof = proof_provider.clone();
         let machine_label = inventories.machine_label;
         events = events
@@ -103,16 +104,28 @@ pub(super) async fn start_message_services(
                 ))
             })
             .with_wake_delivery(move |machine| {
-                supervisor.wake_delivery_port(
+                wake_supervisor.wake_delivery_port(
                     machine.clone(),
                     machine_label.clone(),
                     wake_proof.clone(),
                 )
             });
     }
+    let key_custody = startup.session_key_custody();
+    let router_root = startup.router_root().to_owned();
     let system = startup
         .start(clock.clone(), directory.clone(), events)
         .await;
+    if let Some(supervisor) = &inventories.provider_supervisor {
+        supervisor.require_central_start_authority(
+            system.central_calls(),
+            key_custody,
+            &router_root,
+        );
+        supervisor
+            .start_central_registration_reconciliation(system.status())
+            .await;
+    }
     let front = system.front();
     let admission = v0_message_admission(front.clone(), directory, clock.clone());
     let wake = WakeCoordinator::new(system.central_calls(), proof_provider, clock.clone());
@@ -126,22 +139,32 @@ pub(super) async fn start_message_services(
 
 #[derive(Clone)]
 pub(crate) struct HostMessageStartup {
-    roots: MessageRoots,
+    router_root: std::path::PathBuf,
+    secrets_root: std::path::PathBuf,
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     fixture: Option<HostMessageSystemFixture>,
 }
 
-impl From<MessageRoots> for HostMessageStartup {
-    fn from(roots: MessageRoots) -> Self {
+impl HostMessageStartup {
+    pub(crate) fn new(router_root: std::path::PathBuf, secrets_root: std::path::PathBuf) -> Self {
         Self {
-            roots,
+            router_root,
+            secrets_root,
             #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
             fixture: None,
         }
     }
-}
+    pub(super) fn router_root(&self) -> &std::path::Path {
+        &self.router_root
+    }
 
-impl HostMessageStartup {
+    pub(super) fn session_key_custody(
+        &self,
+    ) -> codex_router_secret_store::data_key_custody::KeychainDataKeyCustody {
+        codex_router_secret_store::data_key_custody::KeychainDataKeyCustody::production(
+            self.secrets_root.clone(),
+        )
+    }
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     pub(crate) fn with_fixture(mut self, fixture: Option<HostMessageSystemFixture>) -> Self {
         self.fixture = fixture;
@@ -155,10 +178,11 @@ impl HostMessageStartup {
         directory: Arc<dyn RecipientSessionDirectory>,
         events: MessageSystemEvents,
     ) -> MessageSystem {
+        let roots = MessageRoots::new(self.router_root, self.secrets_root);
         if let Some(fixture) = self.fixture {
-            return (fixture.0)(self.roots, clock, directory, events).await;
+            return (fixture.0)(roots, clock, directory, events).await;
         }
-        MessageSystem::start(self.roots, clock, directory, events)
+        MessageSystem::start(roots, clock, directory, events)
     }
 
     #[cfg(not(all(debug_assertions, feature = "runtime-test-support")))]
@@ -168,7 +192,8 @@ impl HostMessageStartup {
         directory: Arc<dyn RecipientSessionDirectory>,
         events: MessageSystemEvents,
     ) -> std::future::Ready<MessageSystem> {
-        std::future::ready(MessageSystem::start(self.roots, clock, directory, events))
+        let roots = MessageRoots::new(self.router_root, self.secrets_root);
+        std::future::ready(MessageSystem::start(roots, clock, directory, events))
     }
 }
 

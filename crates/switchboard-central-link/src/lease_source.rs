@@ -4,7 +4,7 @@ use std::{future::Future, pin::Pin, time::Duration};
 
 use central_link_client::EnrollmentEnd;
 use central_link_protocol::MachineTokenText;
-pub use central_link_protocol::approval_rpc::ApprovalServiceTarget;
+pub use central_link_protocol::{WorkLinkEnrollment, approval_rpc::ApprovalServiceTarget};
 
 use crate::link_policy::{LeaseVersion, LeaseWindow};
 
@@ -34,6 +34,15 @@ pub trait LeaseSource<Binding>: Send + Sync {
     /// Project the organization from the same binding used to acquire the lease.
     fn registration_target(&self, binding: &Binding)
     -> Result<ApprovalServiceTarget, LeaseFailure>;
+
+    /// Fixture lease sources without enrollment identities cannot supply an
+    /// enrollment-scoped call. The production source projects its exact key.
+    fn work_enrollment(
+        &self,
+        _binding: &Binding,
+    ) -> Result<Option<WorkLinkEnrollment>, LeaseFailure> {
+        Ok(None)
+    }
 
     fn acquire<'source>(
         &'source self,

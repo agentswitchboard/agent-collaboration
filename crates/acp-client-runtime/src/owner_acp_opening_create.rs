@@ -17,6 +17,7 @@ impl OwnerOpenings {
     pub(super) fn open_create(
         &self,
         attempt: CreateAttempt,
+        registration: switchboard_harness_contracts::CreateRegistration,
         setup: OpenSetup,
         requested: RequestedProviderSettings,
         reply: LifecycleReply<OpeningFact>,
@@ -43,6 +44,9 @@ impl OwnerOpenings {
             offer,
             stopped,
         } = *start;
+        let provisional_permission = (registration
+            == switchboard_harness_contracts::CreateRegistration::AwaitCentral)
+            .then(|| self.wire.provisional_permissions.start(&instance, &offer));
         let receipt = match self
             .wire
             .offer_create(self.owner.incarnation, setup, &offer)
@@ -85,17 +89,19 @@ impl OwnerOpenings {
                 result = receipt => Some(result),
             };
             let fact = match result {
-                Some(Ok(Ok(session))) => {
+                Some(Ok(Ok(mut session))) => {
                     #[cfg(any(test, feature = "test-observation"))]
-                    let session = {
-                        let mut session = session;
+                    {
                         session.opening_disposal = wire.take_opening_disposal_for_test(
                             crate::owner_wire::OpeningDisposalKind::SdkSession,
                             &attempts,
                         );
-                        session
-                    };
+                    }
                     let provider_id = session.provider_id();
+                    if let Some(permission) = &provisional_permission {
+                        permission.identify(provider_id.clone());
+                    }
+                    session.provisional_permission = provisional_permission;
                     let accepted = {
                         let mut attempts = lock(&attempts);
                         let result =

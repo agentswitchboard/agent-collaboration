@@ -2,7 +2,7 @@
 //!
 //! This store intentionally has no request, prompt, reply, diagnostic, or transcript input.
 
-use crate::provider_operation_record::ProviderOperationRecord;
+use crate::{ProviderOperationStoreError, provider_operation_record::ProviderOperationRecord};
 use collaboration_protocol::{
     ConversationBindingIdentity, OperationId, ProviderBindingIdentity, ProviderOperationEffect,
     ProviderOperationKind, ProviderOperationStage, ProviderPromptStopReason,
@@ -11,10 +11,14 @@ use collaboration_protocol::{
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::{
     Connection, Row, SqliteConnection,
-    migrate::MigrateError,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
 };
-use std::{collections::HashSet, num::NonZeroU32, path::Path, time::Duration};
+use std::{
+    collections::HashSet,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use sqlite_storage_maintenance::{
     CommitSignal, SignaledTransaction, TransactionStart, configure_new_database_options,
@@ -96,24 +100,6 @@ const EXPECTED_COLUMNS: [&str; 14] = [
     "terminal_stop_reason",
 ];
 
-#[derive(Debug, thiserror::Error)]
-pub enum ProviderOperationStoreError {
-    #[error("provider operation storage unavailable")]
-    Database(#[from] sqlx::Error),
-    #[error("provider operation migration failed")]
-    Migration(#[from] MigrateError),
-    #[error("provider operation storage maintenance failed")]
-    StorageMaintenance(#[from] sqlite_storage_maintenance::SqliteStorageMaintenanceError),
-    #[error("provider operation identity is invalid")]
-    InvalidIdentity,
-    #[error("provider operation record is invalid")]
-    InvalidRecord,
-    #[error("provider operation was not found")]
-    NotFound,
-    #[error("provider operation state does not permit this transition")]
-    TransitionConflict,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProviderOperationAdmission {
     pub operation_id: OperationId,
@@ -134,11 +120,22 @@ pub use uncertain_operations::StoredUncertainOperation;
 
 pub struct ProviderOperationStore {
     pub(crate) connection: SqliteConnection,
+    pub(crate) database_path: PathBuf,
     commits: CommitSignal,
+    pub(crate) registration_read_scope:
+        Option<crate::provider_session_registration::RegistrationReadScope>,
     /// Test support (StoreFault, design note §11.8): the next terminal write
     /// of this operation fails without touching its row.
     #[cfg(any(test, feature = "test-support"))]
     terminal_write_fault: Option<OperationId>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) registration_receipt_fault: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) registration_save_fault: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) registration_reopen_fault: std::sync::atomic::AtomicBool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) registration_reopens: std::sync::atomic::AtomicUsize,
     #[cfg(any(test, feature = "test-support"))]
     dispatch_mark_fault: Option<OperationId>,
     #[cfg(any(test, feature = "test-support"))]
@@ -206,9 +203,19 @@ impl ProviderOperationStore {
         validate_schema(&mut connection).await?;
         Ok(Self {
             connection,
+            database_path: path.to_owned(),
             commits: CommitSignal::new(),
+            registration_read_scope: None,
             #[cfg(any(test, feature = "test-support"))]
             terminal_write_fault: None,
+            #[cfg(any(test, feature = "test-support"))]
+            registration_receipt_fault: false,
+            #[cfg(any(test, feature = "test-support"))]
+            registration_save_fault: false,
+            #[cfg(any(test, feature = "test-support"))]
+            registration_reopen_fault: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            registration_reopens: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             dispatch_mark_fault: None,
             #[cfg(any(test, feature = "test-support"))]

@@ -73,6 +73,7 @@ pub enum OpenRequest {
     Create {
         owner: OwnerAddress,
         attempt: CreateAttempt,
+        registration: CreateRegistration,
         setup: OpenSetup,
         requested: RequestedProviderSettings,
     },
@@ -84,6 +85,12 @@ pub enum OpenRequest {
         setup: OpenSetup,
         requested_mode: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CreateRegistration {
+    Standalone,
+    AwaitCentral,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

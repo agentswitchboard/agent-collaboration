@@ -247,6 +247,8 @@ pub(super) async fn prepare_created_reader(
             OpenRequest::Create {
                 owner,
                 attempt: create,
+                registration:
+                    provider_session_machines::harness_lifecycle::CreateRegistration::Standalone,
                 setup: OpenSetup {
                     cwd: fixture._root.path().to_owned(),
                     work_roots: Default::default(),

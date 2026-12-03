@@ -135,6 +135,8 @@ pub(crate) type AcpOwnerEvents = dyn HarnessOwnerEvents<ProviderAuthStatus>;
 
 pub struct OwnerAcpWire {
     transport: AcpTransport<AcpFrame>,
+    pub(crate) provisional_permissions:
+        Arc<crate::owner_opening_instance::ProvisionalPermissionRoutes>,
     route_edits: Mutex<()>,
     #[cfg(any(test, feature = "test-observation"))]
     opening_test: owner_opening_test_control::OpeningTestControls,
@@ -176,6 +178,7 @@ impl OwnerAcpWire {
         (
             Self {
                 transport,
+                provisional_permissions: Arc::default(),
                 route_edits: Mutex::default(),
                 #[cfg(any(test, feature = "test-observation"))]
                 opening_test: Default::default(),

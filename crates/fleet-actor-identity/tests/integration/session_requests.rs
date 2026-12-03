@@ -4,7 +4,7 @@ use fleet_identity_protocol::{
     HarnessKind, PresentedSessionSecret, RegisterFleetSession, RegisterFleetSessionReply,
     RegisterMode, SessionCreator, SessionKind, SessionSecret,
 };
-use workspace_ids::{CentralSessionId, WorkspaceId};
+use workspace_ids::{CentralSessionId, MachineId, SessionRef, WorkspaceId};
 
 use super::fixtures::{Receipt, WORKSPACE, workspace};
 
@@ -48,11 +48,19 @@ pub fn registered(receipt: Receipt) -> (CentralSessionId, SessionSecret) {
     let Receipt::Register(SessionCallOutcome::Answered(RegisterFleetSessionReply::Registered {
         central_session_id,
         secret,
+        ..
     })) = receipt
     else {
         panic!("expected a registration, got {receipt:?}");
     };
     (central_session_id, secret)
+}
+
+pub(super) fn fixture_address(machine_id: &MachineId, agent_session_id: &str) -> SessionRef {
+    SessionRef {
+        machine_id: machine_id.clone(),
+        session_id: agent_session_id.parse().unwrap(),
+    }
 }
 
 pub fn answered_register(reply: RegisterFleetSessionReply) -> Receipt {

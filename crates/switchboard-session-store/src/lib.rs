@@ -4,12 +4,21 @@ mod conversation_operation_projection;
 mod provider_operation_record;
 mod provider_operation_store;
 mod provider_session_record;
+mod provider_session_registration;
+mod provider_store_error;
 
 pub use conversation_operation_projection::conversation_operation_snapshot;
 pub use provider_operation_record::ProviderOperationRecord;
 pub use provider_operation_store::{
     PROVIDER_OPERATION_RETENTION_MONTHS, ProviderOperationAdmission,
-    ProviderOperationAdmissionResult, ProviderOperationStore, ProviderOperationStoreError,
-    StoredUncertainOperation, provider_operation_retention_cutoff_ms,
+    ProviderOperationAdmissionResult, ProviderOperationStore, StoredUncertainOperation,
+    provider_operation_retention_cutoff_ms,
 };
 pub use provider_session_record::{ProviderSessionRecord, ProviderSessionResumeInputs};
+pub use provider_session_registration::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
+    RegistrationEnrollmentId, RegistrationOrganizationId, StoredEndCause, StoredHarness,
+    StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
+};
+pub use provider_store_error::ProviderOperationStoreError;

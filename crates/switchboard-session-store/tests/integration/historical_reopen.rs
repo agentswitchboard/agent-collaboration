@@ -7,8 +7,8 @@ use serde_json::json;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{fs, os::unix::fs::MetadataExt as _, path::Path};
 use switchboard_session_store::{
-    ProviderOperationRecord, ProviderOperationStore, ProviderSessionRecord,
-    ProviderSessionResumeInputs,
+    ProviderOperationRecord, ProviderOperationStore, ProviderRegistrationState,
+    ProviderSessionRecord, ProviderSessionResumeInputs,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -169,6 +169,9 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
     let opened_operation = store.inspect(&expected_operation.operation_id).await?;
     let opened_with_setup = store.session_record(&with_setup.target).await?;
     let opened_without_setup = store.session_record(&without_setup.target).await?;
+    let registration = store
+        .provider_registration_state(&with_setup.target)
+        .await?;
     let inventory = store.list_sessions(&with_setup.target.endpoint).await?;
     store.close().await?;
     let reopened_file = fs::metadata(&path)?;
@@ -179,8 +182,15 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
         (existing_file.dev(), existing_file.ino()),
         "the store must open the existing file",
     );
-    assert_eq!(after.len(), before.len(), "zero migrations applied");
-    assert_eq!(after, before, "all six migration history columns");
+    let (registration_migration, original_history) =
+        after.split_last().ok_or("missing migration history")?;
+    assert_eq!(registration_migration.version, 202612030001);
+    assert!(registration_migration.success);
+    assert_eq!(
+        original_history, before,
+        "all six original migration history columns"
+    );
+    assert_eq!(registration, Some(ProviderRegistrationState::Legacy));
     assert_eq!(opened_operation.as_ref(), Some(&expected_operation));
     assert_eq!(opened_with_setup.as_ref(), Some(&with_setup));
     assert_eq!(opened_without_setup.as_ref(), Some(&without_setup));
