@@ -365,6 +365,20 @@ pub(super) async fn control(
                 .map_err(|error| error.0);
             Response::from_json(&result)
         }
+        "/test/switchboard-bot-direct-send" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct BotDirectSendCall {
+                bot_id: workspace_ids::SwitchboardBotId,
+                request: workspace_model::central_mail::CentralMailRequest,
+            }
+            let call: BotDirectSendCall = request.json().await?;
+            Response::from_json(
+                &runtime
+                    .send_direct_message_from_switchboard_bot(&call.bot_id, call.request)
+                    .await,
+            )
+        }
         "/test/switchboard-bot-boundary" => {
             #[derive(Deserialize)]
             #[serde(
@@ -378,9 +392,9 @@ pub(super) async fn control(
                     bot_id: workspace_ids::SwitchboardBotId,
                     target_workspace_id: workspace_ids::WorkspaceId,
                 },
-                DirectSend {
+                DirectSendToSession {
                     bot_id: workspace_ids::SwitchboardBotId,
-                    peer_workspace_id: workspace_ids::WorkspaceId,
+                    recipient: workspace_ids::SessionRef,
                 },
                 NoticeFanout {
                     source_workspace_id: workspace_ids::WorkspaceId,
@@ -405,12 +419,9 @@ pub(super) async fn control(
                         .admit_switchboard_bot_workspace_access(&bot_id, &target_workspace_id)
                         .await
                 }
-                BotBoundaryProbe::DirectSend {
-                    bot_id,
-                    peer_workspace_id,
-                } => {
+                BotBoundaryProbe::DirectSendToSession { bot_id, recipient } => {
                     runtime
-                        .admit_switchboard_bot_direct_send(&bot_id, &peer_workspace_id)
+                        .admit_switchboard_bot_direct_send_to_session(&bot_id, &recipient)
                         .await
                 }
                 BotBoundaryProbe::NoticeFanout {

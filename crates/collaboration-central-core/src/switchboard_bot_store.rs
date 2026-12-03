@@ -124,24 +124,26 @@ pub(crate) async fn list_switchboard_bots<Host: CentralStore>(
     after_bot_id: Option<&SwitchboardBotId>,
     limit_plus_one: u16,
 ) -> Result<Vec<SwitchboardBotView>, StoreFailure> {
-    let limit = i64::from(limit_plus_one)
-        .try_into()
-        .map_err(|_| corrupt("actor_switchboard_bots.limit"))?;
     let rows = store
         .read(Statement {
             sql: LIST_SWITCHBOARD_BOTS_SQL,
             args: vec![
                 optional_text(workspace_id.map(WorkspaceId::as_str)),
-                optional_text(state.map(SwitchboardBotState::as_str)),
                 optional_text(after_bot_id.map(SwitchboardBotId::as_str)),
-                SqlValue::Integer(limit),
             ],
         })
         .await?;
-    rows.rows
-        .iter()
-        .map(|row| decode_switchboard_bot_view(&rows, row))
-        .collect()
+    // Decode and strictly validate EVERY candidate row in Rust before applying the optional
+    // `state` filter so corrupt `bot_state` / `harness_kind` / `actor_kind` rows are never skipped.
+    let mut matched = Vec::new();
+    for row in &rows.rows {
+        let view = decode_switchboard_bot_view(&rows, row)?;
+        if state.is_none_or(|expected| view.state() == expected) {
+            matched.push(view);
+        }
+    }
+    matched.truncate(usize::from(limit_plus_one));
+    Ok(matched)
 }
 
 pub(crate) fn plan_insert_bot_internal_session(view: &BotInternalSessionView) -> GuardedStatement {
@@ -321,6 +323,20 @@ fn decode_bot_internal_session_view(
     rows: &ReadOutcome,
     row: &[SqlValue],
 ) -> Result<BotInternalSessionView, StoreFailure> {
+    if string(rows, row, "bot_actor_kind")? != "switchboard_bot" {
+        return Err(corrupt("actor_identities.actor_kind"));
+    }
+    let bot_workspace_id: WorkspaceId = parse_field(
+        string(rows, row, "bot_workspace_id")?,
+        "actor_switchboard_bots.workspace_id",
+    )?;
+    let session_workspace_id: WorkspaceId = parse_field(
+        string(rows, row, "workspace_id")?,
+        "switchboard_bot_internal_sessions.workspace_id",
+    )?;
+    if session_workspace_id != bot_workspace_id {
+        return Err(corrupt("switchboard_bot_internal_sessions.workspace_id"));
+    }
     let state = BotInternalSessionState::from_stored(string(rows, row, "session_state")?)
         .ok_or_else(|| corrupt("switchboard_bot_internal_sessions.session_state"))?;
     let parts = BotInternalSessionViewParts {
@@ -332,10 +348,7 @@ fn decode_bot_internal_session_view(
             string(rows, row, "bot_id")?,
             "switchboard_bot_internal_sessions.bot_id",
         )?,
-        workspace_id: parse_field(
-            string(rows, row, "workspace_id")?,
-            "switchboard_bot_internal_sessions.workspace_id",
-        )?,
+        workspace_id: session_workspace_id,
         state,
         started_at: parse_field(
             string(rows, row, "started_at")?,
@@ -364,6 +377,13 @@ fn decode_bot_approval_view(
     rows: &ReadOutcome,
     row: &[SqlValue],
 ) -> Result<BotApprovalProvenanceView, StoreFailure> {
+    if string(rows, row, "bot_actor_kind")? != "switchboard_bot" {
+        return Err(corrupt("actor_identities.actor_kind"));
+    }
+    let bot_workspace_id: WorkspaceId = parse_field(
+        string(rows, row, "bot_workspace_id")?,
+        "actor_switchboard_bots.workspace_id",
+    )?;
     let origin_kind = ApprovalOriginKind::from_stored(string(rows, row, "origin_kind")?)
         .ok_or_else(|| corrupt("switchboard_bot_approval_requests.origin_kind"))?;
     if origin_kind != ApprovalOriginKind::SwitchboardBot {
@@ -380,26 +400,58 @@ fn decode_bot_approval_view(
     }
     let state = BotApprovalState::from_stored(string(rows, row, "state")?)
         .ok_or_else(|| corrupt("switchboard_bot_approval_requests.state"))?;
+    let bot_id: SwitchboardBotId = parse_field(
+        string(rows, row, "bot_id")?,
+        "switchboard_bot_approval_requests.bot_id",
+    )?;
+    let workspace_id: WorkspaceId = parse_field(
+        string(rows, row, "workspace_id")?,
+        "switchboard_bot_approval_requests.workspace_id",
+    )?;
+    if workspace_id != bot_workspace_id {
+        return Err(corrupt("switchboard_bot_approval_requests.workspace_id"));
+    }
+    let bot_session_id: Option<BotSessionId> = optional_parsed(
+        rows,
+        row,
+        "bot_session_id",
+        "switchboard_bot_approval_requests.bot_session_id",
+    )?;
+    if let Some(ref expected_sid) = bot_session_id {
+        let joined_sid: Option<BotSessionId> = optional_parsed(
+            rows,
+            row,
+            "joined_session_id",
+            "switchboard_bot_internal_sessions.bot_session_id",
+        )?;
+        let joined_bot_id: Option<SwitchboardBotId> = optional_parsed(
+            rows,
+            row,
+            "joined_session_bot_id",
+            "switchboard_bot_internal_sessions.bot_id",
+        )?;
+        let joined_ws: Option<WorkspaceId> = optional_parsed(
+            rows,
+            row,
+            "joined_session_workspace_id",
+            "switchboard_bot_internal_sessions.workspace_id",
+        )?;
+        if joined_sid.as_ref() != Some(expected_sid)
+            || joined_bot_id.as_ref() != Some(&bot_id)
+            || joined_ws.as_ref() != Some(&workspace_id)
+        {
+            return Err(corrupt("switchboard_bot_approval_requests.bot_session_id"));
+        }
+    }
     let parts = BotApprovalProvenanceViewParts {
         approval_request_id: parse_field(
             string(rows, row, "approval_request_id")?,
             "switchboard_bot_approval_requests.approval_request_id",
         )?,
-        bot_id: parse_field(
-            string(rows, row, "bot_id")?,
-            "switchboard_bot_approval_requests.bot_id",
-        )?,
-        bot_session_id: optional_parsed(
-            rows,
-            row,
-            "bot_session_id",
-            "switchboard_bot_approval_requests.bot_session_id",
-        )?,
+        bot_id,
+        bot_session_id,
         origin_kind,
-        workspace_id: parse_field(
-            string(rows, row, "workspace_id")?,
-            "switchboard_bot_approval_requests.workspace_id",
-        )?,
+        workspace_id,
         machine_id,
         summary: string(rows, row, "summary")?
             .to_owned()

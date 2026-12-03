@@ -6,6 +6,7 @@ use fleet_mail::{
     RetainedDirectSend, RetainedDirectSendRead,
 };
 use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
+use workspace_ids::{ActorIdentityId, SwitchboardBotId};
 use workspace_model::{Identity, Timestamp, central_mail as mail};
 
 impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
@@ -98,6 +99,141 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             Some(actor) => actor,
             None => self.access().resolve_identity(&identity).await?,
         };
+        let result = self
+            .direct_messages
+            .apply_direct_send(AdmittedDirectSend {
+                request: request_key,
+                caller,
+                send: mail::SendMessageRequest {
+                    to,
+                    body,
+                    delivery,
+                    reply_to,
+                },
+                sent_at,
+                accepted_at: now,
+                ids: self.execution.shared_ids(),
+            })
+            .await;
+        let answer = match result {
+            Ok(DirectSendResult::Committed { message_id, ready }) => {
+                (self.mail_delivery_ready)(ready);
+                Reply::Done(Answer::Queued { message_id })
+            }
+            Ok(DirectSendResult::RetainedRefusal { target }) => {
+                Reply::Refused(Refusal::UnknownSession { target })
+            }
+            Err(fleet_mail::DirectWriteFailure::Conflict) => Reply::Conflict,
+            Err(fleet_mail::DirectWriteFailure::Read(
+                fleet_mail::DirectReadFailure::Unavailable,
+            )) => Reply::CentralUnavailable,
+            Err(fleet_mail::DirectWriteFailure::AnswerLost) => Reply::OutcomeUnknown,
+            Err(error) => return Err(error.into()),
+        };
+        #[cfg(feature = "test-support")]
+        if self.execution.take_lost_reply(&request.request_id) {
+            return Ok(Reply::OutcomeUnknown);
+        }
+        Ok(answer)
+    }
+
+    /// Production CP1 direct-send entry for a registered Switchboard bot (`actor_switchboard_bots`):
+    /// holds the central turn, enforces `runtime_request_log` 24h idempotency/reuse, enforces live
+    /// bot status, live recipient session home workspace, live recipient `login_machine_allowances`,
+    /// and live bilateral `W <-> W2` authorization via `admit_switchboard_bot_direct_send_to_session_held`,
+    /// then enqueues the durable `mail_messages` row owned by the bot's `ActorIdentityId`.
+    pub async fn send_direct_message_from_switchboard_bot(
+        &self,
+        bot_id: &SwitchboardBotId,
+        request: mail::CentralMailRequest,
+    ) -> Result<mail::CentralMailResult, StoreFailure> {
+        use mail::{
+            CentralMailAnswer as Answer, CentralMailRefusal as Refusal, CentralMailResult as Reply,
+        };
+        let _turn = self.execution.take_central_turn().await;
+        let now = self.execution.now()?;
+        let digest = fleet_runtime::workspace_request_log::digest(&request.operation)?;
+        let cutoff = fleet_runtime::workspace_request_log::strict_cutoff(now);
+        let caller_actor: ActorIdentityId = bot_id
+            .as_str()
+            .parse()
+            .map_err(|_| corrupt("actor_switchboard_bots.bot_id"))?;
+        let request_key = DirectSendRequestKey {
+            request_id: request.request_id.clone(),
+            digest,
+            cutoff,
+        };
+        let retained = self
+            .direct_messages
+            .read_retained_send(DirectSendLookup {
+                request: request_key.clone(),
+                caller: Some(caller_actor.clone()),
+            })
+            .await?;
+        match retained {
+            RetainedDirectSendRead::Missing => {}
+            RetainedDirectSendRead::RequestIdReused => {
+                return Ok(Reply::Refused(Refusal::Workspace(
+                    workspace_model::RefusalReason::RequestIdReused,
+                )));
+            }
+            RetainedDirectSendRead::Found(answer) => {
+                let repair = self
+                    .execution
+                    .statement_host()
+                    .run_batch(StatementBatch {
+                        statements: vec![],
+                        alarm: crate::engine::query_registry::alarm_update(),
+                    })
+                    .await;
+                match repair {
+                    Ok(BatchOutcome::Applied { .. }) => {}
+                    Ok(_) => return Err(corrupt("runtime_request_log.alarm")),
+                    Err(StoreFailure::Unavailable | StoreFailure::AnswerLost) => {
+                        return Ok(Reply::OutcomeUnknown);
+                    }
+                    Err(failure) => return Err(failure),
+                }
+                return Ok(match answer {
+                    RetainedDirectSend::Queued { message_id } => {
+                        Reply::Done(Answer::Queued { message_id })
+                    }
+                    RetainedDirectSend::RefusedUnknownTarget { target } => {
+                        Reply::Refused(Refusal::UnknownSession { target })
+                    }
+                });
+            }
+        }
+        if let Some(reason) = crate::central_mail_time::refusal(&request.operation, now) {
+            return Ok(Reply::Refused(reason));
+        }
+        let mail::CentralMailOperation::SendMessage {
+            to,
+            body,
+            delivery,
+            reply_to,
+            sent_at,
+        } = request.operation
+        else {
+            return Err(corrupt("direct send operation"));
+        };
+        let Some(admitted_bot) =
+            crate::switchboard_bot_boundary::admit_switchboard_bot_direct_send_to_session_held(
+                self.execution.statement_host(),
+                bot_id,
+                &to,
+            )
+            .await?
+        else {
+            return Ok(Reply::Refused(Refusal::Workspace(
+                workspace_model::RefusalReason::WorkspaceNotAllowed,
+            )));
+        };
+        let caller: ActorIdentityId = admitted_bot
+            .bot_id()
+            .as_str()
+            .parse()
+            .map_err(|_| corrupt("actor_switchboard_bots.bot_id"))?;
         let result = self
             .direct_messages
             .apply_direct_send(AdmittedDirectSend {

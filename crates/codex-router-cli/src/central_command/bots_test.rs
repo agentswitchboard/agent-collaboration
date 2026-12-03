@@ -458,6 +458,10 @@ async fn unanswered_bot_write_then_replay_not_permitted_prints_request_id_and_re
         text.contains(&format!("--request-id {generated_request_id}")),
         "human output must include --request-id retry guidance: {text}"
     );
+    assert!(
+        text.contains("24 hours"),
+        "human output must mention the 24-hour request-ID replay window: {text}"
+    );
 
     // Retrying with the surfaced --request-id recovers the original committed Registered answer!
     let mut retry_out = Vec::new();

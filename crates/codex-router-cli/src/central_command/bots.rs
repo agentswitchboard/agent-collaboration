@@ -294,7 +294,7 @@ pub(super) async fn run(
                     writeln!(stdout, "Outcome unknown for request {request_id}.")?;
                     writeln!(
                         stdout,
-                        "Retry with the same request ID: --request-id {request_id}"
+                        "Retry within 24 hours with the same request ID: --request-id {request_id}"
                     )?;
                 }
             } else if json_output {
@@ -341,7 +341,7 @@ pub(super) async fn run(
                 )?;
                 writeln!(
                     stdout,
-                    "Retry with the same request ID: --request-id {request_id}"
+                    "Retry within 24 hours with the same request ID: --request-id {request_id}"
                 )?;
             }
             BotExit::Unknown

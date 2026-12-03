@@ -679,18 +679,33 @@ impl RemoteRuntime {
         )
         .await?
     }
-    pub async fn admit_switchboard_bot_direct_send(
+    pub async fn send_direct_message_from_switchboard_bot(
         &self,
         bot_id: &workspace_ids::SwitchboardBotId,
-        peer_workspace_id: &WorkspaceId,
+        request: workspace_model::central_mail::CentralMailRequest,
+    ) -> Result<workspace_model::central_mail::CentralMailResult, StoreFailure> {
+        self.apply_clock().await;
+        self.control(
+            "switchboard-bot-direct-send",
+            &serde_json::json!({
+                "botId": bot_id,
+                "request": request,
+            }),
+        )
+        .await?
+    }
+    pub async fn admit_switchboard_bot_direct_send_to_session(
+        &self,
+        bot_id: &workspace_ids::SwitchboardBotId,
+        recipient: &workspace_ids::SessionRef,
     ) -> Result<bool, StoreFailure> {
         self.apply_clock().await;
         self.control(
             "switchboard-bot-boundary",
             &serde_json::json!({
-                "kind": "directSend",
+                "kind": "directSendToSession",
                 "botId": bot_id,
-                "peerWorkspaceId": peer_workspace_id,
+                "recipient": recipient,
             }),
         )
         .await?

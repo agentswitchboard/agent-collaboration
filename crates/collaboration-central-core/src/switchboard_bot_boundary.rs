@@ -18,8 +18,9 @@ use crate::workspace_collaboration_store as collab_store;
 use central_storage::StoreFailure;
 use fleet_runtime::FleetRuntime;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
-use workspace_ids::{SwitchboardBotId, ThreadId, WorkspaceId};
+use workspace_ids::{SessionRef, SwitchboardBotId, ThreadId, WorkspaceId};
 use workspace_model::ItemRef;
+use workspace_model::switchboard_bot_wire::SwitchboardBotView;
 use workspace_rules::switchboard_bot_rules::{
     SwitchboardBotDirectSendCheck, SwitchboardBotMailDeliveryCheck, SwitchboardBotNoticeCheck,
     SwitchboardBotWorkspaceAccessCheck, admit_switchboard_bot_direct_send,
@@ -27,8 +28,8 @@ use workspace_rules::switchboard_bot_rules::{
     admit_switchboard_bot_workspace_access,
 };
 use workspace_rules::workspace_collaboration_checkpoints::{
-    BilateralCollaborationStatus, DirectSendEnqueueDecision, MachineWorkspaceAllowance,
-    MailDeliveryDecision, MailDeliveryScope, WorkspaceDrainNoticeDecision,
+    BilateralCollaborationStatus, DirectSendEnqueueDecision, MailDeliveryDecision,
+    MailDeliveryScope, WorkspaceDrainNoticeDecision,
 };
 
 /// Live Central check: may `bot_id` access `target_workspace_id`?
@@ -53,26 +54,40 @@ pub(crate) async fn admit_switchboard_bot_workspace_access_held<Host: CentralSto
     Ok(matches!(decision, DirectSendEnqueueDecision::Admitted))
 }
 
-/// Live Central Checkpoint 1: may `bot_id` enqueue a direct send targeting `peer_workspace_id`?
-pub(crate) async fn admit_switchboard_bot_direct_send_held<Host: CentralStore>(
+/// Live Central Checkpoint 1: may `bot_id` enqueue a direct send targeting `recipient`?
+/// Reads live `actor_switchboard_bots`, live recipient session home workspace, live recipient
+/// `login_machine_allowances` (never hardcoded), and live bilateral `W <-> W2` status.
+/// Fails closed (`Ok(None)`) when the bot or recipient session is unregistered, revoked,
+/// withdrawn, or lacks active bilateral authorization.
+pub(crate) async fn admit_switchboard_bot_direct_send_to_session_held<Host: CentralStore>(
     host: &Host,
     bot_id: &SwitchboardBotId,
-    peer_workspace_id: &WorkspaceId,
-    peer_allowance: MachineWorkspaceAllowance,
-) -> Result<bool, StoreFailure> {
+    recipient: &SessionRef,
+) -> Result<Option<SwitchboardBotView>, StoreFailure> {
     let Some(bot) = bot_store::read_switchboard_bot_by_id(host, bot_id).await? else {
-        return Ok(false);
+        return Ok(None);
     };
+    let Some(recipient_workspace_id) =
+        collab_store::read_session_home_workspace(host, recipient).await?
+    else {
+        return Ok(None);
+    };
+    let recipient_allowance = collab_store::read_machine_workspace_allowance(
+        host,
+        &recipient.machine_id,
+        &recipient_workspace_id,
+    )
+    .await?;
     let bilateral_state =
-        read_bilateral_status_if_cross(host, bot.workspace_id(), peer_workspace_id).await?;
+        read_bilateral_status_if_cross(host, bot.workspace_id(), &recipient_workspace_id).await?;
     let decision = admit_switchboard_bot_direct_send(&SwitchboardBotDirectSendCheck {
         bot_home_workspace_id: bot.workspace_id().clone(),
         bot_state: bot.state(),
-        peer_workspace_id: peer_workspace_id.clone(),
-        peer_allowance,
+        peer_workspace_id: recipient_workspace_id,
+        peer_allowance: recipient_allowance,
         bilateral_state,
     });
-    Ok(matches!(decision, DirectSendEnqueueDecision::Admitted))
+    Ok(matches!(decision, DirectSendEnqueueDecision::Admitted).then_some(bot))
 }
 
 /// Live Central Checkpoint 2: may a notice for `(source_workspace_id, item, thread_id)` fan out
@@ -207,20 +222,21 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         .await
     }
 
-    /// Live Central Checkpoint 1 direct-send check for a Switchboard bot under the central turn.
-    pub async fn admit_switchboard_bot_direct_send(
+    /// Live Central Checkpoint 1 direct-send check for a Switchboard bot targeting a registered
+    /// recipient session under the central turn (reads live recipient machine workspace allowance).
+    pub async fn admit_switchboard_bot_direct_send_to_session(
         &self,
         bot_id: &SwitchboardBotId,
-        peer_workspace_id: &WorkspaceId,
+        recipient: &SessionRef,
     ) -> Result<bool, StoreFailure> {
         let _turn = self.execution.take_central_turn().await;
-        admit_switchboard_bot_direct_send_held(
+        Ok(admit_switchboard_bot_direct_send_to_session_held(
             self.execution.statement_host(),
             bot_id,
-            peer_workspace_id,
-            MachineWorkspaceAllowance::Active,
+            recipient,
         )
-        .await
+        .await?
+        .is_some())
     }
 
     /// Live Central Checkpoint 2 notice-fanout check for a Switchboard bot under the central turn.

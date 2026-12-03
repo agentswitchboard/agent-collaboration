@@ -1,10 +1,12 @@
 //! Dual-host V2 parity (Tokio): Switchboard bot shared workspace boundary and bilateral
-//! `W <-> W2` three-checkpoint enforcement (home workspace `W`, unapproved/proposed `W2`,
-//! active bilateral DMs + invited shared threads vs internal projects/work logs/uninvited threads,
-//! and immediate stop upon EITHER bilateral revocation OR bot revocation OR invitation revocation).
+//! `W <-> W2` three-checkpoint enforcement using production CP1 (`send_direct_message_from_switchboard_bot`
+//! with live recipient machine workspace allowance), CP2 (including invited-while-`Proposed` bilateral
+//! guard), and ordinary production CP3 (`windowed_welcome_page` + `prepare_windowed_delivery`)
+//! across bot revocation, recipient allowance withdrawal, and bilateral revocation.
 use super::support::*;
 use super::workspace_collaboration::{
     SessionSeed, create_named_workspace, person_caller, seed_allowance_and_session,
+    set_allowance_state,
 };
 use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, Statement, StatementBatch,
@@ -12,11 +14,14 @@ use central_storage::{
 use fleet_contracts::mail_link::{WelcomeDeliveryPage, WindowedDeliveryDecision};
 use router_clock::RuntimeClock;
 use workspace_ids::{
-    ActorIdentityId, MachineId, MessageId, ProjectId, SessionRef, ThreadId, WorkLogEntryId,
+    MachineId, MessageId, ProjectId, SessionRef, SwitchboardBotId, ThreadId, WorkLogEntryId,
     WorkspaceId,
 };
 use workspace_model as m;
-use workspace_model::central_mail::{MessageBody, MessageDelivery, MessageSender};
+use workspace_model::central_mail::{
+    CentralMailAnswer, CentralMailOperation, CentralMailRefusal, CentralMailRequest,
+    CentralMailResult, MessageDelivery,
+};
 use workspace_model::switchboard_bot_wire::{
     BotHarnessSubmission, SwitchboardBotAnswer, SwitchboardBotCommand, SwitchboardBotOperation,
     SwitchboardBotResult,
@@ -30,13 +35,96 @@ use workspace_model::workspace_collaboration_wire::{
 async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_with_immediate_stop()
 {
     let f = Fixture::new().await;
-    let runtime = f.host.central(f.caller.organization_id()).await.unwrap();
+    let org = f.caller.organization_id().clone();
+    let runtime = f.host.central(&org).await.unwrap();
     let owner = person_caller(signed::OWNER);
+    let now_s = f.clock.utc_now().timestamp();
 
     let ws_home = create_named_workspace(&f.host, &f.caller, 5001, "Bot Home W").await;
     let ws_peer = f.workspace.clone();
 
-    // Create an area and a real thread inside ws_peer so InviteWorkspaceToThread succeeds.
+    // Seed registered machine sessions in BOTH ws_home and ws_peer so production CP1 and CP3
+    // always exercise live recipient home workspace + live `login_machine_allowances`.
+    let machine_home: MachineId = id(5190);
+    let enrollment_home = id::<WorkspaceId>(5191).to_string();
+    seed_machine_for(&f.host, &org, &machine_home, 5191, now_s).await;
+    let sess_home_name = "home-bot-cp1-sess";
+    seed_allowance_and_session(
+        &f.host,
+        SessionSeed {
+            organization: &org,
+            machine_id: &machine_home,
+            enrollment_id: &enrollment_home,
+            session_id: sess_home_name,
+            workspace_id: &ws_home,
+            allowance_id_num: 5192,
+            central_session_num: 5195,
+            now: now_s,
+        },
+    )
+    .await;
+    let sess_home = SessionRef {
+        machine_id: machine_home.clone(),
+        session_id: sess_home_name.parse().unwrap(),
+    };
+
+    let machine_peer: MachineId = id(5200);
+    let enrollment_peer = id::<WorkspaceId>(5201).to_string();
+    seed_machine_for(&f.host, &org, &machine_peer, 5201, now_s).await;
+    let sess_peer_name = "peer-bot-cp3-sess";
+    seed_allowance_and_session(
+        &f.host,
+        SessionSeed {
+            organization: &org,
+            machine_id: &machine_peer,
+            enrollment_id: &enrollment_peer,
+            session_id: sess_peer_name,
+            workspace_id: &ws_peer,
+            allowance_id_num: 5210,
+            central_session_num: 5220,
+            now: now_s,
+        },
+    )
+    .await;
+    let sess_peer = SessionRef {
+        machine_id: machine_peer.clone(),
+        session_id: sess_peer_name.parse().unwrap(),
+    };
+    let caller_peer = authenticated(
+        &f.host,
+        m::Caller::Session(sess_peer.clone()),
+        &enrollment_peer,
+        now_s,
+    )
+    .await;
+    let peer_attachment = caller_peer.connection().attachment();
+
+    let send_from_bot = |req_num: u32, bot: &SwitchboardBotId, to: &SessionRef, body_text: &str| {
+        let rt = runtime.clone();
+        let bot = bot.clone();
+        let to = to.clone();
+        let body_text = body_text.to_owned();
+        let sent_at = f.clock.utc_now();
+        async move {
+            rt.send_direct_message_from_switchboard_bot(
+                &bot,
+                CentralMailRequest {
+                    request_id: id(req_num),
+                    operation: CentralMailOperation::SendMessage {
+                        to,
+                        body: body_text.try_into().unwrap(),
+                        delivery: MessageDelivery::Auto,
+                        reply_to: None,
+                        sent_at,
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    // Create an area and two real threads inside ws_peer.
     let area_peer = match created(
         call(
             &f.host,
@@ -94,7 +182,6 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
     let shared_thread_ref = m::ItemRef::Thread(shared_thread_id.clone());
     let uninvited_thread_ref = m::ItemRef::Thread(uninvited_thread_id.clone());
 
-    // Register two active bots in ws_home (bot_bilat tests bilateral revocation; bot_self tests bot revocation).
     let reg_bot = |req_num: u32, label: &str| {
         let rt = runtime.clone();
         let owner = owner.clone();
@@ -125,19 +212,17 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
     let bot_bilat = reg_bot(5010, "Bot Bilat").await;
     let bot_self = reg_bot(5011, "Bot Self").await;
 
-    // 1. Home workspace W succeeds across access + CP1 + CP2 + CP3 while Active.
+    // 1. Home workspace W succeeds across access + production CP1 + CP2 + CP3 while Active.
     assert!(
         runtime
             .admit_switchboard_bot_workspace_access(&bot_bilat, &ws_home)
             .await
             .unwrap()
     );
-    assert!(
-        runtime
-            .admit_switchboard_bot_direct_send(&bot_bilat, &ws_home)
-            .await
-            .unwrap()
-    );
+    assert!(matches!(
+        send_from_bot(5030, &bot_bilat, &sess_home, "Home DM").await,
+        CentralMailResult::Done(CentralMailAnswer::Queued { .. })
+    ));
     assert!(
         runtime
             .admit_switchboard_bot_notice_fanout(&ws_home, &bot_bilat, None, &private_project)
@@ -151,18 +236,18 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
             .unwrap()
     );
 
-    // 2. Unapproved (Absent) peer W2 refused across access + CP1 + CP2 + CP3.
+    // 2. Unapproved (Absent) peer W2 refused across access + production CP1 + CP2 + CP3.
     assert!(
         !runtime
             .admit_switchboard_bot_workspace_access(&bot_bilat, &ws_peer)
             .await
             .unwrap()
     );
-    assert!(
-        !runtime
-            .admit_switchboard_bot_direct_send(&bot_bilat, &ws_peer)
-            .await
-            .unwrap()
+    assert_eq!(
+        send_from_bot(5031, &bot_bilat, &sess_peer, "Blocked absent peer").await,
+        CentralMailResult::Refused(CentralMailRefusal::Workspace(
+            m::RefusalReason::WorkspaceNotAllowed
+        ))
     );
     assert!(
         !runtime
@@ -182,7 +267,7 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
             .unwrap()
     );
 
-    // 3. Proposed (not yet accepted) W <-> W2 still refused across access + CP1 + CP2 + CP3.
+    // 3. Proposed (not yet accepted) W <-> W2 still refused across access + production CP1 + CP2 + CP3.
     let proposed = runtime
         .execute_workspace_collaboration(WorkspaceCollaborationCommand {
             caller: owner.clone(),
@@ -207,12 +292,13 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
             .await
             .unwrap()
     );
-    assert!(
-        !runtime
-            .admit_switchboard_bot_direct_send(&bot_bilat, &ws_peer)
-            .await
-            .unwrap()
+    assert_eq!(
+        send_from_bot(5032, &bot_bilat, &sess_peer, "Blocked proposed peer").await,
+        CentralMailResult::Refused(CentralMailRefusal::Workspace(
+            m::RefusalReason::WorkspaceNotAllowed
+        ))
     );
+    // Uninvited Proposed CP2 check:
     assert!(
         !runtime
             .admit_switchboard_bot_notice_fanout(
@@ -224,6 +310,67 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
             .await
             .unwrap()
     );
+    // Invited-while-Proposed CP2 check (Finding 3): satisfy the invitation row for `collab_id`
+    // while `collab_id` is STILL `Proposed` so CP2 must genuinely fail on `bilateral_state.is_active()`!
+    let at_iso = chrono::DateTime::from_timestamp(now_s, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let seed_proposed_invite = runtime
+        .runtime()
+        .statement_host()
+        .run_batch(StatementBatch {
+            statements: vec![GuardedStatement {
+                statement: Statement {
+                    sql: "INSERT INTO workspace_shared_threads(host_workspace_id,thread_id,invited_workspace_id,collaboration_id,invited_by_person_id,invited_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                    args: vec![
+                        text(&ws_peer),
+                        text(&shared_thread_id),
+                        text(&ws_home),
+                        text(&collab_id),
+                        text(signed::OWNER),
+                        text(&at_iso),
+                        text(&at_iso),
+                        text(&at_iso),
+                    ],
+                },
+                expect: RowExpectation::Exactly(1),
+            }],
+            alarm: AlarmUpdate::Unchanged,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(seed_proposed_invite, BatchOutcome::Applied { .. }));
+    assert!(
+        !runtime
+            .admit_switchboard_bot_notice_fanout(
+                &ws_peer,
+                &bot_bilat,
+                Some(&shared_thread_id),
+                &shared_thread_ref,
+            )
+            .await
+            .unwrap(),
+        "CP2 must refuse even an invited thread while bilateral collaboration is still Proposed"
+    );
+    let clean_proposed_invite = runtime
+        .runtime()
+        .statement_host()
+        .run_batch(StatementBatch {
+            statements: vec![GuardedStatement {
+                statement: Statement {
+                    sql: "DELETE FROM workspace_shared_threads WHERE host_workspace_id = ? AND thread_id = ? AND invited_workspace_id = ?",
+                    args: vec![text(&ws_peer), text(&shared_thread_id), text(&ws_home)],
+                },
+                expect: RowExpectation::Exactly(1),
+            }],
+            alarm: AlarmUpdate::Unchanged,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        clean_proposed_invite,
+        BatchOutcome::Applied { .. }
+    ));
     assert!(
         !runtime
             .admit_switchboard_bot_mail_delivery(&ws_peer, &bot_bilat, None)
@@ -231,45 +378,43 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
             .unwrap()
     );
 
-    // 4. Accept bilateral W <-> W2 AND invite ws_home to shared_thread_id!
-    let accepted = runtime
-        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-            caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::Accept {
-                request_id: id(5021),
-                collaboration_id: collab_id.clone(),
-                accepting_workspace_id: ws_peer.clone(),
-            },
-        })
-        .await
-        .unwrap();
+    // 4. Accept bilateral W <-> W2 AND invite ws_home to shared_thread_id.
     assert!(matches!(
-        accepted,
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::Accept {
+                    request_id: id(5021),
+                    collaboration_id: collab_id.clone(),
+                    accepting_workspace_id: ws_peer.clone(),
+                },
+            })
+            .await
+            .unwrap(),
         WorkspaceCollaborationResult::Done {
             answer: WorkspaceCollaborationAnswer::Accepted { .. }
         }
     ));
-    let invited = runtime
-        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-            caller: owner.clone(),
-            operation: WorkspaceCollaborationOperation::InviteWorkspaceToThread {
-                request_id: id(5022),
-                host_workspace_id: ws_peer.clone(),
-                thread_id: shared_thread_id.clone(),
-                invited_workspace_id: ws_home.clone(),
-            },
-        })
-        .await
-        .unwrap();
     assert!(matches!(
-        invited,
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner.clone(),
+                operation: WorkspaceCollaborationOperation::InviteWorkspaceToThread {
+                    request_id: id(5022),
+                    host_workspace_id: ws_peer.clone(),
+                    thread_id: shared_thread_id.clone(),
+                    invited_workspace_id: ws_home.clone(),
+                },
+            })
+            .await
+            .unwrap(),
         WorkspaceCollaborationResult::Done {
             answer: WorkspaceCollaborationAnswer::SharedThreadInvited { .. }
         }
     ));
 
     // Active bilateral W <-> W2 admits DMs & invited shared thread, blocks internal project,
-    // internal work log, and uninvited thread!
+    // internal work log, and uninvited thread.
     for bot in [&bot_bilat, &bot_self] {
         assert!(
             runtime
@@ -279,7 +424,7 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
         );
         assert!(
             runtime
-                .admit_switchboard_bot_direct_send(bot, &ws_peer)
+                .admit_switchboard_bot_direct_send_to_session(bot, &sess_peer)
                 .await
                 .unwrap()
         );
@@ -310,7 +455,6 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
                 .await
                 .unwrap()
         );
-        // Private resources and uninvited threads MUST be blocked even while bilateral is Active!
         assert!(
             !runtime
                 .admit_switchboard_bot_notice_fanout(
@@ -366,106 +510,34 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
         );
     }
 
-    // 4b. Seed a registered peer session in ws_peer + queue two ordinary direct mail_messages rows
-    // sent by bot_self & bot_bilat so ordinary production CP3 (windowed_welcome_page +
-    // prepare_windowed_delivery) is proven live while Active and across BOTH revocations!
-    let org = f.caller.organization_id().clone();
-    let now_s = f.clock.utc_now().timestamp();
-    let machine_peer: MachineId = id(5200);
-    let enrollment_peer = id::<WorkspaceId>(5201).to_string();
-    seed_machine_for(&f.host, &org, &machine_peer, 5201, now_s).await;
-    let sess_peer_name = "peer-bot-cp3-sess";
-    seed_allowance_and_session(
-        &f.host,
-        SessionSeed {
-            organization: &org,
-            machine_id: &machine_peer,
-            enrollment_id: &enrollment_peer,
-            session_id: sess_peer_name,
-            workspace_id: &ws_peer,
-            allowance_id_num: 5210,
-            central_session_num: 5220,
-            now: now_s,
-        },
-    )
-    .await;
-    let sess_peer = SessionRef {
-        machine_id: machine_peer.clone(),
-        session_id: sess_peer_name.parse().unwrap(),
-    };
-    let caller_peer = authenticated(
-        &f.host,
-        m::Caller::Session(sess_peer.clone()),
-        &enrollment_peer,
-        now_s,
-    )
-    .await;
-    let peer_attachment = caller_peer.connection().attachment();
+    // 4b. Enqueue real bot DMs via PRODUCTION CP1 (`send_direct_message_from_switchboard_bot`),
+    // verify idempotent replay, then prove BOTH CP1 and ordinary CP3 react immediately to
+    // live recipient machine allowance withdrawal!
+    let msg_from_bot_self =
+        match send_from_bot(5230, &bot_self, &sess_peer, "Direct from bot_self").await {
+            CentralMailResult::Done(CentralMailAnswer::Queued { message_id }) => message_id,
+            other => panic!("expected Queued from bot_self CP1, got {other:?}"),
+        };
+    assert_eq!(
+        send_from_bot(5230, &bot_self, &sess_peer, "Direct from bot_self").await,
+        CentralMailResult::Done(CentralMailAnswer::Queued {
+            message_id: msg_from_bot_self.clone()
+        }),
+        "production bot direct send must replay idempotently on identical request_id"
+    );
+    let msg_from_bot_bilat =
+        match send_from_bot(5231, &bot_bilat, &sess_peer, "Direct from bot_bilat").await {
+            CentralMailResult::Done(CentralMailAnswer::Queued { message_id }) => message_id,
+            other => panic!("expected Queued from bot_bilat CP1, got {other:?}"),
+        };
 
-    let queue_bot_direct = |msg_num: u32,
-                            sender_bot: &workspace_ids::SwitchboardBotId,
-                            body_text: &str| {
-        let rt = runtime.clone();
-        let sess_peer = sess_peer.clone();
-        let sender_actor: ActorIdentityId = sender_bot.as_str().parse().unwrap();
-        let msg_id: MessageId = id(msg_num);
-        let sender_json = serde_json::to_string(&MessageSender::Actor(sender_actor)).unwrap();
-        let target_json = serde_json::to_string(&sess_peer).unwrap();
-        let body_json = serde_json::to_string(&MessageBody::Direct {
-            body: body_text.to_owned().try_into().unwrap(),
-            delivery: MessageDelivery::Auto,
-            reply_to: None,
-        })
-        .unwrap();
-        let created_at = chrono::DateTime::from_timestamp(now_s, 0)
-            .unwrap()
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let cancel_due_at = chrono::DateTime::from_timestamp(now_s + 300, 0)
-            .unwrap()
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let window_ends = chrono::DateTime::from_timestamp(now_s + 270, 0)
-            .unwrap()
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        async move {
-            let outcome = rt
-                .runtime()
-                .statement_host()
-                .run_batch(StatementBatch {
-                    statements: vec![GuardedStatement {
-                        statement: Statement {
-                            sql: "INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,cancel_due_at,delivery_window_ends_at) VALUES (?,?,?,?,'direct',?,'queued',?,?,?,?)",
-                            args: vec![
-                                text(&msg_id),
-                                text(&sender_json),
-                                text(&sess_peer.machine_id),
-                                text(&target_json),
-                                text(&body_json),
-                                text(&created_at),
-                                text(&created_at),
-                                text(&cancel_due_at),
-                                text(&window_ends),
-                            ],
-                        },
-                        expect: RowExpectation::Exactly(1),
-                    }],
-                    alarm: AlarmUpdate::Unchanged,
-                })
-                .await
-                .unwrap();
-            assert!(matches!(outcome, BatchOutcome::Applied { .. }));
-            msg_id
-        }
-    };
-    let msg_from_bot_self = queue_bot_direct(5230, &bot_self, "Direct from bot_self").await;
-    let msg_from_bot_bilat = queue_bot_direct(5231, &bot_bilat, "Direct from bot_bilat").await;
-
-    // Pre-revocation ordinary CP3: BOTH queued bot DMs appear on welcome page AND are Ready.
+    // Pre-revocation ordinary CP3: BOTH production-enqueued bot DMs are offered & Ready.
     let WelcomeDeliveryPage::Ready(before_rows) = runtime
         .windowed_welcome_page(&peer_attachment, None)
         .await
         .unwrap()
     else {
-        panic!("expected Ready welcome page while bots & bilateral are active");
+        panic!("expected Ready welcome page while bots & bilateral & allowance are active");
     };
     let before_ids: Vec<MessageId> = before_rows
         .into_iter()
@@ -488,25 +560,83 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
         WindowedDeliveryDecision::Ready(_)
     ));
 
-    // 5. Immediate stop on BOT REVOCATION (while bilateral W <-> W2 stays Active!):
-    // Both home W and cross-workspace W <-> W2 stop immediately across CP1/CP2/CP3!
-    let revoked_bot = runtime
-        .execute_switchboard_bot(SwitchboardBotCommand {
-            caller: owner.clone(),
-            operation: SwitchboardBotOperation::RevokeBot {
-                request_id: id(5023),
-                bot_id: bot_self.clone(),
-            },
-        })
+    // Withdraw ONLY recipient machine_peer's allowance on ws_peer (bots & bilateral stay Active):
+    // BOTH production CP1 and ordinary production CP3 MUST refuse immediately!
+    set_allowance_state(
+        &f.host,
+        &org,
+        &machine_peer,
+        &ws_peer,
+        "withdrawn",
+        now_s + 1,
+    )
+    .await;
+    assert!(
+        !runtime
+            .admit_switchboard_bot_direct_send_to_session(&bot_bilat, &sess_peer)
+            .await
+            .unwrap(),
+        "CP1 must read live recipient machine workspace allowance (never hardcoded Active)"
+    );
+    assert_eq!(
+        send_from_bot(
+            5232,
+            &bot_bilat,
+            &sess_peer,
+            "Blocked by withdrawn recipient allowance"
+        )
+        .await,
+        CentralMailResult::Refused(CentralMailRefusal::Workspace(
+            m::RefusalReason::WorkspaceNotAllowed
+        ))
+    );
+    let WelcomeDeliveryPage::Ready(after_withdraw) = runtime
+        .windowed_welcome_page(&peer_attachment, None)
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected Ready empty welcome page after recipient allowance withdrawal");
+    };
+    assert!(after_withdraw.is_empty());
     assert!(matches!(
-        revoked_bot,
+        runtime
+            .prepare_windowed_delivery(&peer_attachment, &msg_from_bot_self)
+            .await
+            .unwrap(),
+        WindowedDeliveryDecision::Ineligible
+    ));
+    assert!(matches!(
+        runtime
+            .prepare_windowed_delivery(&peer_attachment, &msg_from_bot_bilat)
+            .await
+            .unwrap(),
+        WindowedDeliveryDecision::Ineligible
+    ));
+    // Restore machine_peer allowance to Active before testing bot & bilateral revocations.
+    set_allowance_state(&f.host, &org, &machine_peer, &ws_peer, "active", now_s + 2).await;
+
+    // 5. Immediate stop on BOT REVOCATION (while bilateral W <-> W2 & peer allowance stay Active):
+    assert!(matches!(
+        runtime
+            .execute_switchboard_bot(SwitchboardBotCommand {
+                caller: owner.clone(),
+                operation: SwitchboardBotOperation::RevokeBot {
+                    request_id: id(5023),
+                    bot_id: bot_self.clone(),
+                },
+            })
+            .await
+            .unwrap(),
         SwitchboardBotResult::Done {
             answer: SwitchboardBotAnswer::Revoked { .. }
         }
     ));
-    // Ordinary CP3 immediately blocks msg_from_bot_self while msg_from_bot_bilat stays Ready!
+    assert_eq!(
+        send_from_bot(5233, &bot_self, &sess_peer, "Blocked by bot revoke").await,
+        CentralMailResult::Refused(CentralMailRefusal::Workspace(
+            m::RefusalReason::WorkspaceNotAllowed
+        ))
+    );
     let WelcomeDeliveryPage::Ready(after_bot_revoke) = runtime
         .windowed_welcome_page(&peer_attachment, None)
         .await
@@ -542,12 +672,6 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
     );
     assert!(
         !runtime
-            .admit_switchboard_bot_direct_send(&bot_self, &ws_peer)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !runtime
             .admit_switchboard_bot_notice_fanout(
                 &ws_peer,
                 &bot_self,
@@ -574,26 +698,40 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
             .unwrap()
     );
 
-    // 6. Immediate stop on BILATERAL REVOCATION (while bot_bilat stays Active!):
-    // Cross-workspace W <-> W2 stops across CP1/CP2/CP3, while home workspace W still works!
-    let revoked_collab = runtime
-        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-            caller: owner,
-            operation: WorkspaceCollaborationOperation::Revoke {
-                request_id: id(5024),
-                collaboration_id: collab_id,
-                revoking_workspace_id: ws_home.clone(),
-            },
-        })
-        .await
-        .unwrap();
+    // 6. Immediate stop on BILATERAL REVOCATION (while bot_bilat & peer allowance stay Active):
     assert!(matches!(
-        revoked_collab,
+        runtime
+            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                caller: owner,
+                operation: WorkspaceCollaborationOperation::Revoke {
+                    request_id: id(5024),
+                    collaboration_id: collab_id,
+                    revoking_workspace_id: ws_home.clone(),
+                },
+            })
+            .await
+            .unwrap(),
         WorkspaceCollaborationResult::Done {
             answer: WorkspaceCollaborationAnswer::Revoked { .. }
         }
     ));
-    // Ordinary CP3 now excludes msg_from_bot_bilat too (welcome page empty + Ineligible)!
+    assert_eq!(
+        send_from_bot(5234, &bot_bilat, &sess_peer, "Blocked by bilateral revoke").await,
+        CentralMailResult::Refused(CentralMailRefusal::Workspace(
+            m::RefusalReason::WorkspaceNotAllowed
+        ))
+    );
+    // Home workspace direct send from bot_bilat still works after peer bilateral revocation!
+    assert!(matches!(
+        send_from_bot(
+            5235,
+            &bot_bilat,
+            &sess_home,
+            "Home DM after bilateral revoke"
+        )
+        .await,
+        CentralMailResult::Done(CentralMailAnswer::Queued { .. })
+    ));
     let WelcomeDeliveryPage::Ready(after_bilat_revoke) = runtime
         .windowed_welcome_page(&peer_attachment, None)
         .await
@@ -601,10 +739,7 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
     else {
         panic!("expected Ready empty welcome page after bilateral revocation");
     };
-    assert!(
-        after_bilat_revoke.is_empty(),
-        "ordinary CP3 welcome page must exclude bot DM after bilateral revocation"
-    );
+    assert!(after_bilat_revoke.is_empty());
     assert!(matches!(
         runtime
             .prepare_windowed_delivery(&peer_attachment, &msg_from_bot_bilat)
@@ -621,12 +756,6 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
     assert!(
         !runtime
             .admit_switchboard_bot_workspace_access(&bot_bilat, &ws_peer)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !runtime
-            .admit_switchboard_bot_direct_send(&bot_bilat, &ws_peer)
             .await
             .unwrap()
     );

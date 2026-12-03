@@ -1,6 +1,6 @@
 //! Resolve present sender facts on the owning executor.
 use crate::DirectReadFailure;
-use central_storage::StoreFailure;
+use central_storage::{CorruptReason, StoreFailure};
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use sqlx::{ColumnIndex, Database, Decode, Encode, IntoArguments, Type};
@@ -8,6 +8,24 @@ use workspace_model::{
     ActorIdentityId, Identity, ResolvedSender,
     central_mail::{MessageBody, MessageRecord, MessageSender},
 };
+
+fn classify_sender_sql_error(
+    error: sqlx::Error,
+    fallback_column: &'static str,
+) -> DirectReadFailure {
+    match error {
+        sqlx::Error::ColumnDecode { index, .. } => DirectReadFailure::Corrupt {
+            reason: CorruptReason::BadValue { column: index },
+        },
+        sqlx::Error::Decode(_)
+        | sqlx::Error::ColumnNotFound(_)
+        | sqlx::Error::ColumnIndexOutOfBounds { .. }
+        | sqlx::Error::TypeNotFound { .. } => {
+            DirectReadFailure::from_store(corrupt(fallback_column))
+        }
+        _ => DirectReadFailure::Unavailable,
+    }
+}
 
 #[derive(sqlx::FromRow)]
 struct StoredSender {
@@ -129,7 +147,9 @@ where
                         bot_actor_query!(bind_sender_lookup, actor)
                             .fetch_optional(tx.executor())
                             .await
-                            .map_err(|_| DirectReadFailure::Unavailable)?;
+                            .map_err(|error| {
+                                classify_sender_sql_error(error, "actor_identities.actor_kind")
+                            })?;
                     if let Some(row) = bot_row {
                         if row.actor_kind != "switchboard_bot" {
                             return Err(DirectReadFailure::from_store(corrupt(
