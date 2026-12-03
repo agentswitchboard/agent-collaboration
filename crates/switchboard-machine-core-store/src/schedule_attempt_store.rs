@@ -15,6 +15,14 @@ use crate::{MachineLocalStore, MachineLocalStoreError};
 pub const SCHEDULE_ATTEMPT_RETENTION: TimeDelta = TimeDelta::days(60);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingScheduleAttempt {
+    pub run_id: ScheduleRunId,
+    pub attempt: StartAttempt,
+    pub acknowledged_count: usize,
+    pub outcomes: Vec<ScheduleRunOutcome>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ScheduleAttemptClaim {
     Execute,
     Replay(Vec<ScheduleRunOutcome>),
@@ -22,7 +30,7 @@ pub enum ScheduleAttemptClaim {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScheduleOutcomeWrite {
-    Recorded,
+    Recorded { count: usize },
     Duplicate,
     StaleAttempt,
 }
@@ -73,9 +81,10 @@ impl ScheduleAttemptStore {
         }
         let now = canonical_time(now);
         sqlx::query(
-            "INSERT INTO schedule_run_attempts(run_id, attempt, outcomes_json, created_at, updated_at)
-             VALUES (?1, ?2, '[]', ?3, ?3)
+            "INSERT INTO schedule_run_attempts(run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at)
+             VALUES (?1, ?2, '[]', 0, 0, ?3, ?3)
              ON CONFLICT(run_id) DO UPDATE SET attempt=excluded.attempt, outcomes_json='[]',
+             acknowledged_count=0, pending_delivery=0,
              updated_at=max(schedule_run_attempts.updated_at,excluded.updated_at)",
         ).bind(run_id.as_str()).bind(i64::from(attempt.get())).bind(now)
             .execute(&mut *tx).await?;
@@ -106,12 +115,89 @@ impl ScheduleAttemptStore {
         if !ordered(&row.outcomes) {
             return Err(ScheduleAttemptStoreError::InvalidOutcome);
         }
+        let count = row.outcomes.len();
         let encoded = serde_json::to_string(&row.outcomes)
             .map_err(|_| ScheduleAttemptStoreError::InvalidOutcome)?;
-        sqlx::query("UPDATE schedule_run_attempts SET outcomes_json=?, updated_at=max(updated_at,?) WHERE run_id=?")
-            .bind(encoded).bind(canonical_time(now)).bind(run_id.as_str()).execute(&mut *tx).await?;
+        sqlx::query(
+            "UPDATE schedule_run_attempts
+             SET outcomes_json=?, pending_delivery=1, updated_at=max(updated_at,?)
+             WHERE run_id=?",
+        )
+        .bind(encoded)
+        .bind(canonical_time(now))
+        .bind(run_id.as_str())
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
-        Ok(ScheduleOutcomeWrite::Recorded)
+        Ok(ScheduleOutcomeWrite::Recorded { count })
+    }
+
+    pub async fn mark_acknowledged(
+        &mut self,
+        run_id: &ScheduleRunId,
+        attempt: StartAttempt,
+        count: usize,
+        now: Timestamp,
+    ) -> Result<(), ScheduleAttemptStoreError> {
+        let mut tx = self.0.transaction(TransactionStart::Immediate).await?;
+        let Some(row) = read(&mut tx, run_id)
+            .await?
+            .filter(|row| row.attempt == attempt)
+        else {
+            tx.commit().await?;
+            return Ok(());
+        };
+        let next = count.min(row.outcomes.len()).max(row.acknowledged_count);
+        let pending = i64::from(next < row.outcomes.len());
+        let next_i64 = i64::try_from(next).map_err(|_| ScheduleAttemptStoreError::Corrupt)?;
+        sqlx::query(
+            "UPDATE schedule_run_attempts
+             SET acknowledged_count=?, pending_delivery=?, updated_at=max(updated_at,?)
+             WHERE run_id=?",
+        )
+        .bind(next_i64)
+        .bind(pending)
+        .bind(canonical_time(now))
+        .bind(run_id.as_str())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn unacknowledged(
+        &mut self,
+        limit: usize,
+    ) -> Result<Vec<PendingScheduleAttempt>, ScheduleAttemptStoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = sqlx::query_as::<_, StoredAttemptRow>(
+            "SELECT run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at
+             FROM schedule_run_attempts
+             WHERE pending_delivery = 1
+             ORDER BY updated_at ASC, run_id ASC
+             LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(&mut self.0.connection)
+        .await?;
+        let mut pending = Vec::with_capacity(rows.len());
+        for raw in rows {
+            let (run_id, row) = decode_row(raw)?;
+            if let Some(remaining) = row.outcomes.get(row.acknowledged_count..)
+                && !remaining.is_empty()
+            {
+                pending.push(PendingScheduleAttempt {
+                    run_id,
+                    attempt: row.attempt,
+                    acknowledged_count: row.acknowledged_count,
+                    outcomes: remaining.to_vec(),
+                });
+            }
+        }
+        Ok(pending)
     }
 
     pub async fn prune(&mut self, now: Timestamp) -> Result<u64, ScheduleAttemptStoreError> {
@@ -129,9 +215,12 @@ impl ScheduleAttemptStore {
     }
 }
 
+type StoredAttemptRow = (String, i64, String, i64, i64, String, String);
+
 struct Attempt {
     attempt: StartAttempt,
     outcomes: Vec<ScheduleRunOutcome>,
+    acknowledged_count: usize,
 }
 
 impl Attempt {
@@ -156,29 +245,57 @@ async fn read(
     connection: &mut SqliteConnection,
     id: &ScheduleRunId,
 ) -> Result<Option<Attempt>, ScheduleAttemptStoreError> {
-    let stored = sqlx::query_as::<_, (String, i64, String, String, String)>(
-        "SELECT run_id, attempt, outcomes_json, created_at, updated_at FROM schedule_run_attempts WHERE run_id=?",
-    ).bind(id.as_str()).fetch_optional(connection).await?;
+    let stored = sqlx::query_as::<_, StoredAttemptRow>(
+        "SELECT run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at
+         FROM schedule_run_attempts WHERE run_id=?",
+    )
+    .bind(id.as_str())
+    .fetch_optional(connection)
+    .await?;
     stored
-        .map(|(run_id, attempt, json, created_at, updated_at)| {
-            let corrupt = ScheduleAttemptStoreError::Corrupt;
-            let parsed =
-                ScheduleRunId::try_from(run_id).map_err(|_| ScheduleAttemptStoreError::Corrupt)?;
-            if &parsed != id || checked_time(&created_at)? > checked_time(&updated_at)? {
-                return Err(corrupt);
+        .map(|raw| {
+            let (parsed, attempt) = decode_row(raw)?;
+            if &parsed != id {
+                return Err(ScheduleAttemptStoreError::Corrupt);
             }
-            let attempt: StartAttempt = u8::try_from(attempt)
-                .ok()
-                .and_then(|value| value.try_into().ok())
-                .ok_or(ScheduleAttemptStoreError::Corrupt)?;
-            let outcomes: Vec<ScheduleRunOutcome> =
-                serde_json::from_str(&json).map_err(|_| ScheduleAttemptStoreError::Corrupt)?;
-            if !ordered(&outcomes) {
-                return Err(corrupt);
-            }
-            Ok(Attempt { attempt, outcomes })
+            Ok(attempt)
         })
         .transpose()
+}
+
+fn decode_row(
+    raw: StoredAttemptRow,
+) -> Result<(ScheduleRunId, Attempt), ScheduleAttemptStoreError> {
+    let (run_id, attempt, json, ack_count, pending, created_at, updated_at) = raw;
+    let parsed = ScheduleRunId::try_from(run_id).map_err(|_| ScheduleAttemptStoreError::Corrupt)?;
+    if checked_time(&created_at)? > checked_time(&updated_at)? {
+        return Err(ScheduleAttemptStoreError::Corrupt);
+    }
+    let attempt: StartAttempt = u8::try_from(attempt)
+        .ok()
+        .and_then(|value| value.try_into().ok())
+        .ok_or(ScheduleAttemptStoreError::Corrupt)?;
+    let outcomes: Vec<ScheduleRunOutcome> =
+        serde_json::from_str(&json).map_err(|_| ScheduleAttemptStoreError::Corrupt)?;
+    if !ordered(&outcomes) {
+        return Err(ScheduleAttemptStoreError::Corrupt);
+    }
+    let acknowledged_count =
+        usize::try_from(ack_count).map_err(|_| ScheduleAttemptStoreError::Corrupt)?;
+    if acknowledged_count > outcomes.len()
+        || !matches!(pending, 0 | 1)
+        || (pending == 1) != (acknowledged_count < outcomes.len())
+    {
+        return Err(ScheduleAttemptStoreError::Corrupt);
+    }
+    Ok((
+        parsed,
+        Attempt {
+            attempt,
+            outcomes,
+            acknowledged_count,
+        },
+    ))
 }
 
 fn ordered(outcomes: &[ScheduleRunOutcome]) -> bool {

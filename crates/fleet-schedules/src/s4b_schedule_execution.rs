@@ -64,13 +64,16 @@ where
     }
     let mut previous_run = PreviousRun::Ended;
     for predecessor in repository.unended_runs(id).await? {
+        // Overlap is determined at the scheduled occurrence, even when Central processes
+        // the mark slightly late after the predecessor's timeout has passed.
+        if expired_predecessor_event(&predecessor, occurrence).is_none() {
+            previous_run = PreviousRun::NotEnded;
+        }
         if let Some(event) = expired_predecessor_event(&predecessor, context.now) {
             let (settled, _) =
                 checked(ScheduleRunMachine::transition(&predecessor, event, context))?
                     .ok_or_else(|| corrupt("expired schedule predecessor"))?;
             repository.save_run(Some(&predecessor), &settled).await?;
-        } else {
-            previous_run = PreviousRun::NotEnded;
         }
     }
     let event = ScheduleEvent::Due {

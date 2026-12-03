@@ -7,7 +7,8 @@ use switchboard_coordination_ports::schedule_tools::{
     ScheduleRunOutcome, StartScheduleRun, Timestamp,
 };
 use switchboard_machine_core_store::{
-    ScheduleAttemptClaim, ScheduleAttemptStore, ScheduleAttemptStoreError, ScheduleOutcomeWrite,
+    PendingScheduleAttempt, ScheduleAttemptClaim, ScheduleAttemptStore, ScheduleAttemptStoreError,
+    ScheduleOutcomeWrite,
 };
 use tokio::sync::Mutex;
 
@@ -33,6 +34,19 @@ pub trait ScheduleAttemptStorePort: Send + Sync {
         outcome: &'call ScheduleRunOutcome,
         now: Timestamp,
     ) -> BoxFuture<'call, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>>;
+
+    fn mark_acknowledged<'call>(
+        &'call self,
+        run_id: &'call switchboard_coordination_ports::schedule_tools::ScheduleRunId,
+        attempt: switchboard_coordination_ports::schedule_tools::StartAttempt,
+        count: usize,
+        now: Timestamp,
+    ) -> BoxFuture<'call, Result<(), ScheduleAttemptStoreError>>;
+
+    fn unacknowledged(
+        &self,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<PendingScheduleAttempt>, ScheduleAttemptStoreError>>;
 
     fn prune(&self, now: Timestamp) -> BoxFuture<'_, Result<u64, ScheduleAttemptStoreError>>;
 }
@@ -76,6 +90,28 @@ impl ScheduleAttemptStorePort for Mutex<ScheduleAttemptStore> {
                 .record_outcome(&start.run_id, start.attempt, outcome, now)
                 .await
         })
+    }
+
+    fn mark_acknowledged<'call>(
+        &'call self,
+        run_id: &'call switchboard_coordination_ports::schedule_tools::ScheduleRunId,
+        attempt: switchboard_coordination_ports::schedule_tools::StartAttempt,
+        count: usize,
+        now: Timestamp,
+    ) -> BoxFuture<'call, Result<(), ScheduleAttemptStoreError>> {
+        Box::pin(async move {
+            self.lock()
+                .await
+                .mark_acknowledged(run_id, attempt, count, now)
+                .await
+        })
+    }
+
+    fn unacknowledged(
+        &self,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<PendingScheduleAttempt>, ScheduleAttemptStoreError>> {
+        Box::pin(async move { self.lock().await.unacknowledged(limit).await })
     }
 
     fn prune(&self, now: Timestamp) -> BoxFuture<'_, Result<u64, ScheduleAttemptStoreError>> {

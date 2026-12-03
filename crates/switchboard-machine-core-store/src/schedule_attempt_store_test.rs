@@ -26,13 +26,13 @@ async fn an_accepted_claim_and_terminal_outcome_survive_reopen_and_prune_on_day_
         ScheduleRunOutcome::TurnAccepted { accepted_at: now },
         ScheduleRunOutcome::TurnFinished {},
     ];
-    for outcome in &outcomes {
+    for (index, outcome) in outcomes.iter().enumerate() {
         assert_eq!(
             store
                 .record_outcome(&id, attempt, outcome, now)
                 .await
                 .unwrap(),
-            ScheduleOutcomeWrite::Recorded
+            ScheduleOutcomeWrite::Recorded { count: index + 1 }
         );
         assert_eq!(
             store
@@ -42,9 +42,30 @@ async fn an_accepted_claim_and_terminal_outcome_survive_reopen_and_prune_on_day_
             ScheduleOutcomeWrite::Duplicate
         );
     }
+    assert_eq!(
+        store.unacknowledged(10).await.unwrap(),
+        vec![PendingScheduleAttempt {
+            run_id: id.clone(),
+            attempt,
+            acknowledged_count: 0,
+            outcomes: outcomes.to_vec(),
+        }]
+    );
+    store.mark_acknowledged(&id, attempt, 1, now).await.unwrap();
     store.close().await.unwrap();
 
     let mut store = ScheduleAttemptStore::open(&database).await.unwrap();
+    assert_eq!(
+        store.unacknowledged(10).await.unwrap(),
+        vec![PendingScheduleAttempt {
+            run_id: id.clone(),
+            attempt,
+            acknowledged_count: 1,
+            outcomes: vec![ScheduleRunOutcome::TurnFinished {}],
+        }]
+    );
+    store.mark_acknowledged(&id, attempt, 2, now).await.unwrap();
+    assert_eq!(store.unacknowledged(10).await.unwrap(), vec![]);
     assert_eq!(
         store.admit_and_claim(&id, attempt, now).await.unwrap(),
         ScheduleAttemptClaim::Replay(outcomes.to_vec())
