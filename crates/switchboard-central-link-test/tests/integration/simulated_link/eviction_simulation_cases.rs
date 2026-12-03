@@ -260,15 +260,45 @@ async fn evict_mid_status_call(case: &mut NetworkCustody, round: u8) {
     );
 }
 
+#[derive(Clone, Copy)]
+enum OfferHold {
+    Delivery,
+    PrecedingReply,
+}
+
 /// A delivery offer in flight when the socket is evicted is offered once more
 /// on the replacement, kept once, and confirmed once.
-async fn evict_mid_offer(case: &mut NetworkCustody, round: u8) -> MessageId {
+async fn evict_mid_offer(case: &mut NetworkCustody, round: u8, hold: OfferHold) -> MessageId {
     let receipt = case.enqueue(round).await;
-    let held_from = case.link.network.hold_next(FrameKind::Offer);
+    let held_from = case.link.network.hold_next(match hold {
+        OfferHold::Delivery => FrameKind::Offer,
+        OfferHold::PrecedingReply => FrameKind::WriteAnswer,
+    });
     case.advance_to_next_mark().await;
-    let message = case.finish_write(&receipt).await;
     let held = case.link.network.seen(held_from, FrameKind::Offer).await;
-    assert_eq!(offered_message(&held), &message);
+    let message = offered_message(&held).clone();
+    // A TCP hold on the offer can also withhold the preceding answer. Do
+    // not wait for that answer before evicting the socket that carries it.
+    let status = case.status(receipt.id.clone()).await;
+    if matches!(hold, OfferHold::PrecedingReply) {
+        assert_eq!(
+            status,
+            CustodyRequestStatus::Sent,
+            "the held reply must not have settled the write"
+        );
+    }
+    let already_settled = matches!(status, CustodyRequestStatus::Answered(_));
+    if already_settled {
+        assert_eq!(case.finish_write(&receipt).await, message);
+    }
+    assert!(
+        case.inbox
+            .receipt_for(&message)
+            .await
+            .unwrap()
+            .healthy
+            .is_none()
+    );
 
     let (after, evicted_at) = evict(case).await;
     let welcome = rewelcome(case, after, evicted_at).await;
@@ -286,10 +316,41 @@ async fn evict_mid_offer(case: &mut NetworkCustody, round: u8) -> MessageId {
     assert_eq!(offered_message(&fresh), &message);
     case.wait_for_kept(&message).await;
     case.link.network.release_and_wait().await;
+    // Settle the current receipt before advancing the clock for any write replay.
     confirm_kept_receipt(case, &message).await;
+    if !already_settled {
+        settle_offer_write_after_repair(case, &receipt, &message).await;
+    }
     assert_one_offer_per_socket(case, &message);
     assert_eq!(offers_for(case, &message).len(), 2);
     message
+}
+
+async fn settle_offer_write_after_repair(
+    case: &mut NetworkCustody,
+    receipt: &switchboard_message_custody::custody_submission::OutboxReceipt,
+    message: &MessageId,
+) {
+    // The replacement can replay within its open mark or leave the claim in
+    // the outbox until the next one. A checked reply in flight needs no clock move.
+    for _ in 0..2_000 {
+        match case.status(receipt.id.clone()).await {
+            CustodyRequestStatus::Sent => case.link.network.step().await,
+            CustodyRequestStatus::InOutbox { .. } => {
+                case.advance_to_next_mark().await;
+                assert_eq!(&case.finish_write(receipt).await, message);
+                return;
+            }
+            CustodyRequestStatus::Answered(_) => {
+                assert_eq!(&case.finish_write(receipt).await, message);
+                return;
+            }
+            status => {
+                panic!("unexpected write status after repairing the offer socket: {status:?}")
+            }
+        }
+    }
+    panic!("offer write did not leave its in-flight state after repair");
 }
 
 /// A write whose answer is in flight when the socket is evicted is replayed
@@ -417,10 +478,19 @@ fn repeated_evictions_mid_call_and_mid_offer_settle_every_call_once() {
         let mut settled = Vec::new();
         for round in 1..=3 {
             evict_mid_status_call(&mut case, round).await;
-            let message = evict_mid_offer(&mut case, round).await;
+            let message = evict_mid_offer(&mut case, round, OfferHold::Delivery).await;
             settled.push((request_id(round), message));
         }
         finish_and_assert_canonical_state(case, &settled).await;
+    });
+}
+
+#[test]
+fn an_offer_behind_a_held_write_reply_recovers_both_outcomes_once() {
+    run_link_case(|link| async move {
+        let mut case = NetworkCustody::start(link).await;
+        let message = evict_mid_offer(&mut case, 1, OfferHold::PrecedingReply).await;
+        finish_and_assert_canonical_state(case, &[(request_id(1), message)]).await;
     });
 }
 
@@ -478,7 +548,9 @@ fn sixteen_seeded_partition_hold_and_eviction_schedules_converge_after_repair() 
                             continue;
                         }
                         LinkFault::EvictMidWrite => evict_mid_write(&mut case, round).await,
-                        LinkFault::EvictMidOffer => evict_mid_offer(&mut case, round).await,
+                        LinkFault::EvictMidOffer => {
+                            evict_mid_offer(&mut case, round, OfferHold::Delivery).await
+                        }
                         LinkFault::PartitionThenRepair { seconds } => {
                             partition_then_repair(&mut case, round, seconds).await
                         }
