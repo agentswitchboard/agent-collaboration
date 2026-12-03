@@ -5,7 +5,6 @@ mod provider_operation_record;
 mod provider_operation_store;
 mod provider_session_record;
 mod provider_session_registration;
-mod provider_session_registration_store;
 mod provider_store_error;
 
 pub use conversation_operation_projection::conversation_operation_snapshot;
