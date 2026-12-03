@@ -4,7 +4,7 @@ use super::*;
 use central_engine_test_support::sqlite::{database, key};
 use serde_json::json;
 use sqlx::{Sqlite, SqliteConnection};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use workspace_model::s4a_wake_wire::{WakeActor, WakeAnswer, WakeResult};
 
 struct Lent<'a>(&'a mut SqliteConnection);
@@ -28,6 +28,18 @@ impl IdSource for CountingIds {
     }
 }
 
+/// The injected clock, held at one time the test sets.
+struct HeldClock(AtomicI64);
+impl Clock for HeldClock {
+    fn now(&self) -> fleet_runtime_ports::SyncTime {
+        fleet_runtime_ports::SyncTime::from_unix_millis(self.0.load(Ordering::SeqCst))
+    }
+}
+
+fn held_at(time: EngineTime) -> Arc<HeldClock> {
+    Arc::new(HeldClock(AtomicI64::new(time.timestamp_millis())))
+}
+
 const MACHINE: &str = "01890f2e-7b4c-7cc0-98c4-0000000000aa";
 
 fn at(minutes: i64) -> EngineTime {
@@ -36,6 +48,17 @@ fn at(minutes: i64) -> EngineTime {
 
 /// A store with a live "target" session and a damaged S4a wake due at 10:05.
 async fn damaged_wake(ids: &Arc<dyn IdSource>) -> (SqliteConnection, WakeId) {
+    let (mut connection, wake_id) = wake_store(ids).await;
+    sqlx::query("UPDATE automation_wakes SET timing_rule='{\"kind\":\"damaged\"}' WHERE wake_id=?")
+        .bind(wake_id.as_str())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    (connection, wake_id)
+}
+
+/// A store with a live "target" session and an S4a wake due every five minutes from 10:05.
+async fn wake_store(ids: &Arc<dyn IdSource>) -> (SqliteConnection, WakeId) {
     let mut connection = database(&sqlx::migrate!(
         "../fleet-storage-schema/migrations/central"
     ))
@@ -75,11 +98,6 @@ async fn damaged_wake(ids: &Arc<dyn IdSource>) -> (SqliteConnection, WakeId) {
     let WakeResult::Answered(WakeAnswer::Created { wake_id, .. }) = reply.result else {
         panic!("expected a created wake, got {reply:?}");
     };
-    sqlx::query("UPDATE automation_wakes SET timing_rule='{\"kind\":\"damaged\"}' WHERE wake_id=?")
-        .bind(wake_id.as_str())
-        .execute(&mut connection)
-        .await
-        .unwrap();
     (connection, wake_id)
 }
 
@@ -92,7 +110,7 @@ async fn reject(
         kind: S4aDueKind::Wake,
         key: InstanceKey(wake_id.as_str().to_owned()),
         occurrence: at(5),
-        now: at(5),
+        clock: held_at(at(5)),
         ids: ids.clone(),
     };
     match work.apply(&mut Lent(connection), &|_| true).await {
@@ -127,21 +145,45 @@ async fn a_rejection_is_charged_only_while_its_due_row_still_stands_for_that_occ
 
     // Act: the moved rejection is charged; then the row stands for 10:05 again and a fresh
     // rejection is charged.
-    let skipped = moved_away
-        .charge(&mut Lent(&mut connection), at(5))
-        .await
-        .unwrap();
+    let skipped = moved_away.charge(&mut Lent(&mut connection)).await.unwrap();
     let after_skip = attempts(&mut connection).await;
     move_due_row(&mut connection, &wake_id, at(5)).await;
     let standing = reject(&mut connection, &wake_id, &ids).await;
-    let charged = standing
-        .charge(&mut Lent(&mut connection), at(5))
-        .await
-        .unwrap();
+    let charged = standing.charge(&mut Lent(&mut connection)).await.unwrap();
 
     // Assert: the rescheduled row is new work and carries no failure; the standing one does.
     assert!(skipped.is_none());
     assert_eq!(after_skip, 0);
     assert!(charged.is_some());
     assert_eq!(attempts(&mut connection).await, 1);
+}
+
+#[tokio::test]
+async fn a_due_unit_acts_on_the_time_read_inside_its_transaction_not_when_dispatched() {
+    // Arrange: the wake's 10:05 row is dispatched while the clock reads 10:04 (a row read a
+    // minute early), and the host's write lock is only taken once the clock reads 10:05.
+    let ids: Arc<dyn IdSource> = Arc::new(CountingIds(AtomicU64::new(1)));
+    let (mut connection, wake_id) = wake_store(&ids).await;
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let clock = held_at(at(4));
+    let work = S4aDueWork {
+        kind: S4aDueKind::Wake,
+        key: InstanceKey(wake_id.as_str().to_owned()),
+        occurrence: at(5),
+        clock: clock.clone(),
+        ids: ids.clone(),
+    };
+    clock.0.store(at(5).timestamp_millis(), Ordering::SeqCst);
+
+    // Act
+    let applied = work.apply(&mut Lent(&mut connection), &|_| true).await;
+
+    // Assert: the unit saw 10:05 and fired; frozen at 10:04 it would have found the row early.
+    let Ok(applied) = applied else {
+        panic!("the wake must apply");
+    };
+    assert!(applied.fired);
 }

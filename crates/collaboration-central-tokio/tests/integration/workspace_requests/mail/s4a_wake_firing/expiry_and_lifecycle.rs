@@ -6,7 +6,7 @@ use super::*;
 use workspace_model::central_mail::MessageRefusal;
 
 /// A repeating wake every five minutes from the next mark but one, ending at `ends`.
-async fn send_repeating(
+pub(super) async fn send_repeating(
     central: &Runtime,
     target: &SessionRef,
     number: u32,

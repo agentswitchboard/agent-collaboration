@@ -11,17 +11,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
     /// Applies one due S4a row. Returns whether a wake fired an occurrence as a new delivery,
     /// and whether Central's store is down. A host that lends no S4a transactions cannot
-    /// apply it.
+    /// apply it. The unit carries the injected clock, not a time: the host may hold it behind
+    /// its write lock, and the unit reads the time only once inside its transaction.
     pub(super) async fn dispatch_due_s4a(
         &self,
         engine: &FleetEngine<'_, Self>,
         kind: S4aDueKind,
         row: DueRow,
     ) -> (bool, bool) {
-        let (Some(transactions), Some(occurrence), Ok(now)) = (
+        let (Some(transactions), Some(occurrence)) = (
             self.s4a_wakes.as_ref(),
             EngineTime::from_timestamp_millis(row.occurrence_ms),
-            self.execution.now(),
         ) else {
             return (false, true);
         };
@@ -33,7 +33,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             kind,
             key: row.key,
             occurrence,
-            now,
+            clock: self.execution.shared_clock(),
             ids: self.execution.shared_ids(),
         };
         let fired = AtomicBool::new(false);
@@ -45,7 +45,8 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                     fired.store(applied.fired, Ordering::Relaxed);
                     Ok(applied.unit)
                 },
-                |rejected, now| transactions.charge_rejected_due(rejected, now),
+                // The charge reads the clock inside its own transaction.
+                |rejected, _| transactions.charge_rejected_due(rejected),
             )
             .await;
         (fired.load(Ordering::Relaxed), down)
@@ -63,16 +64,12 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         let Some(transactions) = self.s4a_wakes.as_ref() else {
             return Err(central_storage::StoreFailure::Unavailable);
         };
-        let now = self
-            .execution
-            .now()
-            .map_err(|_| central_storage::StoreFailure::Unavailable)?;
         let _turn = self.execution.take_central_turn().await;
         transactions
             .execute_command(crate::s4a_wake_composition::S4aWakeCommand {
                 caller: fleet_wakes::proven_caller(&command.caller),
                 operation: command.operation,
-                now,
+                clock: self.execution.shared_clock(),
                 ids: self.execution.shared_ids(),
             })
             .await
@@ -83,17 +80,14 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
     /// the offer's window end settles it, and a reconcile of the delivery does so before
     /// reading evidence, so the delivery never stays stuck.
     pub(super) async fn settle_expired_wake_offer(&self, message_key: &str) {
-        let (Some(transactions), Ok(message_id), Ok(now)) = (
-            self.s4a_wakes.as_ref(),
-            message_key.parse(),
-            self.execution.now(),
-        ) else {
+        let (Some(transactions), Ok(message_id)) = (self.s4a_wakes.as_ref(), message_key.parse())
+        else {
             return;
         };
         let _ = transactions
             .settle_expired_mail(ExpiredWakeMail {
                 message_id,
-                now,
+                clock: self.execution.shared_clock(),
                 ids: self.execution.shared_ids(),
             })
             .await;

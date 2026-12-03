@@ -46,7 +46,6 @@ impl S4aWakeTransactions for CentralStatements {
     fn charge_rejected_due(
         &self,
         rejected: Box<RejectedS4aDue>,
-        now: workspace_model::Timestamp,
     ) -> BoxFuture<'_, Result<Option<FailureRecord>, CheckedDueFailure>> {
         Box::pin(SendFuture::new(async move {
             match statement_store::write_checked_due(&self.connection, async move |transaction| {
@@ -55,7 +54,6 @@ impl S4aWakeTransactions for CentralStatements {
                         &mut statement_store::WorkerExecutorLender::from_storage_executor(
                             transaction,
                         ),
-                        now,
                     )
                     .await
             })

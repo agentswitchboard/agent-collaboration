@@ -114,7 +114,8 @@ where
 pub struct S4aWakeCommand {
     pub(crate) caller: fleet_wakes::WakeCaller,
     pub(crate) operation: workspace_model::s4a_wake_wire::WakeOperation,
-    pub(crate) now: EngineTime,
+    /// Read only inside the lent transaction.
+    pub(crate) clock: Arc<dyn fleet_runtime_ports::Clock>,
     pub(crate) ids: Arc<dyn IdSource>,
 }
 
@@ -138,7 +139,7 @@ impl S4aWakeCommand {
     {
         let mut ids = EngineIds(self.ids.as_ref());
         let mut context = Context {
-            now: self.now,
+            now: super::transaction_now(self.clock.as_ref())?,
             ids: &mut ids,
         };
         let reply = S4aWakeService::in_transaction(transaction)

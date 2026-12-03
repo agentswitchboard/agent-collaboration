@@ -140,6 +140,38 @@ async fn at_its_window_end_a_still_queued_offer_is_expired_and_its_delivery_made
 }
 
 #[tokio::test]
+async fn an_offer_row_naming_another_wake_is_corrupt_before_anything_is_expired() {
+    // Arrange: the delivery's queued offer is damaged to name another wake.
+    let mut ids = Ids(0);
+    let (mut connection, wake_id) = fired_store(&mut ids).await;
+    let message = offered(fire(&mut connection, &mut ids, &wake_id, at(5)).await);
+    let (delivery, ..) = delivery_row(&mut connection, &wake_id).await;
+    let window = at(5) + chrono::Duration::hours(24);
+    sqlx::query("UPDATE mail_messages SET body=json_set(body,'$.wakeId','019f0000-0000-7000-8000-0000000000ee') WHERE message_id=?")
+        .bind(message.as_str()).execute(&mut connection).await.unwrap();
+
+    // Act
+    let result = handle(&mut connection, &mut ids, &delivery, window, connected).await;
+
+    // Assert: the unit fails as damage before any write, so the host rolls back nothing and
+    // the offer and its delivery still agree.
+    assert!(
+        matches!(result, Err(StoreFailure::Corrupt { .. })),
+        "{result:?}"
+    );
+    assert_eq!(
+        mail_row(&mut connection, &message).await,
+        ("queued".to_owned(), String::new())
+    );
+    let (_, state, ..) = delivery_row(&mut connection, &wake_id).await;
+    assert_eq!(state, "dispatching");
+    assert_eq!(
+        due(&mut connection, "s4a_wake_delivery", delivery.as_str()).await,
+        Some(ms(window))
+    );
+}
+
+#[tokio::test]
 async fn the_window_end_expiry_also_retires_the_offers_own_expiry_entry() {
     // Arrange: the offer's own expiry entry is still armed at the same window end.
     let mut ids = Ids(0);

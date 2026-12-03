@@ -2,8 +2,10 @@
 //! delivery's own due row expires an offer Central's expiry never reached and settles the
 //! delivery in the same commit, charging nothing. A delivery the Router holds whose hand-over
 //! never came back is made uncertain by a reconcile, and the Router's later hand-over or
-//! refusal is still recorded for the next reconcile to read.
+//! refusal is still recorded for the next reconcile to read. A due unit that waited on the
+//! host's write lock acts on the time read inside its transaction.
 use super::*;
+use fleet_runtime::PausePoint;
 use workspace_model::central_mail::MessageRefusal;
 
 /// A connected live target whose one-shot wake has fired: the delivery and its offer.
@@ -62,7 +64,8 @@ async fn reconcile(
 
 #[tokio::test]
 async fn at_its_window_end_an_offer_central_never_expired_is_expired_with_its_delivery() {
-    // Arrange: the offer's own expiry entry is gone, so Central's expiry never runs for it.
+    // Arrange: the offer's own expiry entry is gone, so Central's expiry never runs for it;
+    // an earlier run of that expiry failed and left its attempt record.
     let fixture = Fixture::new().await;
     let central = runtime(&fixture).await;
     let _link = connect(&fixture).await;
@@ -71,6 +74,13 @@ async fn at_its_window_end_an_offer_central_never_expired_is_expired_with_its_de
         &central,
         "DELETE FROM engine_due_entries WHERE work_kind='system_message_expiry' AND subject_key=?",
         vec![text(&message)],
+    )
+    .await;
+    let failed_at = text(due.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    raw(
+        &central,
+        "INSERT INTO engine_work_attempts(attempt_id,machine_kind,subject_key,state,failure_count,next_try_at,last_failure,last_failure_detail,first_failed_at,last_failed_at,retired_at,created_at,updated_at) VALUES ('019f0000-0000-7000-8000-0000000e0080','system_message_expiry',?1,'failing',1,?2,'corrupt_row',NULL,?2,?2,NULL,?2,?2)",
+        vec![text(&message), failed_at],
     )
     .await;
 
@@ -105,6 +115,85 @@ async fn at_its_window_end_an_offer_central_never_expired_is_expired_with_its_de
     )
     .await;
     assert_eq!(number(&charged[0][0]), 0);
+    // Engine health reads these rows by kind: the settled offer's expiry reports nothing.
+    let expiry_health = rows(
+        &central,
+        "SELECT COUNT(*) FROM engine_work_attempts WHERE machine_kind='system_message_expiry' AND state IN ('failing','retired')",
+        vec![],
+    )
+    .await;
+    assert_eq!(number(&expiry_health[0][0]), 0);
+    fixture.host.close().await;
+}
+
+#[tokio::test]
+async fn a_retry_that_waits_on_the_write_lock_past_its_wakes_end_is_discarded_not_offered() {
+    // Arrange: a repeating wake ending 6 minutes after it first fires. Attempt 1 is refused,
+    // so its one retry is due at the next mark, before the end; the wake's own row backs off.
+    let fixture = Fixture::new().await;
+    let central = runtime(&fixture).await;
+    let target = session(&fixture.caller);
+    register_live(&central, &target, 1).await;
+    let _link = connect(&fixture).await;
+    let due = due_mark(fixture.clock.utc_now());
+    let wake_id =
+        expiry_and_lifecycle::send_repeating(&central, &target, 90, minutes(due, 6)).await;
+    fixture.set_utc(due).await;
+    central.after_event().await.unwrap();
+    let (_, _, _, message) = delivery(&central, &wake_id).await;
+    let refusal = retry_and_isolation::refused(MessageRefusal::CannotSteer);
+    assert_eq!(
+        receipt(&fixture, &central, &message, refusal).await,
+        MailReceiptSettlement::Applied
+    );
+    raw(&central, "UPDATE engine_due_entries SET effective_due_ms=effective_due_ms+86400000 WHERE work_kind='s4a_wake' AND subject_key=?", vec![text(&wake_id)]).await;
+    // Only this case's direct engine call drives the due rows.
+    let _driver = central
+        .runtime()
+        .pause_points()
+        .hold_engine(PausePoint::BeforeDriveGuard, "driver");
+    fixture.set_utc(minutes(due, 5)).await;
+    // Another committed write holds the host's write lock at the retry's due time.
+    let storage = central.runtime().statement_host();
+    let mut lock_holder = storage.hold_alarm_publication();
+    let holder = tokio::spawn({
+        let central = central.clone();
+        let wake_id = wake_id.clone();
+        async move {
+            raw(
+                &central,
+                "UPDATE automation_wakes SET updated_at=updated_at WHERE wake_id=?",
+                vec![text(&wake_id)],
+            )
+            .await;
+        }
+    });
+    lock_holder.until_held().await;
+
+    // Act: the retry is dispatched before the wake's end and queues on the lock; the injected
+    // clock passes the end while it waits; then the lock is released.
+    let drive = tokio::spawn({
+        let central = central.clone();
+        async move { central.after_event().await }
+    });
+    storage.until_batch_waiting().await;
+    fixture.set_utc_while_a_batch_is_held(minutes(due, 7));
+    lock_holder.release();
+    holder.await.unwrap();
+    drive.await.unwrap().unwrap();
+
+    // Assert: inside its transaction the retry saw 10:07, past the end, so the wake finished
+    // on its time limit and the retry was discarded; no second offer went out.
+    let (_, state, ..) = delivery(&central, &wake_id).await;
+    assert_eq!(state, "discarded");
+    assert_eq!(offers(&central, &wake_id).await, 1);
+    let ended = rows(
+        &central,
+        "SELECT state,finished_reason FROM automation_wakes WHERE wake_id=?",
+        vec![text(&wake_id)],
+    )
+    .await;
+    assert_eq!(ended, [vec![text("finished"), text("timeLimit")]]);
     fixture.host.close().await;
 }
 

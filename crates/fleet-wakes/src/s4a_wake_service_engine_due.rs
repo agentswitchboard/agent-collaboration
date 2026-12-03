@@ -8,12 +8,13 @@
 use super::S4aWakeService;
 use super::engine::{S4aDueResult, machine_fault};
 use super::handoff::DeliveryPorts;
-use super::settlement::{WakeMailOutcome, WakeMailSettlement};
+use super::settlement::WakeMailSettlement;
 use crate::s4a_delivery_machine::{
     DeliveryEvent, DeliveryState, WakeDelivery, WakeDeliveryMachine,
 };
 use crate::s4a_delivery_store_rows::DeliveryRecord;
 use crate::s4a_due_entries::delivery_due;
+use crate::s4a_handoff::HandoffOutcome;
 use crate::s4a_wake_machine::{WakeEvent, WakeMachine};
 use crate::s4a_wake_model::{TrackedWake, WakeRepetition, mint};
 use crate::s4a_wake_repository::OfferWindow;
@@ -76,23 +77,21 @@ where
         {
             return self.repair_delivery_due(&prior, context.now).await;
         }
-        let expired = S4aDueResult::Applied {
-            offered: None,
-            fired: false,
-        };
         match (&prior.delivery.state, window) {
-            (DeliveryState::Dispatching { .. }, Some(OfferWindow::Queued(_))) => {
+            (DeliveryState::Dispatching { attempt, .. }, Some(OfferWindow::Queued(_))) => {
                 // Central's own expiry of the offer has not run: it runs here, in this
-                // transaction, so the delivery never waits on a step that may never come.
-                let message_id = prior.delivery.handoff.message_id.clone();
+                // transaction, so the delivery never waits on a step that may never come. The
+                // offer must be this delivery's before anything is written, and this delivery
+                // must settle with it, or the whole unit rolls back.
+                let message_id = self.owned_offer(&wake, &prior).await?;
                 let statements = (ports.expire_offer)(&message_id, context.now)?;
                 apply_guarded_statements(self.repository.tx, statements).await?;
-                self.settle_expired(&message_id, &prior, expired, context)
+                self.settle_lost_hand_off(&wake, &prior, *attempt, context)
                     .await
             }
-            (DeliveryState::Dispatching { .. }, Some(OfferWindow::Expired(_))) => {
-                let message_id = prior.delivery.handoff.message_id.clone();
-                self.settle_expired(&message_id, &prior, expired, context)
+            (DeliveryState::Dispatching { attempt, .. }, Some(OfferWindow::Expired(_))) => {
+                self.owned_offer(&wake, &prior).await?;
+                self.settle_lost_hand_off(&wake, &prior, *attempt, context)
                     .await
             }
             (DeliveryState::Retryable { .. }, _) => self.retry(wake, prior, ports, context).await,
@@ -109,23 +108,48 @@ where
         }
     }
 
-    /// The delivery's expired offer settles it as a lost hand-off. Any other answer means the
-    /// delivery moved under this transaction, which only damaged rows can do.
-    async fn settle_expired(
+    /// The wake offer this delivery's hand-off waits on, checked before any write: the delivery
+    /// must have been handed off for this wake, and the mail owner's row for the message must
+    /// name this same delivery (its wake and its current message). Anything else is damage.
+    async fn owned_offer(
         &mut self,
-        message_id: &MessageId,
+        wake: &WakeRecord,
         prior: &DeliveryRecord,
-        applied: S4aDueResult,
+    ) -> Result<MessageId, StoreFailure> {
+        let handoff = &prior.delivery.handoff;
+        if handoff.origin.wake_id != wake.wake.definition.wake_id {
+            return Err(corrupt("automation_wake_deliveries.handoff_json"));
+        }
+        let owner = self
+            .repository
+            .delivery_by_message(&handoff.message_id)
+            .await?;
+        if !owner.is_some_and(|stored| stored.delivery_id == prior.delivery.delivery_id.as_str()) {
+            return Err(corrupt("mail_messages.body"));
+        }
+        Ok(handoff.message_id.clone())
+    }
+
+    /// The selected delivery's attempt settles as a lost hand-off. It must advance: any other
+    /// answer means the rows disagree, so the unit fails and nothing it wrote commits.
+    async fn settle_lost_hand_off(
+        &mut self,
+        wake: &WakeRecord,
+        prior: &DeliveryRecord,
+        attempt: u32,
         context: &mut Context<'_>,
     ) -> Result<S4aDueResult, StoreFailure> {
         match self
-            .settle_wake_mail(message_id, WakeMailOutcome::Expired, context)
+            .settle_attempt(wake, prior, attempt, HandoffOutcome::Uncertain, context)
             .await?
         {
-            WakeMailSettlement::Advanced => Ok(applied),
+            WakeMailSettlement::Advanced => Ok(S4aDueResult::Applied {
+                offered: None,
+                fired: false,
+            }),
             WakeMailSettlement::NoDelivery
             | WakeMailSettlement::Unchanged
-            | WakeMailSettlement::Held => self.repair_delivery_due(prior, context.now).await,
+            | WakeMailSettlement::Held => Err(corrupt("automation_wake_deliveries.state")),
         }
     }
 

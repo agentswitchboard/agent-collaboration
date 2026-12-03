@@ -5,7 +5,9 @@
 use crate::message_deadline::EXPIRED_24_HOURS;
 use central_engine_model::InstanceKey;
 use central_storage::{GuardedStatement, RowExpectation, SqlValue, Statement, StoreFailure};
-use fleet_engine::{DueItemKey, DueKind, DueTableChange, plan_due_table_change};
+use fleet_engine::{
+    DueItemKey, DueKind, DueTableChange, plan_due_item_attempt_clear, plan_due_table_change,
+};
 use fleet_runtime_ports::stored_values::format_utc_millis;
 use workspace_ids::MessageId;
 use workspace_model::Timestamp;
@@ -23,7 +25,9 @@ macro_rules! wake_offer_expiry {
 }
 
 /// Cancels the queued wake offer `message_id` as expired at `now`, when its window has ended,
-/// and retires its expiry entry. Exactly that one offer must change, or nothing commits.
+/// and retires its expiry entry with that entry's attempt history, so an expiry that failed
+/// before is not left reported as failing once the offer is settled. Exactly that one offer
+/// must change, or nothing commits.
 pub fn plan_wake_offer_expiry(
     message_id: &MessageId,
     now: Timestamp,
@@ -39,12 +43,16 @@ pub fn plan_wake_offer_expiry(
             }
         };
     }
-    let mut statements = vec![wake_offer_expiry!(guarded_update, message_id, now)];
+    let expiry_entry = DueItemKey {
+        kind: DueKind::SystemMessageExpiry,
+        subject: InstanceKey(message_id.to_string()),
+    };
+    let mut statements = vec![
+        wake_offer_expiry!(guarded_update, message_id, now),
+        plan_due_item_attempt_clear(&expiry_entry),
+    ];
     statements.extend(plan_due_table_change(
-        &DueTableChange::RemoveItem(DueItemKey {
-            kind: DueKind::SystemMessageExpiry,
-            subject: InstanceKey(message_id.to_string()),
-        }),
+        &DueTableChange::RemoveItem(expiry_entry),
         now,
     )?);
     Ok(statements)

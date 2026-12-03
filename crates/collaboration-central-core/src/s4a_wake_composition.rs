@@ -12,6 +12,9 @@
 //!   Central's expiry of the offer has not run by the window end, the delivery's own due row
 //!   expires the offer through the mail owner's planner and settles the delivery, in one
 //!   transaction.
+//! - Every unit reads the injected clock inside the transaction the host lent it, after any
+//!   wait for the host's write lock, so a unit that waited never acts on the time it was
+//!   dispatched at (a retry that waited past its wake's end is discarded, not offered).
 use central_engine_model::{
     Context, EngineTime, FailureRecord, InstanceKey, ItemFailureClass, MachineKind,
 };
@@ -22,7 +25,7 @@ use fleet_engine::{
     observe_checked_attempt, record_checked_attempt,
 };
 use fleet_lent_transaction::CentralTransaction;
-use fleet_runtime_ports::IdSource;
+use fleet_runtime_ports::{Clock, IdSource};
 use fleet_wakes::{DeliveryPorts, MachineConnected, S4aDueResult, S4aWakeService, WakeMailOutcome};
 use futures_util::future::BoxFuture;
 use sqlx_core::{
@@ -47,11 +50,11 @@ pub trait S4aWakeTransactions: Send + Sync {
         work: S4aDueWork,
     ) -> BoxFuture<'_, Result<S4aDueApplied, CheckedDueFailure>>;
 
-    /// Charges a rejection the host rolled back to its own subject, in a fresh transaction.
+    /// Charges a rejection the host rolled back to its own subject, in a fresh transaction,
+    /// at the time read inside it.
     fn charge_rejected_due(
         &self,
         rejected: Box<RejectedS4aDue>,
-        now: EngineTime,
     ) -> BoxFuture<'_, Result<Option<FailureRecord>, CheckedDueFailure>>;
 
     /// Advances the delivery of an offer Central just expired, and commits.
@@ -122,13 +125,20 @@ pub(crate) fn s4a_delivery_subject(key: InstanceKey) -> EngineSubject {
     }
 }
 
-/// One due S4a row and the Central time and ids it is applied with.
+/// One due S4a row, with Central's injected clock and ids it is applied with. The time is
+/// read from the clock only inside the lent transaction, never when the row is dispatched.
 pub struct S4aDueWork {
     pub(crate) kind: S4aDueKind,
     pub(crate) key: InstanceKey,
     pub(crate) occurrence: EngineTime,
-    pub(crate) now: EngineTime,
+    pub(crate) clock: Arc<dyn Clock>,
     pub(crate) ids: Arc<dyn IdSource>,
+}
+
+/// The injected clock's time, read inside the transaction that acts on it.
+pub(crate) fn transaction_now(clock: &dyn Clock) -> Result<EngineTime, StoreFailure> {
+    EngineTime::from_timestamp_millis(clock.now().unix_millis())
+        .ok_or_else(|| fleet_runtime_ports::workspace_decode_error::corrupt("clock"))
 }
 
 /// One applied S4a due unit, and whether a wake fired an occurrence as a new delivery.
@@ -212,8 +222,10 @@ impl S4aDueWork {
     {
         let failed =
             |failure: StoreFailure| S4aDueRollback::Failed(CheckedDueFailure::from_store(failure));
+        // Read after the host's write lock was taken: a unit that waited acts on now.
+        let now = transaction_now(self.clock.as_ref()).map_err(failed)?;
         let subject = self.subject();
-        let previous = match observe_checked_attempt(transaction, &subject, self.now)
+        let previous = match observe_checked_attempt(transaction, &subject, now)
             .await
             .map_err(failed)?
         {
@@ -225,7 +237,7 @@ impl S4aDueWork {
                     &subject,
                     None,
                     class,
-                    self.now,
+                    now,
                     self.ids.as_ref(),
                 )
                 .await
@@ -239,10 +251,7 @@ impl S4aDueWork {
             }
         };
         let mut ids = EngineIds(self.ids.as_ref());
-        let mut context = Context {
-            now: self.now,
-            ids: &mut ids,
-        };
+        let mut context = Context { now, ids: &mut ids };
         let ports = DeliveryPorts {
             plan_offer: &fleet_mail::plan_queued_system_message,
             expire_offer: &fleet_mail::plan_wake_offer_expiry,
@@ -291,11 +300,11 @@ impl S4aDueWork {
 impl RejectedS4aDue {
     /// Records the rejection against its subject, unless the subject's attempt or its due row
     /// moved meanwhile: a row repaired, rescheduled or removed after the rollback is new work,
-    /// and the old occurrence's failure is never charged to it.
+    /// and the old occurrence's failure is never charged to it. The charge is timed by the
+    /// clock read inside this transaction.
     pub async fn charge<T: CentralTransaction>(
         self,
         transaction: &mut T,
-        now: EngineTime,
     ) -> Result<Option<FailureRecord>, CheckedDueFailure>
     where
         <T::Database as Database>::Arguments: IntoArguments<T::Database>,
@@ -306,6 +315,8 @@ impl RejectedS4aDue {
         i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
         for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
     {
+        let now =
+            transaction_now(self.work.clock.as_ref()).map_err(CheckedDueFailure::from_store)?;
         let key = DueItemKey {
             kind: self.work.kind.due_kind(),
             subject: self.work.key.clone(),
@@ -346,7 +357,7 @@ mod tests;
 /// The wake mail message Central's expiry alarm just cancelled.
 pub struct ExpiredWakeMail {
     pub(crate) message_id: MessageId,
-    pub(crate) now: EngineTime,
+    pub(crate) clock: Arc<dyn Clock>,
     pub(crate) ids: Arc<dyn IdSource>,
 }
 
@@ -364,7 +375,7 @@ impl ExpiredWakeMail {
     {
         let mut ids = EngineIds(self.ids.as_ref());
         let mut context = Context {
-            now: self.now,
+            now: transaction_now(self.clock.as_ref())?,
             ids: &mut ids,
         };
         S4aWakeService::in_transaction(transaction)

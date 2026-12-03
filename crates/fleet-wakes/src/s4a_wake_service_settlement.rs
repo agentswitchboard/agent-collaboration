@@ -100,7 +100,7 @@ where
     }
 
     /// Settles the delivery's attempt in flight with `outcome`, and shows its wake.
-    async fn settle_attempt(
+    pub(super) async fn settle_attempt(
         &mut self,
         wake: &WakeRecord,
         prior: &DeliveryRecord,

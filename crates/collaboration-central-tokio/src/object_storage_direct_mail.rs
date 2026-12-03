@@ -212,15 +212,12 @@ impl S4aWakeTransactions for NativeS4aWakeTransactions {
     fn charge_rejected_due(
         &self,
         rejected: Box<RejectedS4aDue>,
-        now: workspace_model::Timestamp,
     ) -> BoxFuture<'_, Result<Option<FailureRecord>, CheckedDueFailure>> {
         Box::pin(async move {
             match self
                 .storage
                 .write_checked_due(async move |connection| {
-                    rejected
-                        .charge(&mut NativeTransaction(connection), now)
-                        .await
+                    rejected.charge(&mut NativeTransaction(connection)).await
                 })
                 .await?
             {
