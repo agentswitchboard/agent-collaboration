@@ -46,7 +46,7 @@ impl MessageUnitPort for FixtureMessageUnit {
         read: MessageInboxRead,
     ) -> MessageOperationFuture<'call, MessageInboxPage> {
         assert_eq!(caller.address().session_id.as_str(), "sender");
-        assert_eq!(read.limit, 20);
+        assert_eq!(read, MessageInboxRead::Recent { limit: 20 });
         Box::pin(ready(Ok(MessageInboxPage {
             messages: Vec::new(),
         })))

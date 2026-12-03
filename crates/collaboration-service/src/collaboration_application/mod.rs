@@ -23,6 +23,7 @@ mod provider_observation_operations;
 mod request_id_mint;
 mod session_native_control;
 mod session_operations;
+pub mod wake_operations;
 pub use crate::inventory_failures::{
     NativeSessionFailure, NativeSessionFailureKind, NativeSessionStage, ProviderInventoryFailure,
     ProviderInventoryFailureKind,
@@ -45,6 +46,7 @@ pub(crate) use session_operations::{
 use collaboration_contracts::RouterIdentity;
 use link_tool_operations::LinkToolOperations;
 use message_operations::MessageOperations;
+use wake_operations::WakeOperations;
 
 /// Constructed operation families serving one Router installation and run.
 #[derive(Clone)]
@@ -55,6 +57,7 @@ pub struct CollaborationApplication {
     sessions: std::sync::Arc<SessionOperations>,
     messages: MessageOperations,
     link_tools: LinkToolOperations,
+    wakes: WakeOperations,
 }
 impl CollaborationApplication {
     #[must_use]
@@ -71,6 +74,7 @@ impl CollaborationApplication {
             sessions: std::sync::Arc::new(sessions),
             messages: MessageOperations::default(),
             link_tools: LinkToolOperations::default(),
+            wakes: WakeOperations::default(),
         }
     }
     #[must_use]
@@ -92,6 +96,17 @@ impl CollaborationApplication {
     #[must_use]
     pub fn link_tools(&self) -> &LinkToolOperations {
         &self.link_tools
+    }
+
+    #[must_use]
+    pub fn with_wakes(mut self, wakes: WakeOperations) -> Self {
+        self.wakes = wakes;
+        self
+    }
+
+    #[must_use]
+    pub fn wakes(&self) -> &WakeOperations {
+        &self.wakes
     }
     #[must_use]
     pub fn service_id(&self) -> &collaboration_protocol::UuidIdentity {

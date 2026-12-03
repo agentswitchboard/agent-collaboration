@@ -15,6 +15,7 @@ mod status_reason;
 mod stop_part;
 mod teardown;
 mod transition_table;
+pub mod wake_tool_port;
 
 #[cfg(all(feature = "test-support", debug_assertions))]
 pub mod test_support;

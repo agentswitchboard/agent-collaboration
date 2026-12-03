@@ -109,7 +109,9 @@ impl StoredDelivery {
             HandoffState::BoardNotice {
                 state: BoardNoticeWrite::NotKnown,
             } => Some(BoardNoticeHandoff::NotKnown),
-            HandoffState::NotRequired | HandoffState::Direct { .. } => None,
+            HandoffState::NotRequired | HandoffState::Direct { .. } | HandoffState::Wake { .. } => {
+                None
+            }
         }
     }
 

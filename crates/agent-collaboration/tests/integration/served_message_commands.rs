@@ -50,7 +50,18 @@ impl MessageUnitPort for CliFixture {
             caller.address().session_id.as_str(),
             "message-fixture-caller"
         );
-        assert_eq!(read.limit, 5);
+        match read {
+            MessageInboxRead::Recent { limit } => assert_eq!(limit, 5),
+            MessageInboxRead::Exact {
+                message_id,
+                machine_id,
+            } => {
+                assert_eq!(message_id.as_str(), REQUEST);
+                if let Some(machine_id) = machine_id {
+                    assert_eq!(&machine_id, &caller.address().machine_id);
+                }
+            }
+        }
         Box::pin(ready(Ok(MessageInboxPage {
             messages: Vec::new(),
         })))
@@ -202,6 +213,22 @@ async fn cli_send_and_status_use_the_harness_report_on_the_served_unix_socket() 
         panic!("expected an inbox page, got {page:?}");
     };
     assert!(page.messages.is_empty());
+    let link = format!("router://019a0000-0000-7000-8000-000000000028/push/{REQUEST}");
+    for (flag, value) in [("--message-id", REQUEST), ("--link", link.as_str())] {
+        let exact = command(
+            directory.path(),
+            "message-fixture-caller",
+            &["message", "inbox", flag, value],
+        )
+        .await;
+        assert!(exact.status.success(), "{exact:?}");
+        assert_eq!(
+            serde_json::from_slice::<MessageToolResult<MessageInboxPage>>(&exact.stdout).unwrap(),
+            MessageToolResult::Returned(MessageInboxPage {
+                messages: Vec::new()
+            })
+        );
+    }
     // The removed --acknowledge flag is refused (messages/D11).
     let old_form = command(
         directory.path(),

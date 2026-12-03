@@ -6,7 +6,7 @@ use fleet_identity_protocol::{
     EndedSessionsCursor, EndedSessionsSince, EnrollmentId, PresentedSessionSecret,
     RegisterFleetSessionReply, RegisterMode, RouterEndCause, SessionSettlement,
 };
-use workspace_ids::CentralSessionId;
+use workspace_ids::{CentralSessionId, SessionRef};
 
 use super::fixtures::{
     Operation, Receipt, SessionStoreFixture, answered_register, id, presented, register,
@@ -389,6 +389,45 @@ async fn a_call_presenting_nothing_or_a_wrong_secret_confirms_nothing() {
         "unconfirmed"
     );
     registered(store.apply(crash_recovery("agent-a"), 3).await.unwrap());
+}
+
+#[tokio::test]
+async fn an_admitted_session_carries_the_address_its_own_row_was_registered_under() {
+    // Arrange: two live sessions of one machine.
+    let mut store = SessionStoreFixture::new().await;
+    let (first_id, first_secret) = registered(
+        store
+            .apply(Operation::Register(register("agent-a")), 0)
+            .await
+            .unwrap(),
+    );
+    let (second_id, second_secret) = registered(
+        store
+            .apply(Operation::Register(register("agent-b")), 0)
+            .await
+            .unwrap(),
+    );
+    let link = store.capture_connection(1).await;
+
+    // Act
+    let first = store
+        .authenticate(&link, &first_id, &presented(&first_secret), 1)
+        .await
+        .unwrap();
+    let second = store
+        .authenticate(&link, &second_id, &presented(&second_secret), 2)
+        .await
+        .unwrap();
+
+    // Assert: each admission names its own row's machine and agent session.
+    let address = |agent: &str| SessionRef {
+        machine_id: store.caller.machine_id.clone(),
+        session_id: agent.parse().unwrap(),
+    };
+    assert_eq!(first.address(), &address("agent-a"));
+    assert_eq!(second.address(), &address("agent-b"));
+    assert_eq!(first.scoped_session().session_id, first_id);
+    assert_eq!(second.scoped_session().session_id, second_id);
 }
 
 #[tokio::test]

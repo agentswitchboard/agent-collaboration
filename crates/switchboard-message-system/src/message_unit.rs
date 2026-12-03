@@ -25,6 +25,7 @@ use switchboard_message_custody::{
     outbox_work::OutboxWork,
     recipient_inbox::RecipientInbox,
     recipient_sessions::RecipientSessionDirectory,
+    wake_handover::WakeDeliveryPort,
 };
 use tokio::{
     sync::watch,
@@ -40,6 +41,7 @@ pub(crate) struct UnitBuildInputs {
     pub(crate) recipients: Arc<dyn RecipientSessionDirectory>,
     pub(crate) custody_events: Arc<dyn CustodyEventSink>,
     pub(crate) notice_port: Option<Arc<dyn ManagedNoticePort>>,
+    pub(crate) wake_delivery: Option<Arc<dyn WakeDeliveryPort>>,
     pub(crate) link_status: watch::Sender<LinkStatus>,
 }
 
@@ -139,6 +141,7 @@ impl MessageUnit {
             recipients,
             custody_events,
             notice_port,
+            wake_delivery,
             link_status,
         } = inputs;
         let UnitLinkInputs {
@@ -178,6 +181,10 @@ impl MessageUnit {
         );
         let custody = match notice_port {
             Some(port) => custody.with_notice_port(port),
+            None => custody,
+        };
+        let custody = match wake_delivery {
+            Some(port) => custody.with_wake_delivery_port(port),
             None => custody,
         };
         let excluded = Arc::new(excluded);

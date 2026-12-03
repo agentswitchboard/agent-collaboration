@@ -7,6 +7,7 @@ use crate::{
     parent_session_dispatch::{
         ParentApprovalCall, ParentApprovalOperation, dispatch_parent_approval,
     },
+    wake_dispatch::{WakeLinkCall, check_wake_target, dispatch_wake_call},
 };
 use central_engine_model::{Context, EngineTime};
 use central_link_protocol::{
@@ -15,6 +16,7 @@ use central_link_protocol::{
     session_lifecycle_rpc::{
         ENDED_SESSIONS_PAGE_BYTES, EndedSessionsSinceRpc, RegisterFleetSessionRpc,
     },
+    wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
 use central_storage::StoreFailure;
 use collaboration_central_core::{
@@ -331,7 +333,7 @@ where
                                     )
                                 })
                                 .await
-                                .map(SessionApplySuccess::Answered)
+                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
                             })
                         },
                     )
@@ -356,7 +358,7 @@ where
                                     )
                                 })
                                 .await
-                                .map(SessionApplySuccess::Answered)
+                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
                             })
                         },
                     )
@@ -364,6 +366,15 @@ where
                     .map(CentralCallWork::from),
                 CentralCall::EndFleetSession(request) => {
                     self.approval_delivery().end_session(machine, request).await
+                }
+                CentralCall::WakeCommand(request) => {
+                    let call = check_wake_target::<WakeCommandRpc>(machine, request);
+                    dispatch_wake_call(&self.approvals, machine, call.map(WakeLinkCall::Command))
+                        .await
+                }
+                CentralCall::WaitWakeFirstFire(request) => {
+                    let call = check_wake_target::<WaitWakeFirstFireRpc>(machine, request);
+                    dispatch_wake_call(&self.approvals, machine, call.map(WakeLinkCall::Wait)).await
                 }
                 CentralCall::ListApprovalsForSession(request) => {
                     dispatch_parent_approval(
@@ -491,7 +502,7 @@ fn session_reply<Reply>(
 
 fn report_application(result: SessionApplyResult) -> CentralCallDispatch {
     match result {
-        Ok(SessionApplySuccess::Answered(reply)) => Ok(TypedCallResult::Answered { reply }),
+        Ok(SessionApplySuccess::Answered(reply)) => Ok(TypedCallResult::Answered { reply: *reply }),
         Ok(SessionApplySuccess::AuthorityLapsed(cause)) => Ok(TypedCallResult::Refused {
             reason: LinkCallRefusal::AuthorityLapsed { cause },
         }),

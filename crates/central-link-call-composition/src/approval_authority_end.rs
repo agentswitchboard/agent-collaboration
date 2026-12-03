@@ -39,7 +39,7 @@ enum PendingSessionEnd {
     Refused(LinkCallRefusal),
     AuthorityLapsed(MachineLinkCloseCode),
     Answer {
-        reply: CentralCallReply,
+        reply: Box<CentralCallReply>,
         effects: PendingApprovalEffects,
     },
 }
@@ -90,7 +90,7 @@ where
                     .release(&proof)
                     .map_err(|_| StoreFailure::AnswerLost)?;
                 Ok(CentralCallWork {
-                    result: Ok(TypedCallResult::Answered { reply }),
+                    result: Ok(TypedCallResult::Answered { reply: *reply }),
                     committed_delivery: None,
                     completion: self.after_reply(offers, None),
                 })
@@ -171,10 +171,10 @@ where
             store.end_approval_session(&organization, &session).await?;
         }
         Ok(PendingSessionEnd::Answer {
-            reply: EndFleetSessionRpc::reply(Envelope {
+            reply: Box::new(EndFleetSessionRpc::reply(Envelope {
                 target: organization,
                 body: EndFleetSessionRpc::into_wire(checked),
-            }),
+            })),
             effects: store.finish_effects(),
         })
     })

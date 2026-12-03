@@ -162,13 +162,13 @@ pub enum InboxOfferResult {
 
 /// Custody constructs this from the Part A inbox, the local identity and the Host's session lookup.
 pub struct RecipientInbox {
-    store: InboxStore,
+    pub(super) store: InboxStore,
     machine_id: MachineId,
     directory: Arc<dyn RecipientSessionDirectory>,
     clock: Arc<dyn RuntimeClock>,
     uncommitted: BTreeMap<MessageId, InboxOffer>,
     receipts: ReceiptDelivery,
-    operator_events: Vec<CustodyOperatorEvent>,
+    pub(super) operator_events: Vec<CustodyOperatorEvent>,
     /// Unit tests only: how many board-notice commits succeed before the next one fails, as a
     /// store fault would. The real store has no fault seam this crate's tests may enable.
     #[cfg(test)]
@@ -389,15 +389,30 @@ impl RecipientInbox {
     pub(crate) async fn read_inbox(
         &mut self,
         session: &crate::inbox_read::AdmittedLocalSession,
-        limit: usize,
+        read: crate::inbox_read::InboxRead,
     ) -> Result<crate::inbox_read::RecipientInboxPage, crate::inbox_read::InboxReadError> {
         let target = session.address();
-        let scan = self
-            .store
-            .direct_inbox_messages(target, limit, self.clock.utc_now())
-            .await
-            .map_err(InboxCustodyError::from)?;
-        let messages = inbox_scan(scan, &mut self.operator_events);
+        let now = self.clock.utc_now();
+        let messages = match read {
+            crate::inbox_read::InboxRead::Recent { limit } => {
+                let scan = self
+                    .store
+                    .direct_inbox_messages(target, limit, now)
+                    .await
+                    .map_err(InboxCustodyError::from)?;
+                inbox_scan(scan, &mut self.operator_events)
+            }
+            crate::inbox_read::InboxRead::Exact { message_id } => {
+                let scan = self
+                    .store
+                    .direct_inbox_message(target, &message_id, now)
+                    .await
+                    .map_err(InboxCustodyError::from)?;
+                inbox_scan(scan, &mut self.operator_events)
+                    .into_iter()
+                    .collect()
+            }
+        };
         Ok(crate::inbox_read::RecipientInboxPage::new(messages))
     }
 

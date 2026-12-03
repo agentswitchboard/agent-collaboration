@@ -22,6 +22,9 @@ fn main() {
     if agent_collaboration::is_link_command(&arguments) {
         std::process::exit(agent_collaboration::run_link_command(arguments));
     }
+    if agent_collaboration::is_wake_command(&arguments) {
+        std::process::exit(agent_collaboration::run_wake_command(arguments));
+    }
     if let Some(exit) = agent_collaboration::refuse_retired_command_group(&arguments) {
         std::process::exit(exit);
     }

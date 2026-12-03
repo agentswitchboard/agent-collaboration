@@ -11,17 +11,24 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use central_engine_model::{DueEntry, EngineTime};
+use central_engine_model::{Context, DueEntry, EngineTime};
 use central_storage::{
     BatchOutcome, EngineAlarmTimes, ReadOutcome, SafeInteger, SqlValue, Statement, StatementBatch,
     StoreFailure,
+};
+use fleet_actor_identity::{
+    SessionCallOutcome, SessionSecretSource, SessionService, SessionServiceError,
 };
 use fleet_approvals::{
     ApprovalActor, ApprovalCommitOwner, ApprovalCommitScope, ApprovalEnrollmentScope,
     ApprovalEnrollmentStanding, ApprovalStoreTransaction, complete_approval_commit,
 };
 use fleet_contracts::MachineConnectionAttachment;
-use fleet_identity_protocol::{OrganizationId, UnixSeconds};
+use fleet_identity_protocol::{
+    EndFleetSession, EndSessionTarget, HarnessKind, OrganizationId, RegisterFleetSession,
+    RegisterFleetSessionReply, RegisterMode, RouterEndCause, SessionCreator, SessionKind,
+    SessionSecret, UnixSeconds,
+};
 use fleet_lent_transaction::{CentralTransaction, OrganizationTransaction};
 use fleet_machine_login::{
     MachineLoginService, link_authority::ValidatedMachineConnection, policy::DecisionTime,
@@ -34,7 +41,7 @@ use sqlx::{
     query::Query,
     sqlite::{SqliteArguments, SqliteConnectOptions, SqlitePoolOptions},
 };
-use workspace_ids::ActorIdentityId;
+use workspace_ids::{ActorIdentityId, CentralSessionId};
 
 pub(crate) const ORGANIZATION: &str = "019ac19f-aa00-7000-8000-00000000a100";
 const MACHINE: &str = "019ac19f-aa00-7000-8000-00000000a101";
@@ -124,7 +131,134 @@ impl CompositionStore {
         TestLoan {
             transaction: self.pool.begin().await.unwrap(),
             organization: organization(),
+            alarm_marked: false,
         }
+    }
+
+    /// One count over the committed store.
+    pub(crate) async fn count(&self, sql: &'static str) -> i64 {
+        sqlx::query_scalar(sql).fetch_one(&self.pool).await.unwrap()
+    }
+
+    /// A live ordinary session of the seeded machine, `agent`, registered and committed at
+    /// `at_ms` as a register call would, in a workspace the machine may use: its central id
+    /// and the secret it was issued. Each fixture `number` draws its own ids and secret.
+    pub(crate) async fn register_session(
+        &self,
+        machine: &ValidatedMachineConnection,
+        agent: &str,
+        number: u8,
+        at_ms: i64,
+    ) -> (CentralSessionId, SessionSecret) {
+        sqlx::raw_sql(WORKSPACE_SEED)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        let mut loan = self.loan().await;
+        let request = RegisterFleetSession {
+            agent_session_id: agent.parse().unwrap(),
+            workspace_id: Some(WORKSPACE.parse().unwrap()),
+            agent_program: HarnessKind::Codex,
+            session_kind: SessionKind::Ordinary {},
+            creator: SessionCreator::RouterOperator {},
+            mode: RegisterMode::Initial {},
+        };
+        let ids = CountingIds(AtomicU64::new(0x9000 + 0x100 * u64::from(number)));
+        let mut engine_ids = TestEngineIds(&ids);
+        let mut context = Context {
+            now: EngineTime::from_timestamp_millis(at_ms).unwrap(),
+            ids: &mut engine_ids,
+        };
+        let registered = SessionService::in_transaction(&mut loan)
+            .register(machine, request, &mut context, &mut SeededSecrets(number))
+            .await
+            .unwrap();
+        loan.commit().await;
+        let SessionCallOutcome::Answered(RegisterFleetSessionReply::Registered {
+            central_session_id,
+            secret,
+        }) = registered
+        else {
+            panic!("the fixture session must register, got {registered:?}");
+        };
+        (central_session_id, secret)
+    }
+
+    /// Ends the session as its Router gives it up, and commits.
+    pub(crate) async fn end_session(
+        &self,
+        machine: &ValidatedMachineConnection,
+        session: &CentralSessionId,
+        at_ms: i64,
+    ) {
+        let mut loan = self.loan().await;
+        let ids = CountingIds::default();
+        let mut engine_ids = TestEngineIds(&ids);
+        let mut context = Context {
+            now: EngineTime::from_timestamp_millis(at_ms).unwrap(),
+            ids: &mut engine_ids,
+        };
+        let request = EndFleetSession {
+            target: EndSessionTarget::CentralId {
+                session_id: session.clone(),
+            },
+            cause: RouterEndCause::GivenUp {},
+        };
+        SessionService::in_transaction(&mut loan)
+            .end(machine, request, &mut context)
+            .await
+            .unwrap();
+        loan.commit().await;
+    }
+}
+
+/// The workspace fixture sessions live in, allowed to the seeded machine.
+const WORKSPACE: &str = "019ac19f-aa00-7000-8000-00000000a1f0";
+const WORKSPACE_SEED: &str = "
+INSERT OR IGNORE INTO directory_workspaces (workspace_id, name, state, created_at, updated_at)
+VALUES ('019ac19f-aa00-7000-8000-00000000a1f0', 'Fixture workspace', 'active',
+    '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z');
+INSERT OR IGNORE INTO login_machine_allowances (
+    allowance_id, machine_id, workspace_id, state, change_request_id, change_origin,
+    created_at, updated_at
+) VALUES (
+    '019ac19f-aa00-7000-8000-00000000a1f1', '019ac19f-aa00-7000-8000-00000000a101',
+    '019ac19f-aa00-7000-8000-00000000a1f0', 'active', 'fixture', 'person',
+    '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z'
+);";
+
+/// A distinct secret for each fixture session.
+struct SeededSecrets(u8);
+
+impl SessionSecretSource for SeededSecrets {
+    fn new_session_secret(&mut self) -> Result<SessionSecret, SessionServiceError> {
+        Ok(SessionSecret::from_bytes(&[self.0; 32]))
+    }
+}
+
+/// The injected id source, as the machines draw from it.
+pub(crate) struct TestEngineIds<'source>(pub(crate) &'source dyn IdSource);
+
+impl central_engine_model::IdSource for TestEngineIds<'_> {
+    fn next_id(&mut self) -> uuid::Uuid {
+        self.0.new_id()
+    }
+}
+
+impl TestLoan {
+    pub(crate) async fn commit(self) {
+        self.transaction.commit().await.unwrap();
+    }
+
+    /// Whether an apply asked this loan's commit to publish the Engine alarm.
+    pub(crate) fn alarm_marked(&self) -> bool {
+        self.alarm_marked
+    }
+}
+
+impl crate::EngineAlarmMarking for TestLoan {
+    fn mark_engine_alarm_dirty(&mut self) {
+        self.alarm_marked = true;
     }
 }
 
@@ -159,6 +293,7 @@ impl CentralStore for CompositionStore {
 
 /// The organization's applying transaction on the test store.
 pub(crate) struct TestLoan {
+    alarm_marked: bool,
     transaction: sqlx::Transaction<'static, Sqlite>,
     organization: OrganizationId,
 }

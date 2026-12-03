@@ -1,4 +1,4 @@
-//! Rust-only projection of the nine Central calls a Mac can start as work.
+//! Rust-only projection of the eleven Central calls a Mac can start as work.
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use std::fmt;
@@ -12,6 +12,7 @@ use crate::{
         RaiseApprovalRpc, ReadApprovalForSessionRpc, StopApprovalRpc,
     },
     session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
+    wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
 
 mod sealed {
@@ -117,6 +118,8 @@ mac_work_calls! {
     RegisterFleetSession(RegisterFleetSessionRpc, CorrelatedCheck),
     EndFleetSession(EndFleetSessionRpc, CorrelatedCheck),
     EndedSessionsSince(EndedSessionsSinceRpc, IndependentCheck),
+    WakeCommand(WakeCommandRpc, CorrelatedCheck),
+    WaitWakeFirstFire(WaitWakeFirstFireRpc, CorrelatedCheck),
 }
 
 impl MacReplyExpectation {
@@ -146,6 +149,12 @@ impl MacReplyExpectation {
             }
             CentralCall::EndedSessionsSince(request) => {
                 Check::EndedSessionsSince(IndependentCheck::from_request(request))
+            }
+            CentralCall::WakeCommand(request) => {
+                Check::WakeCommand(CorrelatedCheck::from_request(request))
+            }
+            CentralCall::WaitWakeFirstFire(request) => {
+                Check::WaitWakeFirstFire(CorrelatedCheck::from_request(request))
             }
             CentralCall::RegisterRun(_) => return Err(NonMacWorkCall::Registration),
             CentralCall::ListOrganizationWorkspaces(_)

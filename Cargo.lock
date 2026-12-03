@@ -919,6 +919,7 @@ dependencies = [
  "fleet-signin",
  "fleet-storage-schema",
  "futures-util",
+ "serde_json",
  "sqlx",
  "sqlx-core",
  "thiserror 2.0.18",
@@ -926,6 +927,7 @@ dependencies = [
  "tracing",
  "uuid",
  "workspace-ids",
+ "workspace-model",
  "zeroize",
 ]
 
@@ -6352,6 +6354,7 @@ version = "0.1.179"
 dependencies = [
  "central-link-protocol",
  "central-tool-port",
+ "chrono",
  "futures-util",
  "hegeltest",
  "router-clock",

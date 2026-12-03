@@ -14,7 +14,7 @@ use switchboard_message_custody::{
     custody_status::CustodyRequestStatus,
     custody_submission::{Submission, SubmissionPayload, SubmitRefusal},
     custody_task::CustodyTaskHandle,
-    inbox_read::InboxReadError,
+    inbox_read::{InboxRead, InboxReadError},
 };
 use workspace_model::{
     Caller,
@@ -34,9 +34,25 @@ impl MessageUnitPort for MessageFront {
         read: MessageInboxRead,
     ) -> MessageOperationFuture<'call, MessageInboxPage> {
         Box::pin(async move {
+            let selection = match read {
+                MessageInboxRead::Recent { limit } => InboxRead::Recent {
+                    limit: usize::from(limit),
+                },
+                MessageInboxRead::Exact {
+                    message_id,
+                    machine_id,
+                } => {
+                    if machine_id.is_some_and(|machine| machine != caller.address().machine_id) {
+                        return Ok(MessageInboxPage {
+                            messages: Vec::new(),
+                        });
+                    }
+                    InboxRead::Exact { message_id }
+                }
+            };
             let handle = self.outbox_and_inbox()?;
             let messages = handle
-                .read_inbox(caller.clone(), usize::from(read.limit))
+                .read_inbox_selection(caller.clone(), selection)
                 .await
                 .map_err(|error| self.inbox_error(error))?
                 .into_messages();

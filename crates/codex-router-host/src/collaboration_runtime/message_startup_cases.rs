@@ -6,9 +6,13 @@ use serde_json::{Value, json};
 use switchboard_coordination_ports::message_tools::{
     MessageSendOutcome, MessageToolRefusal, MessageToolResult,
 };
+use switchboard_coordination_ports::wake_tools::{
+    WakeSendArguments, WakeToolRefusal, WakeToolResult,
+};
 use switchboard_machine_core_store::MACHINE_LOCAL_DATABASE;
 use switchboard_message_system::{FrontRefusal, MessageRoots, MessageSystemStatus};
 
+use super::message_startup::HostMessageStartup;
 use super::{
     CollaborationRuntime, CollaborationRuntimeInputs, HostCollaborationInputs,
     RouterExecutableRelation, SocketAddr,
@@ -29,7 +33,7 @@ fn clock() -> Arc<ManualClock> {
 
 async fn start_host(
     root: &Path,
-    roots: Option<MessageRoots>,
+    startup: Option<HostMessageStartup>,
     clock: Arc<ManualClock>,
 ) -> CollaborationRuntime {
     CollaborationRuntime::start_for_host_with_router_proxy_endpoint(
@@ -44,7 +48,7 @@ async fn start_host(
                 remote_control_server_name: None,
                 owner_human_id: None,
             },
-            message_roots: roots.map(Into::into),
+            message_roots: startup,
             antigravity_conversations_directory: Some(root.join("antigravity-conversations")),
             router_proxy_endpoint: SocketAddr::from(([127, 0, 0, 1], 1)),
             remote_access: None,
@@ -65,7 +69,7 @@ async fn start_host(
 async fn unenrolled_host_refuses_message_custody_and_serves_collaboration() {
     let root = private_root();
     let roots = MessageRoots::new(root.path().to_owned(), root.path().join("secrets"));
-    let runtime = start_host(root.path(), Some(roots), clock()).await;
+    let runtime = start_host(root.path(), Some(roots.into()), clock()).await;
     let mut status = runtime
         .message_system
         .as_ref()
@@ -129,7 +133,7 @@ async fn served_message_send_distinguishes_unenrolled_front_from_missing_link() 
         let root = private_root();
         let roots = configured
             .then(|| MessageRoots::new(root.path().to_owned(), root.path().join("secrets")));
-        let runtime = start_host(root.path(), roots, clock()).await;
+        let runtime = start_host(root.path(), roots.map(Into::into), clock()).await;
         if let Some(system) = &runtime.message_system {
             drop(
                 system
@@ -183,4 +187,144 @@ async fn served_message_send_distinguishes_unenrolled_front_from_missing_link() 
         assert_eq!(structured, MessageToolResult::Refused(expected));
         runtime.shutdown().await.expect("shut down Host fixture");
     }
+}
+
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+#[tokio::test]
+async fn shipping_host_serves_wake_send_with_the_unregistered_proof_configuration() {
+    use super::message_startup::HostMessageSystemFixture;
+    use collaboration_central_tokio::test_support::start_production_link_fixture;
+    use collaboration_protocol::{
+        EndpointRef, ProviderIdentity, ProviderRequestedPolicy, RouterAccess, SessionRef,
+    };
+    use router_clock::RuntimeClock;
+    use switchboard_central_link::DialAddress;
+    use switchboard_message_system::test_support::EnrolledFixtureMac;
+    use switchboard_session_store::ProviderSessionRecord;
+
+    let root = private_root();
+    let clock = clock();
+    let central = start_production_link_fixture(clock.clone())
+        .await
+        .expect("local Central");
+    let enrolled = Arc::new(
+        EnrolledFixtureMac::enroll(
+            central.root_path(),
+            "shipping-wake-mac",
+            clock.clone(),
+            central
+                .organization_id
+                .as_str()
+                .parse()
+                .expect("fixture organization"),
+            |machine| {
+                let central = &central;
+                async move {
+                    let (enrollment, bearer) = central
+                        .grant_machine(machine.as_str(), "019f0000-0000-7000-8000-00000000cd12")
+                        .await
+                        .expect("real machine enrollment");
+                    (
+                        enrollment.parse().expect("fixture enrollment"),
+                        switchboard_machine_enrollment::SecretValue::new(bearer)
+                            .expect("fixture bearer"),
+                    )
+                }
+            },
+        )
+        .await,
+    );
+    let url = central
+        .url(central.organization_id.as_str())
+        .replacen("http://", "ws://", 1);
+    let link = DialAddress::test_loopback(&url).expect("fixture link");
+    let link_fixture = HostMessageSystemFixture::new(move |_, clock, recipients, events| {
+        let enrolled = enrolled.clone();
+        let link = link.clone();
+        Box::pin(async move {
+            enrolled
+                .start_with_events(link, clock, recipients, |_| events)
+                .await
+                .system
+        })
+    });
+    let roots = MessageRoots::new(root.path().to_owned(), root.path().join("secrets"));
+    let startup = HostMessageStartup::from(roots).with_fixture(Some(link_fixture));
+    let runtime = start_host(root.path(), Some(startup), clock.clone()).await;
+    assert_eq!(
+        runtime.message_status().map(|state| state.status),
+        Some(MessageSystemStatus::Connected)
+    );
+    let client = collaboration_client::CollaborationClient::connect_fixture(
+        root.path(),
+        "wake-startup-proof",
+        clock.clone(),
+    )
+    .await
+    .expect("shipping coordination endpoint");
+    let input: WakeSendArguments = serde_json::from_value(json!({
+        "callerSessionId": "wake-startup-proof",
+        "target": {"machineId":"019f0000-0000-7000-8000-00000000cd11","sessionId":"recipient"},
+        "timing": {"kind":"at","at":"2030-03-17T17:50:00Z"},
+        "expiry": {"kind":"none"}, "text": "check the job",
+        "deliveryMode":"auto", "onExisting":"refuse",
+    }))
+    .expect("typed wake request");
+    assert_eq!(
+        client
+            .wake_send(input.clone())
+            .await
+            .expect("served caller admission"),
+        WakeToolResult::Refused(WakeToolRefusal::Caller(
+            central_tool_port::MessageCallerRefusal::UnknownSession
+        )),
+    );
+    let session = SessionRef {
+        endpoint: EndpointRef {
+            service_id: runtime.service_id().clone(),
+            endpoint_id: "cursor-local"
+                .to_owned()
+                .try_into()
+                .expect("fixture provider"),
+        },
+        session_id: "wake-startup-proof"
+            .to_owned()
+            .try_into()
+            .expect("fixture session"),
+    };
+    let actor = ProviderIdentity::Session(session.clone());
+    runtime
+        .provider_store
+        .as_ref()
+        .expect("provider session catalogue")
+        .lock()
+        .await
+        .record_session(&ProviderSessionRecord {
+            target: session,
+            working_directory: root
+                .path()
+                .display()
+                .to_string()
+                .try_into()
+                .expect("fixture directory"),
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WriteRestricted,
+            },
+            created_by: actor.clone(),
+            approver: actor,
+            updated_at_ms: clock.utc_now().timestamp_millis(),
+            resume: Default::default(),
+        })
+        .await
+        .expect("record a locally known session");
+    assert_eq!(
+        client
+            .wake_send(input)
+            .await
+            .expect("served wake_send result on coordination"),
+        WakeToolResult::Refused(WakeToolRefusal::NoCentralLink),
+    );
+    drop(client);
+    runtime.shutdown().await.expect("shut down the Host");
+    central.close().await.expect("shut down Central");
 }

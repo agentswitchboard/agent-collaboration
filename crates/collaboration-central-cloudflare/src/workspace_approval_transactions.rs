@@ -37,6 +37,8 @@ pub(super) struct WorkerApprovalTransactions {
 pub(super) struct WorkerApprovalLoan<'connection> {
     transaction: &'connection DoTransaction,
     wrote: &'connection AtomicBool,
+    /// Set by an admitted apply that changed due rows through the executor.
+    alarm_dirty: &'connection AtomicBool,
     clock: &'connection WorkspaceClock,
     #[cfg(feature = "test-support")]
     write_probe: Option<ApprovalWriteLoan>,
@@ -78,6 +80,10 @@ impl ApprovalStatementLoan for WorkerApprovalLoan<'_> {
         }
         Ok(rows)
     }
+
+    fn mark_engine_alarm_dirty(&mut self) {
+        self.alarm_dirty.store(true, Ordering::Relaxed);
+    }
 }
 
 impl OrganizationApprovalTransactions for WorkerApprovalTransactions {
@@ -106,10 +112,12 @@ impl OrganizationApprovalTransactions for WorkerApprovalTransactions {
         self.connection
             .transaction(move |transaction| async move {
                 let wrote = AtomicBool::new(false);
+                let alarm_dirty = AtomicBool::new(false);
                 let mut loan = OrganizationLoan::verify(
                     WorkerApprovalLoan {
                         transaction: &transaction,
                         wrote: &wrote,
+                        alarm_dirty: &alarm_dirty,
                         #[cfg(feature = "test-support")]
                         write_probe: approval_write_probe.begin_loan(),
                         clock: &clock,
@@ -129,7 +137,7 @@ impl OrganizationApprovalTransactions for WorkerApprovalTransactions {
                         ApprovalTransactionFailure::fixture_rejected_write(),
                     ));
                 }
-                if wrote && alarm.publishes_with_commit() {
+                if (wrote || alarm_dirty.into_inner()) && alarm.publishes_with_commit() {
                     statement_store::publish_approval_alarm(&transaction, policy)
                         .await
                         .map_err(|failure| WorkerApprovalAbort::Applying(failure.into()))?;

@@ -17,9 +17,14 @@ use sqlx_core::{
 use std::{convert::Infallible, future::Future, pin::Pin};
 use workspace_ids::ActorIdentityId;
 
+/// When the organization loan's commit publishes the Engine alarm, recomputed over every due
+/// row in the store.
 #[derive(Clone, Debug)]
 pub enum ApprovalAlarmPublication {
+    /// With the commit of a loan that wrote a lent statement or was marked as having changed
+    /// due rows (see [`EngineAlarmMarking`]).
     WithCommit,
+    /// Never with the commit: the due batch publishes once at its end.
     AtDueBatchEnd,
 }
 
@@ -30,6 +35,13 @@ impl ApprovalAlarmPublication {
             Self::AtDueBatchEnd => false,
         }
     }
+}
+
+/// A loan an apply can tell that its commit must publish the Engine alarm: the apply changed
+/// due rows through the loan's executor, which no lent statement shows the host (an S4a wake
+/// write). Marked only once the call was admitted, so a refusal never publishes.
+pub trait EngineAlarmMarking {
+    fn mark_engine_alarm_dirty(&mut self);
 }
 
 #[derive(Debug)]
@@ -67,6 +79,15 @@ pub trait ApprovalStatementLoan: CentralTransaction + Send {
         &mut self,
         statement: Statement,
     ) -> impl Future<Output = Result<u64, StoreFailure>> + Send;
+
+    /// The commit publishes the Engine alarm as it would after a lent statement.
+    fn mark_engine_alarm_dirty(&mut self);
+}
+
+impl<Loan: ApprovalStatementLoan> EngineAlarmMarking for OrganizationLoan<Loan> {
+    fn mark_engine_alarm_dirty(&mut self) {
+        self.transaction_mut().mark_engine_alarm_dirty();
+    }
 }
 
 /// A committed apply can still fail to publish the native platform alarm.
@@ -77,7 +98,7 @@ pub struct CommittedApprovalApply<Output> {
 
 /// The socket and the engine share the same stamped approving loan on each host.
 pub trait OrganizationApprovalTransactions: Send + Sync + 'static {
-    type Transaction<'connection>: ApprovalStoreTransaction;
+    type Transaction<'connection>: ApprovalStoreTransaction + EngineAlarmMarking;
 
     fn apply_approval<Output: Send + 'static>(
         &self,

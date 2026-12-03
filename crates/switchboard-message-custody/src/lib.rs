@@ -35,3 +35,4 @@ pub mod outbox_work {
 pub mod receipt_delivery;
 pub mod recipient_inbox;
 pub mod recipient_sessions;
+pub mod wake_handover;
