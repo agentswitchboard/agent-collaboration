@@ -89,6 +89,7 @@ impl SessionOwnerDoor {
             .map(|owner| owner.handle.snapshots())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn create_with_harness(
         self: &Arc<Self>,
         endpoint: EndpointRef,
