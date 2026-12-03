@@ -9,6 +9,7 @@ use central_link_protocol::{
     LinkCallRefusal,
     wake_rpc::{WaitFirstFireSessionInput, WaitWakeFirstFireRpc, WakeCommandRpc, WakeSessionCall},
 };
+use chrono::TimeDelta;
 use router_clock::{ClockInstant, RuntimeClock};
 use switchboard_coordination_ports::wake_tools::{
     AdmittedLocalSession, FirstFireAnswer, FirstFireCursor, FirstFireWait, LostAnswer,
@@ -296,21 +297,18 @@ fn estimate_central_cutoff(
     if reply_received > overall_deadline {
         return None;
     }
-    // Central sampled between request and receipt. Each endpoint gives one
-    // possible amount of time remaining at that sample.
+    // Central sampled between request and receipt, then rounded down to a millisecond.
     let central_ms = cursor.as_str().strip_prefix("obs-")?.parse::<i64>().ok()?;
-    let cutoff_at = |anchor| {
-        let remaining = i64::try_from(
-            overall_deadline
-                .saturating_duration_since(anchor)
-                .as_millis(),
-        )
-        .ok()?;
-        Timestamp::from_timestamp_millis(central_ms.checked_add(remaining)?)
-    };
+    let observation_floor = Timestamp::from_timestamp_millis(central_ms)?;
+    let remaining_at_reply =
+        TimeDelta::from_std(overall_deadline.saturating_duration_since(reply_received)).ok()?;
+    let remaining_at_send =
+        TimeDelta::from_std(overall_deadline.saturating_duration_since(call_started)).ok()?;
     Some(CentralCutoff {
-        earliest: cutoff_at(reply_received)?,
-        latest: cutoff_at(call_started)?,
+        earliest: observation_floor.checked_add_signed(remaining_at_reply)?,
+        latest: observation_floor
+            .checked_add_signed(TimeDelta::milliseconds(1))?
+            .checked_add_signed(remaining_at_send)?,
     })
 }
 

@@ -15,6 +15,7 @@ test-support = ["switchboard-machine-enrollment-store/test-support"]
 [dependencies]
 central-link-protocol.workspace = true
 central-tool-port.workspace = true
+chrono.workspace = true
 switchboard-coordination-ports.workspace = true
 futures-util.workspace = true
 router-clock.workspace = true

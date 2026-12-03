@@ -40,6 +40,20 @@ impl LocalSessionProofProvider for IssuedProof {
     }
 }
 
+struct DelayedProof(Arc<ManualClock>);
+
+impl LocalSessionProofProvider for DelayedProof {
+    fn proof_for<'call>(
+        &'call self,
+        caller: &'call AdmittedLocalSession,
+    ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>> {
+        Box::pin(async move {
+            self.0.advance(Duration::from_micros(400)).unwrap();
+            IssuedProof.proof_for(caller).await
+        })
+    }
+}
+
 type CommandCall = (
     OrganizationId,
     WakeSessionCall<SessionSecret, WakeOperation>,
@@ -315,26 +329,105 @@ fn a_wait_still_pending_at_the_final_poll_returns_the_final_cursor() {
     let end = FirstFireAnswer::TimedOut {
         cursor: cursor("last-observation"),
     };
-    assert_final_interval_answer(1_763_380_803_000, end.clone(), end, Duration::from_secs(1));
+    assert_final_interval_answer(
+        1_763_380_803_000,
+        end.clone(),
+        Ok(end),
+        Duration::from_secs(1),
+    );
 }
 
 #[test]
-fn zero_rtt_keeps_the_exact_cutoff_with_either_clock_offset() {
+fn zero_rtt_keeps_cursor_precision_with_either_clock_offset() {
     for central_start_ms in [1_763_380_803_000, 1_763_380_797_000] {
         let on_boundary = fired_at(central_start_ms + 2_000);
         assert_final_interval_answer(
             central_start_ms,
             on_boundary.clone(),
-            on_boundary,
+            Ok(on_boundary),
             Duration::from_secs(1),
         );
         assert_final_interval_answer(
             central_start_ms,
             fired_at(central_start_ms + 2_001),
-            FirstFireAnswer::TimedOut {
-                cursor: cursor(&format!("obs-{central_start_ms}")),
-            },
+            Err(WakeToolRefusal::AnswerLost(LostAnswer::Read {})),
             Duration::from_millis(1_001),
+        );
+        assert_final_interval_answer(
+            central_start_ms,
+            fired_at(central_start_ms + 2_002),
+            Ok(FirstFireAnswer::TimedOut {
+                cursor: cursor(&format!("obs-{central_start_ms}")),
+            }),
+            Duration::from_millis(1_002),
+        );
+    }
+}
+
+#[test]
+fn fractional_millisecond_cursor_does_not_confirm_timeout_for_an_uncertain_fire() {
+    for fired_ms in [2_000, 2_001] {
+        let (mut coordinator, link, clock) = fixture();
+        coordinator.proof_provider = Arc::new(DelayedProof(clock.clone()));
+        let start_ms = clock.utc_now().timestamp_millis();
+        let first_cursor = cursor(&format!("obs-{start_ms}"));
+        link.waits
+            .lock()
+            .unwrap()
+            .push_back(FirstFireResult::Answered(FirstFireAnswer::TimedOut {
+                cursor: first_cursor.clone(),
+            }));
+        let (first_reply, held) = tokio::sync::oneshot::channel();
+        *link.hold_next_wait_reply.lock().unwrap() = Some(held);
+        let caller = session();
+        let mut wait = coordinator.wait_first_fire(&caller, wait_for(2));
+        assert!(poll_once(&mut wait).is_pending());
+        let call_started = clock.monotonic_now();
+        assert_eq!(
+            call_started,
+            ClockInstant::ZERO.after(Duration::from_micros(400))
+        );
+
+        // The sample at +800 us still encodes the starting millisecond.
+        clock.advance(Duration::from_micros(400)).unwrap();
+        assert_eq!(clock.utc_now().timestamp_millis(), start_ms);
+        let cutoff = estimate_central_cutoff(
+            &first_cursor,
+            call_started,
+            clock.monotonic_now(),
+            ClockInstant::ZERO.after(Duration::from_secs(2)),
+        )
+        .unwrap();
+        assert_eq!(
+            cutoff.earliest.timestamp_micros(),
+            start_ms * 1_000 + 1_999_200
+        );
+        assert_eq!(
+            cutoff.latest.timestamp_micros(),
+            start_ms * 1_000 + 2_000_600
+        );
+        first_reply.send(()).unwrap();
+        assert!(poll_once(&mut wait).is_pending());
+
+        link.waits
+            .lock()
+            .unwrap()
+            .push_back(FirstFireResult::Answered(fired_at(start_ms + fired_ms)));
+        let elapsed_at_fire = Duration::from_millis(u64::try_from(fired_ms).unwrap());
+        clock
+            .advance(elapsed_at_fire - Duration::from_micros(800))
+            .unwrap();
+        let expected = if fired_ms == 2_000 {
+            Err(WakeToolRefusal::AnswerLost(LostAnswer::Read {}))
+        } else {
+            Ok(FirstFireAnswer::TimedOut {
+                cursor: first_cursor,
+            })
+        };
+        assert_eq!(
+            poll_once(&mut wait),
+            Poll::Ready(expected),
+            "fire at +{fired_ms} ms"
         );
     }
 }
@@ -347,7 +440,7 @@ enum ExpectedFire {
 
 #[test]
 fn forward_asymmetric_latency_distinguishes_the_three_cutoff_regions() {
-    // A sample at +900 ms and receipt at +1,000 ms bound the cutoff to [1,900, 2,900].
+    // A sample at +900 ms and receipt at +1,000 ms bound the cutoff to [1,900, 2,901].
     assert_asymmetric_cutoff(900, 1_800, ExpectedFire::Fired);
     assert_asymmetric_cutoff(900, 2_200, ExpectedFire::Uncertain);
     assert_asymmetric_cutoff(900, 3_000, ExpectedFire::TimedOut);
@@ -355,7 +448,7 @@ fn forward_asymmetric_latency_distinguishes_the_three_cutoff_regions() {
 
 #[test]
 fn reverse_asymmetric_latency_distinguishes_the_three_cutoff_regions() {
-    // A sample at +100 ms and receipt at +1,000 ms bound the cutoff to [1,100, 2,100].
+    // A sample at +100 ms and receipt at +1,000 ms bound the cutoff to [1,100, 2,101].
     assert_asymmetric_cutoff(100, 1_000, ExpectedFire::Fired);
     assert_asymmetric_cutoff(100, 1_800, ExpectedFire::Uncertain);
     assert_asymmetric_cutoff(100, 2_200, ExpectedFire::TimedOut);
@@ -428,7 +521,7 @@ fn fired_at(millis: i64) -> FirstFireAnswer {
 fn assert_final_interval_answer(
     central_start_ms: i64,
     final_reply: FirstFireAnswer,
-    expected: FirstFireAnswer,
+    expected: Result<FirstFireAnswer, WakeToolRefusal>,
     elapsed_before_final_poll: Duration,
 ) {
     let (coordinator, link, clock) = fixture();
@@ -449,7 +542,7 @@ fn assert_final_interval_answer(
         .unwrap()
         .push_back(FirstFireResult::Answered(final_reply));
     clock.advance(elapsed_before_final_poll).unwrap();
-    assert_eq!(poll_once(&mut wait), Poll::Ready(Ok(expected)));
+    assert_eq!(poll_once(&mut wait), Poll::Ready(expected));
     let calls = link.observed_waits.lock().unwrap();
     let [_, (_, final_call, deadline)] = calls.as_slice() else {
         panic!("expected an initial and final observation");
