@@ -510,3 +510,6 @@ mod engine_v2_support;
 mod engine_evidence;
 
 mod machine_link;
+
+mod workspace_collaboration;
+mod workspace_collaboration_checkpoints;

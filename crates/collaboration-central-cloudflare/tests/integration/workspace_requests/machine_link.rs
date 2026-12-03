@@ -26,6 +26,7 @@ mod session_calls;
 mod typed_calls;
 mod wake_delivery;
 mod witness_assertions;
+mod workspace_collaboration;
 
 use super::workerd_host::c2_controls::{
     AttachmentSnapshot, RestoreOutcome, WitnessPhase, WitnessRecord,

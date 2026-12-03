@@ -323,6 +323,60 @@ pub(super) async fn control(
             let command: workspace_model::s4a_wake_wire::WakeCommand = request.json().await?;
             Response::from_json(&runtime.execute_s4a_wake_command(command).await)
         }
+        "/test/workspace-collaboration-command" => {
+            let command: workspace_model::workspace_collaboration_wire::WorkspaceCollaborationCommand =
+                request.json().await?;
+            Response::from_json(&runtime.execute_workspace_collaboration(command).await)
+        }
+        "/test/windowed-welcome-ids" => {
+            let token: String = request.json().await?;
+            let result: std::result::Result<
+                Option<Vec<workspace_ids::MessageId>>,
+                central_storage::StoreFailure,
+            > = match runtime.admit_machine_connection(&token).await {
+                Err(failure) => Err(failure),
+                Ok(Err(_)) => Ok(None),
+                Ok(Ok(connection)) => match runtime
+                    .windowed_welcome_page(&connection.attachment(), None)
+                    .await
+                {
+                    Err(failure) => Err(failure),
+                    Ok(fleet_contracts::mail_link::WelcomeDeliveryPage::AuthorityLapsed(_)) => {
+                        Ok(None)
+                    }
+                    Ok(fleet_contracts::mail_link::WelcomeDeliveryPage::Ready(rows)) => Ok(Some(
+                        rows.into_iter().map(|row| row.message.message_id).collect(),
+                    )),
+                },
+            };
+            Response::from_json(&result)
+        }
+        "/test/prepare-windowed-delivery" => {
+            let (token, message_id): (String, workspace_ids::MessageId) = request.json().await?;
+            let result: std::result::Result<&'static str, central_storage::StoreFailure> =
+                match runtime.admit_machine_connection(&token).await {
+                    Err(failure) => Err(failure),
+                    Ok(Err(_)) => Ok("authorityLapsed"),
+                    Ok(Ok(connection)) => match runtime
+                        .prepare_windowed_delivery(&connection.attachment(), &message_id)
+                        .await
+                    {
+                        Err(failure) => Err(failure),
+                        Ok(fleet_contracts::mail_link::WindowedDeliveryDecision::Ready(_)) => {
+                            Ok("ready")
+                        }
+                        Ok(fleet_contracts::mail_link::WindowedDeliveryDecision::Ineligible) => {
+                            Ok("ineligible")
+                        }
+                        Ok(
+                            fleet_contracts::mail_link::WindowedDeliveryDecision::AuthorityLapsed(
+                                _,
+                            ),
+                        ) => Ok("authorityLapsed"),
+                    },
+                };
+            Response::from_json(&result)
+        }
         "/test/direct-receipt-fixture" => {
             let (authority, message, receipt): (
                 fleet_contracts::MachineConnectionAttachment,
