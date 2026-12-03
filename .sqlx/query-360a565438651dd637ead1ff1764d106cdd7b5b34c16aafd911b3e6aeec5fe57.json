@@ -1,0 +1,182 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT collaboration_id, workspace_a_id, workspace_b_id, state,\n       proposed_by_workspace_id, proposed_by_person_id,\n       accepted_by_workspace_id, accepted_by_person_id, accepted_at,\n       revoked_by_workspace_id, revoked_by_person_id, revoked_at,\n       created_at, updated_at\nFROM workspace_collaborations\nWHERE workspace_a_id = ?1 AND workspace_b_id = ?2\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "collaboration_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "collaboration_id"
+          }
+        }
+      },
+      {
+        "name": "workspace_a_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "workspace_a_id"
+          }
+        }
+      },
+      {
+        "name": "workspace_b_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "workspace_b_id"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "proposed_by_workspace_id",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "proposed_by_workspace_id"
+          }
+        }
+      },
+      {
+        "name": "proposed_by_person_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "proposed_by_person_id"
+          }
+        }
+      },
+      {
+        "name": "accepted_by_workspace_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "accepted_by_workspace_id"
+          }
+        }
+      },
+      {
+        "name": "accepted_by_person_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "accepted_by_person_id"
+          }
+        }
+      },
+      {
+        "name": "accepted_at",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "accepted_at"
+          }
+        }
+      },
+      {
+        "name": "revoked_by_workspace_id",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "revoked_by_workspace_id"
+          }
+        }
+      },
+      {
+        "name": "revoked_by_person_id",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "revoked_by_person_id"
+          }
+        }
+      },
+      {
+        "name": "revoked_at",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "revoked_at"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "360a565438651dd637ead1ff1764d106cdd7b5b34c16aafd911b3e6aeec5fe57"
+}

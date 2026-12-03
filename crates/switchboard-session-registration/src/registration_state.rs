@@ -1,0 +1,189 @@
+//! Registration outcomes and state shared by Mac call and recovery owners.
+
+use collaboration_protocol::SessionRef;
+use fleet_identity_protocol::RegisterSessionRefusal;
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, PoisonError, RwLock},
+};
+use switchboard_message_system::RegisteredWorkLink;
+use switchboard_session_store::{
+    ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationState,
+    ProviderSessionBinding,
+};
+use tokio_util::sync::CancellationToken;
+use workspace_ids::CentralSessionId;
+
+#[derive(Clone)]
+pub enum RegistrationFailure {
+    LinkChanged,
+    WorkspaceRequired,
+    RouterDefaultWorkspaceMissing,
+    RouterDefaultWorkspaceInvalid,
+    Authority,
+    UnsupportedProgram,
+    AlreadyRegistered,
+    AddressEnded,
+    Refused(RegisterSessionRefusal),
+    Store,
+    PossiblySent,
+}
+
+impl RegistrationFailure {
+    pub fn message(self) -> &'static str {
+        use RegisterSessionRefusal as Refusal;
+        match self {
+            Self::LinkChanged => "Central's enrolled link changed during this start",
+            Self::WorkspaceRequired | Self::Refused(Refusal::WorkspaceRequired {}) => {
+                "select a workspace before starting the session"
+            }
+            Self::RouterDefaultWorkspaceMissing => {
+                "set sessions.defaultWorkspaceId in Router settings.jsonc or select a workspace"
+            }
+            Self::RouterDefaultWorkspaceInvalid => {
+                "fix sessions.defaultWorkspaceId in Router settings.jsonc or select a workspace"
+            }
+            Self::Authority
+            | Self::Refused(Refusal::CreatorNotAllowed {} | Refusal::ParentNotValid {}) => {
+                "Central did not accept the session creator or delegate parent"
+            }
+            Self::UnsupportedProgram => "this provider has no Central registration program",
+            Self::AlreadyRegistered => "Central already has a session for this provider ID",
+            Self::AddressEnded => "Central has already ended this session address",
+            Self::Refused(Refusal::WorkspaceNotFound {}) => {
+                "Central could not find the selected workspace"
+            }
+            Self::Refused(Refusal::WorkspaceNotActive {}) => "the selected workspace is inactive",
+            Self::Refused(Refusal::WorkspaceNotAllowed {}) => {
+                "this Mac has no current allowance for the selected workspace"
+            }
+            Self::Refused(Refusal::WorkspaceCollaborationRequired {}) => {
+                "the delegate workspace requires bilateral collaboration with its parent workspace"
+            }
+            Self::Store => "the Mac could not save the session registration",
+            Self::PossiblySent => {
+                "Central may have received the session registration; the session is unavailable"
+            }
+        }
+    }
+}
+
+pub(super) enum RegistrationAttempt<'run> {
+    Initial(&'run CancellationToken),
+    CrashRecovery,
+}
+
+pub(super) enum RegisterFailure {
+    Refused(RegistrationFailure),
+    KeyUnavailableBeforeSend,
+    VerifySaved(ProviderSessionBinding),
+    EndPending(RegistrationEndDuty),
+}
+
+pub(super) enum RegistrationEndDuty {
+    UncommittedBinding(CentralSessionId),
+    PossiblyWritten {
+        originating_link: RegisteredWorkLink,
+        agent_session_id: workspace_ids::SessionId,
+    },
+}
+
+impl From<RegistrationFailure> for RegisterFailure {
+    fn from(failure: RegistrationFailure) -> Self {
+        Self::Refused(failure)
+    }
+}
+
+pub(super) enum SaveDisposition {
+    Committed,
+    Launched,
+    Other,
+}
+
+pub(super) fn save_disposition(
+    state: Option<ProviderRegistrationState>,
+    attachment: &ProviderRegistrationAttachment,
+    expected: &ProviderSessionBinding,
+) -> SaveDisposition {
+    match state {
+        Some(ProviderRegistrationState::Registered {
+            attachment: saved,
+            binding,
+        }) if &saved == attachment && &binding == expected => SaveDisposition::Committed,
+        Some(ProviderRegistrationState::Launched {
+            attachment: saved, ..
+        }) if &saved == attachment => SaveDisposition::Launched,
+        _ => SaveDisposition::Other,
+    }
+}
+
+/// The persisted binding remains private until Host startup opens it with MustExist.
+#[derive(Clone, Default)]
+pub(super) struct StartupReadCustody(Arc<RwLock<Option<BTreeSet<SessionRef>>>>);
+
+impl StartupReadCustody {
+    pub(super) fn install(&self, rows: &[(SessionRef, ProviderRegistrationState)]) {
+        let pending = rows
+            .iter()
+            .filter(|(_, row)| matches!(row, ProviderRegistrationState::Registered { .. }))
+            .map(|(target, _)| target.clone())
+            .collect();
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Some(pending);
+    }
+
+    pub(super) fn allows(&self, target: &SessionRef) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|waiting| !waiting.contains(target))
+    }
+
+    pub(super) fn checked(&self, target: &SessionRef) {
+        if let Some(waiting) = self
+            .0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            waiting.remove(target);
+        }
+    }
+}
+
+pub(super) struct StartupRegistration {
+    pub(super) target: SessionRef,
+    pub(super) attachment: ProviderRegistrationAttachment,
+    pub(super) duty: StartupDuty,
+}
+
+#[derive(Clone)]
+pub(super) enum StartupDuty {
+    Register(ProviderRegistrationLaunch),
+    Validate(ProviderSessionBinding),
+    VerifySaved(ProviderSessionBinding),
+    EndBinding(CentralSessionId),
+    CleanUncertain(RegisteredWorkLink),
+}
+
+impl StartupRegistration {
+    pub(super) fn from_row(
+        (target, state): (SessionRef, ProviderRegistrationState),
+    ) -> Option<Self> {
+        let (attachment, duty) = match state {
+            ProviderRegistrationState::Launched { attachment, launch } => {
+                (attachment, StartupDuty::Register(launch))
+            }
+            ProviderRegistrationState::Registered {
+                attachment,
+                binding,
+            } => (attachment, StartupDuty::Validate(binding)),
+            _ => return None,
+        };
+        Some(Self {
+            target,
+            attachment,
+            duty,
+        })
+    }
+}

@@ -169,6 +169,13 @@ pub async fn run_async() -> i32 {
         {
             return status.code();
         }
+        #[cfg(unix)]
+        if let CliError::Central(central_command::CentralCommandError::CollaborationOutcome(
+            status,
+        )) = error
+        {
+            return status.code();
+        }
         let _ = writeln!(stderr, "{error}");
         return 2;
     }

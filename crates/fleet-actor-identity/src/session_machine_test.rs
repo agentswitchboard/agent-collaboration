@@ -3,6 +3,7 @@ use fleet_identity_protocol::{
     EndFleetSessionReply, EndedSessionCause, EnrollmentId, HarnessKind, RegisterFleetSessionReply,
     RegisterMode, RouterEndCause, SessionKind, SessionSecret, SessionSettlement,
 };
+use workspace_ids::SessionRef;
 
 use crate::{
     RecordedSessionCreator, RevokeSessionReply, SecretBindingState, SessionApply, SessionEvent,
@@ -84,8 +85,16 @@ fn step(
 fn registered(secret: u8) -> SessionReceipt {
     SessionReceipt::Register(RegisterFleetSessionReply::Registered {
         central_session_id: SESSION.parse().unwrap(),
+        address: expected_address(),
         secret: SessionSecret::from_bytes(&[secret; 32]),
     })
+}
+
+fn expected_address() -> SessionRef {
+    SessionRef {
+        machine_id: "019ac1b0-0000-7000-8000-000000000003".parse().unwrap(),
+        session_id: "agent-session".parse().unwrap(),
+    }
 }
 
 fn already_registered() -> SessionReceipt {
@@ -171,6 +180,7 @@ fn an_end_of_an_unknown_address_writes_nothing_and_a_repeat_end_repeats_its_sett
         first,
         SessionReceipt::End(EndFleetSessionReply::Settled {
             central_session_id: SESSION.parse().unwrap(),
+            address: expected_address(),
             settlement: settlement.clone(),
         })
     );
@@ -179,6 +189,7 @@ fn an_end_of_an_unknown_address_writes_nothing_and_a_repeat_end_repeats_its_sett
         repeat,
         SessionReceipt::End(EndFleetSessionReply::AlreadySettled {
             central_session_id: SESSION.parse().unwrap(),
+            address: expected_address(),
             settlement,
         })
     );
@@ -218,6 +229,7 @@ fn a_first_settlement_after_the_clock_moved_back_ends_at_the_registration() {
         answer,
         SessionReceipt::End(EndFleetSessionReply::Settled {
             central_session_id: SESSION.parse().unwrap(),
+            address: expected_address(),
             settlement: at_registration,
         })
     );
@@ -252,6 +264,7 @@ fn an_ended_enrollment_reads_its_sessions_machine_revoked_from_its_end() {
         answer,
         SessionReceipt::End(EndFleetSessionReply::AlreadySettled {
             central_session_id: SESSION.parse().unwrap(),
+            address: expected_address(),
             settlement: machine_revoked.clone(),
         })
     );

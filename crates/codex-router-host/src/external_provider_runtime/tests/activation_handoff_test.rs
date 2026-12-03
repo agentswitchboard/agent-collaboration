@@ -34,6 +34,8 @@ async fn exercise_failed_created_handoff(retire_before_result: bool) {
             OpenRequest::Create {
                 owner,
                 attempt,
+                registration:
+                    provider_session_machines::harness_lifecycle::CreateRegistration::Standalone,
                 setup: OpenSetup {
                     cwd: fixture._root.path().to_owned(),
                     work_roots: Default::default(),
@@ -197,6 +199,8 @@ async fn exercise_created_handoff(retire_before_commit: bool) {
             OpenRequest::Create {
                 owner,
                 attempt,
+                registration:
+                    provider_session_machines::harness_lifecycle::CreateRegistration::Standalone,
                 requested: Default::default(),
                 setup: OpenSetup {
                     cwd: fixture._root.path().into(),

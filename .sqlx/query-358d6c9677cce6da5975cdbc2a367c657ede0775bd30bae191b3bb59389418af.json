@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO workspace_collaborations (\n    collaboration_id, workspace_a_id, workspace_b_id, state,\n    proposed_by_workspace_id, proposed_by_person_id,\n    accepted_by_workspace_id, accepted_by_person_id, accepted_at,\n    revoked_by_workspace_id, revoked_by_person_id, revoked_at,\n    created_at, updated_at\n) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 14
+    },
+    "nullable": []
+  },
+  "hash": "358d6c9677cce6da5975cdbc2a367c657ede0775bd30bae191b3bb59389418af"
+}

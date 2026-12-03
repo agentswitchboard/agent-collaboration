@@ -38,6 +38,7 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "signin_organization_identity",
     "signin_person_authorization_floors",
     "workspace_collaborations",
+    "workspace_shared_threads",
 ];
 
 /// The owning-host fixtures install the due-engine probe migration as well.

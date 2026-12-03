@@ -4,7 +4,7 @@ use fleet_contracts::MailDeliveryReady;
 use std::future::Future;
 use workspace_ids::SessionRef;
 use workspace_model::{
-    ActorIdentityId, ThreadId, Timestamp, WorkspaceId,
+    ActorIdentityId, ItemRef, ThreadId, Timestamp, WorkspaceId,
     central_mail::{NoticeItem, NoticeSource},
 };
 
@@ -16,6 +16,15 @@ pub struct NoticeCancellation {
 
 /// The caller applies Mail plans under its Central turn.
 pub trait NoticeMailbox: Sync {
+    /// Live Checkpoint 2 admission for one notice recipient under the held central turn.
+    fn admit_notice_recipient_held<'a>(
+        &'a self,
+        source_workspace: &'a WorkspaceId,
+        target: &'a SessionRef,
+        thread_id: Option<&'a ThreadId>,
+        item: &'a ItemRef,
+    ) -> impl Future<Output = Result<bool, StoreFailure>> + Send + 'a;
+
     /// The caller holds the Central turn through the applying batch.
     fn plan_cancel_queued_notices_held<'a>(
         &'a self,

@@ -1,6 +1,7 @@
 use super::publication_effects::WIRE_BUDGET;
 use super::{OwnerRejection, OwnerResult, OwnerTransition};
 use crate::session_lifecycle_machine::{LoadAttempt, SessionLifecycle, next_generation};
+use crate::session_owner::owner_ports::CreateWireBudget;
 use crate::session_owner::{
     CreateOutcome, CreateProgress, EffectInProgress, OwnerDeadline, OwnerEffect, PendingCreate,
     RemoteEffect, RestoreFailure, RestoreResult, RunAttempt, SessionOwnerEffect,
@@ -37,7 +38,8 @@ impl OwnerTransition {
 
     pub(super) fn create_progress(&mut self, progress: CreateProgress) -> OwnerResult {
         let operation = match &progress {
-            CreateProgress::ProviderId { operation, .. }
+            CreateProgress::AwaitingRegistration { operation }
+            | CreateProgress::ProviderId { operation, .. }
             | CreateProgress::Configured { operation, .. }
             | CreateProgress::Activated { operation, .. }
             | CreateProgress::AlreadyOwned { operation }
@@ -52,23 +54,42 @@ impl OwnerTransition {
             return Err(OwnerRejection::IgnoredLate);
         };
         let outcome = match progress {
-            CreateProgress::ProviderId { provider_id, .. }
+            CreateProgress::AwaitingRegistration { .. }
                 if matches!(pending, PendingCreate::Opening(_)) =>
             {
-                self.next.ports.create = Some(PendingCreate::Adopting(operation));
+                self.next.ports.create = Some(PendingCreate::AwaitingRegistration(operation));
+                return Ok(());
+            }
+            CreateProgress::ProviderId { provider_id, .. } => {
+                let wire_budget = match pending {
+                    PendingCreate::Opening(_) => CreateWireBudget::Original,
+                    PendingCreate::AwaitingRegistration(_) => {
+                        self.arm(OwnerDeadline::CreateSetup(operation), WIRE_BUDGET);
+                        CreateWireBudget::AfterRegistration
+                    }
+                    _ => return Err(OwnerRejection::IgnoredLate),
+                };
+                self.next.ports.create = Some(PendingCreate::Adopting {
+                    operation,
+                    wire_budget,
+                });
                 self.effects.push(OwnerEffect::AdoptProviderId {
                     operation,
                     provider_id,
                 });
                 return Ok(());
             }
-            CreateProgress::Configured { facts, .. }
-                if matches!(pending, PendingCreate::Adopting(_)) =>
-            {
+            CreateProgress::Configured { facts, .. } => {
+                let PendingCreate::Adopting { wire_budget, .. } = pending else {
+                    return Err(OwnerRejection::IgnoredLate);
+                };
                 let SessionLifecycle::NotLoaded { last } = self.next.lifecycle() else {
                     return Err(OwnerRejection::IgnoredLate);
                 };
-                self.next.ports.create = Some(PendingCreate::Activating(operation));
+                self.next.ports.create = Some(PendingCreate::Activating {
+                    operation,
+                    wire_budget,
+                });
                 self.effects.push(OwnerEffect::ActivateCreated {
                     operation,
                     generation: next_generation(last),
@@ -77,7 +98,7 @@ impl OwnerTransition {
                 return Ok(());
             }
             CreateProgress::Activated { facts, .. }
-                if matches!(pending, PendingCreate::Activating(_)) =>
+                if matches!(pending, PendingCreate::Activating { .. }) =>
             {
                 self.cell_move(SessionCellEvent::CreateAdmitted)?;
                 let Some(run) = self.next.cell.run_generation() else {
@@ -139,7 +160,7 @@ impl OwnerTransition {
                 CreateOutcome::Adopted(run)
             }
             CreateProgress::AlreadyOwned { .. }
-                if matches!(pending, PendingCreate::Adopting(_)) =>
+                if matches!(pending, PendingCreate::Adopting { .. }) =>
             {
                 CreateOutcome::SessionIdInUse
             }

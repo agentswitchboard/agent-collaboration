@@ -13,7 +13,9 @@ use tokio::sync::watch;
 
 use crate::{MessageSystemObservation, MessageSystemReason, MessageSystemStatus, State};
 
+pub use switchboard_central_link::central_call_lane::RegisteredWorkLink;
 pub use switchboard_central_link::central_call_lane::{CallEnding, CallNotReached};
+pub use switchboard_central_link::lease_source::WorkLinkEnrollment;
 
 /// The five ways a Central work call can end.
 pub enum CentralWorkOutcome<Reply> {
@@ -126,6 +128,7 @@ pub(crate) struct WorkCallContext {
     pub(crate) supervisor: State,
     pub(crate) lane: Option<CentralCallHandle>,
     pub(crate) stored_ending: Option<EnrollmentEnd>,
+    pub(crate) ended_enrollment: Option<WorkLinkEnrollment>,
 }
 
 /// Submits one of the nine Mac work RPCs through the current registered link.
@@ -136,6 +139,11 @@ pub struct CentralWorkPort {
 }
 
 impl CentralWorkPort {
+    /// Enrollment identified by the owning enrollment store's terminal observation.
+    #[must_use]
+    pub fn ended_enrollment(&self) -> Option<WorkLinkEnrollment> {
+        self.context.borrow().ended_enrollment.clone()
+    }
     pub(crate) fn new(
         context: watch::Receiver<WorkCallContext>,
         link: watch::Receiver<LinkStatus>,
@@ -154,15 +162,87 @@ impl CentralWorkPort {
         request: Rpc::Request,
         deadline: ClockInstant,
     ) -> CentralWorkOutcome<Rpc::Reply> {
+        self.submit::<Rpc>(target, request, deadline, None).await
+    }
+
+    /// Samples the admission gate used by Central work, independently of
+    /// the operator status publication.
+    pub fn registered_link(&self) -> Result<RegisteredWorkLink, CentralWorkRefusal> {
+        let context = self.context.borrow();
+        let link = self.link.borrow();
+        context
+            .lane
+            .as_ref()
+            .ok_or(CallAdmissionRefusal::Unavailable)
+            .and_then(CentralCallHandle::registered_work_link)
+            .map_err(|gate| CentralWorkRefusal::project(&context, &link, gate))
+    }
+
+    pub fn request_retirement(&self, link: &RegisteredWorkLink) {
+        if let Some(lane) = &self.context.borrow().lane {
+            lane.request_retirement(link);
+        }
+    }
+
+    /// Wait for a new work attempt, or an authoritative loss of enrollment.
+    pub async fn next_registered_link(
+        &self,
+        previous: Option<&RegisteredWorkLink>,
+    ) -> Option<Result<RegisteredWorkLink, CentralWorkRefusal>> {
+        let mut status = self.link.clone();
+        let mut context = self.context.clone();
+        loop {
+            match self.registered_link() {
+                Ok(link) if previous != Some(&link) => return Some(Ok(link)),
+                Err(refusal)
+                    if matches!(
+                        refusal.status,
+                        CentralWorkRefusalStatus::EnrollmentEnded
+                            | CentralWorkRefusalStatus::EnrollmentMismatch
+                            | CentralWorkRefusalStatus::Stopped
+                    ) =>
+                {
+                    return Some(Err(refusal));
+                }
+                _ => {}
+            }
+            tokio::select! {
+                changed = status.changed() => changed.ok()?,
+                changed = context.changed() => changed.ok()?,
+            }
+        }
+    }
+
+    pub async fn call_on<Rpc: MacWorkRpc>(
+        &self,
+        link: &RegisteredWorkLink,
+        target: Rpc::Target,
+        request: Rpc::Request,
+        deadline: ClockInstant,
+    ) -> CentralWorkOutcome<Rpc::Reply> {
+        self.submit::<Rpc>(target, request, deadline, Some(link))
+            .await
+    }
+
+    async fn submit<Rpc: MacWorkRpc>(
+        &self,
+        target: Rpc::Target,
+        request: Rpc::Request,
+        deadline: ClockInstant,
+        expected_link: Option<&RegisteredWorkLink>,
+    ) -> CentralWorkOutcome<Rpc::Reply> {
         let call = Rpc::work_request(target, request);
         let receipt = {
             // These borrows pin the supervisor generation and its live link
             // observation across the synchronous admission decision.
             let context = self.context.borrow();
             let link = self.link.borrow();
-            let submission = match &context.lane {
-                Some(lane) => lane.submit(call, deadline),
-                None => CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::Unavailable),
+            let submission = match (&context.lane, expected_link) {
+                (Some(lane), Some(expected)) => lane.submit_on(expected, call, deadline),
+                (Some(lane), None) => lane.submit(call, deadline),
+                (None, _) => {
+                    CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::Unavailable)
+                }
             };
             match submission {
                 CentralCallSubmission::Accepted(receipt) => receipt,

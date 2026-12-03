@@ -18,6 +18,9 @@ use collaboration_central_conformance::{
 use collaboration_central_tokio::test_support::start_session_link_fixture;
 use reqwest_websocket::RequestBuilderExt;
 
+#[path = "session_socket_fence.rs"]
+mod socket_fence;
+
 const STAGES: [SessionLifecycleStage; 3] = [
     SessionLifecycleStage::Register,
     SessionLifecycleStage::End,

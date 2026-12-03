@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT collaboration_id\nFROM workspace_shared_threads\nWHERE host_workspace_id = ?1 AND thread_id = ?2 AND invited_workspace_id = ?3\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "collaboration_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_shared_threads",
+            "name": "collaboration_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "71782050292bd240206acf78d095ce2f3b56eb0b37e49a3954774134c055a0e2"
+}

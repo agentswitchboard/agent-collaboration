@@ -44,6 +44,7 @@ impl OwnerOpenings {
             if !self.wire.activate_opening_route(route) {
                 return Err(ActivationRefusal::RouteUnavailable);
             }
+            drop(session.provisional_permission.take());
             session.register_in_folder_opening(&self.wire, route);
             let stream = OwnerStreamTarget::for_opening_route(
                 route,

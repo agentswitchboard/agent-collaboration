@@ -70,6 +70,13 @@ impl RealCentralFixture {
         self.signin.client()
     }
 
+    pub(super) fn script_relay_fault(
+        &self,
+        fault: central_person_link_client::test_support::fixture_signin::ApprovalRelayFault,
+    ) {
+        self.signin.relay.script_once(fault);
+    }
+
     pub(super) async fn close(self) {
         self.signin.close().await;
         self.central.close().await.unwrap();

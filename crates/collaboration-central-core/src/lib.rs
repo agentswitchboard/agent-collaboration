@@ -35,8 +35,8 @@ pub use typed_link_application::{
 pub use typed_link_application::{FixtureApprovalAnswer, FixtureApprovalDecision};
 pub use typed_link_dispatch::{
     DispatchedCentralCall, MacCallResult, TYPED_LINK_CALL_TIMEOUT, TargetCheckedCentralCall,
-    dispatch_fallible_central_call, dispatch_fallible_correlated_central_call,
-    dispatch_registered_central_call, finish_mac_call,
+    TypedCentralCallDispatch, dispatch_fallible_central_call,
+    dispatch_fallible_correlated_central_call, dispatch_registered_central_call, finish_mac_call,
 };
 #[cfg(feature = "test-support")]
 mod machine_login_test_control;
@@ -45,6 +45,15 @@ pub use machine_connection_admission::{
 };
 mod workspace_caller;
 pub use workspace_caller::WorkspaceCaller;
+mod workspace_collaboration_checkpoints;
+mod workspace_collaboration_requests;
+mod workspace_collaboration_store;
+#[cfg(feature = "test-support")]
+pub const LIST_SHARED_THREADS_BY_INVITED_SQL: &str =
+    workspace_collaboration_store::LIST_SHARED_THREADS_BY_INVITED_SQL;
+#[cfg(feature = "test-support")]
+pub const LIST_SHARED_THREADS_BY_INVITED_AFTER_SQL: &str =
+    workspace_collaboration_store::LIST_SHARED_THREADS_BY_INVITED_AFTER_SQL;
 mod workspace_runtime;
 #[cfg(feature = "test-support")]
 pub use machine_login_test_control::{MachineLoginControl, machine_login_control};

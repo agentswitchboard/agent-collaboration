@@ -25,15 +25,20 @@ pub type MacCallResult<R> = Result<
 
 /// A correlated answer and any run binding authorized for the originating socket.
 pub struct DispatchedCentralCall {
-    pub result: TypedCallResult<CentralCallReply>,
+    pub result: Box<TypedCallResult<CentralCallReply>>,
     pub registered_run: Option<RouterRunId>,
     pub completion: Option<LinkCallCompletion>,
+}
+
+pub enum TypedCentralCallDispatch {
+    Reply(DispatchedCentralCall),
+    RetiredCarrier,
 }
 
 impl DispatchedCentralCall {
     fn refused(reason: LinkCallRefusal) -> Self {
         Self {
-            result: TypedCallResult::Refused { reason },
+            result: Box::new(TypedCallResult::Refused { reason }),
             registered_run: None,
             completion: None,
         }
@@ -284,7 +289,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         attachment: &MachineConnectionAttachment,
         request: Option<CentralCall>,
         carrier: TypedCallCarrier,
-    ) -> Result<DispatchedCentralCall, StoreFailure> {
+        current_socket: impl FnOnce() -> bool,
+    ) -> Result<TypedCentralCallDispatch, StoreFailure> {
         let authority = match &carrier {
             TypedCallCarrier::Session => self.restore_machine_link_request(attachment).await?,
             TypedCallCarrier::Approval { .. } => {
@@ -297,17 +303,24 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let machine = match authority {
             MachineLinkRequestAuthority::Admitted(machine) => machine,
             MachineLinkRequestAuthority::Refused(cause) => {
-                return Ok(DispatchedCentralCall::refused(
-                    LinkCallRefusal::AuthorityLapsed { cause },
+                return Ok(TypedCentralCallDispatch::Reply(
+                    DispatchedCentralCall::refused(LinkCallRefusal::AuthorityLapsed { cause }),
                 ));
             }
             MachineLinkRequestAuthority::TemporarilyUnavailable => {
                 return Err(StoreFailure::Unavailable);
             }
         };
+        if matches!(request, Some(CentralCall::WorkspaceCollaboration(_))) {
+            return Ok(TypedCentralCallDispatch::Reply(
+                DispatchedCentralCall::refused(LinkCallRefusal::NotPermitted),
+            ));
+        }
         let (Some(dispatcher), Some(request)) = (self.link_call_dispatcher.as_deref(), request)
         else {
-            return Ok(DispatchedCentralCall::refused(LinkCallRefusal::UnknownCall));
+            return Ok(TypedCentralCallDispatch::Reply(
+                DispatchedCentralCall::refused(LinkCallRefusal::UnknownCall),
+            ));
         };
         let requested_run = match &request {
             CentralCall::RegisterRun(envelope)
@@ -350,18 +363,25 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 | CentralCall::DecideApprovalAsSession(_)
                 | CentralCall::PassOnApproval(_)
         );
-        let apply_turn = if matches!(
+        let session_mutation = matches!(
             &request,
-            CentralCall::EndFleetSession(_)
-                | CentralCall::ListApprovalsForSession(_)
-                | CentralCall::ReadApprovalForSession(_)
-                | CentralCall::DecideApprovalAsSession(_)
-                | CentralCall::PassOnApproval(_)
-        ) {
+            CentralCall::RegisterFleetSession(_) | CentralCall::EndFleetSession(_)
+        );
+        let apply_turn = if session_mutation
+            || matches!(
+                &request,
+                CentralCall::ListApprovalsForSession(_)
+                    | CentralCall::ReadApprovalForSession(_)
+                    | CentralCall::DecideApprovalAsSession(_)
+                    | CentralCall::PassOnApproval(_)
+            ) {
             Some(self.execution.take_central_turn_for_admission().await)
         } else {
             None
         };
+        if session_mutation && !current_socket() {
+            return Ok(TypedCentralCallDispatch::RetiredCarrier);
+        }
         let CentralCallWork {
             result,
             committed_delivery,
@@ -397,11 +417,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .reached_central(fleet_runtime::PausePoint::MacEndingRegistrationRecoveryScheduled)
                 .await;
         }
-        Ok(DispatchedCentralCall {
-            result,
+        Ok(TypedCentralCallDispatch::Reply(DispatchedCentralCall {
+            result: Box::new(result),
             registered_run,
             completion,
-        })
+        }))
     }
 }
 

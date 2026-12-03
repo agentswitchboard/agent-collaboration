@@ -12,6 +12,8 @@ use workspace_package_tree_policy::{
     SERVICE_SUPPORT_PACKAGES, check_package_targets, check_package_tree, check_package_tree_output,
 };
 
+use super::session_owner_layers::{SESSION_EVENTS, SESSION_REGISTRATION, SESSION_STORE};
+
 #[path = "link_reachability.rs"]
 mod link_reachability;
 
@@ -80,21 +82,6 @@ pub(super) const HARNESS_SHARED_MECHANICS: (&str, &[&str]) = (
     &[HARNESS_CONTRACTS.0, "state-machine-core"],
 );
 const HARNESS_LAYERS: [(&str, &[&str]); 2] = [HARNESS_CONTRACTS, HARNESS_SHARED_MECHANICS];
-pub(super) const SESSION_STORE: (&str, &[&str]) = (
-    "switchboard-session-store",
-    &["collaboration-protocol", "sqlite-storage-maintenance"],
-);
-pub(super) const SESSION_EVENTS: (&str, &[&str]) = (
-    "switchboard-session-events",
-    &[
-        "collaboration-contracts",
-        "collaboration-protocol",
-        "message-board",
-        "router-clock",
-        "session-event-model",
-        "switchboard-session-store",
-    ],
-);
 pub(super) const TIMER_CRATES: [(&str, &[&str]); 3] = [
     (
         FLEET_WAKES,

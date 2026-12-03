@@ -32,6 +32,7 @@ const responseSchema = z.strictObject({
 export const registeredSchema = z.strictObject({
   result: z.literal("registered"),
   centralSessionId: z.uuidv7(),
+  address: z.strictObject({ machineId: z.uuidv7(), sessionId: z.string().min(1) }),
   secret: z.string(),
 });
 

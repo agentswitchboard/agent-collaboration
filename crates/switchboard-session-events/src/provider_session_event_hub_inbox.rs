@@ -430,7 +430,10 @@ impl SessionHistory {
         Ok(())
     }
 
-    fn reset_owner_history(&mut self, replace_history: bool) -> Result<(), HubPublicationRefusal> {
+    pub(super) fn reset_owner_history(
+        &mut self,
+        replace_history: bool,
+    ) -> Result<(), HubPublicationRefusal> {
         let replay_epoch = self
             .replay_epoch
             .checked_add(1)

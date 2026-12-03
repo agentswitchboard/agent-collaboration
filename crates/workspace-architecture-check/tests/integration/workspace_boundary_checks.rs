@@ -111,6 +111,7 @@ pub(in super::super) fn check_boundaries(
     check_closed_workspace_edges(graph, DIRECTORY_LAYER.0, DIRECTORY_LAYER.1)?;
     check_closed_workspace_edges(graph, SESSION_STORE.0, SESSION_STORE.1)?;
     check_closed_workspace_edges(graph, SESSION_EVENTS.0, SESSION_EVENTS.1)?;
+    check_closed_workspace_edges(graph, SESSION_REGISTRATION.0, SESSION_REGISTRATION.1)?;
     check_harness_layers(graph)?;
     check_job_reachability(
         graph,
@@ -227,7 +228,7 @@ pub(in super::super) fn check_declared_session_owner_edges(
         .iter()
         .filter(|package| metadata.workspace_members.contains(&package.id))
         .collect();
-    for (owner, allowed) in [SESSION_STORE, SESSION_EVENTS]
+    for (owner, allowed) in [SESSION_STORE, SESSION_EVENTS, SESSION_REGISTRATION]
         .into_iter()
         .chain(HARNESS_LAYERS)
     {

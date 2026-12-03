@@ -13,6 +13,7 @@ import {
   enrollmentId,
   fixtureTime,
   idleEndTime,
+  machineId,
   measuredRows,
   refusedStoreCommand,
   register,
@@ -106,6 +107,7 @@ test("Workerd settles a session of an idle-ended enrollment at the stored time a
   assert.deepEqual((await command(object, end, afterClockRollback)).reply, {
     result: "alreadySettled",
     ...machineRevoked,
+    address: { machineId, sessionId: "idle" },
   });
   assert.deepEqual(
     (await command(object, registerCommand("idle", 101, 2), afterClockRollback)).reply,

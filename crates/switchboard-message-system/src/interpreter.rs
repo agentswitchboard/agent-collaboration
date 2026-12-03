@@ -25,7 +25,7 @@ use crate::{
     StopBudgets, StopTarget, Supervisor, UnitPiece,
 };
 use crate::{
-    central_work_port::{CentralWorkPort, WorkCallContext},
+    central_work_port::{CentralWorkPort, WorkCallContext, WorkLinkEnrollment},
     message_front::{ForwardingMessageFront, FrontPublication},
     message_unit::{MessageUnit, MessageUnitBuildError, OwnedLinkTask, UnitBuildInputs},
     stop_part::stop_part,
@@ -42,6 +42,12 @@ impl MessageRoots {
     #[must_use]
     pub fn new(state: PathBuf, secrets: PathBuf) -> Self {
         Self { state, secrets }
+    }
+
+    /// The Router key seals both enrollment credentials and session bindings.
+    #[must_use]
+    pub fn secrets_root(&self) -> &std::path::Path {
+        &self.secrets
     }
 }
 
@@ -117,6 +123,7 @@ impl Interpreter {
             supervisor: initial.clone(),
             lane: None,
             stored_ending: None,
+            ended_enrollment: None,
         });
         let central_calls = CentralWorkPort::new(work_updates, link_status.clone());
         let interpreter = Self {
@@ -351,6 +358,13 @@ impl Interpreter {
             supervisor: state.clone(),
             lane,
             stored_ending: self.stored_ending.as_ref().map(|(_, cause)| *cause),
+            ended_enrollment: self.stored_ending.as_ref().and_then(|(key, _)| {
+                Some(WorkLinkEnrollment {
+                    machine_id: key.machine_id.clone(),
+                    organization_id: key.organization_id.to_string().try_into().ok()?,
+                    enrollment_id: key.enrollment_id.to_string().try_into().ok()?,
+                })
+            }),
         });
     }
 

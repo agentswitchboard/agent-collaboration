@@ -7,6 +7,8 @@ use state_machine_core::{
     EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition, TransitionError,
 };
 
+use crate::lease_source::WorkLinkEnrollment;
+
 /// The end observed by the connection that owned an accepted call.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CallEnding {
@@ -179,7 +181,10 @@ impl StateMachine for CallPolicy {
 pub enum CallGate {
     #[default]
     Unavailable,
-    Open(ConnectionAttempt),
+    Open {
+        connection: ConnectionAttempt,
+        enrollment: Option<WorkLinkEnrollment>,
+    },
     EnrollmentEnded,
 }
 
@@ -187,7 +192,7 @@ impl StateTag for CallGate {
     fn state_tag(&self) -> &'static str {
         match self {
             Self::Unavailable => "unavailable",
-            Self::Open(_) => "open",
+            Self::Open { .. } => "open",
             Self::EnrollmentEnded => "enrollment_ended",
         }
     }
@@ -199,7 +204,10 @@ impl StateTag for CallGate {
 
 #[derive(Clone)]
 pub enum CallGateEvent {
-    Registered(ConnectionAttempt),
+    Registered {
+        connection: ConnectionAttempt,
+        enrollment: Option<WorkLinkEnrollment>,
+    },
     Withdraw(ConnectionAttempt),
     EndEnrollment,
     NewBinding,
@@ -208,7 +216,7 @@ pub enum CallGateEvent {
 impl EventTag for CallGateEvent {
     fn event_tag(&self) -> &'static str {
         match self {
-            Self::Registered(_) => "registered",
+            Self::Registered { .. } => "registered",
             Self::Withdraw(_) => "withdraw",
             Self::EndEnrollment => "end_enrollment",
             Self::NewBinding => "new_binding",
@@ -229,17 +237,26 @@ impl StateMachine for CallGatePolicy {
         use CallGateEvent as Event;
 
         let next = match (state, event) {
-            (Gate::Unavailable, Event::Registered(attempt)) => Gate::Open(attempt),
-            (Gate::Open(current), Event::Withdraw(attempt)) if current == &attempt => {
+            (
+                Gate::Unavailable,
+                Event::Registered {
+                    connection,
+                    enrollment,
+                },
+            ) => Gate::Open {
+                connection,
+                enrollment,
+            },
+            (Gate::Open { connection, .. }, Event::Withdraw(attempt)) if connection == &attempt => {
                 Gate::Unavailable
             }
-            (Gate::Unavailable | Gate::Open(_), Event::EndEnrollment) => Gate::EnrollmentEnded,
+            (Gate::Unavailable | Gate::Open { .. }, Event::EndEnrollment) => Gate::EnrollmentEnded,
             (Gate::EnrollmentEnded, Event::NewBinding) => Gate::Unavailable,
-            (Gate::Unavailable | Gate::Open(_) | Gate::EnrollmentEnded, Event::Withdraw(_)) => {
+            (Gate::Unavailable | Gate::Open { .. } | Gate::EnrollmentEnded, Event::Withdraw(_)) => {
                 return Err(TransitionError::Stale);
             }
-            (Gate::Open(_) | Gate::EnrollmentEnded, Event::Registered(_))
-            | (Gate::Unavailable | Gate::Open(_), Event::NewBinding)
+            (Gate::Open { .. } | Gate::EnrollmentEnded, Event::Registered { .. })
+            | (Gate::Unavailable | Gate::Open { .. }, Event::NewBinding)
             | (Gate::EnrollmentEnded, Event::EndEnrollment) => {
                 return Err(TransitionError::Domain(CallPhaseRefusal::WrongPhase));
             }

@@ -248,6 +248,9 @@ fn t7_unloaded_run_on_lost_connection_can_restore_only_after_new_epoch() {
     ));
 }
 
+#[path = "owner_registration_deadline_test.rs"]
+mod registration_deadline_tests;
+
 #[test]
 fn t1_create_is_not_live_until_the_adopted_opening_activates() {
     let mut state = fresh();

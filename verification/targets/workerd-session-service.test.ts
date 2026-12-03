@@ -42,6 +42,7 @@ after(async () => {
 
 test("Workerd registers an address once, rotates only an unused secret, and ends it once", async () => {
   const object = "session-register";
+  const address = { machineId, sessionId: "agent-a" };
   await command(object, { kind: "seed", unrelatedSessions: 0 });
   assert.deepEqual(
     (await command(object, endCommand({ kind: "address", agentSessionId: "never-seen" }))).reply,
@@ -52,6 +53,7 @@ test("Workerd registers an address once, rotates only an unused secret, and ends
   assert.deepEqual(first, {
     result: "registered",
     centralSessionId: sessionId(100),
+    address,
     secret: fixtureSecret(1),
   });
   assert.deepEqual((await command(object, registerCommand("agent-a", 101, 2))).reply, {
@@ -62,6 +64,7 @@ test("Workerd registers an address once, rotates only an unused secret, and ends
   assert.deepEqual(await register(object, recovery, { now: fixtureTime + 1 }), {
     result: "registered",
     centralSessionId: sessionId(100),
+    address,
     secret: fixtureSecret(3),
   });
   const authenticate = (secret: string): Promise<SessionResponse> =>
@@ -82,11 +85,13 @@ test("Workerd registers an address once, rotates only an unused secret, and ends
   assert.deepEqual((await command(object, byAddress, { now: fixtureTime + 2 })).reply, {
     result: "settled",
     ...settled,
+    address,
   });
   const byId = endCommand({ kind: "centralId", sessionId: first.centralSessionId });
   assert.deepEqual((await command(object, byId, { now: fixtureTime + 9 })).reply, {
     result: "alreadySettled",
     ...settled,
+    address,
   });
   assert.deepEqual((await command(object, registerCommand("agent-a", 104, 5))).reply, {
     result: "addressEnded",

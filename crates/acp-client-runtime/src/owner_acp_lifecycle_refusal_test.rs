@@ -109,6 +109,7 @@ async fn an_empty_bound_opening_on_a_stopped_writer_offers_only_stop_owner() {
             OpenRequest::Create {
                 owner,
                 attempt: CreateAttempt(Uuid::now_v7()),
+                registration: switchboard_harness_contracts::CreateRegistration::Standalone,
                 setup: OpenSetup {
                     cwd: std::path::PathBuf::from("/"),
                     work_roots: Default::default(),

@@ -26,7 +26,7 @@ pub mod test_support;
 
 pub use central_work_port::{
     CallEnding, CallNotReached, CentralWorkNextMove, CentralWorkOutcome, CentralWorkPort,
-    CentralWorkRefusal, CentralWorkRefusalStatus,
+    CentralWorkRefusal, CentralWorkRefusalStatus, RegisteredWorkLink, WorkLinkEnrollment,
 };
 pub use interpreter::{CloseReport, MessageRoots};
 pub use machine::{ObservationPhase, State, Supervisor, SupervisorError};

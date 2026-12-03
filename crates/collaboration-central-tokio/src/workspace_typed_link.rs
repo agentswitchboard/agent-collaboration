@@ -7,7 +7,7 @@ use central_link_protocol::{
     encode_central_egress,
 };
 use collaboration_central_core::{
-    TypedCallCarrier, ValidatedMachineConnection, is_approval_holder_call,
+    TypedCallCarrier, TypedCentralCallDispatch, ValidatedMachineConnection, is_approval_holder_call,
 };
 use std::{
     future::{Future, poll_fn},
@@ -45,10 +45,13 @@ pub(super) async fn reply_to_typed_call(
         (TypedCallCarrier::Session, None)
     };
     let dispatched = match runtime
-        .dispatch_typed_central_call(connection.attachment_ref(), request, carrier)
+        .dispatch_typed_central_call(connection.attachment_ref(), request, carrier, || {
+            !writes.replaced.is_cancelled() && !writes.stop.is_cancelled()
+        })
         .await
     {
-        Ok(dispatched) => dispatched,
+        Ok(TypedCentralCallDispatch::Reply(dispatched)) => dispatched,
+        Ok(TypedCentralCallDispatch::RetiredCarrier) => return false,
         Err(_) => {
             writes
                 .close(socket, close_code::ERROR, "central unavailable")
@@ -99,7 +102,7 @@ pub(super) async fn reply_to_fixture_probe(
                 socket,
                 writes,
                 correlation_id,
-                TypedCallResult::Refused { reason },
+                Box::new(TypedCallResult::Refused { reason }),
             )
             .await
         }
@@ -116,15 +119,15 @@ async fn send_central_call_result(
     socket: &mut WebSocket,
     writes: &LinkWrites<'_>,
     correlation_id: CorrelationId,
-    result: TypedCallResult<central_link_protocol::CentralCallReply>,
+    result: Box<TypedCallResult<central_link_protocol::CentralCallReply>>,
 ) -> bool {
-    let lapsed = match &result {
+    let lapsed = match result.as_ref() {
         TypedCallResult::Refused { reason } => reason.authority_close(),
         TypedCallResult::Answered { .. } => None,
     };
     let reply = LinkFrame::Data(DataFrame::CentralCallReply {
         correlation_id,
-        result: Box::new(result),
+        result,
     });
     if let Some(cause) = lapsed {
         writes

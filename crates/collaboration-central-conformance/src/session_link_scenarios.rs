@@ -16,7 +16,7 @@ use fleet_identity_protocol::{
 use fleet_rpc::Envelope;
 use futures_util::SinkExt;
 use reqwest_websocket::{Message, WebSocket};
-use workspace_ids::CentralSessionId;
+use workspace_ids::{CentralSessionId, SessionRef};
 
 const CORRELATION: &str = "019f0000-0000-7000-8000-000000005301";
 const AGENT_SESSION: &str = "typed-session-test";
@@ -104,7 +104,8 @@ pub async fn register_end_and_ended_since(
     socket: &mut WebSocket,
     organization: &OrganizationId,
 ) -> Result<String> {
-    let (session_id, _) = register_session(socket, organization, AGENT_SESSION).await?;
+    let (session_id, registered_address, _) =
+        register_session_with_address(socket, organization, AGENT_SESSION).await?;
     let again =
         call::<RegisterFleetSessionRpc>(socket, organization, register(AGENT_SESSION)?).await?;
     if answer::<RegisterFleetSessionRpc>(again, organization)?
@@ -116,6 +117,7 @@ pub async fn register_end_and_ended_since(
         call::<EndFleetSessionRpc>(socket, organization, end_address(AGENT_SESSION)?).await?;
     let EndFleetSessionReply::Settled {
         central_session_id,
+        address,
         settlement:
             SessionSettlement::Ended {
                 cause: EndedSessionCause::EndedForGood {},
@@ -125,14 +127,17 @@ pub async fn register_end_and_ended_since(
     else {
         return Err("End did not settle the registered session with its cause".into());
     };
-    if central_session_id != session_id {
+    if central_session_id != session_id || address != registered_address {
         return Err("End by address settled another session".into());
     }
     let repeat = call::<EndFleetSessionRpc>(socket, organization, end(session_id.clone())).await?;
     if !matches!(
         answer::<EndFleetSessionRpc>(repeat, organization)?,
-        EndFleetSessionReply::AlreadySettled { settlement: SessionSettlement::Ended { time: ref again, .. }, .. }
-            if again == &time
+        EndFleetSessionReply::AlreadySettled {
+            central_session_id,
+            address,
+            settlement: SessionSettlement::Ended { time: ref again, .. },
+        } if again == &time && central_session_id == session_id && address == registered_address
     ) {
         return Err("a repeated End did not return the stored settlement".into());
     }
@@ -221,16 +226,30 @@ pub async fn register_session(
     organization: &OrganizationId,
     agent_session: &str,
 ) -> Result<(CentralSessionId, SessionSecret)> {
+    let (session, _, secret) =
+        register_session_with_address(socket, organization, agent_session).await?;
+    Ok((session, secret))
+}
+
+async fn register_session_with_address(
+    socket: &mut WebSocket,
+    organization: &OrganizationId,
+    agent_session: &str,
+) -> Result<(CentralSessionId, SessionRef, SessionSecret)> {
     let registered =
         call::<RegisterFleetSessionRpc>(socket, organization, register(agent_session)?).await?;
     let RegisterFleetSessionReply::Registered {
         central_session_id,
+        address,
         secret,
     } = answer::<RegisterFleetSessionRpc>(registered, organization)?
     else {
         return Err("Register did not register the session".into());
     };
-    Ok((central_session_id, secret))
+    if address.session_id.as_str() != agent_session {
+        return Err("Register answered with another agent session".into());
+    }
+    Ok((central_session_id, address, secret))
 }
 
 pub async fn refuse_wrong_session_target(

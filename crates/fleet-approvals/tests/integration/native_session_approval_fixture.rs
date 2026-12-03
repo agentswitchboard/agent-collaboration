@@ -272,11 +272,14 @@ async fn register_session(
         .unwrap();
     let SessionCallOutcome::Answered(RegisterFleetSessionReply::Registered {
         central_session_id,
+        address,
         secret,
     }) = registered
     else {
         panic!("expected a new registration, got {registered:?}");
     };
+    assert_eq!(address.machine_id, *machine.machine_id());
+    assert_eq!(address.session_id.as_str(), agent_session_id);
     (
         central_session_id,
         PresentedSessionSecret::Secret { secret },

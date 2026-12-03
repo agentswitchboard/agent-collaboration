@@ -8,9 +8,11 @@ use fleet_identity_protocol::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use workspace_ids::SessionRef;
 
 const SESSION: &str = "019a3dce-2000-7000-8000-000000000001";
 const WORKSPACE: &str = "019a3dce-2000-7000-8000-000000000002";
+const MACHINE: &str = "019a3dce-2000-7000-8000-000000000003";
 const SECRET: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const TIME: &str = "2026-11-22T20:01:02.003Z";
 const AGENT_SESSION: &str = "harness/thread";
@@ -142,7 +144,7 @@ fn register_replies_have_every_creator_admission_and_final_case() {
     ];
     let mut cases = vec![
         (
-            json!({"result":"registered","centralSessionId":SESSION,"secret":SECRET}),
+            json!({"result":"registered","centralSessionId":SESSION,"address":address(),"secret":SECRET}),
             "registered".to_owned(),
         ),
         (
@@ -168,9 +170,11 @@ fn register_replies_have_every_creator_admission_and_final_case() {
         let actual = match assert_case(wire) {
             RegisterFleetSessionReply::Registered {
                 central_session_id,
+                address,
                 secret,
             } => {
                 assert_eq!(central_session_id.as_str(), SESSION);
+                assert_address(&address);
                 assert_eq!(secret.expose_secret(), SECRET);
                 "registered".to_owned()
             }
@@ -233,11 +237,11 @@ fn end_requests_by_central_id_or_address_and_all_three_replies_are_closed() {
 
     for (wire, tag) in [
         (
-            json!({"result":"settled","centralSessionId":SESSION,"settlement":settlement("givenUp")}),
+            json!({"result":"settled","centralSessionId":SESSION,"address":address(),"settlement":settlement("givenUp")}),
             "settled",
         ),
         (
-            json!({"result":"alreadySettled","centralSessionId":SESSION,"settlement":settlement("revoked")}),
+            json!({"result":"alreadySettled","centralSessionId":SESSION,"address":address(),"settlement":settlement("revoked")}),
             "alreadySettled",
         ),
         (json!({"result":"noSuchSession"}), "noSuchSession"),
@@ -245,17 +249,21 @@ fn end_requests_by_central_id_or_address_and_all_three_replies_are_closed() {
         let actual = match assert_case(wire) {
             EndFleetSessionReply::Settled {
                 central_session_id,
+                address,
                 settlement,
             } => {
                 assert_eq!(central_session_id.as_str(), SESSION);
+                assert_address(&address);
                 assert_eq!(settlement_cause(settlement), "givenUp");
                 "settled"
             }
             EndFleetSessionReply::AlreadySettled {
                 central_session_id,
+                address,
                 settlement,
             } => {
                 assert_eq!(central_session_id.as_str(), SESSION);
+                assert_address(&address);
                 assert_eq!(settlement_cause(settlement), "revoked");
                 "alreadySettled"
             }
@@ -325,6 +333,15 @@ fn settlement_cause(settlement: SessionSettlement) -> &'static str {
 
 fn settlement(cause: &str) -> Value {
     json!({"state":"ended","cause":{"kind":cause},"time":TIME})
+}
+
+fn address() -> Value {
+    json!({"machineId":MACHINE,"sessionId":AGENT_SESSION})
+}
+
+fn assert_address(address: &SessionRef) {
+    assert_eq!(address.machine_id.as_str(), MACHINE);
+    assert_eq!(address.session_id.as_str(), AGENT_SESSION);
 }
 
 fn assert_case<T: DeserializeOwned + Serialize>(wire: Value) -> T {

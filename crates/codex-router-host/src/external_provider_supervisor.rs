@@ -36,6 +36,7 @@ mod provider_owner_prompt;
 pub(crate) use provider_owner_prompt::{SessionQueuePlan, WarmRun};
 mod provider_prompt_contents;
 pub use provider_prompt_contents::{PromptBusyPolicy, ProviderPromptContentsRequest};
+mod central_registration_composition;
 mod provider_conversation_backend;
 mod provider_create_result;
 #[cfg(any(test, feature = "test-support"))]
@@ -115,6 +116,9 @@ struct SupervisorInner {
     bindings: HashMap<EndpointRef, Arc<RuntimeBinding>>,
     store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn router_clock::RuntimeClock>,
+    central_start_admission:
+        std::sync::OnceLock<switchboard_session_registration::ProviderSessionRegistration>,
+    central_registration_stop: CancellationToken,
     session_token_at_creation: Arc<dyn SessionTokenAtCreation>,
     live_operations: Arc<StdMutex<LiveOperations>>,
     operation_tasks: TaskTracker,
@@ -535,6 +539,8 @@ impl ExternalProviderSupervisor {
                 bindings: runtimes,
                 store,
                 clock,
+                central_start_admission: std::sync::OnceLock::new(),
+                central_registration_stop: CancellationToken::new(),
                 session_token_at_creation,
                 live_operations,
                 operation_tasks: TaskTracker::new(),
@@ -710,6 +716,7 @@ impl ExternalProviderSupervisor {
     }
 
     pub async fn shutdown(&self) -> Result<(), &'static str> {
+        self.inner.central_registration_stop.cancel();
         let _cancel_operation_cleanup = self.inner.operation_cleanup_cancel.clone().drop_guard();
         for binding in self.inner.bindings.values() {
             binding.retirement.cancel();

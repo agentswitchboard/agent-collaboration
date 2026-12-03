@@ -351,9 +351,12 @@ impl OwnerOpenings {
             OpenRequest::Create {
                 owner,
                 attempt,
+                registration,
                 setup,
                 requested,
-            } if owner == self.owner => self.open_create(attempt, setup, requested, reply, retired),
+            } if owner == self.owner => {
+                self.open_create(attempt, registration, setup, requested, reply, retired)
+            }
             OpenRequest::Restore {
                 owner,
                 run,

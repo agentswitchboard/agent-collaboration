@@ -2,10 +2,10 @@
 //! and `WorkspaceCollaborationView` JSON Schema `oneOf` phase/metadata parity checks.
 use super::{
     CanonicalWorkspacePair, CanonicalWorkspacePairParts, CollaborationCaller, CollaborationSide,
-    SharedThreadInvitationView, SharedThreadInvitationViewParts, WorkspaceCollaborationAnswer,
-    WorkspaceCollaborationCommand, WorkspaceCollaborationOperation, WorkspaceCollaborationRefusal,
-    WorkspaceCollaborationResult, WorkspaceCollaborationState, WorkspaceCollaborationView,
-    WorkspaceCollaborationViewParts,
+    SharedThreadCursor, SharedThreadInvitationView, SharedThreadInvitationViewParts,
+    WorkspaceCollaborationAnswer, WorkspaceCollaborationCommand, WorkspaceCollaborationOperation,
+    WorkspaceCollaborationRefusal, WorkspaceCollaborationResult, WorkspaceCollaborationState,
+    WorkspaceCollaborationView, WorkspaceCollaborationViewParts,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -142,6 +142,13 @@ fn wire_structs_and_tagged_enums_reject_positional_json_arrays_and_scalars() {
     assert_rejects::<SharedThreadInvitationView>(&[invite_array.clone(), json!(123)]);
     assert_rejects::<SharedThreadInvitationViewParts>(&[invite_array, json!(false)]);
 
+    assert_rejects::<SharedThreadCursor>(&[
+        json!([THREAD, WS_A, WS_B]),
+        json!(THREAD),
+        json!(42),
+        json!(null),
+    ]);
+
     assert_rejects::<CollaborationCaller>(&[
         json!(["person", PERSON_A]),
         json!([PERSON_A]),
@@ -170,6 +177,7 @@ fn wire_structs_and_tagged_enums_reject_positional_json_arrays_and_scalars() {
         json!(["personCallerRequired"]),
         json!(["requestIdReused"]),
         json!(["sameWorkspaceNotAllowed", WS_A]),
+        json!(["workspaceNotFound", WS_A]),
         json!("personCallerRequired"),
     ]);
 
