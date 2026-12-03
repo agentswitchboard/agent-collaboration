@@ -17,7 +17,7 @@ use fleet_runtime_ports::{
     stored_values::{json, string},
     workspace_decode_error::corrupt,
 };
-use workspace_model::{ActorIdentityId, Identity, RequestId, Timestamp};
+use workspace_model::{ActorIdentityId, RequestId, Timestamp};
 
 /// What the admin batch carries for one engine operation.
 pub(crate) struct EngineAdminPlan {
@@ -132,10 +132,9 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             return Err(StoreFailure::Unavailable);
         }
         let operation = command.operation_id.clone();
-        let identity = Identity::Person {
-            person_id: command.person_id.clone(),
-        };
-        let actor = self.access().prepare_identity(&identity, now).await?;
+        let actor = self
+            .plan_verified_person_actor(&command.person_id, now)
+            .await?;
         let cutoff = (now - chrono::Duration::hours(24)).to_rfc3339();
         let logged = self
             .execution

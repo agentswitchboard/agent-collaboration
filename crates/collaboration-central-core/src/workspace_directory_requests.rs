@@ -111,6 +111,9 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     match directory {
         DirectoryRequest::Show { workspace_id } => {
             let _central = runtime.execution.take_central_turn().await;
+            if let Err(reason) = runtime.authenticate_request_session(caller).await? {
+                return Ok(reply(m::WorkspaceResult::Refused(reason)));
+            }
             if let Err(refusal) = runtime
                 .access()
                 .admit_workspace(
@@ -136,6 +139,9 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
             limit,
         } => {
             let _central = runtime.execution.take_central_turn().await;
+            if let Err(reason) = runtime.authenticate_request_session(caller).await? {
+                return Ok(reply(m::WorkspaceResult::Refused(reason)));
+            }
             if let Err(refusal) = runtime
                 .access()
                 .admit_workspace(
@@ -202,6 +208,10 @@ async fn write<Host: CentralStore, Stores: WorkspaceStores>(
     // is checked after replay, so a retried archive replays its answer instead
     // of being refused.
     let _turn = runtime.execution.take_central_turn().await;
+    let authenticated_actor = match runtime.authenticate_request_session(caller).await? {
+        Ok(actor) => actor,
+        Err(reason) => return Ok(reply(m::WorkspaceResult::Refused(reason))),
+    };
     if let Err(refusal) = runtime
         .access()
         .admit_workspace(
@@ -223,8 +233,10 @@ async fn write<Host: CentralStore, Stores: WorkspaceStores>(
         }
         _ => fleet_runtime::workspace_request_log::digest(&request.operation)?,
     };
-    let actor_plan = runtime.access().prepare_identity(&identity, now).await?;
-    let actor = actor_plan.actor;
+    let actor = match authenticated_actor {
+        Some(actor) => actor,
+        None => runtime.access().resolve_identity(&identity).await?,
+    };
     let logged = runtime
         .execution
         .statement_host()
@@ -235,7 +247,7 @@ async fn write<Host: CentralStore, Stores: WorkspaceStores>(
     if let Some(answer) = fleet_runtime::workspace_request_log::replay(&logged, &actor, &digest)? {
         return Ok(reply(answer));
     }
-    let mut statements = actor_plan.statements;
+    let mut statements = Vec::new();
     let directory_store = CentralWorkspaceDirectory::new(runtime.execution.statement_host());
     let answer = match directory {
         DirectoryRequest::Create { name } => {

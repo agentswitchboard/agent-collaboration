@@ -74,7 +74,7 @@ async fn a_respelled_target_cannot_take_a_second_slot_or_pass_the_decoder() {
         .unwrap();
     let mut tx = lent(&mut connection);
     let shown = S4aWakeService::in_transaction(&mut tx)
-        .execute(
+        .execute_fixture(
             &creator,
             operation(json!({"kind": "show", "wakeId": held})),
             &mut Context {
@@ -114,7 +114,7 @@ async fn a_late_write_that_fails_takes_the_earlier_wake_change_back_with_the_tra
     let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await.unwrap();
     let mut tx = lent(&mut transaction);
     let paused = S4aWakeService::in_transaction(&mut tx)
-        .execute(
+        .execute_fixture(
             &creator,
             operation(json!({"kind": "pause", "operationId": op_id(2), "wakeId": wake_id})),
             &mut Context {

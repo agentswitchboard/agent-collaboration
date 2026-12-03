@@ -69,7 +69,9 @@ async fn generic_create_defaults_description_and_shares_admin_name_uniqueness_an
     let actors_before = f
         .rows(
             A,
-            "SELECT * FROM access_actor_identities ORDER BY actor_identity_id",
+            collaboration_central_conformance::canonical_actor_readback!(
+                "SELECT * FROM canonical_actors ORDER BY actor_identity_id"
+            ),
             vec![],
         )
         .await?;
@@ -133,7 +135,9 @@ async fn generic_create_defaults_description_and_shares_admin_name_uniqueness_an
     assert!(
         f.rows(
             A,
-            "SELECT * FROM access_actor_identities ORDER BY actor_identity_id",
+            collaboration_central_conformance::canonical_actor_readback!(
+                "SELECT * FROM canonical_actors ORDER BY actor_identity_id"
+            ),
             vec![]
         )
         .await?
@@ -334,6 +338,11 @@ async fn concurrent_same_name_creates_keep_the_first_workspace_and_retain_the_se
     let first_id = "019f0000-0000-7000-8000-00000000d7d1";
     let second_id = "019f0000-0000-7000-8000-00000000d7d2";
     let runtime = f.runtime(A).await?;
+    assert!(
+        f.rows(A, "SELECT actor_id FROM actor_persons", vec![])
+            .await?
+            .is_empty()
+    );
     let mut held = runtime
         .runtime()
         .pause_points()
@@ -372,6 +381,10 @@ async fn concurrent_same_name_creates_keep_the_first_workspace_and_retain_the_se
         ]]
     );
     assert_eq!(f.rows(A,"SELECT (SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM signin_change_records WHERE kind='workspaceCreated')",vec![]).await?,vec![vec![number(2)?,number(1)?]]);
+    assert_eq!(
+        f.rows(A, "SELECT p.person_id, a.actor_kind, (SELECT COUNT(*) FROM runtime_request_log r WHERE r.caller = a.actor_id) FROM actor_persons p JOIN actor_identities a ON a.actor_id=p.actor_id", vec![]).await?,
+        vec![vec![text(signed::OWNER), text("person"), number(2)?]]
+    );
     assert_eq!(
         create(&f, &owner, second_id, "CONCURRENT NAME", "loser").await?,
         second,

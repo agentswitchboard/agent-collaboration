@@ -266,6 +266,7 @@ async fn real_machine_admission_allows_immediate_request_and_status_on_the_regis
     let status = journey
         .lane
         .request_status(RequestStatusCommand {
+            session_proof: None,
             connection: admitted.connection,
             send_before: ClockInstant::ZERO.after(Duration::from_secs(3)),
             correlation_id: status_correlation.clone(),

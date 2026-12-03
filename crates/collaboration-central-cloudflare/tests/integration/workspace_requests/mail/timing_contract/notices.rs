@@ -157,7 +157,7 @@ pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
         post_ids.push((workspace.clone(), item));
     }
     let r = f.host.central(&f.caller.organization_id).await;
-    let windows=r.statement_host().read(Statement{sql:"SELECT COUNT(*) FROM mail_notification_windows WHERE recipient_actor IN (SELECT actor_identity_id FROM access_actor_identities WHERE identity LIKE '%cadence-%')",args:vec![]}).await.unwrap();
+    let windows=r.statement_host().read(Statement{sql:collaboration_central_conformance::canonical_actor_readback!("SELECT COUNT(*) FROM mail_notification_windows WHERE recipient_actor IN (SELECT actor_identity_id FROM canonical_actors WHERE identity LIKE '%cadence-%')"),args:vec![]}).await.unwrap();
     assert_eq!(
         windows.rows,
         vec![vec![central_storage::SqlValue::Integer(
@@ -287,7 +287,9 @@ pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
         })
     );
     let read_policy = || Statement {
-        sql: "SELECT a.notice_cadence,w.due_at FROM access_actor_identities a JOIN mail_notification_windows w ON w.recipient_actor=a.actor_identity_id WHERE a.identity LIKE '%cadence-0%'",
+        sql: collaboration_central_conformance::canonical_actor_readback!(
+            "SELECT a.notice_cadence,w.due_at FROM canonical_actors a JOIN mail_notification_windows w ON w.recipient_actor=a.actor_identity_id WHERE a.identity LIKE '%cadence-0%'"
+        ),
         args: vec![],
     };
     let r = f.host.central(&f.caller.organization_id).await;

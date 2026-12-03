@@ -142,7 +142,9 @@ async fn a_fresh_send_refused_for_clock_does_not_create_its_sender_actor() {
     fixture.set_utc(out_of_range).await;
     let store = central.runtime().statement_host();
     let actor_facts = || Statement {
-        sql: "SELECT actor_identity_id,identity FROM access_actor_identities ORDER BY actor_identity_id",
+        sql: collaboration_central_conformance::canonical_actor_readback!(
+            "SELECT actor_identity_id,identity FROM canonical_actors ORDER BY actor_identity_id"
+        ),
         args: vec![],
     };
     let before = store.read(actor_facts()).await.unwrap();
@@ -200,7 +202,7 @@ async fn direct_mail_replays_expires_and_routes_to_both_machines() {
         .central(fixture.caller.organization_id())
         .await
         .unwrap();
-    let rows = runtime.runtime().statement_host().read(Statement { sql: "SELECT target_machine_id,sender,target_session,body,(SELECT identity FROM access_actor_identities WHERE actor_identity_id=json_extract(mail_messages.sender,'$.value')) FROM mail_messages WHERE message_id=?", args: vec![text(message_id)] }).await.unwrap();
+    let rows = runtime.runtime().statement_host().read(Statement { sql: collaboration_central_conformance::canonical_actor_readback!("SELECT target_machine_id,sender,target_session,body,(SELECT identity FROM canonical_actors WHERE actor_identity_id=json_extract(mail_messages.sender,'$.value')) FROM mail_messages WHERE message_id=?"), args: vec![text(message_id)] }).await.unwrap();
     let [row] = rows.rows.as_slice() else {
         panic!("expected one direct message: {:?}", rows.rows)
     };
@@ -479,7 +481,7 @@ async fn a_direct_send_cannot_store_a_receipt_mark_beyond_the_portable_clock() {
         .unwrap();
     let store = runtime.runtime().statement_host();
     let counts = || Statement {
-        sql: "SELECT (SELECT COUNT(*) FROM mail_messages),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM engine_due_entries),(SELECT COUNT(*) FROM access_actor_identities)",
+        sql: "SELECT (SELECT COUNT(*) FROM mail_messages),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM engine_due_entries),(SELECT COUNT(*) FROM actor_identities)",
         args: vec![],
     };
     let before = store.read(counts()).await.unwrap();

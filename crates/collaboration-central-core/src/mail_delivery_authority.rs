@@ -330,6 +330,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         message_id: &MessageId,
     ) -> Result<Result<MessageStatus, RefusalReason>, crate::ApplyingRequestFailure> {
         let _turn = self.execution.take_central_turn().await;
+        let authenticated_actor = match self.authenticate_request_session(caller).await? {
+            Ok(actor) => actor,
+            Err(reason) => return Ok(Err(reason)),
+        };
         if let Err(refusal) = self
             .access()
             .admit_workspace(
@@ -342,7 +346,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         {
             return crate::applying_request_failure::applying_refusal(refusal, Err);
         }
-        let Some(actor) = self.access().existing_caller_actor(caller.caller()).await? else {
+        let actor = match authenticated_actor {
+            Some(actor) => Some(actor),
+            None => self.access().existing_caller_actor(caller.caller()).await?,
+        };
+        let Some(actor) = actor else {
             return Ok(Ok(MessageStatus::NotFound {}));
         };
         let applied = self

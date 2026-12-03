@@ -180,7 +180,9 @@ async fn implementer_grants_serialize_and_leave_other_deliverable_untouched() {
     );
     let author = runtime
         .read(Statement {
-            sql: "SELECT identity FROM access_actor_identities WHERE actor_identity_id=?",
+            sql: collaboration_central_conformance::canonical_actor_readback!(
+                "SELECT identity FROM canonical_actors WHERE actor_identity_id=?"
+            ),
             args: vec![before.rows[0][3].clone()],
         })
         .await

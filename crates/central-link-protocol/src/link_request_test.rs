@@ -1,6 +1,31 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn session_proof_adds_exactly_its_reserved_bytes_without_changing_the_payload() {
+    let bare: LinkRequest = serde_json::from_value(wire(
+        json!({"kind":"createArea","name":"Équipe","description":"Shared work"}),
+        json!("01890f2e-7b4c-7cc0-98c4-000000000004"),
+    ))
+    .unwrap();
+    let proof = SessionRequestProof {
+        central_session_id: "01890f2e-7b4c-7cc0-98c4-000000000005".parse().unwrap(),
+        secret: SessionSecret::from_bytes(&[7; 32]),
+    };
+    let proved = bare.clone().with_session_proof(proof.clone());
+    let encoded_bare = serde_json::to_vec(&bare).unwrap();
+    let encoded_proved = serde_json::to_vec(&proved).unwrap();
+
+    assert_eq!(
+        encoded_proved.len() - encoded_bare.len(),
+        SessionRequestProof::JSON_MEMBER_BYTES
+    );
+    assert_eq!(bare.payload(), proved.payload());
+    let decoded: LinkRequest = serde_json::from_slice(&encoded_proved).unwrap();
+    assert_eq!(decoded.session_proof(), Some(&proof));
+    assert!(!format!("{decoded:?}").contains(proof.secret.expose_secret()));
+}
+
 fn wire(operation: serde_json::Value, request_id: serde_json::Value) -> serde_json::Value {
     json!({"correlationId":"01890f2e-7b4c-7cc0-98c4-000000000001", "caller":{"kind":"session","value":{"machineId":"01890f2e-7b4c-7cc0-98c4-000000000002","sessionId":"session-1"}},"payload":{"kind":"workspace","request":{"workspaceId":"01890f2e-7b4c-7cc0-98c4-000000000003","requestId":request_id,"operation":operation}}})
 }

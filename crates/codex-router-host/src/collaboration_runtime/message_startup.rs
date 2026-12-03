@@ -18,7 +18,7 @@ use switchboard_message_custody::{
         RecipientSessionDirectory, RecipientSessionSources,
     },
 };
-use switchboard_message_system::wake_tool_port::{LocalSessionProofProvider, WakeCoordinator};
+use switchboard_message_system::wake_tool_port::WakeCoordinator;
 use switchboard_message_system::{MessageFront, MessageRoots, MessageSystem, MessageSystemEvents};
 
 pub(super) struct HostMessageInventory {
@@ -86,12 +86,12 @@ pub(super) async fn start_message_services(
             antigravity_cli: Arc::new(AntigravityCliSessionInventory::new(antigravity_directory)),
         },
     ));
-    let proof_provider: Arc<dyn LocalSessionProofProvider> =
-        Arc::new(inventories.provider_supervisor.as_deref().map_or_else(
-            Default::default,
-            crate::ExternalProviderSupervisor::wake_session_proof,
-        ));
-    let mut events = MessageSystemEvents::new(events);
+    let proof_provider = Arc::new(inventories.provider_supervisor.as_deref().map_or_else(
+        Default::default,
+        crate::ExternalProviderSupervisor::wake_session_proof,
+    ));
+    let mut events =
+        MessageSystemEvents::new(events).with_request_session_proofs(proof_provider.clone());
     if let Some(supervisor) = &inventories.provider_supervisor {
         let notice_supervisor = supervisor.clone();
         let wake_supervisor = supervisor.clone();

@@ -52,6 +52,14 @@ pub enum RefusalReason {
     DependencyNotFound { dependency_id: crate::DependencyId },
     #[error("machine is revoked, unknown, or its credential is invalid")]
     MachineRevoked,
+    #[error("a session secret is required")]
+    NoSessionSecret,
+    #[error("no session matches the proved identifier and address on this machine")]
+    NoSuchSession,
+    #[error("the session has ended")]
+    SessionEnded,
+    #[error("the session secret does not match")]
+    WrongSessionSecret,
     #[error("request id was reused by another caller or operation")]
     RequestIdReused,
     #[error("workspace is not allowed")]

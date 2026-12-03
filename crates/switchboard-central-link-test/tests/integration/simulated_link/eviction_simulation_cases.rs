@@ -68,6 +68,7 @@ fn status_command(
     correlation_id: CorrelationId,
 ) -> RequestStatusCommand {
     RequestStatusCommand {
+        session_proof: None,
         connection: case.link.admission.connection.clone(),
         send_before: case
             .link

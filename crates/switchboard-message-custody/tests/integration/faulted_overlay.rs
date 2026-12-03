@@ -92,7 +92,8 @@ impl FaultCampaign {
                 plan: faults.clone(),
             }),
             clock.clone(),
-        );
+        )
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
         let inbox = RecipientInbox::new(
             InboxStore::new(MachineLocalStore::open(&path).await.unwrap()),
             machine.clone(),

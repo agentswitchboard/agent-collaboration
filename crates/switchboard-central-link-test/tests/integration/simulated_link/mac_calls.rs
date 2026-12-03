@@ -72,6 +72,7 @@ async fn ordinary_status_exchange(link: &SimulatedLink, corr_hex: &str) {
     let outcome = link
         .lane
         .request_status(RequestStatusCommand {
+            session_proof: None,
             connection: link.admission.connection.clone(),
             send_before: link.clock.monotonic_now().after(Duration::from_secs(5)),
             correlation_id: correlation_id.clone(),

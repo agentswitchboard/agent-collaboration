@@ -12,6 +12,7 @@ mod custody_task;
 mod faulted_overlay;
 mod faulted_recovery;
 mod faulty_outbox;
+mod fixture_session_proof;
 mod flush_reanchor;
 mod generated_mark_histories;
 mod inbox_custody;

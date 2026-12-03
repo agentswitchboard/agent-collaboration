@@ -18,7 +18,8 @@ use switchboard_machine_enrollment::{
 use switchboard_machine_enrollment_store::{EnrollmentWorkerExit, MachineEnrollmentStore};
 use switchboard_message_custody::{
     custody_task::CustodyEventSink, handover_notice::ManagedNoticePort,
-    recipient_sessions::RecipientSessionDirectory, wake_handover::WakeDeliveryPort,
+    recipient_sessions::RecipientSessionDirectory, session_proof::RequestSessionProofProvider,
+    wake_handover::WakeDeliveryPort,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -62,6 +63,7 @@ pub struct MessageSystemEvents {
     custody: Arc<dyn CustodyEventSink>,
     notice_for_machine: Option<Box<ManagedNoticeForMachine>>,
     wake_delivery: Option<Box<WakeDeliveryForMachine>>,
+    session_proofs: Option<Arc<dyn RequestSessionProofProvider>>,
     #[cfg(all(feature = "test-support", debug_assertions))]
     pub(crate) status_publication_hold: Option<crate::status::StatusPublicationHold>,
 }
@@ -73,9 +75,19 @@ impl MessageSystemEvents {
             custody,
             notice_for_machine: None,
             wake_delivery: None,
+            session_proofs: None,
             #[cfg(all(feature = "test-support", debug_assertions))]
             status_publication_hold: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_request_session_proofs(
+        mut self,
+        provider: Arc<dyn RequestSessionProofProvider>,
+    ) -> Self {
+        self.session_proofs = Some(provider);
+        self
     }
 
     #[must_use]
@@ -176,6 +188,7 @@ impl Interpreter {
             lane: None,
             stored_ending: None,
             ended_enrollment: None,
+            enrollment_store: None,
         });
         let central_calls = CentralWorkPort::new(work_updates, link_status.clone());
         let interpreter = Self {
@@ -406,10 +419,15 @@ impl Interpreter {
             }
             _ => None,
         };
+        let enrollment_store = lane
+            .as_ref()
+            .and(self.enrollment.as_ref())
+            .map(|opened| opened.store.clone());
         self.work_context.send_replace(WorkCallContext {
             supervisor: state.clone(),
             lane,
             stored_ending: self.stored_ending.as_ref().map(|(_, cause)| *cause),
+            enrollment_store,
             ended_enrollment: self.stored_ending.as_ref().and_then(|(key, _)| {
                 Some(WorkLinkEnrollment {
                     machine_id: key.machine_id.clone(),
@@ -496,6 +514,7 @@ impl Interpreter {
             clock: self.inputs.clock.clone(),
             recipients: self.inputs.recipients.clone(),
             custody_events: self.inputs.events.custody.clone(),
+            session_proofs: self.inputs.events.session_proofs.clone(),
             notice_port: self
                 .inputs
                 .events

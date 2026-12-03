@@ -11,8 +11,13 @@ use workspace_model::{
 
 #[derive(sqlx::FromRow)]
 struct StoredSender {
-    identity_kind: String,
-    identity: String,
+    actor_kind: String,
+    #[sqlx(rename = "machine_id!")]
+    machine_id: String,
+    #[sqlx(rename = "agent_session_id!")]
+    agent_session_id: String,
+    #[sqlx(rename = "person_id!")]
+    person_id: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -60,13 +65,28 @@ where
         .fetch_optional(tx.executor())
         .await
         .map_err(|_| StoreFailure::Unavailable)?;
-    row.map(|row| {
-        let identity: Identity = serde_json::from_str(&row.identity)
-            .map_err(|_| corrupt("access_actor_identities.identity"))?;
-        if row.identity_kind != identity.stored_kind() {
-            return Err(corrupt("access_actor_identities.identity_kind"));
+    row.map(|row| match row.actor_kind.as_str() {
+        "session" if row.person_id.is_empty() => Ok(Identity::AgentSession {
+            session: workspace_ids::SessionRef {
+                machine_id: row
+                    .machine_id
+                    .parse()
+                    .map_err(|_| corrupt("actor_machine_sessions.machine_id"))?,
+                session_id: row
+                    .agent_session_id
+                    .parse()
+                    .map_err(|_| corrupt("actor_machine_sessions.agent_session_id"))?,
+            },
+        }),
+        "person" if row.machine_id.is_empty() && row.agent_session_id.is_empty() => {
+            Ok(Identity::Person {
+                person_id: row
+                    .person_id
+                    .parse()
+                    .map_err(|_| corrupt("actor_persons.person_id"))?,
+            })
         }
-        Ok(identity)
+        _ => Err(corrupt("actor_identities.actor_kind")),
     })
     .transpose()
 }
@@ -109,7 +129,7 @@ where
             person_id,
             display_name: None,
         }),
-        None | Some(Identity::RouterComponent { .. }) => {
+        None => {
             if matches!(message.body, MessageBody::Direct { .. }) {
                 Err(DirectReadFailure::from_store(corrupt(
                     "mail_messages.sender",

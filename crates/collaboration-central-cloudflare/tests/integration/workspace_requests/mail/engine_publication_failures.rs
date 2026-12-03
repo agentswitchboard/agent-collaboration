@@ -71,7 +71,9 @@ async fn an_unpublishable_request_batch_rolls_back_inside_its_transaction() {
         central_mail::{CentralMailOperation, CentralMailRequest},
     };
     let snapshot = || Statement {
-        sql: "SELECT actor_identity_id,notice_cadence,updated_at FROM access_actor_identities ORDER BY actor_identity_id",
+        sql: collaboration_central_conformance::canonical_actor_readback!(
+            "SELECT actor_identity_id,notice_cadence,updated_at FROM canonical_actors ORDER BY actor_identity_id"
+        ),
         args: vec![],
     };
     let before = runtime.read(snapshot()).await.unwrap();

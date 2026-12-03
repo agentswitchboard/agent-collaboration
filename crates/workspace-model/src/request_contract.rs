@@ -349,12 +349,23 @@ pub enum WorkspaceResult {
 pub struct ActorView {
     pub actor_identity_id: ActorIdentityId,
     pub identity: Identity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_liveness: Option<SessionActorLiveness>,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionActorLiveness {
+    Active,
+    Ended,
+}
+
 impl From<ActorIdentity> for ActorView {
     fn from(actor: ActorIdentity) -> Self {
         Self {
             actor_identity_id: actor.actor_identity_id,
             identity: actor.identity,
+            session_liveness: None,
         }
     }
 }

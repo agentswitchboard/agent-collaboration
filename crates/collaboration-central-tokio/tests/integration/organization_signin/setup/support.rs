@@ -35,7 +35,8 @@ pub(super) async fn durable_effects(f: &Fixture) -> Result<Vec<Vec<Vec<SqlValue>
         "SELECT * FROM directory_workspaces ORDER BY workspace_id",
         "SELECT * FROM runtime_request_log ORDER BY request_id",
         "SELECT * FROM signin_change_records ORDER BY id",
-        "SELECT * FROM access_actor_identities ORDER BY actor_identity_id",
+        "SELECT * FROM actor_identities ORDER BY actor_id",
+        "SELECT * FROM actor_persons ORDER BY actor_id",
     ] {
         rows.push(f.rows(A, sql, vec![]).await?);
     }

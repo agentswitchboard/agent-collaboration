@@ -136,7 +136,7 @@ async fn two_workspaces_share_one_actor_but_never_rows_or_foreign_area_placement
     let actors = runtime
         .statement_host()
         .read(Statement {
-            sql: "SELECT actor_identity_id FROM access_actor_identities",
+            sql: "SELECT actor_id FROM actor_identities",
             args: vec![],
         })
         .await

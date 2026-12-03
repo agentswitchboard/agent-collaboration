@@ -80,17 +80,6 @@ impl Refusal {
         )
     }
 
-    pub(crate) fn target_not_found() -> Self {
-        Self::new(
-            WakeErrorCode::InvalidField,
-            WakeErrorStage::Request,
-            WakeErrorClass::InvalidRequest {
-                field: WakeFieldName::Target,
-            },
-            WakeNextAction::FixRequest,
-        )
-    }
-
     /// The operation id was already used for another caller, kind or request.
     pub(crate) fn operation_id_reused() -> Self {
         Self::new(

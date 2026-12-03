@@ -85,7 +85,7 @@ pub(super) async fn seed_allowance_and_session(host: &WorkerdHost, seed: Session
         },
         GuardedStatement {
             statement: Statement {
-                sql: "INSERT INTO actor_identities (actor_id, actor_kind, notice_cadence, created_at, updated_at) VALUES (?, 'agent_session', 'm15', ?, ?)",
+                sql: "INSERT INTO actor_identities (actor_id, actor_kind, notice_cadence, created_at, updated_at) VALUES (?, 'session', 'm15', ?, ?)",
                 args: vec![text(&central_session_id), text(&at), text(&at)],
             },
             expect: RowExpectation::Exactly(1),
@@ -157,7 +157,9 @@ pub(super) async fn resolve_session_actor_id(
     let actors = runtime
         .statement_host()
         .read(Statement {
-            sql: "SELECT actor_identity_id, identity FROM access_actor_identities",
+            sql: collaboration_central_conformance::canonical_actor_readback!(
+                "SELECT actor_identity_id, identity FROM canonical_actors"
+            ),
             args: vec![],
         })
         .await
@@ -173,7 +175,7 @@ pub(super) async fn resolve_session_actor_id(
             }
             _ => None,
         })
-        .expect("session actor must exist in access_actor_identities")
+        .expect("session must have a canonical actor")
 }
 
 #[tokio::test]

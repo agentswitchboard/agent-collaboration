@@ -133,7 +133,9 @@ async fn a_fresh_send_refused_for_clock_does_not_create_its_sender_actor() {
         .store(out_of_range.timestamp_millis(), Ordering::SeqCst);
     let store = central.statement_host();
     let actor_facts = || Statement {
-        sql: "SELECT actor_identity_id,identity FROM access_actor_identities ORDER BY actor_identity_id",
+        sql: collaboration_central_conformance::canonical_actor_readback!(
+            "SELECT actor_identity_id,identity FROM canonical_actors ORDER BY actor_identity_id"
+        ),
         args: vec![],
     };
     let before = store.read(actor_facts()).await.unwrap();
@@ -184,7 +186,7 @@ async fn direct_mail_replays_expires_and_routes_to_both_machines() {
         panic!("message not queued")
     };
     let runtime = fixture.host.central(&fixture.caller.organization_id).await;
-    let rows = runtime.statement_host().read(Statement { sql: "SELECT sender,target_session,body,(SELECT identity FROM access_actor_identities WHERE actor_identity_id=json_extract(mail_messages.sender,'$.value')) FROM mail_messages WHERE message_id=?", args: vec![text(message_id)] }).await.unwrap();
+    let rows = runtime.statement_host().read(Statement { sql: collaboration_central_conformance::canonical_actor_readback!("SELECT sender,target_session,body,(SELECT identity FROM canonical_actors WHERE actor_identity_id=json_extract(mail_messages.sender,'$.value')) FROM mail_messages WHERE message_id=?"), args: vec![text(message_id)] }).await.unwrap();
     let [row] = rows.rows.as_slice() else {
         panic!("expected one direct message: {:?}", rows.rows)
     };

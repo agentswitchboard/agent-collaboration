@@ -7,7 +7,7 @@ pub(super) async fn exercise_stored_validation(f: &Fixture) {
     let actor = r
         .runtime().statement_host()
         .read(Statement {
-            sql: "SELECT actor_identity_id FROM access_actor_identities WHERE json_extract(identity,'$.session.sessionId')='cadence-2'",
+            sql: "SELECT central_session_id FROM actor_machine_sessions WHERE agent_session_id='cadence-2'",
             args: vec![],
         })
         .await
@@ -16,15 +16,15 @@ pub(super) async fn exercise_stored_validation(f: &Fixture) {
         .clone();
     for (number, sql, value, field) in [(
         42100,
-        "UPDATE access_actor_identities SET notice_cadence=? WHERE actor_identity_id=?",
+        "UPDATE actor_identities SET notice_cadence=? WHERE actor_id=?",
         "m20",
-        "access_actor_identities.notice_cadence",
+        "actor_identities.notice_cadence",
     )] {
         let before = r
             .runtime()
             .statement_host()
             .read(Statement {
-                sql: "SELECT notice_cadence FROM access_actor_identities WHERE actor_identity_id=?",
+                sql: "SELECT notice_cadence FROM actor_identities WHERE actor_id=?",
                 args: vec![actor.clone()],
             })
             .await
@@ -69,7 +69,23 @@ pub(super) async fn exercise_stored_validation(f: &Fixture) {
             matches!(result, Ok(Result::Done(Answer::Queued { .. }))),
             "{result:?}"
         );
-        assert!(matches!(r.runtime().statement_host().run_batch(StatementBatch{statements:vec![GuardedStatement{statement:Statement{sql:"UPDATE access_actor_identities SET notice_cadence=? WHERE actor_identity_id=?",args:vec![before.rows[0][0].clone(),actor.clone()]},expect:RowExpectation::Exactly(1)}],alarm:AlarmUpdate::Unchanged}).await.unwrap(),central_storage::BatchOutcome::Applied{..}));
+        assert!(matches!(
+            r.runtime()
+                .statement_host()
+                .run_batch(StatementBatch {
+                    statements: vec![GuardedStatement {
+                        statement: Statement {
+                            sql: "UPDATE actor_identities SET notice_cadence=? WHERE actor_id=?",
+                            args: vec![before.rows[0][0].clone(), actor.clone()]
+                        },
+                        expect: RowExpectation::Exactly(1)
+                    }],
+                    alarm: AlarmUpdate::Unchanged
+                })
+                .await
+                .unwrap(),
+            central_storage::BatchOutcome::Applied { .. }
+        ));
     }
     let due = chrono::DateTime::from_timestamp((now(f).timestamp().div_euclid(300) + 1) * 300, 0)
         .unwrap();
@@ -195,7 +211,7 @@ async fn exercise_timing_row_corruption(f: &Fixture) {
         panic!("stored wake setup: {wake:?}")
     };
     let runtime = f.host.central(f.caller.organization_id()).await.unwrap();
-    let pending = runtime.runtime().statement_host().read(Statement {sql:"SELECT w.window_id FROM mail_notification_windows w JOIN access_actor_identities a ON a.actor_identity_id=w.recipient_actor WHERE json_extract(a.identity,'$.session.sessionId')='cadence-2'",args:vec![]}).await.unwrap();
+    let pending = runtime.runtime().statement_host().read(Statement {sql:collaboration_central_conformance::canonical_actor_readback!("SELECT w.window_id FROM mail_notification_windows w JOIN canonical_actors a ON a.actor_identity_id=w.recipient_actor WHERE json_extract(a.identity,'$.session.sessionId')='cadence-2'"),args:vec![]}).await.unwrap();
     assert_eq!(pending.rows.len(), 1);
     for (index, select, update, row_id, invalid_value, column) in [
         (

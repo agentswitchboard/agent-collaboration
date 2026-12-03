@@ -145,7 +145,7 @@ pub(crate) async fn admit_direct_send_held<Host: CentralStore>(
         Identity::AgentSession { session } => store::read_session_home_workspace(host, session)
             .await?
             .map(|workspace_id| (session, workspace_id)),
-        Identity::Person { .. } | Identity::RouterComponent { .. } => None,
+        Identity::Person { .. } => None,
     };
     let recipient_ws = store::read_session_home_workspace(host, recipient).await?;
 
@@ -360,7 +360,7 @@ async fn resolve_direct_sender_session<Host: CentralStore, Stores: WorkspaceStor
     let views = access.actor_views(std::slice::from_ref(actor_id)).await?;
     Ok(match views.first().map(|view| &view.identity) {
         Some(Identity::AgentSession { session }) => Some(session.clone()),
-        Some(Identity::Person { .. } | Identity::RouterComponent { .. }) | None => None,
+        Some(Identity::Person { .. }) | None => None,
     })
 }
 

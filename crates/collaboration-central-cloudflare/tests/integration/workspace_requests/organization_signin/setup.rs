@@ -21,7 +21,9 @@ async fn owned_rows(fixture: &Fixture) -> Vec<Vec<Vec<SqlValue>>> {
         "SELECT * FROM directory_workspaces ORDER BY workspace_id",
         "SELECT * FROM runtime_request_log ORDER BY request_id",
         "SELECT * FROM admin_used_requests ORDER BY id",
-        "SELECT * FROM access_actor_identities ORDER BY actor_identity_id",
+        collaboration_central_conformance::canonical_actor_readback!(
+            "SELECT * FROM canonical_actors ORDER BY actor_identity_id"
+        ),
     ] {
         snapshots.push(fixture.read(sql).await.rows);
     }

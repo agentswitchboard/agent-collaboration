@@ -2,9 +2,14 @@
 
 use std::sync::{OnceLock, Weak};
 
+use central_link_protocol::SessionRequestProof;
 use codex_router_secret_store::model::SecretStoreError;
 use switchboard_message_system::{
     CentralWorkNextMove, CentralWorkRefusal, RegisteredWorkLink,
+    session_proof::{
+        LocalSessionBindingFuture, RequestSessionProofFuture, RequestSessionProofProvider,
+        RequestSessionProofRefusal,
+    },
     wake_tool_port::{
         AdmittedLocalSession, LocalSessionCentralProof, LocalSessionProofProvider,
         WakeOperationFuture, WakeToolRefusal,
@@ -15,7 +20,9 @@ use switchboard_session_store::{
 };
 use workspace_ids::SessionRef;
 
-use super::{ProviderSessionRegistration, attachment_uses_link, secret_context};
+use super::{
+    ProviderSessionRegistration, attachment_uses_enrollment, attachment_uses_link, secret_context,
+};
 
 /// Uses the Host's registrar slot once startup has installed the read scope.
 #[derive(Default)]
@@ -25,6 +32,81 @@ impl WakeSessionProof {
     pub fn new(registrar: Weak<OnceLock<ProviderSessionRegistration>>) -> Self {
         Self(registrar)
     }
+
+    fn proof_for_address<'call>(
+        &'call self,
+        address: &'call SessionRef,
+    ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>> {
+        Box::pin(async move {
+            let Some(slot) = self.0.upgrade() else {
+                return Ok(None);
+            };
+            let registrar = slot.get().ok_or(WakeToolRefusal::NoCentralLink)?;
+            registrar.proof_for_address(address).await
+        })
+    }
+}
+
+impl RequestSessionProofProvider for WakeSessionProof {
+    fn current_local_binding<'call>(
+        &'call self,
+        address: &'call SessionRef,
+    ) -> LocalSessionBindingFuture<'call> {
+        Box::pin(async move {
+            let slot = self
+                .0
+                .upgrade()
+                .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?;
+            let registrar = slot
+                .get()
+                .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?;
+            let enrollment = registrar
+                .calls
+                .current_local_enrollment()
+                .await
+                .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?;
+            let (target, attachment) = registrar
+                .store
+                .lock()
+                .await
+                .lookup_registered_attachment(&address.session_id)
+                .await
+                .map_err(|error| match error {
+                    ProviderOperationStoreError::InvalidRecord
+                    | ProviderOperationStoreError::InvalidIdentity => {
+                        RequestSessionProofRefusal::NotRegistered
+                    }
+                    _ => RequestSessionProofRefusal::TemporarilyUnavailable,
+                })?
+                .ok_or(RequestSessionProofRefusal::NotRegistered)?;
+            if attachment.machine_id != address.machine_id
+                || !attachment_uses_enrollment(&attachment, &enrollment)
+            {
+                return Err(RequestSessionProofRefusal::NotRegistered);
+            }
+            if !registrar.read_custody.allows(&target) {
+                return Err(RequestSessionProofRefusal::TemporarilyUnavailable);
+            }
+            Ok(())
+        })
+    }
+
+    fn current_proof<'call>(
+        &'call self,
+        address: &'call SessionRef,
+    ) -> RequestSessionProofFuture<'call> {
+        Box::pin(async move {
+            let proof = self
+                .proof_for_address(address)
+                .await
+                .map_err(|_| RequestSessionProofRefusal::TemporarilyUnavailable)?
+                .ok_or(RequestSessionProofRefusal::NotRegistered)?;
+            Ok(SessionRequestProof {
+                central_session_id: proof.central_session_id,
+                secret: proof.secret,
+            })
+        })
+    }
 }
 
 impl LocalSessionProofProvider for WakeSessionProof {
@@ -32,13 +114,7 @@ impl LocalSessionProofProvider for WakeSessionProof {
         &'call self,
         caller: &'call AdmittedLocalSession,
     ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>> {
-        Box::pin(async move {
-            let Some(slot) = self.0.upgrade() else {
-                return Ok(None);
-            };
-            let registrar = slot.get().ok_or(WakeToolRefusal::NoCentralLink)?;
-            registrar.proof_for(caller).await
-        })
+        self.proof_for_address(caller.address())
     }
 }
 
@@ -47,8 +123,16 @@ impl LocalSessionProofProvider for ProviderSessionRegistration {
         &'call self,
         caller: &'call AdmittedLocalSession,
     ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>> {
+        self.proof_for_address(caller.address())
+    }
+}
+
+impl ProviderSessionRegistration {
+    fn proof_for_address<'call>(
+        &'call self,
+        address: &'call SessionRef,
+    ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>> {
         Box::pin(async move {
-            let address = caller.address();
             let Some((registered, link)) = self.read_wake_binding(address).await? else {
                 return Ok(None);
             };
@@ -85,9 +169,6 @@ impl LocalSessionProofProvider for ProviderSessionRegistration {
             }))
         })
     }
-}
-
-impl ProviderSessionRegistration {
     async fn read_wake_binding(
         &self,
         address: &SessionRef,

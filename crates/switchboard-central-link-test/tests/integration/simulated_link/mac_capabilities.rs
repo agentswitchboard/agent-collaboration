@@ -24,6 +24,7 @@ async fn check_advertisement_and_status(link: &SimulatedLink, previous: Option<u
     let outcome = link
         .lane
         .request_status(RequestStatusCommand {
+            session_proof: None,
             connection: link.admission.connection.clone(),
             send_before: link.clock.monotonic_now().after(Duration::from_secs(5)),
             correlation_id: correlation_id.clone(),
@@ -54,6 +55,7 @@ async fn check_advertisement_and_status(link: &SimulatedLink, previous: Option<u
         .find(|entry| {
             Some(entry.connection_port) != previous
                 && matches!(&entry.frame, LinkFrame::Data(DataFrame::RequestStatus {
+                    session_proof: None,
                     correlation_id: actual, ..
                 }) if actual == &correlation_id)
         })

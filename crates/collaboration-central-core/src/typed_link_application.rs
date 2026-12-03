@@ -89,6 +89,36 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
 
 /// Dispatches a registered call using the machine identity verified on this connection.
 pub trait CentralLinkDispatcher: Send + Sync {
+    fn plan_verified_person_actor<'call>(
+        &'call self,
+        organization: &'call fleet_identity_protocol::OrganizationId,
+        person: &'call workspace_ids::PersonId,
+        now: central_engine_model::EngineTime,
+    ) -> crate::PersonActorPlanFuture<'call>;
+
+    fn session_recipient_standing<'call>(
+        &'call self,
+        organization: &'call fleet_identity_protocol::OrganizationId,
+        address: &'call workspace_ids::SessionRef,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        fleet_identity_protocol::SessionRecipientStanding,
+                        StoreFailure,
+                    >,
+                > + Send
+                + 'call,
+        >,
+    >;
+
+    fn authenticate_workspace_session<'call>(
+        &'call self,
+        machine: &'call ValidatedMachineConnection,
+        claimed: &'call workspace_ids::SessionRef,
+        proof: &'call central_link_protocol::SessionRequestProof,
+    ) -> crate::workspace_caller::SessionAdmissionFuture<'call>;
+
     #[cfg(feature = "test-support")]
     fn fixture_decide_approval(
         &self,

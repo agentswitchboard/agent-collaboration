@@ -14,7 +14,9 @@ async fn first_activity_deadline_collates_three_ordered_posts_at_fifteen_minutes
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT actor_identity_id,identity FROM access_actor_identities",
+            sql: collaboration_central_conformance::canonical_actor_readback!(
+                "SELECT actor_identity_id,identity FROM canonical_actors"
+            ),
             args: vec![],
         })
         .await

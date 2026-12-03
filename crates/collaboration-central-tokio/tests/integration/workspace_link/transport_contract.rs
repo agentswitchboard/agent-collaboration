@@ -223,6 +223,7 @@ async fn lost_reply_after_commit_replays_one_durable_write_on_a_new_correlation(
     send(
         &mut socket,
         &LinkFrame::Data(DataFrame::RequestStatus {
+            session_proof: None,
             correlation_id: status_correlation.clone(),
             caller: caller()?,
             query: query.clone(),
@@ -259,6 +260,7 @@ async fn lost_reply_after_commit_replays_one_durable_write_on_a_new_correlation(
         send(
             &mut socket,
             &LinkFrame::Data(DataFrame::RequestStatus {
+                session_proof: None,
                 correlation_id: correlation_id.clone(),
                 caller: caller()?,
                 query: query.clone(),
@@ -301,6 +303,7 @@ async fn lost_reply_after_commit_replays_one_durable_write_on_a_new_correlation(
     send(
         &mut socket,
         &LinkFrame::Data(DataFrame::RequestStatus {
+            session_proof: None,
             correlation_id: "019f0000-0000-7000-8000-00000000d304".parse()?,
             caller: caller()?,
             query,

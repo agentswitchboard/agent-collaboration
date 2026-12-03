@@ -4,12 +4,16 @@ pub(crate) mod engine_dispatch;
 mod s4a_dispatch;
 
 use crate::person_approval_application::{PersonApprovalAnswer, PersonApprovalApplication};
+use crate::{ApplyingRequestFailure, ValidatedMachineConnection, WorkspaceCaller};
+use central_link_protocol::{LinkRequest, ReplyPayload, RequestPayload};
 use central_storage::StoreFailure;
 use fleet_contracts::MailDeliveryReady;
+use fleet_identity_protocol::SessionProofRefusal;
 use fleet_runtime::{FleetRuntime, TurnGuard};
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_workspace_access::WorkspaceAccess;
 use std::sync::Arc;
+use workspace_model::{ActorIdentityId, RefusalReason};
 
 /// Composes one Fleet runtime with the retained organization features.
 pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
@@ -221,5 +225,76 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     ) -> Self {
         self.signin_authority.install_check(check);
         self
+    }
+}
+
+impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
+    pub(crate) async fn plan_verified_person_actor(
+        &self,
+        person: &workspace_ids::PersonId,
+        now: workspace_model::Timestamp,
+    ) -> Result<fleet_workspace_access::ActorIdentityPlan, StoreFailure> {
+        let now = central_engine_model::EngineTime::from_timestamp_millis(now.timestamp_millis())
+            .ok_or_else(|| {
+            fleet_runtime_ports::workspace_decode_error::corrupt("person actor applying time")
+        })?;
+        self.link_call_dispatcher
+            .as_deref()
+            .ok_or(StoreFailure::Unavailable)?
+            .plan_verified_person_actor(self.execution.organization(), person, now)
+            .await
+    }
+
+    pub async fn dispatch_machine_link_request(
+        &self,
+        connection: ValidatedMachineConnection,
+        request: &LinkRequest,
+    ) -> Result<ReplyPayload, ApplyingRequestFailure> {
+        let caller = match WorkspaceCaller::from_machine_link(
+            connection,
+            request.caller().clone(),
+            request.session_proof().cloned(),
+        ) {
+            Ok(caller) => caller,
+            Err(reason) => return Ok(ReplyPayload::workspace_refused(request.payload(), reason)),
+        };
+        match request.payload() {
+            RequestPayload::Workspace(body) => self
+                .request_with_authority(&caller, body.clone())
+                .await
+                .map(ReplyPayload::Workspace),
+            RequestPayload::Mail(body) => self
+                .request_central_with_authority(&caller, body.clone())
+                .await
+                .map(ReplyPayload::Mail),
+        }
+    }
+
+    /// Called with the organization turn held through the protected decision.
+    pub(crate) async fn authenticate_request_session(
+        &self,
+        caller: &WorkspaceCaller,
+    ) -> Result<Result<Option<ActorIdentityId>, RefusalReason>, ApplyingRequestFailure> {
+        let (claimed, proof) = match caller.presented_session() {
+            Ok(Some(presented)) => presented,
+            Ok(None) => return Ok(Ok(None)),
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let dispatcher = self
+            .link_call_dispatcher
+            .as_deref()
+            .ok_or(StoreFailure::Unavailable)?;
+        dispatcher
+            .authenticate_workspace_session(caller.connection(), claimed, proof)
+            .await
+            .map(|result| {
+                result.map(Some).map_err(|reason| match reason {
+                    SessionProofRefusal::NoSecret => RefusalReason::NoSessionSecret,
+                    SessionProofRefusal::NoSuchSession => RefusalReason::NoSuchSession,
+                    SessionProofRefusal::SessionEnded => RefusalReason::SessionEnded,
+                    SessionProofRefusal::WrongSecret => RefusalReason::WrongSessionSecret,
+                    SessionProofRefusal::WorkspaceNotAllowed => RefusalReason::WorkspaceNotAllowed,
+                })
+            })
     }
 }

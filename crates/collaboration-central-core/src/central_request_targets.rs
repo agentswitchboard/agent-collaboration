@@ -1,19 +1,69 @@
 //! Central recipient lookup for admitted Send/Set and notice requests.
 use crate::WorkspaceRuntime;
-use central_storage::{Statement, StoreFailure};
-use fleet_runtime_ports::{
-    CentralStore, WorkspaceStores, guarded_statements::text, workspace_decode_error::corrupt,
-};
+use central_storage::StoreFailure;
+use fleet_identity_protocol::{OrganizationId, SessionRecipientStanding};
+use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use workspace_ids::SessionRef;
+use workspace_model::{
+    ActorIdentityId, ActorView, Identity, SessionActorLiveness, central_mail::CentralMailRefusal,
+};
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
-    pub(crate) async fn known_session(&self, target: &SessionRef) -> Result<bool, StoreFailure> {
-        let identity =
-            serde_json_canonicalizer::to_string(&workspace_model::Identity::AgentSession {
-                session: target.clone(),
-            })
-            .map_err(|_| corrupt("session identity"))?;
-        let rows=self.execution.statement_host().read(Statement{sql:"SELECT a.actor_identity_id FROM access_actor_identities a JOIN login_machines m ON m.machine_id=? WHERE a.identity_kind='agentSession' AND a.identity=? AND m.state='enrolled'",args:vec![text(&target.machine_id),text(identity)]}).await?;
-        Ok(!rows.rows.is_empty())
+    pub(crate) async fn presented_actor_views(
+        &self,
+        ids: &[ActorIdentityId],
+    ) -> Result<Vec<ActorView>, StoreFailure> {
+        let mut actors = self.access().actor_views(ids).await?;
+        for actor in &mut actors {
+            if let Identity::AgentSession { session } = &actor.identity {
+                let dispatcher = self
+                    .link_call_dispatcher
+                    .as_deref()
+                    .ok_or(StoreFailure::Unavailable)?;
+                actor.session_liveness = Some(
+                    match dispatcher
+                        .session_recipient_standing(self.execution.organization(), session)
+                        .await?
+                    {
+                        SessionRecipientStanding::Live { .. } => SessionActorLiveness::Active,
+                        SessionRecipientStanding::Ended => SessionActorLiveness::Ended,
+                        SessionRecipientStanding::Missing => {
+                            return Err(fleet_runtime_ports::workspace_decode_error::corrupt(
+                                "actor identity lost its bound session",
+                            ));
+                        }
+                    },
+                );
+            }
+        }
+        Ok(actors)
+    }
+
+    /// The organization turn spans this read and the addressed write.
+    pub(crate) async fn recipient_refusal_held(
+        &self,
+        organization: &OrganizationId,
+        target: &SessionRef,
+    ) -> Result<Option<CentralMailRefusal>, StoreFailure> {
+        let dispatcher = self
+            .link_call_dispatcher
+            .as_deref()
+            .ok_or(StoreFailure::Unavailable)?;
+        Ok(
+            match dispatcher
+                .session_recipient_standing(organization, target)
+                .await?
+            {
+                SessionRecipientStanding::Missing => Some(CentralMailRefusal::UnknownSession {
+                    target: target.clone(),
+                }),
+                SessionRecipientStanding::Ended => {
+                    Some(CentralMailRefusal::RecipientSessionEnded {
+                        target: target.clone(),
+                    })
+                }
+                SessionRecipientStanding::Live { .. } => None,
+            },
+        )
     }
 }

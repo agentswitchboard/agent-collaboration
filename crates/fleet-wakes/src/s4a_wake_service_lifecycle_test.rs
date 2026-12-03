@@ -370,7 +370,7 @@ async fn a_damaged_link_to_another_wakes_delivery_is_refused_and_changes_nothing
     // Act
     let mut tx = lent(&mut connection);
     let cancelled = S4aWakeService::in_transaction(&mut tx)
-        .execute(
+        .execute_fixture(
             &creator,
             lifecycle("cancel", 3, &wake_a),
             &mut Context {

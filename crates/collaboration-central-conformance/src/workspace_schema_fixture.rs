@@ -2,8 +2,102 @@
 
 pub const APPLICATION_TABLE_NAMES: &str = "SELECT name FROM sqlite_schema WHERE type='table' AND substr(name,1,7)<>'sqlite_' AND name<>'_sqlx_migrations' ORDER BY name";
 
+/// Project canonical organization actors into the wire identity asserted by
+/// the host fixtures. Every value comes from the owning subtype row.
+#[macro_export]
+macro_rules! canonical_actor_readback {
+    ($query:literal) => {
+        concat!(
+            "WITH canonical_actors AS (
+                SELECT a.actor_id AS actor_identity_id, 'agentSession' AS identity_kind,
+                       json_object('kind','agentSession','session',json_object('machineId',s.machine_id,'sessionId',s.agent_session_id)) AS identity,
+                       a.notice_cadence,a.created_at,a.updated_at
+                  FROM actor_identities a JOIN actor_machine_sessions s ON s.central_session_id=a.actor_id
+                 WHERE a.actor_kind='session'
+                UNION ALL
+                SELECT a.actor_id,'person',json_object('kind','person','personId',p.person_id),a.notice_cadence,a.created_at,a.updated_at
+                  FROM actor_identities a JOIN actor_persons p ON p.actor_id=a.actor_id
+                 WHERE a.actor_kind='person'
+            ) ",
+            $query
+        )
+    };
+}
+
+/// The initial workspace and the canonical actor of an already enrolled
+/// fixture session. Real link admission tests register their own sessions.
+#[cfg(feature = "session-link-test-support")]
+pub fn seed_workspace_session(
+    workspace: &workspace_ids::WorkspaceId,
+    actor: &workspace_ids::CentralSessionId,
+    address: &workspace_ids::SessionRef,
+    enrollment: &fleet_identity_protocol::EnrollmentId,
+    now: workspace_model::Timestamp,
+) -> central_storage::StatementBatch {
+    use central_storage::{
+        AlarmUpdate, GuardedStatement, RowExpectation, SqlValue, Statement, StatementBatch,
+    };
+    let text = |value: &str| SqlValue::Text(value.to_owned());
+    let at = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let add = |sql, args| GuardedStatement {
+        statement: Statement { sql, args },
+        expect: RowExpectation::Exactly(1),
+    };
+    StatementBatch {
+        statements: vec![
+            add(
+                "INSERT INTO directory_workspaces(workspace_id,name,state,created_at,updated_at) VALUES (?,'Workspace','active',?,?)",
+                vec![text(workspace.as_str()), text(&at), text(&at)],
+            ),
+            add(
+                crate::REPLACE_FIXTURE_ALLOWANCES_SQL,
+                vec![
+                    text(&format!(r#"["{workspace}"]"#)),
+                    text(address.machine_id.as_str()),
+                ],
+            ),
+        ].into_iter().chain(registered_session_rows(actor, address, enrollment, workspace, now)).collect(),
+        alarm: AlarmUpdate::Unchanged,
+    }
+}
+
+#[cfg(feature = "session-link-test-support")]
+pub fn registered_session_rows(
+    actor: &workspace_ids::CentralSessionId,
+    address: &workspace_ids::SessionRef,
+    enrollment: &fleet_identity_protocol::EnrollmentId,
+    workspace: &workspace_ids::WorkspaceId,
+    now: workspace_model::Timestamp,
+) -> [central_storage::GuardedStatement; 2] {
+    use central_storage::{GuardedStatement, RowExpectation, SqlValue, Statement};
+    let text = |value: &str| SqlValue::Text(value.to_owned());
+    let at = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let add = |sql, args| GuardedStatement {
+        statement: Statement { sql, args },
+        expect: RowExpectation::Exactly(1),
+    };
+    [
+        add(
+            "INSERT INTO actor_identities(actor_id,actor_kind,created_at,updated_at) VALUES (?,'session',?,?)",
+            vec![text(actor.as_str()), text(&at), text(&at)],
+        ),
+        add(
+            "INSERT INTO actor_machine_sessions(central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?,?,?,?,?,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','confirmed','active',?,?,?)",
+            vec![
+                text(actor.as_str()),
+                text(address.machine_id.as_str()),
+                text(enrollment.as_str()),
+                text(address.session_id.as_str()),
+                text(workspace.as_str()),
+                text(&at),
+                text(&at),
+                text(&at),
+            ],
+        ),
+    ]
+}
+
 pub const ORGANIZATION_TABLES: &[&str] = &[
-    "access_actor_identities",
     "actor_delegates",
     "actor_identities",
     "actor_machine_sessions",

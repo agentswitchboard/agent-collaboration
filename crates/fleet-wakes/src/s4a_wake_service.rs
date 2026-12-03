@@ -17,13 +17,15 @@ use crate::s4a_wake_store_rows::{WakeRecord, creator_key};
 use crate::s4a_wake_views::{delivery, summary};
 use central_engine_model::Context;
 use central_storage::StoreFailure;
+use fleet_identity_protocol::SessionRecipientStanding;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
 };
-use workspace_ids::WakeId;
+use std::{future::Future, pin::Pin};
+use workspace_ids::{CentralSessionId, SessionRef, WakeId};
 use workspace_model::automation_timing::{DeliveryId, WakeState};
 use workspace_model::s4a_wake_wire::{
     FirstFireAnswer, MAX_WAKE_LIST_PAGE_BYTES, OperationId, WakeAnswer, WakeCommandReply,
@@ -65,6 +67,13 @@ pub struct S4aWakeService<'a, Transaction> {
     pub(crate) repository: WakeRepository<'a, Transaction>,
 }
 
+pub type WakeRecipientLookup<Transaction> = for<'lookup> fn(
+    &'lookup mut Transaction,
+    &'lookup SessionRef,
+) -> Pin<
+    Box<dyn Future<Output = Result<SessionRecipientStanding, StoreFailure>> + Send + 'lookup>,
+>;
+
 /// A write's own outcome: its recorded result, or a Central fault that records nothing.
 pub(crate) type WriteResult = Result<WakeResult, StoreFailure>;
 
@@ -88,6 +97,32 @@ where
         }
     }
 
+    #[cfg(test)]
+    pub(crate) async fn execute_fixture(
+        &mut self,
+        caller: &WakeCaller,
+        operation: WakeOperation,
+        context: &mut Context<'_>,
+    ) -> Result<WakeCommandReply, StoreFailure>
+    where
+        Transaction: Send,
+    {
+        self.execute(caller, operation, context, |transaction, target| {
+            Box::pin(async move {
+                match (WakeRepository { tx: transaction })
+                    .live_session(target)
+                    .await?
+                {
+                    Some(id) => Ok(SessionRecipientStanding::Live {
+                        session_id: id.parse().map_err(|_| corrupt("test recipient"))?,
+                    }),
+                    None => Ok(SessionRecipientStanding::Missing),
+                }
+            })
+        })
+        .await
+    }
+
     /// Answers one wake operation from a proven caller. A `StoreFailure` means nothing may be
     /// committed: the boundary rolls the transaction back and answers it as unavailable.
     pub async fn execute(
@@ -95,6 +130,7 @@ where
         caller: &WakeCaller,
         operation: WakeOperation,
         context: &mut Context<'_>,
+        recipient_standing: WakeRecipientLookup<Transaction>,
     ) -> Result<WakeCommandReply, StoreFailure> {
         let subject = operation.subject();
         let result = match OperationIdentity::of(caller, &operation)? {
@@ -119,7 +155,41 @@ where
                         WakeResult::Failed(Refusal::operation_id_reused().about(&operation)?)
                     }
                     ReceiptDecision::Apply => {
-                        let result = self.write(caller, &operation, context).await?;
+                        let live_recipient = if let WakeOperation::Send { target, .. } = &operation
+                        {
+                            use workspace_model::s4a_wake_wire::{WakeErrorCode, WakeNextAction};
+                            let refusal =
+                                match recipient_standing(self.repository.tx, target).await? {
+                                    SessionRecipientStanding::Missing => {
+                                        Err(WakeErrorCode::RecipientSessionMissing)
+                                    }
+                                    SessionRecipientStanding::Ended => {
+                                        Err(WakeErrorCode::RecipientSessionEnded)
+                                    }
+                                    SessionRecipientStanding::Live { session_id } => Ok(session_id),
+                                };
+                            match refusal {
+                                Ok(session_id) => Some(session_id),
+                                Err(code) => {
+                                    return Ok(WakeCommandReply {
+                                        subject,
+                                        result: WakeResult::Failed(
+                                            Refusal::invalid(
+                                                code,
+                                                WakeFieldName::Target,
+                                                WakeNextAction::FixRequest,
+                                            )
+                                            .about(&operation)?,
+                                        ),
+                                    });
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        let result = self
+                            .write(caller, &operation, context, live_recipient.as_ref())
+                            .await?;
                         let receipt = RecordedReceipt {
                             identity,
                             result: result.clone(),
@@ -139,9 +209,14 @@ where
         caller: &WakeCaller,
         operation: &WakeOperation,
         context: &mut Context<'_>,
+        live_recipient: Option<&CentralSessionId>,
     ) -> WriteResult {
         match operation {
-            WakeOperation::Send { .. } => self.send(caller, operation, context).await,
+            WakeOperation::Send { .. } => {
+                let recipient =
+                    live_recipient.ok_or_else(|| corrupt("wake send has no admitted recipient"))?;
+                self.send(caller, operation, context, recipient).await
+            }
             WakeOperation::Cancel { .. }
             | WakeOperation::Pause { .. }
             | WakeOperation::Resume { .. } => self.lifecycle(caller, operation, context).await,

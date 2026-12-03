@@ -3,7 +3,9 @@
 use central_link_client::{
     LINK_LANE_FRAME_BYTES, LaneFrameSizeError, WRITE_BATCH_ENVELOPE_BYTES, encoded_request_size,
 };
-use central_link_protocol::{FreshCorrelationId, LinkRequest, ProtocolError, RequestPayload};
+use central_link_protocol::{
+    FreshCorrelationId, LinkRequest, ProtocolError, RequestPayload, SessionRequestProof,
+};
 use switchboard_machine_core_store::OutboxQueuedWrite;
 use workspace_model::{
     Caller, Timestamp,
@@ -40,5 +42,8 @@ pub(crate) fn request_for_write(
 
 pub(crate) fn fits_one_member(request: &LinkRequest) -> Result<bool, LaneFrameSizeError> {
     let encoded = encoded_request_size(request)?;
-    Ok(WRITE_BATCH_ENVELOPE_BYTES.saturating_add(encoded) <= LINK_LANE_FRAME_BYTES)
+    Ok(WRITE_BATCH_ENVELOPE_BYTES
+        .saturating_add(encoded)
+        .saturating_add(SessionRequestProof::JSON_MEMBER_BYTES)
+        <= LINK_LANE_FRAME_BYTES)
 }

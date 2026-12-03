@@ -211,7 +211,9 @@ async fn only_creator_adds_or_promotes_members_and_posts_require_active_particip
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT actor_identity_id,identity FROM access_actor_identities",
+            sql: collaboration_central_conformance::canonical_actor_readback!(
+                "SELECT actor_identity_id,identity FROM canonical_actors"
+            ),
             args: vec![],
         })
         .await

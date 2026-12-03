@@ -419,7 +419,7 @@ async fn private_route_boundary(fixture: &Fixture) -> Result<()> {
         .central(&organization.to_owned().try_into()?)
         .await?;
     let rows = || central_storage::Statement {
-        sql: "SELECT (SELECT COUNT(*) FROM directory_workspaces) AS workspaces, (SELECT COUNT(*) FROM runtime_request_log) AS requests, (SELECT COUNT(*) FROM admin_used_requests) AS proofs, (SELECT COUNT(*) FROM access_actor_identities) AS actors",
+        sql: "SELECT (SELECT COUNT(*) FROM directory_workspaces) AS workspaces, (SELECT COUNT(*) FROM runtime_request_log) AS requests, (SELECT COUNT(*) FROM admin_used_requests) AS proofs, (SELECT COUNT(*) FROM actor_identities) AS actors",
         args: vec![],
     };
     let before = runtime.runtime().statement_host().read(rows()).await?;

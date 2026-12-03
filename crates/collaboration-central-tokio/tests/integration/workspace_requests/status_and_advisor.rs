@@ -114,7 +114,9 @@ async fn advisor_replacement_ends_old_assignment_and_refuses_a_nonlead_advisor_g
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT actor_identity_id,identity FROM access_actor_identities",
+            sql: collaboration_central_conformance::canonical_actor_readback!(
+                "SELECT actor_identity_id,identity FROM canonical_actors"
+            ),
             args: vec![],
         })
         .await

@@ -498,7 +498,7 @@ pub(super) async fn exercise_timing_contract(f: &mut Fixture) {
     )
     .await;
     assert!(!matches!(refused.result, m::WorkspaceResult::Done(_)));
-    let policy=r.runtime().statement_host().read(Statement{sql:"SELECT notice_cadence FROM access_actor_identities WHERE identity LIKE '%timing-direct-target%'",args:vec![]}).await.unwrap();
+    let policy=r.runtime().statement_host().read(Statement{sql:collaboration_central_conformance::canonical_actor_readback!("SELECT notice_cadence FROM canonical_actors WHERE identity LIKE '%timing-direct-target%'"),args:vec![]}).await.unwrap();
     assert_eq!(policy.rows, vec![vec![text("m25")]]);
     drop(r);
     notices::exercise_notice_cadences(f).await;

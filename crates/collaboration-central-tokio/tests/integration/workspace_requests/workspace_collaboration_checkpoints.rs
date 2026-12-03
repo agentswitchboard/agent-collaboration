@@ -202,7 +202,7 @@ impl CrossWorkspacePair {
             m::WorkspaceResult::Done(m::WorkspaceAnswer::Updated { .. })
         ));
 
-        // Touch ws_b so sess_b is registered in access_actor_identities.
+        // Exercise the already registered session in its workspace.
         let _ = call(
             &fixture.host,
             &caller_b,

@@ -29,7 +29,9 @@ use super::stack_fixture::{AUTHOR, JoinedBoardStack, NEIGHBOUR, move_clock, requ
 const CASE: u8 = 0x4e;
 const BOARD_NOTICES: &str =
     "SELECT recipient_actor, created_at, state FROM mail_messages WHERE message_kind = 'notice'";
-const ACTORS: &str = "SELECT actor_identity_id, identity FROM access_actor_identities";
+const ACTORS: &str = collaboration_central_conformance::canonical_actor_readback!(
+    "SELECT actor_identity_id, identity FROM canonical_actors"
+);
 /// Minute marks past the chosen due time before the journey has stalled.
 const MARKS_PAST_DUE: i64 = 5;
 

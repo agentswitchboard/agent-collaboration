@@ -230,7 +230,7 @@ pub(super) async fn verify_mixed_registration_cp1_and_cp3() {
                 statements: vec![
                     GuardedStatement {
                         statement: Statement {
-                            sql: "INSERT INTO actor_identities (actor_id, actor_kind, notice_cadence, created_at, updated_at) VALUES (?, 'agent_session', 'm15', ?, ?)",
+                            sql: "INSERT INTO actor_identities (actor_id, actor_kind, notice_cadence, created_at, updated_at) VALUES (?, 'session', 'm15', ?, ?)",
                             args: vec![
                                 text(&restored_central_session_id),
                                 text(&restore_at),

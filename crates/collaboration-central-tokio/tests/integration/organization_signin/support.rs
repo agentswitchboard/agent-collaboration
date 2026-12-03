@@ -230,18 +230,41 @@ impl Fixture {
             self.clock_time(),
             self.clock_time() + 600,
         )?;
-        let connection = self
-            .runtime(A)
-            .await?
+        let owner = self.runtime(A).await?;
+        let connection = owner
             .admit_machine_connection(&token)
             .await?
             .map_err(|_| "machine fixture admission refused")?;
+        let address = workspace_ids::SessionRef {
+            machine_id: INSTALLATION.to_owned().try_into()?,
+            session_id: session.to_owned().try_into()?,
+        };
+        let runtime = owner.runtime();
+        let store = runtime.statement_host();
+        let unbound = store.read(central_storage::Statement {
+            sql: "SELECT workspace_id FROM directory_workspaces WHERE state='active' AND NOT EXISTS (SELECT 1 FROM actor_machine_sessions WHERE machine_id=? AND agent_session_id=?) ORDER BY created_at,workspace_id LIMIT 1",
+            args: vec![central_storage::SqlValue::Text(address.machine_id.to_string()), central_storage::SqlValue::Text(address.session_id.to_string())],
+        }).await?;
+        if let [row] = unbound.rows.as_slice() {
+            let [central_storage::SqlValue::Text(workspace)] = row.as_slice() else {
+                return Err("invalid fixture workspace row".into());
+            };
+            let statements = collaboration_central_conformance::workspace_schema_fixture::registered_session_rows(
+                &runtime.mint()?, &address, connection.enrollment_id(), &workspace.parse()?, runtime.now()?,
+            );
+            let saved = store
+                .run_batch(central_storage::StatementBatch {
+                    statements: statements.into(),
+                    alarm: central_storage::AlarmUpdate::Unchanged,
+                })
+                .await?;
+            if !matches!(saved, central_storage::BatchOutcome::Applied { .. }) {
+                return Err("canonical session fixture was refused".into());
+            }
+        }
         Ok(collaboration_central_core::WorkspaceCaller::new(
             connection,
-            workspace_model::Caller::Session(workspace_ids::SessionRef {
-                machine_id: INSTALLATION.to_owned().try_into()?,
-                session_id: session.to_owned().try_into()?,
-            }),
+            workspace_model::Caller::Session(address),
         )
         .map_err(|_| "machine fixture caller refused")?)
     }

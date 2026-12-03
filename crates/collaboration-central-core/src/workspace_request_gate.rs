@@ -75,21 +75,6 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     if request.workspace_id.is_none() {
         return Ok(invalid("workspaceId"));
     }
-    {
-        let _central = runtime.execution.take_central_turn().await;
-        if let Err(refusal) = runtime
-            .access()
-            .admit_workspace(
-                runtime,
-                caller.caller(),
-                caller.connection().attachment_ref(),
-                request.workspace_id.as_ref(),
-            )
-            .await?
-        {
-            return applying_refusal(refusal, |reason| reply(m::WorkspaceResult::Refused(reason)));
-        }
-    }
     let identity = match caller.caller() {
         m::Caller::Session(session) => m::Identity::AgentSession {
             session: session.clone(),
@@ -97,22 +82,6 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
         m::Caller::Person { person_id, .. } => m::Identity::Person {
             person_id: person_id.clone(),
         },
-    };
-    let actor = {
-        let _turn = runtime.execution.take_central_turn().await;
-        if let Err(refusal) = runtime
-            .access()
-            .admit_workspace(
-                runtime,
-                caller.caller(),
-                caller.connection().attachment_ref(),
-                request.workspace_id.as_ref(),
-            )
-            .await?
-        {
-            return applying_refusal(refusal, |reason| reply(m::WorkspaceResult::Refused(reason)));
-        }
-        runtime.access().resolve_identity(&identity).await?
     };
     let digest = fleet_runtime::workspace_request_log::digest(&request.operation)?;
     let workspace = request
@@ -125,6 +94,10 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
         None
     };
     let admission_turn = runtime.execution.take_central_turn().await;
+    let authenticated_actor = match runtime.authenticate_request_session(caller).await? {
+        Ok(actor) => actor,
+        Err(reason) => return Ok(reply(m::WorkspaceResult::Refused(reason))),
+    };
     if let Err(refusal) = runtime
         .access()
         .admit_workspace(
@@ -137,6 +110,10 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     {
         return applying_refusal(refusal, |reason| reply(m::WorkspaceResult::Refused(reason)));
     }
+    let actor = match authenticated_actor {
+        Some(actor) => actor,
+        None => runtime.access().resolve_identity(&identity).await?,
+    };
     let now = runtime.execution.now()?;
     let cutoff = (now - chrono::Duration::hours(24)).to_rfc3339();
     if request.operation.is_write() {
@@ -257,6 +234,9 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
         // The workspace turn precedes central, matching the drain's lock order.
         // Revocation and the admitted batch cannot pass each other inside this turn.
         let _central = runtime.execution.take_central_turn().await;
+        if let Err(reason) = runtime.authenticate_request_session(caller).await? {
+            return Ok(reply(m::WorkspaceResult::Refused(reason)));
+        }
         if let Err(refusal) = runtime
             .access()
             .admit_workspace(
@@ -316,8 +296,7 @@ async fn enrich<Host: CentralStore, Stores: WorkspaceStores>(
     durable_answer: bool,
 ) -> Result<m::WorkspaceReply, ApplyingRequestFailure> {
     let actors = match runtime
-        .access()
-        .actor_views(&crate::workspace_item_reads::actor_ids(&result))
+        .presented_actor_views(&crate::workspace_item_reads::actor_ids(&result))
         .await
     {
         Ok(actors) => actors,

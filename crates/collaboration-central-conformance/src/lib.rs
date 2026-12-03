@@ -23,7 +23,15 @@ pub mod parent_approval_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod s4a_wake_rpc_scenarios;
 #[cfg(feature = "session-link-test-support")]
+pub mod session_actor_history_scenario;
+#[cfg(feature = "session-link-test-support")]
+pub mod session_admission_scenarios;
+#[cfg(feature = "session-link-test-support")]
 pub mod session_link_scenarios;
+#[cfg(feature = "session-link-test-support")]
+pub mod session_recipient_timer_scenarios;
+#[cfg(feature = "session-link-test-support")]
+pub mod session_send_end_scenario;
 #[cfg(feature = "session-link-test-support")]
 pub mod wake_delivery_scenarios;
 pub use machine_allowance_fixture::REPLACE_FIXTURE_ALLOWANCES_SQL;

@@ -30,6 +30,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         caller: &WorkspaceCaller,
         request: mail::CentralMailRequest,
     ) -> Result<mail::CentralMailResult, ApplyingRequestFailure> {
+        #[cfg(feature = "test-support")]
+        self.execution
+            .pause_points()
+            .reached_central(fleet_runtime::PausePoint::BeforeCentralMailApplying)
+            .await;
         // The request path answers as on main; the due batch that follows checks
         // the organization stamp once for this event before any unit (P3).
         let result = self.execute_central(caller, request).await;
@@ -49,6 +54,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     ) -> Result<mail::CentralMailResult, ApplyingRequestFailure> {
         use mail::{CentralMailRefusal as Refusal, CentralMailResult as Result};
         let _turn = self.execution.take_central_turn().await;
+        let authenticated_actor = match self.authenticate_request_session(caller).await? {
+            Ok(actor) => actor,
+            Err(reason) => return Ok(Result::Refused(Refusal::Workspace(reason))),
+        };
         if let Err(reason) = self
             .access()
             .admit_workspace(
@@ -77,7 +86,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             mail::CentralMailOperation::SendMessage { .. }
         ) {
             return Ok(self
-                .execute_direct_send(identity, request, now, digest)
+                .execute_direct_send(
+                    caller.organization_id(),
+                    identity,
+                    authenticated_actor,
+                    request,
+                    now,
+                    digest,
+                )
                 .await?);
         }
         let rows = self
@@ -89,7 +105,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             ))
             .await?;
         if let Some(row) = rows.rows.first() {
-            let actor = self.access().resolve_identity(&identity).await?;
+            let actor = match authenticated_actor {
+                Some(actor) => actor,
+                None => self.access().resolve_identity(&identity).await?,
+            };
             if string(&rows, row, "caller")? != actor.as_str()
                 || string(&rows, row, "content_digest")? != digest
             {
@@ -134,9 +153,24 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 Ok(command) => command,
                 Err(reason) => return Ok(Result::Refused(reason)),
             };
-        let actor = self.access().resolve_identity(&identity).await?;
+        let new_timer_target = match &request.operation {
+            mail::CentralMailOperation::SetWake { target, .. }
+            | mail::CentralMailOperation::SetAutomation { target, .. } => Some(target),
+            _ => None,
+        };
+        if let Some(target) = new_timer_target
+            && let Some(reason) = self
+                .recipient_refusal_held(caller.organization_id(), target)
+                .await?
+        {
+            return Ok(Result::Refused(reason));
+        }
+        let actor = match authenticated_actor {
+            Some(actor) => actor,
+            None => self.access().resolve_identity(&identity).await?,
+        };
         let decision = if let Some(command) = fresh_wake {
-            self.plan_fresh_wake(command).await?
+            self.plan_fresh_wake(command)?
         } else if let mail::CentralMailOperation::SetNoticeCadence { cadence } = &request.operation
         {
             if !matches!(caller.caller(), m::Caller::Session(_)) {

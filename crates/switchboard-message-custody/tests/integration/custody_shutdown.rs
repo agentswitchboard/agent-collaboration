@@ -87,7 +87,8 @@ impl RunningCustody {
             lane.clone(),
             scheduler.clone(),
             Arc::new(NoFlushJitter),
-            OutboxWork::new(Box::new(outbox), clock.clone()),
+            OutboxWork::new(Box::new(outbox), clock.clone())
+                .with_session_proof(crate::fixture_session_proof::fixture_session_proof()),
             inbox,
         );
         let (events, _) = mpsc::unbounded_channel();

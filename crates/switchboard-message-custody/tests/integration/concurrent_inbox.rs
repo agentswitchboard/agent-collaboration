@@ -226,7 +226,8 @@ async fn an_offline_intake_retry_does_not_delay_receipts_on_a_backwards_welcome(
         directory.clone(),
         clock.clone(),
     );
-    let outbox = OutboxWork::new(Box::new(open_outbox(&path).await), clock.clone());
+    let outbox = OutboxWork::new(Box::new(open_outbox(&path).await), clock.clone())
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
     let custody = CustodyLink::new(
         lane.clone(),
         clock.clone(),
@@ -316,7 +317,8 @@ async fn a_held_directory_does_not_block_status_deadlines_or_shutdown() {
     let mut store = open_outbox(&path).await;
     let item = thread_post(63);
     store.insert(&item, start_ms - 895_000).await.unwrap();
-    let outbox = OutboxWork::new(Box::new(store), clock.clone());
+    let outbox = OutboxWork::new(Box::new(store), clock.clone())
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
     let custody = CustodyLink::new(
         lane.clone(),
         clock.clone(),
@@ -392,7 +394,8 @@ async fn an_unanswered_lookup_defers_at_its_injected_deadline() {
         directory.clone(),
         clock.clone(),
     );
-    let work = OutboxWork::new(Box::new(open_outbox(&path).await), clock.clone());
+    let work = OutboxWork::new(Box::new(open_outbox(&path).await), clock.clone())
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
     let mut custody = CustodyLink::new(
         lane.clone(),
         clock.clone(),
@@ -448,7 +451,8 @@ async fn a_full_offer_queue_is_saved_while_the_senders_status_reply_is_outstandi
         status_calls: AtomicUsize::new(0),
     });
     let (lookup, mut lookups) = mpsc::unbounded_channel();
-    let outbox = OutboxWork::new(Box::new(open_outbox(&path).await), clock.clone());
+    let outbox = OutboxWork::new(Box::new(open_outbox(&path).await), clock.clone())
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
     let database = MachineLocalStore::open(&path).await.unwrap();
     let mut commits = database.subscribe_commits();
     let inbox = RecipientInbox::new(

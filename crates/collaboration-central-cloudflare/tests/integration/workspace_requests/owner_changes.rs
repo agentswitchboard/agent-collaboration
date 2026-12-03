@@ -379,10 +379,14 @@ async fn r32_self_join_roles_and_promotion_allow_posts_but_adding_others_names_c
         },
     )
     .await;
-    let actors = runtime.statement_host().read(Statement {
-        sql: "SELECT actor_identity_id FROM access_actor_identities WHERE json_extract(identity,'$.session.sessionId')=?",
-        args: vec![text("fresh-self-participant")],
-    }).await.unwrap();
+    let actors = runtime
+        .statement_host()
+        .read(Statement {
+            sql: "SELECT central_session_id FROM actor_machine_sessions WHERE agent_session_id=?",
+            args: vec![text("fresh-self-participant")],
+        })
+        .await
+        .unwrap();
     let SqlValue::Text(fresh_actor) = &actors.rows[0][0] else {
         panic!("third actor");
     };

@@ -213,6 +213,7 @@ async fn check_generation_on_link(fixture: &Fixture) -> Result<()> {
     send(
         &mut socket,
         &DataFrame::RequestStatus {
+            session_proof: None,
             correlation_id: correlation,
             caller: session_caller()?,
             query: RequestStatusQuery {

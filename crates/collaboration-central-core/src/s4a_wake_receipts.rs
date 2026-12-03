@@ -121,7 +121,7 @@ pub struct S4aWakeCommand {
 
 #[cfg(feature = "test-support")]
 impl S4aWakeCommand {
-    pub async fn apply<T: CentralTransaction>(
+    pub async fn apply<T: CentralTransaction + Send>(
         self,
         transaction: &mut T,
     ) -> Result<
@@ -143,7 +143,27 @@ impl S4aWakeCommand {
             ids: &mut ids,
         };
         let reply = S4aWakeService::in_transaction(transaction)
-            .execute(&self.caller, self.operation, &mut context)
+            .execute(&self.caller, self.operation, &mut context, |tx, address| {
+                use fleet_identity_protocol::SessionRecipientStanding;
+                use fleet_runtime_ports::workspace_decode_error::corrupt;
+                use sqlx_core::{query::query, row::Row};
+                Box::pin(async move {
+                    let stored = query::<T::Database>("SELECT central_session_id FROM actor_machine_sessions WHERE machine_id=? AND agent_session_id=? AND session_state='active'")
+                        .bind(address.machine_id.to_string())
+                        .bind(address.session_id.to_string())
+                        .fetch_optional(tx.executor())
+                        .await.map_err(|_| central_storage::StoreFailure::Unavailable)?;
+                    match stored {
+                        None => Ok(SessionRecipientStanding::Missing),
+                        Some(row) => {
+                            let id: String = row.try_get("central_session_id").map_err(|_| corrupt("fixture recipient"))?;
+                            Ok(SessionRecipientStanding::Live {
+                                session_id: id.parse().map_err(|_| corrupt("fixture recipient id"))?,
+                            })
+                        }
+                    }
+                })
+            })
             .await?;
         Ok(DirectWriteOutcome {
             outcome: reply,

@@ -106,14 +106,9 @@ async fn unavailable_workspace_does_not_block_wakes_and_recovers_without_duplica
             .result,
             m::WorkspaceResult::Done(_)
         ));
-        let mut observer = f.caller.clone();
-        let mut address = session(&observer);
+        let mut address = session(&f.caller);
         address.session_id = suffix.to_owned().try_into().unwrap();
-        observer = collaboration_central_core::WorkspaceCaller::new(
-            observer.connection().clone(),
-            m::Caller::Session(address),
-        )
-        .unwrap();
+        let (observer, _) = f.bind_fixture_session(address, &workspace).await;
         assert!(matches!(
             call(
                 &f.host,
@@ -143,7 +138,9 @@ async fn unavailable_workspace_does_not_block_wakes_and_recovers_without_duplica
             .runtime()
             .statement_host()
             .read(Statement {
-                sql: "SELECT actor_identity_id,identity FROM access_actor_identities",
+                sql: collaboration_central_conformance::canonical_actor_readback!(
+                    "SELECT actor_identity_id,identity FROM canonical_actors"
+                ),
                 args: vec![],
             })
             .await

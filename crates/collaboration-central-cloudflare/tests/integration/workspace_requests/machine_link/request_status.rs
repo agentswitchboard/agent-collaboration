@@ -326,6 +326,7 @@ fn status_frame(id: &RequestId, scope: RequestScope, correlation: u8) -> Result<
         format!("019f0000-0000-7000-8000-00000000cf{correlation:02x}").parse()?;
     Ok(DataFrame::RequestStatus {
         correlation_id,
+        session_proof: None,
         caller: session_caller()?,
         query: RequestStatusQuery {
             request_id: id.clone(),
@@ -340,7 +341,7 @@ async fn stored_state(
 ) -> Result<(ReadOutcome, ReadOutcome, u64)> {
     let runtime = fixture.runtime();
     let central = runtime.read(Statement {
-        sql: "SELECT (SELECT COUNT(*) FROM access_actor_identities), (SELECT COUNT(*) FROM runtime_request_log)",
+        sql: "SELECT (SELECT COUNT(*) FROM actor_identities), (SELECT COUNT(*) FROM runtime_request_log)",
         args: vec![],
     }).await?;
     let owning = runtime.inspect_workspace(workspace, Statement {

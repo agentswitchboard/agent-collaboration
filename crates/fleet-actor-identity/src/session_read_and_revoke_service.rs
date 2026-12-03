@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use central_engine_model::{Context, EngineTime, supported_time};
 use central_storage::StoreFailure;
-use fleet_identity_protocol::{EnrollmentId, OrganizationId};
+use fleet_identity_protocol::{EnrollmentId, OrganizationId, SessionRecipientStanding};
 use fleet_lent_transaction::OrganizationTransaction;
 use fleet_machine_login::{SessionEnrollmentStatus, read_session_enrollment};
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
@@ -16,9 +16,9 @@ use workspace_ids::{CentralSessionId, MachineId, SessionRef};
 use super::{SessionCallOutcome, SessionService, SessionServiceError, ended_at};
 use crate::session_list::DEFAULT_SESSION_LIST_WINDOW_MILLIS;
 use crate::{
-    ListSessionsPage, ListSessionsRequest, RegisteredSessionRecord, RevokeSessionReply,
-    RevokeSessionTarget, SessionEvent, SessionListCursor, SessionListError, SessionListMode,
-    SessionListScope, SessionReceipt, SessionState,
+    ListSessionsPage, ListSessionsRequest, RegisteredSessionRecord, RegisteredSessionState,
+    RevokeSessionReply, RevokeSessionTarget, SessionEvent, SessionListCursor, SessionListError,
+    SessionListMode, SessionListScope, SessionReceipt, SessionState,
 };
 
 impl<Transaction: OrganizationTransaction> SessionService<'_, Transaction>
@@ -100,6 +100,27 @@ where
             .by_address(&address.machine_id, &address.session_id)
             .await?;
         self.project_registered_session(stored).await
+    }
+
+    /// The write owner keeps this decision ordered against session and
+    /// enrollment endings until its new addressed effect is committed.
+    pub async fn recipient_standing(
+        &mut self,
+        address: &SessionRef,
+    ) -> Result<SessionRecipientStanding, StoreFailure> {
+        let organization = self.repository.tx.organization_id().clone();
+        let record = self
+            .lookup_registered_session_by_address(&organization, address)
+            .await?;
+        let Some(record) = record else {
+            return Ok(SessionRecipientStanding::Missing);
+        };
+        Ok(match record.state {
+            RegisteredSessionState::Ended { .. } => SessionRecipientStanding::Ended,
+            RegisteredSessionState::Active {} => SessionRecipientStanding::Live {
+                session_id: record.session_id,
+            },
+        })
     }
 
     /// List registered sessions newest first with cursor pagination (R8, R14).
@@ -251,7 +272,7 @@ where
         ))
     }
 
-    async fn enrollment_end_of(
+    pub(super) async fn enrollment_end_of(
         &mut self,
         state: &SessionState,
     ) -> Result<Option<EngineTime>, StoreFailure> {

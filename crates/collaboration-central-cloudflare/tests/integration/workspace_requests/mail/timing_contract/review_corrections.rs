@@ -18,7 +18,7 @@ pub(super) async fn exercise_shorter_cadence(f: &Fixture) {
         Result::Done(_)
     ));
     let r = f.host.central(&f.caller.organization_id).await;
-    let row=r.statement_host().read(Statement{sql:"SELECT actor_identity_id FROM access_actor_identities WHERE identity LIKE '%shorter-cadence%'",args:vec![]}).await.unwrap();
+    let row=r.statement_host().read(Statement{sql:collaboration_central_conformance::canonical_actor_readback!("SELECT actor_identity_id FROM canonical_actors WHERE identity LIKE '%shorter-cadence%'"),args:vec![]}).await.unwrap();
     let central_storage::SqlValue::Text(actor) = &row.rows[0][0] else {
         panic!("actor")
     };
@@ -241,7 +241,7 @@ pub(super) async fn exercise_late_drain(f: &Fixture) {
     let area = f.area(46201).await;
     let thread = f.thread(46202, area).await;
     let r = f.host.central(&f.caller.organization_id).await;
-    let actor=r.statement_host().read(Statement{sql:"SELECT actor_identity_id FROM access_actor_identities WHERE identity LIKE '%late-drain-recipient%'",args:vec![]}).await.unwrap().rows[0][0].clone();
+    let actor=r.statement_host().read(Statement{sql:collaboration_central_conformance::canonical_actor_readback!("SELECT actor_identity_id FROM canonical_actors WHERE identity LIKE '%late-drain-recipient%'"),args:vec![]}).await.unwrap().rows[0][0].clone();
     let central_storage::SqlValue::Text(id) = &actor else {
         panic!("recipient")
     };
@@ -365,7 +365,7 @@ pub(super) async fn exercise_cadence_change_after_clock_rollback(f: &mut Fixture
     let area = f.area(46301).await;
     let thread = f.thread(46302, area).await;
     let r = f.host.central(&f.caller.organization_id).await;
-    let actors = r.statement_host().read(Statement {sql:"SELECT actor_identity_id FROM access_actor_identities WHERE json_extract(identity,'$.session.sessionId')='rollback-cadence'",args:vec![]}).await.unwrap();
+    let actors = r.statement_host().read(Statement {sql:"SELECT central_session_id FROM actor_machine_sessions WHERE agent_session_id='rollback-cadence'",args:vec![]}).await.unwrap();
     assert_eq!(actors.rows.len(), 1);
     let actor = actors.rows[0][0].clone();
     let central_storage::SqlValue::Text(actor_id) = &actor else {
@@ -387,7 +387,9 @@ pub(super) async fn exercise_cadence_change_after_clock_rollback(f: &mut Fixture
     // Settle pre-existing due work so the retained alarm is stable for the late-write cut.
     r.after_event().await.unwrap();
     let snapshot = || Statement {
-        sql: "SELECT a.notice_cadence,w.window_id,w.first_activity_at,w.due_at,(SELECT json_group_array(json_array(i.window_item_id,i.workspace_id,i.thread_id,i.change_id,i.created_at,i.updated_at)) FROM mail_notification_window_items i WHERE i.window_id=w.window_id),(SELECT COUNT(*) FROM runtime_request_log WHERE request_id=?),a.created_at,a.updated_at,w.created_at,w.updated_at FROM access_actor_identities a JOIN mail_notification_windows w ON w.recipient_actor=a.actor_identity_id WHERE a.actor_identity_id=?",
+        sql: collaboration_central_conformance::canonical_actor_readback!(
+            "SELECT a.notice_cadence,w.window_id,w.first_activity_at,w.due_at,(SELECT json_group_array(json_array(i.window_item_id,i.workspace_id,i.thread_id,i.change_id,i.created_at,i.updated_at)) FROM mail_notification_window_items i WHERE i.window_id=w.window_id),(SELECT COUNT(*) FROM runtime_request_log WHERE request_id=?),a.created_at,a.updated_at,w.created_at,w.updated_at FROM canonical_actors a JOIN mail_notification_windows w ON w.recipient_actor=a.actor_identity_id WHERE a.actor_identity_id=?"
+        ),
         args: vec![text(id::<m::RequestId>(46304)), actor.clone()],
     };
     let ledger = || Statement {
