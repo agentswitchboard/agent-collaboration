@@ -203,126 +203,130 @@ pub(super) async fn verify_shared_thread_link_and_reference_notices_admitted_and
         panic!("expected Reference created, got {:?}", ref_reply.result);
     };
 
-    let link_rows = runtime
-        .inspect_workspace(
-            &pair.ws_a,
-            Statement {
-                sql: "SELECT change_id, thread_id FROM workspace_changes WHERE position = ? AND item_kind = 'link' AND item_id = ?",
-                args: vec![
-                    SqlValue::Integer(
-                        i64::try_from(link_pos.get()).unwrap().try_into().unwrap(),
-                    ),
-                    text(&link_id),
-                ],
-            },
-        )
-        .await
-        .unwrap();
-    let SqlValue::Text(link_change_id) = &link_rows.rows[0][0] else {
-        panic!("expected link change_id");
+    let ws_a_id = pair.ws_a.clone();
+    let actor_b_id = pair.actor_b.clone();
+    let shared_thread_id = pair.shared_thread.clone();
+    let read_change = |pos: m::ChangePosition, kind: &'static str, item_id: String| {
+        let runtime = runtime.clone();
+        let ws_a = ws_a_id.clone();
+        async move {
+            let rows = runtime
+                .inspect_workspace(
+                    &ws_a,
+                    Statement {
+                        sql: "SELECT change_id, thread_id FROM workspace_changes WHERE position = ? AND item_kind = ? AND item_id = ?",
+                        args: vec![
+                            SqlValue::Integer(
+                                i64::try_from(pos.get()).unwrap().try_into().unwrap(),
+                            ),
+                            text(kind),
+                            text(&item_id),
+                        ],
+                    },
+                )
+                .await
+                .unwrap();
+            let SqlValue::Text(change_id) = &rows.rows[0][0] else {
+                panic!("expected {kind} change_id");
+            };
+            (change_id.clone(), rows.rows[0][1].clone())
+        }
     };
-    assert_eq!(link_rows.rows[0][1], text(&pair.shared_thread));
-
-    let ref_rows = runtime
-        .inspect_workspace(
-            &pair.ws_a,
-            Statement {
-                sql: "SELECT change_id, thread_id FROM workspace_changes WHERE position = ? AND item_kind = 'reference' AND item_id = ?",
-                args: vec![
-                    SqlValue::Integer(
-                        i64::try_from(ref_pos.get()).unwrap().try_into().unwrap(),
-                    ),
-                    text(&reference_id),
-                ],
-            },
-        )
-        .await
-        .unwrap();
-    let SqlValue::Text(ref_change_id) = &ref_rows.rows[0][0] else {
-        panic!("expected reference change_id");
+    let seed_window = |seed: u32, now_ms: i64, ch_a: &str, ch_b: &str| {
+        let now_ts = chrono::DateTime::from_timestamp_millis(now_ms).unwrap();
+        let due_ts =
+            chrono::DateTime::from_timestamp((now_ts.timestamp().div_euclid(900) + 1) * 900, 0)
+                .unwrap();
+        let now_str = now_ts.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let due_str = due_ts.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let due_ms = SqlValue::Integer(due_ts.timestamp_millis().try_into().unwrap());
+        let window_id: workspace_ids::NotificationWindowId = id(seed);
+        let item_a: workspace_ids::NotificationWindowItemId = id(seed + 1);
+        let item_b: workspace_ids::NotificationWindowItemId = id(seed + 2);
+        let due_entry_id: WorkspaceId = id(seed + 3);
+        StatementBatch {
+            statements: vec![
+                GuardedStatement {
+                    statement: Statement {
+                        sql: "INSERT INTO mail_notification_windows(window_id, recipient_actor, first_activity_at, due_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        args: vec![
+                            text(&window_id),
+                            text(&actor_b_id),
+                            text(&now_str),
+                            text(&due_str),
+                            text(&now_str),
+                            text(&now_str),
+                        ],
+                    },
+                    expect: RowExpectation::Exactly(1),
+                },
+                GuardedStatement {
+                    statement: Statement {
+                        sql: "INSERT INTO mail_notification_window_items(window_item_id, window_id, workspace_id, thread_id, change_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        args: vec![
+                            text(&item_a),
+                            text(&window_id),
+                            text(&ws_a_id),
+                            text(&shared_thread_id),
+                            text(ch_a),
+                            text(&now_str),
+                            text(&now_str),
+                        ],
+                    },
+                    expect: RowExpectation::Exactly(1),
+                },
+                GuardedStatement {
+                    statement: Statement {
+                        sql: "INSERT INTO mail_notification_window_items(window_item_id, window_id, workspace_id, thread_id, change_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        args: vec![
+                            text(&item_b),
+                            text(&window_id),
+                            text(&ws_a_id),
+                            text(&shared_thread_id),
+                            text(ch_b),
+                            text(&now_str),
+                            text(&now_str),
+                        ],
+                    },
+                    expect: RowExpectation::Exactly(1),
+                },
+                GuardedStatement {
+                    statement: Statement {
+                        sql: "INSERT INTO engine_due_entries(due_entry_id, work_kind, entry_role, subject_key, occurrence_ms, base_due_ms, effective_due_ms, created_at, updated_at) VALUES (?, 'notice_window', 'item', ?, ?, ?, ?, ?, ?)",
+                        args: vec![
+                            text(&due_entry_id),
+                            text(&window_id),
+                            due_ms.clone(),
+                            due_ms.clone(),
+                            due_ms,
+                            text(&now_str),
+                            text(&now_str),
+                        ],
+                    },
+                    expect: RowExpectation::Exactly(1),
+                },
+            ],
+            alarm: AlarmUpdate::Unchanged,
+        }
     };
-    assert_eq!(ref_rows.rows[0][1], text(&pair.shared_thread));
 
-    let now_ts =
-        chrono::DateTime::from_timestamp_millis(pair.fixture.clock.0.load(Ordering::SeqCst))
-            .unwrap();
-    let due_ts =
-        chrono::DateTime::from_timestamp((now_ts.timestamp().div_euclid(900) + 1) * 900, 0)
-            .unwrap();
-    let now_str = now_ts.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let due_str = due_ts.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let due_ms = SqlValue::Integer(due_ts.timestamp_millis().try_into().unwrap());
-    let window_id: workspace_ids::NotificationWindowId = id(9282);
-    let item_link_id: workspace_ids::NotificationWindowItemId = id(9283);
-    let item_ref_id: workspace_ids::NotificationWindowItemId = id(9284);
-    let due_entry_id: WorkspaceId = id(9285);
+    let (link_change_id, link_thread_col) =
+        read_change(link_pos, "link", link_id.to_string()).await;
+    assert_eq!(link_thread_col, text(&pair.shared_thread));
+    let (ref_change_id, ref_thread_col) =
+        read_change(ref_pos, "reference", reference_id.to_string()).await;
+    assert_eq!(ref_thread_col, text(&pair.shared_thread));
+
+    let add_window = seed_window(
+        9282,
+        pair.fixture.clock.0.load(Ordering::SeqCst),
+        &link_change_id,
+        &ref_change_id,
+    );
     assert!(matches!(
         runtime
             .statement_host()
-            .run_batch(StatementBatch {
-                statements: vec![
-                    GuardedStatement {
-                        statement: Statement {
-                            sql: "INSERT INTO mail_notification_windows(window_id, recipient_actor, first_activity_at, due_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-                            args: vec![
-                                text(&window_id),
-                                text(&pair.actor_b),
-                                text(&now_str),
-                                text(&due_str),
-                                text(&now_str),
-                                text(&now_str),
-                            ],
-                        },
-                        expect: RowExpectation::Exactly(1),
-                    },
-                    GuardedStatement {
-                        statement: Statement {
-                            sql: "INSERT INTO mail_notification_window_items(window_item_id, window_id, workspace_id, thread_id, change_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            args: vec![
-                                text(&item_link_id),
-                                text(&window_id),
-                                text(&pair.ws_a),
-                                text(&pair.shared_thread),
-                                text(link_change_id),
-                                text(&now_str),
-                                text(&now_str),
-                            ],
-                        },
-                        expect: RowExpectation::Exactly(1),
-                    },
-                    GuardedStatement {
-                        statement: Statement {
-                            sql: "INSERT INTO mail_notification_window_items(window_item_id, window_id, workspace_id, thread_id, change_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            args: vec![
-                                text(&item_ref_id),
-                                text(&window_id),
-                                text(&pair.ws_a),
-                                text(&pair.shared_thread),
-                                text(ref_change_id),
-                                text(&now_str),
-                                text(&now_str),
-                            ],
-                        },
-                        expect: RowExpectation::Exactly(1),
-                    },
-                    GuardedStatement {
-                        statement: Statement {
-                            sql: "INSERT INTO engine_due_entries(due_entry_id, work_kind, entry_role, subject_key, occurrence_ms, base_due_ms, effective_due_ms, created_at, updated_at) VALUES (?, 'notice_window', 'item', ?, ?, ?, ?, ?, ?)",
-                            args: vec![
-                                text(&due_entry_id),
-                                text(&window_id),
-                                due_ms.clone(),
-                                due_ms.clone(),
-                                due_ms,
-                                text(&now_str),
-                                text(&now_str),
-                            ],
-                        },
-                        expect: RowExpectation::Exactly(1),
-                    },
-                ],
-                alarm: AlarmUpdate::Unchanged,
-            })
+            .run_batch(add_window)
             .await
             .unwrap(),
         BatchOutcome::Applied { .. }
@@ -372,6 +376,117 @@ pub(super) async fn verify_shared_thread_link_and_reference_notices_admitted_and
     assert_eq!(
         runtime
             .prepare_windowed_delivery_status(&pair.caller_b.token, &notice_id)
+            .await
+            .unwrap(),
+        "ready"
+    );
+
+    // Delete BOTH shared-thread Link and Reference on Workerd:
+    // (1) Queued AddLink/AddReference notice survives CP3 after deletion.
+    // (2) RemoveLink/RemoveReference notices pass CP2 & CP3 with decoded Removed items.
+    let m::WorkspaceResult::Done(m::WorkspaceAnswer::Removed {
+        position: rm_link_pos,
+        ..
+    }) = call(
+        &pair.fixture.host,
+        &pair.caller_a,
+        Some(pair.ws_a.clone()),
+        9300,
+        m::WorkspaceOperation::RemoveLink {
+            link_id: link_id.clone(),
+        },
+    )
+    .await
+    .result
+    else {
+        panic!("expected Workerd Link removed");
+    };
+    let m::WorkspaceResult::Done(m::WorkspaceAnswer::Removed {
+        position: rm_ref_pos,
+        ..
+    }) = call(
+        &pair.fixture.host,
+        &pair.caller_a,
+        Some(pair.ws_a.clone()),
+        9301,
+        m::WorkspaceOperation::RemoveReference {
+            reference_id: reference_id.clone(),
+        },
+    )
+    .await
+    .result
+    else {
+        panic!("expected Workerd Reference removed");
+    };
+
+    let post_del_ids = runtime
+        .windowed_welcome_ids(&pair.caller_b.token)
+        .await
+        .unwrap()
+        .expect("expected Ready welcome page after Workerd deletion");
+    assert!(post_del_ids.contains(&notice_id));
+    assert_eq!(
+        runtime
+            .prepare_windowed_delivery_status(&pair.caller_b.token, &notice_id)
+            .await
+            .unwrap(),
+        "ready"
+    );
+
+    let (rm_link_change_id, rm_link_thread) =
+        read_change(rm_link_pos, "link", link_id.to_string()).await;
+    assert_eq!(rm_link_thread, text(&pair.shared_thread));
+    let (rm_ref_change_id, rm_ref_thread) =
+        read_change(rm_ref_pos, "reference", reference_id.to_string()).await;
+    assert_eq!(rm_ref_thread, text(&pair.shared_thread));
+    let rm_window = seed_window(
+        9302,
+        pair.fixture.clock.0.load(Ordering::SeqCst),
+        &rm_link_change_id,
+        &rm_ref_change_id,
+    );
+    assert!(matches!(
+        runtime.statement_host().run_batch(rm_window).await.unwrap(),
+        BatchOutcome::Applied { .. }
+    ));
+    pair.fixture.clock.0.fetch_add(960_000, Ordering::SeqCst);
+    let _ = runtime.after_event().await.unwrap();
+    assert_eq!(pair.mail_count_for_b("notice").await, 2);
+    let rm_notice_id = pair.latest_notice_id_for_b().await;
+    assert_ne!(rm_notice_id, notice_id);
+    let rm_body_rows = runtime
+        .statement_host()
+        .read(Statement {
+            sql: "SELECT body FROM mail_messages WHERE message_id = ?",
+            args: vec![text(&rm_notice_id)],
+        })
+        .await
+        .unwrap();
+    let SqlValue::Text(rm_body_json) = &rm_body_rows.rows[0][0] else {
+        panic!("expected Workerd removed notice body text");
+    };
+    let MessageBody::Notice { items: rm_items } =
+        serde_json::from_str::<MessageBody>(rm_body_json).unwrap()
+    else {
+        panic!("expected Workerd Notice body for removed relations");
+    };
+    assert!(rm_items.iter().any(|item| {
+        item.item == m::ItemRef::Link(link_id.clone()) && item.event == m::ChangeEvent::Removed
+    }));
+    assert!(rm_items.iter().any(|item| {
+        item.item == m::ItemRef::Reference(reference_id.clone())
+            && item.event == m::ChangeEvent::Removed
+    }));
+    pair.refresh_callers();
+    let rm_welcome_ids = runtime
+        .windowed_welcome_ids(&pair.caller_b.token)
+        .await
+        .unwrap()
+        .expect("expected Ready welcome page for Workerd removed notice");
+    assert!(rm_welcome_ids.contains(&rm_notice_id));
+    assert_eq!(
+        runtime
+            .prepare_windowed_delivery_status(&pair.caller_b.token, &rm_notice_id)
             .await
             .unwrap(),
         "ready"
@@ -458,7 +573,7 @@ pub(super) async fn verify_shared_thread_link_and_reference_notices_admitted_and
         Some(pair.ws_a.clone()),
         9290,
         m::WorkspaceOperation::AddReference {
-            source: m::ReferenceSource::WorkLogEntry(work_log_id),
+            source: m::ReferenceSource::WorkLogEntry(work_log_id.clone()),
             target: m::ReferenceTarget::try_from(m::ItemRef::Thread(pair.shared_thread.clone()))
                 .unwrap(),
             details: None,
@@ -473,48 +588,10 @@ pub(super) async fn verify_shared_thread_link_and_reference_notices_admitted_and
         panic!("expected private reference created");
     };
 
-    let priv_link_rows = runtime
-        .inspect_workspace(
-            &pair.ws_a,
-            Statement {
-                sql: "SELECT change_id FROM workspace_changes WHERE position = ? AND item_kind = 'link' AND item_id = ?",
-                args: vec![
-                    SqlValue::Integer(
-                        i64::try_from(priv_link_pos.get())
-                            .unwrap()
-                            .try_into()
-                            .unwrap(),
-                    ),
-                    text(&priv_link_id),
-                ],
-            },
-        )
-        .await
-        .unwrap();
-    let SqlValue::Text(priv_link_change_id) = &priv_link_rows.rows[0][0] else {
-        panic!("expected private link change_id");
-    };
-    let priv_ref_rows = runtime
-        .inspect_workspace(
-            &pair.ws_a,
-            Statement {
-                sql: "SELECT change_id FROM workspace_changes WHERE position = ? AND item_kind = 'reference' AND item_id = ?",
-                args: vec![
-                    SqlValue::Integer(
-                        i64::try_from(priv_ref_pos.get())
-                            .unwrap()
-                            .try_into()
-                            .unwrap(),
-                    ),
-                    text(&priv_ref_id),
-                ],
-            },
-        )
-        .await
-        .unwrap();
-    let SqlValue::Text(priv_ref_change_id) = &priv_ref_rows.rows[0][0] else {
-        panic!("expected private ref change_id");
-    };
+    let (priv_link_change_id, _) =
+        read_change(priv_link_pos, "link", priv_link_id.to_string()).await;
+    let (priv_ref_change_id, _) =
+        read_change(priv_ref_pos, "reference", priv_ref_id.to_string()).await;
 
     assert!(matches!(
         runtime
@@ -525,14 +602,14 @@ pub(super) async fn verify_shared_thread_link_and_reference_notices_admitted_and
                         GuardedStatement {
                             statement: Statement {
                                 sql: "UPDATE workspace_changes SET thread_id = ? WHERE change_id = ?",
-                                args: vec![text(&pair.shared_thread), text(priv_link_change_id)],
+                                args: vec![text(&pair.shared_thread), text(&priv_link_change_id)],
                             },
                             expect: RowExpectation::Exactly(1),
                         },
                         GuardedStatement {
                             statement: Statement {
                                 sql: "UPDATE workspace_changes SET thread_id = ? WHERE change_id = ?",
-                                args: vec![text(&pair.shared_thread), text(priv_ref_change_id)],
+                                args: vec![text(&pair.shared_thread), text(&priv_ref_change_id)],
                             },
                             expect: RowExpectation::Exactly(1),
                         },
@@ -545,86 +622,16 @@ pub(super) async fn verify_shared_thread_link_and_reference_notices_admitted_and
         BatchOutcome::Applied { .. }
     ));
 
-    let now_ts2 =
-        chrono::DateTime::from_timestamp_millis(pair.fixture.clock.0.load(Ordering::SeqCst))
-            .unwrap();
-    let due_ts2 =
-        chrono::DateTime::from_timestamp((now_ts2.timestamp().div_euclid(900) + 1) * 900, 0)
-            .unwrap();
-    let now_str2 = now_ts2.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let due_str2 = due_ts2.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let due_ms2 = SqlValue::Integer(due_ts2.timestamp_millis().try_into().unwrap());
-    let priv_window_id: workspace_ids::NotificationWindowId = id(9291);
-    let priv_item_link_id: workspace_ids::NotificationWindowItemId = id(9292);
-    let priv_item_ref_id: workspace_ids::NotificationWindowItemId = id(9293);
-    let priv_due_entry_id: WorkspaceId = id(9294);
+    let priv_window = seed_window(
+        9291,
+        pair.fixture.clock.0.load(Ordering::SeqCst),
+        &priv_link_change_id,
+        &priv_ref_change_id,
+    );
     assert!(matches!(
         runtime
             .statement_host()
-            .run_batch(StatementBatch {
-                statements: vec![
-                    GuardedStatement {
-                        statement: Statement {
-                            sql: "INSERT INTO mail_notification_windows(window_id, recipient_actor, first_activity_at, due_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-                            args: vec![
-                                text(&priv_window_id),
-                                text(&pair.actor_b),
-                                text(&now_str2),
-                                text(&due_str2),
-                                text(&now_str2),
-                                text(&now_str2),
-                            ],
-                        },
-                        expect: RowExpectation::Exactly(1),
-                    },
-                    GuardedStatement {
-                        statement: Statement {
-                            sql: "INSERT INTO mail_notification_window_items(window_item_id, window_id, workspace_id, thread_id, change_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            args: vec![
-                                text(&priv_item_link_id),
-                                text(&priv_window_id),
-                                text(&pair.ws_a),
-                                text(&pair.shared_thread),
-                                text(priv_link_change_id),
-                                text(&now_str2),
-                                text(&now_str2),
-                            ],
-                        },
-                        expect: RowExpectation::Exactly(1),
-                    },
-                    GuardedStatement {
-                        statement: Statement {
-                            sql: "INSERT INTO mail_notification_window_items(window_item_id, window_id, workspace_id, thread_id, change_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            args: vec![
-                                text(&priv_item_ref_id),
-                                text(&priv_window_id),
-                                text(&pair.ws_a),
-                                text(&pair.shared_thread),
-                                text(priv_ref_change_id),
-                                text(&now_str2),
-                                text(&now_str2),
-                            ],
-                        },
-                        expect: RowExpectation::Exactly(1),
-                    },
-                    GuardedStatement {
-                        statement: Statement {
-                            sql: "INSERT INTO engine_due_entries(due_entry_id, work_kind, entry_role, subject_key, occurrence_ms, base_due_ms, effective_due_ms, created_at, updated_at) VALUES (?, 'notice_window', 'item', ?, ?, ?, ?, ?, ?)",
-                            args: vec![
-                                text(&priv_due_entry_id),
-                                text(&priv_window_id),
-                                due_ms2.clone(),
-                                due_ms2.clone(),
-                                due_ms2,
-                                text(&now_str2),
-                                text(&now_str2),
-                            ],
-                        },
-                        expect: RowExpectation::Exactly(1),
-                    },
-                ],
-                alarm: AlarmUpdate::Unchanged,
-            })
+            .run_batch(priv_window)
             .await
             .unwrap(),
         BatchOutcome::Applied { .. }
@@ -645,9 +652,139 @@ pub(super) async fn verify_shared_thread_link_and_reference_notices_admitted_and
         vec![vec![SqlValue::Integer(0.try_into().unwrap())]],
         "Workerd CP2 must fire & discard private Link/Reference window carrying invited thread_id"
     );
-    assert_eq!(pair.mail_count_for_b("notice").await, 1);
+    assert_eq!(pair.mail_count_for_b("notice").await, 2);
 
-    // CP3 negative on Workerd.
+    // Deleted private WorkLogEntry-parented Link/Reference STILL blocked at CP2 & CP3 on Workerd!
+    pair.refresh_callers();
+    let m::WorkspaceResult::Done(m::WorkspaceAnswer::Created {
+        item: m::ItemRef::Link(del_priv_link_id),
+        ..
+    }) = call(
+        &pair.fixture.host,
+        &pair.caller_a,
+        Some(pair.ws_a.clone()),
+        9310,
+        m::WorkspaceOperation::AddLink {
+            source: m::ReferenceSource::WorkLogEntry(work_log_id.clone()),
+            url: "https://example.invalid/workerd-deleted-private-link".to_owned(),
+            title: "Workerd deleted private link".to_owned(),
+            details: None,
+        },
+    )
+    .await
+    .result
+    else {
+        panic!("expected Workerd deleted private link created");
+    };
+    let m::WorkspaceResult::Done(m::WorkspaceAnswer::Created {
+        item: m::ItemRef::Reference(del_priv_ref_id),
+        ..
+    }) = call(
+        &pair.fixture.host,
+        &pair.caller_a,
+        Some(pair.ws_a.clone()),
+        9311,
+        m::WorkspaceOperation::AddReference {
+            source: m::ReferenceSource::WorkLogEntry(work_log_id),
+            target: m::ReferenceTarget::try_from(m::ItemRef::Thread(pair.shared_thread.clone()))
+                .unwrap(),
+            details: None,
+        },
+    )
+    .await
+    .result
+    else {
+        panic!("expected Workerd deleted private ref created");
+    };
+    let m::WorkspaceResult::Done(m::WorkspaceAnswer::Removed {
+        position: del_priv_link_rm_pos,
+        ..
+    }) = call(
+        &pair.fixture.host,
+        &pair.caller_a,
+        Some(pair.ws_a.clone()),
+        9312,
+        m::WorkspaceOperation::RemoveLink {
+            link_id: del_priv_link_id.clone(),
+        },
+    )
+    .await
+    .result
+    else {
+        panic!("expected Workerd deleted private link removed");
+    };
+    let m::WorkspaceResult::Done(m::WorkspaceAnswer::Removed {
+        position: del_priv_ref_rm_pos,
+        ..
+    }) = call(
+        &pair.fixture.host,
+        &pair.caller_a,
+        Some(pair.ws_a.clone()),
+        9313,
+        m::WorkspaceOperation::RemoveReference {
+            reference_id: del_priv_ref_id.clone(),
+        },
+    )
+    .await
+    .result
+    else {
+        panic!("expected Workerd deleted private ref removed");
+    };
+    let (del_priv_link_rm_ch, _) =
+        read_change(del_priv_link_rm_pos, "link", del_priv_link_id.to_string()).await;
+    let (del_priv_ref_rm_ch, _) = read_change(
+        del_priv_ref_rm_pos,
+        "reference",
+        del_priv_ref_id.to_string(),
+    )
+    .await;
+    assert!(matches!(
+        runtime
+            .workspace_batch(
+                &pair.ws_a,
+                StatementBatch {
+                    statements: vec![
+                        GuardedStatement {
+                            statement: Statement {
+                                sql: "UPDATE workspace_changes SET thread_id = ? WHERE change_id = ?",
+                                args: vec![text(&pair.shared_thread), text(&del_priv_link_rm_ch)],
+                            },
+                            expect: RowExpectation::Exactly(1),
+                        },
+                        GuardedStatement {
+                            statement: Statement {
+                                sql: "UPDATE workspace_changes SET thread_id = ? WHERE change_id = ?",
+                                args: vec![text(&pair.shared_thread), text(&del_priv_ref_rm_ch)],
+                            },
+                            expect: RowExpectation::Exactly(1),
+                        },
+                    ],
+                    alarm: AlarmUpdate::Unchanged,
+                },
+            )
+            .await
+            .unwrap(),
+        BatchOutcome::Applied { .. }
+    ));
+    let del_priv_window = seed_window(
+        9314,
+        pair.fixture.clock.0.load(Ordering::SeqCst),
+        &del_priv_link_rm_ch,
+        &del_priv_ref_rm_ch,
+    );
+    assert!(matches!(
+        runtime
+            .statement_host()
+            .run_batch(del_priv_window)
+            .await
+            .unwrap(),
+        BatchOutcome::Applied { .. }
+    ));
+    pair.fixture.clock.0.fetch_add(960_000, Ordering::SeqCst);
+    let _ = runtime.after_event().await.unwrap();
+    assert_eq!(pair.mail_count_for_b("notice").await, 2);
+
+    // CP3 negative on Workerd for live AND deleted private WorkLogEntry relations.
     pair.refresh_callers();
     let now_after =
         chrono::DateTime::from_timestamp_millis(pair.fixture.clock.0.load(Ordering::SeqCst))
@@ -660,7 +797,12 @@ pub(super) async fn verify_shared_thread_link_and_reference_notices_admitted_and
 
     let priv_link_msg_id: MessageId = id(9295);
     let priv_ref_msg_id: MessageId = id(9296);
-    let make_notice_stmt = |msg_id: &MessageId, ch_id: ChangeId, item: m::ItemRef| {
+    let del_priv_link_msg_id: MessageId = id(9320);
+    let del_priv_ref_msg_id: MessageId = id(9321);
+    let make_notice_stmt = |msg_id: &MessageId,
+                            ch_id: ChangeId,
+                            item: m::ItemRef,
+                            event: m::ChangeEvent| {
         let body_json = serde_json::to_string(&MessageBody::Notice {
             items: vec![NoticeItem {
                 workspace_id: pair.ws_a.clone(),
@@ -669,7 +811,7 @@ pub(super) async fn verify_shared_thread_link_and_reference_notices_admitted_and
                 position: m::ChangePosition::try_from(1_u64).unwrap(),
                 item,
                 actor: pair.actor_b.clone(),
-                event: m::ChangeEvent::Created,
+                event,
             }],
         })
         .unwrap();
@@ -703,11 +845,25 @@ pub(super) async fn verify_shared_thread_link_and_reference_notices_admitted_and
                         &priv_link_msg_id,
                         id::<ChangeId>(9297),
                         m::ItemRef::Link(priv_link_id),
+                        m::ChangeEvent::Created,
                     ),
                     make_notice_stmt(
                         &priv_ref_msg_id,
                         id::<ChangeId>(9298),
                         m::ItemRef::Reference(priv_ref_id),
+                        m::ChangeEvent::Created,
+                    ),
+                    make_notice_stmt(
+                        &del_priv_link_msg_id,
+                        id::<ChangeId>(9322),
+                        m::ItemRef::Link(del_priv_link_id),
+                        m::ChangeEvent::Removed,
+                    ),
+                    make_notice_stmt(
+                        &del_priv_ref_msg_id,
+                        id::<ChangeId>(9323),
+                        m::ItemRef::Reference(del_priv_ref_id),
+                        m::ChangeEvent::Removed,
                     ),
                 ],
                 alarm: AlarmUpdate::Unchanged,
@@ -723,22 +879,22 @@ pub(super) async fn verify_shared_thread_link_and_reference_notices_admitted_and
         .unwrap()
         .expect("expected Ready welcome page");
     assert!(welcome_ids.contains(&notice_id));
-    assert!(!welcome_ids.contains(&priv_link_msg_id));
-    assert!(!welcome_ids.contains(&priv_ref_msg_id));
-    assert_eq!(
-        runtime
-            .prepare_windowed_delivery_status(&pair.caller_b.token, &priv_link_msg_id)
-            .await
-            .unwrap(),
-        "ineligible"
-    );
-    assert_eq!(
-        runtime
-            .prepare_windowed_delivery_status(&pair.caller_b.token, &priv_ref_msg_id)
-            .await
-            .unwrap(),
-        "ineligible"
-    );
+    assert!(welcome_ids.contains(&rm_notice_id));
+    for blocked in [
+        &priv_link_msg_id,
+        &priv_ref_msg_id,
+        &del_priv_link_msg_id,
+        &del_priv_ref_msg_id,
+    ] {
+        assert!(!welcome_ids.contains(blocked));
+        assert_eq!(
+            runtime
+                .prepare_windowed_delivery_status(&pair.caller_b.token, blocked)
+                .await
+                .unwrap(),
+            "ineligible"
+        );
+    }
 
     pair.close().await;
 }

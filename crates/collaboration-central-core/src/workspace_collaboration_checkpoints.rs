@@ -55,6 +55,13 @@ LEFT JOIN workspace_posts p \
   ON r.source_kind = 'post' AND p.post_id = r.source_id \
 WHERE r.reference_id = ?1";
 
+pub(crate) const SELECT_RELATION_CREATED_THREAD_SQL: &str = "\
+SELECT thread_id \
+FROM workspace_changes \
+WHERE item_kind = ?1 AND item_id = ?2 AND change_kind = 'created' \
+ORDER BY position ASC \
+LIMIT 1";
+
 /// Strict item-kind classification shared by CP2 (notice fanout/window firing) and CP3
 /// (in-flight notice delivery). Private items (`Project`, `WorkLogEntry`, etc.) can never be
 /// upgraded to a shared-thread resource merely by carrying an invited `thread_id`, and
@@ -428,21 +435,27 @@ async fn resolve_cross_workspace_resource<'a, Host: CentralStore, Stores: Worksp
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum LiveRelationParent {
+    FoundThread(ThreadId),
+    FoundPrivate,
+    Absent,
+}
+
 async fn read_link_parent_thread_id<Host: CentralStore, Stores: WorkspaceStores>(
     execution: &FleetRuntime<Host, Stores>,
     source_workspace_id: &WorkspaceId,
     link_id: &LinkId,
 ) -> Result<Option<ThreadId>, StoreFailure> {
-    let rows = execution
-        .read_workspace(
-            source_workspace_id,
-            Statement {
-                sql: SELECT_LINK_PARENT_THREAD_SQL,
-                args: vec![text(link_id)],
-            },
-        )
-        .await?;
-    decode_relation_parent_thread(&rows, "workspace_links")
+    read_relation_parent_thread_id(
+        execution,
+        source_workspace_id,
+        SELECT_LINK_PARENT_THREAD_SQL,
+        "workspace_links.source_kind",
+        "link",
+        link_id.as_str(),
+    )
+    .await
 }
 
 async fn read_reference_parent_thread_id<Host: CentralStore, Stores: WorkspaceStores>(
@@ -450,39 +463,97 @@ async fn read_reference_parent_thread_id<Host: CentralStore, Stores: WorkspaceSt
     source_workspace_id: &WorkspaceId,
     reference_id: &ReferenceId,
 ) -> Result<Option<ThreadId>, StoreFailure> {
+    read_relation_parent_thread_id(
+        execution,
+        source_workspace_id,
+        SELECT_REFERENCE_PARENT_THREAD_SQL,
+        "workspace_item_references.source_kind",
+        "reference",
+        reference_id.as_str(),
+    )
+    .await
+}
+
+async fn read_relation_parent_thread_id<Host: CentralStore, Stores: WorkspaceStores>(
+    execution: &FleetRuntime<Host, Stores>,
+    source_workspace_id: &WorkspaceId,
+    live_sql: &'static str,
+    source_kind_field: &'static str,
+    item_kind: &'static str,
+    item_id: &str,
+) -> Result<Option<ThreadId>, StoreFailure> {
     let rows = execution
         .read_workspace(
             source_workspace_id,
             Statement {
-                sql: SELECT_REFERENCE_PARENT_THREAD_SQL,
-                args: vec![text(reference_id)],
+                sql: live_sql,
+                args: vec![text(item_id)],
             },
         )
         .await?;
-    decode_relation_parent_thread(&rows, "workspace_item_references")
+    match decode_relation_parent_thread(&rows, source_kind_field)? {
+        LiveRelationParent::FoundThread(thread_id) => Ok(Some(thread_id)),
+        LiveRelationParent::FoundPrivate => Ok(None),
+        LiveRelationParent::Absent => {
+            let change_rows = execution
+                .read_workspace(
+                    source_workspace_id,
+                    Statement {
+                        sql: SELECT_RELATION_CREATED_THREAD_SQL,
+                        args: vec![text(item_kind), text(item_id)],
+                    },
+                )
+                .await?;
+            decode_created_relation_thread(&change_rows)
+        }
+    }
 }
 
-fn decode_relation_parent_thread(
+pub(crate) fn decode_relation_parent_thread(
     rows: &ReadOutcome,
-    table: &'static str,
+    source_kind_field: &'static str,
+) -> Result<LiveRelationParent, StoreFailure> {
+    let Some(row) = rows.rows.first() else {
+        return Ok(LiveRelationParent::Absent);
+    };
+    let source_kind = string(rows, row, "source_kind")?;
+    // Strictly match the 6 permitted `workspace_model::ReferenceSource` kinds.
+    match source_kind {
+        "thread" => match column(rows, row, "resolved_thread_id")? {
+            SqlValue::Text(raw) => raw
+                .parse::<ThreadId>()
+                .map(LiveRelationParent::FoundThread)
+                .map_err(|_| corrupt(source_kind_field)),
+            _ => Err(corrupt(source_kind_field)),
+        },
+        "post" => match column(rows, row, "resolved_thread_id")? {
+            SqlValue::Null => Ok(LiveRelationParent::FoundPrivate),
+            SqlValue::Text(raw) => raw
+                .parse::<ThreadId>()
+                .map(LiveRelationParent::FoundThread)
+                .map_err(|_| corrupt(source_kind_field)),
+            _ => Err(corrupt(source_kind_field)),
+        },
+        "initiative" | "deliverable" | "workLogEntry" | "backlogItem" => {
+            Ok(LiveRelationParent::FoundPrivate)
+        }
+        _ => Err(corrupt(source_kind_field)),
+    }
+}
+
+pub(crate) fn decode_created_relation_thread(
+    rows: &ReadOutcome,
 ) -> Result<Option<ThreadId>, StoreFailure> {
     let Some(row) = rows.rows.first() else {
         return Ok(None);
     };
-    let source_kind = string(rows, row, "source_kind")?;
-    match source_kind {
-        "thread" | "post" => match column(rows, row, "resolved_thread_id")? {
-            SqlValue::Null => Ok(None),
-            SqlValue::Text(raw) => raw
-                .parse::<ThreadId>()
-                .map(Some)
-                .map_err(|_| corrupt(table)),
-            _ => Err(corrupt(table)),
-        },
-        "workspace" | "area" | "project" | "initiative" | "deliverable" | "issue"
-        | "workLogEntry" | "backlogItem" | "reference" | "link" | "threadMember"
-        | "projectRole" | "deliverableRole" => Ok(None),
-        _ => Err(corrupt(table)),
+    match column(rows, row, "thread_id")? {
+        SqlValue::Null => Ok(None),
+        SqlValue::Text(raw) => raw
+            .parse::<ThreadId>()
+            .map(Some)
+            .map_err(|_| corrupt("workspace_changes.thread_id")),
+        _ => Err(corrupt("workspace_changes.thread_id")),
     }
 }
 
