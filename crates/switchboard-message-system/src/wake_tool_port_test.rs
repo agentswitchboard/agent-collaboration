@@ -319,41 +319,56 @@ fn a_wait_still_pending_at_the_final_poll_returns_the_final_cursor() {
 }
 
 #[test]
-fn a_fire_within_the_cutoff_is_observed_when_central_is_ahead() {
-    let central_start_ms = 1_763_380_803_000;
-    let due_at = Timestamp::from_timestamp_millis(central_start_ms + 1_000).unwrap();
-    let end = FirstFireAnswer::Fired {
-        occurrence_id: OCCURRENCE.to_owned().try_into().unwrap(),
-        due_at,
-        fired_at: due_at,
-    };
-    assert_final_interval_answer(central_start_ms, end.clone(), end, Duration::from_secs(1));
+fn zero_rtt_keeps_the_exact_cutoff_with_either_clock_offset() {
+    for central_start_ms in [1_763_380_803_000, 1_763_380_797_000] {
+        let on_boundary = fired_at(central_start_ms + 2_000);
+        assert_final_interval_answer(
+            central_start_ms,
+            on_boundary.clone(),
+            on_boundary,
+            Duration::from_secs(1),
+        );
+        assert_final_interval_answer(
+            central_start_ms,
+            fired_at(central_start_ms + 2_001),
+            FirstFireAnswer::TimedOut {
+                cursor: cursor(&format!("obs-{central_start_ms}")),
+            },
+            Duration::from_millis(1_001),
+        );
+    }
+}
+
+enum ExpectedFire {
+    Fired,
+    TimedOut,
+    Uncertain,
 }
 
 #[test]
-fn a_fire_after_the_cutoff_returns_the_prior_cursor_when_central_is_behind() {
-    let central_start_ms = 1_763_380_797_000;
-    let fired_at = Timestamp::from_timestamp_millis(central_start_ms + 3_000).unwrap();
-    assert_final_interval_answer(
-        central_start_ms,
-        FirstFireAnswer::Fired {
-            occurrence_id: OCCURRENCE.to_owned().try_into().unwrap(),
-            due_at: Timestamp::from_timestamp_millis(central_start_ms).unwrap(),
-            fired_at,
-        },
-        FirstFireAnswer::TimedOut {
-            cursor: cursor(&format!("obs-{central_start_ms}")),
-        },
-        Duration::from_secs(2),
-    );
+fn forward_asymmetric_latency_distinguishes_the_three_cutoff_regions() {
+    // A sample at +900 ms and receipt at +1,000 ms bound the cutoff to [1,900, 2,900].
+    assert_asymmetric_cutoff(900, 1_800, ExpectedFire::Fired);
+    assert_asymmetric_cutoff(900, 2_200, ExpectedFire::Uncertain);
+    assert_asymmetric_cutoff(900, 3_000, ExpectedFire::TimedOut);
 }
 
 #[test]
-fn asymmetric_latency_does_not_admit_a_fire_after_the_cutoff() {
+fn reverse_asymmetric_latency_distinguishes_the_three_cutoff_regions() {
+    // A sample at +100 ms and receipt at +1,000 ms bound the cutoff to [1,100, 2,100].
+    assert_asymmetric_cutoff(100, 1_000, ExpectedFire::Fired);
+    assert_asymmetric_cutoff(100, 1_800, ExpectedFire::Uncertain);
+    assert_asymmetric_cutoff(100, 2_200, ExpectedFire::TimedOut);
+}
+
+fn assert_asymmetric_cutoff(observed_ms: u16, fired_ms: u16, expected: ExpectedFire) {
     let (coordinator, link, clock) = fixture();
     let caller = session();
     let central_start_ms = 1_763_380_803_000;
-    let first_cursor = cursor(&format!("obs-{}", central_start_ms + 900));
+    let first_cursor = cursor(&format!(
+        "obs-{}",
+        central_start_ms + i64::from(observed_ms)
+    ));
     link.waits
         .lock()
         .unwrap()
@@ -366,34 +381,48 @@ fn asymmetric_latency_does_not_admit_a_fire_after_the_cutoff() {
     assert!(poll_once(&mut wait).is_pending());
     assert_eq!(link.observed_waits.lock().unwrap().len(), 1);
 
-    // Central sampled at +900 ms. The host receives the reply at +1,000 ms.
     clock.advance(Duration::from_secs(1)).unwrap();
     first_reply.send(()).unwrap();
     assert!(poll_once(&mut wait).is_pending());
 
-    let fired_at = Timestamp::from_timestamp_millis(central_start_ms + 2_200).unwrap();
+    let fired = fired_at(central_start_ms + i64::from(fired_ms));
     link.waits
         .lock()
         .unwrap()
-        .push_back(FirstFireResult::Answered(FirstFireAnswer::Fired {
-            occurrence_id: OCCURRENCE.to_owned().try_into().unwrap(),
-            due_at: Timestamp::from_timestamp_millis(central_start_ms + 2_000).unwrap(),
-            fired_at,
-        }));
+        .push_back(FirstFireResult::Answered(fired.clone()));
     let (final_reply, held) = tokio::sync::oneshot::channel();
     *link.hold_next_wait_reply.lock().unwrap() = Some(held);
     clock.advance(Duration::from_secs(1)).unwrap();
     assert!(poll_once(&mut wait).is_pending());
     assert_eq!(link.observed_waits.lock().unwrap().len(), 2);
-    clock.advance(Duration::from_millis(200)).unwrap();
+    clock
+        .advance(Duration::from_millis(u64::from(
+            fired_ms.saturating_sub(2_000),
+        )))
+        .unwrap();
     final_reply.send(()).unwrap();
 
+    let expected = match expected {
+        ExpectedFire::Fired => Ok(fired),
+        ExpectedFire::TimedOut => Ok(FirstFireAnswer::TimedOut {
+            cursor: first_cursor,
+        }),
+        ExpectedFire::Uncertain => Err(WakeToolRefusal::AnswerLost(LostAnswer::Read {})),
+    };
     assert_eq!(
         poll_once(&mut wait),
-        Poll::Ready(Ok(FirstFireAnswer::TimedOut {
-            cursor: first_cursor
-        }))
+        Poll::Ready(expected),
+        "sampled at {observed_ms} ms, fired at {fired_ms} ms"
     );
+}
+
+fn fired_at(millis: i64) -> FirstFireAnswer {
+    let fired_at = Timestamp::from_timestamp_millis(millis).unwrap();
+    FirstFireAnswer::Fired {
+        occurrence_id: OCCURRENCE.to_owned().try_into().unwrap(),
+        due_at: fired_at,
+        fired_at,
+    }
 }
 
 fn assert_final_interval_answer(

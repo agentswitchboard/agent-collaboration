@@ -198,7 +198,7 @@ impl WakeCoordinationPort for WakeCoordinator {
             let proof = self.required_proof(caller).await?;
             let mut last_cursor = wait.after_cursor;
             let mut observed_timeout = false;
-            let mut central_cutoff = None;
+            let mut central_cutoff: Option<CentralCutoff> = None;
             loop {
                 let call = WakeSessionCall {
                     session_id: proof.central_session_id.clone(),
@@ -230,12 +230,19 @@ impl WakeCoordinationPort for WakeCoordinator {
                     FirstFireResult::Failed(error) => {
                         return Err(WakeToolRefusal::Operation(Box::new(error)));
                     }
-                    FirstFireResult::Answered(FirstFireAnswer::Fired { fired_at, .. })
-                        if final_observation
-                            && central_cutoff.is_some_and(|cutoff| fired_at > cutoff) =>
+                    FirstFireResult::Answered(answer @ FirstFireAnswer::Fired { fired_at, .. })
+                        if final_observation =>
                     {
-                        let cursor = last_cursor.ok_or(WakeToolRefusal::UnexpectedReply)?;
-                        return Ok(FirstFireAnswer::TimedOut { cursor });
+                        let cutoff = central_cutoff
+                            .ok_or(WakeToolRefusal::AnswerLost(LostAnswer::Read {}))?;
+                        if fired_at <= cutoff.earliest {
+                            return Ok(answer);
+                        }
+                        if fired_at > cutoff.latest {
+                            let cursor = last_cursor.ok_or(WakeToolRefusal::UnexpectedReply)?;
+                            return Ok(FirstFireAnswer::TimedOut { cursor });
+                        }
+                        return Err(WakeToolRefusal::AnswerLost(LostAnswer::Read {}));
                     }
                     FirstFireResult::Answered(
                         answer @ (FirstFireAnswer::Fired { .. }
@@ -250,6 +257,7 @@ impl WakeCoordinationPort for WakeCoordinator {
                             observed_timeout = true;
                             central_cutoff = estimate_central_cutoff(
                                 &next_cursor,
+                                call_started,
                                 reply_received,
                                 overall_deadline,
                             );
@@ -273,21 +281,37 @@ impl WakeCoordinationPort for WakeCoordinator {
     }
 }
 
+struct CentralCutoff {
+    earliest: Timestamp,
+    latest: Timestamp,
+}
+
 fn estimate_central_cutoff(
     cursor: &FirstFireCursor,
+    call_started: ClockInstant,
     reply_received: ClockInstant,
     overall_deadline: ClockInstant,
-) -> Option<Timestamp> {
-    // Central sampled before receipt. Adding only the time left at receipt
-    // bounds the cutoff conservatively, even when transit times differ.
+) -> Option<CentralCutoff> {
+    // A reply received past the deadline has no nonnegative lower-bound duration.
+    if reply_received > overall_deadline {
+        return None;
+    }
+    // Central sampled between request and receipt. Each endpoint gives one
+    // possible amount of time remaining at that sample.
     let central_ms = cursor.as_str().strip_prefix("obs-")?.parse::<i64>().ok()?;
-    let remaining = i64::try_from(
-        overall_deadline
-            .saturating_duration_since(reply_received)
-            .as_millis(),
-    )
-    .ok()?;
-    Timestamp::from_timestamp_millis(central_ms.checked_add(remaining)?)
+    let cutoff_at = |anchor| {
+        let remaining = i64::try_from(
+            overall_deadline
+                .saturating_duration_since(anchor)
+                .as_millis(),
+        )
+        .ok()?;
+        Timestamp::from_timestamp_millis(central_ms.checked_add(remaining)?)
+    };
+    Some(CentralCutoff {
+        earliest: cutoff_at(reply_received)?,
+        latest: cutoff_at(call_started)?,
+    })
 }
 
 fn answered<Reply>(
