@@ -53,7 +53,7 @@ macro_rules! worker_write {
     };
 }
 impl CentralStatements {
-    fn direct_write_decider(&self) -> central_storage::EngineAlarmDecider {
+    pub(super) fn direct_write_decider(&self) -> central_storage::EngineAlarmDecider {
         let decider = self.decide_alarm.clone();
         #[cfg(feature = "test-support")]
         {
@@ -107,8 +107,13 @@ impl DirectMessageStore for CentralStatements {
                     #[cfg(not(feature = "test-support"))]
                     let mut loan =
                         statement_store::WorkerExecutorLender::from_storage_executor(transaction);
-                    direct_store_writes::apply_receipt(&mut loan, receipt, &clock, ids.as_ref())
-                        .await
+                    collaboration_central_core::apply_receipt_with_wakes(
+                        &mut loan,
+                        receipt,
+                        &clock,
+                        ids.as_ref(),
+                    )
+                    .await
                 },
             )
             .await

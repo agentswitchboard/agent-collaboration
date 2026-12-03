@@ -107,3 +107,9 @@ async fn due_selection_orders_before_its_per_kind_cap() {
 fn read_due_wakes_describes_the_owner_query() {
     let _ = fleet_engine::check_timed_due_list!(Wakes);
 }
+
+#[test]
+fn the_s4a_due_lists_describe_their_owner_queries() {
+    let _ = fleet_engine::check_timed_due_list!(S4aWakes);
+    let _ = fleet_engine::check_timed_due_list!(S4aWakeDeliveries);
+}

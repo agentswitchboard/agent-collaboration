@@ -11,6 +11,7 @@ mod due_table_history;
 mod message_status;
 mod receipt_composition;
 mod requests;
+mod s4a_wake_firing;
 mod stored_row_use;
 mod wakes;
 mod welcome_backlog;

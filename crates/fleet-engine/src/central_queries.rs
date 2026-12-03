@@ -239,6 +239,8 @@ declare_timed_due_lists! {
     SystemExpiries, system_expiry_list, "../fleet-mail/src/queries/read_due_system_expiries.sql";
     ApprovalExpiries, approval_expiry_list, "../fleet-approvals/src/queries/read_approval_deadline_reference.sql";
     NoticeWindows, notice_window_list, "../fleet-notices/src/queries/read_due_notice_windows.sql";
+    S4aWakes, s4a_wake_list, "../fleet-wakes/src/queries/read_due_s4a_wakes.sql";
+    S4aWakeDeliveries, s4a_wake_delivery_list, "../fleet-wakes/src/queries/read_due_s4a_wake_deliveries.sql";
     #[cfg(feature = "test-support")]
     Probes, probe_list, "../collaboration-central-core/src/engine/queries/read_due_probes.sql";
 }
@@ -312,6 +314,8 @@ where
         DueListKind::SystemExpiries => DueKind::SystemMessageExpiry,
         DueListKind::ApprovalExpiries => DueKind::ApprovalRequestExpiry,
         DueListKind::NoticeWindows => DueKind::NoticeWindow,
+        DueListKind::S4aWakes => DueKind::S4aWake,
+        DueListKind::S4aWakeDeliveries => DueKind::S4aWakeDelivery,
         #[cfg(feature = "test-support")]
         DueListKind::Probes => return read_due_list(transaction, query, None).await,
     };

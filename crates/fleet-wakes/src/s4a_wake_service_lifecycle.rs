@@ -14,7 +14,7 @@ use crate::s4a_wake_store_rows::WakeRecord;
 use crate::s4a_wake_views::cancel_outcome;
 use central_engine_model::{Context, Machine, TransitionError};
 use central_storage::StoreFailure;
-use fleet_lent_transaction::OrganizationTransaction;
+use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use serde_json::json;
 use sqlx_core::{
@@ -28,7 +28,7 @@ use workspace_model::s4a_wake_wire::{
     WakeLifecycleCommand, WakeNextAction, WakeOperation, WakeResult,
 };
 
-impl<Transaction: OrganizationTransaction> S4aWakeService<'_, Transaction>
+impl<Transaction: CentralTransaction> S4aWakeService<'_, Transaction>
 where
     <Transaction::Database as Database>::Arguments: IntoArguments<Transaction::Database>,
     String: Type<Transaction::Database>
@@ -344,7 +344,7 @@ where
     /// Feeds `WakePausedOrCancelled` to each delivery the wake machine stopped. Every stopped
     /// delivery is first proven to be this wake's own linked delivery, for the occurrence its
     /// link names; a damaged link is corrupt and nothing is written.
-    async fn stop_deliveries(
+    pub(super) async fn stop_deliveries(
         &mut self,
         wake: &WakeRecord,
         effects: &[WakeEffect],

@@ -1,8 +1,8 @@
 #![cfg(test)]
 
 use super::{
-    LegacyTime, OwnerItem, ReferenceApprovalAlarmInput, ReferenceLegacyInputs, StoredAlarmInputs,
-    StoredProjection, StoredSource,
+    LegacyTime, OwnerItem, ReferenceApprovalAlarmInput, ReferenceLegacyInputs,
+    ReferenceS4aAlarmInput, StoredAlarmInputs, StoredProjection, StoredSource,
 };
 
 #[test]

@@ -1,0 +1,40 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH timed AS (\n    SELECT delivery_id AS subject_key,\n        unixepoch(next_retry_at)*1000+CAST(substr(strftime('%f',next_retry_at),4,3) AS INTEGER) AS occurrence_ms\n    FROM automation_wake_deliveries\n    WHERE state = 'retryable' AND next_retry_at IS NOT NULL\n),\neffective AS (\n    SELECT timed.subject_key, timed.occurrence_ms,\n        CASE WHEN attempt.uses_subject_attempt THEN attempt.due_at_ms\n             ELSE timed.occurrence_ms END AS due_at_ms\n    FROM timed\n    LEFT JOIN engine_due_attempt_controls attempt\n        ON attempt.machine_kind = 's4a_wake_delivery' AND attempt.subject_key = timed.subject_key\n    WHERE attempt.retired IS NULL OR NOT attempt.retired\n)\nSELECT subject_key AS \"subject_key?: String\",\n       occurrence_ms AS \"occurrence_ms!: i64\",\n       due_at_ms AS \"effective_due_ms!: i64\"\nFROM effective\nWHERE due_at_ms <= ?1\nORDER BY due_at_ms, subject_key\nLIMIT ?2;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "subject_key?: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "delivery_id"
+          }
+        }
+      },
+      {
+        "name": "occurrence_ms!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "effective_due_ms!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "b736cd5c03cc6dc0fdf891df72c13d08dfe2e6576cafdcf7a4ec97a96dcbcd6e"
+}

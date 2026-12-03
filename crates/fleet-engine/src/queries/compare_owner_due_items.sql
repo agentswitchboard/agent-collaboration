@@ -16,6 +16,17 @@ WITH owner_rows(kind, subject_key, owner_time, uses_occurrence) AS (
     UNION ALL
     SELECT 'notice_window', window_id, due_at, 1
     FROM mail_notification_windows
+    UNION ALL
+    SELECT 's4a_wake', wake_id,
+        CASE WHEN state = 'active' AND next_due_at IS NOT NULL AND next_due_at < expires_at
+             THEN next_due_at ELSE expires_at END,
+        1
+    FROM automation_wakes
+    WHERE wake_kind = 's4a' AND state IN ('active', 'paused')
+    UNION ALL
+    SELECT 's4a_wake_delivery', delivery_id, next_retry_at, 1
+    FROM automation_wake_deliveries
+    WHERE state = 'retryable' AND next_retry_at IS NOT NULL
 ),
 owner_millis AS (
     SELECT kind, subject_key, uses_occurrence,

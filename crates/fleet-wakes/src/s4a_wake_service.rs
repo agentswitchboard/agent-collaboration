@@ -17,7 +17,7 @@ use crate::s4a_wake_store_rows::{WakeRecord, creator_key};
 use crate::s4a_wake_views::{delivery, summary};
 use central_engine_model::Context;
 use central_storage::StoreFailure;
-use fleet_lent_transaction::OrganizationTransaction;
+use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
@@ -36,6 +36,15 @@ mod lifecycle;
 #[path = "s4a_wake_service_delivery.rs"]
 mod delivery_writes;
 
+#[path = "s4a_wake_service_engine.rs"]
+mod engine;
+
+#[path = "s4a_wake_service_settlement.rs"]
+mod settlement;
+
+pub use engine::{PlanWakeOffer, S4aDueResult};
+pub use settlement::{WakeMailOutcome, WakeMailSettlement};
+
 /// Where a wake's first-fire wait stands now. A wait on a wake that is still active and has
 /// not fired holds until the boundary's injected deadline; the service never waits itself.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -51,7 +60,7 @@ pub struct S4aWakeService<'a, Transaction> {
 /// A write's own outcome: its recorded result, or a Central fault that records nothing.
 pub(crate) type WriteResult = Result<WakeResult, StoreFailure>;
 
-impl<Transaction: OrganizationTransaction> S4aWakeService<'_, Transaction>
+impl<Transaction: CentralTransaction> S4aWakeService<'_, Transaction>
 where
     <Transaction::Database as Database>::Arguments: IntoArguments<Transaction::Database>,
     String: Type<Transaction::Database>

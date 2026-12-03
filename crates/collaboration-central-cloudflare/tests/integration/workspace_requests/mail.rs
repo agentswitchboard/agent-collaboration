@@ -8,6 +8,7 @@ mod direct_message_cancel;
 mod direct_receipt_sequences;
 mod engine_publication;
 mod requests;
+mod s4a_wake_firing;
 mod stored_row_use;
 mod wakes;
 

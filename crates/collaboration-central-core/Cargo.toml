@@ -13,7 +13,7 @@ workspace = true
 wire-export = ["dep:specta","dep:specta-typescript","fleet-contracts/wire-export","fleet-engine/wire-export","fleet-identity-protocol/wire-export","fleet-runtime-ports/wire-export","fleet-signin/wire-export","message-board/wire-export","workspace-ids/wire-export"]
 conformance = []
 # Test seams (pause points, the storage conformance schema); never in a production build.
-test-support = ["central-link-protocol/test-support", "fleet-signin/test-support", "fleet-engine/test-support", "fleet-runtime/test-support", "dep:sqlx-core", "fleet-storage-schema/test-support"]
+test-support = ["central-link-protocol/test-support", "fleet-signin/test-support", "fleet-engine/test-support", "fleet-runtime/test-support", "sqlx-core/migrate", "fleet-storage-schema/test-support"]
 
 [dependencies]
 fleet-approvals.workspace = true
@@ -26,6 +26,7 @@ central-person-link.workspace = true
 central-engine-model.workspace = true
 fleet-contracts.workspace = true
 fleet-engine.workspace = true
+fleet-lent-transaction.workspace = true
 fleet-mail.workspace = true
 fleet-notices.workspace = true
 fleet-wakes.workspace = true
@@ -45,7 +46,7 @@ schemars.workspace = true
 axum = { workspace = true, features = ["json", "query"] }
 http.workspace = true
 futures-util.workspace = true
-sqlx-core = { workspace = true, features = ["migrate"], optional = true }
+sqlx-core.workspace = true
 message-board = { version = "0.1.93", path = "../message-board" }
 chrono = { version = "0.4.45", default-features = false, features = ["serde", "alloc"] }
 serde.workspace = true

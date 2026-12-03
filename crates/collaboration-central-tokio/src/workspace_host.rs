@@ -1,7 +1,10 @@
 //! Native composition of org cores over the statement-only SQLite capability.
 use crate::{
     machine_push_registry::MachinePushRegistry,
-    object_storage::{ObjectStorage, direct_mail::NativeDirectMessageStore},
+    object_storage::{
+        ObjectStorage,
+        direct_mail::{NativeDirectMessageStore, NativeS4aWakeTransactions},
+    },
     sign_in_trust::NativeSignInTrust,
 };
 use collaboration_central_core::WorkspaceCaller;
@@ -278,7 +281,8 @@ impl TokioWorkspaceHost {
                 storage.clone(),
                 clock.clone(),
             )),
-        );
+        )
+        .with_s4a_wake_transactions(Arc::new(NativeS4aWakeTransactions::new(storage.clone())));
         let ending_transport = Arc::new(workspace_approval_delivery::NativeApprovalDelivery::new(
             self.push_registry.clone(),
             self.clock.clone(),

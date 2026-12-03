@@ -4,6 +4,7 @@ use crate::{
     direct_store_port::ApplyReceipt,
     mail_write_failure::{DirectApplyFailure, require_one_affected_row},
     message_deadline::EXPIRED_24_HOURS,
+    wake_mail_settlement::{AppliedReceipt, SettledWakeOutcome, WakeMailSettled},
 };
 use central_engine_model::supported_time;
 use central_storage::StoreFailure;
@@ -251,7 +252,7 @@ pub(super) async fn settle_system_receipt<T: CentralTransaction>(
     kind: SystemReceiptKind,
     receipt: ReceiptKind,
     now: Timestamp,
-) -> Result<ApplyReceipt, DirectApplyFailure>
+) -> Result<AppliedReceipt, DirectApplyFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database>,
@@ -267,7 +268,22 @@ where
             refusal,
             seen_at,
         } => (settlement, next_tag, refusal, seen_at),
-        IncomingReceipt::Answer(result) => return Ok(ApplyReceipt::Stop(result)),
+        IncomingReceipt::Answer(result) => return Ok(ApplyReceipt::Stop(result).into()),
+    };
+    // Only a wake records its session hand-over, so only a wake's settlement is reported.
+    let settled_wake = |outcome: SettledWakeOutcome| {
+        kind.records_hand_over().then(|| WakeMailSettled {
+            message_id: message.clone(),
+            outcome,
+            settled_at: now,
+        })
+    };
+    let applied = |settled_wake: Option<WakeMailSettled>| AppliedReceipt {
+        outcome: ApplyReceipt::Applied {
+            ready: None,
+            retired_recipient: None,
+        },
+        settled_wake,
     };
     macro_rules! bind_system_settlement_read {
         ($file:literal, $($arg:expr),+ $(,)?) => {
@@ -283,7 +299,7 @@ where
     .fetch_optional(transaction.executor())
     .await?;
     let Some(stored) = stored else {
-        return Ok(ApplyReceipt::Stop(ReceiptResult::NoSuchMessage));
+        return Ok(ApplyReceipt::Stop(ReceiptResult::NoSuchMessage).into());
     };
     let settlement = stored.decode_settlement(kind)?;
     macro_rules! bind_system_settlement_write {
@@ -305,17 +321,17 @@ where
         .execute(transaction.executor())
         .await?;
         require_one_affected_row::<T>(written)?;
-        return Ok(ApplyReceipt::Applied {
-            ready: None,
-            retired_recipient: None,
-        });
+        return Ok(applied(settled_wake(SettledWakeOutcome::Seen {
+            completed_at,
+        })));
     }
     if settlement != SystemSettlement::Queued {
         return Ok(ApplyReceipt::Stop(if settlement == incoming {
             ReceiptResult::Recorded
         } else {
             ReceiptResult::AlreadySettled
-        }));
+        })
+        .into());
     }
     if let ReceiptWindow::Closed { stored_deadline } = stored.receipt_window(kind, now)? {
         // The expiry alarm has not run yet. Settle the expiry here, in the
@@ -332,7 +348,10 @@ where
         .await?;
         require_one_affected_row::<T>(expired)?;
         retire_system_expiry(transaction, message, now).await?;
-        return Ok(ApplyReceipt::Stop(ReceiptResult::AlreadySettled));
+        return Ok(AppliedReceipt {
+            outcome: ApplyReceipt::Stop(ReceiptResult::AlreadySettled),
+            settled_wake: settled_wake(SettledWakeOutcome::Expired),
+        });
     }
     let written = match seen_at {
         Some(completed_at) => {
@@ -364,10 +383,14 @@ where
     require_one_affected_row::<T>(written)?;
     retire_system_expiry(transaction, message, now).await?;
     // System writers continue to rely on the post-event completion for publication.
-    Ok(ApplyReceipt::Applied {
-        ready: None,
-        retired_recipient: None,
-    })
+    Ok(applied(match (seen_at, incoming) {
+        (Some(completed_at), _) => settled_wake(SettledWakeOutcome::Seen { completed_at }),
+        (None, SystemSettlement::Refused(reason)) => {
+            settled_wake(SettledWakeOutcome::Refused(reason))
+        }
+        // Inbox custody is not the session's hand-over: the delivery stays in flight.
+        (None, _) => None,
+    }))
 }
 
 async fn retire_system_expiry<T: CentralTransaction>(

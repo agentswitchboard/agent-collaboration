@@ -1,0 +1,330 @@
+//! S4a wakes through Central's real alarm and receipt path on the native host: a wake made by
+//! the S4a service fires from the engine alarm, its wake offer reaches the Router, and the
+//! Router's receipts settle the delivery. No mail row is seeded by hand.
+use super::super::{Statement, support::*};
+use super::engine_probe_support::{Runtime, raw, runtime};
+use central_storage::SqlValue;
+use fleet_contracts::mail_link::MailReceiptSettlement;
+use router_clock::RuntimeClock;
+use serde_json::{Value, json};
+use workspace_ids::{MessageId, SessionRef, WakeId};
+use workspace_model::Timestamp;
+use workspace_model::central_mail::ReceiptKind;
+use workspace_model::s4a_wake_wire::{
+    DeliveryEvidence, WakeActor, WakeAnswer, WakeCommand, WakeDeliveryState, WakeResult,
+};
+
+#[path = "s4a_wake_firing/retry_and_isolation.rs"]
+mod retry_and_isolation;
+
+const FIVE_MINUTES: i64 = 300_000;
+
+/// The second five-minute mark after `now`: a due time on the grid, safely in the future.
+pub(super) fn due_mark(now: Timestamp) -> Timestamp {
+    let millis = (now.timestamp_millis() / FIVE_MINUTES + 2) * FIVE_MINUTES;
+    Timestamp::from_timestamp_millis(millis).unwrap()
+}
+
+pub(super) fn minutes(at: Timestamp, count: i64) -> Timestamp {
+    at + chrono::Duration::minutes(count)
+}
+
+/// Registers `target` as a live session, as session registration would, unless the fixture
+/// already registered a session at that address.
+pub(super) async fn register_live(central: &Runtime, target: &SessionRef, number: u32) {
+    let registered = rows(
+        central,
+        "SELECT COUNT(*) FROM actor_machine_sessions WHERE machine_id=? AND agent_session_id=?",
+        vec![text(&target.machine_id), text(&target.session_id)],
+    )
+    .await;
+    if number_of(&registered) > 0 {
+        return;
+    }
+    let stamp = "2030-01-01T00:00:00.000Z";
+    let central_id = format!("019bc1c0-0000-7000-8000-{number:012x}");
+    let existing = rows(
+        central,
+        "SELECT workspace_id FROM directory_workspaces ORDER BY workspace_id LIMIT 1",
+        vec![],
+    )
+    .await;
+    let workspace = match existing.as_slice() {
+        [row] => string(&row[0]),
+        _ => {
+            let workspace = "019f0000-0000-7000-8000-00000000d001".to_owned();
+            execute(central, "INSERT INTO directory_workspaces (workspace_id,name,state,created_at,updated_at) VALUES (?,'S4a fixture workspace','active',?,?)", vec![text(&workspace), text(stamp), text(stamp)]).await;
+            workspace
+        }
+    };
+    execute(central, "INSERT INTO actor_identities (actor_id,actor_kind,created_at,updated_at) VALUES (?,'session',?,?)", vec![text(&central_id), text(stamp), text(stamp)]).await;
+    execute(central, "INSERT INTO actor_machine_sessions (central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?,?,?,?,?,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?,?,?)",
+        vec![text(&central_id), text(&target.machine_id), text(format!("019f0000-0000-7000-8000-0000000e{number:04x}")), text(&target.session_id), text(&workspace), text(stamp), text(stamp), text(stamp)]).await;
+}
+
+pub(super) fn operation_id(number: u32) -> String {
+    format!("019f0000-0000-7000-8000-0000000f{number:04x}")
+}
+
+/// One S4a operation from `caller`, answered.
+pub(super) async fn command(
+    central: &Runtime,
+    caller: &SessionRef,
+    operation: Value,
+) -> WakeAnswer {
+    let reply = central
+        .execute_s4a_wake_command(WakeCommand {
+            caller: WakeActor::Session {
+                session: caller.clone(),
+            },
+            operation: serde_json::from_value(operation).unwrap(),
+        })
+        .await
+        .unwrap();
+    match reply.result {
+        WakeResult::Answered(answer) => answer,
+        WakeResult::Failed(error) => panic!("expected an answer, got {error:?}"),
+    }
+}
+
+/// A one-shot wake for `target`, due at `due`.
+pub(super) async fn send_once(
+    central: &Runtime,
+    target: &SessionRef,
+    number: u32,
+    due: Timestamp,
+) -> WakeId {
+    let answer = command(
+        central,
+        target,
+        json!({
+            "kind": "send", "operationId": operation_id(number), "target": target,
+            "timing": {"kind": "at", "at": due}, "expiry": {"kind": "none"},
+            "text": "check the build", "deliveryMode": "auto", "onExisting": "refuse",
+        }),
+    )
+    .await;
+    let WakeAnswer::Created { wake_id, .. } = answer else {
+        panic!("expected a created wake, got {answer:?}");
+    };
+    wake_id
+}
+
+pub(super) async fn rows(
+    central: &Runtime,
+    sql: &'static str,
+    args: Vec<SqlValue>,
+) -> Vec<Vec<SqlValue>> {
+    central
+        .runtime()
+        .statement_host()
+        .read(Statement { sql, args })
+        .await
+        .unwrap()
+        .rows
+}
+
+pub(super) fn string(value: &SqlValue) -> String {
+    match value {
+        SqlValue::Text(text) => text.clone(),
+        other => panic!("expected text, got {other:?}"),
+    }
+}
+
+pub(super) fn number(value: &SqlValue) -> i64 {
+    match value {
+        SqlValue::Integer(number) => number.get(),
+        other => panic!("expected an integer, got {other:?}"),
+    }
+}
+
+fn number_of(rows: &[Vec<SqlValue>]) -> i64 {
+    number(&rows[0][0])
+}
+
+/// Runs one fixture statement and names it when it is not applied.
+async fn execute(central: &Runtime, sql: &'static str, args: Vec<SqlValue>) {
+    let outcome = central
+        .runtime()
+        .statement_host()
+        .run_batch(central_storage::StatementBatch {
+            statements: vec![central_storage::GuardedStatement {
+                statement: Statement { sql, args },
+                expect: central_storage::RowExpectation::Any,
+            }],
+            alarm: central_storage::AlarmUpdate::Unchanged,
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, central_storage::BatchOutcome::Applied { .. }),
+        "{sql}: {outcome:?}"
+    );
+}
+
+/// The wake's delivery: its id, state, attempt count and current wake mail message.
+pub(super) async fn delivery(
+    central: &Runtime,
+    wake_id: &WakeId,
+) -> (String, String, i64, MessageId) {
+    let found = rows(
+        central,
+        "SELECT delivery_id,state,attempt_count,mail_message_id FROM automation_wake_deliveries WHERE wake_id=?",
+        vec![text(wake_id)],
+    )
+    .await;
+    let [row] = found.as_slice() else {
+        panic!("expected one delivery, found {found:?}");
+    };
+    (
+        string(&row[0]),
+        string(&row[1]),
+        number(&row[2]),
+        string(&row[3]).parse().unwrap(),
+    )
+}
+
+/// The wake mail message's state in Central's mail store.
+pub(super) async fn mail_state(central: &Runtime, message: &MessageId) -> Vec<Vec<SqlValue>> {
+    rows(
+        central,
+        "SELECT message_kind,state,failure_reason FROM mail_messages WHERE message_id=?",
+        vec![text(message)],
+    )
+    .await
+}
+
+pub(super) async fn receipt(
+    fixture: &Fixture,
+    central: &Runtime,
+    message: &MessageId,
+    receipt: ReceiptKind,
+) -> MailReceiptSettlement {
+    // The Router's connection is renewed as the fixture's clock moves past its authority.
+    let caller = fixture.fresh_caller(&fixture.caller).await;
+    central
+        .apply_delivery_receipt(&caller.connection().attachment(), message, receipt)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_fired_s4a_wake_reaches_the_router_and_its_hand_over_settles_the_delivery_accepted() {
+    // Arrange: a live target and a one-shot wake due at the next five-minute mark but one.
+    let fixture = Fixture::new().await;
+    let central = runtime(&fixture).await;
+    let target = session(&fixture.caller);
+    register_live(&central, &target, 1).await;
+    let due = due_mark(fixture.clock.utc_now());
+    let wake_id = send_once(&central, &target, 1, due).await;
+
+    // Act: Central's alarm fires the wake; the Router holds the offer, then hands it over.
+    fixture.set_utc(due).await;
+    let fired = central.after_event().await.unwrap();
+    let (delivery_id, dispatched, attempt, message) = delivery(&central, &wake_id).await;
+    let queued = mail_state(&central, &message).await;
+    let custody = receipt(
+        &fixture,
+        &central,
+        &message,
+        ReceiptKind::Delivered { arrived_at: due },
+    )
+    .await;
+    let (_, held, ..) = delivery(&central, &wake_id).await;
+    let completed_at = minutes(due, 1);
+    let hand_over = receipt(
+        &fixture,
+        &central,
+        &message,
+        ReceiptKind::Seen { completed_at },
+    )
+    .await;
+
+    // Assert: one attempt in flight under a queued wake offer; custody alone settles nothing;
+    // the hand-over accepts the delivery and the wake sees it.
+    assert_eq!(fired.work.wakes_fired, 1);
+    assert_eq!((dispatched.as_str(), attempt), ("dispatching", 1));
+    assert_eq!(queued, [vec![text("wake"), text("queued"), SqlValue::Null]]);
+    assert_eq!(
+        (custody, held.as_str()),
+        (MailReceiptSettlement::Applied, "dispatching")
+    );
+    assert_eq!(hand_over, MailReceiptSettlement::Applied);
+    let (_, accepted, ..) = delivery(&central, &wake_id).await;
+    assert_eq!(accepted, "accepted");
+    let shown = command(
+        &central,
+        &target,
+        json!({"kind": "deliveryShow", "deliveryId": delivery_id}),
+    )
+    .await;
+    let WakeAnswer::DeliveryShown { delivery } = shown else {
+        panic!("expected a delivery, got {shown:?}");
+    };
+    assert_eq!(delivery.state, WakeDeliveryState::Accepted);
+    fixture.host.close().await;
+}
+
+#[tokio::test]
+async fn an_expired_s4a_offer_leaves_the_delivery_uncertain_until_reconcile_and_discard() {
+    // Arrange: a fired wake whose offer the Router never answers.
+    let fixture = Fixture::new().await;
+    let central = runtime(&fixture).await;
+    let target = session(&fixture.caller);
+    register_live(&central, &target, 1).await;
+    let due = due_mark(fixture.clock.utc_now());
+    let wake_id = send_once(&central, &target, 2, due).await;
+    fixture.set_utc(due).await;
+    central.after_event().await.unwrap();
+    let (delivery_id, _, _, message) = delivery(&central, &wake_id).await;
+
+    // Act: Central expires the unanswered offer after its 24-hour window.
+    fixture.set_utc(due + chrono::Duration::hours(24)).await;
+    central.after_event().await.unwrap();
+    let expired = mail_state(&central, &message).await;
+    let (_, state, ..) = delivery(&central, &wake_id).await;
+    let reconciled = command(
+        &central,
+        &target,
+        json!({
+            "kind": "deliveryReconcile", "operationId": operation_id(3), "deliveryId": delivery_id,
+        }),
+    )
+    .await;
+    let discarded = command(
+        &central,
+        &target,
+        json!({
+            "kind": "deliveryDiscard", "operationId": operation_id(4), "deliveryId": delivery_id,
+        }),
+    )
+    .await;
+
+    // Assert: the hand-off's result is lost, reconcile finds no session evidence, and the
+    // owner of the wake can give it up as possibly delivered.
+    assert_eq!(
+        expired,
+        [vec![
+            text("wake"),
+            text("cancelled"),
+            text("expired24Hours")
+        ]]
+    );
+    assert_eq!(state, "uncertain");
+    let WakeAnswer::DeliveryReconciled(reconciliation) = reconciled else {
+        panic!("expected a reconciliation, got {reconciled:?}");
+    };
+    assert_eq!(reconciliation.evidence(), &DeliveryEvidence::NoEvidence {});
+    assert_eq!(reconciliation.state(), WakeDeliveryState::Uncertain);
+    assert!(
+        matches!(
+            discarded,
+            WakeAnswer::DeliveryDiscarded {
+                possibly_delivered: true,
+                ..
+            }
+        ),
+        "{discarded:?}"
+    );
+    fixture.host.close().await;
+}

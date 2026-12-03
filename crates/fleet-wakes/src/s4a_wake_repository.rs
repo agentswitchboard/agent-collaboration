@@ -2,6 +2,7 @@
 //! transaction. Every read decodes strictly; every update is guarded on the row exactly as it
 //! was read, so a row that moved since affects nothing and fails the transaction.
 use crate::s4a_delivery_store_rows::{DeliveryRecord, StoredWakeDelivery};
+use crate::s4a_due_entries::{keep_delivery_due, keep_wake_due};
 use crate::s4a_store_values::{encode_json, time};
 use crate::s4a_wake_model::WakeCreator;
 use crate::s4a_wake_store_rows::{StoredS4aWake, WakeRecord, state_tag};
@@ -217,7 +218,8 @@ where
             columns.target_session_id,
             columns.created_by_key
         );
-        require_one(inserted)
+        require_one(inserted)?;
+        keep_wake_due(self.tx, None, &record.wake, record.updated_at).await
     }
 
     /// Writes `next` over the wake exactly as `prior` read it.
@@ -240,7 +242,8 @@ where
             columns.wake_id,
             prior.latest_change_id.as_str().to_owned()
         );
-        require_one(updated)
+        require_one(updated)?;
+        keep_wake_due(self.tx, Some(&prior.wake), &next.wake, next.updated_at).await
     }
 
     pub(crate) async fn delivery(
@@ -280,13 +283,6 @@ where
         .collect()
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "engine firing (Slice 2e-1 piece 2) creates deliveries; tests seed them now"
-        )
-    )]
     pub(crate) async fn insert_delivery(
         &mut self,
         record: &DeliveryRecord,
@@ -308,7 +304,8 @@ where
             columns.created_at,
             columns.updated_at
         );
-        require_one(inserted)
+        require_one(inserted)?;
+        keep_delivery_due(self.tx, None, &record.delivery, record.updated_at).await
     }
 
     /// Writes `next` over the delivery exactly as `prior` read it.
@@ -331,7 +328,14 @@ where
             before.state_json,
             before.updated_at
         );
-        require_one(updated)
+        require_one(updated)?;
+        keep_delivery_due(
+            self.tx,
+            Some(&prior.delivery),
+            &next.delivery,
+            next.updated_at,
+        )
+        .await
     }
 
     pub(crate) async fn record_event<Payload: Serialize>(
@@ -430,3 +434,6 @@ fn require_one(rows: u64) -> Result<(), StoreFailure> {
         Err(StoreFailure::Unavailable)
     }
 }
+
+#[path = "s4a_wake_repository_engine.rs"]
+mod engine_rows;

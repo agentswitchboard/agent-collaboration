@@ -1,5 +1,6 @@
 //! Core's concrete timed jobs and whole-unit execution.
 use crate::WorkspaceRuntime;
+use crate::s4a_wake_composition::S4aDueKind;
 use central_engine_model::{
     DueEntry, DueRow, EngineTime, InstanceKey, MachineKind, RetirementThreshold,
 };
@@ -22,6 +23,8 @@ pub enum DueKind {
     SystemMessageExpiry,
     ApprovalRequestExpiry,
     NoticeWindow,
+    S4aWake,
+    S4aWakeDelivery,
     #[cfg(feature = "test-support")]
     Probe,
 }
@@ -36,6 +39,8 @@ impl DueKind {
                 <SystemMessageExpiry as central_engine_model::Machine>::KIND
             }
             Self::NoticeWindow => fleet_notices::NOTICE_WINDOW_KIND,
+            Self::S4aWake => S4aDueKind::Wake.machine_kind(),
+            Self::S4aWakeDelivery => S4aDueKind::Delivery.machine_kind(),
             #[cfg(feature = "test-support")]
             Self::Probe => MachineKind("engine_probe"),
         }
@@ -52,7 +57,11 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             DueKind::Wake,
             DueKind::Automation,
             DueKind::DirectMessage,
+            // An offer expires before its delivery's retry or its wake's next occurrence in the
+            // same batch, so each S4a row reads the settled offer.
             DueKind::SystemMessageExpiry,
+            DueKind::S4aWake,
+            DueKind::S4aWakeDelivery,
             DueKind::ApprovalRequestExpiry,
             DueKind::NoticeWindow,
             #[cfg(feature = "test-support")]
@@ -68,6 +77,8 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                     | DueKind::SystemMessageExpiry
                     | DueKind::ApprovalRequestExpiry
                     | DueKind::NoticeWindow
+                    | DueKind::S4aWake
+                    | DueKind::S4aWakeDelivery
             ) {
                 DueCutoff::BatchStart
             } else {
@@ -117,6 +128,24 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             DueKind::DirectMessage => fleet_mail::due_direct_messages(store, cutoff, limit).await,
             DueKind::SystemMessageExpiry => {
                 fleet_mail::due_system_message_expiries(store, cutoff, limit).await
+            }
+            DueKind::S4aWake => {
+                fleet_engine::read_due_rows(
+                    store,
+                    central_engine_model::DueListKind::S4aWakes,
+                    cutoff,
+                    limit,
+                )
+                .await
+            }
+            DueKind::S4aWakeDelivery => {
+                fleet_engine::read_due_rows(
+                    store,
+                    central_engine_model::DueListKind::S4aWakeDeliveries,
+                    cutoff,
+                    limit,
+                )
+                .await
             }
             #[cfg(feature = "test-support")]
             DueKind::Probe => {
@@ -220,24 +249,40 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                     .await
             }
             DueKind::SystemMessageExpiry => {
-                engine
+                let message_key = row.key.0.clone();
+                let expired = engine
                     .run_due_machine_instance::<SystemMessageExpiry, _>(
                         &SystemMessageExpiryStore::new(runtime),
                         row,
                         "mail_messages.delivery_window_ends_at",
                         ExpireAt,
                     )
+                    .await;
+                if expired.0 {
+                    runtime.settle_expired_wake_offer(&message_key).await;
+                }
+                expired
+            }
+            DueKind::S4aWake => {
+                runtime
+                    .dispatch_due_s4a(engine, S4aDueKind::Wake, row)
+                    .await
+            }
+            DueKind::S4aWakeDelivery => {
+                runtime
+                    .dispatch_due_s4a(engine, S4aDueKind::Delivery, row)
                     .await
             }
         };
         match kind {
-            DueKind::Wake => work.wakes_fired = usize::from(done),
+            DueKind::Wake | DueKind::S4aWake => work.wakes_fired = usize::from(done),
             DueKind::Automation => work.automations_fired = usize::from(done),
             // Cancels are observed through the messages they change.
             DueKind::DirectMessage
             | DueKind::SystemMessageExpiry
             | DueKind::ApprovalRequestExpiry
-            | DueKind::NoticeWindow => {}
+            | DueKind::NoticeWindow
+            | DueKind::S4aWakeDelivery => {}
             #[cfg(feature = "test-support")]
             DueKind::Probe => {}
         }

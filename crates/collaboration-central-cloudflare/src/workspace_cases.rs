@@ -319,6 +319,10 @@ pub(super) async fn control(
     }
     let runtime = object.runtime(organization.clone()).await?;
     match path.as_str() {
+        "/test/s4a-wake-command" => {
+            let command: workspace_model::s4a_wake_wire::WakeCommand = request.json().await?;
+            Response::from_json(&runtime.execute_s4a_wake_command(command).await)
+        }
         "/test/direct-receipt-fixture" => {
             let (authority, message, receipt): (
                 fleet_contracts::MachineConnectionAttachment,

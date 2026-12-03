@@ -3,7 +3,10 @@ use super::{
     AlarmPublication, AlarmPublicationFailure, AlarmPublicationStatus, FleetTime,
     NativeTransaction, ObjectStorage, StoreFailure,
 };
-use fleet_engine::{CheckedDueFailure, FailureRecord};
+use collaboration_central_core::{
+    ExpiredWakeMail, RejectedS4aDue, S4aDueWork, S4aWakeTransactions,
+};
+use fleet_engine::{CheckedDueFailure, CheckedDueUnit, FailureRecord};
 use fleet_mail::{
     AdmittedDirectSend, AppliedDirectStatus, ApplyMark, ApplyReceipt, DirectMark,
     DirectMessageStore, DirectOffer, DirectOfferLookup, DirectReadFailure, DirectSendLookup,
@@ -91,7 +94,7 @@ impl DirectMessageStore for NativeDirectMessageStore {
                     );
                     #[cfg(not(feature = "test-support"))]
                     let mut transaction = NativeTransaction(connection);
-                    direct_store_writes::apply_receipt(
+                    collaboration_central_core::apply_receipt_with_wakes(
                         &mut transaction,
                         receipt,
                         self.clock.as_ref(),
@@ -165,6 +168,93 @@ impl DirectMessageStore for NativeDirectMessageStore {
                 ControlFlow::Continue(charged) => Ok(charged),
                 ControlFlow::Break(failure) => Err(failure),
             }
+        })
+    }
+}
+
+/// Lends the stock SQLite transaction to Core's S4a wake work.
+pub struct NativeS4aWakeTransactions {
+    storage: Arc<ObjectStorage>,
+}
+
+impl NativeS4aWakeTransactions {
+    #[must_use]
+    pub fn new(storage: Arc<ObjectStorage>) -> Self {
+        Self { storage }
+    }
+}
+
+impl S4aWakeTransactions for NativeS4aWakeTransactions {
+    fn apply_due(
+        &self,
+        work: S4aDueWork,
+    ) -> BoxFuture<'_, Result<CheckedDueUnit<Box<RejectedS4aDue>>, CheckedDueFailure>> {
+        Box::pin(async move {
+            match self
+                .storage
+                .write_checked_due(async move |connection| {
+                    work.apply(&mut NativeTransaction(connection)).await
+                })
+                .await?
+            {
+                ControlFlow::Continue(applied) => Ok(applied),
+                ControlFlow::Break(rollback) => rollback.after_rollback(),
+            }
+        })
+    }
+
+    fn charge_rejected_due(
+        &self,
+        rejected: Box<RejectedS4aDue>,
+        now: workspace_model::Timestamp,
+    ) -> BoxFuture<'_, Result<Option<FailureRecord>, CheckedDueFailure>> {
+        Box::pin(async move {
+            match self
+                .storage
+                .write_checked_due(async move |connection| {
+                    rejected
+                        .charge(&mut NativeTransaction(connection), now)
+                        .await
+                })
+                .await?
+            {
+                ControlFlow::Continue(charged) => Ok(charged),
+                ControlFlow::Break(failure) => Err(failure),
+            }
+        })
+    }
+
+    fn settle_expired_mail(
+        &self,
+        work: ExpiredWakeMail,
+    ) -> BoxFuture<'_, Result<(), StoreFailure>> {
+        Box::pin(async move {
+            match self
+                .storage
+                .write_checked_due(async move |connection| {
+                    work.apply(&mut NativeTransaction(connection)).await
+                })
+                .await
+                .map_err(|_| StoreFailure::Unavailable)?
+            {
+                ControlFlow::Continue(()) => Ok(()),
+                ControlFlow::Break(failure) => Err(failure),
+            }
+        })
+    }
+
+    #[cfg(feature = "test-support")]
+    fn execute_command(
+        &self,
+        command: collaboration_central_core::S4aWakeCommand,
+    ) -> BoxFuture<'_, Result<workspace_model::s4a_wake_wire::WakeCommandReply, StoreFailure>> {
+        Box::pin(async move {
+            self.storage
+                .write_direct_with_engine_alarm(async move |connection| {
+                    command.apply(&mut NativeTransaction(connection)).await
+                })
+                .await
+                .map_err(StoreFailure::from)
         })
     }
 }

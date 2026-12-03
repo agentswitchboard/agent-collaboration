@@ -12,17 +12,23 @@ pub enum DueKind {
     ApprovalRequestExpiry,
     DirectMessage,
     NoticeWindow,
+    /// An S4a wake's next occurrence, or its end time when that comes first.
+    S4aWake,
+    /// An S4a wake delivery's single retry.
+    S4aWakeDelivery,
     LegacyWorkspaceDrains,
 }
 
 impl DueKind {
-    pub const GRID: [Self; 6] = [
+    pub const GRID: [Self; 8] = [
         Self::WakeTimer,
         Self::AutomationTimer,
         Self::SystemMessageExpiry,
         Self::ApprovalRequestExpiry,
         Self::DirectMessage,
         Self::NoticeWindow,
+        Self::S4aWake,
+        Self::S4aWakeDelivery,
     ];
 
     pub const fn tag(self) -> &'static str {
@@ -33,6 +39,8 @@ impl DueKind {
             Self::ApprovalRequestExpiry => "approval_request",
             Self::DirectMessage => "direct_message",
             Self::NoticeWindow => "notice_window",
+            Self::S4aWake => "s4a_wake",
+            Self::S4aWakeDelivery => "s4a_wake_delivery",
             Self::LegacyWorkspaceDrains => "legacy_workspace_drains",
         }
     }
@@ -45,6 +53,8 @@ impl DueKind {
             "approval_request" => Some(Self::ApprovalRequestExpiry),
             "direct_message" => Some(Self::DirectMessage),
             "notice_window" => Some(Self::NoticeWindow),
+            "s4a_wake" => Some(Self::S4aWake),
+            "s4a_wake_delivery" => Some(Self::S4aWakeDelivery),
             "legacy_workspace_drains" => Some(Self::LegacyWorkspaceDrains),
             _ => None,
         }
@@ -57,7 +67,9 @@ impl DueKind {
             | Self::SystemMessageExpiry
             | Self::ApprovalRequestExpiry
             | Self::DirectMessage
-            | Self::NoticeWindow => DueLane::OnGrid,
+            | Self::NoticeWindow
+            | Self::S4aWake
+            | Self::S4aWakeDelivery => DueLane::OnGrid,
             Self::LegacyWorkspaceDrains => DueLane::Legacy,
         }
     }

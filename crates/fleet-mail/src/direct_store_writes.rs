@@ -16,6 +16,7 @@ use crate::{
         delivery_window_ends_at, direct_deadline_occurrence, system_message_deadline,
     },
     system_receipt_settlement::{SystemReceiptKind, settle_system_receipt},
+    wake_mail_settlement::{AppliedReceipt, WakeMailSettled},
 };
 use central_engine_model::{Context, Machine, TransitionError};
 use central_storage::{EngineAlarmPlan, StoreFailure};
@@ -228,12 +229,41 @@ macro_rules! clear_attempt {
     };
 }
 
-/// Admit and apply a restored receipt with the owning host’s clock.
+/// Admit and apply a restored receipt with the owning host’s clock. When the receipt settled
+/// a wake mail message, the outcome names it, so the composition that owns wake deliveries
+/// can advance the matching delivery in this same transaction before the host commits.
 pub async fn apply_receipt<T: CentralTransaction>(
     tx: &mut T,
     receipt: RestoredMailReceipt,
     clock: &dyn Clock,
     ids: &dyn IdSource,
+) -> Result<DirectWriteOutcome<AppliedReceipt>, DirectApplyFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    i64: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    let mut settled_wake = None;
+    let routed = route_receipt(tx, receipt, clock, ids, &mut settled_wake).await?;
+    Ok(DirectWriteOutcome {
+        outcome: AppliedReceipt {
+            outcome: routed.outcome,
+            settled_wake,
+        },
+        alarm: routed.alarm,
+    })
+}
+
+async fn route_receipt<T: CentralTransaction>(
+    tx: &mut T,
+    receipt: RestoredMailReceipt,
+    clock: &dyn Clock,
+    ids: &dyn IdSource,
+    settled_wake: &mut Option<WakeMailSettled>,
 ) -> Result<DirectWriteOutcome<ApplyReceipt>, DirectApplyFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
@@ -320,9 +350,11 @@ where
         }
         stored_kind => {
             let kind = SystemReceiptKind::decode_storage_tag(stored_kind)?;
-            settle_system_receipt(tx, &message_id, &target, kind, receipt, applying_time)
-                .await
-                .map(DirectWriteOutcome::without_alarm_recompute)
+            let applied =
+                settle_system_receipt(tx, &message_id, &target, kind, receipt, applying_time)
+                    .await?;
+            *settled_wake = applied.settled_wake;
+            Ok(DirectWriteOutcome::without_alarm_recompute(applied.outcome))
         }
     }
 }

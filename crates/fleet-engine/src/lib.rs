@@ -56,6 +56,9 @@ pub use due_table_planner::{
     plan_due_table_change,
 };
 
+mod lent_guarded_statements;
+pub use lent_guarded_statements::apply_guarded_statements;
+
 mod central_queries;
 pub use central_queries::{DueItemTimes, DueTableDifference, InvalidDueEntry, compare_due_table};
 pub use central_queries::{read_alarm_inputs, read_timed_due_entries, read_timed_due_rows};

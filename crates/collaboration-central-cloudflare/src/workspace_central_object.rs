@@ -355,7 +355,8 @@ impl CentralObject {
             ),
             host.clone(),
             host.clone(),
-        );
+        )
+        .with_s4a_wake_transactions(host.clone());
         let ending_transport = Arc::new(
             workspace_typed_link::approval_delivery::WorkerApprovalDelivery::new(
                 self.state.clone(),
@@ -641,6 +642,9 @@ mod stamp_store;
 
 #[path = "workspace_direct_mail.rs"]
 mod direct_mail;
+
+#[path = "workspace_s4a_wakes.rs"]
+mod s4a_wakes;
 
 #[path = "workspace_alarm_owner.rs"]
 mod workspace_alarm_owner;
