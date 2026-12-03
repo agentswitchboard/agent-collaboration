@@ -205,14 +205,16 @@ where
         rows.into_iter().map(StoredRun::decode).collect()
     }
 
-    pub(crate) async fn latest_run(
+    pub(crate) async fn latest_non_missed_run(
         &mut self,
         id: &AutomationId,
     ) -> Result<Option<ScheduleRunRecord>, StoreFailure> {
+        // Intervening overlap misses never hide an earlier non-missed run whose lifetime
+        // spanned a later mark, regardless of whether its timeout settled first.
         query_as::<_, StoredRun>(
             "SELECT r.*, s.target_machine_id AS owner_machine, s.target_session_id AS owner_session
              FROM automation_schedule_runs r JOIN automation_schedules s ON s.automation_id = r.schedule_id
-             WHERE r.schedule_id = ?
+             WHERE r.schedule_id = ? AND r.state <> 'missed'
              ORDER BY r.run_id DESC LIMIT 1",
         )
         .bind(id.as_str().to_owned())

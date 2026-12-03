@@ -231,7 +231,7 @@ async fn restart_replays_the_accepted_and_finished_outcomes_without_executing_tw
     let (restored, mut received) = wire(None);
     second.dispatch(start.clone(), admission, restored);
     assert_eq!(
-        second.report_tasks.join_next().await.unwrap().unwrap(),
+        second.report_tasks.join_next().await.unwrap().unwrap().0,
         (start.run_id.clone(), start.attempt)
     );
     assert_eq!(
@@ -308,7 +308,7 @@ async fn observation_deadline_releases_the_slot_while_both_outcomes_wait_on_the_
     };
     let reporting = async {
         assert_eq!(
-            driver.report_tasks.join_next().await.unwrap().unwrap(),
+            driver.report_tasks.join_next().await.unwrap().unwrap().0,
             (start.run_id.clone(), start.attempt)
         );
     };
@@ -394,7 +394,7 @@ async fn a_full_mac_replays_prior_claims_without_reserving_the_ninth_run() {
         },
         async {
             assert_eq!(
-                driver.report_tasks.join_next().await.unwrap().unwrap(),
+                driver.report_tasks.join_next().await.unwrap().unwrap().0,
                 ninth_key
             );
         },

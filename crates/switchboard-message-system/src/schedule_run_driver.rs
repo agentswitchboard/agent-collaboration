@@ -118,10 +118,14 @@ async fn run_schedule_calls_with_reporter(
             () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => return,
             Some(_) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {}
             Some(joined) = driver.report_tasks.join_next(), if !driver.report_tasks.is_empty() => {
-                if let Ok(key) = joined {
+                if let Ok((key, progressed)) = joined {
                     driver.finish_report_task(&key);
+                    // Only drain immediately after definitive progress; deferred/failing tasks
+                    // wait for the paced resume timer instead of tight-looping a parked link.
+                    if progressed {
+                        driver.resume_unacknowledged(&make_reporter).await;
+                    }
                 }
-                driver.resume_unacknowledged(&make_reporter).await;
             }
             () = driver.clock.sleep_until(next_resume) => {
                 driver.resume_unacknowledged(&make_reporter).await;
@@ -174,7 +178,7 @@ struct AttemptDriver {
     attempt_store: Arc<dyn ScheduleAttemptStorePort>,
     // Independently polled Tokio tasks prevent SQLite mutex self-deadlock against the outer loop.
     jobs: JoinSet<()>,
-    report_tasks: JoinSet<ReportKey>,
+    report_tasks: JoinSet<(ReportKey, bool)>,
     active_reports: HashSet<ReportKey>,
     resume_cursor: Option<PendingScheduleCursor>,
 }
@@ -216,12 +220,14 @@ impl AttemptDriver {
         &mut self,
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) {
-        if self.report_tasks.len() >= MAX_REPORT_TASKS {
+        let free_slots = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
+        if free_slots == 0 {
             return;
         }
+        // Bound the query to free_slots so resume_cursor never advances past unqueued rows.
         let page = match self
             .attempt_store
-            .unacknowledged(MAX_REPORT_TASKS, self.resume_cursor.as_ref())
+            .unacknowledged(free_slots, self.resume_cursor.as_ref())
             .await
         {
             Ok(page) => page,
@@ -244,7 +250,7 @@ impl AttemptDriver {
             let store = self.attempt_store.clone();
             let clock = self.clock.clone();
             self.report_tasks.spawn(async move {
-                deliver_pending_list(
+                let progressed = deliver_pending_list(
                     reporter.as_ref(),
                     store.as_ref(),
                     clock.as_ref(),
@@ -254,7 +260,7 @@ impl AttemptDriver {
                     item.outcomes,
                 )
                 .await;
-                key
+                (key, progressed)
             });
         }
     }
@@ -293,7 +299,7 @@ impl AttemptDriver {
                 // Persistence and transport both outlive the observation. Neither slow SQLite
                 // writes nor slow RPC replies can block the observer from reading a buffered end.
                 self.report_tasks.spawn(async move {
-                    tokio::join!(
+                    let (_, progressed) = tokio::join!(
                         persist_outcomes(store.as_ref(), &start, observed, outgoing),
                         deliver_outcomes(
                             reporter.as_ref(),
@@ -304,7 +310,7 @@ impl AttemptDriver {
                             delivery,
                         ),
                     );
-                    key
+                    (key, progressed)
                 });
             }
             StartAdmission::Replay(outcomes)
@@ -315,7 +321,7 @@ impl AttemptDriver {
                 let store = self.attempt_store.clone();
                 let clock = self.clock.clone();
                 self.report_tasks.spawn(async move {
-                    deliver_pending_list(
+                    let progressed = deliver_pending_list(
                         reporter.as_ref(),
                         store.as_ref(),
                         clock.as_ref(),
@@ -325,7 +331,7 @@ impl AttemptDriver {
                         outcomes,
                     )
                     .await;
-                    key
+                    (key, progressed)
                 });
             }
             StartAdmission::Replay(_) | StartAdmission::Full => {}
@@ -419,12 +425,14 @@ async fn deliver_outcomes(
     run_id: &ScheduleRunId,
     attempt: StartAttempt,
     mut outcomes: mpsc::Receiver<(Option<usize>, ScheduleRunOutcome)>,
-) {
+) -> bool {
+    let mut progressed = false;
     while let Some((count, outcome)) = outcomes.recv().await {
         if !reporter.deliver(outcome).await {
             // Preserve order: leave this and any later outcomes unacknowledged for resume.
-            return;
+            return progressed;
         }
+        progressed = true;
         if let Some(count) = count
             && store
                 .mark_acknowledged(run_id, attempt, count, clock.utc_now())
@@ -434,6 +442,7 @@ async fn deliver_outcomes(
             tracing::warn!("could not mark schedule outcome acknowledged");
         }
     }
+    progressed
 }
 
 async fn deliver_pending_list(
@@ -444,11 +453,13 @@ async fn deliver_pending_list(
     attempt: StartAttempt,
     acknowledged_count: usize,
     outcomes: Vec<ScheduleRunOutcome>,
-) {
+) -> bool {
+    let mut progressed = false;
     for (offset, outcome) in outcomes.into_iter().enumerate() {
         if !reporter.deliver(outcome).await {
-            return;
+            return progressed;
         }
+        progressed = true;
         let count = acknowledged_count + offset + 1;
         if store
             .mark_acknowledged(run_id, attempt, count, clock.utc_now())
@@ -458,6 +469,7 @@ async fn deliver_pending_list(
             tracing::warn!("could not mark resumed schedule outcome acknowledged");
         }
     }
+    progressed
 }
 
 async fn validate_start(

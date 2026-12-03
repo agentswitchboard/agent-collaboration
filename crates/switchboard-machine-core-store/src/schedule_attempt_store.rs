@@ -4,7 +4,7 @@
 
 use chrono::{SecondsFormat, TimeDelta};
 use sqlite_storage_maintenance::TransactionStart;
-use sqlx::SqliteConnection;
+use sqlx::{Row as _, SqliteConnection};
 use workspace_model::{
     Timestamp,
     s4b_schedule_wire::{ScheduleRunId, ScheduleRunOutcome, StartAttempt},
@@ -189,8 +189,10 @@ impl ScheduleAttemptStore {
             });
         }
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
-        let rows = sqlx::query_as::<_, StoredAttemptRow>(
-            "SELECT run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at
+        // Fetch raw SqliteRow so storage-type damage in one row never aborts decoding healthy rows.
+        let rows = sqlx::query(
+            "SELECT run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at,
+                    CAST(updated_at AS TEXT) AS cursor_updated_at, CAST(run_id AS TEXT) AS cursor_run_id
              FROM schedule_run_attempts
              WHERE pending_delivery = 1
                AND (?1 IS NULL OR updated_at > ?1 OR (updated_at = ?1 AND run_id > ?2))
@@ -203,23 +205,28 @@ impl ScheduleAttemptStore {
         .fetch_all(&mut self.0.connection)
         .await?;
         let full_page = rows.len() == limit;
-        let last_cursor = rows.last().map(|raw| PendingScheduleCursor {
-            updated_at: raw.6.clone(),
-            run_id: raw.0.clone(),
+        let last_cursor = rows.last().and_then(|row| {
+            Some(PendingScheduleCursor {
+                updated_at: row.try_get::<String, _>("cursor_updated_at").ok()?,
+                run_id: row.try_get::<String, _>("cursor_run_id").ok()?,
+            })
         });
         let mut items = Vec::with_capacity(rows.len());
-        for raw in rows {
-            let Ok((run_id, row)) = decode_row(raw) else {
+        for row in rows {
+            let Some(raw) = extract_row(&row) else {
+                continue;
+            };
+            let Ok((run_id, attempt_row)) = decode_row(raw) else {
                 // Isolate damaged pending rows so healthy restart reports continue draining.
                 continue;
             };
-            if let Some(remaining) = row.outcomes.get(row.acknowledged_count..)
+            if let Some(remaining) = attempt_row.outcomes.get(attempt_row.acknowledged_count..)
                 && !remaining.is_empty()
             {
                 items.push(PendingScheduleAttempt {
                     run_id,
-                    attempt: row.attempt,
-                    acknowledged_count: row.acknowledged_count,
+                    attempt: attempt_row.attempt,
+                    acknowledged_count: attempt_row.acknowledged_count,
                     outcomes: remaining.to_vec(),
                 });
             }
@@ -291,6 +298,18 @@ async fn read(
             Ok(attempt)
         })
         .transpose()
+}
+
+fn extract_row(row: &sqlx::sqlite::SqliteRow) -> Option<StoredAttemptRow> {
+    Some((
+        row.try_get("run_id").ok()?,
+        row.try_get("attempt").ok()?,
+        row.try_get("outcomes_json").ok()?,
+        row.try_get("acknowledged_count").ok()?,
+        row.try_get("pending_delivery").ok()?,
+        row.try_get("created_at").ok()?,
+        row.try_get("updated_at").ok()?,
+    ))
 }
 
 fn decode_row(

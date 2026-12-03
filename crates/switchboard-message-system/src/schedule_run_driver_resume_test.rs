@@ -71,7 +71,8 @@ async fn restart_resumes_unacknowledged_terminal_outcome_without_start_reoffer()
     let (outbound, mut received) = wire(None);
     let make_reporter = |_, _| outbound.clone() as Arc<dyn OutboundDelivery>;
     reopened.resume_unacknowledged(&make_reporter).await;
-    let completed = reopened.report_tasks.join_next().await.unwrap().unwrap();
+    let (completed, progressed) = reopened.report_tasks.join_next().await.unwrap().unwrap();
+    assert!(progressed);
     assert_eq!(completed, (start.run_id.clone(), start.attempt));
     reopened.finish_report_task(&completed);
     assert_eq!(
@@ -135,12 +136,15 @@ async fn failing_first_page_does_not_starve_thirty_third_healthy_report() {
     // Pass 1: oldest 32 fail transiently; cursor advances past row 32.
     driver.resume_unacknowledged(&make_reporter).await;
     while let Some(joined) = driver.report_tasks.join_next().await {
-        driver.finish_report_task(&joined.unwrap());
+        let (key, progressed) = joined.unwrap();
+        assert!(!progressed);
+        driver.finish_report_task(&key);
     }
     assert!(driver.resume_cursor.is_some());
     // Pass 2: reaches healthy row 33 immediately and acknowledges it.
     driver.resume_unacknowledged(&make_reporter).await;
-    let joined = driver.report_tasks.join_next().await.unwrap().unwrap();
+    let (joined, progressed) = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert!(progressed);
     assert_eq!(joined.0, ids[32]);
     driver.finish_report_task(&joined);
     let mut total = 0;
@@ -176,7 +180,7 @@ async fn saturated_report_tasks_immediately_refuse_unclaimed_starts_with_capacit
         driver.active_reports.insert(key.clone());
         driver.report_tasks.spawn(async move {
             std::future::pending::<()>().await;
-            key
+            (key, false)
         });
     }
     let unclaimed = scheduled_start(51);
@@ -358,7 +362,10 @@ async fn slow_sqlite_write_does_not_hide_an_on_time_completion() {
             observed_done.send(()).unwrap();
         },
         async {
-            assert_eq!(driver.report_tasks.join_next().await.unwrap().unwrap(), key);
+            assert_eq!(
+                driver.report_tasks.join_next().await.unwrap().unwrap().0,
+                key
+            );
         },
         async {
             observed_wait.await.unwrap();
@@ -376,4 +383,145 @@ async fn slow_sqlite_write_does_not_hide_an_on_time_completion() {
             );
         }
     );
+}
+
+#[tokio::test]
+async fn partial_capacity_advances_resume_cursor_only_through_queued_rows() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(MACHINE_LOCAL_DATABASE);
+    let base: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
+    let clock = Arc::new(router_clock::ManualClock::new(base));
+    let mut ids = Vec::new();
+    {
+        let mut store = ScheduleAttemptStore::open(&path).await.unwrap();
+        for ordinal in 1_u16..=3 {
+            let start = scheduled_start(ordinal);
+            let at = base + chrono::TimeDelta::seconds(i64::from(ordinal));
+            store
+                .admit_and_claim(&start.run_id, start.attempt, at)
+                .await
+                .unwrap();
+            let accepted = ScheduleRunOutcome::TurnAccepted { accepted_at: at };
+            store
+                .record_outcome(&start.run_id, start.attempt, &accepted, at)
+                .await
+                .unwrap();
+            ids.push(start.run_id);
+        }
+        store.close().await.unwrap();
+    }
+    let mut driver = reopened_driver(&path, executor(), clock.clone()).await;
+    // Occupy MAX_REPORT_TASKS - 1 slots so only 1 slot is free for resume_unacknowledged.
+    for ordinal in 0..(MAX_REPORT_TASKS - 1) {
+        let busy = scheduled_start(200 + u16::try_from(ordinal).unwrap());
+        let key = (busy.run_id, busy.attempt);
+        driver.active_reports.insert(key.clone());
+        driver.report_tasks.spawn(async move {
+            std::future::pending::<()>().await;
+            (key, false)
+        });
+    }
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let make_reporter = move |_, _| -> Arc<dyn OutboundDelivery> {
+        Arc::new(Wire {
+            arrived: tx.clone(),
+            hold_acceptance: tokio::sync::Mutex::new(None),
+            acknowledge: false,
+        })
+    };
+    // Pass 1 queues ONLY row 1 and keeps cursor at row 1 (does NOT skip rows 2 and 3).
+    driver.resume_unacknowledged(&make_reporter).await;
+    assert_eq!(
+        driver.resume_cursor.as_ref().map(|c| c.run_id.as_str()),
+        Some(ids[0].as_str())
+    );
+    let (key1, _) = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert_eq!(key1.0, ids[0]);
+    driver.finish_report_task(&key1);
+
+    // Pass 2 with 1 free slot reaches row 2 next (never wraps prematurely past row 2/3).
+    driver.resume_unacknowledged(&make_reporter).await;
+    assert_eq!(
+        driver.resume_cursor.as_ref().map(|c| c.run_id.as_str()),
+        Some(ids[1].as_str())
+    );
+    let (key2, _) = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert_eq!(key2.0, ids[1]);
+    driver.finish_report_task(&key2);
+
+    // Pass 3 reaches row 3 cleanly.
+    driver.resume_unacknowledged(&make_reporter).await;
+    let (key3, _) = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert_eq!(key3.0, ids[2]);
+}
+
+#[tokio::test]
+async fn deferred_report_waits_for_paced_backoff_instead_of_tight_looping() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(MACHINE_LOCAL_DATABASE);
+    let start = scheduled_start(81);
+    let clock = Arc::new(router_clock::ManualClock::new(start.due_at));
+    {
+        let mut store = ScheduleAttemptStore::open(&path).await.unwrap();
+        store
+            .admit_and_claim(&start.run_id, start.attempt, start.due_at)
+            .await
+            .unwrap();
+        let accepted = ScheduleRunOutcome::TurnAccepted {
+            accepted_at: start.due_at,
+        };
+        store
+            .record_outcome(&start.run_id, start.attempt, &accepted, start.due_at)
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+    }
+    let this_mac = ScheduleRunTarget {
+        organization_id: ORGANIZATION.to_owned().try_into().unwrap(),
+        machine_id: MACHINE.parse().unwrap(),
+    };
+    let store = Arc::new(tokio::sync::Mutex::new(
+        ScheduleAttemptStore::open(&path).await.unwrap(),
+    ));
+    let (_calls_tx, calls_rx) = mpsc::channel(2);
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let (attempts_tx, mut attempts_rx) = mpsc::unbounded_channel();
+    let make_reporter = move |_, _| -> Arc<dyn OutboundDelivery> {
+        Arc::new(Wire {
+            arrived: attempts_tx.clone(),
+            hold_acceptance: tokio::sync::Mutex::new(None),
+            // Defer (not settled) on every delivery attempt.
+            acknowledge: false,
+        })
+    };
+    let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
+        ChannelCalls(calls_rx),
+        this_mac,
+        executor(),
+        clock.clone(),
+        store,
+        stop_rx,
+        make_reporter,
+    ));
+
+    // Initial startup sweep attempts delivery once, gets Defer, and then rests.
+    assert!(attempts_rx.recv().await.is_some());
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        attempts_rx.try_recv().is_err(),
+        "deferred report must NOT tight-loop before REPORT_RESUME_BACKOFF"
+    );
+
+    // Advancing past the 5-second backoff triggers exactly one paced retry.
+    clock.advance(REPORT_RESUME_BACKOFF).unwrap();
+    assert!(attempts_rx.recv().await.is_some());
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(attempts_rx.try_recv().is_err());
+
+    stop_tx.send_replace(true);
+    loop_task.await.unwrap();
 }

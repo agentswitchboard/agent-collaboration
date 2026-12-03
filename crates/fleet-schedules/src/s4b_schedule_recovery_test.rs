@@ -454,3 +454,108 @@ async fn late_alarm_handling_preserves_overlap_miss_at_mark_in_both_transaction_
         );
     }
 }
+
+#[tokio::test]
+async fn intervening_overlap_miss_does_not_hide_long_predecessor_in_either_transaction_order() {
+    for settle_timeout_first in [false, true] {
+        let mut connection = store().await;
+        let target = session("target");
+        let mut ids = SequenceIds(0);
+        // 600-second timeout; accepted at 10:00:10 so timeout_at = 10:10:10 (spans 10:05 and 10:10).
+        let mut create_command = create(&target, "existingSession", json!({"kind":"none"}), 1);
+        create_command["runTimeoutSeconds"] = json!(600);
+        let schedule =
+            created(execute(&mut connection, &owner(), create_command, &mut ids, mark(0)).await);
+        let due = schedule.next_due_at().unwrap();
+        let mut tx = Lent(&mut connection);
+        let mut service = ScheduleService::new(&mut tx);
+        let mut context = Context {
+            now: due,
+            ids: &mut ids,
+        };
+        let ScheduleDueResult::Applied {
+            start: Some(first), ..
+        } = service
+            .fire_schedule(schedule.schedule_id(), due, &|_| true, &mut context)
+            .await
+            .unwrap()
+        else {
+            panic!("expected 10:00 start")
+        };
+        let accepted_at = due + chrono::TimeDelta::seconds(10);
+        let timeout_at = accepted_at + chrono::TimeDelta::seconds(600);
+        context.now = accepted_at;
+        service
+            .report_run_outcome(
+                &target.machine_id,
+                &first.run_id,
+                first.attempt,
+                RunOutcome::Accepted { accepted_at },
+                &mut context,
+            )
+            .await
+            .unwrap();
+
+        // 10:05 mark records an intervening overlap miss.
+        let mark_1005 = due + chrono::TimeDelta::minutes(5);
+        context.now = mark_1005;
+        let ScheduleDueResult::Applied {
+            recorded_run: true,
+            start: None,
+        } = service
+            .fire_schedule(schedule.schedule_id(), mark_1005, &|_| true, &mut context)
+            .await
+            .unwrap()
+        else {
+            panic!("expected 10:05 overlap miss")
+        };
+
+        let mark_1010 = due + chrono::TimeDelta::minutes(10);
+        if settle_timeout_first {
+            context.now = timeout_at;
+            assert!(matches!(
+                service
+                    .progress_run(&first.run_id, timeout_at, &|_| true, &mut context)
+                    .await
+                    .unwrap(),
+                ScheduleDueResult::Applied { .. }
+            ));
+        }
+        // Central handles 10:10 late at 10:10:20; 10:00 run was still active at 10:10:00.
+        context.now = mark_1010 + chrono::TimeDelta::seconds(20);
+        let ScheduleDueResult::Applied {
+            recorded_run: true,
+            start,
+        } = service
+            .fire_schedule(schedule.schedule_id(), mark_1010, &|_| true, &mut context)
+            .await
+            .unwrap()
+        else {
+            panic!("expected 10:10 overlap miss")
+        };
+        assert!(
+            start.is_none(),
+            "intervening 10:05 miss must not hide 10:00 predecessor (settle_timeout_first={settle_timeout_first})"
+        );
+        let runs = service
+            .repository
+            .list_runs(crate::s4b_schedule_repository::RunListRead {
+                schedule: Some(schedule.schedule_id()),
+                after: None,
+                state: None,
+                limit: 10,
+                visibility: crate::s4b_schedule_repository::Visibility::for_actor(&owner())
+                    .unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 3);
+        assert_eq!(
+            runs[0].state,
+            ScheduleRunState::Missed {
+                missed_at: context.now,
+                reason: crate::MissedReason::PreviousRunStillRunning,
+            }
+        );
+    }
+}

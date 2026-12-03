@@ -63,7 +63,7 @@ where
         return Ok(ScheduleDueResult::Stale);
     }
     let mut previous_run = PreviousRun::Ended;
-    if let Some(latest) = repository.latest_run(id).await?
+    if let Some(latest) = repository.latest_non_missed_run(id).await?
         && latest.due_at < occurrence
         && predecessor_spanned_mark(&latest, occurrence)
     {

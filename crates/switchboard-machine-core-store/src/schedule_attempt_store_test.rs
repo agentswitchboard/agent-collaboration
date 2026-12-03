@@ -143,10 +143,12 @@ async fn pending_scan_isolates_corrupt_rows_and_paginates_past_failing_pages() {
     let path = root.path().join(crate::MACHINE_LOCAL_DATABASE);
     let base: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
     let mut store = ScheduleAttemptStore::open(&path).await.unwrap();
-    // Insert a damaged row ahead of 33 healthy pending rows.
+    // Insert both a malformed-JSON row and a wrong-storage-type row ahead of 33 healthy rows.
     sqlx::query(
         "INSERT INTO schedule_run_attempts(run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at)
-         VALUES ('not-a-uuid', 0, 'not-json', 0, 1, '2029-12-31T00:00:00.000000000Z', '2029-12-31T00:00:00.000000000Z')",
+         VALUES
+           ('not-a-uuid', 0, 'not-json', 0, 1, '2029-12-30T00:00:00.000000000Z', '2029-12-30T00:00:00.000000000Z'),
+           ('wrong-type-row', 'not-an-integer', '[]', 0, 1, '2029-12-31T00:00:00.000000000Z', '2029-12-31T00:00:00.000000000Z')",
     )
     .execute(&mut store.0.connection)
     .await
@@ -174,8 +176,8 @@ async fn pending_scan_isolates_corrupt_rows_and_paginates_past_failing_pages() {
     }
 
     let first = store.unacknowledged(32, None).await.unwrap();
-    // Page 1 contains the corrupt row (skipped) + first 31 healthy rows, and returns a cursor.
-    assert_eq!(first.items.len(), 31);
+    // Page 1 contains both damaged rows (skipped) + first 30 healthy rows, and returns a cursor.
+    assert_eq!(first.items.len(), 30);
     assert_eq!(first.items[0].run_id, ids[0]);
     assert!(first.next_cursor.is_some());
 
@@ -183,8 +185,8 @@ async fn pending_scan_isolates_corrupt_rows_and_paginates_past_failing_pages() {
         .unacknowledged(32, first.next_cursor.as_ref())
         .await
         .unwrap();
-    assert_eq!(second.items.len(), 2);
-    assert_eq!(second.items[0].run_id, ids[31]);
-    assert_eq!(second.items[1].run_id, ids[32]);
+    assert_eq!(second.items.len(), 3);
+    assert_eq!(second.items[0].run_id, ids[30]);
+    assert_eq!(second.items[2].run_id, ids[32]);
     assert_eq!(second.next_cursor, None);
 }
