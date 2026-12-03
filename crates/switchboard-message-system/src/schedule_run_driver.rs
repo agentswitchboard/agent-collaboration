@@ -5,8 +5,7 @@
 use central_link_protocol::{
     LinkCallRefusal, MacCall, MacCallReply,
     schedule_rpc::{
-        ReportScheduleRunOutcome, ReportScheduleRunOutcomeRpc, ScheduleRunOutcome,
-        ScheduleRunReportResult, ScheduleRunTarget, StartScheduleRun, StartScheduleRunAdmission,
+        ScheduleRunOutcome, ScheduleRunTarget, StartScheduleRun, StartScheduleRunAdmission,
         StartScheduleRunReceipt, dispatch_start_schedule_run,
     },
 };
@@ -23,17 +22,15 @@ use tokio::{
     task::JoinSet,
 };
 
+use crate::CentralWorkPort;
 use crate::schedule_run_port::{ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunReporter};
-use crate::{CallEnding, CallNotReached, CentralWorkOutcome, CentralWorkPort};
+use crate::schedule_run_reporter::{OutboundDelivery, Reporter};
 
 use crate::schedule_attempt_book::{
     MAX_RUNNING_ATTEMPTS, ScheduleAttemptStorePort, StartAdmission,
 };
 
 const MAX_REPORT_TASKS: usize = 4 * MAX_RUNNING_ATTEMPTS;
-const REPORT_RETRIES: usize = 4;
-const REPORT_BUDGET: Duration = Duration::from_secs(10);
-const REPORT_BACKOFF: Duration = Duration::from_secs(1);
 const REPORT_RESUME_BACKOFF: Duration = Duration::from_secs(5);
 
 type ReportKey = (ScheduleRunId, StartAttempt);
@@ -117,6 +114,7 @@ async fn run_schedule_calls_with_reporter(
             biased;
             () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => return,
             Some(_) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {}
+            Some(_) = driver.persist_tasks.join_next(), if !driver.persist_tasks.is_empty() => {}
             Some(joined) = driver.report_tasks.join_next(), if !driver.report_tasks.is_empty() => {
                 if let Ok((key, progressed)) = joined {
                     driver.finish_report_task(&key);
@@ -167,17 +165,14 @@ async fn run_schedule_calls_with_reporter(
     }
 }
 
-trait OutboundDelivery: Send + Sync {
-    /// Returns `true` ONLY when Central definitively disposed of the report.
-    fn deliver(&self, outcome: ScheduleRunOutcome) -> BoxFuture<'_, bool>;
-}
-
 struct AttemptDriver {
     executor: Arc<dyn ScheduleRunExecutionPort>,
     clock: Arc<dyn RuntimeClock>,
     attempt_store: Arc<dyn ScheduleAttemptStorePort>,
-    // Independently polled Tokio tasks prevent SQLite mutex self-deadlock against the outer loop.
+    // Independently polled Tokio tasks prevent SQLite mutex self-deadlock and decouple
+    // persistence lifetime from outbound delivery ownership.
     jobs: JoinSet<()>,
+    persist_tasks: JoinSet<()>,
     report_tasks: JoinSet<(ReportKey, bool)>,
     active_reports: HashSet<ReportKey>,
     resume_cursor: Option<PendingScheduleCursor>,
@@ -194,6 +189,7 @@ impl AttemptDriver {
             clock,
             attempt_store,
             jobs: JoinSet::new(),
+            persist_tasks: JoinSet::new(),
             report_tasks: JoinSet::new(),
             active_reports: HashSet::new(),
             resume_cursor: None,
@@ -201,7 +197,9 @@ impl AttemptDriver {
     }
 
     fn available(&self) -> bool {
-        self.jobs.len() < MAX_RUNNING_ATTEMPTS && self.report_tasks.len() < MAX_REPORT_TASKS
+        self.jobs.len() < MAX_RUNNING_ATTEMPTS
+            && self.persist_tasks.len() < MAX_REPORT_TASKS
+            && self.report_tasks.len() < MAX_REPORT_TASKS
     }
 
     fn finish_report_task(&mut self, key: &ReportKey) {
@@ -294,22 +292,26 @@ impl AttemptDriver {
                     )
                     .await;
                 });
+                let persist_store = self.attempt_store.clone();
+                let persist_start = start.clone();
+                self.persist_tasks.spawn(async move {
+                    persist_outcomes(persist_store.as_ref(), &persist_start, observed, outgoing)
+                        .await;
+                });
                 let clock = self.clock.clone();
                 self.active_reports.insert(key.clone());
-                // Persistence and transport both outlive the observation. Neither slow SQLite
-                // writes nor slow RPC replies can block the observer from reading a buffered end.
+                // Delivery owns active_reports independently of observation/persistence, so a
+                // failed report releases the key for resume/replay while the turn still runs.
                 self.report_tasks.spawn(async move {
-                    let (_, progressed) = tokio::join!(
-                        persist_outcomes(store.as_ref(), &start, observed, outgoing),
-                        deliver_outcomes(
-                            reporter.as_ref(),
-                            store.as_ref(),
-                            clock.as_ref(),
-                            &start.run_id,
-                            start.attempt,
-                            delivery,
-                        ),
-                    );
+                    let progressed = deliver_outcomes(
+                        reporter.as_ref(),
+                        store.as_ref(),
+                        clock.as_ref(),
+                        &start.run_id,
+                        start.attempt,
+                        delivery,
+                    )
+                    .await;
                     (key, progressed)
                 });
             }
@@ -418,6 +420,28 @@ async fn persist_outcomes(
     }
 }
 
+async fn acknowledge_outcome(
+    store: &dyn ScheduleAttemptStorePort,
+    clock: &dyn RuntimeClock,
+    run_id: &ScheduleRunId,
+    attempt: StartAttempt,
+    count: Option<usize>,
+) -> bool {
+    let Some(count) = count else {
+        return false;
+    };
+    if store
+        .mark_acknowledged(run_id, attempt, count, clock.utc_now())
+        .await
+        .is_ok()
+    {
+        true
+    } else {
+        tracing::warn!("could not mark schedule outcome acknowledged");
+        false
+    }
+}
+
 async fn deliver_outcomes(
     reporter: &dyn OutboundDelivery,
     store: &dyn ScheduleAttemptStorePort,
@@ -429,18 +453,9 @@ async fn deliver_outcomes(
     let mut progressed = false;
     while let Some((count, outcome)) = outcomes.recv().await {
         if !reporter.deliver(outcome).await {
-            // Preserve order: leave this and any later outcomes unacknowledged for resume.
             return progressed;
         }
-        progressed = true;
-        if let Some(count) = count
-            && store
-                .mark_acknowledged(run_id, attempt, count, clock.utc_now())
-                .await
-                .is_err()
-        {
-            tracing::warn!("could not mark schedule outcome acknowledged");
-        }
+        progressed |= acknowledge_outcome(store, clock, run_id, attempt, count).await;
     }
     progressed
 }
@@ -459,15 +474,8 @@ async fn deliver_pending_list(
         if !reporter.deliver(outcome).await {
             return progressed;
         }
-        progressed = true;
-        let count = acknowledged_count + offset + 1;
-        if store
-            .mark_acknowledged(run_id, attempt, count, clock.utc_now())
-            .await
-            .is_err()
-        {
-            tracing::warn!("could not mark resumed schedule outcome acknowledged");
-        }
+        let count = Some(acknowledged_count + offset + 1);
+        progressed |= acknowledge_outcome(store, clock, run_id, attempt, count).await;
     }
     progressed
 }
@@ -493,103 +501,6 @@ async fn validate_start(
     .map_err(|_| LinkCallRefusal::WrongTarget)?;
     let start = checked.ok_or(LinkCallRefusal::CentralFault)?;
     Ok((start, MacCallReply::StartScheduleRun(receipt)))
-}
-
-struct Reporter {
-    central: CentralWorkPort,
-    clock: Arc<dyn RuntimeClock>,
-    target: ScheduleRunTarget,
-    run_id: ScheduleRunId,
-    attempt: StartAttempt,
-}
-
-impl OutboundDelivery for Reporter {
-    fn deliver(&self, outcome: ScheduleRunOutcome) -> BoxFuture<'_, bool> {
-        Box::pin(async move {
-            let report = ReportScheduleRunOutcome {
-                run_id: self.run_id.clone(),
-                attempt: self.attempt,
-                outcome,
-            };
-            for retry in 0..=REPORT_RETRIES {
-                let deadline = self.clock.monotonic_now().after(REPORT_BUDGET);
-                let response = self
-                    .central
-                    .call::<ReportScheduleRunOutcomeRpc>(
-                        self.target.organization_id.clone(),
-                        report.clone(),
-                        deadline,
-                    )
-                    .await;
-                match classify_report(response) {
-                    ReportDisposition::Settled => return true,
-                    ReportDisposition::Defer => return false,
-                    ReportDisposition::RetryNow if retry == REPORT_RETRIES => return false,
-                    ReportDisposition::RetryNow => {}
-                }
-                self.clock
-                    .sleep_until(self.clock.monotonic_now().after(REPORT_BACKOFF))
-                    .await;
-            }
-            false
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ReportDisposition {
-    /// Central definitively answered or permanently rejected this report; mark acknowledged.
-    Settled,
-    /// Transient transport/server fault on the current link; retry shortly.
-    RetryNow,
-    /// Interrupted or lapsed link; stop retrying now WITHOUT advancing acknowledged_count.
-    Defer,
-}
-
-fn classify_report(
-    response: CentralWorkOutcome<central_link_protocol::schedule_rpc::ScheduleRunReportReply>,
-) -> ReportDisposition {
-    match response {
-        CentralWorkOutcome::Answered(reply) => match reply.result {
-            ScheduleRunReportResult::Recorded {}
-            | ScheduleRunReportResult::AlreadyRecorded {}
-            | ScheduleRunReportResult::StaleAttempt {}
-            | ScheduleRunReportResult::UnknownRun {} => ReportDisposition::Settled,
-        },
-        CentralWorkOutcome::RefusedByCentral(
-            LinkCallRefusal::WrongTarget
-            | LinkCallRefusal::UnknownCall
-            | LinkCallRefusal::NotPermitted,
-        )
-        | CentralWorkOutcome::NotReached(CallNotReached::InvalidFrame) => {
-            ReportDisposition::Settled
-        }
-        CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::CentralFault)
-        | CentralWorkOutcome::NotReached(CallNotReached::LaneFull) => ReportDisposition::RetryNow,
-        CentralWorkOutcome::RefusedByCentral(
-            LinkCallRefusal::AuthorityLapsed { .. } | LinkCallRefusal::SessionProofNotAccepted,
-        ) => ReportDisposition::Defer,
-        CentralWorkOutcome::RefusedByLink(refusal) => match refusal.valid_move() {
-            crate::CentralWorkNextMove::Wait => ReportDisposition::RetryNow,
-            crate::CentralWorkNextMove::EnrollThisMac
-            | crate::CentralWorkNextMove::EnrollThisMacAgain
-            | crate::CentralWorkNextMove::NoneForThisRun => ReportDisposition::Defer,
-        },
-        CentralWorkOutcome::NotReached(CallNotReached::Ended(ending))
-        | CentralWorkOutcome::AnswerLost(ending) => match ending {
-            CallEnding::Deadline
-            | CallEnding::WriterWindowElapsed
-            | CallEnding::TransportLost
-            | CallEnding::CarrierClosed(_)
-            | CallEnding::SettingsChanged => ReportDisposition::RetryNow,
-            CallEnding::InvalidFrame
-            | CallEnding::EnrollmentEnded(_)
-            | CallEnding::DeliveryConsumerStalled
-            | CallEnding::Shutdown
-            | CallEnding::DriverDropped
-            | CallEnding::CallerCancelled => ReportDisposition::Defer,
-        },
-    }
 }
 
 #[cfg(test)]

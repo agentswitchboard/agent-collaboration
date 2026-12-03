@@ -14,6 +14,7 @@ mod protocol;
 mod schedule_attempt_book;
 mod schedule_run_driver;
 pub mod schedule_run_port;
+mod schedule_run_reporter;
 pub mod schedule_tool_port;
 mod status;
 mod status_reason;

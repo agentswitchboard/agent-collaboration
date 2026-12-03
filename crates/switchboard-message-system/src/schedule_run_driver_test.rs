@@ -2,7 +2,9 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use super::*;
-use central_link_protocol::schedule_rpc::start_schedule_run_envelope;
+use crate::schedule_run_reporter::{ReportDisposition, classify_report};
+use crate::{CallEnding, CallNotReached, CentralWorkOutcome};
+use central_link_protocol::schedule_rpc::{ScheduleRunReportResult, start_schedule_run_envelope};
 use tokio::sync::oneshot;
 
 #[path = "schedule_run_driver_resume_test.rs"]
@@ -411,5 +413,128 @@ async fn a_full_mac_replays_prior_claims_without_reserving_the_ninth_run() {
             .invocations
             .load(std::sync::atomic::Ordering::Relaxed),
         9
+    );
+}
+
+#[tokio::test]
+async fn live_observer_releases_delivery_ownership_after_outage_so_replay_resumes_mid_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory
+        .path()
+        .join(switchboard_machine_core_store::MACHINE_LOCAL_DATABASE);
+    let start = scheduled_start(91);
+    let clock = Arc::new(router_clock::ManualClock::new(start.due_at));
+    let long_turn = Arc::new(Executor {
+        invocations: 0.into(),
+        finish: None,
+        hold_observation: false,
+        silent: true,
+    });
+    let mut driver = reopened_driver(&path, long_turn, clock.clone()).await;
+    let admission = driver.admit(&start).await.unwrap();
+    assert!(matches!(admission, StartAdmission::Execute));
+    let (outage_tx, mut outage_rx) = mpsc::unbounded_channel();
+    let outage_wire = Arc::new(Wire {
+        arrived: outage_tx,
+        hold_acceptance: tokio::sync::Mutex::new(None),
+        acknowledge: false,
+    });
+    driver.dispatch(start.clone(), admission, outage_wire);
+
+    assert!(matches!(
+        outage_rx.recv().await,
+        Some(ScheduleRunOutcome::TurnAccepted { .. })
+    ));
+    let (key, progressed) = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert!(!progressed);
+    assert_eq!(key, (start.run_id.clone(), start.attempt));
+    driver.finish_report_task(&key);
+    assert!(
+        !driver.jobs.is_empty(),
+        "provider turn observer must still be active"
+    );
+
+    let (restored, mut received) = wire(None);
+    let make_reporter = |_, _| restored.clone() as Arc<dyn OutboundDelivery>;
+    driver.resume_unacknowledged(&make_reporter).await;
+    let (replayed_key, replayed_ok) = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert!(replayed_ok);
+    assert_eq!(replayed_key, key);
+    assert_eq!(
+        received.try_recv().unwrap(),
+        ScheduleRunOutcome::TurnAccepted {
+            accepted_at: start.due_at
+        }
+    );
+    assert!(
+        driver
+            .attempt_store
+            .unacknowledged(10, None)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn failed_ack_write_does_not_report_progress() {
+    use switchboard_machine_core_store::{PendingScheduleCursor, PendingSchedulePage};
+    struct FailAckStore;
+    impl ScheduleAttemptStorePort for FailAckStore {
+        fn admit<'call>(
+            &'call self,
+            _: &'call StartScheduleRun,
+            _: bool,
+            _: Timestamp,
+        ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
+            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+        }
+        fn record<'call>(
+            &'call self,
+            _: &'call StartScheduleRun,
+            _: &'call ScheduleRunOutcome,
+            _: Timestamp,
+        ) -> BoxFuture<'call, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
+            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+        }
+        fn mark_acknowledged<'call>(
+            &'call self,
+            _: &'call ScheduleRunId,
+            _: StartAttempt,
+            _: usize,
+            _: Timestamp,
+        ) -> BoxFuture<'call, Result<(), ScheduleAttemptStoreError>> {
+            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+        }
+        fn unacknowledged<'call>(
+            &'call self,
+            _: usize,
+            _: Option<&'call PendingScheduleCursor>,
+        ) -> BoxFuture<'call, Result<PendingSchedulePage, ScheduleAttemptStoreError>> {
+            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+        }
+        fn prune(&self, _: Timestamp) -> BoxFuture<'_, Result<u64, ScheduleAttemptStoreError>> {
+            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+        }
+    }
+    let start = scheduled_start(92);
+    let clock = router_clock::ManualClock::new(start.due_at);
+    let (outbound, _rx) = wire(None);
+    let progressed = deliver_pending_list(
+        outbound.as_ref(),
+        &FailAckStore,
+        &clock,
+        &start.run_id,
+        start.attempt,
+        0,
+        vec![ScheduleRunOutcome::TurnAccepted {
+            accepted_at: start.due_at,
+        }],
+    )
+    .await;
+    assert!(
+        !progressed,
+        "failed mark_acknowledged must not count as progress"
     );
 }

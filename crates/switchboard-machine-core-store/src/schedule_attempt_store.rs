@@ -189,12 +189,14 @@ impl ScheduleAttemptStore {
             });
         }
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
-        // Fetch raw SqliteRow so storage-type damage in one row never aborts decoding healthy rows.
+        // Restrict to text cursor keys before LIMIT so ordering and cursor comparison agree
+        // in SQLite type affinity even if a damaged row stores a BLOB/non-text key.
         let rows = sqlx::query(
-            "SELECT run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at,
-                    CAST(updated_at AS TEXT) AS cursor_updated_at, CAST(run_id AS TEXT) AS cursor_run_id
+            "SELECT run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at
              FROM schedule_run_attempts
              WHERE pending_delivery = 1
+               AND typeof(updated_at) = 'text'
+               AND typeof(run_id) = 'text'
                AND (?1 IS NULL OR updated_at > ?1 OR (updated_at = ?1 AND run_id > ?2))
              ORDER BY updated_at ASC, run_id ASC
              LIMIT ?3",
@@ -207,8 +209,8 @@ impl ScheduleAttemptStore {
         let full_page = rows.len() == limit;
         let last_cursor = rows.last().and_then(|row| {
             Some(PendingScheduleCursor {
-                updated_at: row.try_get::<String, _>("cursor_updated_at").ok()?,
-                run_id: row.try_get::<String, _>("cursor_run_id").ok()?,
+                updated_at: row.try_get::<String, _>("updated_at").ok()?,
+                run_id: row.try_get::<String, _>("run_id").ok()?,
             })
         });
         let mut items = Vec::with_capacity(rows.len());

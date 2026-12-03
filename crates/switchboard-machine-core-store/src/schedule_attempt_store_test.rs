@@ -143,12 +143,13 @@ async fn pending_scan_isolates_corrupt_rows_and_paginates_past_failing_pages() {
     let path = root.path().join(crate::MACHINE_LOCAL_DATABASE);
     let base: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
     let mut store = ScheduleAttemptStore::open(&path).await.unwrap();
-    // Insert both a malformed-JSON row and a wrong-storage-type row ahead of 33 healthy rows.
+    // Insert malformed-JSON, wrong-type attempt, and BLOB run_id rows ahead of 33 healthy rows.
     sqlx::query(
         "INSERT INTO schedule_run_attempts(run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at)
          VALUES
            ('not-a-uuid', 0, 'not-json', 0, 1, '2029-12-30T00:00:00.000000000Z', '2029-12-30T00:00:00.000000000Z'),
-           ('wrong-type-row', 'not-an-integer', '[]', 0, 1, '2029-12-31T00:00:00.000000000Z', '2029-12-31T00:00:00.000000000Z')",
+           ('wrong-type-row', 'not-an-integer', '[]', 0, 1, '2029-12-31T00:00:00.000000000Z', '2029-12-31T00:00:00.000000000Z'),
+           (X'deadbeef', 0, '[]', 0, 1, '2030-01-01T12:00:01.000000000Z', '2030-01-01T12:00:01.000000000Z')",
     )
     .execute(&mut store.0.connection)
     .await
@@ -175,8 +176,24 @@ async fn pending_scan_isolates_corrupt_rows_and_paginates_past_failing_pages() {
         ids.push(id);
     }
 
+    // Even with limit = 1, the BLOB key is excluded and never repeats or stalls later rows.
+    let mut single_cursor = None;
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        let page = store
+            .unacknowledged(1, single_cursor.as_ref())
+            .await
+            .unwrap();
+        seen.extend(page.items.into_iter().map(|item| item.run_id));
+        single_cursor = page.next_cursor;
+        if single_cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen, ids);
+
     let first = store.unacknowledged(32, None).await.unwrap();
-    // Page 1 contains both damaged rows (skipped) + first 30 healthy rows, and returns a cursor.
+    // Page 1 contains both text-keyed damaged rows (skipped) + first 30 healthy rows, and returns a cursor.
     assert_eq!(first.items.len(), 30);
     assert_eq!(first.items[0].run_id, ids[0]);
     assert!(first.next_cursor.is_some());
