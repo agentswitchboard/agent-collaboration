@@ -160,7 +160,7 @@ impl ManagedNoticeRun for OwnedManagedNotice {
             let take = NoticeWriterTake::new(notice, self.clock, self.snapshots);
             let accepted = self
                 .supervisor
-                .submit_on_observed_run(request, self.run, Some(take.clone()))
+                .submit_on_observed_run(request, self.run, Some(take.clone()), None)
                 .await;
             if let Some(taken_at) = take.taken_at() {
                 return taken_notice_outcome(self.run.placement, &accepted, taken_at);

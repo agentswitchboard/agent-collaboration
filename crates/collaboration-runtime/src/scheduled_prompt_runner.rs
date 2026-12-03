@@ -65,11 +65,12 @@ pub trait ScheduledSessionBackend: Send + Sync {
         &'call self,
         target: &'call SessionRef,
         prompt: ScheduledPrompt,
+        on_handoff: &'call (dyn Fn() + Send + Sync),
     ) -> BoxFuture<'call, ScheduledSubmission>;
 }
 
 pub trait ScheduledPromptOutcomes: Send + Sync {
-    /// Marks the point of no return immediately before submitting the prompt to the backend.
+    /// Marks the point of no return immediately before handing the prompt to the independent owner task.
     fn mark_submission_started(&self) {}
 
     fn report(&self, outcome: ScheduleRunOutcome) -> BoxFuture<'_, ()>;
@@ -110,26 +111,27 @@ impl ScheduledPromptRunner {
             }
         };
         let input = prompt.input_id.clone();
-        reporter.mark_submission_started();
-        let started = match submission_evidence(self.backend.submit(&target, prompt).await) {
-            SubmissionEvidence::Started => {
-                reporter
-                    .report(ScheduleRunOutcome::TurnAccepted {
-                        accepted_at: self.clock.utc_now(),
-                    })
-                    .await;
-                true
-            }
-            SubmissionEvidence::Unsent => {
-                reporter
-                    .report(ScheduleRunOutcome::StartFailed {
-                        reason: StartFailureReason::SessionBusy,
-                    })
-                    .await;
-                return;
-            }
-            SubmissionEvidence::Ambiguous => false,
-        };
+        let mark_handoff = || reporter.mark_submission_started();
+        let started =
+            match submission_evidence(self.backend.submit(&target, prompt, &mark_handoff).await) {
+                SubmissionEvidence::Started => {
+                    reporter
+                        .report(ScheduleRunOutcome::TurnAccepted {
+                            accepted_at: self.clock.utc_now(),
+                        })
+                        .await;
+                    true
+                }
+                SubmissionEvidence::Unsent => {
+                    reporter
+                        .report(ScheduleRunOutcome::StartFailed {
+                            reason: StartFailureReason::SessionBusy,
+                        })
+                        .await;
+                    return;
+                }
+                SubmissionEvidence::Ambiguous => false,
+            };
 
         let observed = router_clock::timeout(
             self.clock.as_ref(),

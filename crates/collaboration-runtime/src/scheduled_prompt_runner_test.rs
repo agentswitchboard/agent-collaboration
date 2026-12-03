@@ -39,6 +39,7 @@ impl ScheduledSessionBackend for FixtureBackend {
         &'call self,
         _: &'call SessionRef,
         _: ScheduledPrompt,
+        _: &'call (dyn Fn() + Send + Sync),
     ) -> BoxFuture<'call, ScheduledSubmission> {
         Box::pin(std::future::ready(ScheduledSubmission::Unsent))
     }
@@ -177,7 +178,9 @@ async fn cancellation_during_session_preparation_never_marks_submission_started(
             &'call self,
             _: &'call SessionRef,
             _: ScheduledPrompt,
+            on_handoff: &'call (dyn Fn() + Send + Sync),
         ) -> BoxFuture<'call, ScheduledSubmission> {
+            on_handoff();
             Box::pin(std::future::ready(ScheduledSubmission::ProviderStarted))
         }
     }

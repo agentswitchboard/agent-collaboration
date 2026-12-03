@@ -141,6 +141,7 @@ impl ScheduledSessionBackend for ProviderBackend {
         &'call self,
         target: &'call SessionRef,
         prompt: ScheduledPrompt,
+        on_handoff: &'call (dyn Fn() + Send + Sync),
     ) -> BoxFuture<'call, ScheduledSubmission> {
         Box::pin(async move {
             let Ok(Some(record)) = self
@@ -169,7 +170,7 @@ impl ScheduledSessionBackend for ProviderBackend {
             };
             match self
                 .supervisor
-                .submit_on_observed_run(request, run, None)
+                .submit_on_observed_run(request, run, None, Some(on_handoff))
                 .await
             {
                 Ok(InputAcceptance::Started) => ScheduledSubmission::Started,
