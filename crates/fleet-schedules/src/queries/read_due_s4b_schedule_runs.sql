@@ -1,15 +1,6 @@
-WITH owner AS (
-    SELECT run_id AS subject_key, CASE state
-        WHEN 'due' THEN due_at
-        WHEN 'retrying' THEN json_extract(state_json, '$.nextRetryAt')
-        WHEN 'running' THEN json_extract(state_json, '$.timeoutAt') END AS owner_time
-    FROM automation_schedule_runs
-    WHERE state IN ('due', 'retrying', 'running')
-),
-timed AS (
-    SELECT subject_key,
-        unixepoch(owner_time)*1000+CAST(substr(strftime('%f',owner_time),4,3) AS INTEGER) AS occurrence_ms
-    FROM owner
+WITH timed AS (
+    SELECT subject_key, occurrence_ms FROM s4b_owner_due_times
+    WHERE work_kind = 's4b_schedule_run'
 ),
 effective AS (
     SELECT timed.subject_key, timed.occurrence_ms,

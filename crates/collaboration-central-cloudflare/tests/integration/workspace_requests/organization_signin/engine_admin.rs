@@ -80,6 +80,8 @@ async fn health_lists_every_kind_and_the_retired_list_pages_in_attempt_order() {
             "direct_message",
             "system_message_expiry",
             "notice_window",
+            "s4b_schedule",
+            "s4b_schedule_run",
             "legacy_workspace_drains",
             "engine_source"
         ],

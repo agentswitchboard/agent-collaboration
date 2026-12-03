@@ -31,3 +31,17 @@ fn separates_lost_write_recovery_from_rejected_or_malformed_calls() {
         Err(ScheduleToolRefusal::NoCentralLink),
     );
 }
+
+#[test]
+fn a_dropped_driver_preserves_the_id_of_a_write_that_may_have_left() {
+    let operation_id =
+        OperationId::try_from("019a0000-0000-7000-8000-000000000003".to_owned()).unwrap();
+    let lost = LostAnswer::Write { operation_id };
+    assert_eq!(
+        schedule_reply(
+            CentralWorkOutcome::AnswerLost(CallEnding::DriverDropped),
+            lost.clone()
+        ),
+        Err(ScheduleToolRefusal::AnswerLost(lost)),
+    );
+}

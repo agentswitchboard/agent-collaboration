@@ -191,6 +191,16 @@ impl MachineLinkFixture {
             .hold_central(fleet_runtime::PausePoint::BeforeRenewalApplyingSample))
     }
 
+    /// Reads the owning engine's typed health through the fixture control.
+    pub async fn engine_health(&self) -> Result<serde_json::Value> {
+        let runtime = self.host.central(&self.organization_id).await?;
+        Ok(collaboration_central_core::fixture_engine_admin(
+            &runtime,
+            collaboration_central_core::EngineAdminControl::Health {},
+        )
+        .await?)
+    }
+
     /// HTTP origin of the loopback listener.
     pub fn origin(&self) -> String {
         format!("http://{}", self.address)

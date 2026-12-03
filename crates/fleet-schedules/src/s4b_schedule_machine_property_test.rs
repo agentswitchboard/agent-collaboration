@@ -93,7 +93,7 @@ impl World {
             if let ScheduleEnd::At { at } = before.ends_at {
                 assert!(run.due_at <= at, "CO3: no occurrence after the end");
                 assert!(
-                    self.now <= at,
+                    self.now <= at + crate::s4b_run_model::RETRY_TAKEUP_GRACE,
                     "CO3: nothing is recorded after the end, even after downtime"
                 );
             }

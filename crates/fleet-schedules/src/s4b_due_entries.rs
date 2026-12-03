@@ -2,10 +2,14 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Projects each schedule or run's next due time in its owner's transaction.
 
-use central_engine_model::{EngineTime, InstanceKey, Machine};
+use central_engine_model::{
+    CENTRAL_RECORD_RETENTION_MILLIS, EngineTime, InstanceKey, Machine, supported_time,
+};
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 
-use crate::{ScheduleRunMachine, ScheduleRunRecord};
+use crate::{
+    ScheduleLifecycleState, ScheduleMachine, ScheduleRecord, ScheduleRunMachine, ScheduleRunRecord,
+};
 use central_storage::StoreFailure;
 use fleet_engine::{
     DueItemKey, DueKind, DueOwnerTiming, DueTableChange, apply_due_table_change,
@@ -34,6 +38,7 @@ pub(crate) fn projected_run_due(
     run: &ScheduleRunRecord,
 ) -> Result<Option<EngineTime>, StoreFailure> {
     ScheduleRunMachine::next_due(run)
+        .or_else(|| run.state.ended_at().and_then(retention_at))
         .map(|due| {
             let millis = due.timestamp_millis()
                 + i64::from(!due.timestamp_subsec_nanos().is_multiple_of(1_000_000));
@@ -41,6 +46,26 @@ pub(crate) fn projected_run_due(
                 .ok_or_else(|| corrupt("schedule run due time"))
         })
         .transpose()
+        .map(|due| due.filter(|at| supported_time(*at)))
+}
+
+fn retention_at(ended_at: EngineTime) -> Option<EngineTime> {
+    ended_at
+        .checked_add_signed(chrono::TimeDelta::milliseconds(
+            CENTRAL_RECORD_RETENTION_MILLIS,
+        ))
+        .filter(|at| supported_time(*at))
+}
+
+pub(crate) fn projected_schedule_due(
+    schedule: &ScheduleRecord,
+    has_runs: bool,
+) -> Option<EngineTime> {
+    if schedule.state == ScheduleLifecycleState::Finished && !has_runs {
+        retention_at(schedule.updated_at)
+    } else {
+        ScheduleMachine::next_due(schedule)
+    }
 }
 
 pub(crate) async fn keep_due<T: CentralTransaction>(

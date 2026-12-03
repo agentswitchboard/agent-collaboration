@@ -11,13 +11,11 @@ use central_link_protocol::{
     },
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use router_clock::RuntimeClock;
+use router_clock::{ClockInstant, RuntimeClock};
 use std::{
-    collections::{BTreeSet, VecDeque},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
-use std::{future::Future, pin::Pin};
 use switchboard_central_link::mac_call_lane::MacCallHandle;
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt};
 use tokio::sync::watch;
@@ -25,8 +23,9 @@ use tokio::sync::watch;
 use crate::schedule_run_port::{ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunReporter};
 use crate::{CallEnding, CallNotReached, CentralWorkOutcome, CentralWorkPort};
 
-const MAX_RUNNING_ATTEMPTS: usize = 8;
-const RECENT_ATTEMPTS: usize = 96;
+use crate::schedule_attempt_book::{AttemptBook, MAX_RUNNING_ATTEMPTS, StartAdmission};
+
+const MAX_REPLAYS: usize = MAX_RUNNING_ATTEMPTS;
 const REPORT_RETRIES: usize = 4;
 const REPORT_BUDGET: Duration = Duration::from_secs(10);
 const REPORT_BACKOFF: Duration = Duration::from_secs(1);
@@ -39,21 +38,15 @@ pub(crate) async fn run_schedule_calls(
     clock: Arc<dyn RuntimeClock>,
     mut stop: watch::Receiver<bool>,
 ) {
-    type AttemptKey = (ScheduleRunId, StartAttempt);
-    let mut jobs = FuturesUnordered::<Pin<Box<dyn Future<Output = AttemptKey> + Send>>>::new();
-    let mut active = BTreeSet::new();
-    let mut recent = VecDeque::new();
+    let attempts = Arc::new(Mutex::new(AttemptBook::default()));
+    let mut jobs = FuturesUnordered::<ScheduleRunFuture<'static>>::new();
+    let mut replays = FuturesUnordered::<ScheduleRunFuture<'static>>::new();
     loop {
         tokio::select! {
             biased;
             () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => return,
-            Some(key) = jobs.next(), if !jobs.is_empty() => {
-                active.remove(&key);
-                if recent.len() == RECENT_ATTEMPTS {
-                    recent.pop_front();
-                }
-                recent.push_back(key);
-            }
+            Some(()) = jobs.next(), if !jobs.is_empty() => {}
+            Some(()) = replays.next(), if !replays.is_empty() => {}
             incoming = calls.next_call() => {
                 let Some(incoming) = incoming else { return };
                 let (start, receipt) = match validate_start(&this_mac, *incoming.request).await {
@@ -63,27 +56,90 @@ pub(crate) async fn run_schedule_calls(
                         continue;
                     }
                 };
-                let key = (start.run_id.clone(), start.attempt);
-                let duplicate = active.contains(&key) || recent.contains(&key);
-                if !duplicate && jobs.len() == MAX_RUNNING_ATTEMPTS {
+                let admission = lock(&attempts).admit(&start, clock.monotonic_now());
+                if matches!(admission, StartAdmission::Full) {
                     let _ = incoming.answer.refuse(LinkCallRefusal::NotPermitted);
                     continue;
                 }
-                if incoming.answer.answer(receipt).is_err() || duplicate {
-                    continue;
-                }
-                active.insert(key.clone());
-                let executor = executor.clone();
                 let reporter = Reporter {
                     central: central.clone(), clock: clock.clone(), target: this_mac.clone(),
                     run_id: start.run_id.clone(), attempt: start.attempt,
                 };
-                jobs.push(Box::pin(async move {
-                    executor.execute(start, &reporter).await;
-                    key
-                }));
+                let acknowledged = incoming.answer.answer(receipt).is_ok();
+                match admission {
+                    StartAdmission::Execute if acknowledged => {
+                        lock(&attempts).begin(&start, clock.monotonic_now());
+                        let (executor, clock, attempts) = (executor.clone(), clock.clone(), attempts.clone());
+                        jobs.push(Box::pin(async move {
+                            execute_attempt(executor.as_ref(), start, &reporter, clock.as_ref(), &attempts).await;
+                        }));
+                    }
+                    StartAdmission::Replay(outcomes) if !outcomes.is_empty() && replays.len() < MAX_REPLAYS => {
+                        replays.push(Box::pin(async move {
+                            for outcome in outcomes {
+                                reporter.report(outcome).await;
+                            }
+                        }));
+                    }
+                    StartAdmission::Replay(_) | StartAdmission::Full | StartAdmission::Execute => {}
+                }
             }
         }
+    }
+}
+
+fn lock(book: &Mutex<AttemptBook>) -> MutexGuard<'_, AttemptBook> {
+    book.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+async fn execute_attempt(
+    executor: &dyn ScheduleRunExecutionPort,
+    start: StartScheduleRun,
+    outbound: &dyn ScheduleRunReporter,
+    clock: &dyn RuntimeClock,
+    attempts: &Mutex<AttemptBook>,
+) {
+    let (accepted, mut deadline) = watch::channel(None::<ClockInstant>);
+    let observer = ObservedReporter {
+        outbound,
+        clock,
+        attempts,
+        accepted,
+        run_id: start.run_id.clone(),
+        timeout: Duration::from_secs(u64::from(start.run_timeout_seconds.seconds())),
+    };
+    // Dropping this future releases only the observation. The Host's provider
+    // session owns the dispatched turn and continues without our observer.
+    tokio::select! {
+        biased;
+        () = async {
+            let at = deadline.wait_for(Option::is_some).await.ok().and_then(|next| *next);
+            if let Some(at) = at { clock.sleep_until(at).await; }
+        } => {}
+        () = executor.execute(start, &observer) => {}
+    }
+    lock(attempts).finished(&observer.run_id, clock.monotonic_now());
+}
+
+struct ObservedReporter<'run> {
+    outbound: &'run dyn ScheduleRunReporter,
+    clock: &'run dyn RuntimeClock,
+    attempts: &'run Mutex<AttemptBook>,
+    accepted: watch::Sender<Option<ClockInstant>>,
+    run_id: ScheduleRunId,
+    timeout: Duration,
+}
+
+impl ScheduleRunReporter for ObservedReporter<'_> {
+    fn report(&self, outcome: ScheduleRunOutcome) -> ScheduleRunFuture<'_> {
+        let now = self.clock.monotonic_now();
+        if !lock(self.attempts).remember(&self.run_id, &outcome, now) {
+            return Box::pin(std::future::ready(()));
+        }
+        if matches!(outcome, ScheduleRunOutcome::TurnAccepted { .. }) {
+            self.accepted.send_replace(Some(now.after(self.timeout)));
+        }
+        self.outbound.report(outcome)
     }
 }
 

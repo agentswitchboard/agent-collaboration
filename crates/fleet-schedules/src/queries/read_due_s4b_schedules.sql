@@ -1,12 +1,6 @@
-WITH owner AS (
-    SELECT automation_id AS subject_key, next_due_at AS owner_time
-    FROM automation_schedules
-    WHERE schedule_kind = 's4b' AND state = 'active'
-),
-timed AS (
-    SELECT subject_key,
-        unixepoch(owner_time)*1000+CAST(substr(strftime('%f',owner_time),4,3) AS INTEGER) AS occurrence_ms
-    FROM owner
+WITH timed AS (
+    SELECT subject_key, occurrence_ms FROM s4b_owner_due_times
+    WHERE work_kind = 's4b_schedule'
 ),
 effective AS (
     SELECT timed.subject_key, timed.occurrence_ms,

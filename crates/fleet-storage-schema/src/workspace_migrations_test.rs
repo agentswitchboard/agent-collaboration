@@ -46,8 +46,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production[21].1,
         "workspace collaborations and shared threads"
     );
-
-    assert_eq!(production[21].1, "s4b schedules and runs");
+    assert_eq!(production[22].1, "s4b schedules and runs");
 
     let built = central_migrator()
         .iter()

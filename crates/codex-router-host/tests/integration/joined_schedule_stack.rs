@@ -29,7 +29,7 @@ const PERIOD: Duration = Duration::from_secs(300);
 async fn finish(stack: &JoinedScheduleStack, offered: &RunOffer) -> ScheduleRunSummaryView {
     let due = offered.start.due_at;
     let accepted_at = stack.clock.utc_now();
-    assert_eq!(accepted_at, due);
+    assert!(accepted_at >= due);
     offered
         .report(ScheduleRunOutcome::TurnAccepted { accepted_at })
         .await;
@@ -267,13 +267,15 @@ async fn disable_skips_marks_and_enable_fires_the_inclusive_end_only_once() {
         std::slice::from_ref(&previous)
     );
 
-    let final_offer = stack.start_run(end, id).await;
+    let sampled_at = end + Duration::from_secs(10);
+    let final_offer = stack.start_run_sampled(end, sampled_at, id).await;
     assert_eq!(final_offer.start.due_at, end);
     let (ended, _) = stack.show(id).await;
     assert_eq!(ended.state(), ScheduleLifecycleState::Finished);
     assert_eq!(*ended.ends_at(), ScheduleEnd::At { at: end });
     assert_eq!(ended.next_due_at(), None);
     let last = finish(&stack, &final_offer).await;
+    assert_eq!(last.started_at(), Some(sampled_at));
     stack.quiet_to(end + PERIOD).await;
     assert_eq!(stack.runs(id).await, [last, previous]);
     stack.close().await;

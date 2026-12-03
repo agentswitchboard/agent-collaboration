@@ -21,27 +21,8 @@ async fn start_at(
         .advance(u64::try_from(at - fixture.now_seconds())?)
         .await?;
     let receive = async {
-        let LinkFrame::Data(DataFrame::CallMac {
-            correlation_id,
-            request,
-        }) = receive_frame(socket).await?
-        else {
-            return Err("expected a typed Mac call".into());
-        };
-        let MacCall::StartScheduleRun(envelope) = *request else {
-            return Err("expected StartScheduleRun".into());
-        };
+        let (correlation_id, envelope) = offered_start(fixture, socket).await?;
         let start = envelope.body;
-        let target = fixture.target()?;
-        if envelope.target.organization_id != target.organization_id
-            || !start.is_addressed_to(&envelope.target)
-            || envelope.target.machine_id != target.machine_id
-            || start.frozen_instruction.as_str() != INSTRUCTION
-        {
-            return Err(
-                "schedule start did not carry its exact target and frozen instruction".into(),
-            );
-        }
         send_frame(
             socket,
             LinkFrame::Data(DataFrame::MacCallReply {
@@ -62,6 +43,35 @@ async fn start_at(
     };
     let ((), start) = futures_util::try_join!(fixture.observe_due_alarm(), receive)?;
     Ok(start)
+}
+
+async fn offered_start(
+    fixture: &impl ArmedAlarmFixture,
+    socket: &mut WebSocket,
+) -> Result<(
+    central_link_protocol::CorrelationId,
+    Envelope<central_link_protocol::schedule_rpc::ScheduleRunTarget, StartScheduleRun>,
+)> {
+    let LinkFrame::Data(DataFrame::CallMac {
+        correlation_id,
+        request,
+    }) = receive_frame(socket).await?
+    else {
+        return Err("expected a typed Mac call".into());
+    };
+    let MacCall::StartScheduleRun(envelope) = *request else {
+        return Err("expected StartScheduleRun".into());
+    };
+    let start = &envelope.body;
+    let target = fixture.target()?;
+    if envelope.target.organization_id != target.organization_id
+        || !start.is_addressed_to(&envelope.target)
+        || envelope.target.machine_id != target.machine_id
+        || start.frozen_instruction.as_str() != INSTRUCTION
+    {
+        return Err("schedule start did not carry its exact target and frozen instruction".into());
+    }
+    Ok((correlation_id, envelope))
 }
 
 async fn start_socket(fixture: &impl ArmedAlarmFixture) -> Result<(WebSocket, Caller)> {
@@ -383,6 +393,67 @@ pub async fn overlapping_running_schedule_records_a_miss(
         || running.run_id() != &start.run_id
     {
         return Err("overlap changed the running turn or missed for the wrong reason".into());
+    }
+    socket.close(CloseCode::Normal, None).await?;
+    Ok(())
+}
+
+pub async fn lost_start_reply_reoffers_the_same_attempt(
+    fixture: &impl ArmedAlarmFixture,
+) -> Result<()> {
+    let (mut socket, caller) = start_socket(fixture).await?;
+    let due = next_due(fixture);
+    let schedule = require_created(
+        caller
+            .command(
+                &mut socket,
+                create(
+                    &caller.address,
+                    json!({"kind":"at","at":utc(due)?}),
+                    "existingSession",
+                    900,
+                    0xb031,
+                ),
+            )
+            .await?,
+    )?;
+    fixture
+        .advance(u64::try_from(due - fixture.now_seconds())?)
+        .await?;
+
+    let withhold_reply = async {
+        let (_, envelope) = offered_start(fixture, &mut socket).await?;
+        // The frame has been read, but Central gets no receipt before the five-second budget.
+        fixture.advance(6).await?;
+        Ok(envelope.body)
+    };
+    let ((), first) = futures_util::try_join!(fixture.observe_due_alarm(), withhold_reply)?;
+    let awaiting = caller.run(&mut socket, &first.run_id).await?;
+    if first.schedule_id != *schedule.schedule_id()
+        || first.attempt != StartAttempt::AT_MARK
+        || awaiting.state() != ScheduleRunStateKind::Starting
+        || fixture.armed_alarm_millis().await? != Some((due + 60) * 1000)
+    {
+        return Err("a lost receipt should leave the original start recoverable".into());
+    }
+    let recovered = start_at(fixture, &mut socket, due + 60).await?;
+    if recovered != first {
+        return Err("recovery changed the run or the attempt on the wire".into());
+    }
+    for report in [
+        ScheduleRunOutcome::TurnAccepted {
+            accepted_at: utc(due)?,
+        },
+        ScheduleRunOutcome::TurnFinished {},
+    ] {
+        if caller.report(&mut socket, &recovered, report).await?
+            != (ScheduleRunReportResult::Recorded {})
+        {
+            return Err("Central did not settle the recovered attempt".into());
+        }
+    }
+    if caller.run(&mut socket, &first.run_id).await?.state() != ScheduleRunStateKind::Finished {
+        return Err("the recovered run did not finish".into());
     }
     socket.close(CloseCode::Normal, None).await?;
     Ok(())

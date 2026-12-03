@@ -7,7 +7,7 @@
 //! the context; sending and alarms are effects the driver performs.
 use crate::s4b_run_model::{
     MissedReason, RunFailureSummary, ScheduleRunId, ScheduleRunRecord, ScheduleRunState,
-    StartAttempt, StartFailureReason, retry_at_mark, retry_takeup_deadline,
+    StartAttempt, StartFailureReason, retry_at_mark, retry_takeup_deadline, starting_recovery_due,
 };
 use crate::s4b_schedule_model::ScheduleRefusal;
 use central_engine_model::{
@@ -48,6 +48,8 @@ pub enum MacConnection {
 pub enum ScheduleRunEvent {
     /// The driver takes up a newly recorded run.
     DispatchAttempt { mac: MacConnection },
+    /// Revisit a committed, unconfirmed start without authorizing a new try.
+    RecoverStart { mac: MacConnection },
     /// The Router reports the session accepted the turn for this try, at `accepted_at` on the
     /// Mac's clock; the run's start and timeout count from then (clamped into the run's mark
     /// and Central's now), not from when Central hears.
@@ -77,6 +79,7 @@ impl EventTag for ScheduleRunEvent {
     fn event_tag(&self) -> &'static str {
         match self {
             Self::DispatchAttempt { .. } => "dispatch_attempt",
+            Self::RecoverStart { .. } => "recover_start",
             Self::TurnAccepted { .. } => "turn_accepted",
             Self::StartRejected { .. } => "start_rejected",
             Self::RetryDue { .. } => "retry_due",
@@ -96,6 +99,8 @@ pub struct RunStart {
     pub instruction_text: PostText,
     pub due_at: EngineTime,
     pub attempt: StartAttempt,
+    pub timeout: crate::RunTimeoutSeconds,
+    pub recovery: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -103,6 +108,7 @@ pub enum ScheduleRunEffect {
     SendStartToMac(RunStart),
     ScheduleRetryAt(EngineTime),
     ScheduleTimeoutAt(EngineTime),
+    ScheduleRecoveryAt(EngineTime),
     /// The run needs no alarm. A timed-out session is never stopped (owner, 19 November).
     ClearSchedule,
 }
@@ -138,6 +144,41 @@ impl Machine for ScheduleRunMachine {
                     MacConnection::Connected => MissedReason::RetryWindowExpired,
                 };
                 try_start(run, StartAttempt::AT_MARK, mac, now, too_late)?
+            }
+            (ScheduleRunState::Starting { attempt }, ScheduleRunEvent::RecoverStart { mac }) => {
+                let due = starting_recovery_due(run)
+                    .ok_or_else(|| domain(ScheduleRefusal::out_of_range("dueAt")))?;
+                if now < due {
+                    return Err(TransitionError::Stale);
+                }
+                let closes = retry_takeup_deadline(run.due_at)
+                    .ok_or_else(|| domain(ScheduleRefusal::out_of_range("dueAt")))?;
+                if now > closes {
+                    (
+                        ScheduleRunState::Missed {
+                            missed_at: now,
+                            reason: MissedReason::MacOffline,
+                        },
+                        *attempt,
+                        ScheduleRunEffect::ClearSchedule,
+                    )
+                } else {
+                    let effect = match mac {
+                        MacConnection::Connected => {
+                            ScheduleRunEffect::SendStartToMac(start(run, *attempt, true))
+                        }
+                        MacConnection::Offline => {
+                            let mut next = run.clone();
+                            next.updated_at = now;
+                            ScheduleRunEffect::ScheduleRecoveryAt(
+                                starting_recovery_due(&next).ok_or_else(|| {
+                                    domain(ScheduleRefusal::out_of_range("dueAt"))
+                                })?,
+                            )
+                        }
+                    };
+                    (run.state.clone(), *attempt, effect)
+                }
             }
             (
                 ScheduleRunState::Starting { attempt },
@@ -201,6 +242,20 @@ impl Machine for ScheduleRunMachine {
                 let too_late = MissedReason::from(*last_reason);
                 try_start(run, *retries_used, mac, now, too_late)?
             }
+            (
+                ScheduleRunState::Running {
+                    started_at,
+                    timeout_at,
+                },
+                ScheduleRunEvent::TurnFinished | ScheduleRunEvent::TurnFailed { .. },
+            ) if now >= *timeout_at => (
+                ScheduleRunState::TimedOut {
+                    started_at: *started_at,
+                    timed_out_at: now,
+                },
+                run.retry_count,
+                ScheduleRunEffect::ClearSchedule,
+            ),
             (ScheduleRunState::Running { started_at, .. }, ScheduleRunEvent::TurnFinished) => (
                 ScheduleRunState::Finished {
                     started_at: *started_at,
@@ -251,6 +306,7 @@ impl Machine for ScheduleRunMachine {
                 | ScheduleRunState::Failed { .. }
                 | ScheduleRunState::Missed { .. },
                 ScheduleRunEvent::DispatchAttempt { .. }
+                | ScheduleRunEvent::RecoverStart { .. }
                 | ScheduleRunEvent::TurnAccepted { .. }
                 | ScheduleRunEvent::StartRejected { .. }
                 | ScheduleRunEvent::RetryDue { .. }
@@ -276,8 +332,8 @@ impl Machine for ScheduleRunMachine {
             ScheduleRunState::Due {} => Some(run.due_at),
             ScheduleRunState::Retrying { next_retry_at, .. } => Some(next_retry_at),
             ScheduleRunState::Running { timeout_at, .. } => Some(timeout_at),
-            ScheduleRunState::Starting { .. }
-            | ScheduleRunState::Finished { .. }
+            ScheduleRunState::Starting { .. } => starting_recovery_due(run),
+            ScheduleRunState::Finished { .. }
             | ScheduleRunState::TimedOut { .. }
             | ScheduleRunState::Failed { .. }
             | ScheduleRunState::Missed { .. } => None,
@@ -320,16 +376,22 @@ fn try_start(
         MacConnection::Connected => Ok((
             ScheduleRunState::Starting { attempt },
             attempt,
-            ScheduleRunEffect::SendStartToMac(RunStart {
-                run_id: run.run_id.clone(),
-                schedule_id: run.schedule_id.clone(),
-                target: run.target.clone(),
-                instruction_text: run.instruction_text.clone(),
-                due_at: run.due_at,
-                attempt,
-            }),
+            ScheduleRunEffect::SendStartToMac(start(run, attempt, false)),
         )),
         MacConnection::Offline => retry_or_miss(run, attempt, StartFailureReason::MacOffline, now),
+    }
+}
+
+fn start(run: &ScheduleRunRecord, attempt: StartAttempt, recovery: bool) -> RunStart {
+    RunStart {
+        run_id: run.run_id.clone(),
+        schedule_id: run.schedule_id.clone(),
+        target: run.target.clone(),
+        instruction_text: run.instruction_text.clone(),
+        due_at: run.due_at,
+        attempt,
+        timeout: run.effective_timeout,
+        recovery,
     }
 }
 
@@ -381,6 +443,8 @@ const TRANSITIONS: &[Transition] = edges! {
     "due" "dispatch_attempt" "starting" false;
     "due" "dispatch_attempt" "retrying" false;
     "due" "dispatch_attempt" "missed" true;
+    "starting" "recover_start" "starting" false;
+    "starting" "recover_start" "missed" true;
     "starting" "turn_accepted" "running" false;
     "starting" "start_rejected" "retrying" false;
     "starting" "start_rejected" "missed" true;
@@ -388,7 +452,9 @@ const TRANSITIONS: &[Transition] = edges! {
     "retrying" "retry_due" "retrying" false;
     "retrying" "retry_due" "missed" true;
     "running" "turn_finished" "finished" true;
+    "running" "turn_finished" "timed_out" true;
     "running" "turn_failed" "failed" true;
+    "running" "turn_failed" "timed_out" true;
     "running" "timeout_due" "timed_out" true;
 };
 

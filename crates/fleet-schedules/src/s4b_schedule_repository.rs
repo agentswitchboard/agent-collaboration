@@ -2,21 +2,28 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Schedule persistence on a borrowed organization transaction.
 
-use central_engine_model::{Machine, StateTag};
+use central_engine_model::{EngineTime, StateTag};
 use central_storage::StoreFailure;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
 use sqlx::{ColumnIndex, Database, Decode, Encode, IntoArguments, Type, query, query_as};
 use workspace_ids::{AutomationId, SessionRef};
 
-use crate::s4b_due_entries::{keep_due, projected_run_due, s4b_run_due_key, s4b_schedule_due_key};
+use crate::s4b_due_entries::{
+    keep_due, projected_run_due, projected_schedule_due, s4b_run_due_key, s4b_schedule_due_key,
+};
 use crate::s4b_schedule_store_rows::{
     StoredRun, StoredSchedule, creator_key, json, stored_expiry, token,
 };
 use crate::{
-    ScheduleActor, ScheduleCreator, ScheduleMachine, ScheduleRecord, ScheduleRunId,
+    ScheduleActor, ScheduleCreator, ScheduleLifecycleState, ScheduleRecord, ScheduleRunId,
     ScheduleRunRecord,
 };
+
+#[derive(sqlx::FromRow)]
+struct RunPresence {
+    has_runs: i64,
+}
 
 #[derive(sqlx::FromRow)]
 struct StoredReport {
@@ -217,6 +224,80 @@ where
         .map(|run| run.is_some())
     }
 
+    pub(crate) async fn schedule_due(
+        &mut self,
+        schedule: &ScheduleRecord,
+    ) -> Result<Option<EngineTime>, StoreFailure> {
+        let has_runs = if schedule.state == ScheduleLifecycleState::Finished {
+            query_as::<_, RunPresence>(
+                "SELECT EXISTS(SELECT 1 FROM automation_schedule_runs WHERE schedule_id = ?) AS has_runs",
+            ).bind(schedule.schedule_id.as_str().to_owned())
+                .fetch_one(self.tx.executor()).await.map_err(read_failure)?.has_runs != 0
+        } else {
+            false
+        };
+        Ok(projected_schedule_due(schedule, has_runs))
+    }
+
+    pub(crate) async fn remove_expired_schedule(
+        &mut self,
+        schedule: &ScheduleRecord,
+        now: EngineTime,
+    ) -> Result<(), StoreFailure> {
+        require_one::<T>(query("DELETE FROM automation_schedules WHERE automation_id = ? AND schedule_kind = 's4b'")
+            .bind(schedule.schedule_id.as_str().to_owned()).execute(self.tx.executor()).await)?;
+        keep_due(
+            self.tx,
+            s4b_schedule_due_key(schedule.schedule_id.as_str()),
+            Some(projected_schedule_due(schedule, false)),
+            None,
+            now,
+        )
+        .await
+    }
+
+    pub(crate) async fn remove_expired_run(
+        &mut self,
+        run: &ScheduleRunRecord,
+        now: EngineTime,
+    ) -> Result<(), StoreFailure> {
+        query("DELETE FROM automation_events WHERE automation_kind = 's4b_schedule_run' AND automation_id = ?")
+            .bind(run.run_id.as_str().to_owned()).execute(self.tx.executor()).await.map_err(read_failure)?;
+        require_one::<T>(
+            query("DELETE FROM automation_schedule_runs WHERE run_id = ?")
+                .bind(run.run_id.as_str().to_owned())
+                .execute(self.tx.executor())
+                .await,
+        )?;
+        keep_due(
+            self.tx,
+            s4b_run_due_key(run.run_id.as_str()),
+            Some(projected_run_due(run)?),
+            None,
+            now,
+        )
+        .await?;
+        let Some(schedule) = self.schedule(&run.schedule_id).await? else {
+            return Err(corrupt("automation_schedule_runs.schedule_id"));
+        };
+        if schedule.state == ScheduleLifecycleState::Finished
+            && let Some(due) = self.schedule_due(&schedule).await?
+        {
+            if crate::is_schedule_retention_eligible(&schedule, now) {
+                return self.remove_expired_schedule(&schedule, now).await;
+            }
+            keep_due(
+                self.tx,
+                s4b_schedule_due_key(schedule.schedule_id.as_str()),
+                None,
+                Some(due),
+                now,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn save_schedule(
         &mut self,
         prior: Option<&ScheduleRecord>,
@@ -270,11 +351,16 @@ where
             .execute(self.tx.executor()).await
         };
         require_one::<T>(result)?;
+        let prior_due = match prior {
+            Some(prior) => Some(self.schedule_due(prior).await?),
+            None => None,
+        };
+        let next_due = self.schedule_due(next).await?;
         keep_due(
             self.tx,
             s4b_schedule_due_key(next.schedule_id.as_str()),
-            prior.map(ScheduleMachine::next_due),
-            ScheduleMachine::next_due(next),
+            prior_due,
+            next_due,
             next.updated_at,
         )
         .await

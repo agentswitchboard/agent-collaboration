@@ -11,6 +11,7 @@ mod message_tool_port;
 mod message_unit;
 mod outgoing_write_projection;
 mod protocol;
+mod schedule_attempt_book;
 mod schedule_run_driver;
 pub mod schedule_run_port;
 pub mod schedule_tool_port;

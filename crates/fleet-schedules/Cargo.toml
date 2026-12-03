@@ -29,4 +29,5 @@ uuid.workspace = true
 sqlx = { workspace = true, features = ["sqlite", "macros"] }
 central-engine-test-support = { workspace = true, features = ["sqlite-fixtures"] }
 tokio.workspace = true
+tempfile = "3.27.0"
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

@@ -50,7 +50,7 @@ impl ExternalProviderSupervisor {
         clippy::result_large_err,
         reason = "Preserves the existing steer refusal."
     )]
-    pub(super) async fn submit_on_observed_run(
+    pub(crate) async fn submit_on_observed_run(
         &self,
         request: ProviderPromptContentsRequest,
         run: NoticeRun,

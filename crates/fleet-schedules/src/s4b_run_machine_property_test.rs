@@ -210,7 +210,10 @@ fn run_sequences_keep_every_s4b_run_invariant(case: hegel::TestCase) {
             }
         }
         if matches!(next.state, ScheduleRunState::TimedOut { .. }) {
-            assert!(timeout_alarm);
+            assert!(
+                timeout_alarm
+                    || matches!(run.state, ScheduleRunState::Running { timeout_at, .. } if now >= timeout_at)
+            );
             assert_eq!(
                 effects,
                 vec![ScheduleRunEffect::ClearSchedule],

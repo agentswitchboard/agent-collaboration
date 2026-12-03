@@ -71,8 +71,8 @@ impl RunOffer {
         replied.await.unwrap();
     }
 
-    pub(super) fn executor_is_waiting(&self) -> bool {
-        !self.reports.is_closed()
+    pub(super) async fn wait_for_observation_end(&self) {
+        self.reports.closed().await;
     }
 }
 
@@ -394,8 +394,17 @@ impl JoinedScheduleStack {
     }
 
     pub(super) async fn start_run(&mut self, at: Timestamp, schedule: &AutomationId) -> RunOffer {
-        self.renew_before(at).await;
-        let mut alarm = std::pin::pin!(drive_alarm(&self.central, &self.clock, at));
+        self.start_run_sampled(at, at, schedule).await
+    }
+
+    pub(super) async fn start_run_sampled(
+        &mut self,
+        mark: Timestamp,
+        sampled_at: Timestamp,
+        schedule: &AutomationId,
+    ) -> RunOffer {
+        self.renew_before(sampled_at).await;
+        let mut alarm = std::pin::pin!(drive_alarm(&self.central, &self.clock, mark, sampled_at));
         let offered = tokio::select! {
             offered = self.starts.recv() => {
                 alarm.await;
@@ -416,19 +425,37 @@ impl JoinedScheduleStack {
     pub(super) async fn drive_without_start(&mut self, at: Timestamp) {
         self.renew_before(at).await;
         tokio::select! {
-            () = drive_alarm(&self.central, &self.clock, at) => {},
+            () = drive_alarm(&self.central, &self.clock, at, at) => {},
             offer = self.starts.recv() => panic!("unexpected run start: {:?}", offer.map(|offer| offer.start.run_id)),
         }
         self.assert_no_offer();
     }
 
     pub(super) async fn quiet_to(&mut self, at: Timestamp) {
-        self.assert_alarm(None).await;
+        self.assert_alarm_after(at).await;
         self.renew_before(at).await;
         self.clock.advance_to(sync_time(at)).unwrap();
         self.list(None).await;
-        self.assert_alarm(None).await;
+        self.assert_alarm_after(at).await;
         self.assert_no_offer();
+    }
+
+    async fn assert_alarm_after(&self, through: Timestamp) {
+        let central = self
+            .central
+            .host
+            .central(&self.central.organization_id)
+            .await
+            .unwrap();
+        let armed = central
+            .runtime()
+            .statement_host()
+            .published_alarm()
+            .unwrap();
+        assert!(
+            armed.is_none_or(|at| at > through),
+            "unexpected alarm before {through}: {armed:?}"
+        );
     }
 
     pub(super) async fn assert_alarm(&self, expected: Option<Timestamp>) {
@@ -507,7 +534,12 @@ fn sync_time(at: Timestamp) -> SyncTime {
     SyncTime::from_unix_millis(at.timestamp_millis())
 }
 
-async fn drive_alarm(central: &MachineLinkFixture, clock: &ManualClock, at: Timestamp) {
+async fn drive_alarm(
+    central: &MachineLinkFixture,
+    clock: &ManualClock,
+    at: Timestamp,
+    sampled_at: Timestamp,
+) {
     let owner = central
         .host
         .central(&central.organization_id)
@@ -521,13 +553,15 @@ async fn drive_alarm(central: &MachineLinkFixture, clock: &ManualClock, at: Time
     let completed = runtime.alarm_completion_count();
     let failed = runtime.alarm_failures().len();
     let mut alarm = central.hold_next_alarm().await.unwrap();
-    clock.advance_to(sync_time(at)).unwrap();
+    clock.advance_to(sync_time(sampled_at)).unwrap();
     alarm.until_held().await;
-    // Central samples exactly the wanted mark. In particular, the inclusive end
-    // would be skipped if the test advanced even a millisecond before the sample.
+    // Central samples the selected time once the alarm can enter the engine.
     alarm.release();
     tokio::select! {
         () = runtime.until_alarm_completed(completed + 1) => {},
         () = runtime.until_alarm_failed(failed + 1) => panic!("Central alarm failed: {:?}", runtime.alarm_failures()),
     }
 }
+
+#[path = "maintenance_cases.rs"]
+mod maintenance_cases;

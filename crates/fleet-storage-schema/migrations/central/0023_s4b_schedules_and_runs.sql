@@ -78,3 +78,51 @@ CREATE TABLE automation_schedule_runs (
 );
 CREATE INDEX s4b_runs_by_schedule ON automation_schedule_runs(schedule_id, run_id);
 CREATE INDEX s4b_runs_by_state ON automation_schedule_runs(state, run_id);
+
+-- The independent owner reference for comparing S4b's indexed due projection.
+-- Extract the whole seconds separately because SQLite rounds fractional seconds.
+CREATE VIEW s4b_owner_due_times(work_kind, subject_key, occurrence_ms) AS
+WITH run_times AS (
+    SELECT run_id, state, due_at, updated_at, CASE state
+        WHEN 'due' THEN due_at
+        WHEN 'retrying' THEN json_extract(state_json, '$.nextRetryAt')
+        WHEN 'running' THEN json_extract(state_json, '$.timeoutAt')
+        WHEN 'starting' THEN updated_at
+        WHEN 'finished' THEN json_extract(state_json, '$.finishedAt')
+        WHEN 'failed' THEN json_extract(state_json, '$.finishedAt')
+        WHEN 'timed_out' THEN json_extract(state_json, '$.timedOutAt')
+        WHEN 'missed' THEN json_extract(state_json, '$.missedAt')
+    END AS run_time
+    FROM automation_schedule_runs
+),
+run_millis AS (
+    SELECT run_id, state, due_at,
+        unixepoch(substr(run_time, 1, 19) || 'Z') * 1000
+        + CASE WHEN substr(run_time, 20, 1) = '.'
+            THEN CAST(substr(substr(run_time, 21, length(run_time) - 21) || '000', 1, 3) AS INTEGER)
+                + (trim(substr(run_time, 24, max(length(run_time) - 24, 0)), '0') <> '')
+            ELSE 0 END AS base_ms
+    FROM run_times
+),
+owners AS (
+    SELECT 's4b_schedule' AS work_kind, automation_id AS subject_key,
+        unixepoch(substr(CASE state WHEN 'active' THEN next_due_at ELSE updated_at END, 1, 19) || 'Z') * 1000
+        + CASE state WHEN 'finished' THEN 5184000000 + CAST(substr(updated_at, 21, 3) AS INTEGER)
+                     ELSE 0 END AS occurrence_ms
+    FROM automation_schedules s
+    WHERE schedule_kind = 's4b'
+        AND (state = 'active' OR (state = 'finished' AND NOT EXISTS (
+            SELECT 1 FROM automation_schedule_runs r WHERE r.schedule_id = s.automation_id
+        )))
+    UNION ALL
+    SELECT 's4b_schedule_run', run_id, CASE state
+        WHEN 'starting' THEN min(base_ms + 60000, unixepoch(due_at) * 1000 + 950001)
+        WHEN 'finished' THEN base_ms + 5184000000
+        WHEN 'failed' THEN base_ms + 5184000000
+        WHEN 'timed_out' THEN base_ms + 5184000000
+        WHEN 'missed' THEN base_ms + 5184000000
+        ELSE base_ms END
+    FROM run_millis
+)
+SELECT work_kind, subject_key, occurrence_ms
+FROM owners WHERE occurrence_ms BETWEEN -9223372036854 AND 9223372036854;

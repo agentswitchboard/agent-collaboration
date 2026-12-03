@@ -508,3 +508,30 @@ fn a_firing_with_a_non_uuid_v7_source_is_refused() {
         ))
     );
 }
+
+#[test]
+fn last_mark_fires_during_normal_alarm_latency_but_not_after_the_grace_period() {
+    let schedule = admitted(
+        TimingRule::At {
+            at: at("2026-12-02T10:00:00Z"),
+        },
+        ScheduleEnd::At {
+            at: at("2026-12-02T10:00:00Z"),
+        },
+        "2026-12-02T09:55:00Z",
+    );
+    for (sample, expected_to_fire) in [
+        ("2026-12-02T10:00:10Z", true),
+        ("2026-12-02T10:00:50Z", true),
+        ("2026-12-02T10:00:50.001Z", false),
+    ] {
+        let (next, effects) = step(&schedule, due("2026-12-02T10:00:00Z"), sample).unwrap();
+        assert_eq!(next.state, ScheduleLifecycleState::Finished);
+        assert_eq!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, ScheduleEffect::RecordRun(_))),
+            expected_to_fire
+        );
+    }
+}

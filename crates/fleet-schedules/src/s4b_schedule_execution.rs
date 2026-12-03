@@ -12,9 +12,9 @@ use workspace_ids::{AutomationId, MachineId};
 
 use crate::s4b_schedule_repository::ScheduleRepository;
 use crate::{
-    MacConnection, PreviousRun, RunStart, ScheduleEffect, ScheduleEvent, ScheduleMachine,
-    ScheduleRefusal, ScheduleRunEffect, ScheduleRunEvent, ScheduleRunId, ScheduleRunMachine,
-    ScheduleRunState, StartAttempt, StartFailureReason,
+    MacConnection, PreviousRun, RunStart, ScheduleEffect, ScheduleEvent, ScheduleLifecycleState,
+    ScheduleMachine, ScheduleRefusal, ScheduleRunEffect, ScheduleRunEvent, ScheduleRunId,
+    ScheduleRunMachine, ScheduleRunState, StartAttempt, StartFailureReason,
 };
 
 pub enum ScheduleDueResult {
@@ -44,6 +44,20 @@ where
     let Some(schedule) = repository.schedule(id).await? else {
         return Ok(ScheduleDueResult::Stale);
     };
+    if schedule.state == ScheduleLifecycleState::Finished {
+        if repository.schedule_due(&schedule).await? != Some(occurrence)
+            || !crate::is_schedule_retention_eligible(&schedule, context.now)
+        {
+            return Ok(ScheduleDueResult::Stale);
+        }
+        repository
+            .remove_expired_schedule(&schedule, context.now)
+            .await?;
+        return Ok(ScheduleDueResult::Applied {
+            recorded_run: false,
+            start: None,
+        });
+    }
     let previous_run = if repository.has_unended_run(id).await? {
         PreviousRun::NotEnded
     } else {
@@ -57,7 +71,6 @@ where
     else {
         return Ok(ScheduleDueResult::Stale);
     };
-    repository.save_schedule(Some(&schedule), &next).await?;
     let mut start = None;
     let mut recorded_run = false;
     for effect in effects {
@@ -79,6 +92,7 @@ where
             ScheduleEffect::ScheduleAt(_) | ScheduleEffect::ClearSchedule => {}
         }
     }
+    repository.save_schedule(Some(&schedule), &next).await?;
     Ok(ScheduleDueResult::Applied {
         recorded_run,
         start,
@@ -117,11 +131,20 @@ where
         ScheduleRunState::Running { timeout_at, .. } => {
             ScheduleRunEvent::TimeoutDue { at: timeout_at }
         }
-        ScheduleRunState::Starting { .. }
-        | ScheduleRunState::Finished { .. }
+        ScheduleRunState::Starting { .. } => ScheduleRunEvent::RecoverStart { mac: mac() },
+        ScheduleRunState::Finished { .. }
         | ScheduleRunState::TimedOut { .. }
         | ScheduleRunState::Failed { .. }
-        | ScheduleRunState::Missed { .. } => return Ok(ScheduleDueResult::Stale),
+        | ScheduleRunState::Missed { .. } => {
+            if !crate::is_run_retention_eligible(&run, context.now) {
+                return Ok(ScheduleDueResult::Stale);
+            }
+            repository.remove_expired_run(&run, context.now).await?;
+            return Ok(ScheduleDueResult::Applied {
+                recorded_run: false,
+                start: None,
+            });
+        }
     };
     let Some((next, effects)) = checked(ScheduleRunMachine::transition(&run, event, context))?
     else {
@@ -191,6 +214,7 @@ fn run_start(effects: Vec<ScheduleRunEffect>) -> Option<RunStart> {
         ScheduleRunEffect::SendStartToMac(start) => Some(start),
         ScheduleRunEffect::ScheduleRetryAt(_)
         | ScheduleRunEffect::ScheduleTimeoutAt(_)
+        | ScheduleRunEffect::ScheduleRecoveryAt(_)
         | ScheduleRunEffect::ClearSchedule => None,
     })
 }

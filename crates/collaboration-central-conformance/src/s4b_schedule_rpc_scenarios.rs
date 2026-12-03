@@ -353,6 +353,7 @@ pub async fn schedule_commands_respect_proof_visibility_and_pages(
 #[path = "s4b_schedule_run_scenarios.rs"]
 mod run_scenarios;
 pub use run_scenarios::{
-    RunEnd, accepted_run_settles, offline_runs_retry_and_overlaps_page_back,
-    overlapping_running_schedule_records_a_miss, rejected_start_retries_at_three_marks,
+    RunEnd, accepted_run_settles, lost_start_reply_reoffers_the_same_attempt,
+    offline_runs_retry_and_overlaps_page_back, overlapping_running_schedule_records_a_miss,
+    rejected_start_retries_at_three_marks,
 };

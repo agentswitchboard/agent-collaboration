@@ -102,6 +102,11 @@ pub(crate) fn wire_start(start: &RunStart) -> Result<StartScheduleRun, StoreFail
         machine_id: start.target.machine_id.clone(),
         session_id: start.target.session_id.clone(),
         frozen_instruction: start.instruction_text.clone(),
+        run_timeout_seconds: start
+            .timeout
+            .seconds()
+            .try_into()
+            .map_err(|_| corrupt("run_timeout_seconds"))?,
         open_if_unloaded: Default::default(),
     })
 }

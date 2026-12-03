@@ -41,7 +41,7 @@ fn start_wire() -> Value {
     json!({
         "runId": RUN, "scheduleId": SCHEDULE, "attempt": 0, "dueAt": "2030-01-01T10:00:00Z",
         "machineId": MACHINE, "sessionId": "provider/session-1",
-        "frozenInstruction": "summarise yesterday's merges", "openIfUnloaded": true,
+        "frozenInstruction": "summarise yesterday's merges", "openIfUnloaded": true, "runTimeoutSeconds": 3600,
     })
 }
 

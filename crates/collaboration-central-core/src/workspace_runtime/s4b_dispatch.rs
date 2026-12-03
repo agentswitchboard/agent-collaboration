@@ -61,7 +61,9 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             }
             Err(_) => Err(fleet_rpc::CallFailure::NeverReached),
         };
-        if send.is_err() {
+        // A recovery may have reached the Mac on an earlier send. Only a proved
+        // non-send of the first offer authorizes a different attempt.
+        if matches!(send, Err(fleet_rpc::CallFailure::NeverReached)) && !start.recovery {
             let failed = FailedScheduleStart {
                 run_id: start.run_id,
                 attempt: start.attempt,

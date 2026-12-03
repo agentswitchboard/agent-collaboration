@@ -40,3 +40,8 @@ async fn tokio_schedule_offline_run_retries_and_overlaps() -> Result<()> {
 async fn tokio_schedule_running_turn_blocks_overlap() -> Result<()> {
     super::run(async |fixture| overlapping_running_schedule_records_a_miss(fixture).await).await
 }
+
+#[tokio::test]
+async fn tokio_schedule_lost_start_reply_recovers_same_attempt() -> Result<()> {
+    super::run(async |fixture| lost_start_reply_reoffers_the_same_attempt(fixture).await).await
+}

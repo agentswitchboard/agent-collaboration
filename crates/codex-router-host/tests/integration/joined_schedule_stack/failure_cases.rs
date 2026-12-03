@@ -56,7 +56,7 @@ async fn failed_report_keeps_the_exact_public_summary_and_frozen_instruction() {
 }
 
 #[tokio::test]
-async fn overlapping_firing_is_missed_and_timeout_leaves_the_original_executor_running() {
+async fn overlapping_firing_is_missed_and_timeout_releases_the_mac_observer() {
     let mut stack = JoinedScheduleStack::start().await;
     let due = next_grid_mark(stack.clock.utc_now());
     let schedule = stack
@@ -104,11 +104,7 @@ async fn overlapping_firing_is_missed_and_timeout_leaves_the_original_executor_r
     assert_eq!(timed_out.started_at(), Some(accepted_at));
     assert_eq!(timed_out.finished_at(), Some(timeout));
     assert_eq!(frozen, INITIAL_INSTRUCTION);
-    assert!(offer.executor_is_waiting());
-
-    // The same executor is still able to send its eventual completion. Central keeps the
-    // timeout it already recorded for the run.
-    offer.report(ScheduleRunOutcome::TurnFinished {}).await;
+    offer.wait_for_observation_end().await;
     assert_eq!(stack.run(&offer.start.run_id).await.0, timed_out);
     stack.close().await;
 }

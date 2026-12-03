@@ -363,10 +363,14 @@ async fn inclusive_end_fires_then_retention_releases_the_thread_only_after_60_da
     }
 
     let retention = end + chrono::Duration::days(60);
-    service
-        .prune_retained_history(retention - chrono::Duration::milliseconds(1))
-        .await
-        .unwrap();
+    context.now = retention - chrono::Duration::milliseconds(1);
+    assert!(matches!(
+        service
+            .progress_run(&start.run_id, retention, &|_| false, &mut context)
+            .await
+            .unwrap(),
+        ScheduleDueResult::Stale
+    ));
     assert!(service.repository.schedule(id).await.unwrap().is_some());
     assert!(
         service
@@ -376,7 +380,14 @@ async fn inclusive_end_fires_then_retention_releases_the_thread_only_after_60_da
             .unwrap()
             .is_some()
     );
-    service.prune_retained_history(retention).await.unwrap();
+    context.now = retention;
+    assert!(matches!(
+        service
+            .progress_run(&start.run_id, retention, &|_| false, &mut context)
+            .await
+            .unwrap(),
+        ScheduleDueResult::Applied { start: None, .. }
+    ));
     assert!(
         service
             .repository
@@ -386,6 +397,8 @@ async fn inclusive_end_fires_then_retention_releases_the_thread_only_after_60_da
             .is_none()
     );
     assert!(service.repository.schedule(id).await.unwrap().is_none());
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM engine_due_entries WHERE work_kind IN ('s4b_schedule', 's4b_schedule_run')").fetch_one(&mut connection).await.unwrap();
+    assert_eq!(remaining, 0);
     let replacement = create(&target, "ownThread", json!({"kind": "none"}), 2);
     created(execute(&mut connection, &owner(), replacement, &mut ids, retention).await);
 }
@@ -490,3 +503,6 @@ async fn a_submillisecond_acceptance_arms_an_executable_timeout() {
         matches!(run.state, crate::ScheduleRunState::TimedOut { started_at, .. } if started_at == accepted_at)
     );
 }
+
+#[path = "s4b_schedule_recovery_test.rs"]
+mod recovery;

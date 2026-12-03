@@ -94,10 +94,7 @@ fn schedule_reply(
         | CentralWorkOutcome::RefusedByLink(_) => Err(Refusal::NoCentralLink),
         CentralWorkOutcome::NotReached(CallNotReached::InvalidFrame)
         | CentralWorkOutcome::AnswerLost(CallEnding::InvalidFrame) => Err(Refusal::UnexpectedReply),
-        CentralWorkOutcome::AnswerLost(
-            CallEnding::Shutdown | CallEnding::DriverDropped | CallEnding::CallerCancelled,
-        )
-        | CentralWorkOutcome::NotReached(_)
+        CentralWorkOutcome::NotReached(_)
         | CentralWorkOutcome::RefusedByCentral(
             LinkCallRefusal::UnknownCall
             | LinkCallRefusal::WrongTarget
@@ -111,7 +108,10 @@ fn schedule_reply(
             | CallEnding::TransportLost
             | CallEnding::EnrollmentEnded(_)
             | CallEnding::DeliveryConsumerStalled
-            | CallEnding::SettingsChanged,
+            | CallEnding::SettingsChanged
+            | CallEnding::Shutdown
+            | CallEnding::DriverDropped
+            | CallEnding::CallerCancelled,
         ) => Err(Refusal::AnswerLost(lost)),
     }
 }

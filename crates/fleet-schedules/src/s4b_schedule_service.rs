@@ -299,13 +299,6 @@ where
         )
         .await
     }
-
-    pub async fn prune_retained_history(
-        &mut self,
-        now: central_engine_model::EngineTime,
-    ) -> Result<(), StoreFailure> {
-        crate::s4b_run_reports::prune_retained_history(&mut self.repository, now).await
-    }
 }
 
 pub(crate) fn visible(actor: &ScheduleActor, record: &ScheduleRecord) -> bool {

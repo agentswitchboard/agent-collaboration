@@ -45,7 +45,11 @@ pub(super) fn provider_schedule_executor(
     route: Option<&Arc<crate::ProviderAcpDeliveryRoute>>,
     hub: Option<&Arc<switchboard_session_events::ProviderSessionEventHub>>,
 ) -> Option<Arc<dyn ScheduleRunExecutionPort>> {
-    Some(supervisor?.schedule_execution_port(route?.ownership_check(), hub?.clone()))
+    Some(crate::provider_schedule_delivery::schedule_execution_port(
+        supervisor?.clone(),
+        route?.ownership_check(),
+        hub?.clone(),
+    ))
 }
 
 pub(super) async fn start_message_services(

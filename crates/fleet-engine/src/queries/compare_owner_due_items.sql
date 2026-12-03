@@ -43,6 +43,8 @@ owner_millis AS (
     SELECT 'approval_request', approval_row_id, 1, deadline_ms
     FROM approval_requests
     WHERE record_state = 'waiting'
+    UNION ALL
+    SELECT work_kind, subject_key, 1, occurrence_ms FROM s4b_owner_due_times
 ),
 occurrences AS (
     SELECT kind, subject_key, uses_occurrence,

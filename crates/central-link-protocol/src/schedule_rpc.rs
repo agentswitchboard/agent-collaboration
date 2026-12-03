@@ -14,9 +14,9 @@ pub use workspace_ids::CentralSessionId;
 use workspace_ids::{AutomationId, MachineId, SessionId};
 use workspace_model::PostText;
 use workspace_model::s4b_schedule_wire::{
-    MAX_RUN_LIST_PAGE_BYTES, MAX_SCHEDULE_LIST_PAGE_BYTES, RunFailureSummary, ScheduleCommandReply,
-    ScheduleOperation, ScheduleRequestSubject, ScheduleResult, ScheduleRunId, StartAttempt,
-    StartFailureReason,
+    MAX_RUN_LIST_PAGE_BYTES, MAX_SCHEDULE_LIST_PAGE_BYTES, RunFailureSummary, RunTimeoutSeconds,
+    ScheduleCommandReply, ScheduleOperation, ScheduleRequestSubject, ScheduleResult, ScheduleRunId,
+    StartAttempt, StartFailureReason,
 };
 
 const _: () =
@@ -214,6 +214,7 @@ pub struct StartScheduleRun {
     pub machine_id: MachineId,
     pub session_id: SessionId,
     pub frozen_instruction: PostText,
+    pub run_timeout_seconds: RunTimeoutSeconds,
     pub open_if_unloaded: OpensUnloadedSession,
 }
 

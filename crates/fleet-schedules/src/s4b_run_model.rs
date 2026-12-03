@@ -127,6 +127,18 @@ pub fn retry_takeup_deadline(due_at: EngineTime) -> Option<EngineTime> {
     retry_window_end(due_at)?.checked_add_signed(RETRY_TAKEUP_GRACE)
 }
 
+/// A committed start waits one minute for an outcome before recovering that same try.
+pub const STARTING_RECOVERY_TIMEOUT: chrono::TimeDelta = chrono::TimeDelta::seconds(60);
+
+/// Recover inside the take-up window and wake once just past it to record a miss.
+pub(crate) fn starting_recovery_due(run: &ScheduleRunRecord) -> Option<EngineTime> {
+    let closes = retry_takeup_deadline(run.due_at)?
+        .checked_add_signed(chrono::TimeDelta::milliseconds(1))?;
+    run.updated_at
+        .checked_add_signed(STARTING_RECOVERY_TIMEOUT)
+        .map(|next| next.min(closes))
+}
+
 /// Which of the three retries the five-minute `mark` is for a run due at `due_at`: its
 /// distance from the run's mark in five-minute steps. `None` when the mark is off the grid, at
 /// or before the run's mark, or later than `due_at + 15 minutes`.
