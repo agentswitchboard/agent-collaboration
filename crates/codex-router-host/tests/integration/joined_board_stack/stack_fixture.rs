@@ -344,9 +344,12 @@ impl JoinedBoardStack {
         rows
     }
 
-    /// Runs a read-only `WorkspaceOperation` through the Central port as the author, for
-    /// verification of items without dedicated read tools yet (such as references and links).
-    pub(super) async fn read_in_workspace(&self, operation: WorkspaceOperation) -> WorkspaceAnswer {
+    /// Runs a read-only `WorkspaceOperation` through the Central port as the author and returns
+    /// Central's raw `WorkspaceResult` (including `NotFound` after removals).
+    pub(super) async fn read_in_workspace_result(
+        &self,
+        operation: WorkspaceOperation,
+    ) -> WorkspaceResult {
         let submission = self
             .mac
             .front
@@ -360,12 +363,20 @@ impl JoinedBoardStack {
             )
             .await
             .unwrap();
-        let CentralSubmission::Answered(ReplyPayload::Workspace(WorkspaceReply {
-            result: WorkspaceResult::Done(answer),
-            ..
-        })) = submission
+        let CentralSubmission::Answered(ReplyPayload::Workspace(WorkspaceReply { result, .. })) =
+            submission
         else {
             panic!("Central did not answer the read request: {submission:?}");
+        };
+        result
+    }
+
+    /// Runs a read-only `WorkspaceOperation` through the Central port as the author, expecting
+    /// `WorkspaceResult::Done`.
+    pub(super) async fn read_in_workspace(&self, operation: WorkspaceOperation) -> WorkspaceAnswer {
+        let result = self.read_in_workspace_result(operation).await;
+        let WorkspaceResult::Done(answer) = result else {
+            panic!("Central did not answer Done for the read request: {result:?}");
         };
         answer
     }

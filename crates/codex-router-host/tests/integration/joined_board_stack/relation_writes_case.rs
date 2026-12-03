@@ -1,6 +1,7 @@
 //! DEL-05 slice 2: the role, dependency, backlog and reference writes, through the CLI's client
 //! on `/mcp/workspace`, applied and refused by real Central under its own rules, and verified in
 //! Central's own store.
+use central_storage::SqlValue;
 use collaboration_client::{
     central_tool_port::{
         ItemRef, ItemView, ListCursor, ListQuery, RefusalReason, ReplyPayload, WorkspaceAnswer,
@@ -11,7 +12,9 @@ use collaboration_client::{
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sqlx::Row as _;
-use workspace_model::{ListOrder, PageLimit};
+use workspace_model::{
+    BacklogItem, BacklogStatus, Identity, ListOrder, PageLimit, ReferenceSource,
+};
 
 use super::stack_fixture::{AUTHOR, JoinedBoardStack, NEIGHBOUR, done, request};
 
@@ -57,6 +60,44 @@ fn assert_not_found(output: &LinkToolOutput, expected: ItemRef) {
         matches!(&reply.result, WorkspaceResult::NotFound { item, .. } if *item == expected),
         "expected WorkspaceResult::NotFound for {expected:?}, got {output:?}"
     );
+}
+
+async fn show_backlog_item(stack: &JoinedBoardStack, item_id: &str) -> BacklogItem {
+    let WorkspaceAnswer::Item {
+        item: ItemView::BacklogItem(item),
+    } = stack
+        .read_in_workspace(WorkspaceOperation::Show {
+            item: ItemRef::BacklogItem(item_id.parse().unwrap()),
+        })
+        .await
+    else {
+        panic!("Show did not return a BacklogItem for {item_id}");
+    };
+    item
+}
+
+async fn actor_identity_for_session(stack: &JoinedBoardStack, session_id: &str) -> String {
+    let rows = stack
+        .read_central(
+            "SELECT actor_identity_id, identity FROM access_actor_identities WHERE identity_kind = 'agentSession'",
+        )
+        .await;
+    rows.into_iter()
+        .find_map(|row| {
+            let (Some(SqlValue::Text(actor_id)), Some(SqlValue::Text(identity_json))) =
+                (row.first(), row.get(1))
+            else {
+                return None;
+            };
+            let identity: Identity = serde_json::from_str(identity_json).ok()?;
+            match identity {
+                Identity::AgentSession { session } if session.session_id.as_str() == session_id => {
+                    Some(actor_id.clone())
+                }
+                _ => None,
+            }
+        })
+        .unwrap_or_else(|| panic!("no Central actor identity found for session {session_id}"))
 }
 
 #[tokio::test]
@@ -251,7 +292,10 @@ async fn role_dependency_backlog_and_reference_writes_are_applied_by_real_centra
         format!("Unchanged: deliverable {del_a} was already in that state")
     );
 
-    // Lead transfer: NEIGHBOUR takes lead, then AUTHOR is refused with NotLead on advisor & deliverable roles.
+    // Lead transfer: NEIGHBOUR takes lead, then verify NEIGHBOUR is the active lead in Central's
+    // workspace_project_roles and project view AND can perform a lead-only action, while AUTHOR is
+    // refused with NotLead on advisor & deliverable roles.
+    let author_actor_id = actor_identity_for_session(&stack, AUTHOR).await;
     let lead_taken = client
         .role_project_grant(arguments(
             json!({"callerSessionId":NEIGHBOUR,"workspaceId":workspace,
@@ -263,6 +307,49 @@ async fn role_dependency_backlog_and_reference_writes_are_applied_by_real_centra
     assert_eq!(
         first_line(&lead_taken),
         format!("Updated: project {project_one}")
+    );
+    let neighbour_actor_id = actor_identity_for_session(&stack, NEIGHBOUR).await;
+    assert_ne!(neighbour_actor_id, author_actor_id);
+    let active_lead_rows: Vec<String> = stack
+        .read_workspace_rows(
+            "SELECT project_id, holder FROM workspace_project_roles WHERE role = 'lead' AND ended_at IS NULL",
+        )
+        .await
+        .into_iter()
+        .filter(|row| row.get::<String, _>(0) == project_one)
+        .map(|row| row.get::<String, _>(1))
+        .collect();
+    assert_eq!(
+        active_lead_rows,
+        vec![neighbour_actor_id.clone()],
+        "workspace_project_roles must record NEIGHBOUR as the single active lead"
+    );
+    let WorkspaceAnswer::Item {
+        item: ItemView::Project(project_after_transfer),
+    } = stack
+        .read_in_workspace(WorkspaceOperation::Show {
+            item: ItemRef::Project(project_one.parse().unwrap()),
+        })
+        .await
+    else {
+        panic!("Show did not return Project view for {project_one}");
+    };
+    assert_eq!(
+        project_after_transfer.lead.as_str(),
+        neighbour_actor_id,
+        "Project view lead must match NEIGHBOUR after transfer"
+    );
+    let new_lead_grants_verifier = client
+        .role_deliverable_grant(arguments(
+            json!({"callerSessionId":NEIGHBOUR,"workspaceId":workspace,
+            "deliverableId":del_a,"role":"verifier","holder":{"kind":"me"},
+            "requestId":request(CASE, 47)}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        first_line(&new_lead_grants_verifier),
+        format!("Updated: deliverable {del_a}")
     );
     let non_lead_advisor = client
         .role_project_grant(arguments(
@@ -356,6 +443,19 @@ async fn role_dependency_backlog_and_reference_writes_are_applied_by_real_centra
             "SELECT dependency_id, blocking_deliverable_id, blocked_deliverable_id FROM workspace_deliverable_dependencies",
         )
         .await;
+    let dep_pairs: Vec<(String, String)> = dep_rows
+        .iter()
+        .map(|row| (row.get::<String, _>(1), row.get::<String, _>(2)))
+        .collect();
+    assert_eq!(dep_pairs.len(), 2, "expected A->B and B->C: {dep_pairs:?}");
+    assert!(
+        dep_pairs.contains(&(del_a.clone(), del_b.clone())),
+        "A->B missing from Central: {dep_pairs:?}"
+    );
+    assert!(
+        dep_pairs.contains(&(del_b.clone(), del_c.clone())),
+        "B->C missing from Central: {dep_pairs:?}"
+    );
     let dep_ab_id = dep_rows
         .iter()
         .find(|row| row.get::<String, _>(1) == del_a && row.get::<String, _>(2) == del_b)
@@ -372,6 +472,19 @@ async fn role_dependency_backlog_and_reference_writes_are_applied_by_real_centra
         first_line(&dep_removed),
         format!("Updated: deliverable {del_b}")
     );
+    let remaining_dep_pairs: Vec<(String, String)> = stack
+        .read_workspace_rows(
+            "SELECT blocking_deliverable_id, blocked_deliverable_id FROM workspace_deliverable_dependencies",
+        )
+        .await
+        .into_iter()
+        .map(|row| (row.get::<String, _>(0), row.get::<String, _>(1)))
+        .collect();
+    assert_eq!(
+        remaining_dep_pairs,
+        vec![(del_b.clone(), del_c.clone())],
+        "removing A->B must leave only B->C persisted in Central"
+    );
     let dep_remove_again = client
         .dependency_remove(arguments(
             json!({"callerSessionId":AUTHOR,"workspaceId":workspace,
@@ -387,8 +500,9 @@ async fn role_dependency_backlog_and_reference_writes_are_applied_by_real_centra
         "{dep_remove_again:?}"
     );
 
-    // 3. Backlog tools: add two items, update first, close first with closing reference link,
-    //    verify closing reference in Central, verify BacklogItemClosed on update, remove second.
+    // 3. Backlog tools: add two items, read back persisted fields, update first and read back,
+    //    close first with closing reference link and read back status + closing_note + reference,
+    //    verify BacklogItemClosed on update, remove second and read back absence from Central.
     let backlog_one = created(
         &client
             .backlog_add(arguments(
@@ -399,6 +513,16 @@ async fn role_dependency_backlog_and_reference_writes_are_applied_by_real_centra
             .await
             .unwrap(),
     );
+    let added_one = show_backlog_item(&stack, &backlog_one).await;
+    assert_eq!(added_one.area_id.as_str(), area);
+    assert_eq!(added_one.title.as_str(), "Audit log");
+    assert_eq!(
+        added_one.description.as_str(),
+        "Add structured audit entries"
+    );
+    assert_eq!(added_one.status, BacklogStatus::Open);
+    assert_eq!(added_one.closing_note, None);
+
     let backlog_two = created(
         &client
             .backlog_add(arguments(
@@ -409,6 +533,12 @@ async fn role_dependency_backlog_and_reference_writes_are_applied_by_real_centra
             .await
             .unwrap(),
     );
+    let added_two = show_backlog_item(&stack, &backlog_two).await;
+    assert_eq!(added_two.area_id.as_str(), area);
+    assert_eq!(added_two.title.as_str(), "Discard me");
+    assert_eq!(added_two.description.as_str(), "Temporary idea");
+    assert_eq!(added_two.status, BacklogStatus::Open);
+
     let backlog_updated = client
         .backlog_update(arguments(
             json!({"callerSessionId":AUTHOR,"workspaceId":workspace,
@@ -422,6 +552,15 @@ async fn role_dependency_backlog_and_reference_writes_are_applied_by_real_centra
         first_line(&backlog_updated),
         format!("Updated: backlogItem {backlog_one}")
     );
+    let updated_one = show_backlog_item(&stack, &backlog_one).await;
+    assert_eq!(updated_one.title.as_str(), "Audit log v2");
+    assert_eq!(
+        updated_one.description.as_str(),
+        "Structured audit entries with actor correlation"
+    );
+    assert_eq!(updated_one.status, BacklogStatus::Open);
+    assert_eq!(updated_one.closing_note, None);
+
     let backlog_closed = client
         .backlog_close(arguments(
             json!({"callerSessionId":AUTHOR,"workspaceId":workspace,
@@ -434,6 +573,12 @@ async fn role_dependency_backlog_and_reference_writes_are_applied_by_real_centra
     assert_eq!(
         first_line(&backlog_closed),
         format!("Updated: backlogItem {backlog_one}")
+    );
+    let closed_one = show_backlog_item(&stack, &backlog_one).await;
+    assert_eq!(closed_one.status, BacklogStatus::Closed);
+    assert_eq!(
+        closed_one.closing_note.as_deref(),
+        Some("Tracked by Core Engine")
     );
     let WorkspaceAnswer::Page {
         items: closing_refs,
@@ -487,6 +632,29 @@ async fn role_dependency_backlog_and_reference_writes_are_applied_by_real_centra
         first_line(&backlog_removed),
         format!("Removed: backlogItem {backlog_two}")
     );
+    let removed_show = stack
+        .read_in_workspace_result(WorkspaceOperation::Show {
+            item: ItemRef::BacklogItem(backlog_two.parse().unwrap()),
+        })
+        .await;
+    assert!(
+        matches!(
+            &removed_show,
+            WorkspaceResult::NotFound { item, .. }
+                if *item == ItemRef::BacklogItem(backlog_two.parse().unwrap())
+        ),
+        "removed backlog item must read back as NotFound in Central: {removed_show:?}"
+    );
+    let remaining_backlog_ids: Vec<String> = stack
+        .read_workspace_rows("SELECT item_id FROM workspace_backlog_items")
+        .await
+        .into_iter()
+        .map(|row| row.get::<String, _>(0))
+        .collect();
+    assert!(
+        !remaining_backlog_ids.contains(&backlog_two),
+        "removed backlog item must have zero rows in workspace_backlog_items: {remaining_backlog_ids:?}"
+    );
 
     // 4. Reference & external link tools: add with details JSON, verify stored, remove, repeat NotFound.
     let ref_created = client
@@ -523,9 +691,12 @@ async fn role_dependency_backlog_and_reference_writes_are_applied_by_real_centra
             item,
             ItemView::Reference(reference)
                 if reference.reference_id.as_str() == ref_id
+                    && reference.source == ReferenceSource::Deliverable(del_a.parse().unwrap())
+                    && reference.target.as_item_ref()
+                        == &ItemRef::Project(project_two.parse().unwrap())
                     && reference.details == Some(json!({"relation":"informs"}))
         )),
-        "reference details must persist in Central: {del_refs:?}"
+        "reference source, target and details must persist in Central: {del_refs:?}"
     );
     let ref_removed = client
         .reference_remove(arguments(
