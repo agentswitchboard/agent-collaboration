@@ -756,3 +756,131 @@ async fn reference_link_remove_refuses_removed_invalid_and_unadmitted_input_befo
     )
     .await;
 }
+
+#[tokio::test]
+async fn served_input_schemas_for_reference_add_and_backlog_close_allow_only_nine_target_variants()
+{
+    use crate::api_test_harness::{ServedApi, api_config, test_identity};
+
+    let directory = tempfile::tempdir().unwrap();
+    let config = api_config(test_identity().build(), directory.path());
+    let api = ServedApi::tcp(&config).await;
+    let (status, response) = api
+        .post_to(
+            collaboration_protocol::McpEndpoint::Workspace,
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+        )
+        .await;
+    assert!(status.is_success());
+    let tools = response
+        .pointer("/result/tools")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let schema_for = |name: &str| -> &Value {
+        &tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("tool {name} missing from /mcp/workspace tools/list"))["inputSchema"]
+    };
+    let reference_add_validator =
+        jsonschema::validator_for(schema_for("reference_add")).expect("reference_add schema");
+    let backlog_close_validator =
+        jsonschema::validator_for(schema_for("backlog_close")).expect("backlog_close schema");
+
+    let allowed_kinds = [
+        "area",
+        "project",
+        "initiative",
+        "deliverable",
+        "issue",
+        "thread",
+        "post",
+        "workLogEntry",
+        "backlogItem",
+    ];
+    let forbidden_kinds = [
+        "workspace",
+        "reference",
+        "link",
+        "threadMember",
+        "projectRole",
+        "deliverableRole",
+    ];
+
+    for kind in allowed_kinds {
+        let target = json!({"kind":kind,"id":PROJECT});
+        let ref_payload = json!({
+            "callerSessionId": READER,
+            "workspaceId": WORKSPACE,
+            "source": {"kind":"deliverable","id":DELIVERABLE},
+            "target": target,
+            "requestId": REQUEST,
+        });
+        assert!(
+            reference_add_validator.is_valid(&ref_payload),
+            "reference_add inputSchema must accept allowed target kind `{kind}`"
+        );
+        let close_payload = json!({
+            "callerSessionId": READER,
+            "workspaceId": WORKSPACE,
+            "itemId": BACKLOG_ITEM,
+            "note": "Closed by linked item",
+            "link": target,
+            "requestId": REQUEST,
+        });
+        assert!(
+            backlog_close_validator.is_valid(&close_payload),
+            "backlog_close inputSchema must accept allowed link kind `{kind}`"
+        );
+    }
+
+    assert!(
+        backlog_close_validator.is_valid(&json!({
+            "callerSessionId": READER,
+            "workspaceId": WORKSPACE,
+            "itemId": BACKLOG_ITEM,
+            "note": "Closed without link",
+        })),
+        "backlog_close inputSchema must accept omitted link"
+    );
+    assert!(
+        backlog_close_validator.is_valid(&json!({
+            "callerSessionId": READER,
+            "workspaceId": WORKSPACE,
+            "itemId": BACKLOG_ITEM,
+            "note": "Closed with null link",
+            "link": null,
+        })),
+        "backlog_close inputSchema must accept null link"
+    );
+
+    for kind in forbidden_kinds {
+        let target = json!({"kind":kind,"id":PROJECT});
+        let ref_payload = json!({
+            "callerSessionId": READER,
+            "workspaceId": WORKSPACE,
+            "source": {"kind":"deliverable","id":DELIVERABLE},
+            "target": target,
+            "requestId": REQUEST,
+        });
+        assert!(
+            !reference_add_validator.is_valid(&ref_payload),
+            "reference_add inputSchema must reject forbidden target kind `{kind}`"
+        );
+        let close_payload = json!({
+            "callerSessionId": READER,
+            "workspaceId": WORKSPACE,
+            "itemId": BACKLOG_ITEM,
+            "note": "Closed by forbidden link",
+            "link": target,
+            "requestId": REQUEST,
+        });
+        assert!(
+            !backlog_close_validator.is_valid(&close_payload),
+            "backlog_close inputSchema must reject forbidden link kind `{kind}`"
+        );
+    }
+
+    api.stop().await;
+}

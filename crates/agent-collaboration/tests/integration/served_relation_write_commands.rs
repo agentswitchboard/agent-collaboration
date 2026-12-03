@@ -456,11 +456,146 @@ async fn cli_reference_link_remove_sends_link_id() {
     .await;
 }
 
+#[tokio::test]
+async fn cli_reference_add_forwards_negative_numeric_details_and_refuses_missing_details_value() {
+    let source = format!(r#"{{"kind":"deliverable","id":"{ITEM}"}}"#);
+    let target = format!(r#"{{"kind":"project","id":"{OTHER}"}}"#);
+    let (answer, text) = done("created", "reference", ITEM, 22);
+    for (raw_details, expected_details) in [("-1", json!(-1)), ("-0.25", json!(-0.25))] {
+        assert_command_contract(
+            &[
+                "reference",
+                "add",
+                "--workspace-id",
+                WORKSPACE,
+                "--source",
+                &source,
+                "--target",
+                &target,
+                "--details",
+                raw_details,
+                "--request-id",
+                REQUEST,
+            ],
+            &answer,
+            &text,
+            write(WorkspaceOperation::AddReference {
+                source: ReferenceSource::Deliverable(ITEM.parse().unwrap()),
+                target: ReferenceTarget::try_from(ItemRef::Project(OTHER.parse().unwrap()))
+                    .unwrap(),
+                details: Some(expected_details),
+            }),
+            REMOVED_FLAGS,
+        )
+        .await;
+    }
+
+    let output = run_isolated_validation(&[
+        "reference",
+        "add",
+        "--workspace-id",
+        WORKSPACE,
+        "--source",
+        &source,
+        "--target",
+        &target,
+        "--details",
+        "--request-id",
+        REQUEST,
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(answer["error"]["stage"], "validation", "{answer}");
+}
+
+#[tokio::test]
+async fn cli_reference_link_add_forwards_negative_numeric_details_and_refuses_missing_details_value()
+ {
+    let source = format!(r#"{{"kind":"deliverable","id":"{ITEM}"}}"#);
+    let (answer, text) = done("created", "link", ITEM, 23);
+    for (raw_details, expected_details) in [("-1", json!(-1)), ("-0.25", json!(-0.25))] {
+        assert_command_contract(
+            &[
+                "reference",
+                "link-add",
+                "--workspace-id",
+                WORKSPACE,
+                "--source",
+                &source,
+                "--url",
+                "https://example.invalid/spec",
+                "--title",
+                "Spec",
+                "--details",
+                raw_details,
+                "--request-id",
+                REQUEST,
+            ],
+            &answer,
+            &text,
+            write(WorkspaceOperation::AddLink {
+                source: ReferenceSource::Deliverable(ITEM.parse().unwrap()),
+                url: "https://example.invalid/spec".to_owned(),
+                title: "Spec".to_owned(),
+                details: Some(expected_details),
+            }),
+            REMOVED_FLAGS,
+        )
+        .await;
+    }
+
+    let output = run_isolated_validation(&[
+        "reference",
+        "link-add",
+        "--workspace-id",
+        WORKSPACE,
+        "--source",
+        &source,
+        "--url",
+        "https://example.invalid/spec",
+        "--title",
+        "Spec",
+        "--details",
+        "--request-id",
+        REQUEST,
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(answer["error"]["stage"], "validation", "{answer}");
+}
+
 #[expect(clippy::unwrap_used, reason = "the CLI fixture must execute")]
 fn run_unserved(arguments: &[&str]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
         .args(arguments)
-        .env("CLAUDE_CODE_SESSION_ID", "board-reader")
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("SWITCHBOARD_SESSION_ID")
+        .output()
+        .unwrap()
+}
+
+/// Runs a parser-refusal probe fully isolated from ambient harness sessions and any shared
+/// Router service directory.
+#[expect(clippy::unwrap_used, reason = "the CLI fixture must execute")]
+fn run_isolated_validation(arguments: &[&str]) -> std::process::Output {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
+        .args(arguments)
+        .arg("--service-directory")
+        .arg(directory.path())
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("SWITCHBOARD_SESSION_ID")
         .output()
         .unwrap()
 }
@@ -537,7 +672,7 @@ fn bad_relation_write_arguments_are_usage_errors_before_any_call() {
         ],
     ];
     for arguments in cases {
-        let output = run_unserved(&[arguments, &["--json"]].concat());
+        let output = run_isolated_validation(&[arguments, &["--json"]].concat());
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");
         let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
             panic!(

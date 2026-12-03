@@ -69,7 +69,7 @@ struct AddArguments {
     #[arg(long, value_parser = parse_reference_target)]
     target: ReferenceTarget,
     /// Optional structured JSON details stored on the reference.
-    #[arg(long, value_parser = parse_json_value)]
+    #[arg(long, allow_negative_numbers = true, value_parser = parse_json_value)]
     details: Option<serde_json::Value>,
     /// Your own write ID, for a safe resend within 24 hours.
     #[arg(long)]
@@ -100,7 +100,7 @@ struct LinkAddArguments {
     #[arg(long)]
     title: String,
     /// Optional structured JSON details stored on the link.
-    #[arg(long, value_parser = parse_json_value)]
+    #[arg(long, allow_negative_numbers = true, value_parser = parse_json_value)]
     details: Option<serde_json::Value>,
     /// Your own write ID, for a safe resend within 24 hours.
     #[arg(long)]

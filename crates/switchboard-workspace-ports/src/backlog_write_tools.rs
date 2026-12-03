@@ -10,6 +10,7 @@ pub use workspace_model::{
 };
 
 use crate::link_tool_result::LinkToolArguments;
+use crate::reference_write_tools::AllowedReferenceTargetSchema;
 use crate::workspace_tools::{SessionId, WorkspaceId};
 use crate::workspace_write_tools::WORKSPACE_WRITE_REMOVED_INPUTS;
 use central_tool_port::RemovedField;
@@ -81,6 +82,7 @@ pub struct BacklogCloseArguments {
     pub note: RequiredDescription,
     /// Optional target item to link from this backlog item as a closing reference.
     #[serde(default)]
+    #[schemars(with = "Option<AllowedReferenceTargetSchema>")]
     pub link: Option<ReferenceTarget>,
     /// The caller's own write ID, for a safe resend.
     #[serde(default)]
