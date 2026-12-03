@@ -192,12 +192,11 @@ impl WakeCoordinationPort for WakeCoordinator {
                 .clone()
                 .try_acquire_owned()
                 .map_err(|_| WakeToolRefusal::WaitCapacityReached)?;
-            let overall_deadline = self
-                .clock
-                .monotonic_now()
-                .after(Duration::from_secs(u64::from(wait.timeout.get())));
+            let timeout = Duration::from_secs(u64::from(wait.timeout.get()));
+            let caller_cutoff = self.clock.utc_now() + timeout;
+            let overall_deadline = self.clock.monotonic_now().after(timeout);
             let proof = self.required_proof(caller).await?;
-            let mut cursor = wait.after_cursor;
+            let mut last_cursor = wait.after_cursor;
             loop {
                 let call = WakeSessionCall {
                     session_id: proof.central_session_id.clone(),
@@ -206,7 +205,7 @@ impl WakeCoordinationPort for WakeCoordinator {
                         wait_id: wait.wait_id.clone(),
                         wake_id: wait.wake_id.clone(),
                         timeout_seconds: wait.timeout,
-                        after_cursor: cursor,
+                        after_cursor: last_cursor.clone(),
                     },
                 };
                 let now = self.clock.monotonic_now();
@@ -228,6 +227,12 @@ impl WakeCoordinationPort for WakeCoordinator {
                     FirstFireResult::Failed(error) => {
                         return Err(WakeToolRefusal::Operation(Box::new(error)));
                     }
+                    FirstFireResult::Answered(FirstFireAnswer::Fired { fired_at, .. })
+                        if final_observation && fired_at > caller_cutoff =>
+                    {
+                        let cursor = last_cursor.ok_or(WakeToolRefusal::UnexpectedReply)?;
+                        return Ok(FirstFireAnswer::TimedOut { cursor });
+                    }
                     FirstFireResult::Answered(
                         answer @ (FirstFireAnswer::Fired { .. }
                         | FirstFireAnswer::Paused {}
@@ -242,7 +247,7 @@ impl WakeCoordinationPort for WakeCoordinator {
                                 cursor: next_cursor,
                             });
                         }
-                        cursor = Some(next_cursor);
+                        last_cursor = Some(next_cursor);
                         let next_poll = self
                             .clock
                             .monotonic_now()

@@ -310,20 +310,41 @@ fn a_wait_still_pending_at_the_final_poll_returns_the_final_cursor() {
     let end = FirstFireAnswer::TimedOut {
         cursor: cursor("last-observation"),
     };
-    assert_final_interval_answer(end);
+    assert_final_interval_answer(end.clone(), end, Duration::from_secs(1));
 }
 
 #[test]
 fn a_fire_during_the_last_two_seconds_is_observed_at_the_deadline() {
     let due_at = "2025-11-17T12:00:01Z".parse().unwrap();
-    assert_final_interval_answer(FirstFireAnswer::Fired {
+    let end = FirstFireAnswer::Fired {
         occurrence_id: OCCURRENCE.to_owned().try_into().unwrap(),
         due_at,
         fired_at: due_at,
-    });
+    };
+    assert_final_interval_answer(end.clone(), end, Duration::from_secs(1));
 }
 
-fn assert_final_interval_answer(end: FirstFireAnswer) {
+#[test]
+fn a_fire_after_the_caller_cutoff_returns_the_prior_cursor() {
+    let fired_at = "2025-11-17T12:00:03Z".parse().unwrap();
+    assert_final_interval_answer(
+        FirstFireAnswer::Fired {
+            occurrence_id: OCCURRENCE.to_owned().try_into().unwrap(),
+            due_at: "2025-11-17T12:00:00Z".parse().unwrap(),
+            fired_at,
+        },
+        FirstFireAnswer::TimedOut {
+            cursor: cursor("first-observation"),
+        },
+        Duration::from_secs(2),
+    );
+}
+
+fn assert_final_interval_answer(
+    final_reply: FirstFireAnswer,
+    expected: FirstFireAnswer,
+    elapsed_before_final_poll: Duration,
+) {
     let (coordinator, link, clock) = fixture();
     let caller = session();
     let first_cursor = cursor("first-observation");
@@ -340,9 +361,9 @@ fn assert_final_interval_answer(end: FirstFireAnswer) {
     link.waits
         .lock()
         .unwrap()
-        .push_back(FirstFireResult::Answered(end.clone()));
-    clock.advance(Duration::from_secs(1)).unwrap();
-    assert_eq!(poll_once(&mut wait), Poll::Ready(Ok(end)));
+        .push_back(FirstFireResult::Answered(final_reply));
+    clock.advance(elapsed_before_final_poll).unwrap();
+    assert_eq!(poll_once(&mut wait), Poll::Ready(Ok(expected)));
     let calls = link.observed_waits.lock().unwrap();
     let [_, (_, final_call, deadline)] = calls.as_slice() else {
         panic!("expected an initial and final observation");

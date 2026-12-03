@@ -31,23 +31,38 @@ impl WakeDeliveryPort for NeverOffer {
     }
 }
 
-struct ClaimDeadlineClock {
-    clock: Arc<ManualClock>,
-    utc_reads: AtomicUsize,
+#[derive(Clone, Copy)]
+enum InterruptClaim {
+    Deadline,
+    StopWhileClaiming,
+    StopBeforePort,
 }
 
-impl Clock for ClaimDeadlineClock {
+struct ClaimClock {
+    clock: Arc<ManualClock>,
+    utc_reads: AtomicUsize,
+    interrupt: InterruptClaim,
+    stop: CustodyStop,
+}
+
+impl Clock for ClaimClock {
     fn now(&self) -> SyncTime {
         self.clock.now()
     }
 }
 
-impl RuntimeClock for ClaimDeadlineClock {
+impl RuntimeClock for ClaimClock {
     fn utc_now(&self) -> Timestamp {
         // The first sample mints the claim ID. The second timestamps its SQLite write.
         if self.utc_reads.fetch_add(1, Ordering::Relaxed) == 1 {
-            let moved = self.clock.advance(Duration::from_secs(61));
-            assert!(moved.is_ok(), "{moved:?}");
+            match self.interrupt {
+                InterruptClaim::Deadline => {
+                    let moved = self.clock.advance(Duration::from_secs(61));
+                    assert!(moved.is_ok(), "{moved:?}");
+                }
+                InterruptClaim::StopWhileClaiming => self.stop.request(),
+                InterruptClaim::StopBeforePort => {}
+            }
         }
         self.clock.utc_now()
     }
@@ -57,12 +72,35 @@ impl RuntimeClock for ClaimDeadlineClock {
     }
 
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        // The select constructs this timer after it checks the committed claim.
+        if matches!(self.interrupt, InterruptClaim::StopBeforePort) {
+            self.stop.request();
+        }
         self.clock.sleep_until(deadline)
     }
 }
 
 #[tokio::test]
 async fn an_elapsed_mark_during_claim_commit_reopens_the_wake_without_calling_the_port() {
+    assert_unstarted_claim_reopens(InterruptClaim::Deadline).await;
+}
+
+#[tokio::test]
+async fn graceful_stop_during_claim_commit_reopens_the_wake_without_calling_the_port() {
+    assert_unstarted_claim_reopens(InterruptClaim::StopWhileClaiming).await;
+}
+
+#[tokio::test]
+async fn graceful_stop_before_the_port_is_polled_reopens_the_wake() {
+    assert_unstarted_claim_reopens(InterruptClaim::StopBeforePort).await;
+}
+
+#[expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "Fixture failures identify the broken handover step."
+)]
+async fn assert_unstarted_claim_reopens(interrupt: InterruptClaim) {
     let root = tempfile::tempdir().unwrap();
     let clock =
         Arc::new(ManualClock::starting_at(SyncTime::from_unix_millis(1_763_380_800_000)).unwrap());
@@ -111,9 +149,11 @@ async fn an_elapsed_mark_during_claim_commit_reopens_the_wake_without_calling_th
     )));
     let stop = CustodyStop::new();
     let mark_end = next_mark_after(clock.now());
-    let claim_clock = Arc::new(ClaimDeadlineClock {
+    let claim_clock = Arc::new(ClaimClock {
         clock: clock.clone(),
         utc_reads: AtomicUsize::new(0),
+        interrupt,
+        stop: stop.clone(),
     });
     let mut runner = WakeHandoverRunner {
         port: None,
@@ -126,10 +166,12 @@ async fn an_elapsed_mark_during_claim_commit_reopens_the_wake_without_calling_th
     let offer = NeverOffer(AtomicUsize::new(0));
     let mut errors = Vec::new();
     let mut report = |error| errors.push(error);
-    assert!(runner.visit_mark(&offer, mark_end, &mut report).await);
+    let continuing = runner.visit_mark(&offer, mark_end, &mut report).await;
+    let deadline_elapsed = matches!(interrupt, InterruptClaim::Deadline);
+    assert_eq!(continuing, deadline_elapsed);
 
     assert!(errors.is_empty(), "{errors:?}");
-    assert!(clock.now() > mark_end);
+    assert_eq!(clock.now() > mark_end, deadline_elapsed);
     // Minting, claiming and restoring all sampled the clock.
     assert_eq!(claim_clock.utc_reads.load(Ordering::Relaxed), 3);
     assert_eq!(offer.0.load(Ordering::Relaxed), 0);

@@ -8,8 +8,10 @@
 
 use std::{pin::pin, time::Duration};
 
+use collaboration_protocol::{MachineId as ProtocolMachineId, PushId, RouterLink};
 use router_clock::RuntimeClock;
 use runtime_primitives::SyncTime;
+use switchboard_coordination_ports::message_tools::{MessageInboxArguments, MessageToolResult};
 use switchboard_coordination_ports::wake_tools::{
     FirstFireAnswer, WakeAnswer, WakeListArguments, WakeOperationShowArguments, WakeShowArguments,
     WakeToolRefusal, WakeToolResult, WakeWaitFirstFireArguments,
@@ -17,7 +19,7 @@ use switchboard_coordination_ports::wake_tools::{
 use switchboard_machine_core_store::{HandoffReceiptState, WakeHandoff};
 use switchboard_message_custody::wake_handover::{WakeDeliveryRequest, WakeHandoverOutcome};
 use workspace_model::{
-    central_mail::{MessageDelivery, MessageRefusal},
+    central_mail::{MessageBody, MessageDelivery, MessageRefusal},
     s4a_wake_wire::{WakeDeliveryState, WakeOperationStatus},
 };
 
@@ -106,6 +108,32 @@ async fn arranged_wake_fires_through_central_reaches_mac_and_settles_accepted_wi
     let delivery = stack.delivery(&wake.wake_id).await;
     assert_eq!(delivery.state, WakeDeliveryState::Accepted);
     assert_eq!(delivery.occurrence_id, occurrence_id);
+
+    let delivery_link = RouterLink::new(
+        ProtocolMachineId::try_from(handover.request.target.machine_id.as_str().to_owned())
+            .unwrap(),
+        PushId::try_from(handover.request.message_id.as_str().to_owned()).unwrap(),
+    );
+    let inbox = client
+        .message_inbox(MessageInboxArguments {
+            caller_session_id: Some(stack.recipient.address.session_id.clone()),
+            limit: None,
+        })
+        .await
+        .unwrap();
+    let MessageToolResult::Returned(page) = inbox else {
+        panic!("the recipient could not read its inbox: {inbox:?}");
+    };
+    let retained = page
+        .messages
+        .iter()
+        .find(|message| message.message_id.as_str() == delivery_link.push_id().as_str())
+        .unwrap();
+    assert_eq!(retained.target, stack.recipient.address);
+    assert!(
+        matches!(&retained.body, MessageBody::Wake { wake_id, text, .. }
+        if wake_id == &wake.wake_id && text.as_str() == TEXT)
+    );
 
     let caller = Some(stack.caller.clone());
     let shown = client

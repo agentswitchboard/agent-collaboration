@@ -63,11 +63,13 @@ impl MessageSessionDirectory for FixtureSessions {
         &'call self,
         session: &'call SessionId,
     ) -> Pin<Box<dyn Future<Output = MessageSessionPresence> + Send + 'call>> {
-        Box::pin(ready(if session.as_str() == CALLER {
-            MessageSessionPresence::KnownOnce
-        } else {
-            MessageSessionPresence::UnknownSession
-        }))
+        Box::pin(ready(
+            if [CALLER, RECIPIENT, OTHER_RECIPIENT].contains(&session.as_str()) {
+                MessageSessionPresence::KnownOnce
+            } else {
+                MessageSessionPresence::UnknownSession
+            },
+        ))
     }
 }
 

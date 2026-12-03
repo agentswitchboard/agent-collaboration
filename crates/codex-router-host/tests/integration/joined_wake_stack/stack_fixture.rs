@@ -16,7 +16,8 @@ use collaboration_mcp::test_support::ServedCollaborationApi;
 use collaboration_service::{
     ApplicationFixture,
     collaboration_application::{
-        message_operations::V0MessageAdmission, wake_operations::WakeOperations,
+        message_operations::{MessageOperations, V0MessageAdmission},
+        wake_operations::WakeOperations,
     },
 };
 use router_clock::{ClockInstant, ManualClock, RuntimeClock};
@@ -62,7 +63,10 @@ use fixture_sessions::{
 };
 
 const INITIAL: &str = "2030-03-17T17:48:55Z";
-pub(super) const TEXT: &str = "Inspect the build";
+pub(super) const TEXT: &str = concat!(
+    "Inspect the build and read the full retained wake text. ",
+    "This portion deliberately extends past the notice preview so the recipient can verify that the full message is still available."
+);
 
 pub(super) struct Arranged {
     pub(super) wake_id: WakeId,
@@ -217,11 +221,17 @@ impl JoinedWakeStack {
             Arc::new(UnregisteredSessionProofProvider)
         };
         let coordinator_clock = ObservedClock::new(clock.clone());
+        let admission = Arc::new(V0MessageAdmission::new(
+            enrolled.address.machine_id.clone(),
+            Arc::new(FixtureSessions),
+        ));
+        let message_ops = MessageOperations::new(
+            admission.clone(),
+            Arc::new(mac.front.clone()),
+            clock.clone(),
+        );
         let wake_ops = WakeOperations::new(
-            Arc::new(V0MessageAdmission::new(
-                enrolled.address.machine_id.clone(),
-                Arc::new(FixtureSessions),
-            )),
+            admission,
             Arc::new(WakeCoordinator::new(
                 mac.system.central_calls(),
                 proof,
@@ -237,6 +247,7 @@ impl JoinedWakeStack {
         )
         .unwrap()
         .build()
+        .with_messages(message_ops)
         .with_wakes(wake_ops);
         let api = ServedCollaborationApi::start(directory.path(), app).unwrap();
         let client = CollaborationClient::connect_fixture(

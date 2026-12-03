@@ -1,3 +1,6 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use super::super::{
     InboxDecision, InboxOfferExpiry, InboxRefusalReason, InboxStore, read_delivery,
     tests::{fixture_expiry, message},
@@ -6,11 +9,11 @@ use super::{
     DirectHandoff, DirectHandoffChange, HandoffCommit, HandoffReceiptState, InboxStoreError,
     NoticeAttemptId, NoticeRefusalReason,
 };
-use crate::{MachineLocalStore, RowCorruptionReason};
+use crate::{MachineLocalStore, RowCorruptionReason, WakeHandoff};
 use uuid::Uuid;
 use workspace_model::{
     Timestamp,
-    central_mail::{MessageBody, MessageDelivery, MessageRecord},
+    central_mail::{MessageBody, MessageDelivery, MessageRecord, MessageRefusal},
 };
 
 const ARRIVAL: i64 = 1_000;
@@ -162,6 +165,93 @@ async fn inbox_page_is_recent_ordered_limited_and_notice_selection_only_returns_
             .collect::<Vec<_>>(),
         [expired.message_id, waiting.message_id]
     );
+}
+
+#[tokio::test]
+async fn inbox_page_includes_only_accepted_wakes_for_the_recipient_in_arrival_order() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = InboxStore::new(
+        MachineLocalStore::open(&root.path().join("inbox.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let ordinary = message(1);
+    let wake = |index| {
+        let mut record = message(index);
+        record.body = MessageBody::Wake {
+            wake_id: "019f0000-0000-7000-8000-000000000066".parse().unwrap(),
+            text: "full wake text".to_owned().try_into().unwrap(),
+            delivery: Some(MessageDelivery::Auto),
+            generation_guard: None,
+        };
+        record
+    };
+    let waiting = wake(2);
+    let seen = wake(3);
+    let refused = wake(4);
+    let mut other = wake(5);
+    other.target.session_id = "another-recipient".parse().unwrap();
+    let refused_at_intake = wake(6);
+    keep(&mut store, &ordinary).await;
+    for (row, arrival, decision) in [
+        (&waiting, ARRIVAL + 1, InboxDecision::Accepted),
+        (&seen, ARRIVAL + 2, InboxDecision::Accepted),
+        (&refused, ARRIVAL + 3, InboxDecision::Accepted),
+        (&other, ARRIVAL + 4, InboxDecision::Accepted),
+        (
+            &refused_at_intake,
+            ARRIVAL + 5,
+            InboxDecision::Refused {
+                reason: InboxRefusalReason::UnknownSession,
+            },
+        ),
+    ] {
+        store
+            .record_delivery(
+                row,
+                decision,
+                arrival,
+                InboxOfferExpiry::SystemWithoutExpiry,
+            )
+            .await
+            .unwrap();
+    }
+    let completed_at = at(ARRIVAL + 6);
+    for (row, handoff) in [
+        (
+            &seen,
+            WakeHandoff::Seen {
+                completed_at,
+                receipt: HandoffReceiptState::Recorded,
+            },
+        ),
+        (
+            &refused,
+            WakeHandoff::Refused {
+                reason: MessageRefusal::CannotSteer,
+                receipt: HandoffReceiptState::Owed,
+            },
+        ),
+    ] {
+        assert_eq!(
+            store
+                .compare_and_set_wake_handoff(
+                    &row.message_id,
+                    WakeHandoff::Waiting,
+                    handoff,
+                    completed_at
+                )
+                .await
+                .unwrap(),
+            HandoffCommit::Committed
+        );
+    }
+    let page = store
+        .direct_inbox_messages(&ordinary.target, 10, completed_at)
+        .await
+        .unwrap()
+        .expect_clean();
+    assert_eq!(page, [seen, waiting, ordinary]);
 }
 
 #[tokio::test]

@@ -63,6 +63,21 @@ fn renders_short_wake_with_the_exact_link_and_escaped_fields() {
 }
 
 #[test]
+fn occurrences_of_one_wake_use_distinct_message_links() {
+    let request = wake_request("Same wake");
+    let mut repeated = request.clone();
+    repeated.message_id = "019a0000-0000-7000-8000-000000000015".parse().unwrap();
+    let label = "Build Mac".to_owned().try_into().unwrap();
+    let first = render_wake_notice(&request.target.machine_id, &label, &request).unwrap();
+    let second = render_wake_notice(&repeated.target.machine_id, &label, &repeated).unwrap();
+    assert_eq!(request.wake_id, repeated.wake_id);
+    assert_ne!(
+        assert_wake_line(&request, &first),
+        assert_wake_line(&repeated, &second)
+    );
+}
+
+#[test]
 fn a_long_wake_keeps_the_expansion_suffix_and_counts_omitted_scalars() {
     let request = wake_request(&"🛰".repeat(105));
     let machine = "Build Mac".to_owned().try_into().unwrap();
@@ -73,22 +88,33 @@ fn a_long_wake_keeps_the_expansion_suffix_and_counts_omitted_scalars() {
 }
 
 #[test]
-fn the_escaped_preview_shrinks_to_the_byte_budget() {
+fn the_machine_label_yields_before_a_full_escaped_preview() {
     let request = wake_request(&"·".repeat(105));
     let machine = "🛰".repeat(120).try_into().unwrap();
     let rendered = render_wake_notice(&request.target.machine_id, &machine, &request).unwrap();
     let link = assert_wake_line(&request, &rendered);
-    let shown = rendered.matches("\\u{b7}").count();
-    assert!(shown > 0 && shown < 100);
-    assert!(rendered.ends_with(&format!(
-        "…\" (+{}) 📖 Load full message → {link}",
-        105 - shown
-    )));
+    assert_eq!(rendered.matches("\\u{b7}").count(), 100);
+    assert!(rendered.ends_with(&format!("…\" (+5) 📖 Load full message → {link}")));
+    assert!(rendered.split_once(" · ").unwrap().0.ends_with('…'));
+}
+
+#[test]
+fn trimming_a_long_machine_label_preserves_the_unclipped_short_body() {
+    let short = "🛰".repeat(70);
+    let request = wake_request(&short);
+    let label = "·".repeat(120).try_into().unwrap();
+    let rendered = render_wake_notice(&request.target.machine_id, &label, &request).unwrap();
+    let link = assert_wake_line(&request, &rendered);
+    let (label, preview) = rendered.split_once(" · ").unwrap();
+    assert!(label.ends_with('…'));
+    assert!(label.matches("\\u{b7}").count() < 120);
+    assert_eq!(preview, format!("\"{short}\" · {link}"));
 }
 
 fn assert_wake_line(request: &WakeDeliveryRequest, rendered: &str) -> RouterLink {
     use collaboration_protocol::{ParsedPushLine, PushKind, parse_push_line};
-    let link = RouterLink::parse(&format!("router://{MACHINE}/push/{}", request.wake_id)).unwrap();
+    let link =
+        RouterLink::parse(&format!("router://{MACHINE}/push/{}", request.message_id)).unwrap();
     assert!(rendered.len() <= MAX_PUSH_LINE_BYTES);
     assert_eq!(
         parse_push_line(rendered),

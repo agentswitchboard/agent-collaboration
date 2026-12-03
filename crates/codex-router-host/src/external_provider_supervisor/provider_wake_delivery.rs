@@ -182,15 +182,19 @@ fn render_wake_notice(
 ) -> Option<String> {
     let link = RouterLink::new(
         ProtocolMachineId::try_from(machine.as_str().to_owned()).ok()?,
-        PushId::try_from(request.wake_id.as_str().to_owned()).ok()?,
+        PushId::try_from(request.message_id.as_str().to_owned()).ok()?,
     );
     let text = request.text.as_str();
     let total = text.chars().count();
     let mut preview: String = text.chars().take(WAKE_PREVIEW_SCALARS).collect();
     let mut shown = total.min(WAKE_PREVIEW_SCALARS);
-    let mut label = machine_label.as_str().to_owned();
+    let original_label = machine_label.as_str();
+    let mut label = original_label.to_owned();
     loop {
-        let machine = escape_notice_field(&label).replace(" @", " \\u{40}");
+        let mut machine = escape_notice_field(&label).replace(" @", " \\u{40}");
+        if label.len() < original_label.len() {
+            machine.push('…');
+        }
         let escaped = escape_notice_field(&preview);
         let omitted = total - shown;
         let line = if omitted == 0 {
@@ -201,9 +205,11 @@ fn render_wake_notice(
         if line.len() <= MAX_PUSH_LINE_BYTES {
             return Some(line);
         }
-        if preview.pop().is_some() {
+        if label.chars().nth(1).is_some() {
+            label.pop();
+        } else if preview.pop().is_some() {
             shown -= 1;
-        } else if label.pop().is_none() {
+        } else {
             return None;
         }
     }

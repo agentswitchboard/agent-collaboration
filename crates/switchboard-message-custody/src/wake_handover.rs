@@ -171,16 +171,16 @@ impl WakeHandoverRunner {
                     continue;
                 }
             }
-            if self.clock.monotonic_now() >= deadline {
-                self.settle(
-                    row.message_id,
-                    WakeSettlement {
-                        expected: claim,
-                        next: WakeHandoff::Waiting,
-                    },
-                    report,
-                )
-                .await;
+            let reopen = WakeSettlement {
+                expected: claim,
+                next: WakeHandoff::Waiting,
+            };
+            let stopped = self.stop.borrow().stopped;
+            if stopped || self.clock.monotonic_now() >= deadline {
+                self.settle(row.message_id, reopen, report).await;
+                if stopped {
+                    return false;
+                }
                 continue;
             }
             // A claim is durable before the port can write. If we lose the answer, only
@@ -196,7 +196,12 @@ impl WakeHandoverRunner {
             let mut port_polled = false;
             let outcome = tokio::select! {
                 biased;
-                () = wait_for_stop(&mut self.stop) => return false,
+                () = wait_for_stop(&mut self.stop) => {
+                    if !port_polled {
+                        self.settle(row.message_id, reopen, report).await;
+                    }
+                    return false;
+                },
                 () = self.clock.sleep_until(deadline) => {
                     if port_polled { Err(WakeHandoverUncertain) } else { Ok(WakeHandoverOutcome::Deferred) }
                 },

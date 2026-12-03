@@ -1,4 +1,6 @@
-//! Durable direct handover state in the existing inbox row.
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+//! Durable direct handover and the recipient's session-message inbox.
 
 use serde::{Deserialize, Serialize};
 use sqlite_storage_maintenance::TransactionStart;
@@ -12,8 +14,8 @@ use workspace_model::{
 
 use super::InboxRow;
 use super::{
-    HandoffState, InboxOfferFamily, InboxStore, InboxStoreError, StoredDelivery, read_delivery,
-    update_delivery,
+    HandoffState, InboxDecision, InboxOfferFamily, InboxStore, InboxStoreError, StoredDelivery,
+    WakeHandoff, read_delivery, update_delivery,
 };
 use crate::StoreScan;
 
@@ -199,10 +201,34 @@ impl StoredDelivery {
             handoff,
         })
     }
+
+    fn visible_to(
+        self,
+        target: &SessionRef,
+        now: Timestamp,
+    ) -> Option<workspace_model::central_mail::MessageRecord> {
+        let message = self.message.as_ref()?;
+        if self.state.decision != InboxDecision::Accepted || &message.target != target {
+            return None;
+        }
+        let visible = match &message.body {
+            MessageBody::Direct { .. } => self.shown_in_inbox_at(now),
+            MessageBody::Wake { .. } => !matches!(
+                self.state.handoff,
+                HandoffState::Wake {
+                    state: WakeHandoff::Refused { .. }
+                }
+            ),
+            MessageBody::Notice { .. }
+            | MessageBody::Automation { .. }
+            | MessageBody::DeliveryOutcome { .. } => false,
+        };
+        if visible { self.message } else { None }
+    }
 }
 
 impl InboxStore {
-    /// Lists the newest direct messages retained for the recipient that are
+    /// Lists the newest direct and wake messages retained for the recipient that are
     /// still shown at `now`. Expired messages that never reached the session
     /// are hidden before the limit applies (R24, MG-2).
     pub async fn direct_inbox_messages(
@@ -211,12 +237,21 @@ impl InboxStore {
         limit: usize,
         now: Timestamp,
     ) -> Result<StoreScan<Vec<workspace_model::central_mail::MessageRecord>>, InboxStoreError> {
-        Ok(self.scan_direct_rows().await?.map_healthy(|rows| {
+        let rows = select_inbox_rows!(
+            "message_json",
+            r#"WHERE CASE WHEN json_valid(delivery_state_json) AND json_valid(message_json)
+                    THEN json_extract(delivery_state_json, '$.family') IS NOT 'system'
+                         OR json_extract(message_json, '$.body.kind') = 'wake'
+                    ELSE 1 END
+                 ORDER BY created_at, message_id"#,
+        )
+        .fetch_all(&mut self.store.connection)
+        .await?;
+        let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
+        Ok(scan.map_healthy(|rows| {
             rows.into_iter()
                 .rev()
-                .filter(|row| row.shown_in_inbox_at(now))
-                .filter_map(|row| row.message)
-                .filter(|message| &message.target == target)
+                .filter_map(|row| row.visible_to(target, now))
                 .take(limit)
                 .collect()
         }))
