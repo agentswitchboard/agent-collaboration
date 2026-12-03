@@ -4,7 +4,10 @@ use central_link_protocol::{
     CentralCall, CentralCallReply, DataFrame, FrameDirection, LinkFrame, TypedCallResult,
     approval_rpc::RegisterRunReply, decode_text,
 };
-use fleet_identity_protocol::{EndFleetSession, RegisterFleetSessionReply, RegisterMode};
+use fleet_identity_protocol::{
+    EndFleetSession, EndFleetSessionReply, RegisterFleetSessionReply, RegisterMode,
+    SessionSettlement,
+};
 use futures_util::{SinkExt as _, StreamExt as _};
 use switchboard_central_link::DialAddress;
 use tokio::{
@@ -56,14 +59,27 @@ impl RegisterReplyHold {
 struct CarrierObservation {
     hold_register: Option<RegisterReplyHold>,
     drop_register: Option<oneshot::Sender<CommittedRegistration>>,
+    drop_end: Option<oneshot::Sender<CommittedEnd>>,
     registered: Option<oneshot::Sender<()>>,
     end_request: Option<oneshot::Sender<EndFleetSession>>,
     cut: Option<oneshot::Receiver<()>>,
 }
 
-pub(super) struct CommittedRegistration {
-    pub(super) central_id: CentralSessionId,
-    pub(super) address: workspace_ids::SessionRef,
+pub(in crate::external_provider_supervisor::provider_conversation_backend) struct CommittedRegistration
+{
+    pub(in crate::external_provider_supervisor::provider_conversation_backend) central_id:
+        CentralSessionId,
+    pub(in crate::external_provider_supervisor::provider_conversation_backend) address:
+        workspace_ids::SessionRef,
+}
+
+pub(in crate::external_provider_supervisor::provider_conversation_backend) struct CommittedEnd {
+    pub(in crate::external_provider_supervisor::provider_conversation_backend) central_id:
+        CentralSessionId,
+    pub(in crate::external_provider_supervisor::provider_conversation_backend) address:
+        workspace_ids::SessionRef,
+    pub(in crate::external_provider_supervisor::provider_conversation_backend) settlement:
+        SessionSettlement,
 }
 
 pub(in crate::external_provider_supervisor::provider_conversation_backend) struct ReconnectingRegisterTap
@@ -135,6 +151,29 @@ pub(in crate::external_provider_supervisor::provider_conversation_backend) async
     )
     .await;
     (tap, cut_first)
+}
+
+pub(in crate::external_provider_supervisor::provider_conversation_backend) async fn start_dropped_end_reconnect_wire_tap(
+    upstream_url: String,
+    organization: &str,
+) -> (
+    ReconnectingRegisterTap,
+    oneshot::Receiver<CommittedEnd>,
+    oneshot::Sender<()>,
+) {
+    let (drop_end, committed_end) = oneshot::channel();
+    let (cut_carrier, cut) = oneshot::channel();
+    let tap = start_two_carrier_tap(
+        upstream_url,
+        organization,
+        CarrierObservation {
+            drop_end: Some(drop_end),
+            cut: Some(cut),
+            ..Default::default()
+        },
+    )
+    .await;
+    (tap, committed_end, cut_carrier)
 }
 
 async fn start_two_carrier_tap(
@@ -308,7 +347,7 @@ impl CarrierObservation {
                             dropped
                                 .send(CommittedRegistration {
                                     central_id: central_session_id,
-                                    address
+                                    address,
                                 })
                                 .is_ok()
                         );
@@ -317,6 +356,26 @@ impl CarrierObservation {
                     if let Some(hold) = self.hold_register.take() {
                         hold.observed.send(()).unwrap();
                         hold.release.await.unwrap();
+                    }
+                }
+                CentralCallReply::EndFleetSession(answer) => {
+                    if let EndFleetSessionReply::Settled {
+                        central_session_id,
+                        address,
+                        settlement,
+                    } = answer.body
+                        && let Some(dropped) = self.drop_end.take()
+                    {
+                        assert!(
+                            dropped
+                                .send(CommittedEnd {
+                                    central_id: central_session_id,
+                                    address,
+                                    settlement,
+                                })
+                                .is_ok()
+                        );
+                        return AnswerForwarding::Discard;
                     }
                 }
                 _ => {}

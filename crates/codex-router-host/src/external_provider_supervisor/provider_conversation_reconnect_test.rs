@@ -39,7 +39,8 @@ mod wire_tap;
 
 use wire_tap::start_reconnecting_register_wire_tap;
 pub(in crate::external_provider_supervisor::provider_conversation_backend) use wire_tap::{
-    RegisterReplyHold, start_cut_before_register_wire_tap, start_register_wire_tap,
+    RegisterReplyHold, start_cut_before_register_wire_tap, start_dropped_end_reconnect_wire_tap,
+    start_register_wire_tap,
 };
 
 #[tokio::test]
@@ -430,7 +431,10 @@ async fn provisionally_launched_start_sends_one_initial_on_replacement_after_bef
     central.close().await.unwrap();
 }
 
-async fn assert_launched_and_hidden(host: &HostConversationFixture, target: &SessionRef) {
+pub(super) async fn assert_launched_and_hidden(
+    host: &HostConversationFixture,
+    target: &SessionRef,
+) {
     let mut store = host.store.lock().await;
     assert!(matches!(
         store.provider_registration_state(target).await.unwrap(),
@@ -440,7 +444,10 @@ async fn assert_launched_and_hidden(host: &HostConversationFixture, target: &Ses
     assert!(host.supervisor.owner_session_snapshot(target).is_none());
 }
 
-async fn start_admitted_fixture(host: &HostConversationFixture, root: &Path) -> OperationId {
+pub(super) async fn start_admitted_fixture(
+    host: &HostConversationFixture,
+    root: &Path,
+) -> OperationId {
     let operation_id = OperationId::generate();
     let operator = ProviderIdentity::Human {
         human_id: "fixture-owner".to_owned().try_into().unwrap(),

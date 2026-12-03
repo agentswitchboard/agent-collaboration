@@ -376,6 +376,9 @@ async fn enrolled_host_refuses_unproven_start_then_refuses_offline_and_ended_sta
 #[path = "provider_conversation_reconnect_test.rs"]
 mod reconnect;
 
+#[path = "managed_live_save_resolution_test.rs"]
+mod live_save_resolution;
+
 #[path = "managed_startup_save_resolution_test.rs"]
 mod startup_save_resolution;
 

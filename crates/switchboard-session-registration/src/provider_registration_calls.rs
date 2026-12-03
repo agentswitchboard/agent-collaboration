@@ -1,7 +1,8 @@
 //! Typed Central Register and End exchanges and the durable decision after a reply.
 
 use super::{
-    CALL_BUDGET, ProviderSessionRegistration, RegistrationFailure, attachment_uses_link,
+    CALL_BUDGET, LIVE_REGISTRATION_RETRY, ProviderSessionRegistration, RegistrationFailure,
+    attachment_uses_link,
     registration_state::{RegisterFailure, RegistrationAttempt, SaveDisposition, save_disposition},
     secret_context,
 };
@@ -168,6 +169,9 @@ impl ProviderSessionRegistration {
             Ok(state) => match save_disposition(state, attachment, &binding) {
                 SaveDisposition::Committed => return Ok(()),
                 SaveDisposition::Other => {}
+                SaveDisposition::Launched if initial => {
+                    return Err(RegisterFailure::EndUncommitted(central_id));
+                }
                 SaveDisposition::Launched => {
                     drop(store);
                     let settled = self
@@ -214,7 +218,7 @@ impl ProviderSessionRegistration {
                     tokio::select! {
                         biased;
                         () = stopped.cancelled() => return Err(RegistrationFailure::LinkChanged),
-                        () = self.clock.sleep_until(self.clock.monotonic_now().after(std::time::Duration::from_millis(100))) => return Ok(link),
+                        () = self.clock.sleep_until(self.clock.monotonic_now().after(LIVE_REGISTRATION_RETRY)) => return Ok(link),
                     }
                 }
                 Some(Ok(_)) => break,

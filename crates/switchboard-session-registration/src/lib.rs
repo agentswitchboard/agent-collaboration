@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
 const CALL_BUDGET: Duration = Duration::from_secs(15);
+const LIVE_REGISTRATION_RETRY: Duration = Duration::from_millis(100);
 
 /// The validated workspace choice read from the Router settings file.
 #[derive(Clone, serde::Deserialize)]
@@ -34,12 +35,14 @@ pub struct InvalidDefaultSessionWorkspace;
 
 #[path = "provider_registration_calls.rs"]
 mod calls;
+#[path = "provider_live_save_resolution.rs"]
+mod live_save_resolution;
 #[path = "provider_registration_recovery.rs"]
 mod recovery;
 mod registration_state;
 
 pub use registration_state::RegistrationFailure;
-use registration_state::{RegisterFailure, RegistrationAttempt, StartupReadCustody};
+use registration_state::{RegistrationAttempt, StartupReadCustody};
 
 #[derive(Clone)]
 pub struct ProviderSessionRegistration {
@@ -455,7 +458,8 @@ impl ProviderLaunchRegistration {
             })?;
         #[cfg(any(test, feature = "test-support"))]
         self.registrar.before_initial.reached().await;
-        self.registrar
+        let registration = self
+            .registrar
             .register(
                 &self.link,
                 &target,
@@ -464,8 +468,10 @@ impl ProviderLaunchRegistration {
                 self.creator,
                 RegistrationAttempt::Initial(stopped),
             )
+            .await;
+        self.registrar
+            .resolve_live_initial(&target, &self.attachment, registration, stopped)
             .await
-            .map_err(RegisterFailure::into_start_failure)
     }
 }
 
@@ -483,6 +489,16 @@ fn attachment_uses_enrollment(
     attachment.machine_id == enrollment.machine_id
         && attachment.organization_id.as_str() == enrollment.organization_id.as_str()
         && attachment.enrollment_id.as_str() == enrollment.enrollment_id.as_str()
+}
+
+fn replacement_for(
+    attachment: &ProviderRegistrationAttachment,
+    current: &RegisteredWorkLink,
+) -> bool {
+    let enrollment = current.enrollment();
+    attachment.machine_id == enrollment.machine_id
+        && attachment.organization_id.as_str() == enrollment.organization_id.as_str()
+        && attachment.enrollment_id.as_str() != enrollment.enrollment_id.as_str()
 }
 
 fn secret_context(

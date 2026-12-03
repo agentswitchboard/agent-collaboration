@@ -86,17 +86,6 @@ impl From<RegistrationFailure> for RegisterFailure {
     }
 }
 
-impl RegisterFailure {
-    pub(super) fn into_start_failure(self) -> RegistrationFailure {
-        match self {
-            Self::Refused(failure) => failure,
-            Self::KeyUnavailableBeforeSend | Self::VerifySaved(_) | Self::EndUncommitted(_) => {
-                RegistrationFailure::Store
-            }
-        }
-    }
-}
-
 pub(super) enum SaveDisposition {
     Committed,
     Launched,

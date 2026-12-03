@@ -25,6 +25,7 @@ use super::{
         RegisterFailure, RegistrationAttempt, SaveDisposition, StartupDuty, StartupRegistration,
         save_disposition,
     },
+    replacement_for,
 };
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
@@ -464,14 +465,4 @@ impl ProviderSessionRegistration {
 
 fn same_enrollment(first: &RegisteredWorkLink, second: &RegisteredWorkLink) -> bool {
     first.enrollment() == second.enrollment()
-}
-
-fn replacement_for(
-    attachment: &super::ProviderRegistrationAttachment,
-    current: &RegisteredWorkLink,
-) -> bool {
-    let enrollment = current.enrollment();
-    attachment.machine_id == enrollment.machine_id
-        && attachment.organization_id.as_str() == enrollment.organization_id.as_str()
-        && attachment.enrollment_id.as_str() != enrollment.enrollment_id.as_str()
 }
