@@ -461,7 +461,12 @@ async fn cli_reference_add_forwards_negative_numeric_details_and_refuses_missing
     let source = format!(r#"{{"kind":"deliverable","id":"{ITEM}"}}"#);
     let target = format!(r#"{{"kind":"project","id":"{OTHER}"}}"#);
     let (answer, text) = done("created", "reference", ITEM, 22);
-    for (raw_details, expected_details) in [("-1", json!(-1)), ("-0.25", json!(-0.25))] {
+    for (raw_details, expected_details) in [
+        ("-1", json!(-1)),
+        ("-0.25", json!(-0.25)),
+        ("-1e-3", json!(-1e-3)),
+        ("-1E+3", json!(-1E+3)),
+    ] {
         assert_command_contract(
             &[
                 "reference",
@@ -490,7 +495,7 @@ async fn cli_reference_add_forwards_negative_numeric_details_and_refuses_missing
         .await;
     }
 
-    let output = run_isolated_validation(&[
+    let flag_as_details = run_isolated_validation(&[
         "reference",
         "add",
         "--workspace-id",
@@ -504,9 +509,35 @@ async fn cli_reference_add_forwards_negative_numeric_details_and_refuses_missing
         REQUEST,
         "--json",
     ]);
-    assert_eq!(output.status.code(), Some(2));
-    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(answer["error"]["stage"], "validation", "{answer}");
+    assert_eq!(flag_as_details.status.code(), Some(2));
+    let flag_answer: Value = serde_json::from_slice(&flag_as_details.stdout).unwrap();
+    assert_eq!(flag_answer["error"]["stage"], "validation", "{flag_answer}");
+
+    let trailing_details = run_isolated_validation(&[
+        "reference",
+        "add",
+        "--workspace-id",
+        WORKSPACE,
+        "--source",
+        &source,
+        "--target",
+        &target,
+        "--json",
+        "--details",
+    ]);
+    assert_eq!(trailing_details.status.code(), Some(2));
+    let trailing_answer: Value = serde_json::from_slice(&trailing_details.stdout).unwrap();
+    assert_eq!(
+        trailing_answer["error"]["stage"], "validation",
+        "{trailing_answer}"
+    );
+    assert!(
+        trailing_answer["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("a value is required"),
+        "{trailing_answer}"
+    );
 }
 
 #[tokio::test]
@@ -514,7 +545,12 @@ async fn cli_reference_link_add_forwards_negative_numeric_details_and_refuses_mi
  {
     let source = format!(r#"{{"kind":"deliverable","id":"{ITEM}"}}"#);
     let (answer, text) = done("created", "link", ITEM, 23);
-    for (raw_details, expected_details) in [("-1", json!(-1)), ("-0.25", json!(-0.25))] {
+    for (raw_details, expected_details) in [
+        ("-1", json!(-1)),
+        ("-0.25", json!(-0.25)),
+        ("-1e-3", json!(-1e-3)),
+        ("-1E+3", json!(-1E+3)),
+    ] {
         assert_command_contract(
             &[
                 "reference",
@@ -545,7 +581,7 @@ async fn cli_reference_link_add_forwards_negative_numeric_details_and_refuses_mi
         .await;
     }
 
-    let output = run_isolated_validation(&[
+    let flag_as_details = run_isolated_validation(&[
         "reference",
         "link-add",
         "--workspace-id",
@@ -561,9 +597,37 @@ async fn cli_reference_link_add_forwards_negative_numeric_details_and_refuses_mi
         REQUEST,
         "--json",
     ]);
-    assert_eq!(output.status.code(), Some(2));
-    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(answer["error"]["stage"], "validation", "{answer}");
+    assert_eq!(flag_as_details.status.code(), Some(2));
+    let flag_answer: Value = serde_json::from_slice(&flag_as_details.stdout).unwrap();
+    assert_eq!(flag_answer["error"]["stage"], "validation", "{flag_answer}");
+
+    let trailing_details = run_isolated_validation(&[
+        "reference",
+        "link-add",
+        "--workspace-id",
+        WORKSPACE,
+        "--source",
+        &source,
+        "--url",
+        "https://example.invalid/spec",
+        "--title",
+        "Spec",
+        "--json",
+        "--details",
+    ]);
+    assert_eq!(trailing_details.status.code(), Some(2));
+    let trailing_answer: Value = serde_json::from_slice(&trailing_details.stdout).unwrap();
+    assert_eq!(
+        trailing_answer["error"]["stage"], "validation",
+        "{trailing_answer}"
+    );
+    assert!(
+        trailing_answer["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("a value is required"),
+        "{trailing_answer}"
+    );
 }
 
 #[expect(clippy::unwrap_used, reason = "the CLI fixture must execute")]
@@ -580,17 +644,20 @@ fn run_unserved(arguments: &[&str]) -> std::process::Output {
 }
 
 /// Runs a parser-refusal probe fully isolated from ambient harness sessions and any shared
-/// Router service directory.
+/// Router service directory. Places `--service-directory` before the subcommand arguments so
+/// trailing missing-value probes (such as a final `--details`) stay at the end of `argv`.
 #[expect(clippy::unwrap_used, reason = "the CLI fixture must execute")]
 fn run_isolated_validation(arguments: &[&str]) -> std::process::Output {
     use std::os::unix::fs::PermissionsExt as _;
 
     let directory = tempfile::tempdir_in("/tmp").unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (group, rest) = arguments.split_first().unwrap();
     std::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
-        .args(arguments)
+        .arg(group)
         .arg("--service-directory")
         .arg(directory.path())
+        .args(rest)
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CURSOR_CONVERSATION_ID")
