@@ -1,32 +1,25 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-//! Executes a scheduled prompt on the exact managed provider session.
+//! Adapts Host provider operations to the runtime's scheduled prompt runner.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
-use collaboration_contracts::{LoadPolicy, SessionEventAttachment, SessionEventHub};
-use collaboration_protocol::{
-    OperationId, ProviderIdentity, ProviderOperationEffect, SessionId as ProviderSessionId,
-    SessionRef as ProviderSessionRef,
+use collaboration_contracts::{LoadPolicy, SessionEventHub};
+use collaboration_protocol::{ProviderOperationEffect, SessionId, SessionRef};
+use collaboration_runtime::scheduled_prompt_runner::{
+    ScheduledLoad, ScheduledPrompt, ScheduledPromptOutcomes, ScheduledPromptRunner,
+    ScheduledSessionBackend, ScheduledSessionReadFailed, ScheduledSubmission,
 };
-use collaboration_runtime::turn_observation::TurnObservation;
-use provider_session_machines::{
-    scheduled_prompt::{ScheduledPromptRefusal, scheduled_prompt_run},
-    session_lifecycle_machine::SessionLifecycle,
-};
-use session_event_model::{InputId, PromptContent, ProviderSubmission, TurnOutcome};
-use switchboard_coordination_ports::schedule_tools::{
-    ScheduleRunOutcome, SessionId, StartFailureReason, StartScheduleRun,
-};
-use switchboard_message_custody::handover_notice::NoticeAttemptId;
+use futures_util::future::BoxFuture;
+use provider_session_machines::session_owner::SessionSnapshot;
+use switchboard_coordination_ports::schedule_tools::{ScheduleRunOutcome, StartScheduleRun};
 use switchboard_message_system::schedule_run_port::{
     ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunReporter,
 };
 
-use crate::external_provider_supervisor::PromptBusyPolicy;
-use crate::{ExternalProviderSupervisor, ProviderPromptContentsRequest};
 use crate::{
-    LiveSessionOwnershipCheck,
+    ExternalProviderSupervisor, LiveSessionOwnershipCheck, ProviderPromptContentsRequest,
+    external_provider_supervisor::PromptBusyPolicy,
     provider_acp_session_loading::{
         ProviderSessionLoadOutcome, ProviderSessionLoadRejection, ensure_provider_session_loaded,
     },
@@ -34,138 +27,23 @@ use crate::{
     session_owner_notice::{NoticePlacement, NoticeRun},
 };
 
-const START_OBSERVATION_BUDGET: Duration = Duration::from_secs(30);
-
-struct ManagedAcpScheduleAdapter {
-    supervisor: Arc<ExternalProviderSupervisor>,
-    ownership: Arc<dyn LiveSessionOwnershipCheck>,
-    hub: Arc<dyn SessionEventHub>,
-}
-
 pub(crate) fn schedule_execution_port(
     supervisor: Arc<ExternalProviderSupervisor>,
     ownership: Arc<dyn LiveSessionOwnershipCheck>,
     hub: Arc<dyn SessionEventHub>,
 ) -> Arc<dyn ScheduleRunExecutionPort> {
-    Arc::new(ManagedAcpScheduleAdapter {
-        supervisor,
-        ownership,
+    let clock = supervisor.clock();
+    Arc::new(ManagedAcpScheduleAdapter(ScheduledPromptRunner::new(
+        Arc::new(ProviderBackend {
+            supervisor,
+            ownership,
+        }),
         hub,
-    })
+        clock,
+    )))
 }
 
-impl ManagedAcpScheduleAdapter {
-    async fn resolve(&self, id: SessionId) -> Result<ProviderSessionRef, StartFailureReason> {
-        let session_id = ProviderSessionId::try_from(id.as_str().to_owned())
-            .map_err(|_| StartFailureReason::SessionGone)?;
-        let candidates = self.supervisor.schedule_targets(session_id);
-        let store = self.supervisor.schedule_store();
-        let mut found = None;
-        for target in candidates {
-            let live = self
-                .supervisor
-                .owner_session_snapshot(&target)
-                .is_some_and(|snapshot| {
-                    matches!(snapshot.lifecycle, SessionLifecycle::Live { .. })
-                });
-            let exists = if live {
-                true
-            } else {
-                store
-                    .lock()
-                    .await
-                    .session_record(&target)
-                    .await
-                    .map_err(|_| StartFailureReason::SessionBusy)?
-                    .is_some()
-            };
-            if exists && found.replace(target).is_some() {
-                return Err(StartFailureReason::SessionGone);
-            }
-        }
-        found.ok_or(StartFailureReason::SessionGone)
-    }
-
-    async fn prepare(&self, start: StartScheduleRun) -> Result<PreparedPrompt, StartFailureReason> {
-        let target = self.resolve(start.session_id).await?;
-        load_result(
-            ensure_provider_session_loaded(
-                &self.supervisor,
-                self.supervisor.schedule_store(),
-                self.ownership.as_ref(),
-                &target,
-                LoadPolicy::MayLoad,
-            )
-            .await,
-        )?;
-        let snapshot = self
-            .supervisor
-            .owner_session_snapshot(&target)
-            .ok_or(StartFailureReason::SessionBusy)?;
-        let eligible = scheduled_prompt_run(&snapshot).map_err(|refusal| match refusal {
-            ScheduledPromptRefusal::BlockedOnApproval => StartFailureReason::SessionBlocked,
-            ScheduledPromptRefusal::Busy => StartFailureReason::SessionBusy,
-        })?;
-        let run = NoticeRun {
-            owner: eligible.owner,
-            generation: eligible.generation,
-            placement: NoticePlacement::Direct,
-        };
-
-        let record = self
-            .supervisor
-            .schedule_store()
-            .lock()
-            .await
-            .session_record(&target)
-            .await
-            .map_err(|_| StartFailureReason::SessionBusy)?
-            .ok_or(StartFailureReason::SessionGone)?;
-        let Ok(message_board::Identity::Session { session }) =
-            ProviderIdentity::Session(target.clone()).to_board_identity()
-        else {
-            return Err(StartFailureReason::SessionGone);
-        };
-        let events = self
-            .hub
-            .attach(session.clone())
-            .await
-            .map_err(|_| StartFailureReason::SessionBusy)?;
-        let clock = self.supervisor.clock();
-        let attempt = String::from(NoticeAttemptId::mint(clock.utc_now()));
-        let operation_id =
-            OperationId::try_from(attempt.clone()).map_err(|_| StartFailureReason::SessionBusy)?;
-        let input_id = InputId::new(attempt).map_err(|_| StartFailureReason::SessionBusy)?;
-        let content = PromptContent::text(start.frozen_instruction.as_str().to_owned())
-            .map_err(|_| StartFailureReason::SessionBlocked)?;
-        let submission = ProviderPromptContentsRequest {
-            operation_id,
-            input_id: input_id.clone(),
-            target,
-            requested_by: record.created_by,
-            approver: record.approver,
-            input: acp_client_runtime::ProviderTurnInput::Prompt(ProviderSubmission::plain(vec![
-                content,
-            ])),
-            busy: PromptBusyPolicy::RefuseBusy,
-        };
-        Ok(PreparedPrompt {
-            submission,
-            run,
-            input_id,
-            session,
-            events,
-        })
-    }
-}
-
-struct PreparedPrompt {
-    submission: ProviderPromptContentsRequest,
-    run: NoticeRun,
-    input_id: InputId,
-    session: message_board::SessionRef,
-    events: SessionEventAttachment,
-}
+struct ManagedAcpScheduleAdapter(ScheduledPromptRunner);
 
 impl ScheduleRunExecutionPort for ManagedAcpScheduleAdapter {
     fn execute<'run>(
@@ -174,126 +52,132 @@ impl ScheduleRunExecutionPort for ManagedAcpScheduleAdapter {
         reporter: &'run dyn ScheduleRunReporter,
     ) -> ScheduleRunFuture<'run> {
         Box::pin(async move {
-            let PreparedPrompt {
-                submission,
-                run,
-                input_id,
-                session,
-                events,
-            } = match self.prepare(start).await {
-                Ok(prompt) => prompt,
-                Err(reason) => {
-                    reporter
-                        .report(ScheduleRunOutcome::StartFailed { reason })
-                        .await;
-                    return;
-                }
-            };
-            let reply = self
-                .supervisor
-                .submit_on_observed_run(submission, run, None)
-                .await;
-            let clock = self.supervisor.clock();
-            let accepted_at = clock.utc_now();
-            let proved_started = match reply {
-                Ok(InputAcceptance::Started | InputAcceptance::ProviderStarted) => true,
-                Ok(InputAcceptance::Unsent { .. } | InputAcceptance::QueuePlanChanged)
-                | Err(collaboration_protocol::ConversationOperationFailure {
-                    effect: ProviderOperationEffect::None,
-                    ..
-                }) => {
-                    reporter
-                        .report(ScheduleRunOutcome::StartFailed {
-                            reason: StartFailureReason::SessionBusy,
-                        })
-                        .await;
-                    return;
-                }
-                // The provider may already have taken the prompt. Look for its exact input
-                // before publishing acceptance. A retryable refusal would risk a second turn.
-                Ok(
-                    InputAcceptance::Unknown
-                    | InputAcceptance::Queued
-                    | InputAcceptance::Steered { .. },
+            self.0
+                .execute(
+                    start.session_id.as_str(),
+                    start.frozen_instruction.as_str(),
+                    &LinkReporter(reporter),
                 )
-                | Err(_) => false,
-            };
-            if proved_started {
-                reporter
-                    .report(ScheduleRunOutcome::TurnAccepted { accepted_at })
-                    .await;
-            }
-            let mut events = TurnObservation::new(self.hub.as_ref(), session, events);
-            let observed = router_clock::timeout(
-                clock.as_ref(),
-                START_OBSERVATION_BUDGET,
-                events.started(&input_id),
-            )
-            .await;
-            let turn_id = match observed {
-                Ok(Some(turn)) => turn,
-                Ok(None) | Err(_) => {
-                    if proved_started {
-                        report_failed(reporter, "Could not observe the scheduled turn.").await;
-                    }
-                    return;
-                }
-            };
-            if !proved_started {
-                reporter
-                    .report(ScheduleRunOutcome::TurnAccepted {
-                        accepted_at: clock.utc_now(),
-                    })
-                    .await;
-            }
-            match events.ended(&turn_id).await {
-                Some(TurnOutcome::Ended {
-                    stop_reason: session_event_model::StopReason::EndTurn,
-                    local_cause: None,
-                }) => {
-                    reporter.report(ScheduleRunOutcome::TurnFinished {}).await;
-                }
-                Some(TurnOutcome::Ended { .. }) => {
-                    report_failed(reporter, "The scheduled turn stopped before completing.").await
-                }
-                Some(TurnOutcome::Lost { .. }) | None => {
-                    report_failed(
-                        reporter,
-                        "The provider session ended before the scheduled turn completed.",
-                    )
-                    .await
-                }
-            }
+                .await;
         })
     }
 }
 
-fn load_result(outcome: ProviderSessionLoadOutcome) -> Result<(), StartFailureReason> {
-    match outcome {
-        ProviderSessionLoadOutcome::Ready | ProviderSessionLoadOutcome::AlreadyLoaded => Ok(()),
-        ProviderSessionLoadOutcome::MissingRecord
-        | ProviderSessionLoadOutcome::UnsupportedLoad
-        | ProviderSessionLoadOutcome::Rejected {
-            reason: ProviderSessionLoadRejection::SessionNotFound { .. },
-            ..
-        } => Err(StartFailureReason::SessionGone),
-        ProviderSessionLoadOutcome::LiveElsewhere
-        | ProviderSessionLoadOutcome::Unavailable { .. }
-        | ProviderSessionLoadOutcome::ClosedWhileLoading { .. }
-        | ProviderSessionLoadOutcome::NotLoaded
-        | ProviderSessionLoadOutcome::Rejected {
-            reason: ProviderSessionLoadRejection::ProviderRejected { .. },
-            ..
-        } => Err(StartFailureReason::SessionBusy),
+struct LinkReporter<'run>(&'run dyn ScheduleRunReporter);
+
+impl ScheduledPromptOutcomes for LinkReporter<'_> {
+    fn report(&self, outcome: ScheduleRunOutcome) -> ScheduleRunFuture<'_> {
+        self.0.report(outcome)
     }
 }
 
-async fn report_failed(reporter: &dyn ScheduleRunReporter, detail: &'static str) {
-    // Publish only Router-authored summaries. Provider text can contain secrets or local ids.
-    if let Ok(summary) = detail.to_owned().try_into() {
-        reporter
-            .report(ScheduleRunOutcome::TurnFailed { summary })
+struct ProviderBackend {
+    supervisor: Arc<ExternalProviderSupervisor>,
+    ownership: Arc<dyn LiveSessionOwnershipCheck>,
+}
+
+impl ScheduledSessionBackend for ProviderBackend {
+    fn candidates(&self, session: &SessionId) -> Vec<SessionRef> {
+        self.supervisor.schedule_targets(session.clone()).collect()
+    }
+
+    fn snapshot(&self, target: &SessionRef) -> Option<SessionSnapshot> {
+        self.supervisor.owner_session_snapshot(target)
+    }
+
+    fn recorded<'call>(
+        &'call self,
+        target: &'call SessionRef,
+    ) -> BoxFuture<'call, Result<bool, ScheduledSessionReadFailed>> {
+        Box::pin(async move {
+            self.supervisor
+                .schedule_store()
+                .lock()
+                .await
+                .session_record(target)
+                .await
+                .map(|record| record.is_some())
+                .map_err(|_| ScheduledSessionReadFailed)
+        })
+    }
+
+    fn load<'call>(&'call self, target: &'call SessionRef) -> BoxFuture<'call, ScheduledLoad> {
+        Box::pin(async move {
+            let outcome = ensure_provider_session_loaded(
+                &self.supervisor,
+                self.supervisor.schedule_store(),
+                self.ownership.as_ref(),
+                target,
+                LoadPolicy::MayLoad,
+            )
             .await;
+            match outcome {
+                ProviderSessionLoadOutcome::Ready | ProviderSessionLoadOutcome::AlreadyLoaded => {
+                    ScheduledLoad::Ready
+                }
+                ProviderSessionLoadOutcome::MissingRecord => ScheduledLoad::Missing,
+                ProviderSessionLoadOutcome::UnsupportedLoad => ScheduledLoad::Unsupported,
+                ProviderSessionLoadOutcome::Rejected {
+                    reason: ProviderSessionLoadRejection::SessionNotFound { .. },
+                    ..
+                } => ScheduledLoad::SessionNotFound,
+                ProviderSessionLoadOutcome::LiveElsewhere
+                | ProviderSessionLoadOutcome::Unavailable { .. }
+                | ProviderSessionLoadOutcome::ClosedWhileLoading { .. }
+                | ProviderSessionLoadOutcome::NotLoaded
+                | ProviderSessionLoadOutcome::Rejected {
+                    reason: ProviderSessionLoadRejection::ProviderRejected { .. },
+                    ..
+                } => ScheduledLoad::Busy,
+            }
+        })
+    }
+
+    fn submit<'call>(
+        &'call self,
+        target: &'call SessionRef,
+        prompt: ScheduledPrompt,
+    ) -> BoxFuture<'call, ScheduledSubmission> {
+        Box::pin(async move {
+            let Ok(Some(record)) = self
+                .supervisor
+                .schedule_store()
+                .lock()
+                .await
+                .session_record(target)
+                .await
+            else {
+                return ScheduledSubmission::Failed(ProviderOperationEffect::None);
+            };
+            let request = ProviderPromptContentsRequest {
+                operation_id: prompt.operation_id,
+                input_id: prompt.input_id,
+                target: target.clone(),
+                requested_by: record.created_by,
+                approver: record.approver,
+                input: acp_client_runtime::ProviderTurnInput::Prompt(prompt.submission),
+                busy: PromptBusyPolicy::RefuseBusy,
+            };
+            let run = NoticeRun {
+                owner: prompt.run.owner,
+                generation: prompt.run.generation,
+                placement: NoticePlacement::Direct,
+            };
+            match self
+                .supervisor
+                .submit_on_observed_run(request, run, None)
+                .await
+            {
+                Ok(InputAcceptance::Started) => ScheduledSubmission::Started,
+                Ok(InputAcceptance::ProviderStarted) => ScheduledSubmission::ProviderStarted,
+                Ok(InputAcceptance::Unsent { .. }) => ScheduledSubmission::Unsent,
+                Ok(InputAcceptance::QueuePlanChanged) => ScheduledSubmission::QueuePlanChanged,
+                Ok(InputAcceptance::Queued) => ScheduledSubmission::Queued,
+                Ok(InputAcceptance::Steered { .. }) => ScheduledSubmission::Steered,
+                Ok(InputAcceptance::Unknown) => ScheduledSubmission::Unknown,
+                Err(error) => ScheduledSubmission::Failed(error.effect),
+            }
+        })
     }
 }
 

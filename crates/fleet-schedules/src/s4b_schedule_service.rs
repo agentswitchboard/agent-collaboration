@@ -270,12 +270,14 @@ where
         &mut self,
         id: &crate::ScheduleRunId,
         attempt: crate::StartAttempt,
+        reason: crate::StartFailureReason,
         context: &mut Context<'_>,
     ) -> Result<(), StoreFailure> {
         crate::s4b_schedule_execution::record_start_dispatch_failed(
             &mut self.repository,
             id,
             attempt,
+            reason,
             context,
         )
         .await

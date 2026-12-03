@@ -13,7 +13,8 @@ use super::{CentralStatements, OrgRuntime, SendFuture, statement_store};
 use central_link_protocol::{
     MacCall, MacCallAddress, MacCallKind, MacCallReply, TypedCallResult,
     schedule_rpc::{
-        StartScheduleRun, expect_start_schedule_run_receipt, start_schedule_run_envelope,
+        StartScheduleRun, StartScheduleRunAdmission, expect_start_schedule_run_receipt,
+        start_schedule_run_envelope,
     },
 };
 use central_storage::StoreFailure;
@@ -156,7 +157,7 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
         &self,
         organization: OrganizationId,
         start: StartScheduleRun,
-    ) -> BoxFuture<'_, Result<(), CallFailure>> {
+    ) -> BoxFuture<'_, Result<StartScheduleRunAdmission, CallFailure>> {
         Box::pin(SendFuture::new(async move {
             let runtime = self
                 .runtime
@@ -212,7 +213,7 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
                     _,
                 )) => expectation
                     .check_reply(receipt)
-                    .map(|_| ())
+                    .map(|receipt| receipt.admission)
                     .map_err(|_| CallFailure::AnswerLost),
                 Either::Left(_) | Either::Right(_) => Err(CallFailure::AnswerLost),
             };

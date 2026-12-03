@@ -7,9 +7,9 @@ use std::time::Duration;
 use router_clock::RuntimeClock;
 use switchboard_coordination_ports::schedule_tools::{
     ScheduleAnswer, ScheduleEnd, ScheduleErrorClass, ScheduleErrorCode, ScheduleLifecycleState,
-    ScheduleRunOutcome, ScheduleRunStateKind, ScheduleRunSummaryView, ScheduleRunsListArguments,
-    ScheduleToolRefusal, ScheduleToolResult, ScheduleUpdateInstructionArguments, StartAttempt,
-    ThreadOwnership, Timestamp, TimingRule,
+    ScheduleRunId, ScheduleRunOutcome, ScheduleRunStateKind, ScheduleRunSummaryView,
+    ScheduleRunsListArguments, ScheduleToolRefusal, ScheduleToolResult,
+    ScheduleUpdateInstructionArguments, StartAttempt, ThreadOwnership, Timestamp, TimingRule,
 };
 
 #[path = "joined_schedule_stack/stack_fixture.rs"]
@@ -33,7 +33,8 @@ async fn finish(stack: &JoinedScheduleStack, offered: &RunOffer) -> ScheduleRunS
     offered
         .report(ScheduleRunOutcome::TurnAccepted { accepted_at })
         .await;
-    let (running, _) = stack.run(&offered.start.run_id).await;
+    let (running, _) =
+        await_run_state(stack, &offered.start.run_id, ScheduleRunStateKind::Running).await;
     assert_eq!(running.state(), ScheduleRunStateKind::Running);
     assert_eq!(running.started_at(), Some(accepted_at));
     assert_eq!(running.finished_at(), None);
@@ -41,7 +42,8 @@ async fn finish(stack: &JoinedScheduleStack, offered: &RunOffer) -> ScheduleRunS
     stack.clock.advance(Duration::from_secs(7)).unwrap();
     let finished_at = stack.clock.utc_now();
     offered.report(ScheduleRunOutcome::TurnFinished {}).await;
-    let (finished, frozen) = stack.run(&offered.start.run_id).await;
+    let (finished, frozen) =
+        await_run_state(stack, &offered.start.run_id, ScheduleRunStateKind::Finished).await;
     assert_eq!(frozen, offered.start.frozen_instruction.as_str());
     assert_eq!(finished.state(), ScheduleRunStateKind::Finished);
     assert_eq!(finished.due_at(), due);
@@ -49,6 +51,29 @@ async fn finish(stack: &JoinedScheduleStack, offered: &RunOffer) -> ScheduleRunS
     assert_eq!(finished.finished_at(), Some(finished_at));
     assert_eq!(finished.retry_count(), StartAttempt::AT_MARK);
     finished
+}
+
+#[expect(
+    clippy::panic,
+    reason = "A joined fixture must fail if Central never records the report."
+)]
+async fn await_run_state(
+    stack: &JoinedScheduleStack,
+    id: &ScheduleRunId,
+    expected: ScheduleRunStateKind,
+) -> (ScheduleRunSummaryView, String) {
+    // The executor's callback acknowledges local persistence. Keep the clock
+    // fixed until the real Central read witnesses the independently delivered report.
+    for _ in 0..64 {
+        let seen = stack.run(id).await;
+        if seen.0.state() == expected {
+            return seen;
+        }
+    }
+    panic!(
+        "Central did not reach {expected:?}: {:?}",
+        stack.run(id).await.0.state()
+    );
 }
 
 #[expect(

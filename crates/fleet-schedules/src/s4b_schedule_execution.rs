@@ -3,6 +3,7 @@
 //! Applies a due schedule or run and returns the start to send after commit.
 
 use crate::s4b_due_entries::projected_run_due;
+use crate::s4b_run_model::retry_takeup_deadline;
 use central_engine_model::{Context, EngineTime, Machine, TransitionError};
 use central_storage::StoreFailure;
 use fleet_lent_transaction::CentralTransaction;
@@ -58,11 +59,20 @@ where
             start: None,
         });
     }
-    let previous_run = if repository.has_unended_run(id).await? {
-        PreviousRun::NotEnded
-    } else {
-        PreviousRun::Ended
-    };
+    if schedule.next_due_at != Some(occurrence) || context.now < occurrence {
+        return Ok(ScheduleDueResult::Stale);
+    }
+    let mut previous_run = PreviousRun::Ended;
+    for predecessor in repository.unended_runs(id).await? {
+        if let Some(event) = expired_predecessor_event(&predecessor, context.now) {
+            let (settled, _) =
+                checked(ScheduleRunMachine::transition(&predecessor, event, context))?
+                    .ok_or_else(|| corrupt("expired schedule predecessor"))?;
+            repository.save_run(Some(&predecessor), &settled).await?;
+        } else {
+            previous_run = PreviousRun::NotEnded;
+        }
+    }
     let event = ScheduleEvent::Due {
         occurrence,
         previous_run,
@@ -135,7 +145,8 @@ where
         ScheduleRunState::Finished { .. }
         | ScheduleRunState::TimedOut { .. }
         | ScheduleRunState::Failed { .. }
-        | ScheduleRunState::Missed { .. } => {
+        | ScheduleRunState::Missed { .. }
+        | ScheduleRunState::StartUnconfirmed { .. } => {
             if !crate::is_run_retention_eligible(&run, context.now) {
                 return Ok(ScheduleDueResult::Stale);
             }
@@ -161,6 +172,7 @@ pub(crate) async fn record_start_dispatch_failed<T: CentralTransaction>(
     repository: &mut ScheduleRepository<'_, T>,
     id: &ScheduleRunId,
     attempt: StartAttempt,
+    reason: StartFailureReason,
     context: &mut Context<'_>,
 ) -> Result<(), StoreFailure>
 where
@@ -175,14 +187,43 @@ where
     let Some(run) = repository.run(id.as_str()).await? else {
         return Ok(());
     };
-    let event = ScheduleRunEvent::StartRejected {
-        attempt,
-        reason: StartFailureReason::MacOffline,
-    };
+    let event = ScheduleRunEvent::StartRejected { attempt, reason };
     if let Some((next, _)) = checked(ScheduleRunMachine::transition(&run, event, context))? {
         repository.save_run(Some(&run), &next).await?;
     }
     Ok(())
+}
+
+fn expired_predecessor_event(
+    run: &crate::ScheduleRunRecord,
+    now: EngineTime,
+) -> Option<ScheduleRunEvent> {
+    let past_takeup = || retry_takeup_deadline(run.due_at).is_some_and(|closes| now > closes);
+    match run.state {
+        ScheduleRunState::Running { timeout_at, .. } if timeout_at <= now => {
+            Some(ScheduleRunEvent::TimeoutDue { at: timeout_at })
+        }
+        ScheduleRunState::Starting { .. } if past_takeup() => {
+            Some(ScheduleRunEvent::RecoverStart {
+                mac: MacConnection::Offline,
+            })
+        }
+        ScheduleRunState::Retrying { next_retry_at, .. } if past_takeup() => {
+            Some(ScheduleRunEvent::RetryDue {
+                mark: next_retry_at,
+                mac: MacConnection::Offline,
+            })
+        }
+        ScheduleRunState::Due {}
+        | ScheduleRunState::Running { .. }
+        | ScheduleRunState::Starting { .. }
+        | ScheduleRunState::Retrying { .. }
+        | ScheduleRunState::Finished { .. }
+        | ScheduleRunState::TimedOut { .. }
+        | ScheduleRunState::Failed { .. }
+        | ScheduleRunState::Missed { .. }
+        | ScheduleRunState::StartUnconfirmed { .. } => None,
+    }
 }
 
 fn connection(

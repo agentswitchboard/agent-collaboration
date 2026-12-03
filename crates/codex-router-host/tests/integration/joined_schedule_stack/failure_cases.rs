@@ -10,7 +10,7 @@ use switchboard_coordination_ports::schedule_tools::{
     StartAttempt, StartFailureReason, ThreadOwnership, TimingRule,
 };
 
-use super::{INITIAL_INSTRUCTION, JoinedScheduleStack, PERIOD, next_grid_mark};
+use super::{INITIAL_INSTRUCTION, JoinedScheduleStack, PERIOD, await_run_state, next_grid_mark};
 
 #[tokio::test]
 async fn failed_report_keeps_the_exact_public_summary_and_frozen_instruction() {
@@ -31,7 +31,8 @@ async fn failed_report_keeps_the_exact_public_summary_and_frozen_instruction() {
     offer
         .report(ScheduleRunOutcome::TurnAccepted { accepted_at })
         .await;
-    let (running, _) = stack.run(&offer.start.run_id).await;
+    let (running, _) =
+        await_run_state(&stack, &offer.start.run_id, ScheduleRunStateKind::Running).await;
     assert_eq!(running.state(), ScheduleRunStateKind::Running);
     assert_eq!(running.started_at(), Some(accepted_at));
 
@@ -44,7 +45,8 @@ async fn failed_report_keeps_the_exact_public_summary_and_frozen_instruction() {
             summary: summary.clone(),
         })
         .await;
-    let (failed, frozen) = stack.run(&offer.start.run_id).await;
+    let (failed, frozen) =
+        await_run_state(&stack, &offer.start.run_id, ScheduleRunStateKind::Failed).await;
     assert_eq!(failed.state(), ScheduleRunStateKind::Failed);
     assert_eq!(failed.failure_summary(), Some(&summary));
     assert_eq!(failed.due_at(), due);
@@ -76,6 +78,7 @@ async fn overlapping_firing_is_missed_and_timeout_releases_the_mac_observer() {
         .report(ScheduleRunOutcome::TurnAccepted { accepted_at })
         .await;
 
+    await_run_state(&stack, &offer.start.run_id, ScheduleRunStateKind::Running).await;
     let overlap_due = due + PERIOD;
     stack.drive_without_start(overlap_due).await;
     let rows = stack.runs(id).await;
@@ -136,7 +139,8 @@ async fn session_busy_reuses_one_run_at_all_three_retry_marks_then_records_a_mis
             })
             .await;
         let retry_at = due + PERIOD * u32::from(next);
-        let (retrying, instruction) = stack.run(&run_id).await;
+        let (retrying, instruction) =
+            await_run_state(&stack, &run_id, ScheduleRunStateKind::Retrying).await;
         assert_eq!(instruction, INITIAL_INSTRUCTION);
         assert_eq!(retrying.state(), ScheduleRunStateKind::Retrying);
         assert_eq!(retrying.retry_count().get(), next);
@@ -153,7 +157,7 @@ async fn session_busy_reuses_one_run_at_all_three_retry_marks_then_records_a_mis
             reason: StartFailureReason::SessionBusy,
         })
         .await;
-    let (missed, _) = stack.run(&run_id).await;
+    let (missed, _) = await_run_state(&stack, &run_id, ScheduleRunStateKind::Missed).await;
     assert_eq!(missed.state(), ScheduleRunStateKind::Missed);
     assert_eq!(missed.missed_reason(), Some(MissedReason::SessionBusy));
     assert_eq!(missed.retry_count(), StartAttempt::LAST);

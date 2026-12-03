@@ -2,30 +2,18 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use super::*;
-use collaboration_contracts::HubEvent;
+use collaboration_contracts::{HubEvent, SessionEventAttachment};
+use collaboration_protocol::ProviderIdentity;
+use collaboration_runtime::turn_observation::TurnObservation;
+use session_event_model::{InputId, TurnOutcome};
 use session_event_model::{SessionEvent, SessionState};
-
-#[test]
-fn missing_and_unsupported_records_are_distinct_from_temporarily_unavailable_loads() {
-    assert_eq!(load_result(ProviderSessionLoadOutcome::Ready), Ok(()));
-    for gone in [
-        ProviderSessionLoadOutcome::MissingRecord,
-        ProviderSessionLoadOutcome::UnsupportedLoad,
-    ] {
-        assert_eq!(load_result(gone), Err(StartFailureReason::SessionGone));
-    }
-    assert_eq!(
-        load_result(ProviderSessionLoadOutcome::LiveElsewhere),
-        Err(StartFailureReason::SessionBusy)
-    );
-}
 
 struct NoLivePeer;
 
 impl LiveSessionOwnershipCheck for NoLivePeer {
     fn check<'call>(
         &'call self,
-        _: &'call ProviderSessionRef,
+        _: &'call SessionRef,
     ) -> collaboration_contracts::DeliveryFuture<'call, crate::LiveSessionOwnership> {
         Box::pin(std::future::ready(Ok(crate::LiveSessionOwnership::NotLive)))
     }
@@ -62,7 +50,7 @@ async fn an_unloaded_record_is_loaded_before_the_frozen_prompt_and_reports_its_c
     }]
     .try_into()
     .unwrap();
-    let target = ProviderSessionRef {
+    let target = SessionRef {
         endpoint: identity.endpoint.clone(),
         session_id: "stored-schedule-session".to_owned().try_into().unwrap(),
     };
@@ -203,7 +191,7 @@ impl SessionEventHub for ReplayHub {
 
 #[tokio::test]
 async fn a_lagged_subscriber_replays_the_exact_start_and_end_in_order() {
-    let target = ProviderSessionRef {
+    let target = SessionRef {
         endpoint: ExternalProviderSupervisor::schedule_fixture_binding().endpoint,
         session_id: "stored-schedule-session".to_owned().try_into().unwrap(),
     };

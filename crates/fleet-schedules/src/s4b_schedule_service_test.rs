@@ -427,7 +427,12 @@ async fn failed_dispatch_is_retried_without_leaving_a_starting_run() {
         panic!("expected a start")
     };
     service
-        .record_start_dispatch_failed(&start.run_id, start.attempt, &mut context)
+        .record_start_dispatch_failed(
+            &start.run_id,
+            start.attempt,
+            crate::StartFailureReason::MacOffline,
+            &mut context,
+        )
         .await
         .unwrap();
     let report = json!({"kind": "runShow", "runId": start.run_id.as_str()});

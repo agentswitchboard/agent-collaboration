@@ -134,6 +134,7 @@ pub(crate) fn run_summary(
             );
             Kind::Failed
         }
+        ScheduleRunState::StartUnconfirmed { .. } => Kind::StartUnconfirmed,
         ScheduleRunState::Missed { reason, .. } => {
             summary.missed_reason = Some(missed_reason(*reason));
             Kind::Missed
@@ -155,6 +156,7 @@ pub(crate) fn run_state_tag(state: wire::ScheduleRunStateKind) -> String {
         Kind::TimedOut => "timed_out",
         Kind::Failed => "failed",
         Kind::Missed => "missed",
+        Kind::StartUnconfirmed => "start_unconfirmed",
     }
     .to_owned()
 }

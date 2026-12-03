@@ -462,6 +462,7 @@ async fn s4b_schedule_and_run_owner_times_match_the_dispatch_and_alarm_projectio
     let schedule = "019f0000-0000-7000-8000-000000000091";
     let retrying = "019f0000-0000-7000-8000-000000000092";
     let running = "019f0000-0000-7000-8000-000000000093";
+    let unconfirmed = "019f0000-0000-7000-8000-000000000094";
     sqlx::query(
         "INSERT INTO automation_schedules(automation_id,target,timing_rule,anchor_at,expires_at,text,next_due_at,state,created_at,updated_at,schedule_kind)
          VALUES (?1,'target','timing',?2,?2,'instruction',?3,'active',?2,?2,'s4b')",
@@ -478,6 +479,12 @@ async fn s4b_schedule_and_run_owner_times_match_the_dispatch_and_alarm_projectio
             "running",
             r#"{"kind":"running","timeoutAt":"1970-01-01T00:00:42.000400Z"}"#,
             42_001,
+        ),
+        (
+            unconfirmed,
+            "start_unconfirmed",
+            r#"{"kind":"startUnconfirmed","expiredAt":"1970-01-01T00:16:00Z"}"#,
+            5_184_960_000,
         ),
     ] {
         sqlx::query(

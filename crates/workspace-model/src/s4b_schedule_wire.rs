@@ -17,8 +17,10 @@ use workspace_ids::{AutomationId, PersonId, SessionRef};
 
 mod schedule_answers;
 mod schedule_errors;
+mod schedule_run_outcome;
 mod schedule_values;
 mod schedule_views;
+pub use schedule_run_outcome::{ScheduleRunOutcome, ScheduleRunReportKind};
 
 pub use agent_automation::{OperationId, RunId as ScheduleRunId};
 pub use schedule_answers::{ScheduleAnswer, ScheduleCommandReply, ScheduleResult};

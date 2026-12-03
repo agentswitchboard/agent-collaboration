@@ -169,10 +169,7 @@ async fn a_start_that_never_confirms_expires_even_without_a_connected_mac() {
         .unwrap();
     assert!(matches!(
         run.state,
-        ScheduleRunState::Missed {
-            reason: crate::MissedReason::MacOffline,
-            ..
-        }
+        ScheduleRunState::StartUnconfirmed { expired_at } if expired_at == context.now
     ));
     assert_eq!(ScheduleRunMachine::next_due(&run), None);
 }
@@ -276,4 +273,83 @@ async fn finish_and_failure_at_the_timeout_settle_to_timed_out_in_either_transac
             );
         }
     }
+}
+
+#[tokio::test]
+async fn a_schedule_due_before_the_run_batch_settles_its_expired_predecessor_first() {
+    let mut connection = store().await;
+    let target = session("target");
+    let mut ids = SequenceIds(0);
+    let schedule = created(
+        execute(
+            &mut connection,
+            &owner(),
+            create(&target, "existingSession", json!({"kind":"none"}), 1),
+            &mut ids,
+            mark(0),
+        )
+        .await,
+    );
+    let due = schedule.next_due_at().unwrap();
+    let mut tx = Lent(&mut connection);
+    let mut service = ScheduleService::new(&mut tx);
+    let mut context = Context {
+        now: due,
+        ids: &mut ids,
+    };
+    let ScheduleDueResult::Applied {
+        start: Some(first), ..
+    } = service
+        .fire_schedule(schedule.schedule_id(), due, &|_| true, &mut context)
+        .await
+        .unwrap()
+    else {
+        panic!("expected the first start")
+    };
+    service
+        .report_run_outcome(
+            &target.machine_id,
+            &first.run_id,
+            first.attempt,
+            RunOutcome::Accepted { accepted_at: due },
+            &mut context,
+        )
+        .await
+        .unwrap();
+
+    context.now = due + chrono::TimeDelta::minutes(5);
+    let previous = service
+        .repository
+        .run(first.run_id.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(previous.state, ScheduleRunState::Running { timeout_at, .. } if timeout_at <= context.now)
+    );
+    // Deliberately drive the schedule owner's transaction before the due run's alarm.
+    let ScheduleDueResult::Applied {
+        start: Some(second),
+        ..
+    } = service
+        .fire_schedule(schedule.schedule_id(), context.now, &|_| true, &mut context)
+        .await
+        .unwrap()
+    else {
+        panic!("an already-expired predecessor cannot suppress the next mark")
+    };
+    assert_ne!(second.run_id, first.run_id);
+    let previous = service
+        .repository
+        .run(first.run_id.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        previous.state,
+        ScheduleRunState::TimedOut {
+            started_at: due,
+            timed_out_at: context.now
+        }
+    );
 }

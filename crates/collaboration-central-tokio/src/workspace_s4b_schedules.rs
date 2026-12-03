@@ -5,7 +5,8 @@
 use central_link_protocol::{
     FreshCorrelationId, MacCall, MacCallAddress, MacCallReply, TypedCallResult,
     schedule_rpc::{
-        StartScheduleRun, expect_start_schedule_run_receipt, start_schedule_run_envelope,
+        StartScheduleRun, StartScheduleRunAdmission, expect_start_schedule_run_receipt,
+        start_schedule_run_envelope,
     },
 };
 use central_storage::StoreFailure;
@@ -75,7 +76,7 @@ impl S4bScheduleTransactions for NativeScheduleTransactions {
         &self,
         organization: OrganizationId,
         start: StartScheduleRun,
-    ) -> BoxFuture<'_, Result<(), CallFailure>> {
+    ) -> BoxFuture<'_, Result<StartScheduleRunAdmission, CallFailure>> {
         Box::pin(async move {
             let expectation = expect_start_schedule_run_receipt(organization.clone(), &start);
             let request =
@@ -89,12 +90,10 @@ impl S4bScheduleTransactions for NativeScheduleTransactions {
             match pending.wait(self.clock.as_ref()).await? {
                 TypedCallResult::Answered {
                     reply: MacCallReply::StartScheduleRun(reply),
-                } => {
-                    expectation
-                        .check_reply(reply)
-                        .map_err(|_| CallFailure::AnswerLost)?;
-                    Ok(())
-                }
+                } => expectation
+                    .check_reply(reply)
+                    .map(|receipt| receipt.admission)
+                    .map_err(|_| CallFailure::AnswerLost),
                 TypedCallResult::Answered { .. } | TypedCallResult::Refused { .. } => {
                     Err(CallFailure::AnswerLost)
                 }

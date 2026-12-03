@@ -39,7 +39,8 @@ fn current_attempt(run: &ScheduleRunRecord) -> StartAttempt {
         | ScheduleRunState::Finished { .. }
         | ScheduleRunState::TimedOut { .. }
         | ScheduleRunState::Failed { .. }
-        | ScheduleRunState::Missed { .. } => StartAttempt::AT_MARK,
+        | ScheduleRunState::Missed { .. }
+        | ScheduleRunState::StartUnconfirmed { .. } => StartAttempt::AT_MARK,
     }
 }
 
@@ -87,7 +88,8 @@ fn run_sequences_keep_every_s4b_run_invariant(case: hegel::TestCase) {
                 ScheduleRunState::Finished { .. }
                 | ScheduleRunState::TimedOut { .. }
                 | ScheduleRunState::Failed { .. }
-                | ScheduleRunState::Missed { .. } => choice,
+                | ScheduleRunState::Missed { .. }
+                | ScheduleRunState::StartUnconfirmed { .. } => choice,
             }
         } else {
             case.draw(gs::integers::<u8>().max_value(6))

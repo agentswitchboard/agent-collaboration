@@ -30,6 +30,7 @@ impl StateTag for ScheduleRunRecord {
             ScheduleRunState::TimedOut { .. } => "timed_out",
             ScheduleRunState::Failed { .. } => "failed",
             ScheduleRunState::Missed { .. } => "missed",
+            ScheduleRunState::StartUnconfirmed { .. } => "start_unconfirmed",
         }
     }
     fn is_terminal(&self) -> bool {
@@ -148,21 +149,18 @@ impl Machine for ScheduleRunMachine {
             (ScheduleRunState::Starting { attempt }, ScheduleRunEvent::RecoverStart { mac }) => {
                 let due = starting_recovery_due(run)
                     .ok_or_else(|| domain(ScheduleRefusal::out_of_range("dueAt")))?;
-                if now < due {
-                    return Err(TransitionError::Stale);
-                }
                 let closes = retry_takeup_deadline(run.due_at)
                     .ok_or_else(|| domain(ScheduleRefusal::out_of_range("dueAt")))?;
                 if now > closes {
                     (
-                        ScheduleRunState::Missed {
-                            missed_at: now,
-                            reason: MissedReason::MacOffline,
-                        },
+                        ScheduleRunState::StartUnconfirmed { expired_at: now },
                         *attempt,
                         ScheduleRunEffect::ClearSchedule,
                     )
                 } else {
+                    if now < due {
+                        return Err(TransitionError::Stale);
+                    }
                     let effect = match mac {
                         MacConnection::Connected => {
                             ScheduleRunEffect::SendStartToMac(start(run, *attempt, true))
@@ -304,7 +302,8 @@ impl Machine for ScheduleRunMachine {
                 | ScheduleRunState::Finished { .. }
                 | ScheduleRunState::TimedOut { .. }
                 | ScheduleRunState::Failed { .. }
-                | ScheduleRunState::Missed { .. },
+                | ScheduleRunState::Missed { .. }
+                | ScheduleRunState::StartUnconfirmed { .. },
                 ScheduleRunEvent::DispatchAttempt { .. }
                 | ScheduleRunEvent::RecoverStart { .. }
                 | ScheduleRunEvent::TurnAccepted { .. }
@@ -336,7 +335,8 @@ impl Machine for ScheduleRunMachine {
             ScheduleRunState::Finished { .. }
             | ScheduleRunState::TimedOut { .. }
             | ScheduleRunState::Failed { .. }
-            | ScheduleRunState::Missed { .. } => None,
+            | ScheduleRunState::Missed { .. }
+            | ScheduleRunState::StartUnconfirmed { .. } => None,
         }
     }
 }
@@ -444,7 +444,7 @@ const TRANSITIONS: &[Transition] = edges! {
     "due" "dispatch_attempt" "retrying" false;
     "due" "dispatch_attempt" "missed" true;
     "starting" "recover_start" "starting" false;
-    "starting" "recover_start" "missed" true;
+    "starting" "recover_start" "start_unconfirmed" true;
     "starting" "turn_accepted" "running" false;
     "starting" "start_rejected" "retrying" false;
     "starting" "start_rejected" "missed" true;

@@ -12,10 +12,21 @@ use super::{
     require_created, send_frame, utc,
 };
 
+use central_link_protocol::schedule_rpc::StartScheduleRunAdmission;
+
 async fn start_at(
     fixture: &impl ArmedAlarmFixture,
     socket: &mut WebSocket,
     at: i64,
+) -> Result<StartScheduleRun> {
+    start_at_with_admission(fixture, socket, at, StartScheduleRunAdmission::Accepted).await
+}
+
+async fn start_at_with_admission(
+    fixture: &impl ArmedAlarmFixture,
+    socket: &mut WebSocket,
+    at: i64,
+    admission: StartScheduleRunAdmission,
 ) -> Result<StartScheduleRun> {
     fixture
         .advance(u64::try_from(at - fixture.now_seconds())?)
@@ -33,6 +44,7 @@ async fn start_at(
                         body: StartScheduleRunReceipt {
                             run_id: start.run_id.clone(),
                             attempt: start.attempt,
+                            admission,
                         },
                     }),
                 }),
@@ -454,6 +466,50 @@ pub async fn lost_start_reply_reoffers_the_same_attempt(
     }
     if caller.run(&mut socket, &first.run_id).await?.state() != ScheduleRunStateKind::Finished {
         return Err("the recovered run did not finish".into());
+    }
+    socket.close(CloseCode::Normal, None).await?;
+    Ok(())
+}
+
+pub async fn capacity_refusal_retries_on_next_mark(fixture: &impl ArmedAlarmFixture) -> Result<()> {
+    use central_storage::{SqlValue, Statement};
+    let (mut socket, caller) = start_socket(fixture).await?;
+    let due = next_due(fixture);
+    let schedule = require_created(
+        caller
+            .command(
+                &mut socket,
+                create(
+                    &caller.address,
+                    json!({"kind":"at","at":utc(due)?}),
+                    "existingSession",
+                    900,
+                    0xb033,
+                ),
+            )
+            .await?,
+    )?;
+    let start = start_at_with_admission(
+        fixture,
+        &mut socket,
+        due,
+        StartScheduleRunAdmission::CapacityFull,
+    )
+    .await?;
+    let run = caller.run(&mut socket, &start.run_id).await?;
+    if run.schedule_id() != schedule.schedule_id()
+        || run.state() != ScheduleRunStateKind::Retrying
+        || run.retry_count().get() != 1
+        || fixture.armed_alarm_millis().await? != Some((due + 300) * 1000)
+    {
+        return Err("a typed capacity refusal did not schedule the five-minute retry".into());
+    }
+    let evidence = fixture.read(Statement {
+        sql: "SELECT json_extract(state_json, '$.lastReason') FROM automation_schedule_runs WHERE run_id=?",
+        args: vec![SqlValue::Text(start.run_id.as_str().to_owned())],
+    }).await?;
+    if evidence.rows != [vec![SqlValue::Text("sessionBusy".to_owned())]] {
+        return Err("capacity did not record SessionBusy".into());
     }
     socket.close(CloseCode::Normal, None).await?;
     Ok(())

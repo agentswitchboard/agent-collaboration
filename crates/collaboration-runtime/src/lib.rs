@@ -89,3 +89,5 @@ pub use wake_driven_worker_observation::{LoopSnapshot, SleepGate, SourceWaitProb
 pub mod test_support;
 
 pub mod turn_observation;
+
+pub mod scheduled_prompt_runner;

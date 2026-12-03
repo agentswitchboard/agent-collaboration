@@ -14,9 +14,8 @@ pub use workspace_ids::CentralSessionId;
 use workspace_ids::{AutomationId, MachineId, SessionId};
 use workspace_model::PostText;
 use workspace_model::s4b_schedule_wire::{
-    MAX_RUN_LIST_PAGE_BYTES, MAX_SCHEDULE_LIST_PAGE_BYTES, RunFailureSummary, RunTimeoutSeconds,
-    ScheduleCommandReply, ScheduleOperation, ScheduleRequestSubject, ScheduleResult, ScheduleRunId,
-    StartAttempt, StartFailureReason,
+    MAX_RUN_LIST_PAGE_BYTES, MAX_SCHEDULE_LIST_PAGE_BYTES, RunTimeoutSeconds, ScheduleCommandReply,
+    ScheduleOperation, ScheduleRequestSubject, ScheduleResult, ScheduleRunId, StartAttempt,
 };
 
 const _: () =
@@ -62,6 +61,8 @@ impl<'de, Secret: Deserialize<'de>, Input: Deserialize<'de>> Deserialize<'de>
         })
     }
 }
+
+pub use workspace_model::s4b_schedule_wire::{ScheduleRunOutcome, ScheduleRunReportKind};
 
 /// Why a reply was refused at the link boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -344,6 +345,14 @@ where
 pub struct StartScheduleRunReceipt {
     pub run_id: ScheduleRunId,
     pub attempt: StartAttempt,
+    pub admission: StartScheduleRunAdmission,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum StartScheduleRunAdmission {
+    Accepted,
+    CapacityFull,
 }
 
 /// The one run and try a start, a report or its reply is about. Private: a start's receipt is
@@ -398,51 +407,6 @@ impl CorrelatedRpc for StartScheduleRunRpc {
     fn into_wire(checked: Self::CheckedReply) -> Self::Reply {
         checked
     }
-}
-
-/// How one try went on the Mac.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum ScheduleRunOutcome {
-    /// The session accepted the turn, at this time on the Mac's clock.
-    TurnAccepted {
-        accepted_at: workspace_model::Timestamp,
-    },
-    /// The turn could not start; Central retries at the next five-minute mark or records a miss.
-    StartFailed { reason: StartFailureReason },
-    /// The turn ended.
-    TurnFinished {},
-    /// The turn failed, with what the Router reported.
-    TurnFailed { summary: RunFailureSummary },
-}
-
-impl ScheduleRunOutcome {
-    /// Which report this is, as its acknowledgement echoes it.
-    #[must_use]
-    pub fn kind(&self) -> ScheduleRunReportKind {
-        match self {
-            Self::TurnAccepted { .. } => ScheduleRunReportKind::TurnAccepted,
-            Self::StartFailed { .. } => ScheduleRunReportKind::StartFailed,
-            Self::TurnFinished {} => ScheduleRunReportKind::TurnFinished,
-            Self::TurnFailed { .. } => ScheduleRunReportKind::TurnFailed,
-        }
-    }
-}
-
-/// Which report an acknowledgement is for. One try is reported more than once (accepted, then
-/// finished or failed), so the run and try alone do not say which report was acknowledged.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum ScheduleRunReportKind {
-    TurnAccepted,
-    StartFailed,
-    TurnFinished,
-    TurnFailed,
 }
 
 /// The Mac's report on one try of one run.

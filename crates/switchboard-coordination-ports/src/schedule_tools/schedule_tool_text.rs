@@ -308,6 +308,7 @@ fn run_state_text(state: ScheduleRunStateKind) -> &'static str {
         ScheduleRunStateKind::TimedOut => "timed out: the session was not stopped",
         ScheduleRunStateKind::Failed => "failed",
         ScheduleRunStateKind::Missed => "missed",
+        ScheduleRunStateKind::StartUnconfirmed => "start unconfirmed",
     }
 }
 

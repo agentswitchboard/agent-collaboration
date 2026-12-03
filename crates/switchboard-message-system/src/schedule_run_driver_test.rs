@@ -87,135 +87,286 @@ fn scheduled_start(ordinal: u16) -> StartScheduleRun {
     }
 }
 
-struct SilentExecutor(std::sync::atomic::AtomicUsize);
+struct Executor {
+    invocations: std::sync::atomic::AtomicUsize,
+    finish: Option<tokio::sync::Mutex<Option<oneshot::Receiver<()>>>>,
+    hold_observation: bool,
+    silent: bool,
+}
 
-impl ScheduleRunExecutionPort for SilentExecutor {
+impl ScheduleRunExecutionPort for Executor {
     fn execute<'run>(
         &'run self,
         start: StartScheduleRun,
         reporter: &'run dyn ScheduleRunReporter,
     ) -> ScheduleRunFuture<'run> {
         Box::pin(async move {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.invocations
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             reporter
                 .report(ScheduleRunOutcome::TurnAccepted {
                     accepted_at: start.due_at,
                 })
                 .await;
-            std::future::pending().await
+            if self.silent {
+                std::future::pending::<()>().await;
+            }
+            if let Some(finish) = &self.finish
+                && let Some(signal) = finish.lock().await.take()
+            {
+                let _ = signal.await;
+            }
+            reporter.report(ScheduleRunOutcome::TurnFinished {}).await;
+            if self.hold_observation {
+                std::future::pending().await
+            }
         })
     }
 }
 
-struct Outbound;
+struct Wire {
+    arrived: mpsc::UnboundedSender<ScheduleRunOutcome>,
+    hold_acceptance: tokio::sync::Mutex<Option<oneshot::Receiver<()>>>,
+}
 
-impl ScheduleRunReporter for Outbound {
-    fn report(&self, _: ScheduleRunOutcome) -> ScheduleRunFuture<'_> {
-        Box::pin(std::future::ready(()))
+impl ScheduleRunReporter for Wire {
+    fn report(&self, outcome: ScheduleRunOutcome) -> ScheduleRunFuture<'_> {
+        Box::pin(async move {
+            let accepted = matches!(outcome, ScheduleRunOutcome::TurnAccepted { .. });
+            let _ = self.arrived.send(outcome);
+            if accepted && let Some(reply) = self.hold_acceptance.lock().await.take() {
+                let _ = reply.await;
+            }
+        })
     }
 }
 
-#[test]
-fn duplicate_offers_replay_the_accepted_outcome_without_executing_twice() {
-    use std::future::Future;
-    use std::task::{Context, Poll, Waker};
+fn wire(
+    hold: Option<oneshot::Receiver<()>>,
+) -> (Arc<Wire>, mpsc::UnboundedReceiver<ScheduleRunOutcome>) {
+    let (arrived, received) = mpsc::unbounded_channel();
+    (
+        Arc::new(Wire {
+            arrived,
+            hold_acceptance: tokio::sync::Mutex::new(hold),
+        }),
+        received,
+    )
+}
+
+async fn reopened_driver(
+    path: &std::path::Path,
+    executor: Arc<Executor>,
+    clock: Arc<router_clock::ManualClock>,
+) -> AttemptDriver {
+    let store = switchboard_machine_core_store::ScheduleAttemptStore::open(path)
+        .await
+        .unwrap();
+    AttemptDriver::new(executor, clock, Arc::new(tokio::sync::Mutex::new(store)))
+}
+
+fn executor() -> Arc<Executor> {
+    Arc::new(Executor {
+        invocations: 0.into(),
+        finish: None,
+        hold_observation: false,
+        silent: false,
+    })
+}
+
+#[tokio::test]
+async fn restart_replays_the_accepted_and_finished_outcomes_without_executing_twice() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory
+        .path()
+        .join(switchboard_machine_core_store::MACHINE_LOCAL_DATABASE);
     let start = scheduled_start(31);
-    let executor = SilentExecutor(0.into());
-    let clock = router_clock::ManualClock::new(start.due_at);
-    let book = Mutex::new(AttemptBook::default());
-    assert!(matches!(
-        lock(&book).admit(&start, clock.monotonic_now()),
-        StartAdmission::Execute
-    ));
-    lock(&book).begin(&start, clock.monotonic_now());
-    let mut running = std::pin::pin!(execute_attempt(
-        &executor,
-        start.clone(),
-        &Outbound,
-        &clock,
-        &book
-    ));
-    let mut cx = Context::from_waker(Waker::noop());
-    assert!(running.as_mut().poll(&mut cx).is_pending());
-    let expected = [ScheduleRunOutcome::TurnAccepted {
-        accepted_at: start.due_at,
-    }];
-    assert!(
-        matches!(lock(&book).admit(&start, clock.monotonic_now()), StartAdmission::Replay(replayed) if replayed == expected)
+    let clock = Arc::new(router_clock::ManualClock::new(start.due_at));
+    let executor = executor();
+    {
+        let mut first = reopened_driver(&path, executor.clone(), clock.clone()).await;
+        let admission = first.admit(&start).await.unwrap();
+        assert!(matches!(admission, StartAdmission::Execute));
+        let (lost, _discarded) = wire(None);
+        first.dispatch(start.clone(), admission, lost);
+        tokio::join!(first.jobs.next(), first.report_tasks.next());
+    }
+    let mut second = reopened_driver(&path, executor.clone(), clock.clone()).await;
+    let admission = second.admit(&start).await.unwrap();
+    assert!(matches!(admission, StartAdmission::Replay(_)));
+    let (restored, mut received) = wire(None);
+    second.dispatch(start.clone(), admission, restored);
+    assert_eq!(second.report_tasks.next().await, Some(()));
+    assert_eq!(
+        received.try_recv().unwrap(),
+        ScheduleRunOutcome::TurnAccepted {
+            accepted_at: start.due_at
+        }
     );
-
-    clock.advance(Duration::from_secs(1)).unwrap();
-    assert_eq!(running.as_mut().poll(&mut cx), Poll::Ready(()));
-    assert!(
-        matches!(lock(&book).admit(&start, clock.monotonic_now()), StartAdmission::Replay(replayed) if replayed == expected)
+    assert_eq!(
+        received.try_recv().unwrap(),
+        ScheduleRunOutcome::TurnFinished {}
     );
-    assert_eq!(executor.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(
+        executor
+            .invocations
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
 }
 
-#[test]
-fn eight_silent_accepted_turns_release_observation_slots_at_their_frozen_timeout() {
-    use futures_util::Stream;
-    use std::{
-        pin::pin,
-        sync::atomic::{AtomicBool, Ordering},
-        task::{Context, Poll, Wake, Waker},
-    };
-    struct FlagWaker(AtomicBool);
-    impl Wake for FlagWaker {
-        fn wake(self: Arc<Self>) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-        fn wake_by_ref(self: &Arc<Self>) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-    let clock = router_clock::ManualClock::new(scheduled_start(31).due_at);
-    let book = Mutex::new(AttemptBook::default());
-    let executor = SilentExecutor(0.into());
-    let jobs = FuturesUnordered::new();
-    for ordinal in 0..8 {
-        let start = scheduled_start(ordinal);
+#[tokio::test]
+async fn restart_after_claim_before_execution_never_dispatches_that_attempt() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory
+        .path()
+        .join(switchboard_machine_core_store::MACHINE_LOCAL_DATABASE);
+    let start = scheduled_start(31);
+    let clock = Arc::new(router_clock::ManualClock::new(start.due_at));
+    let executor = executor();
+    {
+        let first = reopened_driver(&path, executor.clone(), clock.clone()).await;
         assert!(matches!(
-            lock(&book).admit(&start, clock.monotonic_now()),
+            first.admit(&start).await.unwrap(),
             StartAdmission::Execute
         ));
-        lock(&book).begin(&start, clock.monotonic_now());
-        jobs.push(execute_attempt(&executor, start, &Outbound, &clock, &book));
     }
-    let mut jobs = pin!(jobs);
-    let flag = Arc::new(FlagWaker(AtomicBool::new(false)));
-    let waker = Waker::from(flag.clone());
-    let mut cx = Context::from_waker(&waker);
-    let later = scheduled_start(8);
-    loop {
-        flag.0.store(false, Ordering::SeqCst);
-        assert!(jobs.as_mut().poll_next(&mut cx).is_pending());
-        if !flag.0.load(Ordering::SeqCst) {
-            break;
+    let second = reopened_driver(&path, executor.clone(), clock.clone()).await;
+    let admission = second.admit(&start).await.unwrap();
+    assert!(matches!(&admission, StartAdmission::Replay(outcomes) if outcomes.is_empty()));
+    second.dispatch(start, admission, wire(None).0);
+    assert!(second.jobs.is_empty());
+    assert_eq!(
+        executor
+            .invocations
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
+#[tokio::test]
+async fn observation_deadline_releases_the_slot_while_both_outcomes_wait_on_the_slow_link() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory
+        .path()
+        .join(switchboard_machine_core_store::MACHINE_LOCAL_DATABASE);
+    let start = scheduled_start(31);
+    let clock = Arc::new(router_clock::ManualClock::new(start.due_at));
+    let (finish, terminal) = oneshot::channel();
+    let executor = Arc::new(Executor {
+        invocations: 0.into(),
+        finish: Some(tokio::sync::Mutex::new(Some(terminal))),
+        hold_observation: true,
+        silent: false,
+    });
+    let mut driver = reopened_driver(&path, executor, clock.clone()).await;
+    let policy = driver.admit(&start).await.unwrap();
+    let (accept_reply, held) = oneshot::channel();
+    let (outbound, mut received) = wire(Some(held));
+    driver.dispatch(start.clone(), policy, outbound);
+    let (released, slot) = oneshot::channel();
+    let run = async {
+        assert_eq!(driver.jobs.next().await, Some(()));
+        released.send(()).unwrap();
+    };
+    let reporting = async {
+        assert_eq!(driver.report_tasks.next().await, Some(()));
+    };
+    let scenario = async {
+        assert_eq!(
+            received.recv().await,
+            Some(ScheduleRunOutcome::TurnAccepted {
+                accepted_at: start.due_at
+            })
+        );
+        clock.advance(Duration::from_millis(999)).unwrap();
+        finish.send(()).unwrap();
+        // Wait for the real SQLite owner to retain the terminal outcome before advancing.
+        loop {
+            let replay = driver
+                .attempt_store
+                .admit(&start, false, clock.utc_now())
+                .await
+                .unwrap();
+            if matches!(replay, StartAdmission::Replay(outcomes) if outcomes.len() == 2) {
+                break;
+            }
+            tokio::task::yield_now().await;
         }
+        clock.advance(Duration::from_millis(1)).unwrap();
+        slot.await.unwrap();
+        accept_reply.send(()).unwrap();
+        assert_eq!(
+            received.recv().await,
+            Some(ScheduleRunOutcome::TurnFinished {})
+        );
+    };
+    tokio::join!(run, reporting, scenario);
+}
+
+#[tokio::test]
+async fn a_full_mac_replays_prior_claims_without_reserving_the_ninth_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory
+        .path()
+        .join(switchboard_machine_core_store::MACHINE_LOCAL_DATABASE);
+    let first = scheduled_start(31);
+    let clock = Arc::new(router_clock::ManualClock::new(first.due_at));
+    let executor = Arc::new(Executor {
+        invocations: 0.into(),
+        finish: None,
+        hold_observation: false,
+        silent: true,
+    });
+    let mut driver = reopened_driver(&path, executor.clone(), clock.clone()).await;
+    let (outbound, mut reports) = wire(None);
+    for ordinal in 31..39 {
+        let start = scheduled_start(ordinal);
+        let admission = driver.admit(&start).await.unwrap();
+        driver.dispatch(start, admission, outbound.clone());
     }
-    assert_eq!(executor.0.load(Ordering::Relaxed), 8);
+    let ninth = scheduled_start(39);
     assert!(matches!(
-        lock(&book).admit(&later, clock.monotonic_now()),
+        driver.admit(&ninth).await.unwrap(),
         StartAdmission::Full
     ));
+    let replay = driver.admit(&first).await.unwrap();
+    assert!(matches!(replay, StartAdmission::Replay(outcomes) if outcomes.is_empty()));
 
-    clock.advance(Duration::from_secs(1)).unwrap();
-    for _ in 0..8 {
-        assert_eq!(jobs.as_mut().poll_next(&mut cx), Poll::Ready(Some(())));
-    }
-    assert!(matches!(
-        lock(&book).admit(&later, clock.monotonic_now()),
-        StartAdmission::Execute
-    ));
-    lock(&book).begin(&later, clock.monotonic_now());
-    jobs.push(execute_attempt(&executor, later, &Outbound, &clock, &book));
-    loop {
-        flag.0.store(false, Ordering::SeqCst);
-        assert!(jobs.as_mut().poll_next(&mut cx).is_pending());
-        if !flag.0.load(Ordering::SeqCst) {
-            break;
+    let observe = async { while driver.jobs.next().await.is_some() {} };
+    let send = async { while driver.report_tasks.next().await.is_some() {} };
+    let release = async {
+        for _ in 0..8 {
+            assert!(matches!(
+                reports.recv().await,
+                Some(ScheduleRunOutcome::TurnAccepted { .. })
+            ));
         }
-    }
-    assert_eq!(executor.0.load(Ordering::Relaxed), 9);
+        clock.advance(Duration::from_secs(1)).unwrap();
+    };
+    tokio::join!(observe, send, release);
+    let admission = driver.admit(&ninth).await.unwrap();
+    assert!(matches!(admission, StartAdmission::Execute));
+    driver.dispatch(ninth, admission, outbound);
+    tokio::join!(
+        async {
+            assert_eq!(driver.jobs.next().await, Some(()));
+        },
+        async {
+            assert_eq!(driver.report_tasks.next().await, Some(()));
+        },
+        async {
+            assert!(matches!(
+                reports.recv().await,
+                Some(ScheduleRunOutcome::TurnAccepted { .. })
+            ));
+            clock.advance(Duration::from_secs(1)).unwrap();
+        }
+    );
+    assert_eq!(
+        executor
+            .invocations
+            .load(std::sync::atomic::Ordering::Relaxed),
+        9
+    );
 }

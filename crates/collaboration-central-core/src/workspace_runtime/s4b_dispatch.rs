@@ -3,9 +3,11 @@
 //! Commits each due schedule step before sending the selected run start.
 
 use central_engine_model::{DueRow, EngineTime};
+use central_link_protocol::schedule_rpc::StartScheduleRunAdmission;
 use fleet_contracts::EngineSubject;
 use fleet_engine::FleetEngine;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
+use fleet_schedules::StartFailureReason;
 
 use crate::WorkspaceRuntime;
 use crate::s4b_schedule_composition::{FailedScheduleStart, S4bDueKind, S4bDueWork, wire_start};
@@ -63,10 +65,21 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         };
         // A recovery may have reached the Mac on an earlier send. Only a proved
         // non-send of the first offer authorizes a different attempt.
-        if matches!(send, Err(fleet_rpc::CallFailure::NeverReached)) && !start.recovery {
+        let rejection = match send {
+            Ok(StartScheduleRunAdmission::CapacityFull) => Some(StartFailureReason::SessionBusy),
+            Err(fleet_rpc::CallFailure::NeverReached) if !start.recovery => {
+                Some(StartFailureReason::MacOffline)
+            }
+            Ok(StartScheduleRunAdmission::Accepted)
+            | Err(fleet_rpc::CallFailure::NeverReached | fleet_rpc::CallFailure::AnswerLost) => {
+                None
+            }
+        };
+        if let Some(reason) = rejection {
             let failed = FailedScheduleStart {
                 run_id: start.run_id,
                 attempt: start.attempt,
+                reason,
                 clock,
                 ids,
             };

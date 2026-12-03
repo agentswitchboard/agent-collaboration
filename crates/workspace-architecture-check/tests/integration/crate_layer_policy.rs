@@ -375,6 +375,8 @@ const LAYER_POLICY: [(&str, &[&str]); 56] = [
         "collaboration-runtime",
         &[
             "collaboration-contracts",
+            "provider-session-machines",
+            "workspace-model",
             "sqlite-storage-maintenance",
             "router-clock",
         ],

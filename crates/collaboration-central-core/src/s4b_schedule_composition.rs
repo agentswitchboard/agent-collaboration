@@ -5,7 +5,7 @@
 use central_engine_model::{
     Context, EngineTime, FailureRecord, InstanceKey, ItemFailureClass, MachineKind,
 };
-use central_link_protocol::schedule_rpc::StartScheduleRun;
+use central_link_protocol::schedule_rpc::{StartScheduleRun, StartScheduleRunAdmission};
 use central_storage::{CorruptReason, StoreFailure};
 use fleet_contracts::EngineSubject;
 use fleet_engine::{
@@ -15,7 +15,9 @@ use fleet_engine::{
 use fleet_identity_protocol::OrganizationId;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::{Clock, IdSource, workspace_decode_error::corrupt};
-use fleet_schedules::{RunStart, ScheduleDueResult, ScheduleRunId, ScheduleService, StartAttempt};
+use fleet_schedules::{
+    RunStart, ScheduleDueResult, ScheduleRunId, ScheduleService, StartAttempt, StartFailureReason,
+};
 use futures_util::future::BoxFuture;
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
@@ -40,7 +42,7 @@ pub trait S4bScheduleTransactions: Send + Sync {
         &self,
         organization: OrganizationId,
         start: StartScheduleRun,
-    ) -> BoxFuture<'_, Result<(), fleet_rpc::CallFailure>>;
+    ) -> BoxFuture<'_, Result<StartScheduleRunAdmission, fleet_rpc::CallFailure>>;
     fn record_start_dispatch_failed(
         &self,
         work: FailedScheduleStart,
@@ -59,6 +61,7 @@ pub trait S4bScheduleTransactions: Send + Sync {
 pub struct FailedScheduleStart {
     pub(crate) run_id: ScheduleRunId,
     pub(crate) attempt: StartAttempt,
+    pub(crate) reason: StartFailureReason,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) ids: Arc<dyn IdSource>,
 }
@@ -79,7 +82,7 @@ impl FailedScheduleStart {
         let mut ids = EngineIds(self.ids.as_ref());
         let mut context = Context { now, ids: &mut ids };
         ScheduleService::new(tx)
-            .record_start_dispatch_failed(&self.run_id, self.attempt, &mut context)
+            .record_start_dispatch_failed(&self.run_id, self.attempt, self.reason, &mut context)
             .await
     }
 }

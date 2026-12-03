@@ -25,7 +25,8 @@ async fn opening_and_reopening_the_core_file_keeps_the_three_store_tables() {
             "_sqlx_migrations",
             "inbox_messages",
             "machine_identity",
-            "outbox_items"
+            "outbox_items",
+            "schedule_run_attempts"
         ]
     );
     assert!(!root.path().join("provider-operations.sqlite").exists());
@@ -34,16 +35,13 @@ async fn opening_and_reopening_the_core_file_keeps_the_three_store_tables() {
 const ENROLLMENT_MIGRATION: i64 = 20261123000001;
 const IDENTITY_TIME: i64 = 1_795_000_000_123;
 
-async fn assert_no_enrollment_after_all_five_migrations(store: &mut MachineLocalStore) {
+async fn assert_no_enrollment_after_all_six_migrations(store: &mut MachineLocalStore) {
     let (migration_count, last_migration): (i64, Option<i64>) =
         sqlx::query_as("SELECT count(*), max(version) FROM _sqlx_migrations")
             .fetch_one(&mut store.connection)
             .await
             .unwrap();
-    assert_eq!(
-        (migration_count, last_migration),
-        (5, Some(ENROLLMENT_MIGRATION))
-    );
+    assert_eq!((migration_count, last_migration), (6, Some(20261203000000)));
     let stored: (i64, Option<String>, Option<Vec<u8>>, i64, i64) = sqlx::query_as(
         "SELECT enrollment_generation, enrollment_json, enrollment_sealed, created_at, updated_at FROM machine_identity",
     )
@@ -61,7 +59,7 @@ async fn assert_no_enrollment_after_all_five_migrations(store: &mut MachineLocal
 }
 
 #[tokio::test]
-async fn a_fresh_core_database_applies_all_five_migrations() {
+async fn a_fresh_core_database_applies_all_six_migrations() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(MACHINE_LOCAL_DATABASE);
     let mut store = MachineLocalStore::open(&path).await.unwrap();
@@ -70,7 +68,7 @@ async fn a_fresh_core_database_applies_all_five_migrations() {
         .await
         .unwrap();
 
-    assert_no_enrollment_after_all_five_migrations(&mut store).await;
+    assert_no_enrollment_after_all_six_migrations(&mut store).await;
 }
 
 #[tokio::test]
@@ -114,7 +112,7 @@ async fn a_core_database_with_four_migrations_retains_its_machine_on_upgrade() {
         .await
         .unwrap();
     assert_eq!(reopened.as_str(), machine);
-    assert_no_enrollment_after_all_five_migrations(&mut upgraded).await;
+    assert_no_enrollment_after_all_six_migrations(&mut upgraded).await;
 }
 
 async fn rollback_journal_database(path: &std::path::Path) -> sqlx::SqliteConnection {

@@ -205,23 +205,21 @@ where
         rows.into_iter().map(StoredRun::decode).collect()
     }
 
-    pub(crate) async fn has_unended_run(
+    pub(crate) async fn unended_runs(
         &mut self,
         id: &AutomationId,
-    ) -> Result<bool, StoreFailure> {
-        // Decode the candidate before using it to suppress a firing.
+    ) -> Result<Vec<ScheduleRunRecord>, StoreFailure> {
+        // Decode predecessor rows before using them to suppress a firing.
         query_as::<_, StoredRun>(
             "SELECT r.*, s.target_machine_id AS owner_machine, s.target_session_id AS owner_session
              FROM automation_schedule_runs r JOIN automation_schedules s ON s.automation_id = r.schedule_id
-             WHERE r.schedule_id = ? AND r.state NOT IN ('finished','timed_out','failed','missed') LIMIT 1",
+             WHERE r.schedule_id = ? AND r.state NOT IN ('finished','timed_out','failed','missed','start_unconfirmed')",
         )
         .bind(id.as_str().to_owned())
-        .fetch_optional(self.tx.executor())
+        .fetch_all(self.tx.executor())
         .await
         .map_err(read_failure)?
-        .map(StoredRun::decode)
-        .transpose()
-        .map(|run| run.is_some())
+        .into_iter().map(StoredRun::decode).collect()
     }
 
     pub(crate) async fn schedule_due(

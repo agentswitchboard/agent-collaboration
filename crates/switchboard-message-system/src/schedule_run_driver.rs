@@ -6,26 +6,26 @@ use central_link_protocol::{
     LinkCallRefusal, MacCall, MacCallReply,
     schedule_rpc::{
         ReportScheduleRunOutcome, ReportScheduleRunOutcomeRpc, ScheduleRunOutcome,
-        ScheduleRunReportResult, ScheduleRunTarget, StartScheduleRun, StartScheduleRunReceipt,
-        dispatch_start_schedule_run,
+        ScheduleRunReportResult, ScheduleRunTarget, StartScheduleRun, StartScheduleRunAdmission,
+        StartScheduleRunReceipt, dispatch_start_schedule_run,
     },
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use router_clock::{ClockInstant, RuntimeClock};
-use std::{
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 use switchboard_central_link::mac_call_lane::MacCallHandle;
-use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt};
-use tokio::sync::watch;
+use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt, Timestamp};
+use switchboard_machine_core_store::{ScheduleAttemptStoreError, ScheduleOutcomeWrite};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::schedule_run_port::{ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunReporter};
 use crate::{CallEnding, CallNotReached, CentralWorkOutcome, CentralWorkPort};
 
-use crate::schedule_attempt_book::{AttemptBook, MAX_RUNNING_ATTEMPTS, StartAdmission};
+use crate::schedule_attempt_book::{
+    MAX_RUNNING_ATTEMPTS, ScheduleAttemptStorePort, StartAdmission,
+};
 
-const MAX_REPLAYS: usize = MAX_RUNNING_ATTEMPTS;
+const MAX_REPORT_TASKS: usize = 4 * MAX_RUNNING_ATTEMPTS;
 const REPORT_RETRIES: usize = 4;
 const REPORT_BUDGET: Duration = Duration::from_secs(10);
 const REPORT_BACKOFF: Duration = Duration::from_secs(1);
@@ -36,110 +36,233 @@ pub(crate) async fn run_schedule_calls(
     executor: Arc<dyn ScheduleRunExecutionPort>,
     central: CentralWorkPort,
     clock: Arc<dyn RuntimeClock>,
+    attempt_store: Arc<dyn ScheduleAttemptStorePort>,
     mut stop: watch::Receiver<bool>,
 ) {
-    let attempts = Arc::new(Mutex::new(AttemptBook::default()));
-    let mut jobs = FuturesUnordered::<ScheduleRunFuture<'static>>::new();
-    let mut replays = FuturesUnordered::<ScheduleRunFuture<'static>>::new();
+    let mut driver = AttemptDriver::new(executor, clock, attempt_store);
+    let mut next_prune = driver.clock.monotonic_now();
     loop {
         tokio::select! {
             biased;
             () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => return,
-            Some(()) = jobs.next(), if !jobs.is_empty() => {}
-            Some(()) = replays.next(), if !replays.is_empty() => {}
-            incoming = calls.next_call() => {
+            Some(()) = driver.jobs.next(), if !driver.jobs.is_empty() => {}
+            Some(()) = driver.report_tasks.next(), if !driver.report_tasks.is_empty() => {}
+            () = driver.clock.sleep_until(next_prune) => {
+                if driver.attempt_store.prune(driver.clock.utc_now()).await.is_err() {
+                    tracing::warn!("could not prune retained schedule attempts");
+                }
+                next_prune = driver.clock.monotonic_now().after(Duration::from_secs(86400));
+            }
+            incoming = calls.next_call(), if driver.report_tasks.len() < MAX_REPORT_TASKS => {
                 let Some(incoming) = incoming else { return };
-                let (start, receipt) = match validate_start(&this_mac, *incoming.request).await {
+                let (start, mut receipt) = match validate_start(&this_mac, *incoming.request).await {
                     Ok(start) => start,
                     Err(reason) => {
                         let _ = incoming.answer.refuse(reason);
                         continue;
                     }
                 };
-                let admission = lock(&attempts).admit(&start, clock.monotonic_now());
-                if matches!(admission, StartAdmission::Full) {
-                    let _ = incoming.answer.refuse(LinkCallRefusal::NotPermitted);
-                    continue;
-                }
-                let reporter = Reporter {
-                    central: central.clone(), clock: clock.clone(), target: this_mac.clone(),
-                    run_id: start.run_id.clone(), attempt: start.attempt,
+                let admission = match driver.admit(&start).await {
+                    Ok(admission) => admission,
+                    Err(_) => {
+                        let _ = incoming.answer.refuse(LinkCallRefusal::CentralFault);
+                        continue;
+                    }
                 };
-                let acknowledged = incoming.answer.answer(receipt).is_ok();
-                match admission {
-                    StartAdmission::Execute if acknowledged => {
-                        lock(&attempts).begin(&start, clock.monotonic_now());
-                        let (executor, clock, attempts) = (executor.clone(), clock.clone(), attempts.clone());
-                        jobs.push(Box::pin(async move {
-                            execute_attempt(executor.as_ref(), start, &reporter, clock.as_ref(), &attempts).await;
-                        }));
-                    }
-                    StartAdmission::Replay(outcomes) if !outcomes.is_empty() && replays.len() < MAX_REPLAYS => {
-                        replays.push(Box::pin(async move {
-                            for outcome in outcomes {
-                                reporter.report(outcome).await;
-                            }
-                        }));
-                    }
-                    StartAdmission::Replay(_) | StartAdmission::Full | StartAdmission::Execute => {}
+                if matches!(admission, StartAdmission::Full)
+                    && let MacCallReply::StartScheduleRun(envelope) = &mut receipt {
+                    envelope.body.admission = StartScheduleRunAdmission::CapacityFull;
                 }
+                let reporter = Arc::new(Reporter {
+                    central: central.clone(), clock: driver.clock.clone(), target: this_mac.clone(),
+                    run_id: start.run_id.clone(), attempt: start.attempt,
+                });
+                // The claim is already persisted for Execute; dispatch even if the receipt
+                // frame drops so the claimed attempt is never stranded with empty outcomes.
+                let _ = incoming.answer.answer(receipt);
+                driver.dispatch(start, admission, reporter);
             }
         }
     }
 }
 
-fn lock(book: &Mutex<AttemptBook>) -> MutexGuard<'_, AttemptBook> {
-    book.lock().unwrap_or_else(PoisonError::into_inner)
+struct AttemptDriver {
+    executor: Arc<dyn ScheduleRunExecutionPort>,
+    clock: Arc<dyn RuntimeClock>,
+    attempt_store: Arc<dyn ScheduleAttemptStorePort>,
+    jobs: FuturesUnordered<ScheduleRunFuture<'static>>,
+    report_tasks: FuturesUnordered<ScheduleRunFuture<'static>>,
 }
 
-async fn execute_attempt(
+impl AttemptDriver {
+    fn new(
+        executor: Arc<dyn ScheduleRunExecutionPort>,
+        clock: Arc<dyn RuntimeClock>,
+        attempt_store: Arc<dyn ScheduleAttemptStorePort>,
+    ) -> Self {
+        Self {
+            executor,
+            clock,
+            attempt_store,
+            jobs: FuturesUnordered::new(),
+            report_tasks: FuturesUnordered::new(),
+        }
+    }
+
+    fn admit<'a>(
+        &'a self,
+        start: &'a StartScheduleRun,
+    ) -> futures_util::future::BoxFuture<'a, Result<StartAdmission, ScheduleAttemptStoreError>>
+    {
+        self.attempt_store.admit(
+            start,
+            self.jobs.len() < MAX_RUNNING_ATTEMPTS,
+            self.clock.utc_now(),
+        )
+    }
+
+    fn dispatch(
+        &self,
+        start: StartScheduleRun,
+        admission: StartAdmission,
+        reporter: Arc<dyn ScheduleRunReporter>,
+    ) {
+        match admission {
+            StartAdmission::Execute => {
+                let (pending, observed) = mpsc::channel(2);
+                let (outgoing, delivery) = mpsc::channel(2);
+                let (accepted, deadline) = watch::channel(None);
+                let timeout = Duration::from_secs(u64::from(start.run_timeout_seconds.seconds()));
+                let executor = self.executor.clone();
+                let store = self.attempt_store.clone();
+                let clock = self.clock.clone();
+                let execution = start.clone();
+                self.jobs.push(Box::pin(async move {
+                    observe_attempt(
+                        executor.as_ref(),
+                        execution,
+                        clock.as_ref(),
+                        pending,
+                        deadline,
+                    )
+                    .await;
+                }));
+                // Persistence and transport both outlive the observation. A slow RPC cannot
+                // block a later terminal outcome from being retained.
+                self.report_tasks.push(Box::pin(async move {
+                    tokio::join!(
+                        persist_outcomes(
+                            store.as_ref(),
+                            &start,
+                            observed,
+                            outgoing,
+                            accepted,
+                            timeout
+                        ),
+                        deliver_outcomes(reporter.as_ref(), delivery),
+                    );
+                }));
+            }
+            StartAdmission::Replay(outcomes) if !outcomes.is_empty() => {
+                self.report_tasks.push(Box::pin(async move {
+                    for outcome in outcomes {
+                        reporter.report(outcome).await;
+                    }
+                }))
+            }
+            StartAdmission::Replay(_) | StartAdmission::Full => {}
+        }
+    }
+}
+
+struct ObservedOutcome {
+    outcome: ScheduleRunOutcome,
+    at: ClockInstant,
+    utc: Timestamp,
+    persisted: oneshot::Sender<()>,
+}
+
+async fn observe_attempt(
     executor: &dyn ScheduleRunExecutionPort,
     start: StartScheduleRun,
-    outbound: &dyn ScheduleRunReporter,
     clock: &dyn RuntimeClock,
-    attempts: &Mutex<AttemptBook>,
+    pending: mpsc::Sender<ObservedOutcome>,
+    mut deadline: watch::Receiver<Option<ClockInstant>>,
 ) {
-    let (accepted, mut deadline) = watch::channel(None::<ClockInstant>);
-    let observer = ObservedReporter {
-        outbound,
-        clock,
-        attempts,
-        accepted,
-        run_id: start.run_id.clone(),
-        timeout: Duration::from_secs(u64::from(start.run_timeout_seconds.seconds())),
-    };
-    // Dropping this future releases only the observation. The Host's provider
-    // session owns the dispatched turn and continues without our observer.
+    let reporter = ObservedReporter { pending, clock };
+    // Dropping the observer releases the slot without cancelling the provider turn.
     tokio::select! {
         biased;
         () = async {
             let at = deadline.wait_for(Option::is_some).await.ok().and_then(|next| *next);
             if let Some(at) = at { clock.sleep_until(at).await; }
         } => {}
-        () = executor.execute(start, &observer) => {}
+        () = executor.execute(start, &reporter) => {}
     }
-    lock(attempts).finished(&observer.run_id, clock.monotonic_now());
 }
 
 struct ObservedReporter<'run> {
-    outbound: &'run dyn ScheduleRunReporter,
+    pending: mpsc::Sender<ObservedOutcome>,
     clock: &'run dyn RuntimeClock,
-    attempts: &'run Mutex<AttemptBook>,
-    accepted: watch::Sender<Option<ClockInstant>>,
-    run_id: ScheduleRunId,
-    timeout: Duration,
 }
 
 impl ScheduleRunReporter for ObservedReporter<'_> {
     fn report(&self, outcome: ScheduleRunOutcome) -> ScheduleRunFuture<'_> {
-        let now = self.clock.monotonic_now();
-        if !lock(self.attempts).remember(&self.run_id, &outcome, now) {
-            return Box::pin(std::future::ready(()));
+        Box::pin(async move {
+            let (persisted, ack) = oneshot::channel();
+            if self
+                .pending
+                .send(ObservedOutcome {
+                    outcome,
+                    at: self.clock.monotonic_now(),
+                    utc: self.clock.utc_now(),
+                    persisted,
+                })
+                .await
+                .is_ok()
+            {
+                let _ = ack.await;
+            }
+        })
+    }
+}
+
+async fn persist_outcomes(
+    store: &dyn ScheduleAttemptStorePort,
+    start: &StartScheduleRun,
+    mut observed: mpsc::Receiver<ObservedOutcome>,
+    outgoing: mpsc::Sender<ScheduleRunOutcome>,
+    accepted: watch::Sender<Option<ClockInstant>>,
+    timeout: Duration,
+) {
+    while let Some(report) = observed.recv().await {
+        let stored = store.record(start, &report.outcome, report.utc).await;
+        if matches!(report.outcome, ScheduleRunOutcome::TurnAccepted { .. })
+            && accepted.borrow().is_none()
+        {
+            // Acceptance still bounds local observation when storage is unavailable.
+            accepted.send_replace(Some(report.at.after(timeout)));
         }
-        if matches!(outcome, ScheduleRunOutcome::TurnAccepted { .. }) {
-            self.accepted.send_replace(Some(now.after(self.timeout)));
+        match stored {
+            Ok(ScheduleOutcomeWrite::Recorded) => {
+                let _ = outgoing.send(report.outcome).await;
+            }
+            Ok(ScheduleOutcomeWrite::Duplicate | ScheduleOutcomeWrite::StaleAttempt) => {}
+            Err(_) => {
+                tracing::warn!("could not persist schedule outcome");
+                let _ = outgoing.send(report.outcome).await;
+            }
         }
-        self.outbound.report(outcome)
+        let _ = report.persisted.send(());
+    }
+}
+
+async fn deliver_outcomes(
+    reporter: &dyn ScheduleRunReporter,
+    mut outcomes: mpsc::Receiver<ScheduleRunOutcome>,
+) {
+    while let Some(outcome) = outcomes.recv().await {
+        reporter.report(outcome).await;
     }
 }
 
@@ -155,6 +278,7 @@ async fn validate_start(
         let receipt = StartScheduleRunReceipt {
             run_id: start.run_id.clone(),
             attempt: start.attempt,
+            admission: StartScheduleRunAdmission::Accepted,
         };
         checked = Some(start);
         std::future::ready(receipt)

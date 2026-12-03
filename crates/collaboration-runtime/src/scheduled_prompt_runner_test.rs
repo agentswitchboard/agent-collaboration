@@ -1,0 +1,146 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+
+use super::*;
+use collaboration_contracts::{
+    HubFuture, HubSessionSummary, SessionEventAttachment, SkillViewAttachment,
+};
+use session_event_model::SessionState;
+use std::{path::PathBuf, sync::Mutex};
+
+struct FixtureBackend {
+    targets: Vec<SessionRef>,
+    loads: std::sync::atomic::AtomicUsize,
+}
+
+impl ScheduledSessionBackend for FixtureBackend {
+    fn candidates(&self, _: &SessionId) -> Vec<SessionRef> {
+        self.targets.clone()
+    }
+
+    fn snapshot(&self, _: &SessionRef) -> Option<SessionSnapshot> {
+        None
+    }
+
+    fn recorded<'call>(
+        &'call self,
+        _: &'call SessionRef,
+    ) -> BoxFuture<'call, Result<bool, ScheduledSessionReadFailed>> {
+        Box::pin(std::future::ready(Ok(true)))
+    }
+
+    fn load<'call>(&'call self, _: &'call SessionRef) -> BoxFuture<'call, ScheduledLoad> {
+        self.loads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(std::future::ready(ScheduledLoad::Unsupported))
+    }
+
+    fn submit<'call>(
+        &'call self,
+        _: &'call SessionRef,
+        _: ScheduledPrompt,
+    ) -> BoxFuture<'call, ScheduledSubmission> {
+        Box::pin(std::future::ready(ScheduledSubmission::Unsent))
+    }
+}
+
+struct NoHub;
+
+impl SessionEventHub for NoHub {
+    fn attach(&self, _: message_board::SessionRef) -> HubFuture<'_, SessionEventAttachment> {
+        Box::pin(std::future::ready(Err(SessionEventHubError::Unavailable)))
+    }
+
+    fn skill_view(
+        &self,
+        _: message_board::SessionRef,
+        _: PathBuf,
+    ) -> HubFuture<'_, SkillViewAttachment> {
+        Box::pin(std::future::ready(Err(SessionEventHubError::Unavailable)))
+    }
+
+    fn sessions(
+        &self,
+        _: message_board::SessionEndpointRef,
+    ) -> HubFuture<'_, Vec<HubSessionSummary>> {
+        Box::pin(std::future::ready(Err(SessionEventHubError::Unavailable)))
+    }
+
+    fn state(&self, _: message_board::SessionRef) -> HubFuture<'_, SessionState> {
+        Box::pin(std::future::ready(Err(SessionEventHubError::Unavailable)))
+    }
+}
+
+#[derive(Default)]
+struct Reports(Mutex<Vec<ScheduleRunOutcome>>);
+
+impl ScheduledPromptOutcomes for Reports {
+    fn report(&self, outcome: ScheduleRunOutcome) -> BoxFuture<'_, ()> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(outcome);
+        Box::pin(std::future::ready(()))
+    }
+}
+
+fn target(endpoint: &str) -> SessionRef {
+    serde_json::from_value(serde_json::json!({
+        "endpoint":{"serviceId":"019f0000-0000-7000-8000-000000000001","endpointId":endpoint},
+        "sessionId":"schedule-target"
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn two_recorded_owners_are_refused_and_an_unsupported_single_owner_is_gone() {
+    for candidates in [
+        vec![target("first-provider"), target("second-provider")],
+        vec![target("first-provider")],
+    ] {
+        let expect_loads = usize::from(candidates.len() == 1);
+        let backend = Arc::new(FixtureBackend {
+            targets: candidates,
+            loads: 0.into(),
+        });
+        let runner = ScheduledPromptRunner::new(
+            backend.clone(),
+            Arc::new(NoHub),
+            Arc::new(router_clock::ManualClock::new(
+                "2030-01-01T12:00:00Z".parse().unwrap(),
+            )),
+        );
+        let reports = Reports::default();
+        runner
+            .execute("schedule-target", "scheduled work", &reports)
+            .await;
+        assert_eq!(
+            backend.loads.load(std::sync::atomic::Ordering::Relaxed),
+            expect_loads
+        );
+        assert_eq!(
+            *reports.0.lock().unwrap(),
+            [ScheduleRunOutcome::StartFailed {
+                reason: StartFailureReason::SessionGone
+            }]
+        );
+    }
+}
+
+#[test]
+fn submission_that_may_have_crossed_the_provider_boundary_never_authorizes_a_retry() {
+    assert_eq!(
+        submission_evidence(ScheduledSubmission::Failed(ProviderOperationEffect::None)),
+        SubmissionEvidence::Unsent
+    );
+    assert_eq!(
+        submission_evidence(ScheduledSubmission::Failed(
+            ProviderOperationEffect::Unknown
+        )),
+        SubmissionEvidence::Ambiguous
+    );
+    assert_eq!(
+        submission_evidence(ScheduledSubmission::ProviderStarted),
+        SubmissionEvidence::Started
+    );
+}

@@ -90,7 +90,10 @@ fn receipt_from(
             json!({"organizationId": organization_id, "machineId": machine}),
         )
         .unwrap(),
-        body: serde_json::from_value(json!({"runId": run, "attempt": attempt})).unwrap(),
+        body: serde_json::from_value(
+            json!({"runId": run, "attempt": attempt, "admission":"accepted"}),
+        )
+        .unwrap(),
     }
 }
 
@@ -161,7 +164,8 @@ fn a_start_envelope_always_addresses_the_mac_that_holds_its_session() {
     assert_eq!(other_envelope.target, this_mac(OTHER_MACHINE));
     assert!(other_envelope.body.is_addressed_to(&other_envelope.target));
     let receipt: StartScheduleRunReceipt =
-        serde_json::from_value(json!({"runId": RUN, "attempt": 0})).unwrap();
+        serde_json::from_value(json!({"runId": RUN, "attempt": 0, "admission": "accepted"}))
+            .unwrap();
     let taken = ready(dispatch_start_schedule_run(
         &this_mac(MACHINE),
         envelope,
@@ -192,7 +196,8 @@ fn a_start_for_a_session_on_another_mac_never_reaches_the_handler() {
     wire_for_b["machineId"] = json!(OTHER_MACHINE);
     let for_b: StartScheduleRun = serde_json::from_value(wire_for_b).unwrap();
     let receipt: StartScheduleRunReceipt =
-        serde_json::from_value(json!({"runId": RUN, "attempt": 0})).unwrap();
+        serde_json::from_value(json!({"runId": RUN, "attempt": 0, "admission": "accepted"}))
+            .unwrap();
     let take = |start: StartScheduleRun, target: ScheduleRunTarget| {
         let handled = AtomicBool::new(false);
         let outcome = ready(dispatch_start_schedule_run(

@@ -17,7 +17,7 @@ use switchboard_central_link::{
 };
 use switchboard_link_lease::{DiscoverySource, EnrollmentLeaseSource, LinkSettingsSource};
 use switchboard_machine_core_store::{
-    InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalOutbox, MachineLocalStore,
+    InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalOutbox, MachineLocalStore, ScheduleAttemptStore,
 };
 use switchboard_machine_enrollment::{
     EnrollmentContext, EnrollmentId, EnrollmentKey, RefreshOwner, RefreshSource, SignInClient,
@@ -63,6 +63,8 @@ pub(crate) enum MessageUnitBuildError {
     Outbox,
     #[error("the custody inbox could not be opened")]
     Inbox,
+    #[error("the schedule attempt store could not be opened")]
+    ScheduleAttempts,
 }
 
 pub(crate) struct OwnedLinkTask {
@@ -180,6 +182,19 @@ impl MessageUnit {
                 return Err(MessageUnitBuildError::Inbox);
             }
         };
+        let schedule_executor = if let Some((executor, central)) = schedule_executor {
+            let store = match ScheduleAttemptStore::open(&database).await {
+                Ok(store) => store,
+                Err(_) => {
+                    let _ = inbox_store.close().await;
+                    let _ = outbox_store.close().await;
+                    return Err(MessageUnitBuildError::ScheduleAttempts);
+                }
+            };
+            Some((executor, central, Arc::new(tokio::sync::Mutex::new(store))))
+        } else {
+            None
+        };
         let handled = if schedule_executor.is_some() {
             HandledMacCalls::try_from(vec![MacCallKind::StartScheduleRun]).unwrap_or_default()
         } else {
@@ -246,13 +261,14 @@ impl MessageUnit {
         let driver = OwnedLinkTask::new(
             driver_stop,
             tokio::spawn(async move {
-                if let Some((executor, central)) = schedule_executor {
+                if let Some((executor, central, store)) = schedule_executor {
                     let execution = run_schedule_calls(
                         mac_calls,
                         target,
                         executor,
                         central,
                         clock,
+                        store,
                         schedule_shutdown,
                     );
                     let mut link_run = std::pin::pin!(link_run);

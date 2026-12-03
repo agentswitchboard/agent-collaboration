@@ -5,10 +5,12 @@
 use std::{future::Future, pin::Pin};
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunOutcome, StartScheduleRun};
 
+pub use crate::schedule_attempt_book::{ScheduleAttemptStorePort, StartAdmission};
+
 pub type ScheduleRunFuture<'run> = Pin<Box<dyn Future<Output = ()> + Send + 'run>>;
 
 pub trait ScheduleRunReporter: Send + Sync {
-    /// Reports in order. A report's retry budget bounds how long it can hold the executor.
+    /// Retains the outcome in order and hands it to the link's delivery task.
     fn report(&self, outcome: ScheduleRunOutcome) -> ScheduleRunFuture<'_>;
 }
 

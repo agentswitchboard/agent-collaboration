@@ -45,3 +45,8 @@ async fn workerd_schedule_running_turn_blocks_overlap() -> Result<()> {
 async fn workerd_schedule_lost_start_reply_recovers_same_attempt() -> Result<()> {
     super::run(async |fixture| lost_start_reply_reoffers_the_same_attempt(fixture).await).await
 }
+
+#[tokio::test]
+async fn workerd_schedule_full_capacity_retries_at_the_next_grid_mark() -> Result<()> {
+    super::run(async |fixture| capacity_refusal_retries_on_next_mark(fixture).await).await
+}

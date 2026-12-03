@@ -45,6 +45,14 @@ owner_millis AS (
     WHERE record_state = 'waiting'
     UNION ALL
     SELECT work_kind, subject_key, 1, occurrence_ms FROM s4b_owner_due_times
+    UNION ALL
+    SELECT 's4b_schedule_run', run_id, 1, retention_ms
+    FROM (SELECT run_id, unixepoch(substr(json_extract(state_json, '$.expiredAt'), 1, 19) || 'Z') * 1000
+        + CASE WHEN substr(json_extract(state_json, '$.expiredAt'), 20, 1) = '.'
+            THEN CAST(substr(json_extract(state_json, '$.expiredAt'), 21, 3) AS INTEGER) ELSE 0 END
+        + 5184000000 AS retention_ms
+          FROM automation_schedule_runs WHERE state = 'start_unconfirmed')
+    WHERE retention_ms BETWEEN -9223372036854 AND 9223372036854
 ),
 occurrences AS (
     SELECT kind, subject_key, uses_occurrence,

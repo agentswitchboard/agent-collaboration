@@ -1972,6 +1972,7 @@ dependencies = [
  "futures-util",
  "message-board",
  "nix",
+ "provider-session-machines",
  "router-clock",
  "runtime-primitives",
  "serde",
@@ -1988,6 +1989,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "workspace-model",
 ]
 
 [[package]]
@@ -6375,6 +6377,7 @@ dependencies = [
  "switchboard-machine-enrollment",
  "switchboard-machine-enrollment-store",
  "switchboard-message-custody",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tracing",

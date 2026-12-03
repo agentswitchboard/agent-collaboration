@@ -17,6 +17,10 @@ mod outbox_status;
 mod outbox_storage;
 mod outbox_store;
 mod outbox_views;
+mod schedule_attempt_store;
+pub use schedule_attempt_store::{
+    ScheduleAttemptClaim, ScheduleAttemptStore, ScheduleAttemptStoreError, ScheduleOutcomeWrite,
+};
 mod sender_outcome;
 mod store_scan;
 #[cfg(all(feature = "test-support", debug_assertions))]
