@@ -2,22 +2,25 @@
 //! retry is due, or the window of the wake offer its hand-off waits on has ended. The retry is
 //! handed off again under a fresh wake mail message, so an outcome for the earlier message can
 //! never settle it, and only while its wake still wants it: a wake past its end finishes on its
-//! time limit and a paused, cancelled or timed-out wake discards it. An offer Central expired
-//! leaves the hand-off's result lost (uncertain) even when the step after the expiry never ran.
+//! time limit; a paused, cancelled or timed-out wake, or a repeating wake past its end, discards
+//! it. At the window end the offer is expired in the same transaction when Central's own expiry
+//! has not run, and the hand-off's result is lost (uncertain).
 use super::S4aWakeService;
 use super::engine::{S4aDueResult, machine_fault};
-use super::handoff::HandoffPorts;
+use super::handoff::DeliveryPorts;
 use super::settlement::{WakeMailOutcome, WakeMailSettlement};
 use crate::s4a_delivery_machine::{
     DeliveryEvent, DeliveryState, WakeDelivery, WakeDeliveryMachine,
 };
 use crate::s4a_delivery_store_rows::DeliveryRecord;
+use crate::s4a_due_entries::delivery_due;
 use crate::s4a_wake_machine::{WakeEvent, WakeMachine};
-use crate::s4a_wake_model::{TrackedWake, mint};
+use crate::s4a_wake_model::{TrackedWake, WakeRepetition, mint};
 use crate::s4a_wake_repository::OfferWindow;
 use crate::s4a_wake_store_rows::WakeRecord;
 use central_engine_model::{Context, EngineTime, Machine, TransitionError};
 use central_storage::StoreFailure;
+use fleet_engine::apply_guarded_statements;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use serde_json::json;
@@ -25,7 +28,7 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
 };
-use workspace_ids::WakeId;
+use workspace_ids::{MessageId, WakeId};
 use workspace_model::automation_timing::{DeliveryId, FinishReason, WakeState};
 
 impl<Transaction: CentralTransaction> S4aWakeService<'_, Transaction>
@@ -47,7 +50,7 @@ where
         &mut self,
         delivery_id: &DeliveryId,
         occurrence: EngineTime,
-        ports: HandoffPorts<'_>,
+        ports: DeliveryPorts<'_>,
         context: &mut Context<'_>,
     ) -> Result<S4aDueResult, StoreFailure> {
         let Some(stored) = self.repository.delivery(delivery_id).await? else {
@@ -65,50 +68,82 @@ where
             return Err(corrupt("automation_wake_deliveries.wake_id"));
         };
         let prior = stored.decode(&wake.wake.definition.creator)?;
-        if context.now < occurrence {
-            return Ok(S4aDueResult::Stale);
+        let window = self.repository.offer_window(&prior.delivery).await?;
+        // A row that does not stand for the delivery as it is now, or that is not due yet, is
+        // re-published from the owner rows whatever time it named, and nothing else is written.
+        if delivery_due(&prior.delivery, window.map(OfferWindow::ends_at)) != Some(occurrence)
+            || context.now < occurrence
+        {
+            return self.repair_delivery_due(&prior, context.now).await;
         }
-        match prior.delivery.state {
-            DeliveryState::Dispatching { .. } => {
-                match self.repository.offer_window(&prior.delivery).await? {
-                    Some(OfferWindow::Expired(ends_at)) if ends_at == occurrence => {
-                        let message_id = prior.delivery.handoff.message_id.clone();
-                        if self
-                            .settle_wake_mail(&message_id, WakeMailOutcome::Expired, context)
-                            .await?
-                            == WakeMailSettlement::Advanced
-                        {
-                            return Ok(S4aDueResult::Applied {
-                                offered: None,
-                                fired: false,
-                            });
-                        }
-                    }
-                    Some(OfferWindow::Queued(ends_at)) if ends_at == occurrence => {
-                        return Ok(S4aDueResult::OfferAwaitingExpiry);
-                    }
-                    Some(OfferWindow::Queued(_) | OfferWindow::Expired(_)) | None => {}
-                }
-            }
-            DeliveryState::Retryable { next_retry_at, .. } if next_retry_at == occurrence => {
-                return self.retry(wake, prior, ports, context).await;
-            }
-            DeliveryState::Pending { .. }
-            | DeliveryState::Retryable { .. }
-            | DeliveryState::Accepted { .. }
-            | DeliveryState::Failed { .. }
-            | DeliveryState::Retired { .. }
-            | DeliveryState::Uncertain { .. }
-            | DeliveryState::Discarded { .. } => {}
-        }
-        // The row no longer stands for this delivery: its entry follows the owner again.
-        let current = match self.repository.delivery(delivery_id).await? {
-            Some(stored) => stored.decode(&wake.wake.definition.creator)?,
-            None => prior,
+        let expired = S4aDueResult::Applied {
+            offered: None,
+            fired: false,
         };
-        self.repository
-            .resync_delivery_due(&current, context.now)
-            .await?;
+        match (&prior.delivery.state, window) {
+            (DeliveryState::Dispatching { .. }, Some(OfferWindow::Queued(_))) => {
+                // Central's own expiry of the offer has not run: it runs here, in this
+                // transaction, so the delivery never waits on a step that may never come.
+                let message_id = prior.delivery.handoff.message_id.clone();
+                let statements = (ports.expire_offer)(&message_id, context.now)?;
+                apply_guarded_statements(self.repository.tx, statements).await?;
+                self.settle_expired(&message_id, &prior, expired, context)
+                    .await
+            }
+            (DeliveryState::Dispatching { .. }, Some(OfferWindow::Expired(_))) => {
+                let message_id = prior.delivery.handoff.message_id.clone();
+                self.settle_expired(&message_id, &prior, expired, context)
+                    .await
+            }
+            (DeliveryState::Retryable { .. }, _) => self.retry(wake, prior, ports, context).await,
+            (
+                DeliveryState::Pending { .. }
+                | DeliveryState::Dispatching { .. }
+                | DeliveryState::Accepted { .. }
+                | DeliveryState::Failed { .. }
+                | DeliveryState::Retired { .. }
+                | DeliveryState::Uncertain { .. }
+                | DeliveryState::Discarded { .. },
+                _,
+            ) => self.repair_delivery_due(&prior, context.now).await,
+        }
+    }
+
+    /// The delivery's expired offer settles it as a lost hand-off. Any other answer means the
+    /// delivery moved under this transaction, which only damaged rows can do.
+    async fn settle_expired(
+        &mut self,
+        message_id: &MessageId,
+        prior: &DeliveryRecord,
+        applied: S4aDueResult,
+        context: &mut Context<'_>,
+    ) -> Result<S4aDueResult, StoreFailure> {
+        match self
+            .settle_wake_mail(message_id, WakeMailOutcome::Expired, context)
+            .await?
+        {
+            WakeMailSettlement::Advanced => Ok(applied),
+            WakeMailSettlement::NoDelivery
+            | WakeMailSettlement::Unchanged
+            | WakeMailSettlement::Held => self.repair_delivery_due(prior, context.now).await,
+        }
+    }
+
+    /// The due row no longer stands for this delivery: its entry follows the owner again.
+    async fn repair_delivery_due(
+        &mut self,
+        prior: &DeliveryRecord,
+        now: EngineTime,
+    ) -> Result<S4aDueResult, StoreFailure> {
+        let current = match self
+            .repository
+            .delivery(&prior.delivery.delivery_id)
+            .await?
+        {
+            Some(stored) => stored.decode(&prior.delivery.creator)?,
+            None => prior.clone(),
+        };
+        self.repository.resync_delivery_due(&current, now).await?;
         Ok(S4aDueResult::Stale)
     }
 
@@ -117,13 +152,19 @@ where
         &mut self,
         wake: WakeRecord,
         prior: DeliveryRecord,
-        ports: HandoffPorts<'_>,
+        ports: DeliveryPorts<'_>,
         context: &mut Context<'_>,
     ) -> Result<S4aDueResult, StoreFailure> {
         check_handoff(&wake.wake, &prior.delivery)?;
         let ended = context.now >= wake.wake.definition.expires_at;
-        match (wake.wake.state, ended) {
-            (WakeState::Active | WakeState::Paused, true) => {
+        // A one-shot completes by firing its only occurrence, so its retry is still the one
+        // the wake wanted, even past its grace end. A repeating wake's lifetime bounds every
+        // delivery it made: past its end, its retry is discarded like a timed-out wake's.
+        const COMPLETED: WakeState = WakeState::Finished {
+            reason: FinishReason::Completed,
+        };
+        match (wake.wake.state, ended, wake.wake.definition.repetition()) {
+            (WakeState::Active | WakeState::Paused, true, _) => {
                 let wake = self.finish_on_time_limit(&wake, context).await?;
                 return self.discard_retry(&wake, &prior, context).await;
             }
@@ -134,14 +175,14 @@ where
                     reason: FinishReason::TimeLimit,
                 },
                 _,
-            ) => return self.discard_retry(&wake, &prior, context).await,
-            (WakeState::Active, false)
-            | (
-                WakeState::Finished {
-                    reason: FinishReason::Completed,
-                },
                 _,
-            ) => {}
+            )
+            | (COMPLETED, true, WakeRepetition::Repeating) => {
+                return self.discard_retry(&wake, &prior, context).await;
+            }
+            (WakeState::Active, false, _)
+            | (COMPLETED, false, _)
+            | (COMPLETED, true, WakeRepetition::OneShot) => {}
         }
         let mut pending = match WakeDeliveryMachine::transition(
             &prior.delivery,

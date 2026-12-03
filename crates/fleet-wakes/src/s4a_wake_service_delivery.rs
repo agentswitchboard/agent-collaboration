@@ -107,10 +107,11 @@ where
             Err(refusal) => return failed(refusal),
         };
         let reconciling = matches!(operation, WakeOperation::DeliveryReconcile { .. });
-        // An offer Central expired before the delivery heard of it makes the delivery
-        // uncertain here, so a reconcile never stays stuck behind a step that did not run.
+        // An offer Central expired before the delivery heard of it, or one the Router holds
+        // whose hand-over never came back, makes the delivery uncertain here, so a reconcile
+        // never stays stuck behind a step that did not run or an answer that never came.
         let (wake, prior) = if reconciling {
-            self.settle_expired_offer(wake, prior, context).await?
+            self.settle_unheard_offer(wake, prior, context).await?
         } else {
             (wake, prior)
         };

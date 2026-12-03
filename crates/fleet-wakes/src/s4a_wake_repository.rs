@@ -317,6 +317,7 @@ where
     ) -> Result<(), StoreFailure> {
         let before = prior.columns()?;
         let columns = next.columns()?;
+        let prior_due = self.delivery_due_now(&prior.delivery).await?;
         let updated = change_rows!(
             self.tx,
             "src/queries/s4a_update_delivery.sql",
@@ -334,7 +335,7 @@ where
         let window = self.offer_due(&next.delivery).await?;
         keep_delivery_due(
             self.tx,
-            Some(&prior.delivery),
+            Some(prior_due),
             &next.delivery,
             window,
             next.updated_at,

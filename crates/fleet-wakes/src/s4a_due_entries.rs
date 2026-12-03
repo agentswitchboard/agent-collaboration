@@ -80,11 +80,14 @@ pub(crate) fn delivery_due(
     }
 }
 
-/// Publish or remove `next`'s entry after a delivery write. `prior` is the delivery as it was
-/// read, or `None` for a new delivery; `next_offer_window` is `next`'s queued offer window.
+/// Publish or remove `next`'s entry after a delivery write. `prior_due` is when the delivery
+/// was due as it was read, by `delivery_due` with its offer window then, or `None` for a new
+/// delivery; `next_offer_window` is `next`'s unheard offer window. A write that leaves the due
+/// time where it was, such as a later tick folded into a delivery in flight, keeps the attempt
+/// history that time earned.
 pub(crate) async fn keep_delivery_due<T: CentralTransaction>(
     transaction: &mut T,
-    prior: Option<&WakeDelivery>,
+    prior_due: Option<Option<EngineTime>>,
     next: &WakeDelivery,
     next_offer_window: Option<EngineTime>,
     changed_at: EngineTime,
@@ -98,7 +101,7 @@ where
     keep_due(
         transaction,
         s4a_delivery_due_key(&next.delivery_id),
-        prior.map(WakeDeliveryMachine::next_due),
+        prior_due,
         delivery_due(next, next_offer_window),
         changed_at,
     )

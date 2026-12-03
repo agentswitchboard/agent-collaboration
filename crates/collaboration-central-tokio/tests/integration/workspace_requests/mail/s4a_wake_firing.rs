@@ -23,6 +23,9 @@ mod handoff_gates;
 #[path = "s4a_wake_firing/expiry_and_lifecycle.rs"]
 mod expiry_and_lifecycle;
 
+#[path = "s4a_wake_firing/custody_and_window_end.rs"]
+mod custody_and_window_end;
+
 const FIVE_MINUTES: i64 = 300_000;
 
 /// The fixture machine's live link to Central, as a welcomed socket registers it; dropping it

@@ -5,7 +5,7 @@
 //! same transaction, so it never stays armed.
 use super::S4aWakeService;
 use super::central_fault;
-use super::handoff::HandoffPorts;
+use super::handoff::DeliveryPorts;
 use crate::s4a_delivery_machine::WakeDelivery;
 use crate::s4a_delivery_store_rows::DeliveryRecord;
 use crate::s4a_wake_machine::{WakeEffect, WakeEvent, WakeMachine};
@@ -36,9 +36,6 @@ pub enum S4aDueResult {
         offered: Option<MailDeliveryReady>,
         fired: bool,
     },
-    /// A delivery's offer window ended but the offer is still queued: Central's expiry of it
-    /// has not run yet, so the delivery waits for that before it can be settled.
-    OfferAwaitingExpiry,
 }
 
 pub(super) fn machine_fault(error: TransitionError<WakeRefusal>, column: &str) -> StoreFailure {
@@ -72,7 +69,7 @@ where
         &mut self,
         wake_id: &WakeId,
         occurrence: EngineTime,
-        ports: HandoffPorts<'_>,
+        ports: DeliveryPorts<'_>,
         context: &mut Context<'_>,
     ) -> Result<S4aDueResult, StoreFailure> {
         let Some(prior) = self.repository.wake(wake_id).await? else {
@@ -81,10 +78,10 @@ where
                 .await?;
             return Ok(S4aDueResult::Stale);
         };
-        if context.now < occurrence {
-            return Ok(S4aDueResult::Stale);
-        }
-        if WakeMachine::next_due(&prior.wake) != Some(occurrence) {
+        // A row is read by its effective due time, which a damaged or stale entry can hold
+        // before its occurrence: whatever the time, a row that does not stand for the wake as
+        // it is now, or that is not due yet, is re-published from the wake.
+        if WakeMachine::next_due(&prior.wake) != Some(occurrence) || context.now < occurrence {
             return self.repair_wake_due(&prior.wake, context.now).await;
         }
         let event = if occurrence >= prior.wake.definition.expires_at {
@@ -205,6 +202,15 @@ where
             return Err(corrupt("automation_wakes.delivery_link_json"));
         };
         let delivery = stored.decode(&next.wake.definition.creator)?;
+        // The link must name a delivery this wake made for this very occurrence: a damaged
+        // link that points at another wake's delivery must never rewrite that neighbour.
+        let origin = &delivery.delivery.handoff.origin;
+        if origin.wake_id != next.wake.definition.wake_id
+            || origin.occurrence_id != after.occurrence_id
+            || delivery.delivery.delivery_id != after.delivery_id
+        {
+            return Err(corrupt("automation_wakes.delivery_link_json"));
+        }
         let covered = DeliveryRecord {
             covered_through_at: after.covered_through_at,
             updated_at: now.max(delivery.updated_at),

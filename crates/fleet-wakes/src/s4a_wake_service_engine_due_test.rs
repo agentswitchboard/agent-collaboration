@@ -1,9 +1,9 @@
-//! What stops a hand-off before its offer, a delivery's due row at its offer's window end, a
-//! retry its wake no longer wants, and due rows that no longer match their owner.
+//! What stops a hand-off before its offer, a retry its wake no longer wants, and due rows that
+//! no longer match their owner.
 use super::*;
 
 /// A wake for "target" with this timing and expiry, sent by "creator" at 10:00.
-async fn wake_with(
+pub(super) async fn wake_with(
     connection: &mut SqliteConnection,
     ids: &mut Ids,
     number: u16,
@@ -31,14 +31,14 @@ async fn wake_with(
     )
 }
 
-fn interval_until(end: i64) -> (serde_json::Value, serde_json::Value) {
+pub(super) fn interval_until(end: i64) -> (serde_json::Value, serde_json::Value) {
     (
         json!({"kind": "interval", "seconds": 300}),
         json!({"kind": "at", "at": at(end)}),
     )
 }
 
-async fn refuse(connection: &mut SqliteConnection, ids: &mut Ids, message: &MessageId) {
+pub(super) async fn refuse(connection: &mut SqliteConnection, ids: &mut Ids, message: &MessageId) {
     let refusal = WakeMailOutcome::Refused(MessageRefusal::CannotSteer);
     assert_eq!(
         settle(connection, ids, message, refusal, at(6)).await,
@@ -46,7 +46,10 @@ async fn refuse(connection: &mut SqliteConnection, ids: &mut Ids, message: &Mess
     );
 }
 
-async fn state_json(connection: &mut SqliteConnection, wake_id: &WakeId) -> serde_json::Value {
+pub(super) async fn state_json(
+    connection: &mut SqliteConnection,
+    wake_id: &WakeId,
+) -> serde_json::Value {
     let stored: String =
         sqlx::query_scalar("SELECT state_json FROM automation_wake_deliveries WHERE wake_id=?")
             .bind(wake_id.as_str())
@@ -203,47 +206,6 @@ async fn a_disconnected_router_is_retried_once_at_the_next_mark_then_retired_wit
         json!({"state": "retired", "attempt": 2, "reason": "machineNotConnected"})
     );
     assert_eq!(wake_offers(&mut connection, &wake_id).await, 0);
-    assert_eq!(
-        due(&mut connection, "s4a_wake_delivery", delivery.as_str()).await,
-        None
-    );
-}
-
-#[tokio::test]
-async fn at_its_offer_window_end_a_delivery_waits_for_the_expiry_then_becomes_uncertain() {
-    // Arrange: the offer's window ends at 10:05 the next day.
-    let mut ids = Ids(0);
-    let (mut connection, wake_id) = fired_store(&mut ids).await;
-    let message = offered(fire(&mut connection, &mut ids, &wake_id, at(5)).await);
-    let (delivery, ..) = delivery_row(&mut connection, &wake_id).await;
-    let window = at(5) + chrono::Duration::hours(24);
-
-    // Act: the window ends before Central's expiry ran; then the expiry runs, but the step
-    // after it does not (a crash between the two commits).
-    let waiting = handle(&mut connection, &mut ids, &delivery, window, connected)
-        .await
-        .unwrap();
-    let (_, still, ..) = delivery_row(&mut connection, &wake_id).await;
-    expire_offer(&mut connection, message.as_str()).await;
-    let due_after_expiry = due(&mut connection, "s4a_wake_delivery", delivery.as_str()).await;
-    let recovered = handle(&mut connection, &mut ids, &delivery, window, connected)
-        .await
-        .unwrap();
-
-    // Assert: the delivery waited, kept its due row through the gap, and its own due row
-    // settled it uncertain without any reconcile.
-    assert_eq!(waiting, S4aDueResult::OfferAwaitingExpiry);
-    assert_eq!(still, "dispatching");
-    assert_eq!(due_after_expiry, Some(ms(window)));
-    assert_eq!(
-        recovered,
-        S4aDueResult::Applied {
-            offered: None,
-            fired: false
-        }
-    );
-    let (_, state, ..) = delivery_row(&mut connection, &wake_id).await;
-    assert_eq!(state, "uncertain");
     assert_eq!(
         due(&mut connection, "s4a_wake_delivery", delivery.as_str()).await,
         None

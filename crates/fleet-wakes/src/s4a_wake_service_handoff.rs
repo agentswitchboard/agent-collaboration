@@ -19,7 +19,7 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
 };
-use workspace_ids::MachineId;
+use workspace_ids::{MachineId, MessageId};
 use workspace_model::central_mail::{MessageBody, MessageRecord};
 
 /// Plans the queued wake mail message for one hand-off: the mail owner's planner, passed in by
@@ -27,14 +27,20 @@ use workspace_model::central_mail::{MessageBody, MessageRecord};
 pub type PlanWakeOffer<'plan> =
     &'plan (dyn Fn(&MessageRecord) -> Result<Vec<GuardedStatement>, StoreFailure> + Sync);
 
+/// Plans the expiry, at the given time, of a queued wake mail message whose window has ended:
+/// the mail owner's planner, passed in by the composition that may use both owners.
+pub type ExpireWakeOffer<'plan> =
+    &'plan (dyn Fn(&MessageId, EngineTime) -> Result<Vec<GuardedStatement>, StoreFailure> + Sync);
+
 /// Whether the host holds a live link to a Router now.
 pub type MachineConnected<'probe> = &'probe (dyn Fn(&MachineId) -> bool + Sync);
 
-/// What a hand-off needs from outside the wake owner: the mail owner's offer planner, and the
-/// host's knowledge of which Routers are connected.
+/// What a delivery's engine work needs from outside the wake owner: the mail owner's offer
+/// and expiry planners, and the host's knowledge of which Routers are connected.
 #[derive(Clone, Copy)]
-pub struct HandoffPorts<'ports> {
+pub struct DeliveryPorts<'ports> {
     pub plan_offer: PlanWakeOffer<'ports>,
+    pub expire_offer: ExpireWakeOffer<'ports>,
     pub machine_connected: MachineConnected<'ports>,
 }
 
@@ -64,7 +70,7 @@ where
         &mut self,
         pending: &WakeDelivery,
         attempt: u32,
-        ports: HandoffPorts<'_>,
+        ports: DeliveryPorts<'_>,
         context: &mut Context<'_>,
     ) -> Result<HandedOff, StoreFailure> {
         let (delivery, request) = dispatch(pending, attempt, context)?;
@@ -92,7 +98,7 @@ where
     async fn refusal_before_offer(
         &mut self,
         request: &HandoffRequest,
-        ports: HandoffPorts<'_>,
+        ports: DeliveryPorts<'_>,
     ) -> Result<Option<HandoffOutcome>, StoreFailure> {
         let permanent = |reason| Some(HandoffOutcome::PermanentFailure { reason });
         let Some(live) = self.repository.live_session(&request.target).await? else {

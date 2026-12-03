@@ -79,8 +79,9 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
     }
 
     /// After Central expired the offer `message_key`, the delivery in flight under it becomes
-    /// uncertain. This step is idempotent; when it cannot run, a reconcile of the delivery
-    /// performs it before reading evidence, so the delivery never stays stuck.
+    /// uncertain. This step is idempotent; when it cannot run, the delivery's own due row at
+    /// the offer's window end settles it, and a reconcile of the delivery does so before
+    /// reading evidence, so the delivery never stays stuck.
     pub(super) async fn settle_expired_wake_offer(&self, message_key: &str) {
         let (Some(transactions), Ok(message_id), Ok(now)) = (
             self.s4a_wakes.as_ref(),

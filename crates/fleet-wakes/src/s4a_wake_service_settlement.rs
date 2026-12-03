@@ -95,6 +95,20 @@ where
             WakeMailOutcome::Refused(refusal) => refusal_outcome(refusal),
             WakeMailOutcome::Expired => HandoffOutcome::Uncertain,
         };
+        self.settle_attempt(&wake, &prior, attempt, outcome, context)
+            .await
+    }
+
+    /// Settles the delivery's attempt in flight with `outcome`, and shows its wake.
+    async fn settle_attempt(
+        &mut self,
+        wake: &WakeRecord,
+        prior: &DeliveryRecord,
+        attempt: u32,
+        outcome: HandoffOutcome,
+        context: &mut Context<'_>,
+    ) -> Result<WakeMailSettlement, StoreFailure> {
+        let message_id = prior.delivery.handoff.message_id.clone();
         let event = DeliveryEvent::Outcome { attempt, outcome };
         let delivery = match WakeDeliveryMachine::transition(&prior.delivery, event, context) {
             Ok((delivery, _)) => delivery,
@@ -112,9 +126,9 @@ where
             updated_at: context.now.max(prior.updated_at),
             ..prior.clone()
         };
-        self.repository.update_delivery(&prior, &next).await?;
+        self.repository.update_delivery(prior, &next).await?;
         self.record_delivery_change(
-            &wake,
+            wake,
             &next,
             "delivery_settled",
             json!({
@@ -128,33 +142,41 @@ where
         Ok(WakeMailSettlement::Advanced)
     }
 
-    /// Before a reconcile reads an in-flight delivery's evidence: when Central already expired
-    /// its offer but the delivery was never told (its settlement step did not run), the
-    /// hand-off's result is lost, and the delivery becomes uncertain first. Any other delivery
-    /// is returned as it is.
-    pub(super) async fn settle_expired_offer(
+    /// Before a reconcile reads an in-flight delivery's evidence: when the delivery's offer
+    /// can no longer tell it anything on its own, the hand-off's result is lost and the
+    /// delivery becomes uncertain first. That is an offer Central expired before the delivery
+    /// heard (its settlement step did not run), and an offer the Router took into custody
+    /// whose session hand-over never came back, which leaves the delivery nothing due. Any
+    /// other delivery is returned as it is.
+    pub(super) async fn settle_unheard_offer(
         &mut self,
         wake: WakeRecord,
         prior: DeliveryRecord,
         context: &mut Context<'_>,
     ) -> Result<(WakeRecord, DeliveryRecord), StoreFailure> {
-        if !matches!(prior.delivery.state, DeliveryState::Dispatching { .. }) {
+        let DeliveryState::Dispatching { attempt, .. } = prior.delivery.state else {
             return Ok((wake, prior));
-        }
+        };
         let message_id = prior.delivery.handoff.message_id.clone();
-        let expired = self
+        let lost = self
             .repository
             .mail_evidence(message_id.as_str())
             .await?
             .is_some_and(|mail| {
-                mail.state == "cancelled"
-                    && mail.failure_reason.as_deref() == Some(EXPIRED_24_HOURS)
+                matches!(
+                    (
+                        mail.state.as_str(),
+                        mail.failure_reason.as_deref(),
+                        mail.seen_completed_at.as_deref(),
+                    ),
+                    ("cancelled", Some(EXPIRED_24_HOURS), None) | ("delivered", None, None)
+                )
             });
-        if !expired {
+        if !lost {
             return Ok((wake, prior));
         }
         if self
-            .settle_wake_mail(&message_id, WakeMailOutcome::Expired, context)
+            .settle_attempt(&wake, &prior, attempt, HandoffOutcome::Uncertain, context)
             .await?
             != WakeMailSettlement::Advanced
         {
@@ -186,8 +208,9 @@ where
         self.record_change(wake, next, kind, context, payload).await
     }
 
-    /// Whether a delivery's current hand-off is still in flight under `message_id`: only then
-    /// may the Router's refusal of a message it already holds settle that hand-off.
+    /// Whether a delivery's current hand-off is still unsettled under `message_id`: in flight,
+    /// or uncertain after a reconcile found its custody lost. Only then may the Router's
+    /// refusal of a message it already holds be written, so a later reconcile can read it.
     pub async fn hand_off_in_flight(
         &mut self,
         message_id: &MessageId,
@@ -196,7 +219,10 @@ where
             .delivery_of_message(message_id)
             .await?
             .is_some_and(|(_, delivery)| {
-                matches!(delivery.delivery.state, DeliveryState::Dispatching { .. })
+                matches!(
+                    delivery.delivery.state,
+                    DeliveryState::Dispatching { .. } | DeliveryState::Uncertain { .. }
+                )
             }))
     }
 

@@ -49,7 +49,7 @@ mod handoff;
 mod settlement;
 
 pub use engine::S4aDueResult;
-pub use handoff::{HandoffPorts, MachineConnected, PlanWakeOffer};
+pub use handoff::{DeliveryPorts, ExpireWakeOffer, MachineConnected, PlanWakeOffer};
 pub use settlement::{WakeMailOutcome, WakeMailSettlement};
 
 /// Where a wake's first-fire wait stands now. A wait on a wake that is still active and has

@@ -2,7 +2,7 @@
 //! schema, with the engine due table read back after every step. The offer planner here
 //! writes the wake mail row the mail owner's planner would, so a settlement finds it.
 use super::*;
-use crate::s4a_wake_service::{HandoffPorts, S4aDueResult, WakeMailOutcome, WakeMailSettlement};
+use crate::s4a_wake_service::{DeliveryPorts, S4aDueResult, WakeMailOutcome, WakeMailSettlement};
 use central_engine_model::{AlarmInputs, DueBatchPolicy};
 use central_storage::{GuardedStatement, RowExpectation, SqlValue, Statement};
 use fleet_runtime_ports::stored_values::format_utc_millis;
@@ -12,6 +12,12 @@ use workspace_model::s4a_wake_wire::{DeliveryEvidence, WakeDeliveryState};
 
 #[path = "s4a_wake_service_engine_due_test.rs"]
 mod due_cases;
+
+#[path = "s4a_wake_service_engine_recovery_test.rs"]
+mod recovery_cases;
+
+#[path = "s4a_wake_service_engine_guard_test.rs"]
+mod guard_cases;
 
 /// The wake mail row and its 24-hour expiry entry, as the mail owner's planner writes them.
 pub(super) fn offer(message: &MessageRecord) -> Result<Vec<GuardedStatement>, StoreFailure> {
@@ -56,10 +62,11 @@ pub(super) fn disconnected(_: &MachineId) -> bool {
     false
 }
 
-/// The ports a hand-off sees: the stand-in planner and a Router link that is up or down.
-pub(super) fn ports(link: fn(&MachineId) -> bool) -> HandoffPorts<'static> {
-    HandoffPorts {
+/// The ports a delivery sees: the stand-in planners and a Router link that is up or down.
+pub(super) fn ports(link: fn(&MachineId) -> bool) -> DeliveryPorts<'static> {
+    DeliveryPorts {
         plan_offer: &offer,
+        expire_offer: &recovery_cases::expiry,
         machine_connected: if link(&MACHINE.parse().unwrap()) {
             &connected
         } else {
@@ -159,9 +166,7 @@ pub(super) fn offered(result: S4aDueResult) -> MessageId {
             offered: Some(ready),
             ..
         } => ready.message_id,
-        other @ (S4aDueResult::Stale
-        | S4aDueResult::OfferAwaitingExpiry
-        | S4aDueResult::Applied { offered: None, .. }) => {
+        other @ (S4aDueResult::Stale | S4aDueResult::Applied { offered: None, .. }) => {
             panic!("expected a queued offer, got {other:?}")
         }
     }

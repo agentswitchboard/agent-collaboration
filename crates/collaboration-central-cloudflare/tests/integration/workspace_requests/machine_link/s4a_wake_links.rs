@@ -333,6 +333,52 @@ async fn workerd_retries_a_held_unsteerable_s4a_wake_once_on_a_new_socket_then_r
 }
 
 #[tokio::test]
+async fn workerd_fails_a_held_s4a_wake_whose_session_no_router_owns_as_gone() -> Result<()> {
+    run(async |fixture| {
+        let (mut socket, session) = connected(fixture, 0x5d01).await?;
+        let (wake_id, due) = send_wake(fixture, &session, 0x5d02).await?;
+        alarm_at(fixture, due).await?;
+        let message = offered(&mut socket, &wake_id).await?;
+        let arrived_at = chrono::DateTime::from_timestamp(due, 0).ok_or("fixture UTC")?;
+        let held = receipt(
+            &mut socket,
+            &message,
+            ReceiptKind::Delivered { arrived_at },
+            0x5d03,
+        )
+        .await?;
+        let unknown = ReceiptKind::Refused {
+            reason: MessageRefusal::UnknownSession,
+        };
+        let refused = receipt(&mut socket, &message, unknown, 0x5d04).await?;
+
+        if (held, refused) != (ReceiptResult::Recorded, ReceiptResult::Recorded) {
+            return Err(format!("the receipts were answered {held:?} and {refused:?}").into());
+        }
+        let stored = fixture
+            .read(Statement {
+                sql: "SELECT d.state, d.attempt_count, json_extract(d.state_json,'$.reason'), m.state, m.failure_reason FROM automation_wake_deliveries d JOIN mail_messages m ON m.message_id=d.mail_message_id WHERE d.wake_id=?",
+                args: vec![SqlValue::Text(wake_id.to_string())],
+            })
+            .await?;
+        let text = |value: &str| SqlValue::Text(value.to_owned());
+        let failed = vec![
+            text("failed"),
+            SqlValue::Integer(0_i64.try_into()?),
+            text("sessionGone"),
+            text("failed"),
+            text("unknownSession"),
+        ];
+        if stored.rows != [failed] {
+            return Err(format!("a gone session must fail the delivery: {:?}", stored.rows).into());
+        }
+        socket.close(CloseCode::Normal, None).await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn workerd_leaves_an_unanswered_s4a_offer_uncertain_after_its_24_hour_window() -> Result<()> {
     run(async |fixture| {
         let (mut socket, session) = connected(fixture, 0x5c01).await?;

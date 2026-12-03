@@ -8,8 +8,10 @@
 //!   offer, and only while the host holds a live link to that Router.
 //! - A receipt that settles a wake mail message advances the delivery that handed it off in
 //!   the receipt's own transaction (see `s4a_wake_receipts`).
-//! - An offer Central expires advances its delivery right after the expiry commits; when that
-//!   step never runs, the delivery's own due row at the offer's window end does it.
+//! - An offer Central expires advances its delivery right after the expiry commits. When
+//!   Central's expiry of the offer has not run by the window end, the delivery's own due row
+//!   expires the offer through the mail owner's planner and settles the delivery, in one
+//!   transaction.
 use central_engine_model::{
     Context, EngineTime, FailureRecord, InstanceKey, ItemFailureClass, MachineKind,
 };
@@ -21,7 +23,7 @@ use fleet_engine::{
 };
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::IdSource;
-use fleet_wakes::{HandoffPorts, MachineConnected, S4aDueResult, S4aWakeService, WakeMailOutcome};
+use fleet_wakes::{DeliveryPorts, MachineConnected, S4aDueResult, S4aWakeService, WakeMailOutcome};
 use futures_util::future::BoxFuture;
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
@@ -241,8 +243,9 @@ impl S4aDueWork {
             now: self.now,
             ids: &mut ids,
         };
-        let ports = HandoffPorts {
+        let ports = DeliveryPorts {
             plan_offer: &fleet_mail::plan_queued_system_message,
+            expire_offer: &fleet_mail::plan_wake_offer_expiry,
             machine_connected,
         };
         let mut service = S4aWakeService::in_transaction(transaction);
@@ -275,14 +278,6 @@ impl S4aDueWork {
                     retired_recipient: None,
                 },
                 fired,
-            )),
-            // The offer's own expiry has not run: the delivery backs off under its own record
-            // until it has, and nothing was written.
-            Ok(S4aDueResult::OfferAwaitingExpiry) => Err(self.rejected(
-                previous,
-                ItemFailureClass::Refused {
-                    refusal: "wake offer awaiting its expiry".to_owned(),
-                },
             )),
             // A damaged wake or delivery fails only its own subject, after the rollback.
             Err(StoreFailure::Corrupt { reason }) => {

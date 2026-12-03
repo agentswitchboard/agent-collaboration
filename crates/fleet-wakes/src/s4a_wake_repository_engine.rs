@@ -6,7 +6,7 @@ use super::{WakeRepository, read_failure, require_one};
 use crate::s4a_delivery_machine::{DeliveryState, WakeDelivery};
 use crate::s4a_delivery_store_rows::{DeliveryRecord, StoredWakeDelivery};
 use crate::s4a_due_entries::{
-    keep_delivery_due, keep_wake_due, s4a_delivery_due_key, s4a_wake_due_key,
+    delivery_due, keep_delivery_due, keep_wake_due, s4a_delivery_due_key, s4a_wake_due_key,
 };
 use crate::s4a_store_values::time;
 use crate::s4a_wake_model::TrackedWake;
@@ -85,6 +85,7 @@ where
     ) -> Result<(), StoreFailure> {
         let before = prior.columns()?;
         let columns = next.columns()?;
+        let prior_due = self.delivery_due_now(&prior.delivery).await?;
         let updated = change_rows!(
             self.tx,
             "src/queries/s4a_redispatch_delivery.sql",
@@ -103,12 +104,22 @@ where
         let window = self.offer_due(&next.delivery).await?;
         keep_delivery_due(
             self.tx,
-            Some(&prior.delivery),
+            Some(prior_due),
             &next.delivery,
             window,
             next.updated_at,
         )
         .await
+    }
+
+    /// When `delivery` is due as its rows stand now: its retry, or its unheard offer's window
+    /// end. Read before a write, it is the due time the delivery's attempt history belongs to.
+    pub(crate) async fn delivery_due_now(
+        &mut self,
+        delivery: &WakeDelivery,
+    ) -> Result<Option<EngineTime>, StoreFailure> {
+        let window = self.offer_due(delivery).await?;
+        Ok(delivery_due(delivery, window))
     }
 
     /// The wake offer a delivery in flight waits on, while its outcome is unheard: nothing for
@@ -160,7 +171,7 @@ where
         let window = self.offer_due(&record.delivery).await?;
         keep_delivery_due(
             self.tx,
-            Some(&record.delivery),
+            Some(delivery_due(&record.delivery, window)),
             &record.delivery,
             window,
             now,
