@@ -301,7 +301,7 @@ impl StateMachine for DirectHandoffMachine {
     }
 }
 
-fn receipt_answer(result: ReceiptResult) -> HandoffReceiptState {
+pub(crate) fn receipt_answer(result: ReceiptResult) -> HandoffReceiptState {
     match result {
         ReceiptResult::Recorded => HandoffReceiptState::Recorded,
         ReceiptResult::AlreadySettled => HandoffReceiptState::Rejected {

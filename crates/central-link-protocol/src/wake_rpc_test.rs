@@ -1,49 +1,62 @@
-//! The wake RPCs refuse, at the link boundary, any reply that does not answer the request
-//! that was sent: another request's echo, an answer of another kind or for other identities,
-//! a list page outside its filters, another page or one beyond its limit, another wait's
-//! answer, or an error about another
-//! operation.
+//! The wake command RPC refuses, at the link boundary, any reply that does not answer the
+//! request that was sent: another request's echo, an answer of another kind or for other
+//! identities, a list page outside its filters, another page or one beyond its limit, or an
+//! error about another operation.
 use super::{
-    CheckedWakeReply, FirstFireExpectation, WaitWakeFirstFireRpc, WakeCommandRpc,
-    WakeReplyExpectation, WakeReplyMismatch,
+    CheckedWakeReply, WakeCommandRpc, WakeReplyExpectation, WakeReplyMismatch, WakeSessionCall,
 };
-use fleet_identity_protocol::OrganizationId;
+use fleet_identity_protocol::{OrganizationId, SessionSecret};
 use fleet_rpc::{CorrelatedDispatchError, CorrelatedRpc, Envelope, dispatch_correlated};
 use serde_json::{Value, json};
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
 use workspace_model::s4a_wake_wire::{
-    FirstFireAnswer, FirstFireReply, FirstFireResult, NextActionMismatch, WaitFirstFireRequest,
-    WakeCommand, WakeCommandReply, WakeErrorClass, WakeErrorCode, WakeErrorStage, WakeNextAction,
+    WakeCommandReply, WakeErrorClass, WakeErrorCode, WakeErrorStage, WakeNextAction, WakeOperation,
     WakeOperationError, WakeResult,
 };
 
-const ORGANIZATION: &str = "019f0000-0000-7000-8000-0000000000a1";
-const OPERATION: &str = "019f0000-0000-7000-8000-000000000001";
-const OTHER_OPERATION: &str = "019f0000-0000-7000-8000-000000000002";
-const WAKE: &str = "019f0000-0000-7000-8000-000000000003";
-const OTHER_WAKE: &str = "019f0000-0000-7000-8000-000000000004";
+pub(super) const ORGANIZATION: &str = "019f0000-0000-7000-8000-0000000000a1";
+pub(super) const OPERATION: &str = "019f0000-0000-7000-8000-000000000001";
+pub(super) const OTHER_OPERATION: &str = "019f0000-0000-7000-8000-000000000002";
+pub(super) const WAKE: &str = "019f0000-0000-7000-8000-000000000003";
+pub(super) const OTHER_WAKE: &str = "019f0000-0000-7000-8000-000000000004";
+pub(super) const SESSION: &str = "019f0000-0000-7000-8000-000000000005";
 const MACHINE: &str = "019f0000-0000-7000-8000-000000000006";
 
-fn organization() -> OrganizationId {
+/// A wake command as one of the Mac's sessions sends it.
+pub(super) type WakeCall = WakeSessionCall<SessionSecret, WakeOperation>;
+
+pub(super) fn organization() -> OrganizationId {
     serde_json::from_value(json!(ORGANIZATION)).unwrap()
+}
+
+pub(super) fn secret() -> SessionSecret {
+    SessionSecret::from_bytes(&[7; 32])
 }
 
 fn caller() -> Value {
     json!({"kind": "session", "session": {"machineId": MACHINE, "sessionId": "provider/one"}})
 }
 
-fn command(operation: Value) -> WakeCommand {
-    serde_json::from_value(json!({"caller": caller(), "operation": operation})).unwrap()
+pub(super) fn command(operation: Value) -> WakeCall {
+    WakeSessionCall {
+        session_id: SESSION.parse().unwrap(),
+        secret: secret(),
+        input: serde_json::from_value(operation).unwrap(),
+    }
 }
 
-fn cancel(operation_id: &str, wake_id: &str) -> Value {
+pub(super) fn cancel(operation_id: &str, wake_id: &str) -> Value {
     json!({"kind": "cancel", "operationId": operation_id, "wakeId": wake_id})
 }
 
-fn cancelled_reply(request: &WakeCommand, operation_id: &str, wake_id: &str) -> WakeCommandReply {
+pub(super) fn cancelled_reply(
+    request: &WakeCall,
+    operation_id: &str,
+    wake_id: &str,
+) -> WakeCommandReply {
     serde_json::from_value(json!({
-        "subject": request.operation.subject(),
+        "subject": request.input.subject(),
         "result": {"kind": "answered", "value": {
             "kind": "cancelled", "operationId": operation_id, "wakeId": wake_id,
             "deliveryOutcome": "handoffInFlight",
@@ -52,9 +65,13 @@ fn cancelled_reply(request: &WakeCommand, operation_id: &str, wake_id: &str) -> 
     .unwrap()
 }
 
+fn expect(request: &WakeCall) -> WakeReplyExpectation {
+    WakeReplyExpectation::from_operation(&request.input)
+}
+
 /// Drives a correlated dispatch whose route answers immediately.
 fn dispatch_wake(
-    request: WakeCommand,
+    request: WakeCall,
     reply: WakeCommandReply,
 ) -> Result<Envelope<OrganizationId, WakeCommandReply>, CorrelatedDispatchError<WakeReplyMismatch>>
 {
@@ -115,12 +132,12 @@ fn a_matching_wake_reply_crosses_the_link_and_mismatches_are_refused() {
     }}))
     .unwrap();
     assert_eq!(
-        WakeCommandRpc::check_reply(WakeReplyExpectation::from_command(&request), wrong_kind),
+        WakeCommandRpc::check_reply(expect(&request), wrong_kind),
         Err(WakeReplyMismatch::AnswerDoesNotFit)
     );
 
     let mut error = WakeOperationError::about(
-        &request.operation,
+        &request.input,
         WakeErrorCode::CentralUnavailable,
         WakeErrorStage::Link,
         WakeErrorClass::BrieflyUnavailable {},
@@ -130,13 +147,12 @@ fn a_matching_wake_reply_crosses_the_link_and_mismatches_are_refused() {
     let mut failed = own;
     failed.result = WakeResult::Failed(error.clone());
     let checked: CheckedWakeReply =
-        WakeCommandRpc::check_reply(WakeReplyExpectation::from_command(&request), failed.clone())
-            .unwrap();
+        WakeCommandRpc::check_reply(expect(&request), failed.clone()).unwrap();
     assert_eq!(checked.result(), &WakeResult::Failed(error.clone()));
     error.operation_id = Some(serde_json::from_value(json!(OTHER_OPERATION)).unwrap());
     failed.result = WakeResult::Failed(error);
     assert_eq!(
-        WakeCommandRpc::check_reply(WakeReplyExpectation::from_command(&request), failed),
+        WakeCommandRpc::check_reply(expect(&request), failed),
         Err(WakeReplyMismatch::ErrorConcernsOtherRequest)
     );
 }
@@ -147,7 +163,7 @@ fn a_finished_reply_is_taken_only_for_the_lifecycle_command_it_names() {
     let request = command(cancel(OPERATION, WAKE));
     let finished = |requested: &str| -> WakeCommandReply {
         serde_json::from_value(json!({
-            "subject": request.operation.subject(),
+            "subject": request.input.subject(),
             "result": {"kind": "answered", "value": {
                 "kind": "finished", "operationId": OPERATION, "requested": requested,
                 "wakeId": WAKE, "reason": "timeLimit",
@@ -159,14 +175,8 @@ fn a_finished_reply_is_taken_only_for_the_lifecycle_command_it_names() {
     };
 
     // Act
-    let own = WakeCommandRpc::check_reply(
-        WakeReplyExpectation::from_command(&request),
-        finished("cancel"),
-    );
-    let pause = WakeCommandRpc::check_reply(
-        WakeReplyExpectation::from_command(&request),
-        finished("pause"),
-    );
+    let own = WakeCommandRpc::check_reply(expect(&request), finished("cancel"));
+    let pause = WakeCommandRpc::check_reply(expect(&request), finished("pause"));
 
     // Assert
     assert_eq!(own.map(CheckedWakeReply::into_wire), Ok(finished("cancel")));
@@ -177,23 +187,21 @@ fn a_finished_reply_is_taken_only_for_the_lifecycle_command_it_names() {
 fn a_read_reply_must_answer_the_read_that_was_sent() {
     let request = command(json!({"kind": "list", "limit": 5}));
     let listed: WakeCommandReply = serde_json::from_value(json!({
-        "subject": request.operation.subject(),
+        "subject": request.input.subject(),
         "result": {"kind": "answered", "value": {
             "kind": "listed", "limit": 5, "afterWakeId": null, "wakes": [],
             "nextAfterWakeId": null,
         }},
     }))
     .unwrap();
-    let checked =
-        WakeCommandRpc::check_reply(WakeReplyExpectation::from_command(&request), listed.clone())
-            .unwrap();
+    let checked = WakeCommandRpc::check_reply(expect(&request), listed.clone()).unwrap();
     assert_eq!(WakeCommandRpc::into_wire(checked), listed);
 
     let show = command(json!({"kind": "show", "wakeId": WAKE}));
     let mut listed_for_show = listed;
-    listed_for_show.subject = show.operation.subject();
+    listed_for_show.subject = show.input.subject();
     assert_eq!(
-        WakeCommandRpc::check_reply(WakeReplyExpectation::from_command(&show), listed_for_show),
+        WakeCommandRpc::check_reply(expect(&show), listed_for_show),
         Err(WakeReplyMismatch::AnswerDoesNotFit)
     );
 }
@@ -223,19 +231,30 @@ fn listed_wake(wake_id: &str, target: &str) -> Value {
 
 /// A reply to `request` carrying a listed page with the page fields it echoes.
 fn listed_reply(
-    request: &WakeCommand,
+    request: &WakeCall,
     limit: u16,
     after_wake_id: Option<&str>,
     wakes: Vec<Value>,
 ) -> WakeCommandReply {
     serde_json::from_value(json!({
-        "subject": request.operation.subject(),
+        "subject": request.input.subject(),
         "result": {"kind": "answered", "value": {
             "kind": "listed", "limit": limit, "afterWakeId": after_wake_id, "wakes": wakes,
             "nextAfterWakeId": null,
         }},
     }))
     .unwrap()
+}
+
+/// `reply`'s listed page with its continuation replaced by `next`.
+fn continued_to(mut reply: WakeCommandReply, next: Option<&str>) -> WakeCommandReply {
+    let WakeResult::Answered(listed) = &mut reply.result else {
+        panic!("a listed page is an answer");
+    };
+    let mut wire = serde_json::to_value(&*listed).unwrap();
+    wire["nextAfterWakeId"] = json!(next);
+    *listed = serde_json::from_value(wire).unwrap();
+    reply
 }
 
 #[test]
@@ -278,14 +297,7 @@ fn a_list_page_whose_continuation_loops_or_rewinds_never_crosses_the_link() {
     let request = command(json!({"kind": "list", "limit": 2, "afterWakeId": WAKE}));
     let third = "019f0000-0000-7000-8000-000000000007";
     let page = |wakes: Vec<Value>, next: Option<&str>| {
-        let mut reply = listed_reply(&request, 2, Some(WAKE), wakes);
-        let WakeResult::Answered(listed) = &mut reply.result else {
-            panic!("a listed page is an answer");
-        };
-        let mut wire = serde_json::to_value(&*listed).unwrap();
-        wire["nextAfterWakeId"] = json!(next);
-        *listed = serde_json::from_value(wire).unwrap();
-        reply
+        continued_to(listed_reply(&request, 2, Some(WAKE), wakes), next)
     };
     let refused = Err(CorrelatedDispatchError::InvalidReply(
         WakeReplyMismatch::AnswerDoesNotFit,
@@ -334,132 +346,10 @@ fn a_list_page_for_another_session_never_crosses_the_link() {
 }
 
 #[test]
-fn wake_frames_validate_against_their_published_schemas() {
-    let request = command(cancel(OPERATION, WAKE));
-    let reply = cancelled_reply(&request, OPERATION, WAKE);
-    let request_schema = serde_json::to_value(schemars::schema_for!(
-        Envelope<OrganizationId, WakeCommand>
-    ))
-    .unwrap();
-    let reply_schema = serde_json::to_value(schemars::schema_for!(
-        Envelope<OrganizationId, WakeCommandReply>
-    ))
-    .unwrap();
-    let request_wire = serde_json::to_value(Envelope {
-        target: organization(),
-        body: request,
-    })
-    .unwrap();
-    let reply_wire = serde_json::to_value(Envelope {
-        target: organization(),
-        body: reply,
-    })
-    .unwrap();
-    let request_validator = jsonschema::validator_for(&request_schema).unwrap();
-    let reply_validator = jsonschema::validator_for(&reply_schema).unwrap();
-    assert!(request_validator.is_valid(&request_wire));
-    assert!(reply_validator.is_valid(&reply_wire));
-
-    let mut marked = request_wire;
-    marked["body"]["operation"]["markDelivered"] = json!(true);
-    assert!(!request_validator.is_valid(&marked));
-    assert!(serde_json::from_value::<Envelope<OrganizationId, WakeCommand>>(marked).is_err());
-}
-
-#[test]
-fn a_first_fire_reply_must_answer_the_wait_that_was_sent() {
-    let wait: WaitFirstFireRequest = serde_json::from_value(json!({
-        "caller": caller(), "waitId": OPERATION, "wakeId": WAKE, "timeoutSeconds": 1500,
-        "afterCursor": "after-1",
-    }))
-    .unwrap();
-    let context = || WaitWakeFirstFireRpc::reply_context(&wait);
-    let fired: FirstFireReply = serde_json::from_value(json!({
-        "waitId": OPERATION,
-        "wakeId": WAKE,
-        "afterCursor": "after-1",
-        "result": {"kind": "answered", "value": {
-            "kind": "fired",
-            "occurrenceId": OTHER_OPERATION,
-            "dueAt": "2030-01-01T00:05:00Z",
-            "firedAt": "2030-01-01T00:05:01Z",
-        }},
-    }))
-    .unwrap();
-    let checked = context().check(fired.clone()).unwrap();
-    assert!(matches!(
-        checked.result(),
-        FirstFireResult::Answered(FirstFireAnswer::Fired { .. })
-    ));
-    assert_eq!(WaitWakeFirstFireRpc::into_wire(checked), fired);
-
-    let mut other_wake = fired.clone();
-    other_wake.wake_id = serde_json::from_value(json!(OTHER_WAKE)).unwrap();
-    assert_eq!(
-        context().check(other_wake),
-        Err(WakeReplyMismatch::OtherRequest)
-    );
-    // Another wait on the same wake: its own wait id, or the cursor it continued from.
-    let mut other_wait = fired.clone();
-    other_wait.wait_id = serde_json::from_value(json!(OTHER_OPERATION)).unwrap();
-    assert_eq!(
-        context().check(other_wait),
-        Err(WakeReplyMismatch::OtherRequest)
-    );
-    for cursor in [json!("after-2"), json!(null)] {
-        let mut other_cursor = fired.clone();
-        other_cursor.after_cursor = serde_json::from_value(cursor).unwrap();
-        assert_eq!(
-            context().check(other_cursor),
-            Err(WakeReplyMismatch::OtherRequest)
-        );
-    }
-
-    let wake_id = wait.wake_id.clone();
-    let mut error = WakeOperationError::about_wait(
-        &wake_id,
-        WakeErrorCode::WaitLimitReached,
-        WakeErrorStage::Link,
-        WakeErrorClass::BrieflyUnavailable {},
-        WakeNextAction::RetryRequest,
-    )
-    .unwrap();
-    // A wait records no operation id, so it is never told to resend one.
-    assert_eq!(
-        WakeOperationError::about_wait(
-            &wake_id,
-            WakeErrorCode::WaitLimitReached,
-            WakeErrorStage::Link,
-            WakeErrorClass::BrieflyUnavailable {},
-            WakeNextAction::RetrySameOperation,
-        ),
-        Err(NextActionMismatch::NoOperationToRetry)
-    );
-    let mut failed = fired;
-    failed.result = FirstFireResult::Failed(error.clone());
-    assert!(context().check(failed.clone()).is_ok());
-    let mut unnamed = error.clone();
-    unnamed.wake_id = None;
-    let mut unnamed_reply = failed.clone();
-    unnamed_reply.result = FirstFireResult::Failed(unnamed);
-    assert_eq!(
-        context().check(unnamed_reply),
-        Err(WakeReplyMismatch::ErrorConcernsOtherRequest),
-        "an error that omits the waited-on wake is refused"
-    );
-    error.wake_id = Some(serde_json::from_value(json!(OTHER_WAKE)).unwrap());
-    failed.result = FirstFireResult::Failed(error);
-    assert_eq!(
-        FirstFireExpectation::check(context(), failed),
-        Err(WakeReplyMismatch::ErrorConcernsOtherRequest)
-    );
-}
-
-#[test]
 fn a_command_error_that_omits_the_wake_it_was_asked_about_is_refused() {
     let request = command(cancel(OPERATION, WAKE));
     let mut error = WakeOperationError::about(
-        &request.operation,
+        &request.input,
         WakeErrorCode::CentralUnavailable,
         WakeErrorStage::Link,
         WakeErrorClass::BrieflyUnavailable {},
@@ -468,11 +358,11 @@ fn a_command_error_that_omits_the_wake_it_was_asked_about_is_refused() {
     .unwrap();
     error.wake_id = None;
     let reply = WakeCommandReply {
-        subject: request.operation.subject(),
+        subject: request.input.subject(),
         result: WakeResult::Failed(error),
     };
     assert_eq!(
-        WakeCommandRpc::check_reply(WakeReplyExpectation::from_command(&request), reply),
+        WakeCommandRpc::check_reply(expect(&request), reply),
         Err(WakeReplyMismatch::ErrorConcernsOtherRequest)
     );
 }
@@ -483,14 +373,10 @@ fn an_empty_page_never_leads_back_to_an_earlier_cursor_across_the_link() {
     let request = command(json!({"kind": "list", "limit": 2, "afterWakeId": OTHER_WAKE}));
     let third = "019f0000-0000-7000-8000-000000000007";
     let empty_to = |next: &str| {
-        let mut reply = listed_reply(&request, 2, Some(OTHER_WAKE), vec![]);
-        let WakeResult::Answered(listed) = &mut reply.result else {
-            panic!("a listed page is an answer");
-        };
-        let mut wire = serde_json::to_value(&*listed).unwrap();
-        wire["nextAfterWakeId"] = json!(next);
-        *listed = serde_json::from_value(wire).unwrap();
-        reply
+        continued_to(
+            listed_reply(&request, 2, Some(OTHER_WAKE), vec![]),
+            Some(next),
+        )
     };
 
     // Act and assert: an empty page may lead on, never back (after WAKE led here).
@@ -504,14 +390,14 @@ fn an_empty_page_never_leads_back_to_an_earlier_cursor_across_the_link() {
 }
 
 /// A reply failing `request` with a passing outage whose next step is `next_action`.
-fn unavailable_reply(request: &WakeCommand, next_action: WakeNextAction) -> WakeCommandReply {
-    let allowed_step = if request.operation.is_write() {
+fn unavailable_reply(request: &WakeCall, next_action: WakeNextAction) -> WakeCommandReply {
+    let allowed_step = if request.input.is_write() {
         WakeNextAction::RetrySameOperation
     } else {
         WakeNextAction::RetryRequest
     };
     let mut error = WakeOperationError::about(
-        &request.operation,
+        &request.input,
         WakeErrorCode::CentralUnavailable,
         WakeErrorStage::Link,
         WakeErrorClass::BrieflyUnavailable {},
@@ -520,7 +406,7 @@ fn unavailable_reply(request: &WakeCommand, next_action: WakeNextAction) -> Wake
     .unwrap();
     error.next_action = next_action;
     WakeCommandReply {
-        subject: request.operation.subject(),
+        subject: request.input.subject(),
         result: WakeResult::Failed(error),
     }
 }
@@ -530,12 +416,9 @@ fn an_error_crosses_the_link_only_with_the_resend_its_request_can_take() {
     // Arrange: an operation lookup is a read that names the id it looks up; a cancel is a write.
     let lookup = command(json!({"kind": "operationShow", "operationId": OPERATION}));
     let write = command(cancel(OPERATION, WAKE));
-    let check = |request: &WakeCommand, next_action| {
-        WakeCommandRpc::check_reply(
-            WakeReplyExpectation::from_command(request),
-            unavailable_reply(request, next_action),
-        )
-        .map(|checked| checked.into_wire())
+    let check = |request: &WakeCall, next_action| {
+        WakeCommandRpc::check_reply(expect(request), unavailable_reply(request, next_action))
+            .map(|checked| checked.into_wire())
     };
     let refused = Err(WakeReplyMismatch::ErrorConcernsOtherRequest);
 

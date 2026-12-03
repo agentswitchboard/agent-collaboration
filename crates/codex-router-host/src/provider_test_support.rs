@@ -11,6 +11,7 @@ pub use crate::external_provider_runtime::acp_scripted_fixture::{
 };
 pub use crate::external_provider_supervisor::HeldResult;
 pub use crate::session_owner_preparation_fixture::{DeliveryAckControl, DeliveryAcknowledgement};
+pub use crate::wake_notice::render_wake_notice;
 
 use crate::external_provider_supervisor::FixtureOwnerDoorSlot;
 use crate::session_owner_door::SessionOwnerDoor;

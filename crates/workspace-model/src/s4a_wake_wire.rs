@@ -39,7 +39,7 @@ pub use wake_views::{
 pub use wake_wire_values::{
     DEFAULT_FIRST_FIRE_WAIT_SECONDS, DEFAULT_WAKE_PAGE_LIMIT, FirstFireCursor,
     FirstFireWaitSeconds, MAX_FIRST_FIRE_CURSOR_BYTES, MAX_FIRST_FIRE_WAIT_SECONDS,
-    MAX_WAKE_PAGE_LIMIT, WakePageLimit, WakeWireValueError,
+    MAX_WAKE_LIST_PAGE_BYTES, MAX_WAKE_PAGE_LIMIT, WakePageLimit, WakeWireValueError,
 };
 
 /// Every wake due time sits on a UTC mark this many seconds apart; off-grid is refused.

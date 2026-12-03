@@ -1,5 +1,5 @@
 //! Bind listeners, prepare service owners and start the Host runtime.
-use super::message_startup::{HostCustodyEvents, HostMessageStartup};
+use super::message_startup::{HostMessageInventory, HostMessageStartup, start_message_services};
 use super::{
     BackendPublication, BoundCollaborationApi, CancellationToken, CollaborationRuntime,
     CollaborationRuntimeInputs, EndpointId, EndpointRef, HostCollaborationInputs, JoinSet,
@@ -7,13 +7,6 @@ use super::{
     SchemaDigest, SocketAddr, create_private_socket_directory, io, load_installation_peer,
     load_service_identity, new_service_uuid,
 };
-use collaboration_service::collaboration_application::link_tool_operations::LinkToolOperations;
-use collaboration_service::collaboration_application::message_operations::MessageOperations;
-use std::sync::Arc;
-use switchboard_message_custody::recipient_sessions::{
-    CombinedRecipientSessionDirectory, RecipientSessionSources,
-};
-use switchboard_message_system::MessageSystemEvents;
 
 #[cfg(test)]
 pub(crate) type BeforeProviderRetention = Box<dyn FnOnce(&CollaborationRuntime) + Send>;
@@ -470,95 +463,26 @@ impl CollaborationRuntime {
                 router_proxy_endpoint,
             },
         )?;
-        let (message_system, message_tools, link_tools) = match message_roots {
-            Some(startup) => {
-                let antigravity_conversations_directory = antigravity_conversations_directory
-                    .map_or_else(
-                        crate::recipient_antigravity_inventory::default_antigravity_conversations_directory,
-                        Ok,
-                    )?;
-                let custody_events = Arc::new(HostCustodyEvents);
-                let recipient_directory = Arc::new(CombinedRecipientSessionDirectory::new(
-                    RecipientSessionSources {
-                        codex: Arc::new(
-                            crate::recipient_session_inventory::CodexSessionInventory::new(
-                                inputs.codex_home.clone(),
-                                unmaterialized_threads.clone(),
-                                publication.admission_gate(),
-                            ),
-                        ),
-                        managed_providers: Arc::new(
-                            crate::recipient_session_inventory::ManagedProviderSessionInventory::new(
-                                service_id.clone(),
-                                provider_store.clone(),
-                                external_provider_supervisor.clone(),
-                            )
-                            .map_err(io::Error::other)?,
-                        ),
-                        claude_terminal: Arc::new(
-                            crate::recipient_session_inventory::ClaudeTerminalSessionInventory::new(
-                                claude_code_sessions,
-                                worker_clock.clone(),
-                                custody_events.clone(),
-                            ),
-                        ),
-                        antigravity_cli: Arc::new(
-                            crate::recipient_session_inventory::AntigravityCliSessionInventory::new(
-                                antigravity_conversations_directory,
-                            ),
-                        ),
-                    },
-                ));
-                let events = MessageSystemEvents::new(custody_events);
-                let events = match external_provider_supervisor.clone() {
-                    Some(supervisor) => events.with_managed_notice(move |machine| {
-                        Arc::new(crate::ManagedAcpNoticeAdapter::new(
-                            supervisor.clone(),
-                            machine.clone(),
-                        ))
-                    }),
-                    None => events,
-                };
-                let key_custody = startup.session_key_custody();
-                let router_root = startup.router_root().to_owned();
-                let system = startup
-                    .start(worker_clock.clone(), recipient_directory.clone(), events)
-                    .await;
-                if let Some(supervisor) = &external_provider_supervisor {
-                    supervisor.require_central_start_authority(
-                        system.central_calls(),
-                        key_custody,
-                        &router_root,
-                    );
-                    supervisor
-                        .start_central_registration_reconciliation(system.status())
-                        .await;
-                }
-                let front = system.front();
-                let admission = super::message_startup::v0_message_admission(
-                    front.clone(),
-                    recipient_directory,
-                    worker_clock.clone(),
-                );
-                (
-                    Some(system),
-                    MessageOperations::new(
-                        admission.clone(),
-                        Arc::new(front.clone()),
-                        worker_clock.clone(),
-                    ),
-                    LinkToolOperations::new(admission, Arc::new(front), worker_clock.clone()),
-                )
-            }
-            None => (
-                None,
-                MessageOperations::default(),
-                LinkToolOperations::default(),
-            ),
-        };
+        let (message_system, message_tools, link_tools, wake_tools) = start_message_services(
+            message_roots,
+            worker_clock.clone(),
+            HostMessageInventory {
+                codex_home: inputs.codex_home.clone(),
+                unmaterialized_threads: unmaterialized_threads.clone(),
+                native_gate: publication.admission_gate(),
+                service_id: service_id.clone(),
+                machine_label: machine_identity.machine_label().clone(),
+                provider_store: provider_store.clone(),
+                provider_supervisor: external_provider_supervisor.clone(),
+                claude_code_sessions,
+                antigravity_conversations_directory,
+            },
+        )
+        .await?;
         let application = application
             .with_messages(message_tools)
-            .with_link_tools(link_tools);
+            .with_link_tools(link_tools)
+            .with_wakes(wake_tools);
         let shutdown = CancellationToken::new();
         let collaboration_api =
             collaboration_api.serve(&collaboration_mcp::CollaborationApiConfig {

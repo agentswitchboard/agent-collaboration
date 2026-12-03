@@ -40,9 +40,10 @@ pub enum SessionApplyFault {
 }
 
 /// These outcomes may leave a transaction successfully. Wire faults are projected afterwards.
+/// The reply is boxed: a link reply is far larger than a lapse.
 #[derive(Debug)]
 pub enum SessionApplySuccess {
-    Answered(CentralCallReply),
+    Answered(Box<CentralCallReply>),
     AuthorityLapsed(MachineLinkCloseCode),
 }
 
@@ -97,8 +98,9 @@ pub fn inject_registered_reply_fault(
     use fleet_identity_protocol::RegisterFleetSessionReply;
     use std::sync::atomic::Ordering;
     if matches!(&result,
-        Ok(SessionApplySuccess::Answered(CentralCallReply::RegisterFleetSession(envelope)))
-        if matches!(envelope.body, RegisterFleetSessionReply::Registered { .. })
+        Ok(SessionApplySuccess::Answered(reply))
+        if matches!(&**reply, CentralCallReply::RegisterFleetSession(envelope)
+            if matches!(envelope.body, RegisterFleetSessionReply::Registered { .. }))
     ) && armed.swap(false, Ordering::AcqRel)
     {
         return Err(SessionReplyMismatch::CreatorAnswerForOperator.into());

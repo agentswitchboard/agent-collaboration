@@ -151,6 +151,11 @@ impl CentralWorkPort {
         Self { context, link }
     }
 
+    pub(crate) fn is_connected(&self) -> bool {
+        self.context.borrow().lane.is_some()
+            && matches!(*self.link.borrow(), LinkStatus::Connected { .. })
+    }
+
     pub async fn call<Rpc: MacWorkRpc>(
         &self,
         target: Rpc::Target,

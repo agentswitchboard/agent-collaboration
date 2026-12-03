@@ -36,6 +36,7 @@ use crate::{
     offer_taker::{TakenEvent, run_offer_taker},
     receipt_delivery::{ReceiptFrame, ReceiptFrameOutcome},
     recipient_inbox::InboxCustodyError,
+    wake_handover::WakeHandoverRunner,
 };
 
 /// The task's result and diagnostic stream for the Host. It never changes a caller's status reply.
@@ -83,6 +84,12 @@ pub fn custody_task(
             worker_stopped.clone(),
         )
     });
+    let wake_handover = WakeHandoverRunner::new(
+        custody.wake_delivery_port.clone(),
+        custody.inbox.clone(),
+        custody.clock.clone(),
+        worker_stopped.clone(),
+    );
     let remote_tools = Arc::new(Mutex::new(JoinSet::new()));
     let worker_tools = remote_tools.clone();
     let stop_worker = stop.clone();
@@ -91,6 +98,7 @@ pub fn custody_task(
         let member = Box::pin(async move {
             let mut tools = worker_tools.lock().await;
             let handover_sink = sink.clone();
+            let wake_sink = sink.clone();
             let worker = run_custody(
                 custody,
                 receiver,
@@ -100,20 +108,24 @@ pub fn custody_task(
                 sink,
                 &mut tools,
             );
-            if let Some(handover) = handover {
-                let run_worker = async {
+            tokio::join!(
+                async {
                     worker.await;
                     stop_worker.request();
-                };
-                tokio::join!(
-                    run_worker,
-                    handover.run(|error| {
-                        handover_sink.record_event(CustodyTaskEvent::Failed(error.into()));
-                    })
-                );
-            } else {
-                worker.await;
-            }
+                },
+                async {
+                    if let Some(handover) = handover {
+                        handover
+                            .run(|error| {
+                                handover_sink.record_event(CustodyTaskEvent::Failed(error.into()));
+                            })
+                            .await;
+                    }
+                },
+                wake_handover.run(|error| {
+                    wake_sink.record_event(CustodyTaskEvent::Failed(error.into()));
+                }),
+            );
         });
         exit.run(member).await;
     });
@@ -513,10 +525,10 @@ async fn handle_tool(
         }
         CustodyCommand::ReadInbox {
             session,
-            limit,
+            read,
             reply,
         } => {
-            let _ = reply.send(custody.inbox.lock().await.read_inbox(&session, limit).await);
+            let _ = reply.send(custody.inbox.lock().await.read_inbox(&session, read).await);
         }
     }
 }

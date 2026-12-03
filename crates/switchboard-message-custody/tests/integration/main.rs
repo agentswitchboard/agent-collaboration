@@ -25,6 +25,8 @@ mod repeated_welcome;
 mod same_mac;
 mod sender_notice_recovery;
 mod wake_arrival;
+mod wake_handover;
+mod wake_receipt_fairness;
 mod worker_orphans;
 mod worker_turns;
 mod write_cutoff_faults;

@@ -7,6 +7,8 @@ license.workspace = true
 publish.workspace = true
 [lints]
 workspace = true
+[features]
+test-support = []
 [dependencies]
 regex-syntax = "0.8.11"
 router-clock.workspace = true

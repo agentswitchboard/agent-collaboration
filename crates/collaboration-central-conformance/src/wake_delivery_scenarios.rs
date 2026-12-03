@@ -369,7 +369,7 @@ async fn offered_wake(
     }
 }
 
-async fn settle(
+pub(crate) async fn settle(
     socket: &mut WebSocket,
     message_id: &MessageId,
     kind: ReceiptKind,

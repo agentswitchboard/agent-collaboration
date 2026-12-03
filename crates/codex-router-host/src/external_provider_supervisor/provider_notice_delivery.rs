@@ -1,5 +1,8 @@
 //! Resolves and submits claimed notices through the existing ACP delivery owner.
 
+#[path = "provider_wake_delivery.rs"]
+mod provider_wake_delivery;
+
 use super::{
     ConversationOperationFailureKind, ExternalProviderSupervisor, ProviderOperationEffect,
     provider_prompt_contents::ProviderPromptContentsRequest,
@@ -155,7 +158,7 @@ impl ManagedNoticeRun for OwnedManagedNotice {
             let take = NoticeWriterTake::new(notice, self.clock, self.snapshots);
             let accepted = self
                 .supervisor
-                .submit_owned_notice(request, self.run, take.clone())
+                .submit_on_observed_run(request, self.run, Some(take.clone()))
                 .await;
             if let Some(taken_at) = take.taken_at() {
                 return taken_notice_outcome(self.run.placement, &accepted, taken_at);

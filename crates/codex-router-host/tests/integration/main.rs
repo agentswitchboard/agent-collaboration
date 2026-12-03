@@ -18,6 +18,8 @@ mod host_replacement_failures;
 mod joined_board_stack;
 #[cfg(debug_assertions)]
 mod joined_provider_registration;
+#[cfg(debug_assertions)]
+mod joined_wake_stack;
 mod journal_failure_isolation;
 mod maintenance_authority;
 mod native_claude_catalogue;
