@@ -267,7 +267,7 @@ impl CentralObject {
             Ok(TypedCallResult::Refused { reason }) => self.send_central_call_result(
                 socket,
                 correlation_id,
-                TypedCallResult::Refused { reason },
+                Box::new(TypedCallResult::Refused { reason }),
             ),
             Err(_) => self.close_machine_link(socket, 1011, Some("central unavailable")),
         }
@@ -277,15 +277,15 @@ impl CentralObject {
         &self,
         socket: &WebSocket,
         correlation_id: CorrelationId,
-        result: TypedCallResult<central_link_protocol::CentralCallReply>,
+        result: Box<TypedCallResult<central_link_protocol::CentralCallReply>>,
     ) -> worker::Result<()> {
-        let lapsed = match &result {
+        let lapsed = match result.as_ref() {
             TypedCallResult::Refused { reason } => reason.authority_close(),
             TypedCallResult::Answered { .. } => None,
         };
         let frame = DataFrame::CentralCallReply {
             correlation_id,
-            result: Box::new(result),
+            result,
         };
         #[cfg(feature = "test-support")]
         let fail_send = lapsed.is_some() && self.controls.fail_typed_refusal_send.replace(false);

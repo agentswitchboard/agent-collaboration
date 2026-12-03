@@ -25,7 +25,7 @@ pub type MacCallResult<R> = Result<
 
 /// A correlated answer and any run binding authorized for the originating socket.
 pub struct DispatchedCentralCall {
-    pub result: TypedCallResult<CentralCallReply>,
+    pub result: Box<TypedCallResult<CentralCallReply>>,
     pub registered_run: Option<RouterRunId>,
     pub completion: Option<LinkCallCompletion>,
 }
@@ -38,7 +38,7 @@ pub enum TypedCentralCallDispatch {
 impl DispatchedCentralCall {
     fn refused(reason: LinkCallRefusal) -> Self {
         Self {
-            result: TypedCallResult::Refused { reason },
+            result: Box::new(TypedCallResult::Refused { reason }),
             registered_run: None,
             completion: None,
         }
@@ -413,7 +413,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .await;
         }
         Ok(TypedCentralCallDispatch::Reply(DispatchedCentralCall {
-            result,
+            result: Box::new(result),
             registered_run,
             completion,
         }))

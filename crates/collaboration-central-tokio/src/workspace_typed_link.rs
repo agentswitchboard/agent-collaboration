@@ -102,7 +102,7 @@ pub(super) async fn reply_to_fixture_probe(
                 socket,
                 writes,
                 correlation_id,
-                TypedCallResult::Refused { reason },
+                Box::new(TypedCallResult::Refused { reason }),
             )
             .await
         }
@@ -119,15 +119,15 @@ async fn send_central_call_result(
     socket: &mut WebSocket,
     writes: &LinkWrites<'_>,
     correlation_id: CorrelationId,
-    result: TypedCallResult<central_link_protocol::CentralCallReply>,
+    result: Box<TypedCallResult<central_link_protocol::CentralCallReply>>,
 ) -> bool {
-    let lapsed = match &result {
+    let lapsed = match result.as_ref() {
         TypedCallResult::Refused { reason } => reason.authority_close(),
         TypedCallResult::Answered { .. } => None,
     };
     let reply = LinkFrame::Data(DataFrame::CentralCallReply {
         correlation_id,
-        result: Box::new(result),
+        result,
     });
     if let Some(cause) = lapsed {
         writes
