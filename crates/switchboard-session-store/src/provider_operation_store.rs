@@ -2,7 +2,7 @@
 //!
 //! This store intentionally has no request, prompt, reply, diagnostic, or transcript input.
 
-use crate::provider_operation_record::ProviderOperationRecord;
+use crate::{ProviderOperationStoreError, provider_operation_record::ProviderOperationRecord};
 use collaboration_protocol::{
     ConversationBindingIdentity, OperationId, ProviderBindingIdentity, ProviderOperationEffect,
     ProviderOperationKind, ProviderOperationStage, ProviderPromptStopReason,
@@ -11,7 +11,6 @@ use collaboration_protocol::{
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::{
     Connection, Row, SqliteConnection,
-    migrate::MigrateError,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
 };
 use std::{collections::HashSet, num::NonZeroU32, path::Path, time::Duration};
@@ -95,26 +94,6 @@ const EXPECTED_COLUMNS: [&str; 14] = [
     "updated_at_ms",
     "terminal_stop_reason",
 ];
-
-#[derive(Debug, thiserror::Error)]
-pub enum ProviderOperationStoreError {
-    #[error("provider operation storage unavailable")]
-    Database(#[from] sqlx::Error),
-    #[error("provider operation migration failed")]
-    Migration(#[from] MigrateError),
-    #[error("provider operation storage maintenance failed")]
-    StorageMaintenance(#[from] sqlite_storage_maintenance::SqliteStorageMaintenanceError),
-    #[error("provider operation identity is invalid")]
-    InvalidIdentity,
-    #[error("provider operation record is invalid")]
-    InvalidRecord,
-    #[error("provider operation was not found")]
-    NotFound,
-    #[error("provider operation state does not permit this transition")]
-    TransitionConflict,
-    #[error("the agent session id is already recorded on this Mac")]
-    SessionIdCollision,
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProviderOperationAdmission {
