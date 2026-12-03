@@ -12,8 +12,7 @@ use switchboard_message_system::{
     WorkLinkEnrollment,
 };
 use switchboard_session_store::{
-    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationState,
-    ProviderSessionBinding, ProviderSessionEnding,
+    ProviderRegistrationCreator, ProviderRegistrationState, ProviderSessionEnding,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
