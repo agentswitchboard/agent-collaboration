@@ -13,6 +13,8 @@ use collaboration_protocol::{
 };
 use serde::Serialize;
 
+pub use managed_registration::ReadableProviderRegistration;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProviderSessionRecord {
     pub target: SessionRef,

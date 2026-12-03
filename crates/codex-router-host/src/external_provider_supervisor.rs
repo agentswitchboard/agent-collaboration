@@ -117,7 +117,7 @@ struct SupervisorInner {
     store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn router_clock::RuntimeClock>,
     central_start_admission:
-        std::sync::OnceLock<switchboard_session_registration::ProviderSessionRegistration>,
+        Arc<std::sync::OnceLock<switchboard_session_registration::ProviderSessionRegistration>>,
     central_registration_stop: CancellationToken,
     session_token_at_creation: Arc<dyn SessionTokenAtCreation>,
     live_operations: Arc<StdMutex<LiveOperations>>,
@@ -539,7 +539,7 @@ impl ExternalProviderSupervisor {
                 bindings: runtimes,
                 store,
                 clock,
-                central_start_admission: std::sync::OnceLock::new(),
+                central_start_admission: Arc::default(),
                 central_registration_stop: CancellationToken::new(),
                 session_token_at_creation,
                 live_operations,

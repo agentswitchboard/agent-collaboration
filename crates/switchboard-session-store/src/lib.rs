@@ -14,7 +14,9 @@ pub use provider_operation_store::{
     ProviderOperationAdmissionResult, ProviderOperationStore, StoredUncertainOperation,
     provider_operation_retention_cutoff_ms,
 };
-pub use provider_session_record::{ProviderSessionRecord, ProviderSessionResumeInputs};
+pub use provider_session_record::{
+    ProviderSessionRecord, ProviderSessionResumeInputs, ReadableProviderRegistration,
+};
 pub use provider_session_registration::{
     ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
     ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,

@@ -40,9 +40,11 @@ mod live_save_resolution;
 #[path = "provider_registration_recovery.rs"]
 mod recovery;
 mod registration_state;
+mod wake_session_proof;
 
 pub use registration_state::RegistrationFailure;
 use registration_state::{RegistrationAttempt, StartupReadCustody};
+pub use wake_session_proof::WakeSessionProof;
 
 #[derive(Clone)]
 pub struct ProviderSessionRegistration {

@@ -6,8 +6,15 @@ use super::{
     ProviderSessionBinding, ProviderSessionEnding, ProviderSessionRecord, SessionRef,
     StoredProviderRegistration, encode_json,
 };
-use collaboration_protocol::{EndpointId, EndpointRef, SessionId, UuidIdentity};
+use collaboration_protocol::{EndpointId, EndpointRef, ProviderKind, SessionId, UuidIdentity};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+#[derive(Eq, PartialEq)]
+pub struct ReadableProviderRegistration {
+    pub target: SessionRef,
+    pub attachment: ProviderRegistrationAttachment,
+    pub binding: ProviderSessionBinding,
+}
 
 impl ProviderOperationStore {
     #[cfg(any(test, feature = "test-support"))]
@@ -42,6 +49,62 @@ impl ProviderOperationStore {
     ) {
         self.registration_read_scope = Some(Box::new(current_enrollment));
     }
+
+    /// Find the exact registered binding admitted by this Host's read scope.
+    pub async fn readable_provider_registration(
+        &mut self,
+        session_id: &workspace_ids::SessionId,
+    ) -> Result<Option<ReadableProviderRegistration>, ProviderOperationStoreError> {
+        let Some(admits) = self.registration_read_scope.as_ref() else {
+            return Ok(None);
+        };
+        let agent_session_id = session_id.as_str();
+        let Some(row) = sqlx::query!(
+            "SELECT target_service_id,target_endpoint_id,target_session_id,
+                    registration_phase,registration_attachment_json,registration_launch_json,
+                    central_session_id,central_secret_sealed,central_settlement_json
+             FROM provider_session_records
+             WHERE target_session_id=? AND registration_phase IS NOT NULL",
+            agent_session_id,
+        )
+        .fetch_optional(&mut self.connection)
+        .await?
+        else {
+            return Ok(None);
+        };
+
+        if ProviderKind::from_canonical_endpoint_id(&row.target_endpoint_id).is_none() {
+            return Err(ProviderOperationStoreError::InvalidRecord);
+        }
+        let target = decode_provider_target(
+            row.target_service_id,
+            row.target_endpoint_id,
+            row.target_session_id,
+        )?;
+        let stored = StoredProviderRegistration {
+            registration_phase: row.registration_phase,
+            registration_attachment_json: row.registration_attachment_json,
+            registration_launch_json: row.registration_launch_json,
+            central_session_id: row.central_session_id,
+            central_secret_sealed: row.central_secret_sealed,
+            central_settlement_json: row.central_settlement_json,
+        };
+        let ProviderRegistrationState::Registered {
+            attachment,
+            binding,
+        } = stored.decode(&target)?
+        else {
+            return Ok(None);
+        };
+        Ok(
+            admits(&target, &attachment).then_some(ReadableProviderRegistration {
+                target,
+                attachment,
+                binding,
+            }),
+        )
+    }
+
     /// Find durable registrations that may still require work after a restart.
     pub async fn unsettled_provider_registrations(
         &mut self,
@@ -58,16 +121,11 @@ impl ProviderOperationStore {
         .await?;
         rows.into_iter()
             .map(|row| {
-                let invalid = |_| ProviderOperationStoreError::InvalidRecord;
-                let target = SessionRef {
-                    endpoint: EndpointRef {
-                        service_id: UuidIdentity::try_from(row.target_service_id)
-                            .map_err(invalid)?,
-                        endpoint_id: EndpointId::try_from(row.target_endpoint_id)
-                            .map_err(invalid)?,
-                    },
-                    session_id: SessionId::try_from(row.target_session_id).map_err(invalid)?,
-                };
+                let target = decode_provider_target(
+                    row.target_service_id,
+                    row.target_endpoint_id,
+                    row.target_session_id,
+                )?;
                 let state = StoredProviderRegistration {
                     registration_phase: row.registration_phase,
                     registration_attachment_json: row.registration_attachment_json,
@@ -182,6 +240,21 @@ impl ProviderOperationStore {
         reopened.close().await?;
         result
     }
+}
+
+fn decode_provider_target(
+    service_id: String,
+    endpoint_id: String,
+    session_id: String,
+) -> Result<SessionRef, ProviderOperationStoreError> {
+    let invalid = |_| ProviderOperationStoreError::InvalidRecord;
+    Ok(SessionRef {
+        endpoint: EndpointRef {
+            service_id: UuidIdentity::try_from(service_id).map_err(invalid)?,
+            endpoint_id: EndpointId::try_from(endpoint_id).map_err(invalid)?,
+        },
+        session_id: SessionId::try_from(session_id).map_err(invalid)?,
+    })
 }
 
 async fn read_registration_state(
