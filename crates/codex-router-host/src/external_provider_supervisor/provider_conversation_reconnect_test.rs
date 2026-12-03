@@ -28,6 +28,10 @@ use switchboard_session_store::{ProviderRegistrationState, ProviderSessionEnding
 
 use crate::provider_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
 
+use super::super::permission_fixture::{
+    assert_fixture_healthy, assert_no_retained_permission, assert_provisional_permission_refused,
+    provisional_permission_provider, reject_fixture_mismatch,
+};
 use super::{HostConversationFixture, fixture_session_key_custody};
 
 #[path = "provider_conversation_wire_tap_test.rs"]
@@ -263,11 +267,15 @@ async fn provisionally_launched_start_sends_one_initial_on_replacement_after_bef
             None,
         )
         .await;
-    let host = HostConversationFixture::start(
-        enrolled.root(),
+    let host_root = tempfile::tempdir().unwrap();
+    let release_permission =
+        tokio::net::UnixListener::bind(host_root.path().join("ask.sock")).unwrap();
+    let host = HostConversationFixture::start_with_launch(
+        host_root.path(),
         &mac.system,
         clock.clone(),
         fixture_session_key_custody(enrolled.root()),
+        provisional_permission_provider(host_root.path()),
     )
     .await;
     let port = mac.system.central_calls();
@@ -279,7 +287,7 @@ async fn provisionally_launched_start_sends_one_initial_on_replacement_after_bef
         .get()
         .unwrap()
         .hold_before_initial_register_for_test();
-    let operation_id = start_admitted_fixture(&host, enrolled.root()).await;
+    let operation_id = start_admitted_fixture(&host, host_root.path()).await;
     let result = host.supervisor.wait(ConversationOperationWaitRequest {
         operation_id: operation_id.clone(),
         timeout_seconds: PositiveSeconds::try_from(30).unwrap(),
@@ -289,6 +297,7 @@ async fn provisionally_launched_start_sends_one_initial_on_replacement_after_bef
         biased;
         paused = launched => paused.unwrap(),
         early = &mut result => panic!("start settled before Launched was committed: {early:?}"),
+        () = reject_fixture_mismatch(host_root.path()) => unreachable!("fixture mismatch panics"),
     }
     let target = SessionRef {
         endpoint: host.binding.endpoint.clone(),
@@ -337,6 +346,18 @@ async fn provisionally_launched_start_sends_one_initial_on_replacement_after_bef
     clock
         .not_due_check_now(clock.monotonic_now().after(retry_backoff))
         .await;
+    let runtime =
+        crate::provider_test_support::fixture_runtime_for(&host.supervisor, &target.endpoint)
+            .expect("the accepted provider remains connected while Central's carrier is down");
+    assert_provisional_permission_refused(host_root.path(), &release_permission, &runtime).await;
+    assert!(port.registered_link().is_err());
+    assert_launched_and_hidden(&host, &target).await;
+    assert_no_retained_permission(
+        &std::fs::read(host_root.path().join("provider.sqlite")).unwrap(),
+    );
+    assert_no_retained_permission(
+        &std::fs::read(host_root.path().join("provider.sqlite-wal")).unwrap(),
+    );
     clock.advance(retry_backoff).unwrap();
     tokio::select! {
         biased;
@@ -346,10 +367,13 @@ async fn provisionally_launched_start_sends_one_initial_on_replacement_after_bef
     let settlement = result.await.unwrap();
     assert_eq!(settlement.operation.stage, ProviderOperationStage::Terminal);
     assert!(
-        matches!(settlement.output, ConversationOperationWaitOutput::Available {
+        matches!(&settlement.output, ConversationOperationWaitOutput::Available {
         settlement: ConversationOperationSettlement::Created { target: published, .. },
-    } if published == target)
+    } if published == &target)
     );
+    assert_no_retained_permission(&serde_json::to_vec(&settlement).unwrap());
+    assert_eq!(runtime.permission_observation().request_count, 0);
+    assert_eq!(runtime.active_approval_count(), 0);
     let replacement = port.registered_link().unwrap();
     assert_ne!(replacement, original_link);
     assert_eq!(replacement.enrollment(), original_link.enrollment());
@@ -393,13 +417,16 @@ async fn provisionally_launched_start_sends_one_initial_on_replacement_after_bef
         ),
         (1, 1, 1, 0)
     );
-    let receipt: ScriptedProviderReceipt =
-        serde_json::from_slice(&std::fs::read(enrolled.root().join("provider.json")).unwrap())
-            .unwrap();
-    let [started] = receipt.sessions.as_slice() else {
-        panic!("the fixture must start exactly one session")
-    };
-    assert_eq!(started.session_id, String::from(target.session_id));
+    assert_fixture_healthy(host_root.path());
+    let creation_receipt =
+        std::fs::read_to_string(host_root.path().join("provider-creation.jsonl")).unwrap();
+    let mut requests = creation_receipt.lines();
+    let started: serde_json::Value = serde_json::from_str(requests.next().unwrap()).unwrap();
+    assert_eq!(started["method"], "session/new");
+    assert!(
+        requests.next().is_none(),
+        "the fixture must see exactly one session/new"
+    );
     central.close().await.unwrap();
 }
 

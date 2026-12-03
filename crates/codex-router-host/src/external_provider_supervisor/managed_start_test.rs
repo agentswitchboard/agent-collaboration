@@ -36,13 +36,10 @@ use super::tests::{
 };
 use crate::provider_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
 
-use permission_fixture::{
-    PROVISIONAL_PERMISSION_TITLE, assert_fixture_healthy, provisional_permission_provider,
-    reject_fixture_mismatch,
+use super::permission_fixture::{
+    assert_fixture_healthy, assert_no_retained_permission, assert_provisional_permission_refused,
+    provisional_permission_provider, reject_fixture_mismatch,
 };
-
-#[path = "managed_start_permission_fixture.rs"]
-mod permission_fixture;
 
 #[tokio::test]
 async fn admitted_start_is_provisional_until_central_answer_and_close_keeps_registration() {
@@ -186,19 +183,7 @@ async fn admitted_start_is_provisional_until_central_answer_and_close_keeps_regi
     let runtime =
         crate::provider_test_support::fixture_runtime_for(&host.supervisor, &target.endpoint)
             .expect("live ACP client");
-    let (permission_fixture, _) = release_permission.accept().await.unwrap();
-    drop(permission_fixture);
-    while !host_root.path().join("permission-cancelled").exists() {
-        assert_fixture_healthy(host_root.path());
-        tokio::task::yield_now().await;
-    }
-    let permission = runtime.permission_observation();
-    assert_eq!(
-        permission.request_count, 0,
-        "the refusal bypasses approval dispatch"
-    );
-    assert_eq!(permission.last_outcome, None);
-    assert_eq!(runtime.active_approval_count(), 0);
+    assert_provisional_permission_refused(host_root.path(), &release_permission, &runtime).await;
     assert!(matches!(
         host.store
             .lock()
@@ -301,12 +286,7 @@ async fn admitted_start_is_provisional_until_central_answer_and_close_keeps_regi
                 .windows(plaintext.len())
                 .any(|window| window == plaintext)
         );
-        assert!(
-            !bytes
-                .windows(PROVISIONAL_PERMISSION_TITLE.len())
-                .any(|window| window == PROVISIONAL_PERMISSION_TITLE.as_bytes()),
-            "the provisional approval offer must not be retained"
-        );
+        assert_no_retained_permission(&bytes);
     }
 
     let close_id = OperationId::generate();

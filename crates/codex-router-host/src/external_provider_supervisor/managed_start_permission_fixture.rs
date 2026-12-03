@@ -22,7 +22,12 @@ pub(super) fn provisional_permission_provider(
             json!({"protocolVersion":1,"agentCapabilities":{},
             "agentInfo":{"name":"provisional-permission-fixture","version":"1"}}),
         )
-        .expect_request("start", "session/new", json!({}))
+        .expect_recorded_request(
+            "start",
+            "session/new",
+            json!({}),
+            &root.join("provider-creation.jsonl"),
+        )
         .send(provisional_permission_request(
             "permission-before-id",
             "pending",
@@ -51,7 +56,7 @@ pub(super) fn provisional_permission_provider(
             "sessionId":"fixture-session-1","configId":"mode","value":"plan"}),
         )
         .respond("mode", config)
-        .expect_request(
+        .expect_terminal_request(
             "prompt",
             "session/prompt",
             json!({"sessionId":"fixture-session-1"}),
@@ -89,4 +94,33 @@ pub(super) async fn reject_fixture_mismatch(root: &std::path::Path) {
         assert_fixture_healthy(root);
         tokio::task::yield_now().await;
     }
+}
+
+pub(super) async fn assert_provisional_permission_refused(
+    root: &std::path::Path,
+    release_permission: &tokio::net::UnixListener,
+    runtime: &crate::ExternalProviderRuntime,
+) {
+    let (fixture, _) = release_permission.accept().await.unwrap();
+    drop(fixture);
+    while !root.join("permission-cancelled").exists() {
+        assert_fixture_healthy(root);
+        tokio::task::yield_now().await;
+    }
+    let permission = runtime.permission_observation();
+    assert_eq!(
+        permission.request_count, 0,
+        "the refusal bypasses approval dispatch"
+    );
+    assert_eq!(permission.last_outcome, None);
+    assert_eq!(runtime.active_approval_count(), 0);
+}
+
+pub(super) fn assert_no_retained_permission(bytes: &[u8]) {
+    assert!(
+        !bytes
+            .windows(PROVISIONAL_PERMISSION_TITLE.len())
+            .any(|window| window == PROVISIONAL_PERMISSION_TITLE.as_bytes()),
+        "the provisional approval offer must not be retained"
+    );
 }

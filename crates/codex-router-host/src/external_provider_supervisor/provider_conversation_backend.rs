@@ -529,6 +529,10 @@ mod tests;
 mod managed_start_tests;
 
 #[cfg(test)]
+#[path = "managed_start_permission_fixture.rs"]
+mod permission_fixture;
+
+#[cfg(test)]
 #[path = "managed_workspace_test.rs"]
 mod managed_workspace_tests;
 
