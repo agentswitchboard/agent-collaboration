@@ -278,6 +278,87 @@ async fn an_offer_body_that_is_not_json_fails_only_its_delivery_and_the_batch_go
 }
 
 #[tokio::test]
+async fn a_timer_wake_receipt_with_an_unreadable_body_applies_and_the_next_receipt_still_does() {
+    // Arrange: a timer wake and an S4a wake fire at the same mark for one live, connected
+    // target; the timer wake's message body is then damaged to text that is not JSON.
+    use workspace_model::central_mail::{
+        CentralMailAnswer, CentralMailOperation, CentralMailRequest, CentralMailResult,
+    };
+    let fixture = Fixture::new().await;
+    let central = runtime(&fixture).await;
+    let _link = connect(&fixture).await;
+    let target = session(&fixture.caller);
+    register_live(&central, &target, 1).await;
+    let due = due_mark(fixture.clock.utc_now());
+    let caller = fixture.fresh_caller(&fixture.caller).await;
+    let timer = fixture
+        .host
+        .request_central(
+            &caller,
+            CentralMailRequest {
+                request_id: id(9601),
+                operation: CentralMailOperation::SetWake {
+                    target: target.clone(),
+                    due_at: due,
+                    text: "timer wake".to_owned().try_into().unwrap(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            timer,
+            CentralMailResult::Done(CentralMailAnswer::WakeSet { .. })
+        ),
+        "{timer:?}"
+    );
+    let wake_id = send_once(&central, &target, 96, due).await;
+    fixture.set_utc(due).await;
+    central.after_event().await.unwrap();
+    let (delivery_id, _, _, s4a_offer) = delivery(&central, &wake_id).await;
+    let timer_rows = rows(
+        &central,
+        "SELECT message_id FROM mail_messages WHERE message_kind='wake' AND message_id<>?",
+        vec![text(&s4a_offer)],
+    )
+    .await;
+    let [timer_row] = timer_rows.as_slice() else {
+        panic!("expected one timer wake message, got {timer_rows:?}");
+    };
+    let timer_offer: MessageId = string(&timer_row[0]).parse().unwrap();
+    raw(
+        &central,
+        "UPDATE mail_messages SET body='{not json' WHERE message_id=?",
+        vec![text(&timer_offer)],
+    )
+    .await;
+    let custody = ReceiptKind::Delivered { arrived_at: due };
+
+    // Act: the Router takes both into its inbox, the damaged timer wake first.
+    let timer_custody = receipt(&fixture, &central, &timer_offer, custody.clone()).await;
+    let s4a_custody = receipt(&fixture, &central, &s4a_offer, custody).await;
+
+    // Assert: no S4a delivery claims the timer wake's message, so its body is never read and
+    // its receipt applies; the S4a receipt after it is held as usual.
+    assert_eq!(
+        (timer_custody, s4a_custody),
+        (
+            MailReceiptSettlement::Applied,
+            MailReceiptSettlement::Applied
+        )
+    );
+    assert_eq!(
+        mail_state(&central, &timer_offer).await,
+        [vec![text("wake"), text("delivered"), SqlValue::Null]]
+    );
+    let (_, state, ..) = delivery(&central, &wake_id).await;
+    assert_eq!(state, "dispatching");
+    assert!(delivery_due(&central, &delivery_id).await.is_empty());
+    fixture.host.close().await;
+}
+
+#[tokio::test]
 async fn a_reconcile_makes_a_held_delivery_uncertain_and_a_discard_says_it_may_have_arrived() {
     // Arrange
     let fixture = Fixture::new().await;

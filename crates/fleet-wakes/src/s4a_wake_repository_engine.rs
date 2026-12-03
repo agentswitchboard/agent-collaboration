@@ -39,16 +39,16 @@ pub(crate) struct StoredOfferBody {
 }
 
 impl StoredOfferBody {
-    /// The wake a wake message was made for. Another kind of message names no wake; a wake
-    /// message whose body is not a readable wake body is damaged.
-    fn wake_id(&self) -> Result<Option<WakeId>, StoreFailure> {
+    /// The wake the offer was made for, when it is a readable wake message; anything else
+    /// (another kind of message, malformed JSON, another body) names no wake.
+    fn wake_id(&self) -> Option<WakeId> {
         if self.message_kind != "wake" {
-            return Ok(None);
+            return None;
         }
-        let Ok(MessageBody::Wake { wake_id, .. }) = serde_json::from_str(&self.body) else {
-            return Err(corrupt("mail_messages.body"));
+        let MessageBody::Wake { wake_id, .. } = serde_json::from_str(&self.body).ok()? else {
+            return None;
         };
-        Ok(Some(wake_id))
+        Some(wake_id)
     }
 }
 
@@ -87,30 +87,19 @@ where
     /// that has since been handed off again under another message is not found by the old one,
     /// and a message no S4a delivery handed off (a timer wake's, or any other kind) finds none.
     ///
-    /// The offer is read first by its key and its body decoded here, never in SQL: a wake
-    /// message whose body is unreadable is damage charged to the work that reads it, never a
-    /// store failure that stops the rest. The wake it names then seeks that wake's deliveries
-    /// through their index, so no read scans the delivery table. A body naming another wake
-    /// finds no delivery, which a caller that selected a delivery treats as damage.
+    /// The delivery is found first, through the unique index on its message, so no read scans
+    /// the delivery table and a message no S4a delivery claims is never read at all, whatever
+    /// its body holds. Only a claimed message's offer is read, by its key, and its body decoded
+    /// here, never in SQL: an offer that is missing, of another kind, unreadable, or made for
+    /// another wake is that delivery's damage, charged to it alone, never a store failure that
+    /// stops the rest.
     pub(crate) async fn delivery_by_message(
         &mut self,
         message_id: &MessageId,
     ) -> Result<Option<StoredWakeDelivery>, StoreFailure> {
-        let offer = read_rows!(
-            StoredOfferBody,
-            "src/queries/s4a_read_offer_body.sql",
-            message_id.as_str().to_owned()
-        )
-        .fetch_optional(self.tx.executor())
-        .await
-        .map_err(read_failure)?;
-        let Some(wake_id) = offer.map(|offer| offer.wake_id()).transpose()?.flatten() else {
-            return Ok(None);
-        };
         let mut deliveries = read_rows!(
             StoredWakeDelivery,
             "src/queries/s4a_read_delivery_by_message.sql",
-            wake_id.as_str().to_owned(),
             message_id.as_str().to_owned()
         )
         .fetch_all(self.tx.executor())
@@ -119,7 +108,22 @@ where
         if deliveries.len() > 1 {
             return Err(corrupt("automation_wake_deliveries.mail_message_id"));
         }
-        Ok(deliveries.pop())
+        let Some(delivery) = deliveries.pop() else {
+            return Ok(None);
+        };
+        let offer = read_rows!(
+            StoredOfferBody,
+            "src/queries/s4a_read_offer_body.sql",
+            message_id.as_str().to_owned()
+        )
+        .fetch_optional(self.tx.executor())
+        .await
+        .map_err(read_failure)?;
+        let offered_for = offer.and_then(|offer| offer.wake_id());
+        if offered_for.as_ref().map(WakeId::as_str) != Some(delivery.wake_id.as_str()) {
+            return Err(corrupt("mail_messages.body"));
+        }
+        Ok(Some(delivery))
     }
 
     /// Writes `next`, handed off under a new mail message, over the delivery exactly as
