@@ -34,6 +34,7 @@ impl WakeDeliveryPort for NeverOffer {
 #[derive(Clone, Copy)]
 enum InterruptClaim {
     Deadline,
+    FirstShareDeadline,
     StopWhileClaiming,
     StopBeforePort,
 }
@@ -56,8 +57,13 @@ impl RuntimeClock for ClaimClock {
         // The first sample mints the claim ID. The second timestamps its SQLite write.
         if self.utc_reads.fetch_add(1, Ordering::Relaxed) == 1 {
             match self.interrupt {
-                InterruptClaim::Deadline => {
-                    let moved = self.clock.advance(Duration::from_secs(61));
+                InterruptClaim::Deadline | InterruptClaim::FirstShareDeadline => {
+                    let seconds = if matches!(self.interrupt, InterruptClaim::Deadline) {
+                        61
+                    } else {
+                        31
+                    };
+                    let moved = self.clock.advance(Duration::from_secs(seconds));
                     assert!(moved.is_ok(), "{moved:?}");
                 }
                 InterruptClaim::StopWhileClaiming => self.stop.request(),
@@ -106,8 +112,6 @@ impl WakeDeliveryPort for ObserveOffer {
 
 #[tokio::test]
 async fn graceful_stop_retries_the_reopen_and_the_restarted_runner_offers_the_wake() {
-    use switchboard_machine_core_store::MachineLocalStoreError;
-
     let ClaimFixture {
         root,
         clock,
@@ -122,14 +126,7 @@ async fn graceful_stop_retries_the_reopen_and_the_restarted_runner_offers_the_wa
         stop: stop.clone(),
     });
     let mut runner = WakeHandoverRunner::new(None, inbox.clone(), claim_clock, stop.0.subscribe());
-    // Inject a real SQLite error at the first reopen attempt. The claim,
-    // retried reopen and restart all use the actual inbox database.
-    let unavailable = root.path().join("missing-directory").join("machine.sqlite");
-    let Err(MachineLocalStoreError::Database(error)) = MachineLocalStore::open(&unavailable).await
-    else {
-        panic!("expected SQLite to reject a missing parent directory");
-    };
-    runner.reopen_failure = Some(error.into());
+    runner.reopen_failure = Some(sqlite_write_failure(root.path()).await);
     let offer = NeverOffer(AtomicUsize::new(0));
     let (reported, mut errors) = mpsc::unbounded_channel();
     let mut report = |error| assert!(reported.send(error).is_ok());
@@ -159,8 +156,98 @@ async fn graceful_stop_retries_the_reopen_and_the_restarted_runner_offers_the_wa
     drop(runner);
     drop(inbox);
 
+    assert_restart_offers(root.path(), clock, record).await;
+}
+
+#[tokio::test]
+async fn graceful_stop_drains_a_reopen_queued_before_the_next_mark() {
+    let ClaimFixture {
+        root,
+        clock,
+        inbox,
+        record,
+    } = ClaimFixture::new().await;
+    let mut later = record.clone();
+    later.message_id = "019f0000-0000-7000-8000-000000000014".parse().unwrap();
+    inbox
+        .lock()
+        .await
+        .store
+        .record_delivery(
+            &later,
+            InboxDecision::Accepted,
+            clock.now().unix_millis() + 1,
+            InboxOfferExpiry::SystemWithoutExpiry,
+        )
+        .await
+        .unwrap();
+
+    let stop = CustodyStop::new();
+    let claim_clock = Arc::new(ClaimClock {
+        clock: clock.clone(),
+        utc_reads: AtomicUsize::new(0),
+        interrupt: InterruptClaim::FirstShareDeadline,
+        stop: stop.clone(),
+    });
+    let offer = Arc::new(NeverOffer(AtomicUsize::new(0)));
+    let mut runner = WakeHandoverRunner::new(
+        Some(offer.clone()),
+        inbox.clone(),
+        claim_clock,
+        stop.0.subscribe(),
+    );
+    runner.reopen_failure = Some(sqlite_write_failure(root.path()).await);
+
+    let first_mark = next_mark_after(clock.now());
+    let next_mark = next_mark_after(first_mark);
+    let mut failures = Vec::new();
+    {
+        let mut run = pin!(runner.run(|error| {
+            // settle queues the failed reopen before it reports the error.
+            failures.push(error);
+            stop.request();
+        }));
+        tokio::select! {
+            () = clock.not_due_check_now(clock.wall_deadline(first_mark)) => {}
+            () = &mut run => panic!("handover stopped before the first mark"),
+        }
+        clock.advance_to(first_mark).unwrap();
+        run.await;
+    }
+    assert!(clock.now() < next_mark);
+    assert!(matches!(
+        failures.as_slice(),
+        [InboxCustodyError::Store(InboxStoreError::Database(_))]
+    ));
+    assert_eq!(offer.0.load(Ordering::Relaxed), 0);
+    drop(inbox);
+    assert_restart_offers(root.path(), clock, record).await;
+}
+
+#[expect(clippy::panic, reason = "The fixture requires an actual SQLite error.")]
+async fn sqlite_write_failure(root: &std::path::Path) -> InboxStoreError {
+    use switchboard_machine_core_store::MachineLocalStoreError;
+
+    let unavailable = root.join("missing-directory").join("machine.sqlite");
+    let Err(MachineLocalStoreError::Database(error)) = MachineLocalStore::open(&unavailable).await
+    else {
+        panic!("expected SQLite to reject a missing parent directory");
+    };
+    error.into()
+}
+
+#[expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "The restart witness must fail at the broken boundary."
+)]
+async fn assert_restart_offers(
+    root: &std::path::Path,
+    clock: Arc<ManualClock>,
+    record: MessageRecord,
+) {
     let store = InboxStore::new(
-        MachineLocalStore::open(&root.path().join("machine.sqlite"))
+        MachineLocalStore::open(&root.join("machine.sqlite"))
             .await
             .unwrap(),
     );

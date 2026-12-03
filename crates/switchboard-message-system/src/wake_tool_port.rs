@@ -250,7 +250,6 @@ impl WakeCoordinationPort for WakeCoordinator {
                             observed_timeout = true;
                             central_cutoff = estimate_central_cutoff(
                                 &next_cursor,
-                                call_started,
                                 reply_received,
                                 overall_deadline,
                             );
@@ -276,16 +275,15 @@ impl WakeCoordinationPort for WakeCoordinator {
 
 fn estimate_central_cutoff(
     cursor: &FirstFireCursor,
-    call_started: ClockInstant,
     reply_received: ClockInstant,
     overall_deadline: ClockInstant,
 ) -> Option<Timestamp> {
-    // Central stamps the observation between the outgoing call and its reply.
+    // Central sampled before receipt. Adding only the time left at receipt
+    // bounds the cutoff conservatively, even when transit times differ.
     let central_ms = cursor.as_str().strip_prefix("obs-")?.parse::<i64>().ok()?;
-    let midpoint = call_started.after(reply_received.saturating_duration_since(call_started) / 2);
     let remaining = i64::try_from(
         overall_deadline
-            .saturating_duration_since(midpoint)
+            .saturating_duration_since(reply_received)
             .as_millis(),
     )
     .ok()?;

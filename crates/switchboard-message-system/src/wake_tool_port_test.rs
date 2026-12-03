@@ -57,6 +57,7 @@ struct Script {
     observed_commands: Mutex<Vec<CommandCall>>,
     waits: Mutex<VecDeque<FirstFireResult>>,
     observed_waits: Mutex<Vec<WaitCall>>,
+    hold_next_wait_reply: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 impl WakeWorkLink for Arc<Script> {
@@ -91,7 +92,11 @@ impl WakeWorkLink for Arc<Script> {
             .unwrap()
             .push((organization, call, deadline));
         let result = self.waits.lock().unwrap().pop_front();
+        let held = self.hold_next_wait_reply.lock().unwrap().take();
         Box::pin(async move {
+            if let Some(release) = held {
+                assert!(release.await.is_ok());
+            }
             match result {
                 Some(result) => CentralWorkOutcome::Answered(FirstFireReply {
                     wait_id: input.wait_id,
@@ -340,6 +345,54 @@ fn a_fire_after_the_cutoff_returns_the_prior_cursor_when_central_is_behind() {
             cursor: cursor(&format!("obs-{central_start_ms}")),
         },
         Duration::from_secs(2),
+    );
+}
+
+#[test]
+fn asymmetric_latency_does_not_admit_a_fire_after_the_cutoff() {
+    let (coordinator, link, clock) = fixture();
+    let caller = session();
+    let central_start_ms = 1_763_380_803_000;
+    let first_cursor = cursor(&format!("obs-{}", central_start_ms + 900));
+    link.waits
+        .lock()
+        .unwrap()
+        .push_back(FirstFireResult::Answered(FirstFireAnswer::TimedOut {
+            cursor: first_cursor.clone(),
+        }));
+    let (first_reply, held) = tokio::sync::oneshot::channel();
+    *link.hold_next_wait_reply.lock().unwrap() = Some(held);
+    let mut wait = coordinator.wait_first_fire(&caller, wait_for(2));
+    assert!(poll_once(&mut wait).is_pending());
+    assert_eq!(link.observed_waits.lock().unwrap().len(), 1);
+
+    // Central sampled at +900 ms. The host receives the reply at +1,000 ms.
+    clock.advance(Duration::from_secs(1)).unwrap();
+    first_reply.send(()).unwrap();
+    assert!(poll_once(&mut wait).is_pending());
+
+    let fired_at = Timestamp::from_timestamp_millis(central_start_ms + 2_200).unwrap();
+    link.waits
+        .lock()
+        .unwrap()
+        .push_back(FirstFireResult::Answered(FirstFireAnswer::Fired {
+            occurrence_id: OCCURRENCE.to_owned().try_into().unwrap(),
+            due_at: Timestamp::from_timestamp_millis(central_start_ms + 2_000).unwrap(),
+            fired_at,
+        }));
+    let (final_reply, held) = tokio::sync::oneshot::channel();
+    *link.hold_next_wait_reply.lock().unwrap() = Some(held);
+    clock.advance(Duration::from_secs(1)).unwrap();
+    assert!(poll_once(&mut wait).is_pending());
+    assert_eq!(link.observed_waits.lock().unwrap().len(), 2);
+    clock.advance(Duration::from_millis(200)).unwrap();
+    final_reply.send(()).unwrap();
+
+    assert_eq!(
+        poll_once(&mut wait),
+        Poll::Ready(Ok(FirstFireAnswer::TimedOut {
+            cursor: first_cursor
+        }))
     );
 }
 

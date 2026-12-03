@@ -123,7 +123,7 @@ impl WakeHandoverRunner {
         loop {
             tokio::select! {
                 biased;
-                () = wait_for_stop(&mut self.stop) => return,
+                () = wait_for_stop(&mut self.stop) => break,
                 () = self.clock.sleep_until(self.clock.wall_deadline(mark)) => {}
             }
             let now = self.clock.now();
@@ -132,10 +132,11 @@ impl WakeHandoverRunner {
             }
             let following = next_mark_after(mark);
             if now < following && !self.visit_mark(port.as_ref(), following, &mut report).await {
-                return;
+                break;
             }
             mark = next_mark_after(now);
         }
+        self.drain_unsettled_on_stop(&mut report).await;
     }
 
     /// Returns false when custody is stopping. Each candidate gets a share of the minute.
@@ -184,7 +185,7 @@ impl WakeHandoverRunner {
                 next: WakeHandoff::Waiting,
             };
             if self.stop.borrow().stopped {
-                self.reopen_before_stop(&row.message_id, claim, report)
+                self.settle_before_stop(&row.message_id, reopen, report)
                     .await;
                 return false;
             }
@@ -207,7 +208,7 @@ impl WakeHandoverRunner {
                 biased;
                 () = wait_for_stop(&mut self.stop) => {
                     if !port_polled {
-                        self.reopen_before_stop(&row.message_id, claim, report).await;
+                        self.settle_before_stop(&row.message_id, reopen, report).await;
                     }
                     return false;
                 },
@@ -269,14 +270,20 @@ impl WakeHandoverRunner {
             .await
     }
 
-    async fn reopen_before_stop(
+    async fn drain_unsettled_on_stop(&mut self, report: ReportFailure<'_>) {
+        for (id, settlement) in std::mem::take(&mut self.unsettled) {
+            self.settle_before_stop(&id, settlement, report).await;
+        }
+    }
+
+    async fn settle_before_stop(
         &mut self,
         id: &MessageId,
-        expected: WakeHandoff,
+        settlement: WakeSettlement,
         report: ReportFailure<'_>,
     ) {
         for retry in 0..=REOPEN_RETRY_LIMIT {
-            match self.try_reopen(id, expected).await {
+            match self.apply_settlement(id, settlement).await {
                 Ok(HandoffCommit::Committed | HandoffCommit::ChangedSinceRead) => return,
                 Err(error) => report(error.into()),
             }
@@ -286,16 +293,18 @@ impl WakeHandoverRunner {
         }
     }
 
-    async fn try_reopen(
+    async fn apply_settlement(
         &mut self,
         id: &MessageId,
-        expected: WakeHandoff,
+        settlement: WakeSettlement,
     ) -> Result<HandoffCommit, InboxStoreError> {
         #[cfg(test)]
-        if let Some(error) = self.reopen_failure.take() {
+        if settlement.next == WakeHandoff::Waiting
+            && let Some(error) = self.reopen_failure.take()
+        {
             return Err(error);
         }
-        self.compare(id, expected, WakeHandoff::Waiting).await
+        self.compare(id, settlement.expected, settlement.next).await
     }
 
     async fn settle(
@@ -304,10 +313,7 @@ impl WakeHandoverRunner {
         settlement: WakeSettlement,
         report: ReportFailure<'_>,
     ) {
-        if let Err(error) = self
-            .compare(&id, settlement.expected, settlement.next)
-            .await
-        {
+        if let Err(error) = self.apply_settlement(&id, settlement).await {
             self.unsettled.push((id, settlement));
             report(error.into());
         }
