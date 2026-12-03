@@ -10,12 +10,20 @@ mod keep_warm_store;
 mod request_plan;
 mod s4a_delivery_machine;
 mod s4a_delivery_rearm;
+mod s4a_delivery_store_rows;
 mod s4a_handoff;
+mod s4a_operation_receipt;
+mod s4a_store_values;
 #[cfg(test)]
 mod s4a_test_fixtures;
+mod s4a_wake_errors;
 mod s4a_wake_machine;
 mod s4a_wake_model;
+mod s4a_wake_repository;
 mod s4a_wake_rules;
+mod s4a_wake_service;
+mod s4a_wake_store_rows;
+mod s4a_wake_views;
 mod stored_rows;
 mod timed_store;
 mod timing;
@@ -53,6 +61,8 @@ pub use s4a_wake_rules::{
     GRID_SECONDS, ONE_SHOT_GRACE_SECONDS, ONE_SHOT_HORIZON_SECONDS, REPEATING_LIFETIME_SECONDS,
     WakeAdmission, WakeSlotHolder, admit_timing, admit_wake,
 };
+pub use s4a_wake_service::{FirstFireObservation, S4aWakeService, WakeRefusalKind};
+pub use s4a_wake_views::proven_caller;
 pub use stored_rows::WakeRow;
 pub use timed_store::WakeStore;
 pub use timing::FreshWakeCommand;

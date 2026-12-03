@@ -441,3 +441,38 @@ fn admission_records_the_creator_and_mints_only_uuidv7_identities() {
         Err(WakeRefusal::InvalidIdentifier)
     );
 }
+
+#[test]
+fn a_zero_or_off_grid_interval_is_a_typed_error_never_a_division_by_zero() {
+    // Arrange: an admitted wake whose step has been damaged.
+    let admitted = repeating("creator").definition;
+    let later = admitted.first_due_at + chrono::Duration::minutes(7);
+    for seconds in [0, 301] {
+        let damaged = AdmittedWake {
+            timing: TimingRule::Interval { seconds },
+            ..admitted.clone()
+        };
+
+        // Act
+        let next = occurrence_at_or_after(&damaged, later);
+        let holds = admitted_timing_holds(
+            &damaged.timing,
+            damaged.created_at,
+            damaged.first_due_at,
+            damaged.expires_at,
+        );
+
+        // Assert
+        assert!(
+            matches!(next, Err(TimingError::InvalidDuration)),
+            "{seconds}: {next:?}"
+        );
+        assert!(!holds, "{seconds}");
+    }
+    assert!(admitted_timing_holds(
+        &admitted.timing,
+        admitted.created_at,
+        admitted.first_due_at,
+        admitted.expires_at,
+    ));
+}

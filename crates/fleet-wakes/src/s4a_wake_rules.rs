@@ -151,6 +151,35 @@ pub fn admit_timing(
     }
 }
 
+/// Whether a stored wake's timing, first due time and end are ones admission could have
+/// written when the wake was created at `created_at` (R2, R3): a whole number of grid steps,
+/// the first occurrence admission computes, on the grid, and an end inside its bound. A cron's
+/// later occurrences are checked at admission; a stored row is held to its first.
+pub(crate) fn admitted_timing_holds(
+    timing: &TimingRule,
+    created_at: EngineTime,
+    first_due_at: EngineTime,
+    expires_at: EngineTime,
+) -> bool {
+    if check_timing_shape(timing, created_at).is_err()
+        || first_occurrence(timing, created_at).ok() != Some(first_due_at)
+        || !on_five_minute_grid(first_due_at)
+        || !supported_time(expires_at)
+        || first_due_at >= expires_at
+    {
+        return false;
+    }
+    match WakeRepetition::of(timing) {
+        WakeRepetition::OneShot => {
+            seconds_between(created_at, first_due_at) <= i64::from(ONE_SHOT_HORIZON_SECONDS)
+                && plus_seconds(first_due_at, ONE_SHOT_GRACE_SECONDS)
+                    .is_some_and(|latest| expires_at <= latest)
+        }
+        WakeRepetition::Repeating => plus_seconds(created_at, REPEATING_LIFETIME_SECONDS)
+            .is_some_and(|latest| expires_at <= latest),
+    }
+}
+
 fn check_timing_shape(timing: &TimingRule, now: EngineTime) -> Result<(), WakeRefusal> {
     let field = timing_field(timing);
     match timing {
@@ -215,7 +244,17 @@ fn explicit_expiry(
     if !supported_time(at) {
         return Err(WakeRefusal::out_of_range(field));
     }
+    // A wake's times are stored to the millisecond. An end finer than that would be cut on
+    // storage, possibly onto its own due time, so it is refused rather than stored altered.
+    if !whole_milliseconds(at) {
+        return Err(WakeRefusal::invalid(field));
+    }
     Ok(Some((at, field)))
+}
+
+/// Whether `time` has no part finer than a millisecond, as every stored wake time is kept.
+fn whole_milliseconds(time: EngineTime) -> bool {
+    time.timestamp_subsec_nanos().is_multiple_of(1_000_000)
 }
 
 /// An explicit end must be after `start` and at most `max_seconds` after it.
@@ -315,6 +354,10 @@ pub(crate) fn occurrence_at_or_after(
         match &wake.timing {
             TimingRule::At { .. } | TimingRule::After { .. } => None,
             TimingRule::Interval { seconds } => {
+                // A step admission could never write is refused, never divided by.
+                if *seconds == 0 || *seconds % GRID_SECONDS != 0 {
+                    return Err(TimingError::InvalidDuration);
+                }
                 let step = i64::from(*seconds);
                 let elapsed = from.signed_duration_since(first);
                 let whole = elapsed.num_seconds();

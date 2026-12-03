@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO automation_wakes(\n    wake_id, target, due_at, text, state, created_at, updated_at, wake_kind, created_by,\n    delivery_mode, generation_guard, timing_rule, expires_at, next_due_at, first_fire_json,\n    delivery_link_json, finished_reason, latest_change_id, target_machine_id,\n    target_session_id, created_by_key)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 's4a', ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,\n        ?18, ?19, ?20);\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 20
+    },
+    "nullable": []
+  },
+  "hash": "53016099ce59fb964aee3f346e48f24cee047469996fbb4285fdaf3cbfe26471"
+}

@@ -498,6 +498,8 @@ fn status_answer(status: MessageStatus) -> workspace_model::WorkspaceResult {
 
 mod notice_receipt_settlement;
 
+mod wake_receipt_settlement;
+
 mod deadline_atomicity;
 
 mod deadline_precedence;

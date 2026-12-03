@@ -12,7 +12,7 @@ use std::sync::Arc;
 const OLD_FIXTURE: &str =
     include_str!("../../fleet-storage-schema/tests/fixtures/main_engine_probe_migration.sql");
 const STAMP: &str = "INSERT INTO signin_organization_identity VALUES ('01890f2e-7b4c-7cc0-98c4-000000000021','fixture',1,1)";
-const WAKE: &str = "INSERT INTO automation_wakes VALUES ('01890f2e-7b4c-7cc0-98c4-000000000022','target','1970-01-01T00:05:00.000Z','wake','active','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')";
+const WAKE: &str = "INSERT INTO automation_wakes(wake_id,target,due_at,text,state,created_at,updated_at) VALUES ('01890f2e-7b4c-7cc0-98c4-000000000022','target','1970-01-01T00:05:00.000Z','wake','active','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')";
 const LEGACY_AUDIT: &str = "INSERT INTO signin_change_records(id,request_id,kind,origin,target_id,created_at,updated_at) VALUES ('01890f2e-7b4c-7cc0-98c4-000000000023','audit-before-upgrade','workspaceCreated','automatic','019f0000-0000-7000-8000-00000000bc03',1000,1000)";
 
 #[derive(Clone, Copy, Deserialize)]

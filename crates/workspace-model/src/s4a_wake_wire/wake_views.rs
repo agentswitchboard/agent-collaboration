@@ -10,7 +10,7 @@ use crate::automation_timing::{DeliveryId, OccurrenceId, TimingRule, WakeState};
 use crate::central_mail::MessageDelivery;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use workspace_ids::{CentralSessionId, SessionRef, WakeId};
+use workspace_ids::{CentralSessionId, ChangeId, SessionRef, WakeId};
 
 /// What Central last learned about one delivery.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -73,6 +73,9 @@ pub struct WakeSummaryView {
     pub next_due_at: Option<Timestamp>,
     pub first_fire: Option<FirstFireView>,
     pub latest_delivery: Option<WakeDeliveryView>,
+    /// The change that last moved the wake. Send it as `expectedChangeId` to cancel, pause or
+    /// resume only the wake as it was shown.
+    pub latest_change_id: ChangeId,
 }
 
 /// What a cancel did to the wake's latest delivery, as the wake machine reports it. Accepted

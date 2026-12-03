@@ -18,7 +18,7 @@ pub const ALARM_INPUT_SCENARIOS: &[AlarmInputScenario] = &[
     AlarmInputScenario {
         name: "wake with milliseconds",
         writes: &[(
-            "INSERT INTO automation_wakes VALUES ('01890f2e-7b4c-7cc0-98c4-000000000001','target','1970-01-01T00:05:00.123Z','wake','active','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')",
+            "INSERT INTO automation_wakes(wake_id,target,due_at,text,state,created_at,updated_at) VALUES ('01890f2e-7b4c-7cc0-98c4-000000000001','target','1970-01-01T00:05:00.123Z','wake','active','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')",
             1,
         )],
         expected: [Some(300123), None],
@@ -149,7 +149,7 @@ pub const CORRUPT_ALARM_INPUT_SCENARIOS: &[AlarmInputScenario] = &[
         name: "null-ID retired source masks the active wake",
         writes: &[
             (
-                "INSERT INTO automation_wakes VALUES ('01890f2e-7b4c-7cc0-98c4-000000000011','target','1970-01-01T00:02:00.000Z','wake','active','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')",
+                "INSERT INTO automation_wakes(wake_id,target,due_at,text,state,created_at,updated_at) VALUES ('01890f2e-7b4c-7cc0-98c4-000000000011','target','1970-01-01T00:02:00.000Z','wake','active','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')",
                 1,
             ),
             (

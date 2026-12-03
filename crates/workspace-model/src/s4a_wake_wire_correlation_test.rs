@@ -35,6 +35,7 @@ fn summary(wake_id: &str, target: &str, state: Value) -> Value {
         "nextDueAt": "2030-01-01T00:15:00Z",
         "firstFire": null,
         "latestDelivery": null,
+        "latestChangeId": OTHER_OPERATION,
     })
 }
 
@@ -463,4 +464,49 @@ fn a_cancel_names_what_became_of_the_latest_delivery() {
         "a cancel always says what became of the delivery"
     );
     assert_eq!(WakeOperationKind::Cancel, cancel.kind());
+}
+
+#[test]
+fn a_finished_answer_is_taken_only_for_the_lifecycle_command_it_names() {
+    // Arrange: a pause Central answered by finishing the wake on its time limit.
+    let finished = |requested: &str, operation_id: &str, wake_id: &str| {
+        answer(json!({
+            "kind": "finished", "operationId": operation_id, "requested": requested,
+            "wakeId": wake_id, "reason": "timeLimit", "latestChangeId": OTHER_OPERATION,
+            "deliveryOutcome": "noDelivery",
+        }))
+    };
+    let request = |kind: &str| {
+        operation(json!({"kind": kind, "operationId": OPERATION, "wakeId": WAKE})).subject()
+    };
+
+    // Act and assert: the command, its operation and its wake must all be the request's.
+    for command in ["pause", "resume", "cancel"] {
+        assert!(finished(command, OPERATION, WAKE).answers(&request(command)));
+        assert!(!finished(command, OTHER_OPERATION, WAKE).answers(&request(command)));
+        assert!(!finished(command, OPERATION, OTHER_WAKE).answers(&request(command)));
+    }
+    assert!(!finished("pause", OPERATION, WAKE).answers(&request("resume")));
+    assert!(!finished("cancel", OPERATION, WAKE).answers(&request("pause")));
+    let send = operation(json!({
+        "kind": "send", "operationId": OPERATION, "target": session("provider/target"),
+        "timing": {"kind": "after", "seconds": 300}, "expiry": {"kind": "none"},
+        "text": "check", "deliveryMode": "queue", "onExisting": "refuse",
+    }));
+    assert!(!finished("pause", OPERATION, WAKE).answers(&send.subject()));
+    assert!(
+        serde_json::from_value::<WakeAnswer>(json!({
+            "kind": "finished", "operationId": OPERATION, "requested": "send", "wakeId": WAKE,
+            "reason": "timeLimit", "latestChangeId": OTHER_OPERATION,
+            "deliveryOutcome": "noDelivery",
+        }))
+        .is_err(),
+        "only a pause, resume or cancel can be answered finished"
+    );
+    assert_eq!(
+        finished("resume", OPERATION, WAKE)
+            .recorded_operation_id()
+            .map(|id| id.as_str()),
+        Some(OPERATION)
+    );
 }

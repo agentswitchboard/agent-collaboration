@@ -35,6 +35,7 @@ fn summary() -> Value {
         "nextDueAt": "2030-01-01T00:15:00Z",
         "firstFire": null,
         "latestDelivery": null,
+        "latestChangeId": NEXT_DELIVERY,
     })
 }
 
@@ -75,6 +76,47 @@ fn a_page_names_how_to_continue_when_central_has_more() {
         more_deliveries.ends_with(&format!("continue with afterDeliveryId {NEXT_DELIVERY}.")),
         "{more_deliveries}"
     );
+}
+
+#[test]
+fn a_shown_wake_names_the_change_to_send_as_expected_change_id() {
+    // Act
+    let shown = text_of(json!({"kind": "shown", "wake": summary(), "text": "check the build"}));
+
+    // Assert
+    assert!(
+        shown.contains(&format!(
+            "change {NEXT_DELIVERY} (send as expectedChangeId)"
+        )),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_finished_answer_says_the_command_was_not_done_and_why_the_wake_ended() {
+    // Act
+    let finished = |requested: &str, reason: &str| {
+        text_of(json!({
+            "kind": "finished", "operationId": OPERATION, "requested": requested,
+            "wakeId": WAKE, "reason": reason, "latestChangeId": NEXT_DELIVERY,
+            "deliveryOutcome": "dropped",
+        }))
+    };
+    let paused = finished("pause", "timeLimit");
+    let resumed = finished("resume", "completed");
+
+    // Assert
+    assert!(
+        paused.starts_with(&format!("Wake {WAKE} was not paused")),
+        "{paused}"
+    );
+    assert!(paused.contains("its end time had come"), "{paused}");
+    assert!(resumed.contains("was not resumed"), "{resumed}");
+    assert!(resumed.contains("no occurrence was left"), "{resumed}");
+    for text in [&paused, &resumed] {
+        assert!(text.contains(&format!("change {NEXT_DELIVERY}")), "{text}");
+        assert!(text.contains("Nothing more will fire"), "{text}");
+    }
 }
 
 #[test]

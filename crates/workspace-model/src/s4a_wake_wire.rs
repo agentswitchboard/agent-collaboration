@@ -25,7 +25,7 @@ pub use agent_automation::OperationId;
 pub use schema_mirrors::{ExpiryRuleSchema, FinishReasonSchema, WakeStateSchema};
 pub use wake_answers::{
     FirstFireAnswer, FirstFireReply, FirstFireResult, WakeAnswer, WakeCommandReply,
-    WakeOperationStatus, WakeResult,
+    WakeLifecycleCommand, WakeOperationStatus, WakeResult,
 };
 pub use wake_error_class::{
     NextActionMismatch, WakeChangeExtent, WakeErrorClass, WakeFieldName, WakeNextAction,

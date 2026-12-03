@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT central_session_id\nFROM actor_machine_sessions\nWHERE machine_id = ?1 AND agent_session_id = ?2 AND session_state = 'active';\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "central_session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "central_session_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2aefae565f8837e92997329a31bfcb778b33d703b9dd9a5ea997f2e0a011617c"
+}

@@ -460,7 +460,7 @@ async fn an_out_of_band_wake_with_a_null_key_creates_no_dispatch_or_source_attem
     let cutoff = at(start, 5, 0);
     raw(
         &runtime,
-        "INSERT INTO automation_wakes VALUES (NULL, 'target', ?, 'wake', 'active', ?, ?)",
+        "INSERT INTO automation_wakes(wake_id,target,due_at,text,state,created_at,updated_at) VALUES (NULL, 'target', ?, 'wake', 'active', ?, ?)",
         vec![
             text(cutoff.to_rfc3339()),
             text(start.to_rfc3339()),
