@@ -24,7 +24,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> fleet_notices::NoticeMailbox
         item: &'a ItemRef,
     ) -> Result<bool, StoreFailure> {
         crate::workspace_collaboration_checkpoints::admit_notice_recipient_held(
-            self.0.statement_host(),
+            self.0,
             source_workspace,
             target,
             thread_id,
