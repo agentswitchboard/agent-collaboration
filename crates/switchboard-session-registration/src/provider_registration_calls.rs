@@ -2,6 +2,7 @@
 
 use super::{
     CALL_BUDGET, ProviderSessionRegistration, RegistrationFailure, attachment_uses_link,
+    registration_state::{RegisterFailure, RegistrationAttempt, SaveDisposition, save_disposition},
     secret_context,
 };
 use central_link_protocol::session_lifecycle_rpc::{EndFleetSessionRpc, RegisterFleetSessionRpc};
@@ -19,63 +20,11 @@ use switchboard_message_system::{
     CallNotReached, CentralWorkOutcome, CentralWorkRefusalStatus, RegisteredWorkLink,
 };
 use switchboard_session_store::{
-    ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationState,
-    ProviderSessionBinding, ProviderSessionEnding, StoredEndCause, StoredHarness,
-    StoredSessionKind, StoredSessionSettlement,
+    ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderSessionBinding,
+    ProviderSessionEnding, StoredEndCause, StoredHarness, StoredSessionKind,
+    StoredSessionSettlement,
 };
 use tokio_util::sync::CancellationToken;
-
-pub(super) enum RegistrationAttempt<'run> {
-    Initial(&'run CancellationToken),
-    CrashRecovery,
-}
-
-pub(super) enum RegisterFailure {
-    Refused(RegistrationFailure),
-    KeyUnavailableBeforeSend,
-    VerifySaved(ProviderSessionBinding),
-    EndUncommitted(workspace_ids::CentralSessionId),
-}
-
-impl From<RegistrationFailure> for RegisterFailure {
-    fn from(failure: RegistrationFailure) -> Self {
-        Self::Refused(failure)
-    }
-}
-
-impl RegisterFailure {
-    pub(super) fn into_start_failure(self) -> RegistrationFailure {
-        match self {
-            Self::Refused(failure) => failure,
-            Self::KeyUnavailableBeforeSend | Self::VerifySaved(_) | Self::EndUncommitted(_) => {
-                RegistrationFailure::Store
-            }
-        }
-    }
-}
-
-pub(super) enum SaveDisposition {
-    Committed,
-    Launched,
-    Other,
-}
-
-pub(super) fn save_disposition(
-    state: Option<ProviderRegistrationState>,
-    attachment: &ProviderRegistrationAttachment,
-    expected: &ProviderSessionBinding,
-) -> SaveDisposition {
-    match state {
-        Some(ProviderRegistrationState::Registered {
-            attachment: saved,
-            binding,
-        }) if &saved == attachment && &binding == expected => SaveDisposition::Committed,
-        Some(ProviderRegistrationState::Launched {
-            attachment: saved, ..
-        }) if &saved == attachment => SaveDisposition::Launched,
-        _ => SaveDisposition::Other,
-    }
-}
 
 impl ProviderSessionRegistration {
     pub(super) async fn register(

@@ -1,11 +1,6 @@
 //! Recovery of the rows present at Host startup and later Central settlements.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    future::Future,
-    sync::{Arc, PoisonError, RwLock},
-    time::Duration,
-};
+use std::{collections::BTreeMap, future::Future, time::Duration};
 
 use central_link_protocol::session_lifecycle_rpc::EndedSessionsSinceRpc;
 use collaboration_protocol::SessionRef;
@@ -17,8 +12,8 @@ use switchboard_message_system::{
     WorkLinkEnrollment,
 };
 use switchboard_session_store::{
-    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
-    ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationState,
+    ProviderSessionBinding, ProviderSessionEnding,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -27,79 +22,13 @@ use workspace_ids::CentralSessionId;
 use super::{
     CALL_BUDGET, ProviderSessionRegistration, RegistrationFailure, attachment_uses_enrollment,
     attachment_uses_link,
-    calls::{RegisterFailure, RegistrationAttempt, SaveDisposition, save_disposition},
+    registration_state::{
+        RegisterFailure, RegistrationAttempt, SaveDisposition, StartupDuty, StartupRegistration,
+        save_disposition,
+    },
 };
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
-
-/// The persisted binding remains private until Host startup opens it with MustExist.
-#[derive(Clone, Default)]
-pub(super) struct StartupReadCustody(Arc<RwLock<Option<BTreeSet<SessionRef>>>>);
-
-impl StartupReadCustody {
-    fn install(&self, rows: &[(SessionRef, ProviderRegistrationState)]) {
-        let pending = rows
-            .iter()
-            .filter(|(_, row)| matches!(row, ProviderRegistrationState::Registered { .. }))
-            .map(|(target, _)| target.clone())
-            .collect();
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Some(pending);
-    }
-
-    fn allows(&self, target: &SessionRef) -> bool {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|waiting| !waiting.contains(target))
-    }
-
-    fn checked(&self, target: &SessionRef) {
-        if let Some(waiting) = self
-            .0
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
-            waiting.remove(target);
-        }
-    }
-}
-
-struct StartupRegistration {
-    target: SessionRef,
-    attachment: ProviderRegistrationAttachment,
-    duty: StartupDuty,
-}
-
-#[derive(Clone)]
-enum StartupDuty {
-    Register(ProviderRegistrationLaunch),
-    Validate(ProviderSessionBinding),
-    VerifySaved(ProviderSessionBinding),
-    EndBinding(CentralSessionId),
-    CleanUncertain(RegisteredWorkLink),
-}
-
-impl StartupRegistration {
-    fn from_row((target, state): (SessionRef, ProviderRegistrationState)) -> Option<Self> {
-        let (attachment, duty) = match state {
-            ProviderRegistrationState::Launched { attachment, launch } => {
-                (attachment, StartupDuty::Register(launch))
-            }
-            ProviderRegistrationState::Registered {
-                attachment,
-                binding,
-            } => (attachment, StartupDuty::Validate(binding)),
-            _ => return None,
-        };
-        Some(Self {
-            target,
-            attachment,
-            duty,
-        })
-    }
-}
 
 impl ProviderSessionRegistration {
     pub async fn start_reconciliation<Close>(

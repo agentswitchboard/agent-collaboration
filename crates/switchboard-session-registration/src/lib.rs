@@ -8,8 +8,7 @@ use codex_router_secret_store::{
 };
 use collaboration_protocol::{ConversationCreateRequest, ProviderKind, SessionRef};
 use fleet_identity_protocol::{
-    EndSessionTarget, PresentedSessionSecret, RegisterSessionRefusal, RouterEndCause,
-    SessionCreator,
+    EndSessionTarget, PresentedSessionSecret, RouterEndCause, SessionCreator,
 };
 use router_clock::RuntimeClock;
 use switchboard_message_system::{
@@ -37,6 +36,10 @@ pub struct InvalidDefaultSessionWorkspace;
 mod calls;
 #[path = "provider_registration_recovery.rs"]
 mod recovery;
+mod registration_state;
+
+pub use registration_state::RegistrationFailure;
+use registration_state::{RegisterFailure, RegistrationAttempt, StartupReadCustody};
 
 #[derive(Clone)]
 pub struct ProviderSessionRegistration {
@@ -45,7 +48,7 @@ pub struct ProviderSessionRegistration {
     store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn RuntimeClock>,
     default_workspace: Result<Option<WorkspaceId>, RegistrationFailure>,
-    read_custody: recovery::StartupReadCustody,
+    read_custody: StartupReadCustody,
     #[cfg(any(test, feature = "test-support"))]
     before_initial: RegistrationPause,
     #[cfg(any(test, feature = "test-support"))]
@@ -131,60 +134,6 @@ pub struct ProviderLaunchRegistration {
     creator: SessionCreator,
 }
 
-#[derive(Clone)]
-pub enum RegistrationFailure {
-    LinkChanged,
-    WorkspaceRequired,
-    RouterDefaultWorkspaceMissing,
-    RouterDefaultWorkspaceInvalid,
-    Authority,
-    UnsupportedProgram,
-    AlreadyRegistered,
-    AddressEnded,
-    Refused(RegisterSessionRefusal),
-    Store,
-    PossiblySent,
-}
-
-impl RegistrationFailure {
-    pub fn message(self) -> &'static str {
-        use RegisterSessionRefusal as Refusal;
-        match self {
-            Self::LinkChanged => "Central's enrolled link changed during this start",
-            Self::WorkspaceRequired | Self::Refused(Refusal::WorkspaceRequired {}) => {
-                "select a workspace before starting the session"
-            }
-            Self::RouterDefaultWorkspaceMissing => {
-                "set sessions.defaultWorkspaceId in Router settings.jsonc or select a workspace"
-            }
-            Self::RouterDefaultWorkspaceInvalid => {
-                "fix sessions.defaultWorkspaceId in Router settings.jsonc or select a workspace"
-            }
-            Self::Authority
-            | Self::Refused(Refusal::CreatorNotAllowed {} | Refusal::ParentNotValid {}) => {
-                "Central did not accept the session creator or delegate parent"
-            }
-            Self::UnsupportedProgram => "this provider has no Central registration program",
-            Self::AlreadyRegistered => "Central already has a session for this provider ID",
-            Self::AddressEnded => "Central has already ended this session address",
-            Self::Refused(Refusal::WorkspaceNotFound {}) => {
-                "Central could not find the selected workspace"
-            }
-            Self::Refused(Refusal::WorkspaceNotActive {}) => "the selected workspace is inactive",
-            Self::Refused(Refusal::WorkspaceNotAllowed {}) => {
-                "this Mac has no current allowance for the selected workspace"
-            }
-            Self::Refused(Refusal::WorkspaceCollaborationRequired {}) => {
-                "the delegate workspace requires bilateral collaboration with its parent workspace"
-            }
-            Self::Store => "the Mac could not save the session registration",
-            Self::PossiblySent => {
-                "Central may have received the session registration; the session is unavailable"
-            }
-        }
-    }
-}
-
 impl ProviderSessionRegistration {
     pub fn new(
         calls: CentralWorkPort,
@@ -201,7 +150,7 @@ impl ProviderSessionRegistration {
             default_workspace: default_workspace
                 .map(|workspace| workspace.map(|workspace| workspace.0))
                 .map_err(|_| RegistrationFailure::RouterDefaultWorkspaceInvalid),
-            read_custody: recovery::StartupReadCustody::default(),
+            read_custody: StartupReadCustody::default(),
             #[cfg(any(test, feature = "test-support"))]
             before_initial: RegistrationPause::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -513,10 +462,10 @@ impl ProviderLaunchRegistration {
                 &self.attachment,
                 self.launch,
                 self.creator,
-                calls::RegistrationAttempt::Initial(stopped),
+                RegistrationAttempt::Initial(stopped),
             )
             .await
-            .map_err(calls::RegisterFailure::into_start_failure)
+            .map_err(RegisterFailure::into_start_failure)
     }
 }
 
