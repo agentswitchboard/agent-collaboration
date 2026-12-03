@@ -1,3 +1,6 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use std::collections::BTreeSet;
 
 use serde_json::json;
@@ -201,6 +204,65 @@ fn plain_inbox_text_prints_every_body_as_sent_including_the_last_ones_trailing_w
         message_inbox_text(&MessageToolResult::Returned(MessageInboxPage {
             messages: vec![]
         })),
-        "No current direct messages."
+        "No current messages."
     );
+}
+
+#[test]
+fn plain_inbox_text_prints_a_wake_id_and_full_body() {
+    let mut wake = direct_message("019f0000-0000-7000-8000-000000000043", "unused");
+    let body = "Wake text that must remain readable. ".repeat(5);
+    wake.body = workspace_model::central_mail::MessageBody::Wake {
+        wake_id: "019f0000-0000-7000-8000-000000000044".parse().unwrap(),
+        text: body.clone().try_into().unwrap(),
+        delivery: None,
+        generation_guard: None,
+    };
+    let text = message_inbox_text(&MessageToolResult::Returned(MessageInboxPage {
+        messages: vec![wake],
+    }));
+    assert_eq!(
+        text,
+        format!(
+            "2030-01-01T00:00:00+00:00 · 019f0000-0000-7000-8000-000000000043 · wake 019f0000-0000-7000-8000-000000000044\n{body}"
+        )
+    );
+}
+
+#[test]
+fn inbox_exact_arguments_validate_id_exclusivity_and_both_link_identities() {
+    let machine = "019f0000-0000-7000-8000-000000000032";
+    let message = "019f0000-0000-7000-8000-000000000043";
+    let link = format!("router://{machine}/push/{message}");
+    let id: MessageId = message.parse().unwrap();
+    assert_eq!(
+        MessageInboxRead::from_selection(None, Some(id.clone()), None).unwrap(),
+        MessageInboxRead::Exact {
+            machine_id: None,
+            message_id: id.clone()
+        },
+    );
+    assert_eq!(
+        MessageInboxRead::from_selection(None, None, Some(&link)).unwrap(),
+        MessageInboxRead::Exact {
+            machine_id: Some(machine.parse().unwrap()),
+            message_id: id.clone()
+        },
+    );
+    let version_four = "019f0000-0000-4000-8000-000000000032";
+    let invalid_machine = format!("router://{version_four}/push/{message}");
+    let invalid_message = format!("router://{machine}/push/{version_four}");
+    for (limit, exact, link) in [
+        (None, Some(id.clone()), Some(link.as_str())),
+        (Some(10), Some(id), None),
+        (Some(10), None, Some(link.as_str())),
+        (None, None, Some(invalid_machine.as_str())),
+        (None, None, Some(invalid_message.as_str())),
+        (None, None, Some("router://bad/push/also-bad")),
+    ] {
+        assert_eq!(
+            MessageInboxRead::from_selection(limit, exact, link),
+            Err(MessageToolRefusal::InvalidArguments)
+        );
+    }
 }

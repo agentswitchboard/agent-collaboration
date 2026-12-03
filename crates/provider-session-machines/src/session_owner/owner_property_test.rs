@@ -445,7 +445,7 @@ fn pending(
         state
             .ports
             .create
-            .map(|pending| OwnerDeadline::Create(pending.operation())),
+            .and_then(super::PendingCreate::wire_deadline),
     );
     waits.extend(
         state

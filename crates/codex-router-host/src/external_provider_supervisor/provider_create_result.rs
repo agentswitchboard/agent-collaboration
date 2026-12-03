@@ -58,7 +58,11 @@ pub(crate) fn provider_create_failure(failure: OwnerCreateFailure) -> OperationF
     match failure {
         // Transport loss, failed activation, harness diagnostics, and uncoded openings
         // share the same unavailable-response row of the caller’s failure table.
-        OwnerCreateFailure::TransportUnavailable => OperationFailureCause::ResponseUnavailable,
+        OwnerCreateFailure::TransportUnavailable
+        | OwnerCreateFailure::Registration(_)
+        | OwnerCreateFailure::RegistrationBeforeLaunch(_) => {
+            OperationFailureCause::ResponseUnavailable
+        }
         OwnerCreateFailure::Operation(diagnostic) => {
             drop(diagnostic);
             OperationFailureCause::ResponseUnavailable

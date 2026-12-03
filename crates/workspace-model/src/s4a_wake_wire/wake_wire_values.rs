@@ -7,6 +7,10 @@ use std::borrow::Cow;
 
 pub const DEFAULT_WAKE_PAGE_LIMIT: u16 = 50;
 pub const MAX_WAKE_PAGE_LIMIT: u16 = 100;
+/// The encoded JSON a page of listed wakes may take, the separators between them included:
+/// a page holds at most its limit and whatever fits, and continues with `nextAfterWakeId`. Half
+/// of the machine link's 1 MiB outbound frame, leaving room for the reply around the page.
+pub const MAX_WAKE_LIST_PAGE_BYTES: usize = 512 * 1024;
 pub const DEFAULT_FIRST_FIRE_WAIT_SECONDS: u16 = 60;
 /// Twenty-five minutes: a longer wait returns `timedOut` with a cursor to continue.
 pub const MAX_FIRST_FIRE_WAIT_SECONDS: u16 = 1500;

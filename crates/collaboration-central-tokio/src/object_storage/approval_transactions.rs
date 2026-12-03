@@ -23,6 +23,8 @@ use std::{
 pub(crate) struct NativeApprovalLoan<'connection> {
     transaction: NativeTransaction<'connection>,
     wrote: &'connection AtomicBool,
+    /// Set by an admitted apply that changed due rows through the executor.
+    alarm_dirty: &'connection AtomicBool,
     clock: Option<&'connection dyn Clock>,
     #[cfg(feature = "test-support")]
     write_probe: Option<ApprovalWriteLoan>,
@@ -63,6 +65,10 @@ impl ApprovalStatementLoan for NativeApprovalLoan<'_> {
         }
         Ok(rows)
     }
+
+    fn mark_engine_alarm_dirty(&mut self) {
+        self.alarm_dirty.store(true, Ordering::Relaxed);
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -102,10 +108,12 @@ impl OrganizationApprovalTransactions for NativeSessionTransactions {
             .await?
             .run_transaction(async |connection| {
                 let wrote = AtomicBool::new(false);
+                let alarm_dirty = AtomicBool::new(false);
                 let loan = OrganizationLoan::verify(
                     NativeApprovalLoan {
                         transaction: NativeTransaction(connection),
                         wrote: &wrote,
+                        alarm_dirty: &alarm_dirty,
                         #[cfg(feature = "test-support")]
                         write_probe: self.storage.approval_write_probe.begin_loan(),
                         clock: self
@@ -154,7 +162,8 @@ impl OrganizationApprovalTransactions for NativeSessionTransactions {
                         ApprovalTransactionFailure::fixture_rejected_write(),
                     ));
                 }
-                let inputs = if wrote && alarm.publishes_with_commit() {
+                let inputs = if (wrote || alarm_dirty.into_inner()) && alarm.publishes_with_commit()
+                {
                     Some(ObjectStorage::read_engine_inputs(connection).await?)
                 } else {
                     None

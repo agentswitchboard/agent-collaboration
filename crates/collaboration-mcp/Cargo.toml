@@ -12,6 +12,7 @@ workspace = true
 [features]
 # The API served the way a Host serves it, for other crates' tests.
 test-support = [
+    "collaboration-client/test-support",
     "collaboration-service/test-support",
     "dep:session-event-model",
     "dep:switchboard-session-events",

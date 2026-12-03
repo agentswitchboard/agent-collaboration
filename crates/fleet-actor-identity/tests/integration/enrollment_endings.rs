@@ -9,6 +9,7 @@ use sqlx::Connection;
 use super::fixtures::{
     FIXED_TIME, Operation, Receipt, SessionStoreFixture, id, register, registered,
 };
+use super::session_requests::fixture_address;
 
 pub(super) async fn replace_enrollment(
     store: &mut SessionStoreFixture,
@@ -91,6 +92,7 @@ async fn every_terminal_enrollment_ending_settles_its_sessions_at_the_stored_tim
         let settled = Receipt::End(SessionCallOutcome::Answered(
             EndFleetSessionReply::AlreadySettled {
                 central_session_id: session_id.clone(),
+                address: fixture_address(&store.caller.machine_id, "session-address"),
                 settlement: SessionSettlement::Ended {
                     cause: EndedSessionCause::MachineRevoked {},
                     time: ended_at.to_owned().try_into().unwrap(),
@@ -184,6 +186,7 @@ async fn an_ended_enrollment_lists_its_sessions_ended_without_any_end() {
         Receipt::End(SessionCallOutcome::Answered(
             EndFleetSessionReply::AlreadySettled {
                 central_session_id: late,
+                address: fixture_address(&store.caller.machine_id, "late"),
                 settlement: revoked_at("2026-11-22T10:00:05.000Z"),
             }
         ))

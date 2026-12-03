@@ -169,6 +169,17 @@ impl MachineLinkFixture {
         self._root.path()
     }
 
+    /// Holds the next due alarm before the engine samples time and applies its work.
+    pub async fn hold_next_alarm(&self) -> Result<fleet_runtime::HeldPause> {
+        Ok(self
+            .host
+            .central(&self.organization_id)
+            .await?
+            .runtime()
+            .pause_points()
+            .hold_engine(fleet_runtime::PausePoint::BeforeDriveGuard, "driver"))
+    }
+
     /// HTTP origin of the loopback listener.
     pub fn origin(&self) -> String {
         format!("http://{}", self.address)

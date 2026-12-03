@@ -48,6 +48,8 @@ async fn acp_duplicate_configure_waits_while_a_missing_hold_can_reopen() {
             OpenRequest::Create {
                 owner,
                 attempt,
+                registration:
+                    provider_session_machines::harness_lifecycle::CreateRegistration::Standalone,
                 setup: setup.clone(),
                 requested: RequestedProviderSettings {
                     mode: Some("ask".into()),
@@ -214,6 +216,8 @@ async fn acp_duplicate_configure_waits_while_a_missing_hold_can_reopen() {
             OpenRequest::Create {
                 owner,
                 attempt: CreateAttempt(Uuid::now_v7()),
+                registration:
+                    provider_session_machines::harness_lifecycle::CreateRegistration::Standalone,
                 setup,
                 requested: Default::default(),
             },

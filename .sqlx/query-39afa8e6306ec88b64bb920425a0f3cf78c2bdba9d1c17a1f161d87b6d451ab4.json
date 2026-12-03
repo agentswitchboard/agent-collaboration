@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT target_session_id,working_directory,requested_policy_json,\n                    created_by_json,approver_json,updated_at_ms,\n                    requested_mode,work_roots_json,scratch_folder\n             FROM provider_session_records\n             WHERE target_service_id=? AND target_endpoint_id=?\n             ORDER BY updated_at_ms DESC,target_session_id ASC",
+  "query": "SELECT target_session_id,working_directory,requested_policy_json,\n                    created_by_json,approver_json,updated_at_ms,\n                    requested_mode,work_roots_json,scratch_folder,\n                    registration_phase,registration_attachment_json,registration_launch_json,\n                    central_session_id,central_secret_sealed,central_settlement_json\n             FROM provider_session_records\n             WHERE target_service_id=? AND target_endpoint_id=?\n             ORDER BY updated_at_ms DESC,target_session_id ASC",
   "describe": {
     "columns": [
       {
@@ -101,6 +101,72 @@
             "name": "scratch_folder"
           }
         }
+      },
+      {
+        "name": "registration_phase",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "registration_phase"
+          }
+        }
+      },
+      {
+        "name": "registration_attachment_json",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "registration_attachment_json"
+          }
+        }
+      },
+      {
+        "name": "registration_launch_json",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "registration_launch_json"
+          }
+        }
+      },
+      {
+        "name": "central_session_id",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "central_session_id"
+          }
+        }
+      },
+      {
+        "name": "central_secret_sealed",
+        "ordinal": 13,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "central_secret_sealed"
+          }
+        }
+      },
+      {
+        "name": "central_settlement_json",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "central_settlement_json"
+          }
+        }
       }
     ],
     "parameters": {
@@ -115,8 +181,14 @@
       false,
       true,
       true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "d262164f9bf9a056faf0dcf07da305095c70adcf420f7f4ad25ec373909a35c3"
+  "hash": "39afa8e6306ec88b64bb920425a0f3cf78c2bdba9d1c17a1f161d87b6d451ab4"
 }

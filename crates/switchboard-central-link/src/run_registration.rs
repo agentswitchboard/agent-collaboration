@@ -66,6 +66,10 @@ pub(super) struct RunRegistration<Binding> {
 }
 
 impl<Binding: Clone + Eq> RunRegistration<Binding> {
+    pub(super) fn enrollment(&self) -> &Binding {
+        &self.authority.enrollment
+    }
+
     pub(super) fn new(binding: Binding, router_run: RouterRunId) -> Self {
         let authority = RunAuthority {
             enrollment: binding,

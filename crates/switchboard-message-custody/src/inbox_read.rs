@@ -4,7 +4,13 @@
 //! the session counts as Seen (messages/D11).
 
 pub use workspace_ids::AdmittedLocalSession;
+use workspace_ids::MessageId;
 use workspace_model::central_mail::MessageRecord;
+
+pub enum InboxRead {
+    Recent { limit: usize },
+    Exact { message_id: MessageId },
+}
 
 /// The inbox worker returns these messages to one admitted recipient.
 pub struct RecipientInboxPage {

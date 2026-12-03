@@ -28,6 +28,11 @@ const ORGANIZATION: &str = "019f0000-0000-7000-8000-000000000001";
 const OTHER: &str = "019f0000-0000-7000-8000-000000000002";
 const THIRD: &str = "019f0000-0000-7000-8000-000000000003";
 const SETTLED_AT: &str = "2030-01-01T00:00:00.000Z";
+const AGENT_SESSION: &str = "agent-session";
+
+fn fixture_address() -> serde_json::Value {
+    json!({"machineId":super::machine(),"sessionId":AGENT_SESSION})
+}
 
 /// A settlement of a session other than the one `end_call` names: a reply
 /// that cannot answer that request.
@@ -35,6 +40,7 @@ fn end_reply_for_another_session() -> CentralCallReply {
     serde_json::from_value(json!({
         "call":"endFleetSession", "envelope":{"target":ORGANIZATION,"body":{
             "result":"settled","centralSessionId":THIRD,
+            "address":fixture_address(),
             "settlement":{"state":"ended","cause":{"kind":"givenUp"},"time":SETTLED_AT}
         }}
     }))
@@ -305,7 +311,7 @@ async fn an_invalid_register_with_a_secret_leaves_the_call_waiting_and_logs_no_s
             TypedCallResult::Answered {
                 reply: serde_json::from_value(json!({
                     "call":"registerFleetSession", "envelope":{"target":ORGANIZATION,"body":{
-                        "result":"registered","centralSessionId":OTHER,"secret":REPLY_SECRET_MARKER
+                        "result":"registered","centralSessionId":OTHER,"address":fixture_address(),"secret":REPLY_SECRET_MARKER
                     }}
                 }))
                 .unwrap(),
@@ -379,8 +385,8 @@ async fn operator_no_secret_and_a_new_settlement_with_another_cause_settle_nothi
         (
             end_by_address,
             "endFleetSession",
-            json!({"result":"settled","centralSessionId":OTHER,"settlement":other_cause}),
-            json!({"result":"alreadySettled","centralSessionId":OTHER,"settlement":other_cause}),
+            json!({"result":"settled","centralSessionId":OTHER,"address":fixture_address(),"settlement":other_cause}),
+            json!({"result":"alreadySettled","centralSessionId":OTHER,"address":fixture_address(),"settlement":other_cause}),
         ),
     ];
     let mut original_deadlines = Vec::new();
@@ -429,6 +435,97 @@ async fn operator_no_secret_and_a_new_settlement_with_another_cause_settle_nothi
             call.await,
             CallSettlement::AnswerLost(CallEnding::Deadline)
         ));
+    }
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn scoped_session_work_ignores_wrong_physical_addresses_on_the_exact_envelope() {
+    use super::credential_diagnostics::REPLY_SECRET_MARKER;
+
+    let fixture = Fixture::with_work_enrollment().await;
+    let lane = &fixture.inbox_events.lane;
+    let work = lane.central_calls();
+    let mut socket = fixture.accept().await;
+    super::welcome(&mut socket).await;
+    lane.watch_registered()
+        .wait_for(Option::is_some)
+        .await
+        .unwrap();
+    let link = work.registered_work_link().unwrap();
+    assert_eq!(link.enrollment().machine_id, super::machine());
+    let organization = link.enrollment().organization_id.clone();
+    let register = RegisterFleetSessionRpc::work_request(
+        organization.clone(),
+        serde_json::from_value(json!({
+            "agentSessionId":AGENT_SESSION,"workspaceId":THIRD,"agentProgram":"codex",
+            "sessionKind":{"kind":"ordinary"},"creator":{"kind":"routerOperator"},
+            "mode":{"kind":"initial"},
+        }))
+        .unwrap(),
+    );
+    let end_by_address = || {
+        EndFleetSessionRpc::work_request(
+            organization.clone(),
+            serde_json::from_value(json!({
+                "target":{"kind":"address","agentSessionId":AGENT_SESSION},
+                "cause":{"kind":"givenUp"},
+            }))
+            .unwrap(),
+        )
+    };
+    let settled = |result| {
+        json!({"result":result,"centralSessionId":OTHER,"address":fixture_address(),
+            "settlement":{"state":"ended","cause":{"kind":"givenUp"},"time":SETTLED_AT}})
+    };
+    let cases = [
+        (
+            register,
+            "registerFleetSession",
+            json!({"result":"registered","centralSessionId":OTHER,"address":fixture_address(),"secret":REPLY_SECRET_MARKER}),
+        ),
+        (end_by_address(), "endFleetSession", settled("settled")),
+        (
+            end_by_address(),
+            "endFleetSession",
+            settled("alreadySettled"),
+        ),
+    ];
+
+    for (request, marker, fitting_body) in cases {
+        let receipt = accepted(work.submit_on(&link, request, tick(5)));
+        let result = receipt.resolve();
+        tokio::pin!(result);
+        let LinkFrame::Data(DataFrame::CallCentral {
+            correlation_id,
+            request,
+        }) = decode_text(&text(&mut socket).await, FrameDirection::ToCentral).unwrap()
+        else {
+            panic!("expected the scoped session mutation on the wire");
+        };
+        assert_eq!(serde_json::to_value(request).unwrap()["call"], marker);
+        let answer = |body| TypedCallResult::Answered {
+            reply: serde_json::from_value(json!({
+                "call":marker,"envelope":{"target":organization,"body":body},
+            }))
+            .unwrap(),
+        };
+
+        // Keep RPC kind, organization, correlation and the other address
+        // field identical to the fitting answer.
+        for (field, value) in [("sessionId", "other-agent-session"), ("machineId", THIRD)] {
+            let mut wrong_body = fitting_body.clone();
+            wrong_body["address"][field] = json!(value);
+            sent_reply(&mut socket, correlation_id.clone(), answer(wrong_body)).await;
+            observed_reads(&mut socket).await;
+            assert!(
+                result.as_mut().now_or_never().is_none(),
+                "{marker} accepted another {field}"
+            );
+        }
+
+        sent_reply(&mut socket, correlation_id, answer(fitting_body)).await;
+        assert!(matches!(result.await, CallSettlement::Answered(_)));
     }
     fixture.stop().await;
 }

@@ -22,6 +22,7 @@ use crate::{
         AdmittedLanePolicy, LaneEffect, LaneInput, LaneResult, LaneState, SocketReply,
     },
     central_call_lane::{CallEnding, CentralCallHandle},
+    lease_source::WorkLinkEnrollment,
     link_lane::{CommandIntake, LaneRequest, LinkLaneOwner},
     mac_call_lane::{MacCallArrival, MacCallIntake, MacCallTable},
     wire_write_fence::WireWriteFence,
@@ -285,6 +286,7 @@ impl<'fence> AdmittedSocketLane<'fence> {
         &mut self,
         registered: RegisteredConnection,
         correlation: &CorrelationId,
+        enrollment: Option<WorkLinkEnrollment>,
     ) {
         self.registration_correlation = Some(correlation.clone());
         let connection = registered.admitted().connection.clone();
@@ -292,7 +294,7 @@ impl<'fence> AdmittedSocketLane<'fence> {
         // Take the watch lock first, then linearize the call gate and incoming
         // waiting-call intake under their locks.
         self.registered.send_modify(|current| {
-            self.calls.registered(connection.clone());
+            self.calls.registered(connection.clone(), enrollment);
             self.mac_call_intake.open(connection);
             *current = Some(registered);
         });

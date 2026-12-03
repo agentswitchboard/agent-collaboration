@@ -1,6 +1,6 @@
 use fleet_identity_protocol::{EnrollmentId, OrganizationId};
 use fleet_machine_login::link_authority::ValidatedMachineConnection;
-use workspace_ids::{CentralSessionId, MachineId};
+use workspace_ids::{CentralSessionId, MachineId, SessionRef};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScopedSession {
@@ -14,8 +14,13 @@ pub struct ScopedSession {
 /// ```compile_fail,E0451
 /// use fleet_actor_identity::{AuthenticatedSession, ScopedSession};
 /// use fleet_identity_protocol::OrganizationId;
-/// fn forge(organization_id: OrganizationId, session: ScopedSession) -> AuthenticatedSession {
-///     AuthenticatedSession { organization_id, session }
+/// use workspace_ids::SessionRef;
+/// fn forge(
+///     organization_id: OrganizationId,
+///     session: ScopedSession,
+///     address: SessionRef,
+/// ) -> AuthenticatedSession {
+///     AuthenticatedSession { organization_id, session, address }
 /// }
 /// ```
 ///
@@ -27,12 +32,16 @@ pub struct ScopedSession {
 pub struct AuthenticatedSession {
     organization_id: OrganizationId,
     session: ScopedSession,
+    address: SessionRef,
 }
 
 impl AuthenticatedSession {
+    /// Built only from the live session row the secret was checked against: its central id
+    /// and its stored address, under the connection that presented it.
     pub(crate) fn from_checked_connection(
         machine: &ValidatedMachineConnection,
         session_id: CentralSessionId,
+        address: SessionRef,
     ) -> Self {
         Self {
             organization_id: machine.organization_id().clone(),
@@ -41,6 +50,7 @@ impl AuthenticatedSession {
                 machine_id: machine.machine_id().clone(),
                 enrollment_id: machine.enrollment_id().clone(),
             },
+            address,
         }
     }
 
@@ -50,5 +60,10 @@ impl AuthenticatedSession {
 
     pub fn scoped_session(&self) -> &ScopedSession {
         &self.session
+    }
+
+    /// The session's machine and agent session, as its stored row names it.
+    pub fn address(&self) -> &SessionRef {
+        &self.address
     }
 }

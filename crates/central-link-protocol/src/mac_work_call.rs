@@ -1,4 +1,4 @@
-//! Rust-only projection of the nine Central calls a Mac can start as work.
+//! Rust-only projection of the eleven Central calls a Mac can start as work.
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use std::fmt;
@@ -12,10 +12,19 @@ use crate::{
         RaiseApprovalRpc, ReadApprovalForSessionRpc, StopApprovalRpc,
     },
     session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
+    wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
 
 mod sealed {
     pub trait Work {}
+}
+
+/// The authority attached to the lease used by a registered Mac socket.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkLinkEnrollment {
+    pub machine_id: workspace_ids::MachineId,
+    pub organization_id: fleet_identity_protocol::OrganizationId,
+    pub enrollment_id: fleet_identity_protocol::EnrollmentId,
 }
 
 /// A registered RPC that the Mac's work lane can start.
@@ -64,6 +73,29 @@ pub enum MacReplyMismatch {
 /// A reply whose kind, target, and request-dependent constraints have been checked.
 #[derive(Clone)]
 pub struct MacWorkReply(CentralCallReply);
+
+impl MacWorkReply {
+    /// Session mutation answers also bind the physical carrier's machine.
+    pub fn matches_machine(&self, machine: &workspace_ids::MachineId) -> bool {
+        use fleet_identity_protocol::{EndFleetSessionReply, RegisterFleetSessionReply};
+
+        if let CentralCallReply::RegisterFleetSession(envelope) = &self.0
+            && let RegisterFleetSessionReply::Registered { address, .. } = &envelope.body
+        {
+            return &address.machine_id == machine;
+        }
+        if let CentralCallReply::EndFleetSession(envelope) = &self.0 {
+            return match &envelope.body {
+                EndFleetSessionReply::Settled { address, .. }
+                | EndFleetSessionReply::AlreadySettled { address, .. } => {
+                    &address.machine_id == machine
+                }
+                EndFleetSessionReply::NoSuchSession {} => true,
+            };
+        }
+        true
+    }
+}
 
 impl fmt::Debug for MacWorkReply {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -117,6 +149,8 @@ mac_work_calls! {
     RegisterFleetSession(RegisterFleetSessionRpc, CorrelatedCheck),
     EndFleetSession(EndFleetSessionRpc, CorrelatedCheck),
     EndedSessionsSince(EndedSessionsSinceRpc, IndependentCheck),
+    WakeCommand(WakeCommandRpc, CorrelatedCheck),
+    WaitWakeFirstFire(WaitWakeFirstFireRpc, CorrelatedCheck),
 }
 
 impl MacReplyExpectation {
@@ -146,6 +180,12 @@ impl MacReplyExpectation {
             }
             CentralCall::EndedSessionsSince(request) => {
                 Check::EndedSessionsSince(IndependentCheck::from_request(request))
+            }
+            CentralCall::WakeCommand(request) => {
+                Check::WakeCommand(CorrelatedCheck::from_request(request))
+            }
+            CentralCall::WaitWakeFirstFire(request) => {
+                Check::WaitWakeFirstFire(CorrelatedCheck::from_request(request))
             }
             CentralCall::RegisterRun(_) => return Err(NonMacWorkCall::Registration),
             CentralCall::ListOrganizationWorkspaces(_)

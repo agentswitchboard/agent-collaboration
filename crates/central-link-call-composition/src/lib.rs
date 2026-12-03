@@ -18,6 +18,7 @@ mod composition_test_store;
 mod organization_dispatch;
 mod organization_loan;
 mod parent_session_dispatch;
+mod wake_dispatch;
 
 pub use apply_failure::{
     OrganizationLoanFailure, SessionApplyFailure, SessionApplyFault, SessionApplyResult,
@@ -30,7 +31,8 @@ pub use approval_delivery::{
 };
 pub use approval_transaction::{
     ApprovalAlarmPublication, ApprovalStatementLoan, ApprovalTransactionFailure,
-    ApprovalTransactionFuture, CommittedApprovalApply, OrganizationApprovalTransactions,
+    ApprovalTransactionFuture, CommittedApprovalApply, EngineAlarmMarking,
+    OrganizationApprovalTransactions,
 };
 #[cfg(feature = "test-support")]
 pub use approval_write_probe::{ApprovalWriteLoan, ApprovalWriteProbe, ProbedApprovalExecutor};

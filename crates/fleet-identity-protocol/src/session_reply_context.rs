@@ -6,10 +6,12 @@ use crate::{
     PresentedSessionSecret, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode,
     RegisterSessionRefusal, SessionCreator, SessionKind, SessionSettlement,
 };
-use workspace_ids::CentralSessionId;
+use workspace_ids::{CentralSessionId, SessionId, SessionRef};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SessionReplyMismatch {
+    #[error("the session reply names a different agent session than the request")]
+    AgentSessionMismatch,
     #[error("only a session creator can receive a creator answer")]
     CreatorAnswerForOperator,
     #[error("NoSecret must correspond to a session creator presenting Nothing")]
@@ -45,8 +47,9 @@ enum RegisterCaller {
 }
 
 /// The facts needed to check a register answer, without keeping the secret.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct RegisterReplyContext {
+    agent_session_id: SessionId,
     caller: RegisterCaller,
     delegate: bool,
     names_workspace: bool,
@@ -70,6 +73,7 @@ impl RegisterReplyContext {
             },
         };
         Self {
+            agent_session_id: request.agent_session_id.clone(),
             caller,
             delegate: matches!(request.session_kind, SessionKind::Delegate { .. }),
             names_workspace: request.workspace_id.is_some(),
@@ -82,7 +86,7 @@ impl RegisterReplyContext {
 
     /// Whether the request was a crash-recovery register.
     #[must_use]
-    pub fn recovers_after_crash(self) -> bool {
+    pub fn recovers_after_crash(&self) -> bool {
         self.mode == RegisterModeKind::CrashRecovery
     }
 
@@ -96,6 +100,9 @@ impl RegisterReplyContext {
             return Err(SessionReplyMismatch::SecretPresentation);
         }
         match &reply {
+            Reply::Registered { address, .. } if address.session_id != self.agent_session_id => {
+                Err(SessionReplyMismatch::AgentSessionMismatch)
+            }
             Reply::NoSuchSession {} | Reply::SessionEnded {} | Reply::WrongSecret {}
                 if matches!(self.caller, RegisterCaller::Operator) =>
             {
@@ -132,10 +139,12 @@ pub enum EndSessionOutcome {
     /// This end settled the session with the request's cause.
     Settled {
         central_session_id: CentralSessionId,
+        address: SessionRef,
         settlement: SessionSettlement,
     },
     AlreadySettled {
         central_session_id: CentralSessionId,
+        address: SessionRef,
         settlement: SessionSettlement,
     },
     /// Central holds no session for the target.
@@ -148,16 +157,20 @@ impl EndSessionOutcome {
         match self {
             Self::Settled {
                 central_session_id,
+                address,
                 settlement,
             } => EndFleetSessionReply::Settled {
                 central_session_id,
+                address,
                 settlement,
             },
             Self::AlreadySettled {
                 central_session_id,
+                address,
                 settlement,
             } => EndFleetSessionReply::AlreadySettled {
                 central_session_id,
+                address,
                 settlement,
             },
             Self::NoSuchSession => EndFleetSessionReply::NoSuchSession {},
@@ -167,7 +180,7 @@ impl EndSessionOutcome {
 
 #[derive(Debug, Clone)]
 pub struct EndReplyContext {
-    named: Option<CentralSessionId>,
+    target: EndSessionTarget,
     cause: EndedSessionCause,
 }
 
@@ -175,10 +188,7 @@ impl EndReplyContext {
     #[must_use]
     pub fn from_request(request: &EndFleetSession) -> Self {
         Self {
-            named: match &request.target {
-                EndSessionTarget::CentralId { session_id } => Some(session_id.clone()),
-                EndSessionTarget::Address { .. } => None,
-            },
+            target: request.target.clone(),
             cause: request.cause.clone().into(),
         }
     }
@@ -187,35 +197,43 @@ impl EndReplyContext {
         self,
         reply: EndFleetSessionReply,
     ) -> Result<EndSessionOutcome, SessionReplyMismatch> {
-        let named_other = |answered: &CentralSessionId| {
-            self.named.as_ref().is_some_and(|named| named != answered)
+        let check_address = |answered: &CentralSessionId, address: &SessionRef| match &self.target {
+            EndSessionTarget::CentralId { session_id } if session_id != answered => {
+                Err(SessionReplyMismatch::EndedOtherSession)
+            }
+            EndSessionTarget::Address { agent_session_id }
+                if agent_session_id != &address.session_id =>
+            {
+                Err(SessionReplyMismatch::AgentSessionMismatch)
+            }
+            _ => Ok(()),
         };
         match reply {
             EndFleetSessionReply::Settled {
                 central_session_id,
+                address,
                 settlement,
             } => {
-                if named_other(&central_session_id) {
-                    return Err(SessionReplyMismatch::EndedOtherSession);
-                }
+                check_address(&central_session_id, &address)?;
                 let SessionSettlement::Ended { cause, .. } = &settlement;
                 if cause != &self.cause {
                     return Err(SessionReplyMismatch::EndedCause);
                 }
                 Ok(EndSessionOutcome::Settled {
                     central_session_id,
+                    address,
                     settlement,
                 })
             }
             EndFleetSessionReply::AlreadySettled {
                 central_session_id,
+                address,
                 settlement,
             } => {
-                if named_other(&central_session_id) {
-                    return Err(SessionReplyMismatch::EndedOtherSession);
-                }
+                check_address(&central_session_id, &address)?;
                 Ok(EndSessionOutcome::AlreadySettled {
                     central_session_id,
+                    address,
                     settlement,
                 })
             }

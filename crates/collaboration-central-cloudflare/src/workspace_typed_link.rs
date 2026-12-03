@@ -14,8 +14,8 @@ use central_link_protocol::{
     TypedCallResult,
 };
 use collaboration_central_core::{
-    MacCallResult, TYPED_LINK_CALL_TIMEOUT, TypedCallCarrier, finish_mac_call,
-    is_approval_holder_call,
+    MacCallResult, TYPED_LINK_CALL_TIMEOUT, TypedCallCarrier, TypedCentralCallDispatch,
+    finish_mac_call, is_approval_holder_call,
 };
 use fleet_contracts::MachineConnectionAttachment;
 use fleet_rpc::{CallFailure, Envelope};
@@ -211,11 +211,15 @@ impl CentralObject {
         } else {
             (TypedCallCarrier::Session, authority.clone(), None)
         };
-        let Ok(dispatched) = runtime
-            .dispatch_typed_central_call(&current_authority, request, carrier)
+        let dispatched = match runtime
+            .dispatch_typed_central_call(&current_authority, request, carrier, || {
+                is_current_socket(&self.state, socket, current_authority.machine_id())
+            })
             .await
-        else {
-            return self.close_machine_link(socket, 1011, Some("central unavailable"));
+        {
+            Ok(TypedCentralCallDispatch::Reply(dispatched)) => dispatched,
+            Ok(TypedCentralCallDispatch::RetiredCarrier) => return Ok(()),
+            Err(_) => return self.close_machine_link(socket, 1011, Some("central unavailable")),
         };
         if let Some(run) = dispatched.registered_run {
             if !socket_open(socket) {
@@ -263,7 +267,7 @@ impl CentralObject {
             Ok(TypedCallResult::Refused { reason }) => self.send_central_call_result(
                 socket,
                 correlation_id,
-                TypedCallResult::Refused { reason },
+                Box::new(TypedCallResult::Refused { reason }),
             ),
             Err(_) => self.close_machine_link(socket, 1011, Some("central unavailable")),
         }
@@ -273,15 +277,15 @@ impl CentralObject {
         &self,
         socket: &WebSocket,
         correlation_id: CorrelationId,
-        result: TypedCallResult<central_link_protocol::CentralCallReply>,
+        result: Box<TypedCallResult<central_link_protocol::CentralCallReply>>,
     ) -> worker::Result<()> {
-        let lapsed = match &result {
+        let lapsed = match result.as_ref() {
             TypedCallResult::Refused { reason } => reason.authority_close(),
             TypedCallResult::Answered { .. } => None,
         };
         let frame = DataFrame::CentralCallReply {
             correlation_id,
-            result: Box::new(result),
+            result,
         };
         #[cfg(feature = "test-support")]
         let fail_send = lapsed.is_some() && self.controls.fail_typed_refusal_send.replace(false);

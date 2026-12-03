@@ -7,7 +7,7 @@
 
 use crate::{HarnessKind, SessionSecret, SessionTime};
 use serde::{Deserialize, Deserializer, de::value::StrDeserializer};
-use workspace_ids::{CentralSessionId, SessionId, WorkspaceId};
+use workspace_ids::{CentralSessionId, SessionId, SessionRef, WorkspaceId};
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[cfg_attr(
@@ -103,6 +103,7 @@ named_wire_record! {
     [tag = "result", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields] {
         Registered {
             central_session_id: CentralSessionId,
+            address: SessionRef,
             secret: SessionSecret,
         },
         /// The address already names a live session, and this register
@@ -168,10 +169,12 @@ named_wire_record! {
         /// This end settled the session.
         Settled {
             central_session_id: CentralSessionId,
+            address: SessionRef,
             settlement: SessionSettlement,
         },
         AlreadySettled {
             central_session_id: CentralSessionId,
+            address: SessionRef,
             settlement: SessionSettlement,
         },
         /// Central never registered the target; nothing was written (D103 B).

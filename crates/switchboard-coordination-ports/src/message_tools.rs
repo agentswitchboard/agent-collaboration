@@ -211,6 +211,10 @@ pub struct MessageInboxArguments {
     pub caller_session_id: Option<SessionId>,
     #[schemars(range(min = 1, max = 100))]
     pub limit: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<MessageId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 /// The message unit returns the messages still shown to the caller: expired
@@ -221,9 +225,16 @@ pub struct MessageInboxPage {
     pub messages: Vec<MessageRecord>,
 }
 
-/// The application checks the page size before reading the admitted recipient's inbox.
-pub struct MessageInboxRead {
-    pub limit: u16,
+/// A validated inbox read. Exact links carry the machine that issued them.
+#[derive(Debug, Eq, PartialEq)]
+pub enum MessageInboxRead {
+    Recent {
+        limit: u16,
+    },
+    Exact {
+        message_id: MessageId,
+        machine_id: Option<MachineId>,
+    },
 }
 
 impl MessageInboxRead {
@@ -232,7 +243,40 @@ impl MessageInboxRead {
         if !(1..=MAX_INBOX_LIMIT).contains(&limit) {
             return Err(MessageToolRefusal::InvalidInboxLimit);
         }
-        Ok(Self { limit })
+        Ok(Self::Recent { limit })
+    }
+
+    pub fn from_selection(
+        limit: Option<u16>,
+        message_id: Option<MessageId>,
+        link: Option<&str>,
+    ) -> Result<Self, MessageToolRefusal> {
+        match (limit, message_id, link) {
+            (limit, None, None) => Self::from_arguments(limit),
+            (None, Some(message_id), None) => Ok(Self::Exact {
+                message_id,
+                machine_id: None,
+            }),
+            (None, None, Some(link)) => {
+                let (machine, message) = link
+                    .strip_prefix("router://")
+                    .and_then(|link| link.split_once("/push/"))
+                    .ok_or(MessageToolRefusal::InvalidArguments)?;
+                Ok(Self::Exact {
+                    machine_id: Some(
+                        machine
+                            .parse()
+                            .map_err(|_| MessageToolRefusal::InvalidArguments)?,
+                    ),
+                    message_id: message
+                        .parse()
+                        .map_err(|_| MessageToolRefusal::InvalidArguments)?,
+                })
+            }
+            (Some(_), Some(_) | None, Some(_))
+            | (Some(_), Some(_), None)
+            | (None, Some(_), Some(_)) => Err(MessageToolRefusal::InvalidArguments),
+        }
     }
 }
 

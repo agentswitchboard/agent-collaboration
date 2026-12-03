@@ -109,14 +109,25 @@ impl EnrolledFixtureMac {
         recipients: Arc<dyn RecipientSessionDirectory>,
         notice: Option<Arc<dyn ManagedNoticePort>>,
     ) -> RunningFixtureMac {
+        self.start_with_events(link, clock, recipients, move |events| match notice {
+            Some(port) => events.with_managed_notice(move |_| port.clone()),
+            None => events,
+        })
+        .await
+    }
+
+    /// Installs the case's handover ports on the running message system.
+    pub async fn start_with_events(
+        &self,
+        link: DialAddress,
+        clock: Arc<dyn RuntimeClock + Send + Sync>,
+        recipients: Arc<dyn RecipientSessionDirectory>,
+        configure: impl FnOnce(MessageSystemEvents) -> MessageSystemEvents,
+    ) -> RunningFixtureMac {
         let machine = self.address.machine_id.clone();
         let store = open_fixture_store(&self.root, machine.clone(), clock.clone()).await;
         let (events, observed) = mpsc::unbounded_channel();
-        let events = MessageSystemEvents::new(Arc::new(RecordCustody(events)));
-        let events = match notice {
-            Some(port) => events.with_managed_notice(move |_| port.clone()),
-            None => events,
-        };
+        let events = configure(MessageSystemEvents::new(Arc::new(RecordCustody(events))));
         let (discovery, _discoveries) = mpsc::unbounded_channel();
         let system = start_with_link_fixture(
             MessageRoots::new(self.root.clone(), self.root.join("secrets")),

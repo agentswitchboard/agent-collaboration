@@ -27,7 +27,14 @@ impl CollaborationMcpServer {
             let input = input.0?;
             let operations = self.application.messages();
             let caller = operations.admit_caller(input.caller_session_id).await?;
-            operations.inbox(&caller, input.limit).await
+            operations
+                .inbox(
+                    &caller,
+                    input.limit,
+                    input.message_id,
+                    input.link.as_deref(),
+                )
+                .await
         }
         .await
         .into();
@@ -106,9 +113,13 @@ trait MessageArguments: DeserializeOwned {
 
 impl MessageArguments for MessageInboxArguments {
     fn explain_invalid(value: &Value) -> MessageToolRefusal {
-        if value
-            .get("limit")
-            .is_some_and(|limit| !valid::<Option<u16>>(limit))
+        let exact = ["messageId", "link"]
+            .iter()
+            .any(|key| value.get(key).is_some_and(|field| !field.is_null()));
+        if !exact
+            && value
+                .get("limit")
+                .is_some_and(|limit| !valid::<Option<u16>>(limit))
         {
             return MessageToolRefusal::InvalidInboxLimit;
         }

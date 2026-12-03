@@ -27,7 +27,16 @@ impl HandleDispatchFrom<Agent> for ProviderRequestSessionGuard {
             if let Some(session_id) = session_id
                 && self.wire.route_for_session(session_id).is_none()
             {
-                responder.respond_with_error(Error::method_not_found())?;
+                let refusal = if request.method() == "session/request_permission"
+                    && self.wire.provisional_permissions.is_provisional(session_id)
+                {
+                    let mut refusal = Error::request_cancelled();
+                    refusal.message = "not registered yet".to_owned();
+                    refusal
+                } else {
+                    Error::method_not_found()
+                };
+                responder.respond_with_error(refusal)?;
                 return Ok(Handled::Yes);
             }
             return Ok(Handled::No {

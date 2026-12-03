@@ -1,7 +1,11 @@
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{future::Future, io, path::PathBuf, pin::Pin, sync::Arc};
 
 use collaboration_service::collaboration_application::message_operations::{
     MessageCallerAdmission, MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission,
+};
+use collaboration_service::collaboration_application::{
+    link_tool_operations::LinkToolOperations, message_operations::MessageOperations,
+    wake_operations::WakeOperations,
 };
 use router_clock::RuntimeClock;
 use switchboard_coordination_ports::message_tools::{
@@ -10,29 +14,157 @@ use switchboard_coordination_ports::message_tools::{
 use switchboard_message_custody::{
     custody_task::{CustodyEventSink, CustodyTaskEvent},
     recipient_sessions::{
-        RECIPIENT_LOOKUP_BUDGET, RecipientSessionAnswer, RecipientSessionDirectory,
+        CombinedRecipientSessionDirectory, RECIPIENT_LOOKUP_BUDGET, RecipientSessionAnswer,
+        RecipientSessionDirectory, RecipientSessionSources,
     },
+};
+use switchboard_message_system::wake_tool_port::{
+    LocalSessionProofProvider, UnregisteredSessionProofProvider, WakeCoordinator,
 };
 use switchboard_message_system::{MessageFront, MessageRoots, MessageSystem, MessageSystemEvents};
 
+pub(super) struct HostMessageInventory {
+    pub(super) codex_home: PathBuf,
+    pub(super) unmaterialized_threads: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
+    pub(super) native_gate: collaboration_runtime::NativeGenerationGate,
+    pub(super) service_id: collaboration_protocol::UuidIdentity,
+    pub(super) machine_label: collaboration_protocol::MachineLabel,
+    pub(super) provider_store:
+        Option<Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>>,
+    pub(super) provider_supervisor: Option<Arc<crate::ExternalProviderSupervisor>>,
+    pub(super) claude_code_sessions: Arc<claude_code_peer_messaging::ClaudeCodeSessionRegistry>,
+    pub(super) antigravity_conversations_directory: Option<PathBuf>,
+}
+
+pub(super) async fn start_message_services(
+    startup: Option<HostMessageStartup>,
+    clock: Arc<dyn RuntimeClock>,
+    inventories: HostMessageInventory,
+) -> io::Result<(
+    Option<MessageSystem>,
+    MessageOperations,
+    LinkToolOperations,
+    WakeOperations,
+)> {
+    use crate::recipient_session_inventory::{
+        AntigravityCliSessionInventory, ClaudeTerminalSessionInventory, CodexSessionInventory,
+        ManagedProviderSessionInventory,
+    };
+    let Some(startup) = startup else {
+        return Ok((
+            None,
+            MessageOperations::default(),
+            LinkToolOperations::default(),
+            WakeOperations::default(),
+        ));
+    };
+    let antigravity_directory = inventories
+        .antigravity_conversations_directory
+        .map_or_else(
+            crate::recipient_antigravity_inventory::default_antigravity_conversations_directory,
+            Ok,
+        )?;
+    let events = Arc::new(HostCustodyEvents);
+    let directory = Arc::new(CombinedRecipientSessionDirectory::new(
+        RecipientSessionSources {
+            codex: Arc::new(CodexSessionInventory::new(
+                inventories.codex_home,
+                inventories.unmaterialized_threads,
+                inventories.native_gate,
+            )),
+            managed_providers: Arc::new(
+                ManagedProviderSessionInventory::new(
+                    inventories.service_id,
+                    inventories.provider_store,
+                    inventories.provider_supervisor.clone(),
+                )
+                .map_err(io::Error::other)?,
+            ),
+            claude_terminal: Arc::new(ClaudeTerminalSessionInventory::new(
+                inventories.claude_code_sessions,
+                clock.clone(),
+                events.clone(),
+            )),
+            antigravity_cli: Arc::new(AntigravityCliSessionInventory::new(antigravity_directory)),
+        },
+    ));
+    let proof_provider: Arc<dyn LocalSessionProofProvider> =
+        Arc::new(UnregisteredSessionProofProvider);
+    let mut events = MessageSystemEvents::new(events);
+    if let Some(supervisor) = &inventories.provider_supervisor {
+        let notice_supervisor = supervisor.clone();
+        let wake_supervisor = supervisor.clone();
+        let wake_proof = proof_provider.clone();
+        let machine_label = inventories.machine_label;
+        events = events
+            .with_managed_notice(move |machine| {
+                Arc::new(crate::ManagedAcpNoticeAdapter::new(
+                    notice_supervisor.clone(),
+                    machine.clone(),
+                ))
+            })
+            .with_wake_delivery(move |machine| {
+                wake_supervisor.wake_delivery_port(
+                    machine.clone(),
+                    machine_label.clone(),
+                    wake_proof.clone(),
+                )
+            });
+    }
+    let key_custody = startup.session_key_custody();
+    let router_root = startup.router_root().to_owned();
+    let system = startup
+        .start(clock.clone(), directory.clone(), events)
+        .await;
+    if let Some(supervisor) = &inventories.provider_supervisor {
+        supervisor.require_central_start_authority(
+            system.central_calls(),
+            key_custody,
+            &router_root,
+        );
+        supervisor
+            .start_central_registration_reconciliation(system.status())
+            .await;
+    }
+    let front = system.front();
+    let admission = v0_message_admission(front.clone(), directory, clock.clone());
+    let wake = WakeCoordinator::new(system.central_calls(), proof_provider, clock.clone());
+    Ok((
+        Some(system),
+        MessageOperations::new(admission.clone(), Arc::new(front.clone()), clock.clone()),
+        LinkToolOperations::new(admission.clone(), Arc::new(front), clock.clone()),
+        WakeOperations::new(admission, Arc::new(wake), clock),
+    ))
+}
+
 #[derive(Clone)]
 pub(crate) struct HostMessageStartup {
-    roots: MessageRoots,
+    router_root: std::path::PathBuf,
+    secrets_root: std::path::PathBuf,
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     fixture: Option<HostMessageSystemFixture>,
 }
 
-impl From<MessageRoots> for HostMessageStartup {
-    fn from(roots: MessageRoots) -> Self {
+impl HostMessageStartup {
+    pub(crate) fn new(router_root: std::path::PathBuf, secrets_root: std::path::PathBuf) -> Self {
         Self {
-            roots,
+            router_root,
+            secrets_root,
             #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
             fixture: None,
         }
     }
-}
+    pub(super) fn router_root(&self) -> &std::path::Path {
+        &self.router_root
+    }
 
-impl HostMessageStartup {
+    pub(super) fn session_key_custody(
+        &self,
+    ) -> codex_router_secret_store::data_key_custody::KeychainDataKeyCustody {
+        codex_router_secret_store::data_key_custody::KeychainDataKeyCustody::production(
+            self.secrets_root.clone(),
+        )
+    }
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     pub(crate) fn with_fixture(mut self, fixture: Option<HostMessageSystemFixture>) -> Self {
         self.fixture = fixture;
@@ -46,10 +178,11 @@ impl HostMessageStartup {
         directory: Arc<dyn RecipientSessionDirectory>,
         events: MessageSystemEvents,
     ) -> MessageSystem {
+        let roots = MessageRoots::new(self.router_root, self.secrets_root);
         if let Some(fixture) = self.fixture {
-            return (fixture.0)(self.roots, clock, directory, events).await;
+            return (fixture.0)(roots, clock, directory, events).await;
         }
-        MessageSystem::start(self.roots, clock, directory, events)
+        MessageSystem::start(roots, clock, directory, events)
     }
 
     #[cfg(not(all(debug_assertions, feature = "runtime-test-support")))]
@@ -59,7 +192,8 @@ impl HostMessageStartup {
         directory: Arc<dyn RecipientSessionDirectory>,
         events: MessageSystemEvents,
     ) -> std::future::Ready<MessageSystem> {
-        std::future::ready(MessageSystem::start(self.roots, clock, directory, events))
+        let roots = MessageRoots::new(self.router_root, self.secrets_root);
+        std::future::ready(MessageSystem::start(roots, clock, directory, events))
     }
 }
 

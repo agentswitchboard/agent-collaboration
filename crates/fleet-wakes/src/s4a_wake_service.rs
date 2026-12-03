@@ -26,8 +26,9 @@ use sqlx_core::{
 use workspace_ids::WakeId;
 use workspace_model::automation_timing::{DeliveryId, WakeState};
 use workspace_model::s4a_wake_wire::{
-    FirstFireAnswer, OperationId, WakeAnswer, WakeCommandReply, WakeFieldName, WakeOperation,
-    WakeOperationStatus, WakePageLimit, WakeResult, WakeStateFilter,
+    FirstFireAnswer, MAX_WAKE_LIST_PAGE_BYTES, OperationId, WakeAnswer, WakeCommandReply,
+    WakeFieldName, WakeOperation, WakeOperationStatus, WakePageLimit, WakeResult, WakeStateFilter,
+    WakeSummaryView,
 };
 
 #[path = "s4a_wake_service_lifecycle.rs"]
@@ -244,19 +245,18 @@ where
                 fetch: i64::from(limit.get()) + 1,
             })
             .await?;
-        let more = wakes.len() > page;
+        let fetched = wakes.len();
         wakes.truncate(page);
-        let next_after_wake_id = more
-            .then(|| {
-                wakes
-                    .last()
-                    .map(|record| record.wake.definition.wake_id.clone())
-            })
+        let listed = within_page_bytes(wakes.iter().map(summary))?;
+        // Rows were left out, by the limit or by the page's bytes: continue after the last
+        // listed one, which strictly precedes every row left out.
+        let next_after_wake_id = (listed.len() < fetched)
+            .then(|| listed.last().map(|listed| listed.wake_id.clone()))
             .flatten();
         Ok(WakeAnswer::Listed {
             limit,
             after_wake_id: after.cloned(),
-            wakes: wakes.iter().map(summary).collect(),
+            wakes: listed,
             next_after_wake_id,
         })
     }
@@ -408,6 +408,27 @@ impl WakeRefusalKind {
             Self::NotAuthorized
         }
     }
+}
+
+/// The leading wakes whose encoded JSON, with a separator after each, fits
+/// [`MAX_WAKE_LIST_PAGE_BYTES`]; the first always does, since one wake encodes far below it.
+fn within_page_bytes(
+    summaries: impl Iterator<Item = WakeSummaryView>,
+) -> Result<Vec<WakeSummaryView>, StoreFailure> {
+    let mut listed = Vec::new();
+    let mut bytes = 0_usize;
+    for summary in summaries {
+        let encoded = serde_json::to_vec(&summary)
+            .map_err(|_| corrupt("automation_wakes.summary"))?
+            .len()
+            + 1;
+        if !listed.is_empty() && bytes + encoded > MAX_WAKE_LIST_PAGE_BYTES {
+            break;
+        }
+        bytes += encoded;
+        listed.push(summary);
+    }
+    Ok(listed)
 }
 
 fn filter_state(filter: WakeStateFilter) -> &'static str {

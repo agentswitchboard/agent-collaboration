@@ -14,6 +14,7 @@ use crate::{
         WorkspaceCollaborationRpc,
     },
     session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
+    wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
 use fleet_rpc::{Envelope, Rpc};
 use serde::{
@@ -287,6 +288,8 @@ register_calls! {
     "registerFleetSession" => RegisterFleetSession(RegisterFleetSessionRpc),
     "endFleetSession" => EndFleetSession(EndFleetSessionRpc),
     "endedSessionsSince" => EndedSessionsSince(EndedSessionsSinceRpc),
+    "wakeCommand" => WakeCommand(WakeCommandRpc),
+    "waitWakeFirstFire" => WaitWakeFirstFire(WaitWakeFirstFireRpc),
 }
 
 register_calls! {

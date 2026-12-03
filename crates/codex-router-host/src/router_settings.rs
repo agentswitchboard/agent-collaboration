@@ -1,20 +1,20 @@
 //! Owner-edited Router settings, read from `settings.jsonc` at each Host start.
 //!
-//! The file holds two independent sections, `providers` and `ports`. Each
-//! section keeps its own error: a broken `providers` section leaves Claude Code
-//! and Cursor unavailable, and a broken `ports` section stops the Host. A file
-//! that is not valid JSONC, or that has a duplicate or unknown member at the top
-//! level, fails both sections. A section that is absent takes its defaults; an
+//! The `providers`, `ports`, and `sessions` sections keep their own errors.
+//! Invalid session settings refuse starts that select the Router's default
+//! workspace. Invalid JSONC or duplicate or unknown top-level members fail the
+//! entire file. A section that is absent takes its defaults; an
 //! absent file gets a `providers` section written with today's defaults so the
 //! owner has a file to edit. A file that exists is never rewritten.
 
 use crate::provider_settings_section::ProviderConfigurationEntries;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     collections::BTreeSet,
     fmt, fs, io,
     path::{Path, PathBuf},
 };
+use switchboard_session_registration::DefaultSessionWorkspace;
 use thiserror::Error;
 
 /// Name of the settings file at the Router root.
@@ -31,6 +31,7 @@ pub fn router_settings_path(router_root: &Path) -> PathBuf {
 pub enum RouterSettingsSection {
     Providers,
     Ports,
+    Sessions,
 }
 
 impl RouterSettingsSection {
@@ -38,6 +39,7 @@ impl RouterSettingsSection {
         match self {
             Self::Providers => "providers",
             Self::Ports => "ports",
+            Self::Sessions => "sessions",
         }
     }
 }
@@ -109,6 +111,23 @@ pub fn read_router_settings_section_json(
     Ok(read_router_settings_section::<serde_json::Value>(router_root, section)?.value)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionSettingsSection {
+    default_workspace_id: Option<DefaultSessionWorkspace>,
+}
+
+pub(crate) fn read_default_session_workspace(
+    router_root: &Path,
+) -> Result<Option<DefaultSessionWorkspace>, RouterSettingsError> {
+    Ok(read_router_settings_section::<SessionSettingsSection>(
+        router_root,
+        RouterSettingsSection::Sessions,
+    )?
+    .value
+    .and_then(|sessions| sessions.default_workspace_id))
+}
+
 /// Reads and validates the `providers` section without creating `settings.jsonc`.
 pub fn read_provider_settings(
     router_root: &Path,
@@ -166,7 +185,8 @@ fn create_default_settings(router_root: &Path, path: &Path) -> Result<(), Router
         .replace('\n', "\n  ");
     let contents = format!(
         "// Router settings, edited by hand and read at each Host start.\n\
-         // Sections: \"providers\" and \"ports\".\n\
+         // Sections: \"providers\", \"ports\", and \"sessions\".\n\
+         // Set sessions.defaultWorkspaceId to a Central workspace UUIDv7 to enable the default start choice.\n\
          {{\n  \"providers\": {providers}\n}}\n"
     );
     match fs::OpenOptions::new()
@@ -224,9 +244,9 @@ fn parse_section<T: DeserializeOwned>(
                 "member \"{name}\" appears more than once"
             )));
         }
-        if !["providers", "ports"].contains(&name) {
+        if !["providers", "ports", "sessions"].contains(&name) {
             return Err(malformed(format!(
-                "unknown member \"{name}\" (expected \"providers\" or \"ports\")"
+                "unknown member \"{name}\" (expected \"providers\", \"ports\", or \"sessions\")"
             )));
         }
     }

@@ -84,6 +84,38 @@ pub(super) fn reused_id_failure(
 }
 
 impl ExternalProviderSupervisor {
+    #[expect(
+        clippy::result_large_err,
+        reason = "Return the typed provider failure to the existing entry."
+    )]
+    pub(super) async fn require_registered_target(
+        &self,
+        deadline: ClockInstant,
+        operation: &OperationId,
+        target: &SessionRef,
+    ) -> Result<(), ConversationOperationFailure> {
+        if self.inner.central_start_admission.get().is_none() {
+            return Ok(());
+        }
+        let record = self
+            .within_admission(deadline, operation, Some(target), async {
+                self.inner.store.lock().await.session_record(target).await
+            })
+            .await?
+            .map_err(|_| unavailable_failure(operation.clone(), Some(target.clone())))?;
+        if record.is_none() {
+            return Err(failure(
+                ConversationOperationFailureKind::NotFound,
+                ConversationOperationFailureStage::Admission,
+                ProviderOperationEffect::None,
+                "the session is not registered under the current enrollment",
+                operation.clone(),
+                Some(target.clone()),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn admission_deadline(&self) -> ClockInstant {
         self.inner
             .clock
@@ -390,6 +422,10 @@ impl ExternalProviderSupervisor {
     ) -> Result<PreparedOperation, ConversationOperationFailure> {
         let admitted_at_ms = self.inner.now_ms();
         let failure_target = known_target.cloned();
+        if let Some(target) = known_target {
+            self.require_registered_target(deadline, &operation_id, target)
+                .await?;
+        }
         let lookup = async {
             self.wait_for_reservation(&operation_id).await;
             self.stored_operation(&operation_id, &failure_target).await

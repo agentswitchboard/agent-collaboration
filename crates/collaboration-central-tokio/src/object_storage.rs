@@ -467,6 +467,13 @@ impl ObjectStorage {
         *self.alarm.borrow()
     }
 
+    /// Clears the published alarm, as a platform that lost it would: only a later publication
+    /// arms it again.
+    #[cfg(feature = "test-support")]
+    pub fn drop_published_alarm(&self) {
+        self.alarm.send_replace(None);
+    }
+
     #[cfg(feature = "test-support")]
     pub fn fail_next_alarm_publication(&self, failure: AlarmPublicationFailure) {
         self.faults.arm_alarm_publication(failure);

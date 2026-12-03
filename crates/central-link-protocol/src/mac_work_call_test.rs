@@ -20,6 +20,7 @@ const SESSION: &str = "019f0000-0000-7000-8000-000000000002";
 const OTHER_ORGANIZATION: &str = "019f0000-0000-7000-8000-000000000003";
 const OTHER_SESSION: &str = "019f0000-0000-7000-8000-000000000004";
 const WORKSPACE: &str = "019f0000-0000-7000-8000-000000000005";
+const MACHINE: &str = "019f0000-0000-7000-8000-000000000006";
 
 fn call(name: &str, target: Value, body: Value) -> CentralCall {
     serde_json::from_value(json!({"call": name, "envelope": {"target": target, "body": body}}))
@@ -135,6 +136,7 @@ fn end_rejects_a_matching_envelope_that_names_another_session() {
     let settled = |session: &str| {
         serde_json::from_value::<EndFleetSessionReply>(json!({
             "result": "settled", "centralSessionId": session,
+            "address": {"machineId":MACHINE,"sessionId":"agent-session"},
             "settlement": {"state":"ended","cause":{"kind":"givenUp"},"time":"2026-11-22T20:01:02.003Z"},
         }))
         .unwrap()

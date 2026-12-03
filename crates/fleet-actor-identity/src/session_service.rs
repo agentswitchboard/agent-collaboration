@@ -188,10 +188,12 @@ where
         if !live.secret_hash.matches(secret) {
             return Ok(None);
         }
+        let address = live.launch.address();
         self.confirm_secret(live, context).await?;
         Ok(Some(AuthenticatedSession::from_checked_connection(
             connection,
             session_id.clone(),
+            address,
         )))
     }
 

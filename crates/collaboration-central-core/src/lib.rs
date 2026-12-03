@@ -35,8 +35,8 @@ pub use typed_link_application::{
 pub use typed_link_application::{FixtureApprovalAnswer, FixtureApprovalDecision};
 pub use typed_link_dispatch::{
     DispatchedCentralCall, MacCallResult, TYPED_LINK_CALL_TIMEOUT, TargetCheckedCentralCall,
-    dispatch_fallible_central_call, dispatch_fallible_correlated_central_call,
-    dispatch_registered_central_call, finish_mac_call,
+    TypedCentralCallDispatch, dispatch_fallible_central_call,
+    dispatch_fallible_correlated_central_call, dispatch_registered_central_call, finish_mac_call,
 };
 #[cfg(feature = "test-support")]
 mod machine_login_test_control;
@@ -86,6 +86,8 @@ pub use s4a_wake_composition::{
     ExpiredWakeMail, RejectedS4aDue, S4aDueApplied, S4aDueKind, S4aDueRollback, S4aDueWork,
     S4aWakeTransactions, apply_receipt_with_wakes,
 };
+mod s4a_wake_session_calls;
+pub use s4a_wake_session_calls::{apply_session_wake_command, observe_session_first_fire};
 mod workspace_drain;
 pub use workspace_drain::DrainResult;
 mod central_organization_identity;

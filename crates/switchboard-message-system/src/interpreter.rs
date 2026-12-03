@@ -18,7 +18,7 @@ use switchboard_machine_enrollment::{
 use switchboard_machine_enrollment_store::{EnrollmentWorkerExit, MachineEnrollmentStore};
 use switchboard_message_custody::{
     custody_task::CustodyEventSink, handover_notice::ManagedNoticePort,
-    recipient_sessions::RecipientSessionDirectory,
+    recipient_sessions::RecipientSessionDirectory, wake_handover::WakeDeliveryPort,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -28,7 +28,7 @@ use crate::{
     Supervisor, UnitPiece,
 };
 use crate::{
-    central_work_port::{CentralWorkPort, WorkCallContext},
+    central_work_port::{CentralWorkPort, WorkCallContext, WorkLinkEnrollment},
     message_front::{ForwardingMessageFront, FrontPublication},
     message_unit::{MessageUnit, MessageUnitBuildError, OwnedLinkTask, UnitBuildInputs},
     stop_part::stop_part,
@@ -46,14 +46,22 @@ impl MessageRoots {
     pub fn new(state: PathBuf, secrets: PathBuf) -> Self {
         Self { state, secrets }
     }
+
+    /// The Router key seals both enrollment credentials and session bindings.
+    #[must_use]
+    pub fn secrets_root(&self) -> &std::path::Path {
+        &self.secrets
+    }
 }
 
 type ManagedNoticeForMachine = dyn Fn(&MachineId) -> Arc<dyn ManagedNoticePort> + Send + Sync;
+type WakeDeliveryForMachine = dyn Fn(&MachineId) -> Arc<dyn WakeDeliveryPort> + Send + Sync;
 
 /// The Host supplies operator events and a managed notice port factory.
 pub struct MessageSystemEvents {
     custody: Arc<dyn CustodyEventSink>,
     notice_for_machine: Option<Box<ManagedNoticeForMachine>>,
+    wake_delivery: Option<Box<WakeDeliveryForMachine>>,
     #[cfg(all(feature = "test-support", debug_assertions))]
     pub(crate) status_publication_hold: Option<crate::status::StatusPublicationHold>,
 }
@@ -64,6 +72,7 @@ impl MessageSystemEvents {
         Self {
             custody,
             notice_for_machine: None,
+            wake_delivery: None,
             #[cfg(all(feature = "test-support", debug_assertions))]
             status_publication_hold: None,
         }
@@ -75,6 +84,21 @@ impl MessageSystemEvents {
         notice_for_machine: impl Fn(&MachineId) -> Arc<dyn ManagedNoticePort> + Send + Sync + 'static,
     ) -> Self {
         self.notice_for_machine = Some(Box::new(notice_for_machine));
+        self
+    }
+
+    /// Install the Host's delivery port on each generation of the message unit.
+    #[must_use]
+    pub fn with_wake_delivery_port(self, port: Arc<dyn WakeDeliveryPort>) -> Self {
+        self.with_wake_delivery(move |_| port.clone())
+    }
+
+    #[must_use]
+    pub fn with_wake_delivery(
+        mut self,
+        wake_for_machine: impl Fn(&MachineId) -> Arc<dyn WakeDeliveryPort> + Send + Sync + 'static,
+    ) -> Self {
+        self.wake_delivery = Some(Box::new(wake_for_machine));
         self
     }
 }
@@ -151,6 +175,7 @@ impl Interpreter {
             supervisor: initial.clone(),
             lane: None,
             stored_ending: None,
+            ended_enrollment: None,
         });
         let central_calls = CentralWorkPort::new(work_updates, link_status.clone());
         let interpreter = Self {
@@ -385,6 +410,13 @@ impl Interpreter {
             supervisor: state.clone(),
             lane,
             stored_ending: self.stored_ending.as_ref().map(|(_, cause)| *cause),
+            ended_enrollment: self.stored_ending.as_ref().and_then(|(key, _)| {
+                Some(WorkLinkEnrollment {
+                    machine_id: key.machine_id.clone(),
+                    organization_id: key.organization_id.to_string().try_into().ok()?,
+                    enrollment_id: key.enrollment_id.to_string().try_into().ok()?,
+                })
+            }),
         });
     }
 
@@ -468,6 +500,12 @@ impl Interpreter {
                 .inputs
                 .events
                 .notice_for_machine
+                .as_ref()
+                .map(|build| build(&opened.machine_id)),
+            wake_delivery: self
+                .inputs
+                .events
+                .wake_delivery
                 .as_ref()
                 .map(|build| build(&opened.machine_id)),
             link_status: self.link_publication.clone(),

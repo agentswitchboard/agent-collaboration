@@ -411,6 +411,8 @@ fn take_open(
                 OpenRequest::Create {
                     owner,
                     attempt,
+                    registration:
+                        provider_session_machines::harness_lifecycle::CreateRegistration::Standalone,
                     requested: Default::default(),
                     setup: OpenSetup {
                         cwd: fixture._root.path().to_owned(),

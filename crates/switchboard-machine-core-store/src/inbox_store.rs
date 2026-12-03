@@ -5,7 +5,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sqlite_storage_maintenance::TransactionStart;
 use sqlx::SqliteConnection;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use workspace_ids::MessageId;
 use workspace_model::{
     Timestamp,
@@ -16,38 +16,11 @@ pub use inbox_handoff::{
     DirectHandoff, DirectHandoffChange, DirectHandoffRow, HandoffCommit, HandoffReceiptRejection,
     HandoffReceiptState, InvalidNoticeAttemptId, NoticeAttemptId, NoticeRefusalReason,
 };
+pub use inbox_wake_handoff::{WakeHandoff, WakeHandoffRow};
 
-const INBOX_RETENTION_MILLIS: i64 = 60 * 24 * 60 * 60 * 1_000;
 /// The inbox store uses the longest delivery window even when the body is absent.
 /// This must equal the wire's TimeLeft bound. The store is independent of link protocol types.
 pub const MAX_INBOX_DELIVERY_WINDOW_MS: u32 = 15 * 60 * 1_000;
-
-/// The inbox store reports failures to read or change durable custody.
-#[derive(Debug, thiserror::Error)]
-pub enum InboxStoreError {
-    #[error("inbox timestamp {field} is out of range")]
-    InvalidTimestamp { field: &'static str },
-    #[error("the retained payload does not match its offered inbox family")]
-    OfferFamilyMismatch,
-    #[error("direct inbox expiry must follow arrival by at most fifteen minutes")]
-    InvalidExpiry,
-    #[error("inbox storage unavailable")]
-    Database(#[from] sqlx::Error),
-    #[error("inbox state could not be encoded")]
-    Encode(#[from] serde_json::Error),
-    #[error("inbox message {message_id} has invalid stored {field}")]
-    Corrupt {
-        message_id: String,
-        field: &'static str,
-    },
-    #[error("inbox message {message_id} was not {expected}")]
-    UnexpectedState {
-        message_id: MessageId,
-        expected: &'static str,
-    },
-    #[error("inbox message {message_id} was changed more than once in the same handover batch")]
-    DuplicateHandoffChange { message_id: MessageId },
-}
 
 /// Custody supplies the expiry for a validated direct offer or the system offer's lack of expiry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,15 +34,6 @@ impl InboxOfferExpiry {
         match self {
             Self::DirectWithExpiry(expires_at) => (InboxOfferFamily::Direct, Some(expires_at)),
             Self::SystemWithoutExpiry => (InboxOfferFamily::System, None),
-        }
-    }
-}
-
-impl From<RowCorruption> for InboxStoreError {
-    fn from(row: RowCorruption) -> Self {
-        Self::Corrupt {
-            message_id: row.key,
-            field: row.field,
         }
     }
 }
@@ -170,6 +134,9 @@ enum HandoffState {
     /// A board notice a writer is taking, or may have taken.
     BoardNotice {
         state: inbox_board_notice_handoff::BoardNoticeWrite,
+    },
+    Wake {
+        state: WakeHandoff,
     },
 }
 
@@ -300,7 +267,7 @@ impl InboxRow {
                 true
             ) | (
                 InboxDecision::Accepted,
-                HandoffState::BoardNotice { .. },
+                HandoffState::BoardNotice { .. } | HandoffState::Wake { .. },
                 InboxOfferFamily::System,
                 true
             ) | (
@@ -333,6 +300,8 @@ impl InboxRow {
                 return Err(self.fault("message_json.message_id", RowCorruptionReason::KeyMismatch));
             }
             if !header.state.family.matches_payload(&message.body)
+                || (matches!(header.state.handoff, HandoffState::Wake { .. })
+                    && !matches!(message.body, MessageBody::Wake { .. }))
                 || inbox_board_notice_handoff::violates_board_notice_row(
                     header.state.handoff,
                     &message.body,
@@ -533,159 +502,6 @@ impl InboxStore {
         transaction.commit().await?;
         Ok(())
     }
-
-    pub async fn pending_handoffs(
-        &mut self,
-    ) -> Result<StoreScan<Vec<MessageRecord>>, InboxStoreError> {
-        Ok(self.unfinished_handoff_rows().await?.map_healthy(|rows| {
-            rows.into_iter()
-                .filter(|delivery| {
-                    matches!(
-                        delivery.state.handoff,
-                        HandoffState::Pending
-                            | HandoffState::Direct {
-                                state: DirectHandoff::Waiting | DirectHandoff::NotKnown,
-                            }
-                    )
-                })
-                .filter_map(|delivery| delivery.message)
-                .collect()
-        }))
-    }
-
-    /// Every row whose handover has not completed and that still holds what it owes, in
-    /// arrival order. A row whose state cannot be read is included, so its scan reports it.
-    async fn unfinished_handoff_rows(
-        &mut self,
-    ) -> Result<StoreScan<Vec<StoredDelivery>>, InboxStoreError> {
-        let rows = select_inbox_rows!(
-            "message_json",
-            r#"WHERE CASE WHEN json_valid(delivery_state_json)
-               THEN json_extract(delivery_state_json, '$.handoff.kind') IS NOT 'completed'
-                    AND (message_json IS NOT NULL
-                         OR json_extract(delivery_state_json, '$.handoff.kind') IS NOT 'notRequired')
-               ELSE 1 END
-             ORDER BY created_at, message_id"#,
-        )
-        .fetch_all(&mut self.store.connection)
-        .await?;
-        Ok(rows.into_iter().map(InboxRow::decode).collect())
-    }
-
-    /// Decisions still awaiting confirmation, in first-receipt order.
-    pub async fn pending_receipts(
-        &mut self,
-    ) -> Result<StoreScan<Vec<InboxReceipt>>, InboxStoreError> {
-        let rows = select_inbox_rows!(
-            "message_json",
-            r#"WHERE CASE WHEN json_valid(delivery_state_json)
-                        THEN json_extract(delivery_state_json, '$.receipt.kind') IS NOT 'confirmed'
-                        ELSE 1 END
-             ORDER BY created_at, message_id"#,
-        )
-        .fetch_all(&mut self.store.connection)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| row.decode().map(StoredDelivery::into_receipt))
-            .collect())
-    }
-
-    /// First time a receipt-confirmed row passes its arrival-based retention, in Unix milliseconds.
-    pub async fn next_prune_at_ms(&mut self) -> Result<StoreScan<Option<i64>>, InboxStoreError> {
-        let mut transaction = self.store.transaction(TransactionStart::Deferred).await?;
-        let scan = retention_candidates(&mut transaction).await?;
-        transaction.commit().await?;
-        Ok(scan.map_healthy(|rows| {
-            rows.into_iter()
-                .filter(|delivery| {
-                    !self
-                        .corrupt_retention_payloads
-                        .contains(&delivery.message_id)
-                })
-                .map(|delivery| delivery.created_at)
-                .min()
-                .and_then(|arrival| arrival.checked_add(INBOX_RETENTION_MILLIS))
-        }))
-    }
-
-    /// Prune rows at the arrival retention boundary once Central confirms the receipt.
-    pub async fn prune_past_retention(
-        &mut self,
-        now_ms: i64,
-    ) -> Result<StoreScan<u64>, InboxStoreError> {
-        validate_write_timestamp(now_ms, "now_ms")?;
-        let cutoff = now_ms.saturating_sub(INBOX_RETENTION_MILLIS);
-        let mut transaction = self.store.transaction(TransactionStart::Immediate).await?;
-        let StoreScan {
-            healthy,
-            mut corrupt_rows,
-        } = retention_candidates(&mut transaction).await?;
-        let due: BTreeMap<_, _> = healthy
-            .into_iter()
-            .filter(|delivery| delivery.created_at <= cutoff)
-            .map(|delivery| (delivery.message_id.to_string(), delivery.message_id))
-            .collect();
-        let mut removed = 0;
-        if !due.is_empty() {
-            // Only due, confirmed rows need a payload read before deletion.
-            let candidates = select_inbox_rows!(
-                "message_json",
-                r#"WHERE created_at <= ? AND CASE WHEN json_valid(delivery_state_json)
-                     THEN json_extract(delivery_state_json, '$.receipt.kind') = 'confirmed'
-                     ELSE 0 END"#,
-                cutoff,
-            )
-            .fetch_all(&mut *transaction)
-            .await?;
-            for row in candidates {
-                let Some(id) = std::str::from_utf8(&row.message_id)
-                    .ok()
-                    .and_then(|key| due.get(key))
-                else {
-                    continue;
-                };
-                let delivery = match row.decode() {
-                    Ok(delivery) => delivery,
-                    Err(error) => {
-                        self.corrupt_retention_payloads.insert(id.clone());
-                        corrupt_rows.push(error);
-                        continue;
-                    }
-                };
-                self.corrupt_retention_payloads.remove(id);
-                removed += sqlx::query!(
-                    "DELETE FROM inbox_messages WHERE message_id = ?",
-                    delivery.message_id.as_str()
-                )
-                .execute(&mut *transaction)
-                .await?
-                .rows_affected();
-            }
-        }
-        transaction.commit().await?;
-        Ok(StoreScan {
-            healthy: removed,
-            corrupt_rows,
-        })
-    }
-}
-
-async fn retention_candidates(
-    connection: &mut SqliteConnection,
-) -> Result<StoreScan<Vec<DeliveryHeader>>, InboxStoreError> {
-    // Inspect the state and expiry without loading historical payload bytes.
-    let rows: StoreScan<Vec<_>> = select_inbox_rows!("NULL", "")
-        .fetch_all(connection)
-        .await?
-        .into_iter()
-        .map(|row| row.decode_header())
-        .collect();
-    Ok(rows.map_healthy(|rows| {
-        rows.into_iter()
-            .filter(|delivery| delivery.state.receipt == ReceiptConfirmation::Confirmed)
-            .collect()
-    }))
 }
 
 async fn read_delivery(
@@ -727,21 +543,19 @@ async fn update_delivery(
     Ok(())
 }
 
-fn validate_write_timestamp(value: i64, field: &'static str) -> Result<(), InboxStoreError> {
-    Timestamp::from_timestamp_millis(value)
-        .map(|_| ())
-        .ok_or(InboxStoreError::InvalidTimestamp { field })
-}
+#[path = "inbox_store_error.rs"]
+mod inbox_store_error;
+pub use inbox_store_error::InboxStoreError;
+use inbox_store_error::{unexpected, validate_write_timestamp};
 
-fn unexpected(message_id: &MessageId, expected: &'static str) -> InboxStoreError {
-    InboxStoreError::UnexpectedState {
-        message_id: message_id.clone(),
-        expected,
-    }
-}
+#[path = "inbox_row_scan.rs"]
+mod inbox_row_scan;
 
 #[path = "inbox_handoff.rs"]
 mod inbox_handoff;
+
+#[path = "inbox_wake_handoff.rs"]
+mod inbox_wake_handoff;
 
 #[path = "inbox_board_notice_handoff.rs"]
 mod inbox_board_notice_handoff;
