@@ -2,14 +2,20 @@
 
 use std::sync::{OnceLock, Weak};
 
-use switchboard_message_system::wake_tool_port::{
-    AdmittedLocalSession, LocalSessionCentralProof, LocalSessionProofProvider, WakeOperationFuture,
-    WakeToolRefusal,
+use codex_router_secret_store::model::SecretStoreError;
+use switchboard_message_system::{
+    CentralWorkNextMove, RegisteredWorkLink,
+    wake_tool_port::{
+        AdmittedLocalSession, LocalSessionCentralProof, LocalSessionProofProvider,
+        WakeOperationFuture, WakeToolRefusal,
+    },
 };
-use switchboard_session_store::{ProviderOperationStoreError, ReadableProviderRegistration};
-use workspace_ids::SessionId;
+use switchboard_session_store::{
+    ProviderOperationStoreError, ProviderRegistrationRead, ReadableProviderRegistration,
+};
+use workspace_ids::SessionRef;
 
-use super::{ProviderSessionRegistration, attachment_uses_link};
+use super::{ProviderSessionRegistration, attachment_uses_link, secret_context};
 
 /// Uses the Host's registrar slot once startup has installed the read scope.
 #[derive(Default)]
@@ -30,9 +36,7 @@ impl LocalSessionProofProvider for WakeSessionProof {
             let Some(slot) = self.0.upgrade() else {
                 return Ok(None);
             };
-            let Some(registrar) = slot.get() else {
-                return Ok(None);
-            };
+            let registrar = slot.get().ok_or(WakeToolRefusal::NoCentralLink)?;
             registrar.proof_for(caller).await
         })
     }
@@ -44,37 +48,36 @@ impl LocalSessionProofProvider for ProviderSessionRegistration {
         caller: &'call AdmittedLocalSession,
     ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>> {
         Box::pin(async move {
-            let Ok(link) = self.registered_link() else {
-                return Ok(None);
-            };
             let address = caller.address();
-            if address.machine_id != link.enrollment().machine_id {
-                return Ok(None);
-            }
-            let Some(registered) = self.read_wake_binding(&address.session_id).await? else {
+            let Some((registered, link)) = self.read_wake_binding(address).await? else {
                 return Ok(None);
             };
-            if !attachment_uses_link(&registered.attachment, &link) {
+            let Ok(context) = secret_context(
+                &registered.target,
+                &registered.attachment,
+                &registered.binding.central_session_id,
+            ) else {
                 return Ok(None);
-            }
-            let Ok(secret) = self
-                .open_binding(
-                    &registered.target,
-                    &registered.attachment,
-                    &registered.binding,
-                )
-                .await
-            else {
-                return Ok(None);
+            };
+            let secret = match self.unseal_binding(&context, &registered.binding).await {
+                Ok(secret) => secret,
+                Err(SecretStoreError::KeyUnavailable | SecretStoreError::Filesystem { .. }) => {
+                    return Err(WakeToolRefusal::NoCentralLink);
+                }
+                Err(_) => return Ok(None),
             };
 
-            // Key custody may yield while the session ends or the link changes.
-            let current = self.read_wake_binding(&address.session_id).await?;
-            if current.as_ref() != Some(&registered)
-                || self.registered_link().as_ref().ok() != Some(&link)
-            {
+            // Key custody may yield while the session ends or the link is replaced.
+            let Some((current, current_link)) = self.read_wake_binding(address).await? else {
+                return Ok(None);
+            };
+            if current != registered {
                 return Ok(None);
             }
+            if current_link != link {
+                return Err(WakeToolRefusal::NoCentralLink);
+            }
+
             Ok(Some(LocalSessionCentralProof {
                 organization_id: link.enrollment().organization_id.clone(),
                 central_session_id: registered.binding.central_session_id,
@@ -87,21 +90,46 @@ impl LocalSessionProofProvider for ProviderSessionRegistration {
 impl ProviderSessionRegistration {
     async fn read_wake_binding(
         &self,
-        session_id: &SessionId,
-    ) -> Result<Option<ReadableProviderRegistration>, WakeToolRefusal> {
-        match self
+        address: &SessionRef,
+    ) -> Result<Option<(ReadableProviderRegistration, RegisteredWorkLink)>, WakeToolRefusal> {
+        let read = match self
             .store
             .lock()
             .await
-            .readable_provider_registration(session_id)
+            .lookup_provider_registration(&address.session_id)
             .await
         {
-            Ok(binding) => Ok(binding),
-            Err(
+            Ok(Some(read)) => read,
+            Ok(None)
+            | Err(
                 ProviderOperationStoreError::InvalidRecord
                 | ProviderOperationStoreError::InvalidIdentity,
-            ) => Ok(None),
-            Err(_) => Err(WakeToolRefusal::TransportUnavailable),
+            ) => {
+                return Ok(None);
+            }
+            Err(_) => return Err(WakeToolRefusal::TransportUnavailable),
+        };
+        let attachment = read.attachment();
+        if attachment.machine_id != address.machine_id {
+            return Ok(None);
+        }
+        let link = match self.registered_link() {
+            Ok(link) => link,
+            Err(refusal) => {
+                return match refusal.valid_move() {
+                    CentralWorkNextMove::Wait => Err(WakeToolRefusal::NoCentralLink),
+                    CentralWorkNextMove::EnrollThisMac
+                    | CentralWorkNextMove::EnrollThisMacAgain
+                    | CentralWorkNextMove::NoneForThisRun => Ok(None),
+                };
+            }
+        };
+        if !attachment_uses_link(attachment, &link) {
+            return Ok(None);
+        }
+        match read {
+            ProviderRegistrationRead::Withheld(_) => Err(WakeToolRefusal::NoCentralLink),
+            ProviderRegistrationRead::Readable(registration) => Ok(Some((registration, link))),
         }
     }
 }

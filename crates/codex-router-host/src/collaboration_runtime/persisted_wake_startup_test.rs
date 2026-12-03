@@ -1,19 +1,12 @@
-use std::{
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use central_link_client::WelcomeClockAnchor;
 use central_link_protocol::session_lifecycle_rpc::RegisterFleetSessionRpc;
 use codex_router_secret_store::{
-    data_key_custody::{KeychainAccess, KeychainAccessError, KeychainDataKeyCustody},
+    data_key_custody::KeychainDataKeyCustody,
     session_secret_sealer::{SessionSecret, SessionSecretContext, SessionSecretSealer},
 };
-use collaboration_central_tokio::test_support::start_session_link_fixture;
+use collaboration_central_tokio::test_support::{MachineLinkFixture, start_session_link_fixture};
 use collaboration_client::CollaborationClient;
 use collaboration_contracts::ProviderConversationBackend;
 use collaboration_protocol::{
@@ -58,58 +51,31 @@ use crate::{
 mod wake_clock;
 use wake_clock::{MarkClock, advance_to_flush_mark, fire_after_mac_due_pass};
 
+#[path = "wake_proof_keychain_test_support.rs"]
+mod wake_keychain;
+use wake_keychain::{KeyMode, SessionKeychain};
+#[path = "persisted_wake_proof_guard_test.rs"]
+mod proof_guard;
+
 const SESSION: &str = "persisted-wake-session";
 const WAKE_TEXT: &str = "Check the signed Wake proof";
 const DUE: &str = "2030-03-17T17:50:00Z";
 
-#[derive(Default)]
-struct SessionKeychain {
-    attempted_creation: AtomicBool,
-}
-
-impl KeychainAccess for SessionKeychain {
-    fn read_secret(&self, _: &str, _: &str) -> Result<Option<Vec<u8>>, KeychainAccessError> {
-        // Matches the test-only enrollment store's existing key.
-        Ok(Some(vec![0x71; 32]))
-    }
-
-    fn add_secret(&self, _: &str, _: &str, _: &[u8]) -> Result<(), KeychainAccessError> {
-        self.attempted_creation.store(true, Ordering::Relaxed);
-        Err(KeychainAccessError::Unavailable)
-    }
+#[tokio::test]
+async fn shipping_host_wake_from_persisted_session_reaches_seen() {
+    Box::pin(shipping_host_wake(false)).await;
 }
 
 #[tokio::test]
-async fn shipping_host_wake_from_persisted_session_reaches_seen() {
+async fn shipping_host_retries_guarded_wake_during_keychain_unavailability() {
+    Box::pin(shipping_host_wake(true)).await;
+}
+
+async fn shipping_host_wake(defer_first_handoff: bool) {
     let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
     let central = start_session_link_fixture(clock.clone()).await.unwrap();
     let parent = tempfile::tempdir_in("/tmp").unwrap();
-    let enrolled = Arc::new(
-        EnrolledFixtureMac::enroll(
-            parent.path(),
-            "wake-mac",
-            clock.clone(),
-            central.organization_id.as_str().parse().unwrap(),
-            |machine| {
-                let central = &central;
-                async move {
-                    let (enrollment, bearer) = central
-                        .grant_machine(machine.as_str(), "019f0000-0000-7000-8000-00000000cd21")
-                        .await
-                        .unwrap();
-                    central
-                        .allow_session_workspace(machine.as_str())
-                        .await
-                        .unwrap();
-                    (
-                        enrollment.parse().unwrap(),
-                        switchboard_machine_enrollment::SecretValue::new(bearer).unwrap(),
-                    )
-                }
-            },
-        )
-        .await,
-    );
+    let enrolled = Arc::new(enroll_wake_mac(&central, parent.path(), clock.clone()).await);
     let root = enrolled.root().to_owned();
     let machine = enrolled.address.machine_id.clone();
     let target = SessionRef {
@@ -245,7 +211,32 @@ async fn shipping_host_wake_from_persisted_session_reaches_seen() {
     };
     assert_eq!(due_at, next_due_at);
 
-    let handoff_mark = next_mark_after(due);
+    let mut handoff_mark = next_mark_after(due);
+    if defer_first_handoff {
+        keychain.set(KeyMode::Unavailable);
+        let (entered, release) = keychain.hold_next_read();
+        advance_to_flush_mark(&clock, anchor, &machine, handoff_mark);
+        entered.await.unwrap();
+        wait_for_handoff(&mut inbox, &wake_id, |row| {
+            matches!(row.handoff, WakeHandoff::Writing { .. })
+        })
+        .await;
+        release.send(()).unwrap();
+        wait_for_handoff(&mut inbox, &wake_id, |row| {
+            row.handoff == WakeHandoff::Waiting
+        })
+        .await;
+        assert!(!wire.exists(), "deferred Wake reached the provider");
+        eprintln!("guarded Wake returned to Waiting during temporary Keychain unavailability");
+        keychain.set(KeyMode::Available);
+        handoff_mark = next_mark_after(handoff_mark);
+        drop(
+            mac_marks
+                .wait_for(|mark| *mark == Some(handoff_mark))
+                .await
+                .unwrap(),
+        );
+    }
     advance_to_flush_mark(&clock, anchor, &machine, handoff_mark);
     let handed_off = wait_for_handoff(&mut inbox, &wake_id, |row| {
         matches!(row.handoff, WakeHandoff::Seen { .. })
@@ -308,11 +299,39 @@ async fn shipping_host_wake_from_persisted_session_reaches_seen() {
         .unwrap()
         .wake_session_proof();
     assert!(proof.proof_for(&wrong_machine).await.unwrap().is_none());
-    assert!(!keychain.attempted_creation.load(Ordering::Relaxed));
+    assert_eq!(keychain.additions(), 0);
     eprintln!("the Mac recorded Seen and Central settled the first-fire occurrence as Accepted");
     drop(client);
     runtime.shutdown().await.unwrap();
     central.close().await.unwrap();
+}
+
+async fn enroll_wake_mac(
+    central: &MachineLinkFixture,
+    parent: &Path,
+    clock: Arc<ManualClock>,
+) -> EnrolledFixtureMac {
+    EnrolledFixtureMac::enroll(
+        parent,
+        "wake-mac",
+        clock,
+        central.organization_id.as_str().parse().unwrap(),
+        |machine| async move {
+            let (enrollment, bearer) = central
+                .grant_machine(machine.as_str(), "019f0000-0000-7000-8000-00000000cd21")
+                .await
+                .unwrap();
+            central
+                .allow_session_workspace(machine.as_str())
+                .await
+                .unwrap();
+            (
+                enrollment.parse().unwrap(),
+                switchboard_machine_enrollment::SecretValue::new(bearer).unwrap(),
+            )
+        },
+    )
+    .await
 }
 
 fn provider_session(root: &Path, target: SessionRef, clock: &ManualClock) -> ProviderSessionRecord {

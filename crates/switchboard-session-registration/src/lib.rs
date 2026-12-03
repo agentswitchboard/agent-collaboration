@@ -4,6 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use codex_router_secret_store::{
     data_key_custody::KeychainDataKeyCustody,
+    model::SecretStoreError,
     session_secret_sealer::{SessionSecretContext, SessionSecretSealer},
 };
 use collaboration_protocol::{ConversationCreateRequest, ProviderKind, SessionRef};
@@ -386,14 +387,20 @@ impl ProviderSessionRegistration {
         binding: &ProviderSessionBinding,
     ) -> Result<fleet_identity_protocol::SessionSecret, RegistrationFailure> {
         let context = secret_context(target, attachment, &binding.central_session_id)?;
-        let sealer = SessionSecretSealer::load(&self.custody)
+        self.unseal_binding(&context, binding)
             .await
-            .map_err(|_| RegistrationFailure::Authority)?;
-        let secret = sealer
-            .open(&context, binding.sealed_secret())
-            .map_err(|_| RegistrationFailure::Authority)?;
-        fleet_identity_protocol::SessionSecret::try_from(secret.expose_secret().to_owned())
             .map_err(|_| RegistrationFailure::Authority)
+    }
+
+    async fn unseal_binding(
+        &self,
+        context: &SessionSecretContext,
+        binding: &ProviderSessionBinding,
+    ) -> Result<fleet_identity_protocol::SessionSecret, SecretStoreError> {
+        let sealer = SessionSecretSealer::load(&self.custody).await?;
+        let secret = sealer.open(context, binding.sealed_secret())?;
+        fleet_identity_protocol::SessionSecret::try_from(secret.expose_secret().to_owned())
+            .map_err(|_| SecretStoreError::InvalidCredentialEncoding)
     }
 
     fn now_ms(&self) -> i64 {
