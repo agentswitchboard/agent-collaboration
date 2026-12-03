@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Validated wire views for bilateral workspace collaborations and shared-thread invitations.
-//! Every cross-field invariant is enforced on construction, map-only Serde decode, and JSON Schema.
+//! The generated JSON Schema enforces object shape, field types, and phase-dependent metadata
+//! presence/nullability; Rust construction and map-only Serde decode additionally enforce lexical
+//! workspace-pair ordering and participant/peer workspace-ID relationships.
 use super::values::{
     CanonicalWorkspacePair, CollaborationSide, WorkspaceCollaborationState, WorkspacePairError,
     deserialize_map_only,

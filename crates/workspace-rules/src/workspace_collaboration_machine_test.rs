@@ -431,7 +431,9 @@ fn governance_rules_enforce_dual_approval_terminal_revocation_and_pair_uniquenes
     {
         let view = record.to_view();
         assert_eq!(view, expected_view);
-        assert!(encode_json(&view).is_ok());
+        let encoded = encode_json(&view).unwrap();
+        let decoded: WorkspaceCollaborationView = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, view);
     }
 
     // Refusal tags & wire conversions stay aligned.
