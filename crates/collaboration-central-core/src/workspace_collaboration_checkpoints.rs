@@ -9,7 +9,7 @@ use central_storage::StoreFailure;
 use fleet_runtime::FleetRuntime;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_workspace_access::WorkspaceAccess;
-use workspace_ids::{SessionRef, ThreadId, WorkspaceId};
+use workspace_ids::{SessionRef, ThreadId, WorkspaceCollaborationId, WorkspaceId};
 use workspace_model::workspace_collaboration_wire::CanonicalWorkspacePair;
 use workspace_model::{
     Identity, ItemRef, ResolvedSender,
@@ -42,7 +42,7 @@ fn classify_notice_item_kind<'a>(
             Some(declared) if declared == tid => NoticeItemKind::Thread(tid),
             Some(_) => NoticeItemKind::InternalWorkLog,
         },
-        ItemRef::Post(_) => match thread_id {
+        ItemRef::Post(_) | ItemRef::Link(_) | ItemRef::Reference(_) => match thread_id {
             Some(tid) => NoticeItemKind::Thread(tid),
             None => NoticeItemKind::InternalWorkLog,
         },
@@ -55,10 +55,7 @@ fn classify_notice_item_kind<'a>(
         | ItemRef::BacklogItem(_)
         | ItemRef::ProjectRole(_)
         | ItemRef::DeliverableRole(_) => NoticeItemKind::InternalProject,
-        ItemRef::WorkLogEntry(_)
-        | ItemRef::Reference(_)
-        | ItemRef::Link(_)
-        | ItemRef::ThreadMember(_) => NoticeItemKind::InternalWorkLog,
+        ItemRef::WorkLogEntry(_) | ItemRef::ThreadMember(_) => NoticeItemKind::InternalWorkLog,
     }
 }
 
@@ -130,12 +127,13 @@ pub(crate) async fn admit_notice_recipient_held<Host: CentralStore>(
     let recipient_allowance =
         store::read_machine_workspace_allowance(host, &target.machine_id, &recipient_workspace_id)
             .await?;
-    let bilateral_state =
-        read_bilateral_status_if_cross(host, source_workspace_id, &recipient_workspace_id).await?;
+    let (bilateral_state, collaboration_id) =
+        read_bilateral_record_if_cross(host, source_workspace_id, &recipient_workspace_id).await?;
     let resource = classify_resource_visibility(
         host,
         source_workspace_id,
         &recipient_workspace_id,
+        collaboration_id.as_ref(),
         thread_id,
         item,
     )
@@ -227,19 +225,21 @@ pub(crate) async fn admit_mail_delivery_held<Host: CentralStore, Stores: Workspa
                 else {
                     return Ok(false);
                 };
-                let bilateral_state = read_bilateral_status_if_cross(
+                let (bilateral_state, collaboration_id) = read_bilateral_record_if_cross(
                     host,
                     &item.workspace_id,
                     &recipient_workspace_id,
                 )
                 .await?;
-                let invitation_still_active = store::has_shared_thread_invitation(
-                    host,
-                    &item.workspace_id,
-                    thread_id,
-                    &recipient_workspace_id,
-                )
-                .await?;
+                let invitation_still_active =
+                    store::verify_shared_thread_invitation_for_collaboration(
+                        host,
+                        &item.workspace_id,
+                        thread_id,
+                        &recipient_workspace_id,
+                        collaboration_id.as_ref(),
+                    )
+                    .await?;
                 let decision = admit_mail_delivery(&MailDeliveryCheck {
                     origin_workspace_id: item.workspace_id.clone(),
                     recipient_workspace_id: recipient_workspace_id.clone(),
@@ -284,21 +284,44 @@ async fn resolve_direct_sender_session<Host: CentralStore, Stores: WorkspaceStor
     })
 }
 
+async fn read_bilateral_record_if_cross<Host: CentralStore>(
+    host: &Host,
+    one: &WorkspaceId,
+    other: &WorkspaceId,
+) -> Result<
+    (
+        BilateralCollaborationStatus,
+        Option<WorkspaceCollaborationId>,
+    ),
+    StoreFailure,
+> {
+    let Ok(pair) = CanonicalWorkspacePair::new(one.clone(), other.clone()) else {
+        return Ok((BilateralCollaborationStatus::Absent, None));
+    };
+    Ok(
+        match store::read_collaboration_by_pair(host, &pair).await? {
+            Some(record) => (
+                BilateralCollaborationStatus::State(record.state()),
+                Some(record.collaboration_id().clone()),
+            ),
+            None => (BilateralCollaborationStatus::Absent, None),
+        },
+    )
+}
+
 async fn read_bilateral_status_if_cross<Host: CentralStore>(
     host: &Host,
     one: &WorkspaceId,
     other: &WorkspaceId,
 ) -> Result<BilateralCollaborationStatus, StoreFailure> {
-    let Ok(pair) = CanonicalWorkspacePair::new(one.clone(), other.clone()) else {
-        return Ok(BilateralCollaborationStatus::Absent);
-    };
-    store::read_bilateral_status(host, &pair).await
+    Ok(read_bilateral_record_if_cross(host, one, other).await?.0)
 }
 
 async fn classify_resource_visibility<Host: CentralStore>(
     host: &Host,
     source_workspace_id: &WorkspaceId,
     recipient_workspace_id: &WorkspaceId,
+    expected_collaboration_id: Option<&WorkspaceCollaborationId>,
     thread_id: Option<&ThreadId>,
     item: &ItemRef,
 ) -> Result<WorkspaceResourceVisibility, StoreFailure> {
@@ -307,11 +330,12 @@ async fn classify_resource_visibility<Host: CentralStore>(
             let invited = if source_workspace_id == recipient_workspace_id {
                 true
             } else {
-                store::has_shared_thread_invitation(
+                store::verify_shared_thread_invitation_for_collaboration(
                     host,
                     source_workspace_id,
                     thread_id,
                     recipient_workspace_id,
+                    expected_collaboration_id,
                 )
                 .await?
             };

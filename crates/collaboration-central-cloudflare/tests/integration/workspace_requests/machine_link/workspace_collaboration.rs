@@ -3,7 +3,7 @@
 //!    and keeps the link healthy for subsequent calls.
 //! 2) Person link `/ws/cli` enforces `organization:view` on reads and `workspace:create` + fresh second-factor
 //!    on writes, returning full bilateral lifecycle answers on real Workerd DO/SQLite.
-use super::fixture::{ConnectedLink, Fixture, ORGANIZATION, receive, send};
+use super::fixture::{ConnectedLink, Fixture, MACHINE_ID, ORGANIZATION, receive, send};
 use central_link_protocol::{
     CentralCall, CentralCallReply, CorrelationId, DataFrame, FrameDirection, LinkCallRefusal,
     LinkFrame, TypedCallResult, decode_text, encode_text,
@@ -14,6 +14,10 @@ use central_link_protocol::{
         WorkspaceCreateName,
     },
 };
+use central_storage::{
+    AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
+    StatementBatch,
+};
 use collaboration_central_conformance::{
     ConformanceResult as Result,
     fixture_link_reader::read_fixture_frame,
@@ -22,12 +26,19 @@ use collaboration_central_conformance::{
         person_link::{LinkRoute, client_link_bearer},
     },
 };
+use fleet_contracts::mail_link::WELCOME_PAGE_SIZE;
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::Envelope;
 use futures_util::SinkExt;
 use reqwest_websocket::{Message, RequestBuilderExt, WebSocket};
 use serde_json::json;
-use workspace_ids::{RequestId, WorkspaceId};
+use std::collections::BTreeSet;
+use workspace_ids::{
+    ActorIdentityId, CentralSessionId, ChangeId, MachineId, MessageId, PostId, ProjectId,
+    RequestId, SessionRef, ThreadId, WorkspaceId,
+};
+use workspace_model as m;
+use workspace_model::central_mail::{MessageBody, MessageSender, NoticeItem};
 
 const WS_FAKE_A: &str = "019f0000-0000-7000-8000-00000000e101";
 const WS_FAKE_B: &str = "019f0000-0000-7000-8000-00000000e102";
@@ -287,7 +298,7 @@ async fn workerd_machine_link_refuses_workspace_collaboration_and_person_link_en
                 target: org.clone(),
                 body: WorkspaceCollaborationOperation::Propose {
                     request_id: "019f0000-0000-7000-8000-00000000e215".parse()?,
-                    proposing_workspace_id: ws_a,
+                    proposing_workspace_id: ws_a.clone(),
                     peer_workspace_id: ws_b.clone(),
                 },
             }),
@@ -321,7 +332,7 @@ async fn workerd_machine_link_refuses_workspace_collaboration_and_person_link_en
                 body: WorkspaceCollaborationOperation::Accept {
                     request_id: "019f0000-0000-7000-8000-00000000e217".parse()?,
                     collaboration_id: collab_id,
-                    accepting_workspace_id: ws_b,
+                    accepting_workspace_id: ws_b.clone(),
                 },
             }),
         )
@@ -342,6 +353,225 @@ async fn workerd_machine_link_refuses_workspace_collaboration_and_person_link_en
         let _ = owner_socket
             .close(reqwest_websocket::CloseCode::Normal, None)
             .await;
+
+        // Part 3: Drive a 252-row mixed blocked/eligible welcome backlog (row #1 blocked by CP3 +
+        // 251 eligible rows) through the real Workerd production machine WebSocket loop
+        // (`workspace_machine_link_io.rs`), proving row 251+ is delivered and the blocked row never is.
+        let machine_id: MachineId = MACHINE_ID.parse()?;
+        let now_ts = chrono::DateTime::from_timestamp(signed::NOW_SECONDS, 0)
+            .ok_or("invalid fixture timestamp")?;
+        let now_str = now_ts.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let window_end_str = (now_ts + chrono::Duration::hours(24))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let target_session = SessionRef {
+            machine_id: machine_id.clone(),
+            session_id: "ws-welcome-b".to_owned().try_into()?,
+        };
+        let recipient_actor: ActorIdentityId = "019f0000-0000-7000-8000-00000000e301".parse()?;
+        let central_session_id: CentralSessionId = "019f0000-0000-7000-8000-00000000e302".parse()?;
+        let allowance_id: WorkspaceId = "019f0000-0000-7000-8000-00000000e303".parse()?;
+        let change_req_id: WorkspaceId = "019f0000-0000-7000-8000-00000000e304".parse()?;
+
+        let seed_session = fixture
+            .runtime()
+            .run_batch(StatementBatch {
+                statements: vec![
+                    GuardedStatement {
+                        statement: Statement {
+                            sql: "INSERT INTO login_machine_allowances (allowance_id, machine_id, workspace_id, state, change_request_id, change_origin, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, 'person', ?, ?)",
+                            args: vec![
+                                SqlValue::Text(allowance_id.to_string()),
+                                SqlValue::Text(machine_id.to_string()),
+                                SqlValue::Text(ws_b.to_string()),
+                                SqlValue::Text(change_req_id.to_string()),
+                                SqlValue::Text(now_str.clone()),
+                                SqlValue::Text(now_str.clone()),
+                            ],
+                        },
+                        expect: RowExpectation::Exactly(1),
+                    },
+                    GuardedStatement {
+                        statement: Statement {
+                            sql: "INSERT INTO actor_identities (actor_id, actor_kind, notice_cadence, created_at, updated_at) VALUES (?, 'agent_session', 'm15', ?, ?)",
+                            args: vec![
+                                SqlValue::Text(central_session_id.to_string()),
+                                SqlValue::Text(now_str.clone()),
+                                SqlValue::Text(now_str.clone()),
+                            ],
+                        },
+                        expect: RowExpectation::Exactly(1),
+                    },
+                    GuardedStatement {
+                        statement: Statement {
+                            sql: "INSERT INTO actor_machine_sessions (central_session_id, machine_id, enrollment_id, agent_session_id, workspace_id, agent_program, session_kind, creator_kind, creator_actor_id, secret_hash, secret_binding_state, session_state, registered_at, settled_cause, settled_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'codex', 'ordinary', 'operator', NULL, 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI', 'confirmed', 'active', ?, NULL, NULL, ?, ?)",
+                            args: vec![
+                                SqlValue::Text(central_session_id.to_string()),
+                                SqlValue::Text(machine_id.to_string()),
+                                SqlValue::Text(fixture.enrollment.as_str().to_owned()),
+                                SqlValue::Text(target_session.session_id.as_str().to_owned()),
+                                SqlValue::Text(ws_b.to_string()),
+                                SqlValue::Text(now_str.clone()),
+                                SqlValue::Text(now_str.clone()),
+                                SqlValue::Text(now_str.clone()),
+                            ],
+                        },
+                        expect: RowExpectation::Exactly(1),
+                    },
+                ],
+                alarm: AlarmUpdate::Unchanged,
+            })
+            .await?;
+        if !matches!(seed_session, BatchOutcome::Applied { .. }) {
+            return Err("failed to seed Workerd welcome-backlog session".into());
+        }
+
+        let sender_json = serde_json::to_string(&MessageSender::Central)?;
+        let target_json = serde_json::to_string(&target_session)?;
+        let blocked_id: MessageId = uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            u64::try_from(signed::NOW_SECONDS + 1)?,
+            0,
+        ))
+        .to_string()
+        .parse()?;
+        let uninvited_thread: ThreadId = "019f0000-0000-7000-8000-00000000e310".parse()?;
+        let blocked_change: ChangeId = "019f0000-0000-7000-8000-00000000e311".parse()?;
+        let blocked_post: PostId = "019f0000-0000-7000-8000-00000000e312".parse()?;
+        let blocked_body = serde_json::to_string(&MessageBody::Notice {
+            items: vec![NoticeItem {
+                workspace_id: ws_a.clone(),
+                thread_id: Some(uninvited_thread.clone()),
+                change_id: blocked_change.clone(),
+                position: m::ChangePosition::try_from(1_u64)?,
+                item: m::ItemRef::Post(blocked_post),
+                actor: recipient_actor.clone(),
+                event: m::ChangeEvent::Posted,
+            }],
+        })?;
+        let mut statements = Vec::with_capacity(WELCOME_PAGE_SIZE + 2);
+        statements.push(GuardedStatement {
+            statement: Statement {
+                sql: "INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,body,state,source_change_id,recipient_actor,source_workspace_id,source_thread_id,created_at,updated_at,delivery_window_ends_at) VALUES (?,?,?,?,'notice',?,'queued',?,?,?,?,?,?,?)",
+                args: vec![
+                    SqlValue::Text(blocked_id.to_string()),
+                    SqlValue::Text(sender_json.clone()),
+                    SqlValue::Text(machine_id.to_string()),
+                    SqlValue::Text(target_json.clone()),
+                    SqlValue::Text(blocked_body),
+                    SqlValue::Text(blocked_change.to_string()),
+                    SqlValue::Text(recipient_actor.to_string()),
+                    SqlValue::Text(ws_a.to_string()),
+                    SqlValue::Text(uninvited_thread.to_string()),
+                    SqlValue::Text(now_str.clone()),
+                    SqlValue::Text(now_str.clone()),
+                    SqlValue::Text(window_end_str.clone()),
+                ],
+            },
+            expect: RowExpectation::Exactly(1),
+        });
+
+        let mut eligible_ids = Vec::with_capacity(WELCOME_PAGE_SIZE + 1);
+        let base_secs = u64::try_from(signed::NOW_SECONDS + 60)?;
+        for idx in 0..(WELCOME_PAGE_SIZE + 1) {
+            let msg_id: MessageId = uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+                uuid::NoContext,
+                base_secs + u64::try_from(idx / 500)?,
+                u32::try_from((idx % 500) * 1_000_000)?,
+            ))
+            .to_string()
+            .parse()?;
+            let change_id: ChangeId = format!("019f0000-0000-7000-8000-00000003{idx:04x}").parse()?;
+            let project_id: ProjectId = format!("019f0000-0000-7000-8000-00000004{idx:04x}").parse()?;
+            let body = serde_json::to_string(&MessageBody::Notice {
+                items: vec![NoticeItem {
+                    workspace_id: ws_b.clone(),
+                    thread_id: None,
+                    change_id: change_id.clone(),
+                    position: m::ChangePosition::try_from(1_u64)?,
+                    item: m::ItemRef::Project(project_id),
+                    actor: recipient_actor.clone(),
+                    event: m::ChangeEvent::Created,
+                }],
+            })?;
+            statements.push(GuardedStatement {
+                statement: Statement {
+                    sql: "INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,body,state,source_change_id,recipient_actor,source_workspace_id,source_thread_id,created_at,updated_at,delivery_window_ends_at) VALUES (?,?,?,?,'notice',?,'queued',?,?,?,NULL,?,?,?)",
+                    args: vec![
+                        SqlValue::Text(msg_id.to_string()),
+                        SqlValue::Text(sender_json.clone()),
+                        SqlValue::Text(machine_id.to_string()),
+                        SqlValue::Text(target_json.clone()),
+                        SqlValue::Text(body),
+                        SqlValue::Text(change_id.to_string()),
+                        SqlValue::Text(recipient_actor.to_string()),
+                        SqlValue::Text(ws_b.to_string()),
+                        SqlValue::Text(now_str.clone()),
+                        SqlValue::Text(now_str.clone()),
+                        SqlValue::Text(window_end_str.clone()),
+                    ],
+                },
+                expect: RowExpectation::Exactly(1),
+            });
+            eligible_ids.push(msg_id);
+        }
+        for chunk in statements.chunks(100) {
+            let applied = fixture
+                .runtime()
+                .run_batch(StatementBatch {
+                    statements: chunk.to_vec(),
+                    alarm: AlarmUpdate::Unchanged,
+                })
+                .await?;
+            if !matches!(applied, BatchOutcome::Applied { .. }) {
+                return Err("failed to seed Workerd welcome backlog".into());
+            }
+        }
+
+        let mut welcome_link = ConnectedLink::open(&fixture).await?;
+        let mut delivered = Vec::with_capacity(eligible_ids.len());
+        for _ in 0..eligible_ids.len() {
+            match receive(&mut welcome_link.socket).await? {
+                DataFrame::Deliver { message, .. } => {
+                    delivered.push(message.message_id().clone());
+                }
+                other => {
+                    return Err(format!(
+                        "expected Deliver frame on Workerd welcome backlog, got {other:?}"
+                    )
+                    .into());
+                }
+            }
+        }
+        // Confirm zero extra Deliver frames (neither blocked_id nor duplicates) precede Pong.
+        let ping_text = encode_text(&LinkFrame::Ping, FrameDirection::ToCentral)?;
+        welcome_link.socket.send(Message::Text(ping_text)).await?;
+        let Some(pong_msg) =
+            read_fixture_frame(&mut welcome_link.socket, "workerd welcome pong").await?
+        else {
+            return Err("workerd welcome socket closed after ping".into());
+        };
+        let Message::Text(pong_text) = pong_msg? else {
+            return Err("expected pong text frame".into());
+        };
+        if decode_text(&pong_text, FrameDirection::ToRouter)? != LinkFrame::Pong {
+            return Err("expected Pong after 251 Deliver frames on Workerd".into());
+        }
+        if delivered.contains(&blocked_id) {
+            return Err(
+                "blocked cross-workspace row was delivered over Workerd machine WebSocket".into(),
+            );
+        }
+        let unique: BTreeSet<_> = delivered.iter().cloned().collect();
+        if unique.len() != eligible_ids.len() || delivered != eligible_ids {
+            return Err(format!(
+                "Workerd machine WebSocket welcome backlog mismatch: got {} ({} unique), expected {}",
+                delivered.len(),
+                unique.len(),
+                eligible_ids.len()
+            )
+            .into());
+        }
+        welcome_link.close().await?;
         Ok(())
     }
     .await;

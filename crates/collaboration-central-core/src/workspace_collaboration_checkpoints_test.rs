@@ -1,5 +1,5 @@
 use super::{NoticeItemKind, classify_notice_item_kind};
-use workspace_ids::{PostId, ProjectId, ThreadId, WorkLogEntryId};
+use workspace_ids::{LinkId, PostId, ProjectId, ReferenceId, ThreadId, WorkLogEntryId};
 use workspace_model::ItemRef;
 
 fn id<T: std::str::FromStr>(tail: u16) -> T
@@ -18,6 +18,8 @@ fn private_items_with_invited_thread_id_never_classify_as_thread() {
     let post: PostId = id(3);
     let project: ProjectId = id(4);
     let work_log: WorkLogEntryId = id(5);
+    let link: LinkId = id(6);
+    let reference: ReferenceId = id(7);
 
     assert_eq!(
         classify_notice_item_kind(&ItemRef::Thread(invited.clone()), None),
@@ -37,6 +39,22 @@ fn private_items_with_invited_thread_id_never_classify_as_thread() {
     );
     assert_eq!(
         classify_notice_item_kind(&ItemRef::Post(post), None),
+        NoticeItemKind::InternalWorkLog
+    );
+    assert_eq!(
+        classify_notice_item_kind(&ItemRef::Link(link.clone()), Some(&invited)),
+        NoticeItemKind::Thread(&invited)
+    );
+    assert_eq!(
+        classify_notice_item_kind(&ItemRef::Link(link), None),
+        NoticeItemKind::InternalWorkLog
+    );
+    assert_eq!(
+        classify_notice_item_kind(&ItemRef::Reference(reference.clone()), Some(&invited)),
+        NoticeItemKind::Thread(&invited)
+    );
+    assert_eq!(
+        classify_notice_item_kind(&ItemRef::Reference(reference), None),
         NoticeItemKind::InternalWorkLog
     );
     assert_eq!(

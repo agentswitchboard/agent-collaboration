@@ -551,11 +551,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let existing_collab = store::read_collaboration_by_pair(host, &pair).await?;
         let bilateral_state =
             BilateralCollaborationStatus::from_option(existing_collab.as_ref().map(|c| c.state()));
-        let already_invited = store::has_shared_thread_invitation(
+        let already_invited = store::verify_shared_thread_invitation_for_collaboration(
             host,
             &host_workspace_id,
             &thread_id,
             &invited_workspace_id,
+            existing_collab.as_ref().map(|c| c.collaboration_id()),
         )
         .await?;
 
@@ -619,13 +620,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 },
             ));
         }
-        let exists = store::has_shared_thread_invitation(
+        let exists = store::read_shared_thread_invitation_collaboration_id(
             self.execution.statement_host(),
             &host_workspace_id,
             &thread_id,
             &invited_workspace_id,
         )
-        .await?;
+        .await?
+        .is_some();
         if !exists {
             return Ok(Err(
                 WorkspaceCollaborationRefusal::SharedThreadInvitationNotFound {

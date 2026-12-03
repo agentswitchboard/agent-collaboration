@@ -18,9 +18,7 @@ use workspace_model::workspace_collaboration_wire::{
     SharedThreadInvitationViewParts, WorkspaceCollaborationState, WorkspaceCollaborationView,
     WorkspaceCollaborationViewParts,
 };
-use workspace_rules::workspace_collaboration_checkpoints::{
-    BilateralCollaborationStatus, MachineWorkspaceAllowance,
-};
+use workspace_rules::workspace_collaboration_checkpoints::MachineWorkspaceAllowance;
 use workspace_rules::workspace_collaboration_machine::{
     WorkspaceCollaborationPhase, WorkspaceCollaborationRecord,
 };
@@ -93,16 +91,6 @@ pub(crate) async fn read_collaboration_by_pair<Host: CentralStore>(
         })
         .await?;
     decode_optional_collaboration(&rows)
-}
-
-pub(crate) async fn read_bilateral_status<Host: CentralStore>(
-    store: &Host,
-    pair: &CanonicalWorkspacePair,
-) -> Result<BilateralCollaborationStatus, StoreFailure> {
-    Ok(match read_collaboration_by_pair(store, pair).await? {
-        Some(record) => BilateralCollaborationStatus::State(record.state()),
-        None => BilateralCollaborationStatus::Absent,
-    })
 }
 
 pub(crate) async fn list_collaborations_for_workspace<Host: CentralStore>(
@@ -206,12 +194,12 @@ pub(crate) fn plan_update_collaboration_transition(
     )
 }
 
-pub(crate) async fn has_shared_thread_invitation<Host: CentralStore>(
+pub(crate) async fn read_shared_thread_invitation_collaboration_id<Host: CentralStore>(
     store: &Host,
     host_workspace_id: &WorkspaceId,
     thread_id: &ThreadId,
     invited_workspace_id: &WorkspaceId,
-) -> Result<bool, StoreFailure> {
+) -> Result<Option<WorkspaceCollaborationId>, StoreFailure> {
     let rows = store
         .read(Statement {
             sql: SELECT_SHARED_THREAD_EXISTS_SQL,
@@ -222,7 +210,37 @@ pub(crate) async fn has_shared_thread_invitation<Host: CentralStore>(
             ],
         })
         .await?;
-    Ok(!rows.rows.is_empty())
+    let Some(row) = rows.rows.first() else {
+        return Ok(None);
+    };
+    let collaboration_id = parse_field(
+        string(&rows, row, "collaboration_id")?,
+        "workspace_shared_threads.collaboration_id",
+    )?;
+    Ok(Some(collaboration_id))
+}
+
+pub(crate) async fn verify_shared_thread_invitation_for_collaboration<Host: CentralStore>(
+    store: &Host,
+    host_workspace_id: &WorkspaceId,
+    thread_id: &ThreadId,
+    invited_workspace_id: &WorkspaceId,
+    expected_collaboration_id: Option<&WorkspaceCollaborationId>,
+) -> Result<bool, StoreFailure> {
+    let Some(stored_collaboration_id) = read_shared_thread_invitation_collaboration_id(
+        store,
+        host_workspace_id,
+        thread_id,
+        invited_workspace_id,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    match expected_collaboration_id {
+        Some(expected) if &stored_collaboration_id == expected => Ok(true),
+        _ => Err(corrupt("workspace_shared_threads.collaboration_id")),
+    }
 }
 
 pub(crate) fn plan_insert_shared_thread(

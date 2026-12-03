@@ -254,7 +254,7 @@ impl CrossWorkspacePair {
             .unwrap()
     }
 
-    async fn post_shared_thread_for_b(&self, req_num: u32, body: &str) {
+    pub(super) async fn post_shared_thread_for_b(&self, req_num: u32, body: &str) {
         let reply = call(
             &self.fixture.host,
             &self.caller_a,
@@ -329,7 +329,7 @@ impl CrossWorkspacePair {
         );
     }
 
-    async fn latest_notice_id_for_b(&self) -> MessageId {
+    pub(super) async fn latest_notice_id_for_b(&self) -> MessageId {
         let runtime = self
             .fixture
             .host
