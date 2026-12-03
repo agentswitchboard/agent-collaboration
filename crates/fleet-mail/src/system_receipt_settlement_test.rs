@@ -52,6 +52,97 @@ fn only_a_wake_records_its_session_hand_over() {
     }
 }
 
+fn settled_seen(completed_at: Timestamp) -> IncomingReceipt {
+    IncomingReceipt::Settle {
+        settlement: SystemSettlement::Seen,
+        next_tag: "seen",
+        refusal: None,
+        seen_at: Some(completed_at),
+    }
+}
+
+#[test]
+fn a_hand_over_outside_centrals_portable_range_is_answered_before_the_message_is_read() {
+    use SystemReceiptKind::Wake;
+
+    // Arrange: a hand-over time past the portable range, then a valid one.
+    let out_of_range: Timestamp = "2500-01-01T00:00:00.000Z".parse().unwrap();
+    let valid: Timestamp = "2030-01-01T00:00:00.000Z".parse().unwrap();
+    let millis = |value: i64| Timestamp::from_timestamp_millis(value).unwrap();
+    let max = central_engine_model::MAX_ALARM_UNIX_MILLIS;
+
+    // Act
+    let refused = IncomingReceipt::classify(
+        Wake,
+        ReceiptKind::Seen {
+            completed_at: out_of_range,
+        },
+    );
+    let follow_up = IncomingReceipt::classify(
+        Wake,
+        ReceiptKind::Seen {
+            completed_at: valid,
+        },
+    );
+
+    // Assert: the refusal names no settlement, so no statement runs; the valid one settles.
+    assert_eq!(
+        refused.unwrap(),
+        IncomingReceipt::Answer(ReceiptResult::NotApplicable)
+    );
+    assert_eq!(follow_up.unwrap(), settled_seen(valid));
+    for edge in [millis(max), millis(-max)] {
+        assert_eq!(
+            IncomingReceipt::classify(Wake, ReceiptKind::Seen { completed_at: edge }).unwrap(),
+            settled_seen(edge),
+            "{edge} lies inside the range"
+        );
+    }
+    for beyond in [millis(max + 1), millis(-max - 1)] {
+        assert_eq!(
+            IncomingReceipt::classify(
+                Wake,
+                ReceiptKind::Seen {
+                    completed_at: beyond
+                }
+            )
+            .unwrap(),
+            IncomingReceipt::Answer(ReceiptResult::NotApplicable),
+            "{beyond} lies outside the range"
+        );
+    }
+}
+
+#[hegel::test(test_cases = 200)]
+fn only_a_wake_hand_over_inside_the_portable_range_settles(case: hegel::TestCase) {
+    use SystemReceiptKind::{Automation, DeliveryOutcome, Notice, Wake};
+    use hegel::generators as gs;
+
+    // Arrange
+    let max = central_engine_model::MAX_ALARM_UNIX_MILLIS;
+    let completed_ms = case.draw(gs::integers::<i64>().min_value(-2 * max).max_value(2 * max));
+    let completed_at = Timestamp::from_timestamp_millis(completed_ms).unwrap();
+    let seen = ReceiptKind::Seen { completed_at };
+
+    // Act
+    let wake = IncomingReceipt::classify(Wake, seen.clone()).unwrap();
+
+    // Assert
+    let expected = if (-max..=max).contains(&completed_ms) {
+        settled_seen(completed_at)
+    } else {
+        IncomingReceipt::Answer(ReceiptResult::NotApplicable)
+    };
+    assert_eq!(wake, expected);
+    for kind in [Notice, DeliveryOutcome, Automation] {
+        assert_eq!(
+            IncomingReceipt::classify(kind, seen.clone()).unwrap(),
+            IncomingReceipt::Answer(ReceiptResult::NotApplicable),
+            "only a wake records its hand-over"
+        );
+    }
+}
+
 fn queued_with_deadline(deadline: Option<&str>) -> StoredSystemState {
     StoredSystemState {
         state: "queued".to_owned(),

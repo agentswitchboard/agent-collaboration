@@ -5,6 +5,7 @@ use crate::{
     mail_write_failure::{DirectApplyFailure, require_one_affected_row},
     message_deadline::EXPIRED_24_HOURS,
 };
+use central_engine_model::supported_time;
 use central_storage::StoreFailure;
 use fleet_engine::{DueItemKey, DueKind, DueTableChange, apply_due_table_change};
 use fleet_lent_transaction::CentralTransaction;
@@ -82,7 +83,7 @@ impl SystemReceiptKind {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SystemSettlement {
     Queued,
     Delivered,
@@ -90,6 +91,53 @@ enum SystemSettlement {
     Seen,
     Refused(MessageRefusal),
     Cancelled,
+}
+
+/// What an incoming receipt asks of a system message, decided before the message is read.
+#[derive(Debug, Eq, PartialEq)]
+enum IncomingReceipt {
+    Settle {
+        settlement: SystemSettlement,
+        next_tag: &'static str,
+        refusal: Option<String>,
+        /// A wake's session hand-over time, written as `seen_completed_at`.
+        seen_at: Option<Timestamp>,
+    },
+    /// Answered without reading or writing the message.
+    Answer(ReceiptResult),
+}
+
+impl IncomingReceipt {
+    fn classify(kind: SystemReceiptKind, receipt: ReceiptKind) -> Result<Self, StoreFailure> {
+        Ok(match receipt {
+            ReceiptKind::Delivered { .. } => Self::Settle {
+                settlement: SystemSettlement::Delivered,
+                next_tag: "delivered",
+                refusal: None,
+                seen_at: None,
+            },
+            ReceiptKind::Refused { reason } => Self::Settle {
+                settlement: SystemSettlement::Refused(reason),
+                next_tag: "failed",
+                refusal: Some(enum_text(reason)?),
+                seen_at: None,
+            },
+            ReceiptKind::Seen { .. } if !kind.records_hand_over() => {
+                Self::Answer(ReceiptResult::NotApplicable)
+            }
+            // A hand-over time outside Central's portable range could never be read back as
+            // the wake delivery's evidence, so it applies to nothing and nothing is written.
+            ReceiptKind::Seen { completed_at } if !supported_time(completed_at) => {
+                Self::Answer(ReceiptResult::NotApplicable)
+            }
+            ReceiptKind::Seen { completed_at } => Self::Settle {
+                settlement: SystemSettlement::Seen,
+                next_tag: "seen",
+                refusal: None,
+                seen_at: Some(completed_at),
+            },
+        })
+    }
 }
 
 impl StoredSystemState {
@@ -212,20 +260,14 @@ where
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
-    let (incoming, next_tag, refusal, seen_at) = match receipt {
-        ReceiptKind::Delivered { .. } => (SystemSettlement::Delivered, "delivered", None, None),
-        ReceiptKind::Refused { reason } => (
-            SystemSettlement::Refused(reason),
-            "failed",
-            Some(enum_text(reason)?),
-            None,
-        ),
-        ReceiptKind::Seen { completed_at } if kind.records_hand_over() => {
-            (SystemSettlement::Seen, "seen", None, Some(completed_at))
-        }
-        ReceiptKind::Seen { .. } => {
-            return Ok(ApplyReceipt::Stop(ReceiptResult::NotApplicable));
-        }
+    let (incoming, next_tag, refusal, seen_at) = match IncomingReceipt::classify(kind, receipt)? {
+        IncomingReceipt::Settle {
+            settlement,
+            next_tag,
+            refusal,
+            seen_at,
+        } => (settlement, next_tag, refusal, seen_at),
+        IncomingReceipt::Answer(result) => return Ok(ApplyReceipt::Stop(result)),
     };
     macro_rules! bind_system_settlement_read {
         ($file:literal, $($arg:expr),+ $(,)?) => {
