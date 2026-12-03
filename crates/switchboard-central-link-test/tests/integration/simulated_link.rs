@@ -48,6 +48,7 @@ mod renewal_origin_store;
 mod renewal_rig;
 mod renewal_sign_in;
 mod renewal_simulation_cases;
+mod renewal_status_witness;
 mod resettable_read;
 mod simulation_clock;
 mod write_readiness;

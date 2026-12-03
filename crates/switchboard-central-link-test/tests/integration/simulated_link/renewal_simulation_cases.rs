@@ -106,7 +106,17 @@ fn assert_exchange(
 /// Lets the Mac's real sign-in wait expire on a held answer, then moves the
 /// clock to the driver's next lease request, which still presents the
 /// replaced token: 30 seconds of sign-in wait plus the 30-second retry.
+///
+/// The endpoint stalls refusals too, so the held answer must be the one that
+/// rotated the family: otherwise the retry presents a token that was never
+/// replaced and nothing here would test the replay window.
 async fn outlast_stalled_answer(rig: &RenewalRig, stalled: &SignInExchange) {
+    assert_exchange(
+        stalled,
+        INITIAL_REFRESH,
+        FamilyEffect::Rotated,
+        Delivery::Stalled,
+    );
     rig.assert_sign_in_wait_armed(stalled.at);
     rig.advance_to(stalled.at.after(SIGN_IN_WAIT));
     let retry = rig.next_lease_retry().await;
@@ -129,7 +139,7 @@ async fn assert_one_rotation_kept(rig: &mut RenewalRig) {
         }
     );
     assert_eq!(rig.dials(), 1, "one dial after one renewal");
-    rig.assert_never_faulted();
+    rig.assert_never_faulted().await;
     rig.sign_in.assert_script_spent().await;
     rig.sign_in.assert_quiet();
 }
@@ -160,12 +170,6 @@ fn a_refresh_answer_stalled_past_the_sign_in_wait_converges_on_the_replayed_rota
         let mut rig =
             RenewalRig::start(clock, central, config(REPLAY_WINDOW_ABOVE_RETRY, steps)).await;
         let stalled = rig.sign_in.next_exchange().await;
-        assert_exchange(
-            &stalled,
-            INITIAL_REFRESH,
-            FamilyEffect::Rotated,
-            Delivery::Stalled,
-        );
         outlast_stalled_answer(&rig, &stalled).await;
 
         let replay = rig.sign_in.next_exchange().await;
@@ -189,12 +193,37 @@ fn a_replay_window_shorter_than_the_retry_ends_the_enrollment_instead_of_converg
             RenewalRig::start(clock, central, config(REPLAY_WINDOW_BELOW_RETRY, steps)).await;
         let stalled = rig.sign_in.next_exchange().await;
         outlast_stalled_answer(&rig, &stalled).await;
+        assert_eq!(
+            rig.sign_in.family().await,
+            FamilySnapshot {
+                current: ROTATED_REFRESH.to_owned(),
+                rotations: 1,
+                revoked: false,
+            },
+            "the stalled answer rotated the family before the Mac gave up"
+        );
+
+        // The retry presents the token the stalled rotation replaced, after
+        // the family stopped remembering it.
         let late = rig.sign_in.next_exchange().await;
+        assert!(
+            late.at.saturating_duration_since(stalled.at) > REPLAY_WINDOW_BELOW_RETRY,
+            "the retry must arrive after the replay window: {late:?}"
+        );
         assert_exchange(
             &late,
             INITIAL_REFRESH,
             FamilyEffect::Refused,
             Delivery::Answered,
+        );
+        assert_eq!(
+            rig.sign_in.family().await,
+            FamilySnapshot {
+                current: ROTATED_REFRESH.to_owned(),
+                rotations: 1,
+                revoked: true,
+            },
+            "reusing the replaced token past the window revokes the family"
         );
         assert_ended_and_never_redialed(&mut rig).await;
         rig.close().await;
@@ -320,12 +349,6 @@ fn sixteen_seeded_renewal_fault_schedules_each_converge_on_one_rotation() {
                 }
                 Some(_) => {
                     let stalled = rig.sign_in.next_exchange().await;
-                    assert_exchange(
-                        &stalled,
-                        INITIAL_REFRESH,
-                        FamilyEffect::Rotated,
-                        Delivery::Stalled,
-                    );
                     outlast_stalled_answer(&rig, &stalled).await;
                     FamilyEffect::Replayed
                 }

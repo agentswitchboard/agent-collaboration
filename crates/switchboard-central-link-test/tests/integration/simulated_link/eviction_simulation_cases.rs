@@ -11,12 +11,16 @@ use central_link_client::{
     UntouchedCommand,
 };
 use central_link_protocol::{
-    CorrelationId, DataFrame, LinkFrame, ReceiptResult, RequestScope, RequestStatusAnswer,
-    RequestStatusQuery,
+    CorrelationId, DataFrame, LinkFrame, ReceiptKind, ReceiptResult, RequestScope,
+    RequestStatusAnswer, RequestStatusQuery,
 };
 use central_storage::SqlValue;
 use router_clock::{ClockInstant, RuntimeClock};
-use switchboard_message_custody::custody_status::CustodyRequestStatus;
+use switchboard_message_custody::{
+    custody_status::CustodyRequestStatus, custody_task::CustodyTaskEvent,
+    receipt_delivery::ReceiptFrameOutcome,
+};
+use tokio::task::JoinHandle;
 use workspace_ids::{MessageId, RequestId};
 use workspace_model::central_mail::MessageStatus;
 
@@ -34,6 +38,13 @@ use crate::simulated_link::{
 const SWEEP_SEEDS: u64 = 16;
 /// A request id no case ever submits, for live status round trips.
 const NEVER_SUBMITTED: u8 = 0x7e;
+/// `NetworkCustody` sets the notice cadence under this request id before any
+/// case runs, so Central answers its status with the recorded reply rather
+/// than `NotFound`.
+const CADENCE_REQUEST: u8 = 0;
+/// Central's frames reach the Mac unmasked, so a status reply's tag is
+/// readable in the bytes the Mac reads.
+const STATUS_REPLY_TAG: &[u8] = br#""requestStatusReply""#;
 
 fn correlation(round: u8) -> CorrelationId {
     format!("019f0000-0000-7000-8000-0000000000e{round:x}")
@@ -41,7 +52,29 @@ fn correlation(round: u8) -> CorrelationId {
         .unwrap()
 }
 
-fn status_command(case: &NetworkCustody, correlation_id: CorrelationId) -> RequestStatusCommand {
+fn carries_status_reply(bytes: &[u8]) -> bool {
+    bytes
+        .windows(STATUS_REPLY_TAG.len())
+        .any(|window| window == STATUS_REPLY_TAG)
+}
+
+fn status_answer(frame: &InFlightFrame, correlation_id: &CorrelationId) -> RequestStatusAnswer {
+    let LinkFrame::Data(DataFrame::RequestStatusReply {
+        correlation_id: answered,
+        result,
+    }) = &frame.frame
+    else {
+        panic!("expected a status reply, got {:?}", frame.frame);
+    };
+    assert_eq!(answered, correlation_id);
+    (**result).clone()
+}
+
+fn status_command(
+    case: &NetworkCustody,
+    request: u8,
+    correlation_id: CorrelationId,
+) -> RequestStatusCommand {
     RequestStatusCommand {
         connection: case.link.admission.connection.clone(),
         send_before: case
@@ -52,7 +85,7 @@ fn status_command(case: &NetworkCustody, correlation_id: CorrelationId) -> Reque
         correlation_id,
         caller: case.caller(),
         query: RequestStatusQuery {
-            request_id: request_id(NEVER_SUBMITTED),
+            request_id: request_id(request),
             scope: RequestScope::Organization,
         },
     }
@@ -119,36 +152,40 @@ async fn rewelcome(
     welcome
 }
 
+fn spawn_status_call(
+    case: &NetworkCustody,
+    command: RequestStatusCommand,
+) -> JoinHandle<LinkLaneDisposition<CorrelatedStatusReply>> {
+    let lane = case.link.lane.clone();
+    tokio::spawn(async move { lane.request_status(command).await })
+}
+
 /// A status call whose answer is in flight when the socket is evicted settles
 /// once as lost; its correlation does not linger, and the stale answer that
-/// arrives later reaches nobody.
+/// arrives later reaches nobody: not even a replacement call that reuses its
+/// correlation and is waiting for its own, different answer.
 async fn evict_mid_status_call(case: &mut NetworkCustody, round: u8) {
     let correlation_id = correlation(round);
     let held_from = case.link.network.hold_next(FrameKind::StatusReply);
     let old_connection = case.link.admission.connection.clone();
-    let call = tokio::spawn({
-        let lane = case.link.lane.clone();
-        let command = status_command(case, correlation_id.clone());
-        async move { lane.request_status(command).await }
-    });
+    let call = spawn_status_call(
+        case,
+        status_command(case, NEVER_SUBMITTED, correlation_id.clone()),
+    );
     let held = case
         .link
         .network
         .seen(held_from, FrameKind::StatusReply)
         .await;
-    assert!(
-        matches!(&held.frame, LinkFrame::Data(DataFrame::RequestStatusReply { correlation_id: held_id, .. })
-            if held_id == &correlation_id),
-        "{:?}",
-        held.frame
-    );
+    let stale_answer = status_answer(&held, &correlation_id);
+    assert_eq!(stale_answer, RequestStatusAnswer::NotFound);
     let (after, evicted_at) = evict(case).await;
     let settled = call.await.unwrap();
     assert!(
         matches!(settled, LinkLaneDisposition::AnswerLost),
         "an evicted call settles once as lost: {settled:?}"
     );
-    let mut stale = status_command(case, correlation_id.clone());
+    let mut stale = status_command(case, NEVER_SUBMITTED, correlation_id.clone());
     stale.connection = old_connection;
     let fenced = case.link.lane.request_status(stale).await;
     assert!(
@@ -163,17 +200,57 @@ async fn evict_mid_status_call(case: &mut NetworkCustody, round: u8) {
 
     let welcome = rewelcome(case, after, evicted_at).await;
     assert_ne!(welcome.connection_port, held.connection_port);
-    case.link.network.release_and_wait().await;
-    let fresh = case
+
+    // The replacement call reuses the correlation and asks about a request
+    // Central has answered, so its own answer cannot be mistaken for the
+    // stale `NotFound`. Its answer is held where the Mac reads the new
+    // socket, independently of the stale reply held on the old one.
+    let fresh_read = case
         .link
-        .lane
-        .request_status(status_command(case, correlation_id.clone()))
+        .read_probe
+        .discard_matching_read(carries_status_reply);
+    let replacement = spawn_status_call(
+        case,
+        status_command(case, CADENCE_REQUEST, correlation_id.clone()),
+    );
+    let fresh_frame = case
+        .link
+        .network
+        .seen_matching(
+            after,
+            |frame| {
+                frame.kind == FrameKind::StatusReply
+                    && frame.connection_port == welcome.connection_port
+            },
+            0,
+        )
         .await;
+    let fresh_answer = status_answer(&fresh_frame, &correlation_id);
+    assert!(
+        matches!(fresh_answer, RequestStatusAnswer::Answered(_)),
+        "{fresh_answer:?}"
+    );
+    assert_ne!(fresh_answer, stale_answer);
+    let fresh_bytes = fresh_read.await.unwrap();
+    assert!(!replacement.is_finished(), "its answer is still held");
+
+    // Release the stale reply while the replacement call waits.
+    case.link.network.release_and_wait().await;
+    for _ in 0..4 {
+        case.link.network.step().await;
+    }
+    assert!(
+        !replacement.is_finished(),
+        "the stale reply settled the replacement call"
+    );
+
+    case.link.read_probe.replay_read(fresh_bytes);
+    let fresh = replacement.await.unwrap();
     assert!(
         matches!(&fresh, LinkLaneDisposition::Answered {
             reply: CorrelatedStatusReply { correlation_id: answered, result }, ..
-        } if answered == &correlation_id && **result == RequestStatusAnswer::NotFound),
-        "the replacement answers the reused correlation itself: {fresh:?}"
+        } if answered == &correlation_id && **result == fresh_answer),
+        "the replacement settles with its own answer: {fresh:?}"
     );
     assert_eq!(
         case.link
@@ -327,22 +404,82 @@ async fn confirm_kept_receipt(case: &mut NetworkCustody, message: &MessageId) {
     ) {
         case.advance_to_next_mark().await;
     }
+    // Custody commits a confirmation and idles its receipt flight before it
+    // reports `Confirmed`, and builds later receipt frames only from rows the
+    // inbox still owes; `assert_one_canonical_state` recounts at case end.
     case.wait_for_confirmation(&[ReceiptResult::Recorded]).await;
+    assert_one_receipt_confirmation(case, message);
     assert!(matches!(
         case.central_status(message).await,
         MessageStatus::Delivered { .. }
     ));
 }
 
-/// Each request reached one canonical message, delivered once, and the link
-/// still answers a live round trip.
-async fn assert_one_canonical_state(case: &NetworkCustody, settled: &[(RequestId, MessageId)]) {
+/// Exactly one delivery receipt for `message` crossed the wire, and Central
+/// answered that frame's correlation exactly once, recording it.
+fn assert_one_receipt_confirmation(case: &NetworkCustody, message: &MessageId) {
+    let frames = case.link.network.frames();
+    let sent: Vec<(&CorrelationId, usize)> = frames
+        .iter()
+        .filter_map(|frame| match &frame.frame {
+            LinkFrame::Data(DataFrame::Receipts {
+                correlation_id,
+                receipts,
+            }) => receipts
+                .receipts()
+                .iter()
+                .position(|receipt| {
+                    &receipt.message_id == message
+                        && matches!(receipt.kind, ReceiptKind::Delivered { .. })
+                })
+                .map(|position| (correlation_id, position)),
+            _ => None,
+        })
+        .collect();
+    let [(correlation_id, position)] = sent.as_slice() else {
+        panic!("expected one delivery receipt for {message}, sent {sent:?}");
+    };
+    let answers: Vec<Option<&ReceiptResult>> = frames
+        .iter()
+        .filter_map(|frame| match &frame.frame {
+            LinkFrame::Data(DataFrame::ReceiptResults {
+                correlation_id: answered,
+                results,
+            }) if answered == *correlation_id => Some(results.get(*position)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        answers,
+        [Some(&ReceiptResult::Recorded)],
+        "the receipt for {message} must be confirmed exactly once"
+    );
+}
+
+/// Each request reached one canonical message, delivered once and confirmed
+/// once over the whole case, and the link still answers a live round trip.
+/// Every round consumed its own confirmation, so one still queued at the end
+/// of the case is a second confirmation.
+async fn assert_one_canonical_state(case: &mut NetworkCustody, settled: &[(RequestId, MessageId)]) {
+    let mut unconsumed: Vec<_> = case.receipt_outcomes.drain(..).collect();
+    while let Ok(event) = case.events.try_recv() {
+        if let CustodyTaskEvent::Receipt(outcome) = event {
+            unconsumed.push(outcome);
+        }
+    }
+    assert!(
+        !unconsumed
+            .iter()
+            .any(|outcome| matches!(outcome, ReceiptFrameOutcome::Confirmed { .. })),
+        "a receipt was confirmed more than once: {unconsumed:?}"
+    );
     for (request, message) in settled {
         assert_eq!(
             case.direct_message_rows(request).await,
             [vec![SqlValue::Text(message.to_string())]],
             "request {request} must reach exactly one message"
         );
+        assert_one_receipt_confirmation(case, message);
         assert!(matches!(
             case.central_status(message).await,
             MessageStatus::Delivered { .. }
@@ -365,7 +502,7 @@ fn repeated_evictions_mid_call_and_mid_offer_settle_every_call_once() {
             let message = evict_mid_offer(&mut case, round).await;
             settled.push((request_id(round), message));
         }
-        assert_one_canonical_state(&case, &settled).await;
+        assert_one_canonical_state(&mut case, &settled).await;
         case.close().await;
     });
 }
@@ -431,7 +568,7 @@ fn sixteen_seeded_partition_hold_and_eviction_schedules_converge_after_repair() 
                     };
                     settled.push((request_id(round), message));
                 }
-                assert_one_canonical_state(&case, &settled).await;
+                assert_one_canonical_state(&mut case, &settled).await;
                 case.close().await;
             },
         );

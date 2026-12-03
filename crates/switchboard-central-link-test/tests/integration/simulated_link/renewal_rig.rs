@@ -10,7 +10,7 @@ use std::{
     collections::BTreeSet,
     os::unix::fs::DirBuilderExt,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -50,6 +50,7 @@ use super::{
     CENTRAL, LINK_PORT,
     renewal_origin_store::LoopbackOriginStore,
     renewal_sign_in::{INITIAL_REFRESH, MacEnrollment, ScriptedSignIn, SignInConfig},
+    renewal_status_witness::StatusWitness,
     simulation_clock::ObservedClock,
 };
 
@@ -142,7 +143,7 @@ pub(super) struct RenewalRig {
     lease: Arc<EnrollmentLeaseSource>,
     key: EnrollmentKey,
     status: watch::Receiver<LinkStatus>,
-    seen_statuses: Arc<Mutex<Vec<LinkStatus>>>,
+    published: Arc<StatusWitness>,
     acquisitions: Arc<AtomicUsize>,
     dials: Arc<AtomicUsize>,
     barrier: mpsc::UnboundedSender<oneshot::Sender<()>>,
@@ -150,7 +151,6 @@ pub(super) struct RenewalRig {
     _settings: watch::Sender<DriverSettings<EnrollmentKey>>,
     shutdown: watch::Sender<bool>,
     driver: JoinHandle<()>,
-    recorder: JoinHandle<()>,
 }
 
 impl RenewalRig {
@@ -231,6 +231,7 @@ impl RenewalRig {
         });
         let (shutdown, shutdown_rx) = watch::channel(false);
         let (status_tx, status) = watch::channel(LinkStatus::NotEnrolled);
+        let published = StatusWitness::attach(&status);
         let (lane, owner_lane) = link_lane_channel();
         let acquisitions = Arc::new(AtomicUsize::new(0));
         let dials = Arc::new(AtomicUsize::new(0));
@@ -267,17 +268,6 @@ impl RenewalRig {
                 }
             }
         });
-        let seen_statuses = Arc::new(Mutex::new(Vec::new()));
-        let recorder = tokio::spawn({
-            let mut watched = status.clone();
-            let seen = seen_statuses.clone();
-            async move {
-                while watched.changed().await.is_ok() {
-                    let current = watched.borrow_and_update().clone();
-                    seen.lock().unwrap().push(current);
-                }
-            }
-        });
         Self {
             clock,
             sign_in,
@@ -286,7 +276,7 @@ impl RenewalRig {
             lease,
             key,
             status,
-            seen_statuses,
+            published,
             acquisitions,
             dials,
             barrier,
@@ -294,7 +284,6 @@ impl RenewalRig {
             _settings: settings,
             shutdown,
             driver,
-            recorder,
         }
     }
 
@@ -371,15 +360,23 @@ impl RenewalRig {
         }
     }
 
-    /// No transient failure surfaced as a link fault or an ended enrollment.
-    pub(super) fn assert_never_faulted(&self) {
-        let seen = self.seen_statuses.lock().unwrap();
+    /// No transient failure surfaced as a link fault or an ended enrollment,
+    /// even for an instant: the witness holds every publication, and the
+    /// barrier makes the driver's latest turn part of what it holds.
+    pub(super) async fn assert_never_faulted(&self) {
+        self.wait_for_driver_poll().await;
+        let published = self.published.published();
+        assert_eq!(
+            published.last(),
+            Some(&*self.status.borrow()),
+            "the witness is behind the channel"
+        );
         assert!(
-            !seen.iter().any(|status| matches!(
+            !published.iter().any(|status| matches!(
                 status,
                 LinkStatus::Fault { .. } | LinkStatus::EnrollmentEnded { .. }
             )),
-            "{seen:?}"
+            "{published:?}"
         );
     }
 
@@ -429,7 +426,6 @@ impl RenewalRig {
         self.shutdown.send_replace(true);
         drop(self.barrier);
         self.driver.await.unwrap();
-        self.recorder.abort();
         self.lease.seal_ending_reports();
         self.lease
             .request_stop_by(self.clock.monotonic_now().after(Duration::from_secs(5)));

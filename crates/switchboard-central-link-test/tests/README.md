@@ -45,14 +45,18 @@ rotation, that a replay window shorter than the 60-second retry ends the
 enrollment, that a revoked family ends it and its key is never leased or dialed
 again, that transient unavailability and cut requests recover without a restart
 or a lost secret, and a 16-seed sweep of fault schedules. Sign-in's actual replay
-window is validated on the `switchboard-public` side.
+window is validated on the `switchboard-public` side. The rig records every link
+status the driver publishes through a witness the status channel wakes inside
+each send, so a fault overwritten within one driver turn is still seen.
 
 The `custody_cases::recovery_cases::eviction_simulation_cases` cases evict the
 socket repeatedly while a status call's answer or a delivery offer is in flight,
 and check one settlement per call, the evicted connection's fence, a stale answer
-that reaches nobody, backoff and re-Welcome on the injected clock, and one
-canonical message per request. A 16-seed sweep combines partitions, repair,
-held frames and evictions mid-call, mid-write and mid-offer.
+released while a replacement call reusing its correlation still waits for its
+own held answer, backoff and re-Welcome on the injected clock, one canonical
+message per request, and exactly one receipt and one confirmation per message.
+A 16-seed sweep combines partitions, repair, held frames and evictions mid-call,
+mid-write and mid-offer.
 
 The enrolled lease journey drives the real refresh owner, lease adapter, Mac enrollment SQLite store and Central's signed revocation route. Its sign-in grant and loopback address are supplied at the fixture boundary. The adjacent enrollment cases run lease mapping and settings publication against the same real store with an injected Keychain.
 
