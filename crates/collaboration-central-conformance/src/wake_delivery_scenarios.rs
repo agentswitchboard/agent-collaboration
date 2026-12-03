@@ -360,6 +360,8 @@ async fn offered_wake(
         MessageBody::Wake {
             wake_id: offered,
             text,
+            delivery: None,
+            generation_guard: None,
         } if offered == wake_id && text.as_str() == WAKE_TEXT && &record.target == session => {
             Ok(record.message_id.clone())
         }

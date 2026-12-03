@@ -11,6 +11,7 @@ mod request_plan;
 mod s4a_delivery_machine;
 mod s4a_delivery_rearm;
 mod s4a_delivery_store_rows;
+mod s4a_due_entries;
 mod s4a_handoff;
 mod s4a_operation_receipt;
 mod s4a_store_values;
@@ -46,6 +47,7 @@ pub use s4a_delivery_machine::{
     DeliveryEffect, DeliveryEvent, DeliveryState, RearmApproval, WakeDelivery, WakeDeliveryMachine,
 };
 pub use s4a_delivery_rearm::rearm_retired_delivery;
+pub use s4a_due_entries::{s4a_delivery_due_key, s4a_wake_due_key};
 pub use s4a_handoff::{
     HandoffOutcome, HandoffReceipt, HandoffRequest, PermanentFailure, TemporaryFailure, WakeOrigin,
 };
@@ -61,7 +63,10 @@ pub use s4a_wake_rules::{
     GRID_SECONDS, ONE_SHOT_GRACE_SECONDS, ONE_SHOT_HORIZON_SECONDS, REPEATING_LIFETIME_SECONDS,
     WakeAdmission, WakeSlotHolder, admit_timing, admit_wake,
 };
-pub use s4a_wake_service::{FirstFireObservation, S4aWakeService, WakeRefusalKind};
+pub use s4a_wake_service::{
+    DeliveryPorts, ExpireWakeOffer, FirstFireObservation, MachineConnected, PlanWakeOffer,
+    S4aDueResult, S4aWakeService, WakeMailOutcome, WakeMailSettlement, WakeRefusalKind,
+};
 pub use s4a_wake_views::proven_caller;
 pub use stored_rows::WakeRow;
 pub use timed_store::WakeStore;

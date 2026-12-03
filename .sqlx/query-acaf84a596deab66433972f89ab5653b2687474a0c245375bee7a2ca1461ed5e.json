@@ -1,0 +1,158 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT delivery_id, wake_id, occurrence_id, mail_message_id, covered_through_at, state,\n       attempt_count, next_retry_at, state_json, handoff_json, created_at, updated_at\nFROM automation_wake_deliveries\nWHERE mail_message_id = ?1;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "delivery_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "delivery_id"
+          }
+        }
+      },
+      {
+        "name": "wake_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "wake_id"
+          }
+        }
+      },
+      {
+        "name": "occurrence_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "occurrence_id"
+          }
+        }
+      },
+      {
+        "name": "mail_message_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "mail_message_id"
+          }
+        }
+      },
+      {
+        "name": "covered_through_at",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "covered_through_at"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "attempt_count",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "attempt_count"
+          }
+        }
+      },
+      {
+        "name": "next_retry_at",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "next_retry_at"
+          }
+        }
+      },
+      {
+        "name": "state_json",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "state_json"
+          }
+        }
+      },
+      {
+        "name": "handoff_json",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "handoff_json"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "acaf84a596deab66433972f89ab5653b2687474a0c245375bee7a2ca1461ed5e"
+}

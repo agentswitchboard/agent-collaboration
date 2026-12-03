@@ -31,6 +31,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-sqlx = { workspace = true, features = ["sqlite", "macros"] }
-central-engine-test-support.workspace = true
+sqlx = { workspace = true, features = ["sqlite", "migrate", "macros"] }
+central-engine-test-support = { workspace = true, features = ["sqlite-fixtures"] }
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+tokio.workspace = true

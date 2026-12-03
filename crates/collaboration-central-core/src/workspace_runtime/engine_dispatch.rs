@@ -1,5 +1,6 @@
 //! Core's concrete timed jobs and whole-unit execution.
 use crate::WorkspaceRuntime;
+use crate::s4a_wake_composition::{S4aDueKind, s4a_delivery_subject, s4a_wake_subject};
 use central_engine_model::{
     DueEntry, DueRow, EngineTime, InstanceKey, MachineKind, RetirementThreshold,
 };
@@ -22,6 +23,8 @@ pub enum DueKind {
     SystemMessageExpiry,
     ApprovalRequestExpiry,
     NoticeWindow,
+    S4aWake,
+    S4aWakeDelivery,
     #[cfg(feature = "test-support")]
     Probe,
 }
@@ -36,6 +39,8 @@ impl DueKind {
                 <SystemMessageExpiry as central_engine_model::Machine>::KIND
             }
             Self::NoticeWindow => fleet_notices::NOTICE_WINDOW_KIND,
+            Self::S4aWake => S4aDueKind::Wake.machine_kind(),
+            Self::S4aWakeDelivery => S4aDueKind::Delivery.machine_kind(),
             #[cfg(feature = "test-support")]
             Self::Probe => MachineKind("engine_probe"),
         }
@@ -52,7 +57,11 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             DueKind::Wake,
             DueKind::Automation,
             DueKind::DirectMessage,
+            // An offer expires before its delivery's retry or its wake's next occurrence in the
+            // same batch, so each S4a row reads the settled offer.
             DueKind::SystemMessageExpiry,
+            DueKind::S4aWake,
+            DueKind::S4aWakeDelivery,
             DueKind::ApprovalRequestExpiry,
             DueKind::NoticeWindow,
             #[cfg(feature = "test-support")]
@@ -68,6 +77,8 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                     | DueKind::SystemMessageExpiry
                     | DueKind::ApprovalRequestExpiry
                     | DueKind::NoticeWindow
+                    | DueKind::S4aWake
+                    | DueKind::S4aWakeDelivery
             ) {
                 DueCutoff::BatchStart
             } else {
@@ -75,14 +86,29 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             },
             // Windows share the central turn they fire under; in one batch they
             // fire one after another instead of skipping each other, each under
-            // its own `notice_window` record, an unreadable one included.
-            row_order: if matches!(kind, DueKind::NoticeWindow) {
-                TimedRowOrder::OneAtATime(OrderedRowControl {
+            // its own `notice_window` record, an unreadable one included. S4a
+            // wakes and deliveries likewise each fail alone, so a row whose due
+            // entry cannot be read is charged to its own subject, never its source.
+            row_order: match kind {
+                DueKind::NoticeWindow => TimedRowOrder::OneAtATime(OrderedRowControl {
                     attempt_subject: fleet_notices::notice_window_subject,
                     retirement_threshold: fleet_notices::NOTICE_WINDOW_RETIREMENT,
-                })
-            } else {
-                TimedRowOrder::Concurrent
+                }),
+                DueKind::S4aWake => TimedRowOrder::OneAtATime(OrderedRowControl {
+                    attempt_subject: s4a_wake_subject,
+                    retirement_threshold: RetirementThreshold::DEFAULT,
+                }),
+                DueKind::S4aWakeDelivery => TimedRowOrder::OneAtATime(OrderedRowControl {
+                    attempt_subject: s4a_delivery_subject,
+                    retirement_threshold: RetirementThreshold::DEFAULT,
+                }),
+                DueKind::Wake
+                | DueKind::Automation
+                | DueKind::DirectMessage
+                | DueKind::SystemMessageExpiry
+                | DueKind::ApprovalRequestExpiry => TimedRowOrder::Concurrent,
+                #[cfg(feature = "test-support")]
+                DueKind::Probe => TimedRowOrder::Concurrent,
             },
         }
     }
@@ -94,8 +120,8 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
         limit: usize,
     ) -> Result<Vec<DueEntry>, DueDiscoveryError> {
         let store = runtime.execution.statement_host();
-        // Notice windows each fail alone, so their list keeps unreadable rows;
-        // every other kind's rows share its source record.
+        // Notice windows and S4a rows each fail alone, so their lists keep
+        // unreadable rows; every other kind's rows share its source record.
         let rows = match kind {
             DueKind::NoticeWindow => {
                 return fleet_notices::due_notice_windows(store, cutoff, limit).await;
@@ -117,6 +143,24 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             DueKind::DirectMessage => fleet_mail::due_direct_messages(store, cutoff, limit).await,
             DueKind::SystemMessageExpiry => {
                 fleet_mail::due_system_message_expiries(store, cutoff, limit).await
+            }
+            DueKind::S4aWake => {
+                return fleet_engine::read_due_entries(
+                    store,
+                    central_engine_model::DueListKind::S4aWakes,
+                    cutoff,
+                    limit,
+                )
+                .await;
+            }
+            DueKind::S4aWakeDelivery => {
+                return fleet_engine::read_due_entries(
+                    store,
+                    central_engine_model::DueListKind::S4aWakeDeliveries,
+                    cutoff,
+                    limit,
+                )
+                .await;
             }
             #[cfg(feature = "test-support")]
             DueKind::Probe => {
@@ -220,24 +264,42 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                     .await
             }
             DueKind::SystemMessageExpiry => {
-                engine
+                let message_key = row.key.0.clone();
+                let expired = engine
                     .run_due_machine_instance::<SystemMessageExpiry, _>(
                         &SystemMessageExpiryStore::new(runtime),
                         row,
                         "mail_messages.delivery_window_ends_at",
                         ExpireAt,
                     )
+                    .await;
+                if expired.0 {
+                    runtime.settle_expired_wake_offer(&message_key).await;
+                }
+                expired
+            }
+            DueKind::S4aWake => {
+                runtime
+                    .dispatch_due_s4a(engine, S4aDueKind::Wake, row)
+                    .await
+            }
+            DueKind::S4aWakeDelivery => {
+                runtime
+                    .dispatch_due_s4a(engine, S4aDueKind::Delivery, row)
                     .await
             }
         };
         match kind {
-            DueKind::Wake => work.wakes_fired = usize::from(done),
+            // An S4a wake counts only when it fired an occurrence as a new delivery: a
+            // collapsed tick or an end reached fires nothing.
+            DueKind::Wake | DueKind::S4aWake => work.wakes_fired = usize::from(done),
             DueKind::Automation => work.automations_fired = usize::from(done),
             // Cancels are observed through the messages they change.
             DueKind::DirectMessage
             | DueKind::SystemMessageExpiry
             | DueKind::ApprovalRequestExpiry
-            | DueKind::NoticeWindow => {}
+            | DueKind::NoticeWindow
+            | DueKind::S4aWakeDelivery => {}
             #[cfg(feature = "test-support")]
             DueKind::Probe => {}
         }

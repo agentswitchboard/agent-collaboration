@@ -1,6 +1,7 @@
 //! Organization feature composition over one Fleet runtime.
 pub(crate) mod engine_admin_dispatch;
 pub(crate) mod engine_dispatch;
+mod s4a_dispatch;
 
 use crate::person_approval_application::{PersonApprovalAnswer, PersonApprovalApplication};
 use central_storage::StoreFailure;
@@ -27,6 +28,9 @@ pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     #[cfg(feature = "test-support")]
     pub(crate) fixture_link_calls: bool,
     pub(crate) person_approval_transactions: Option<Arc<dyn crate::PersonApprovalTransactions>>,
+    /// The host's transaction loan for S4a wakes; without it, due S4a rows fail as Central
+    /// store failures and nothing fires.
+    pub(crate) s4a_wakes: Option<Arc<dyn crate::S4aWakeTransactions>>,
     pub(crate) signin_authority: crate::organization_authority_cache::OrganizationAuthority,
     #[cfg(feature = "test-support")]
     pub(crate) machine_restore_failure:
@@ -54,6 +58,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             fixture_link_calls: false,
             signin_authority: Default::default(),
             person_approval_transactions: None,
+            s4a_wakes: None,
             mail_delivery_ready: Arc::new(|_| {}),
             mail_claim_retired: Arc::new(|_| {}),
             enrollment_invalidated: Arc::new(|_| {}),
@@ -120,6 +125,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         observer: Arc<dyn Fn(MailDeliveryReady) + Send + Sync>,
     ) -> Self {
         self.mail_delivery_ready = observer;
+        self
+    }
+    /// Lends the host's organization transactions to S4a wake firing and settlement.
+    pub fn with_s4a_wake_transactions(
+        mut self,
+        transactions: Arc<dyn crate::S4aWakeTransactions>,
+    ) -> Self {
+        self.s4a_wakes = Some(transactions);
         self
     }
     pub fn with_mail_retirement_observer(

@@ -21,6 +21,8 @@ mod stored_messages;
 mod system_message_expiry;
 mod system_message_expiry_store;
 mod system_receipt_settlement;
+mod wake_mail_settlement;
+mod wake_offer_expiry;
 
 pub use direct_store_port::*;
 pub use due_queries::{due_direct_messages, due_system_message_expiries};
@@ -32,3 +34,8 @@ pub use system_message_expiry::{
     ExpireAt, ExpiryRefusal, State as SystemExpiryState, SystemMessageExpiry,
 };
 pub use system_message_expiry_store::SystemMessageExpiryStore;
+pub use system_receipt_settlement::refuse_held_wake;
+pub use wake_mail_settlement::{
+    AppliedReceipt, HeldWakeRefusal, SettledWakeOutcome, WakeMailSettled,
+};
+pub use wake_offer_expiry::plan_wake_offer_expiry;

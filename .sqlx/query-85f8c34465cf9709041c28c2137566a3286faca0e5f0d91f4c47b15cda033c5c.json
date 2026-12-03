@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT occurrence_ms AS \"occurrence_ms?: i64\"\nFROM engine_due_entries\nWHERE work_kind = ?1 AND entry_role = 'item' AND subject_key = ?2\n    AND typeof(occurrence_ms) = 'integer'\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "occurrence_ms?: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "engine_due_entries",
+            "name": "occurrence_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "85f8c34465cf9709041c28c2137566a3286faca0e5f0d91f4c47b15cda033c5c"
+}

@@ -107,6 +107,13 @@ struct ReferenceApprovalAlarmInput {
     approval_due_ms: Option<i64>,
 }
 
+/// The earliest S4a wake or delivery-retry time, read from the S4a owner rows.
+#[derive(sqlx::FromRow)]
+struct ReferenceS4aAlarmInput {
+    #[sqlx(rename = "s4a_due_ms?: i64")]
+    s4a_due_ms: Option<i64>,
+}
+
 #[derive(sqlx::FromRow)]
 struct StoredSource {
     #[sqlx(rename = "kind!: String")]
@@ -168,6 +175,10 @@ macro_rules! comparison_queries {
             $emit!(
                 ReferenceApprovalAlarmInput,
                 "src/queries/read_approval_expiry_alarm_input.sql"
+            ),
+            $emit!(
+                ReferenceS4aAlarmInput,
+                "src/queries/read_s4a_alarm_input.sql"
             ),
             $emit!(
                 ReferenceLegacyInputs,
@@ -383,7 +394,7 @@ where
                 .map_err(|error| map_central_query_failure(error, $context))?
         };
     }
-    let (alarm, approval_alarm, legacy_alarm, sources, legacy_times, projection, owners) =
+    let (alarm, approval_alarm, s4a_alarm, legacy_alarm, sources, legacy_times, projection, owners) =
         comparison_queries!(query_as);
     let mut differences = Vec::new();
     let projection = Projection::decode(
@@ -408,6 +419,8 @@ where
             DueListKind::ApprovalExpiries,
         ),
         (DueKind::NoticeWindow, DueListKind::NoticeWindows),
+        (DueKind::S4aWake, DueListKind::S4aWakes),
+        (DueKind::S4aWakeDelivery, DueListKind::S4aWakeDeliveries),
     ] {
         let query =
             due_list_query(list_kind, horizon, cap).map_err(|_| StoreFailure::Unavailable)?;
@@ -441,11 +454,16 @@ where
         .fetch_one(transaction.executor())
         .await
         .map_err(|error| map_central_query_failure(error, "reference approval alarm input"))?;
+    let s4a_alarm = s4a_alarm
+        .fetch_one(transaction.executor())
+        .await
+        .map_err(|error| map_central_query_failure(error, "reference s4a alarm input"))?;
     let reference = EngineAlarmTimes {
         earliest_on_grid_due_unix_millis: alarm
             .on_grid_due
             .into_iter()
             .chain(approval_alarm.approval_due_ms)
+            .chain(s4a_alarm.s4a_due_ms)
             .min(),
         earliest_legacy_due_unix_millis: alarm.legacy_due,
     };

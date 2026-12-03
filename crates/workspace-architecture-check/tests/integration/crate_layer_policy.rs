@@ -164,6 +164,7 @@ const LAYER_POLICY: [(&str, &[&str]); 55] = [
             "central-storage",
             "fleet-contracts",
             "fleet-identity-protocol",
+            "fleet-lent-transaction",
             "fleet-machine-login",
             "fleet-rpc",
             "fleet-runtime-ports",

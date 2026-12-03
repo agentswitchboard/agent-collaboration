@@ -44,6 +44,8 @@ fn the_latest_admitted_wake_fires_with_a_supported_delivery_deadline() {
             body: mail::MessageBody::Wake {
                 wake_id: "019f0000-0000-7000-8000-000000000043".parse().unwrap(),
                 text: "wake".to_owned().try_into().unwrap(),
+                delivery: None,
+                generation_guard: None,
             },
             state: mail::MessageState::Queued,
             source: None,

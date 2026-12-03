@@ -16,7 +16,7 @@ use crate::s4a_wake_store_rows::WakeRecord;
 use crate::s4a_wake_views::delivery_state;
 use central_engine_model::{Context, Machine, TransitionError};
 use central_storage::StoreFailure;
-use fleet_lent_transaction::OrganizationTransaction;
+use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use serde_json::json;
 use sqlx_core::{
@@ -30,11 +30,11 @@ use workspace_model::s4a_wake_wire::{
 };
 
 /// The reason the mail owner records when Central expires an unanswered offer.
-const EXPIRED_24_HOURS: &str = "expired24Hours";
+pub(super) const EXPIRED_24_HOURS: &str = "expired24Hours";
 
 /// What Central's mail store proves about the session's hand-over of one message.
 #[derive(Debug, Eq, PartialEq)]
-enum SessionEvidence {
+pub(super) enum SessionEvidence {
     /// The Router completed the hand-over: the session accepted the message.
     Accepted(central_engine_model::EngineTime),
     /// The Router refused the message on the session's behalf; the session never had it.
@@ -46,7 +46,7 @@ enum SessionEvidence {
 /// The delivery outcome a Router's refusal stands for. A session no Router owns is gone; a
 /// refusal a later hand-off may not meet again (an ambiguous owner, a session in a turn it
 /// cannot be steered into) is known not submitted, for a reason that may pass.
-fn refusal_outcome(refusal: MessageRefusal) -> HandoffOutcome {
+pub(super) fn refusal_outcome(refusal: MessageRefusal) -> HandoffOutcome {
     match refusal {
         MessageRefusal::UnknownSession => HandoffOutcome::PermanentFailure {
             reason: PermanentFailure::SessionGone,
@@ -59,7 +59,7 @@ fn refusal_outcome(refusal: MessageRefusal) -> HandoffOutcome {
     }
 }
 
-impl<Transaction: OrganizationTransaction> S4aWakeService<'_, Transaction>
+impl<Transaction: CentralTransaction> S4aWakeService<'_, Transaction>
 where
     <Transaction::Database as Database>::Arguments: IntoArguments<Transaction::Database>,
     String: Type<Transaction::Database>
@@ -106,8 +106,16 @@ where
             Ok(found) => found,
             Err(refusal) => return failed(refusal),
         };
-        let current = delivery_state(prior.delivery.state.wake_view());
         let reconciling = matches!(operation, WakeOperation::DeliveryReconcile { .. });
+        // An offer Central expired before the delivery heard of it, or one the Router holds
+        // whose hand-over never came back, makes the delivery uncertain here, so a reconcile
+        // never stays stuck behind a step that did not run or an answer that never came.
+        let (wake, prior) = if reconciling {
+            self.settle_unheard_offer(wake, prior, context).await?
+        } else {
+            (wake, prior)
+        };
+        let current = delivery_state(prior.delivery.state.wake_view());
         let (event, evidence) = if reconciling {
             let DeliveryState::Uncertain { attempt, .. } = prior.delivery.state else {
                 return failed(Refusal::delivery_state(

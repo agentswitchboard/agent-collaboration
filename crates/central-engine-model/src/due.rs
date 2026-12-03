@@ -68,6 +68,10 @@ pub enum DueListKind {
     SystemExpiries,
     ApprovalExpiries,
     NoticeWindows,
+    /// S4a wakes whose next occurrence or end time is due.
+    S4aWakes,
+    /// S4a wake deliveries whose single retry is due.
+    S4aWakeDeliveries,
     #[cfg(feature = "test-support")]
     Probes,
 }
@@ -81,6 +85,8 @@ impl DueListKind {
             Self::SystemExpiries => "system_message_expiry",
             Self::ApprovalExpiries => "approval_request",
             Self::NoticeWindows => "notice_window",
+            Self::S4aWakes => "s4a_wake",
+            Self::S4aWakeDeliveries => "s4a_wake_delivery",
             #[cfg(feature = "test-support")]
             Self::Probes => "engine_probe",
         }

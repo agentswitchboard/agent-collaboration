@@ -1,0 +1,40 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH owner AS (\n    SELECT wake_id AS subject_key,\n        CASE WHEN state = 'active' AND next_due_at IS NOT NULL AND next_due_at < expires_at\n             THEN next_due_at ELSE expires_at END AS owner_time\n    FROM automation_wakes\n    WHERE wake_kind = 's4a' AND state IN ('active', 'paused')\n),\ntimed AS (\n    SELECT subject_key,\n        unixepoch(owner_time)*1000+CAST(substr(strftime('%f',owner_time),4,3) AS INTEGER) AS occurrence_ms\n    FROM owner\n),\neffective AS (\n    SELECT timed.subject_key, timed.occurrence_ms,\n        CASE WHEN attempt.uses_subject_attempt THEN attempt.due_at_ms\n             ELSE timed.occurrence_ms END AS due_at_ms\n    FROM timed\n    LEFT JOIN engine_due_attempt_controls attempt\n        ON attempt.machine_kind = 's4a_wake' AND attempt.subject_key = timed.subject_key\n    WHERE attempt.retired IS NULL OR NOT attempt.retired\n)\nSELECT subject_key AS \"subject_key?: String\",\n       occurrence_ms AS \"occurrence_ms!: i64\",\n       due_at_ms AS \"effective_due_ms!: i64\"\nFROM effective\nWHERE due_at_ms <= ?1\nORDER BY due_at_ms, subject_key\nLIMIT ?2;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "subject_key?: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "wake_id"
+          }
+        }
+      },
+      {
+        "name": "occurrence_ms!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "effective_due_ms!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "c6116a41299d801305d1379bab6791878e1448ad5d800b7c8e000fb54d46c589"
+}

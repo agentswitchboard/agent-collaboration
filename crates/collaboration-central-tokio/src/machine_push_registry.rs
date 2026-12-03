@@ -172,6 +172,15 @@ impl MachinePushRegistry {
         }
     }
 
+    /// Whether the organization machine's latest socket is live and not being replaced.
+    pub(crate) fn is_connected(&self, organization: &OrganizationId, machine: &MachineId) -> bool {
+        let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        sockets
+            .get(&(organization.clone(), machine.clone()))
+            .and_then(|sockets| sockets.last())
+            .is_some_and(|socket| !socket.replaced.is_cancelled())
+    }
+
     pub(crate) fn mail_claim_retired(&self, organization: &OrganizationId, machine: MachineId) {
         let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(socket) = sockets

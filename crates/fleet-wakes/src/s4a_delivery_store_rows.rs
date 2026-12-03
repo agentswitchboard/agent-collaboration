@@ -173,13 +173,6 @@ fn delivery_summary(state: &DeliveryState) -> (&'static str, u32, Option<EngineT
 }
 
 /// The columns a delivery writes.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "engine firing (Slice 2e-1 piece 2) inserts every column; updates write some"
-    )
-)]
 pub(crate) struct DeliveryColumns {
     pub(crate) delivery_id: String,
     pub(crate) wake_id: String,

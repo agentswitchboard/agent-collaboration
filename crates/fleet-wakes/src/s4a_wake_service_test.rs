@@ -23,6 +23,9 @@ mod lifecycle_cases;
 #[path = "s4a_wake_service_store_test.rs"]
 mod store_cases;
 
+#[path = "s4a_wake_service_engine_test.rs"]
+mod engine_cases;
+
 pub(super) struct Lent<'a> {
     connection: &'a mut SqliteConnection,
     organization: OrganizationId,
@@ -38,7 +41,7 @@ impl fleet_lent_transaction::CentralTransaction for Lent<'_> {
     }
 }
 
-impl OrganizationTransaction for Lent<'_> {
+impl fleet_lent_transaction::OrganizationTransaction for Lent<'_> {
     fn organization_id(&self) -> &OrganizationId {
         &self.organization
     }
