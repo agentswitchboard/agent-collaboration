@@ -23,34 +23,54 @@ pub enum ApprovalRelayFault {
     CloseForReconnectAfterAllowanceOnSocket {
         socket: usize,
     },
+    /// Central's answer to a workspace-collaboration call on `close_socket` is dropped and the
+    /// socket closes with the reconnect code; then the replayed call on `refuse_socket` is
+    /// refused with `LinkCallRefusal::NotPermitted`.
+    CloseForReconnectThenRefuseCollaborationNotPermitted {
+        close_socket: usize,
+        refuse_socket: usize,
+    },
 }
 
-/// Whether `text` is Central's answer to an allowance change that the
-/// scripted fault drops before closing `socket` for reconnect. Clears the fault.
+/// Whether `text` is Central's answer to an allowance or collaboration change that the
+/// scripted fault drops before closing `socket` for reconnect.
 pub(super) fn closes_after_allowance_reply(
     fault: &Mutex<Option<ApprovalRelayFault>>,
     socket: usize,
     text: &str,
 ) -> bool {
     let mut fault = fault.lock().unwrap();
-    if *fault != Some(ApprovalRelayFault::CloseForReconnectAfterAllowanceOnSocket { socket }) {
-        return false;
-    }
     let Ok(LinkFrame::Data(DataFrame::CentralCallReply { result, .. })) =
         decode_text(text, FrameDirection::ToRouter)
     else {
         return false;
     };
-    let answers_allowance = matches!(
-        *result,
-        TypedCallResult::Answered {
-            reply: CentralCallReply::SetMachineWorkspaceAllowance(_)
+    match *fault {
+        Some(ApprovalRelayFault::CloseForReconnectAfterAllowanceOnSocket { socket: expected })
+            if expected == socket =>
+        {
+            let answers_allowance = matches!(
+                *result,
+                TypedCallResult::Answered {
+                    reply: CentralCallReply::SetMachineWorkspaceAllowance(_)
+                }
+            );
+            if answers_allowance {
+                *fault = None;
+            }
+            answers_allowance
         }
-    );
-    if answers_allowance {
-        *fault = None;
+        Some(ApprovalRelayFault::CloseForReconnectThenRefuseCollaborationNotPermitted {
+            close_socket,
+            ..
+        }) if close_socket == socket => matches!(
+            *result,
+            TypedCallResult::Answered {
+                reply: CentralCallReply::WorkspaceCollaboration(_)
+            }
+        ),
+        _ => false,
     }
-    answers_allowance
 }
 
 pub(super) fn scripted_approval_reply(
@@ -91,6 +111,38 @@ pub(super) fn approval_reply_with_fault(
     if let ApprovalRelayFault::CloseForReconnectAfterAllowanceOnSocket { .. } = requested {
         return Some(text);
     }
+    if let ApprovalRelayFault::CloseForReconnectThenRefuseCollaborationNotPermitted {
+        refuse_socket,
+        ..
+    } = requested
+    {
+        if socket != refuse_socket {
+            return Some(text);
+        }
+        let Ok(LinkFrame::Data(DataFrame::CentralCallReply {
+            correlation_id,
+            result,
+        })) = decode_text(&text, FrameDirection::ToRouter)
+        else {
+            return Some(text);
+        };
+        if !matches!(
+            *result,
+            TypedCallResult::Answered {
+                reply: CentralCallReply::WorkspaceCollaboration(_)
+            }
+        ) {
+            return Some(text);
+        }
+        *fault = None;
+        let frame = LinkFrame::Data(DataFrame::CentralCallReply {
+            correlation_id,
+            result: Box::new(TypedCallResult::Refused {
+                reason: LinkCallRefusal::NotPermitted,
+            }),
+        });
+        return Some(encode_text(&frame, FrameDirection::ToRouter).unwrap());
+    }
     let Ok(LinkFrame::Data(DataFrame::CentralCallReply {
         correlation_id,
         result,
@@ -113,7 +165,8 @@ pub(super) fn approval_reply_with_fault(
     *fault = None;
     match requested {
         ApprovalRelayFault::RepeatListCursor
-        | ApprovalRelayFault::CloseForReconnectAfterAllowanceOnSocket { .. } => {
+        | ApprovalRelayFault::CloseForReconnectAfterAllowanceOnSocket { .. }
+        | ApprovalRelayFault::CloseForReconnectThenRefuseCollaborationNotPermitted { .. } => {
             *fault = Some(requested);
             Some(text)
         }

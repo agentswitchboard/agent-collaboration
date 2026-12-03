@@ -17,16 +17,57 @@ use workspace_model::{
 };
 use workspace_rules::workspace_collaboration_checkpoints::{
     BilateralCollaborationStatus, DirectSendEnqueueCheck, DirectSendEnqueueDecision,
-    MachineWorkspaceAllowance, MailDeliveryCheck, MailDeliveryDecision, MailDeliveryScope,
-    WorkspaceDrainNoticeCheck, WorkspaceDrainNoticeDecision, WorkspaceResourceVisibility,
-    admit_direct_send_enqueue, admit_mail_delivery, admit_workspace_drain_notice,
+    MailDeliveryCheck, MailDeliveryDecision, MailDeliveryScope, WorkspaceDrainNoticeCheck,
+    WorkspaceDrainNoticeDecision, WorkspaceResourceVisibility, admit_direct_send_enqueue,
+    admit_mail_delivery, admit_workspace_drain_notice,
 };
+
+/// Strict item-kind classification shared by CP2 (notice fanout/window firing) and CP3
+/// (in-flight notice delivery). Private items (`Project`, `WorkLogEntry`, etc.) can never be
+/// upgraded to a shared-thread resource merely by carrying an invited `thread_id`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NoticeItemKind<'a> {
+    Thread(&'a ThreadId),
+    InternalProject,
+    InternalWorkLog,
+}
+
+fn classify_notice_item_kind<'a>(
+    item: &'a ItemRef,
+    thread_id: Option<&'a ThreadId>,
+) -> NoticeItemKind<'a> {
+    match item {
+        ItemRef::Thread(tid) => match thread_id {
+            None => NoticeItemKind::Thread(tid),
+            Some(declared) if declared == tid => NoticeItemKind::Thread(tid),
+            Some(_) => NoticeItemKind::InternalWorkLog,
+        },
+        ItemRef::Post(_) => match thread_id {
+            Some(tid) => NoticeItemKind::Thread(tid),
+            None => NoticeItemKind::InternalWorkLog,
+        },
+        ItemRef::Workspace(_)
+        | ItemRef::Area(_)
+        | ItemRef::Project(_)
+        | ItemRef::Initiative(_)
+        | ItemRef::Deliverable(_)
+        | ItemRef::Issue(_)
+        | ItemRef::BacklogItem(_)
+        | ItemRef::ProjectRole(_)
+        | ItemRef::DeliverableRole(_) => NoticeItemKind::InternalProject,
+        ItemRef::WorkLogEntry(_)
+        | ItemRef::Reference(_)
+        | ItemRef::Link(_)
+        | ItemRef::ThreadMember(_) => NoticeItemKind::InternalWorkLog,
+    }
+}
 
 /// Checkpoint 1 — `direct_send_requests` enqueue admission.
 ///
-/// Enforces live `login_machine_allowances` + live `workspace_collaborations` for any session
-/// registered in `actor_machine_sessions`. Preserves legacy `messages/D6` fallback only when
-/// neither sender nor recipient is registered in `actor_machine_sessions`.
+/// Enforces live `login_machine_allowances` + live `workspace_collaborations` for registered
+/// sessions. Preserves legacy `messages/D6` fallback ONLY when neither sender nor recipient is
+/// registered in `actor_machine_sessions`; mixed registration `(Some, None)` / `(None, Some)`
+/// fails closed.
 pub(crate) async fn admit_direct_send_held<Host: CentralStore>(
     host: &Host,
     sender_identity: &Identity,
@@ -66,38 +107,7 @@ pub(crate) async fn admit_direct_send_held<Host: CentralStore>(
             });
             Ok(matches!(decision, DirectSendEnqueueDecision::Admitted))
         }
-        (Some((sender, sender_workspace_id)), None) => {
-            let sender_allowance = store::read_machine_workspace_allowance(
-                host,
-                &sender.machine_id,
-                &sender_workspace_id,
-            )
-            .await?;
-            let decision = admit_direct_send_enqueue(&DirectSendEnqueueCheck {
-                sender_workspace_id: sender_workspace_id.clone(),
-                sender_allowance,
-                recipient_workspace_id: sender_workspace_id,
-                recipient_allowance: MachineWorkspaceAllowance::Active,
-                bilateral_state: BilateralCollaborationStatus::Absent,
-            });
-            Ok(matches!(decision, DirectSendEnqueueDecision::Admitted))
-        }
-        (None, Some(recipient_workspace_id)) => {
-            let recipient_allowance = store::read_machine_workspace_allowance(
-                host,
-                &recipient.machine_id,
-                &recipient_workspace_id,
-            )
-            .await?;
-            let decision = admit_direct_send_enqueue(&DirectSendEnqueueCheck {
-                sender_workspace_id: recipient_workspace_id.clone(),
-                sender_allowance: MachineWorkspaceAllowance::Active,
-                recipient_workspace_id,
-                recipient_allowance,
-                bilateral_state: BilateralCollaborationStatus::Absent,
-            });
-            Ok(matches!(decision, DirectSendEnqueueDecision::Admitted))
-        }
+        (Some(_), None) | (None, Some(_)) => Ok(false),
         (None, None) => Ok(true),
     }
 }
@@ -144,45 +154,38 @@ pub(crate) async fn admit_notice_recipient_held<Host: CentralStore>(
 ///
 /// Re-evaluates live `login_machine_allowances`, live `workspace_collaborations`, and live
 /// `workspace_shared_threads` PK lookup before offering or delivering any `Direct` or `Notice`
-/// message to a registered session.
+/// message. For `Direct` mail, preserves legacy `messages/D6` fallback ONLY when neither sender
+/// nor recipient is registered; mixed registration `(Some, None)` / `(None, Some)` fails closed.
 pub(crate) async fn admit_mail_delivery_held<Host: CentralStore, Stores: WorkspaceStores>(
     execution: &FleetRuntime<Host, Stores>,
     message: &MessageRecord,
     resolved_sender: Option<&ResolvedSender>,
 ) -> Result<bool, StoreFailure> {
     let host = execution.statement_host();
-    let Some(recipient_workspace_id) =
-        store::read_session_home_workspace(host, &message.target).await?
-    else {
-        return Ok(true);
-    };
-    let recipient_allowance = store::read_machine_workspace_allowance(
-        host,
-        &message.target.machine_id,
-        &recipient_workspace_id,
-    )
-    .await?;
+    let recipient_ws = store::read_session_home_workspace(host, &message.target).await?;
 
     match &message.body {
         MessageBody::Direct { .. } => {
             let sender_session =
                 resolve_direct_sender_session(execution, &message.sender, resolved_sender).await?;
-            let origin_workspace_id = match sender_session {
+            let sender_ws = match sender_session {
                 Some(session) => store::read_session_home_workspace(host, &session).await?,
                 None => None,
             };
-            let (origin_workspace_id, bilateral_state) = match origin_workspace_id {
-                Some(origin_ws) => {
-                    let bilateral =
-                        read_bilateral_status_if_cross(host, &origin_ws, &recipient_workspace_id)
-                            .await?;
-                    (origin_ws, bilateral)
-                }
-                None => (
-                    recipient_workspace_id.clone(),
-                    BilateralCollaborationStatus::Absent,
-                ),
+            let (origin_workspace_id, recipient_workspace_id) = match (sender_ws, recipient_ws) {
+                (None, None) => return Ok(true),
+                (Some(_), None) | (None, Some(_)) => return Ok(false),
+                (Some(origin_ws), Some(recipient_ws)) => (origin_ws, recipient_ws),
             };
+            let recipient_allowance = store::read_machine_workspace_allowance(
+                host,
+                &message.target.machine_id,
+                &recipient_workspace_id,
+            )
+            .await?;
+            let bilateral_state =
+                read_bilateral_status_if_cross(host, &origin_workspace_id, &recipient_workspace_id)
+                    .await?;
             let decision = admit_mail_delivery(&MailDeliveryCheck {
                 origin_workspace_id,
                 recipient_workspace_id,
@@ -193,9 +196,18 @@ pub(crate) async fn admit_mail_delivery_held<Host: CentralStore, Stores: Workspa
             Ok(matches!(decision, MailDeliveryDecision::Deliver))
         }
         MessageBody::Notice { items } => {
+            let Some(recipient_workspace_id) = recipient_ws else {
+                return Ok(true);
+            };
             if items.is_empty() {
                 return Ok(false);
             }
+            let recipient_allowance = store::read_machine_workspace_allowance(
+                host,
+                &message.target.machine_id,
+                &recipient_workspace_id,
+            )
+            .await?;
             for item in items {
                 if item.workspace_id == recipient_workspace_id {
                     let decision = admit_mail_delivery(&MailDeliveryCheck {
@@ -210,24 +222,9 @@ pub(crate) async fn admit_mail_delivery_held<Host: CentralStore, Stores: Workspa
                     }
                     continue;
                 }
-                let thread_id = item.thread_id.as_ref().or(match &item.item {
-                    ItemRef::Thread(thread_id) => Some(thread_id),
-                    ItemRef::Workspace(_)
-                    | ItemRef::Area(_)
-                    | ItemRef::Project(_)
-                    | ItemRef::Initiative(_)
-                    | ItemRef::Deliverable(_)
-                    | ItemRef::Issue(_)
-                    | ItemRef::Post(_)
-                    | ItemRef::WorkLogEntry(_)
-                    | ItemRef::BacklogItem(_)
-                    | ItemRef::Reference(_)
-                    | ItemRef::Link(_)
-                    | ItemRef::ThreadMember(_)
-                    | ItemRef::ProjectRole(_)
-                    | ItemRef::DeliverableRole(_) => None,
-                });
-                let Some(thread_id) = thread_id else {
+                let NoticeItemKind::Thread(thread_id) =
+                    classify_notice_item_kind(&item.item, item.thread_id.as_ref())
+                else {
                     return Ok(false);
                 };
                 let bilateral_state = read_bilateral_status_if_cross(
@@ -305,55 +302,79 @@ async fn classify_resource_visibility<Host: CentralStore>(
     thread_id: Option<&ThreadId>,
     item: &ItemRef,
 ) -> Result<WorkspaceResourceVisibility, StoreFailure> {
-    let effective_thread = thread_id.or(match item {
-        ItemRef::Thread(id) => Some(id),
-        ItemRef::Workspace(_)
-        | ItemRef::Area(_)
-        | ItemRef::Project(_)
-        | ItemRef::Initiative(_)
-        | ItemRef::Deliverable(_)
-        | ItemRef::Issue(_)
-        | ItemRef::Post(_)
-        | ItemRef::WorkLogEntry(_)
-        | ItemRef::BacklogItem(_)
-        | ItemRef::Reference(_)
-        | ItemRef::Link(_)
-        | ItemRef::ThreadMember(_)
-        | ItemRef::ProjectRole(_)
-        | ItemRef::DeliverableRole(_) => None,
-    });
-    if let Some(thread_id) = effective_thread {
-        let invited = if source_workspace_id == recipient_workspace_id {
-            true
-        } else {
-            store::has_shared_thread_invitation(
-                host,
-                source_workspace_id,
-                thread_id,
-                recipient_workspace_id,
-            )
-            .await?
-        };
-        return Ok(WorkspaceResourceVisibility::Thread {
-            thread_id: thread_id.clone(),
-            invited_to_recipient_workspace: invited,
-        });
+    match classify_notice_item_kind(item, thread_id) {
+        NoticeItemKind::Thread(thread_id) => {
+            let invited = if source_workspace_id == recipient_workspace_id {
+                true
+            } else {
+                store::has_shared_thread_invitation(
+                    host,
+                    source_workspace_id,
+                    thread_id,
+                    recipient_workspace_id,
+                )
+                .await?
+            };
+            Ok(WorkspaceResourceVisibility::Thread {
+                thread_id: thread_id.clone(),
+                invited_to_recipient_workspace: invited,
+            })
+        }
+        NoticeItemKind::InternalProject => Ok(WorkspaceResourceVisibility::InternalProject),
+        NoticeItemKind::InternalWorkLog => Ok(WorkspaceResourceVisibility::InternalWorkLog),
     }
-    Ok(match item {
-        ItemRef::Workspace(_)
-        | ItemRef::Area(_)
-        | ItemRef::Project(_)
-        | ItemRef::Initiative(_)
-        | ItemRef::Deliverable(_)
-        | ItemRef::Issue(_)
-        | ItemRef::BacklogItem(_)
-        | ItemRef::ProjectRole(_)
-        | ItemRef::DeliverableRole(_) => WorkspaceResourceVisibility::InternalProject,
-        ItemRef::WorkLogEntry(_)
-        | ItemRef::Reference(_)
-        | ItemRef::Link(_)
-        | ItemRef::Post(_)
-        | ItemRef::ThreadMember(_)
-        | ItemRef::Thread(_) => WorkspaceResourceVisibility::InternalWorkLog,
-    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NoticeItemKind, classify_notice_item_kind};
+    use workspace_ids::{PostId, ProjectId, ThreadId, WorkLogEntryId};
+    use workspace_model::ItemRef;
+
+    fn id<T: std::str::FromStr>(tail: u16) -> T
+    where
+        T::Err: std::fmt::Debug,
+    {
+        format!("019f0000-0000-7000-8000-00000000{tail:04x}")
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn private_items_with_invited_thread_id_never_classify_as_thread() {
+        let invited: ThreadId = id(1);
+        let other: ThreadId = id(2);
+        let post: PostId = id(3);
+        let project: ProjectId = id(4);
+        let work_log: WorkLogEntryId = id(5);
+
+        assert_eq!(
+            classify_notice_item_kind(&ItemRef::Thread(invited.clone()), None),
+            NoticeItemKind::Thread(&invited)
+        );
+        assert_eq!(
+            classify_notice_item_kind(&ItemRef::Thread(invited.clone()), Some(&invited)),
+            NoticeItemKind::Thread(&invited)
+        );
+        assert_eq!(
+            classify_notice_item_kind(&ItemRef::Thread(invited.clone()), Some(&other)),
+            NoticeItemKind::InternalWorkLog
+        );
+        assert_eq!(
+            classify_notice_item_kind(&ItemRef::Post(post.clone()), Some(&invited)),
+            NoticeItemKind::Thread(&invited)
+        );
+        assert_eq!(
+            classify_notice_item_kind(&ItemRef::Post(post), None),
+            NoticeItemKind::InternalWorkLog
+        );
+        assert_eq!(
+            classify_notice_item_kind(&ItemRef::Project(project), Some(&invited)),
+            NoticeItemKind::InternalProject
+        );
+        assert_eq!(
+            classify_notice_item_kind(&ItemRef::WorkLogEntry(work_log), Some(&invited)),
+            NoticeItemKind::InternalWorkLog
+        );
+    }
 }

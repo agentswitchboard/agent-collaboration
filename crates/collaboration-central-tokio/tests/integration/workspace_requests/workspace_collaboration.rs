@@ -60,7 +60,10 @@ pub(super) async fn seed_allowance_and_session(host: &TokioWorkspaceHost, seed: 
     let at = chrono::DateTime::from_timestamp(seed.now, 0)
         .unwrap()
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let central_session_id = id::<WorkspaceId>(seed.central_session_num);
+    let central_session_id = id::<workspace_ids::CentralSessionId>(seed.central_session_num);
+    let _enrollment: fleet_identity_protocol::EnrollmentId =
+        seed.enrollment_id.to_owned().try_into().unwrap();
+    let _session: workspace_ids::SessionId = seed.session_id.parse().unwrap();
     let allowance_id = id::<WorkspaceId>(seed.allowance_id_num);
     let change_req_id = id::<WorkspaceId>(seed.allowance_id_num + 1);
     let statements = vec![
@@ -87,7 +90,7 @@ pub(super) async fn seed_allowance_and_session(host: &TokioWorkspaceHost, seed: 
         },
         GuardedStatement {
             statement: Statement {
-                sql: "INSERT INTO actor_machine_sessions (central_session_id, machine_id, enrollment_id, agent_session_id, workspace_id, agent_program, session_kind, creator_kind, creator_actor_id, secret_hash, secret_binding_state, session_state, registered_at, settled_cause, settled_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'codex', 'primary', 'person', NULL, 'hash-test', 'bound', 'active', ?, NULL, NULL, ?, ?)",
+                sql: "INSERT INTO actor_machine_sessions (central_session_id, machine_id, enrollment_id, agent_session_id, workspace_id, agent_program, session_kind, creator_kind, creator_actor_id, secret_hash, secret_binding_state, session_state, registered_at, settled_cause, settled_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'codex', 'ordinary', 'operator', NULL, 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI', 'confirmed', 'active', ?, NULL, NULL, ?, ?)",
                 args: vec![
                     text(&central_session_id),
                     text(seed.machine_id),

@@ -4,15 +4,16 @@ use std::io::Write;
 use central_person_link_client::{
     PersonLinkClient,
     collaborations::{
-        CollaborationPageLimit, RequestId, SharedThreadCursor, SharedThreadInvitationView,
-        ThreadId, WorkspaceCollaborationAnswer, WorkspaceCollaborationId,
-        WorkspaceCollaborationOperation, WorkspaceCollaborationRefusal,
-        WorkspaceCollaborationResult, WorkspaceCollaborationState, WorkspaceCollaborationView,
-        WorkspaceId,
+        CollaborationPageLimit, LinkCallRefusal, RequestId, SharedThreadCursor,
+        SharedThreadInvitationView, ThreadId, WorkspaceCollaborationAnswer,
+        WorkspaceCollaborationId, WorkspaceCollaborationOperation, WorkspaceCollaborationOutcome,
+        WorkspaceCollaborationRefusal, WorkspaceCollaborationResult, WorkspaceCollaborationState,
+        WorkspaceCollaborationView, WorkspaceId,
     },
 };
 use clap::{Args, Subcommand};
 use router_clock::RuntimeClock;
+use serde::Serialize;
 use uuid::{NoContext, Timestamp, Uuid};
 
 use super::{CentralCommandError, arguments::FleetTargetArguments};
@@ -219,6 +220,39 @@ pub(crate) struct ListSharedThreadsArguments {
     pub json: bool,
 }
 
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum CollaborationOutcomeReport<'a> {
+    LinkRefused {
+        reason: LinkCallRefusal,
+    },
+    PossiblyApplied {
+        request_id: &'a RequestId,
+        cause: &'a str,
+    },
+    OutcomeUnknown {
+        request_id: &'a RequestId,
+    },
+}
+
+fn operation_request_id(operation: &WorkspaceCollaborationOperation) -> Option<RequestId> {
+    match operation {
+        WorkspaceCollaborationOperation::Propose { request_id, .. }
+        | WorkspaceCollaborationOperation::Accept { request_id, .. }
+        | WorkspaceCollaborationOperation::Revoke { request_id, .. }
+        | WorkspaceCollaborationOperation::InviteWorkspaceToThread { request_id, .. }
+        | WorkspaceCollaborationOperation::RevokeSharedThreadInvitation { request_id, .. } => {
+            Some(request_id.clone())
+        }
+        WorkspaceCollaborationOperation::List { .. }
+        | WorkspaceCollaborationOperation::ListSharedThreads { .. } => None,
+    }
+}
+
 pub(super) async fn run(
     command: CollaborationCommand,
     client: &mut PersonLinkClient,
@@ -227,22 +261,106 @@ pub(super) async fn run(
 ) -> Result<CollaborationExit, CentralCommandError> {
     let json_output = command.json();
     let operation = build_operation(command, clock)?;
-    let result = client.workspace_collaboration(operation).await?;
-    let status = match &result {
-        WorkspaceCollaborationResult::Done { .. } => CollaborationExit::Done,
-        WorkspaceCollaborationResult::Refused { .. } => CollaborationExit::Refused,
-        WorkspaceCollaborationResult::Conflict {} => CollaborationExit::Conflict,
-        WorkspaceCollaborationResult::CentralUnavailable {} => CollaborationExit::Unavailable,
-        WorkspaceCollaborationResult::OutcomeUnknown {} => CollaborationExit::Unknown,
+    let mutation_request_id = operation_request_id(&operation);
+    let outcome = client.workspace_collaboration(operation).await?;
+    let status = match outcome {
+        WorkspaceCollaborationOutcome::Reply(WorkspaceCollaborationResult::OutcomeUnknown {}) => {
+            if let Some(request_id) = mutation_request_id.as_ref() {
+                if json_output {
+                    serde_json::to_writer(
+                        &mut *stdout,
+                        &CollaborationOutcomeReport::OutcomeUnknown { request_id },
+                    )?;
+                    writeln!(stdout)?;
+                } else {
+                    writeln!(stdout, "Outcome unknown for request {request_id}.")?;
+                    writeln!(
+                        stdout,
+                        "Retry with the same request ID: --request-id {request_id}"
+                    )?;
+                }
+            } else if json_output {
+                serde_json::to_writer(
+                    &mut *stdout,
+                    &WorkspaceCollaborationResult::OutcomeUnknown {},
+                )?;
+                writeln!(stdout)?;
+            } else {
+                writeln!(stdout, "Central collaboration outcome is unknown.")?;
+            }
+            CollaborationExit::Unknown
+        }
+        WorkspaceCollaborationOutcome::Reply(result) => {
+            let status = match &result {
+                WorkspaceCollaborationResult::Done { .. } => CollaborationExit::Done,
+                WorkspaceCollaborationResult::Refused { .. } => CollaborationExit::Refused,
+                WorkspaceCollaborationResult::Conflict {} => CollaborationExit::Conflict,
+                WorkspaceCollaborationResult::CentralUnavailable {} => {
+                    CollaborationExit::Unavailable
+                }
+                WorkspaceCollaborationResult::OutcomeUnknown {} => CollaborationExit::Unknown,
+            };
+            if json_output {
+                serde_json::to_writer(&mut *stdout, &result)?;
+                writeln!(stdout)?;
+            } else {
+                write_human_result(&result, stdout)?;
+            }
+            status
+        }
+        WorkspaceCollaborationOutcome::Refused { reason } => {
+            if json_output {
+                serde_json::to_writer(
+                    &mut *stdout,
+                    &CollaborationOutcomeReport::LinkRefused { reason },
+                )?;
+                writeln!(stdout)?;
+            } else {
+                writeln!(
+                    stdout,
+                    "Central refused the request: {}. The operation was not applied.",
+                    link_refusal_text(reason)
+                )?;
+            }
+            CollaborationExit::Refused
+        }
+        WorkspaceCollaborationOutcome::PossiblyApplied { request_id, cause } => {
+            let cause_text = cause.to_string();
+            if json_output {
+                serde_json::to_writer(
+                    &mut *stdout,
+                    &CollaborationOutcomeReport::PossiblyApplied {
+                        request_id: &request_id,
+                        cause: &cause_text,
+                    },
+                )?;
+                writeln!(stdout)?;
+            } else {
+                writeln!(
+                    stdout,
+                    "Outcome unknown (possibly applied) for request {request_id}. Cause: {cause_text}."
+                )?;
+                writeln!(
+                    stdout,
+                    "Retry with the same request ID: --request-id {request_id}"
+                )?;
+            }
+            CollaborationExit::Unknown
+        }
     };
-    if json_output {
-        serde_json::to_writer(&mut *stdout, &result)?;
-        writeln!(stdout)?;
-    } else {
-        write_human_result(&result, stdout)?;
-    }
     stdout.flush()?;
     Ok(status)
+}
+
+fn link_refusal_text(reason: LinkCallRefusal) -> String {
+    match reason {
+        LinkCallRefusal::UnknownCall => "unknown call".to_owned(),
+        LinkCallRefusal::WrongTarget => "wrong target".to_owned(),
+        LinkCallRefusal::NotPermitted => "not permitted".to_owned(),
+        LinkCallRefusal::AuthorityLapsed { cause } => format!("authority lapsed ({cause:?})"),
+        LinkCallRefusal::SessionProofNotAccepted => "session proof was not accepted".to_owned(),
+        LinkCallRefusal::CentralFault => "the call was rolled back or declined".to_owned(),
+    }
 }
 
 fn build_operation(

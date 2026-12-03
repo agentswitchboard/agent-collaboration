@@ -520,4 +520,6 @@ async fn o1_shared_thread_discovery_across_100_1000_10000_unshared_threads_and_p
     );
 
     fixture.host.close().await;
+
+    super::workspace_collaboration_regressions::verify_corrupt_collaboration_rows_rejected_by_checkpoints_and_discovery().await;
 }

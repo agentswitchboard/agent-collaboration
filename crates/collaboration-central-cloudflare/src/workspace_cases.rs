@@ -336,18 +336,47 @@ pub(super) async fn control(
             > = match runtime.admit_machine_connection(&token).await {
                 Err(failure) => Err(failure),
                 Ok(Err(_)) => Ok(None),
-                Ok(Ok(connection)) => match runtime
-                    .windowed_welcome_page(&connection.attachment(), None)
-                    .await
-                {
-                    Err(failure) => Err(failure),
-                    Ok(fleet_contracts::mail_link::WelcomeDeliveryPage::AuthorityLapsed(_)) => {
-                        Ok(None)
+                Ok(Ok(connection)) => {
+                    let attachment = connection.attachment();
+                    let mut cursor = None;
+                    let mut all_ids = Vec::new();
+                    let mut failed = None;
+                    let mut lapsed = false;
+                    loop {
+                        match runtime
+                            .windowed_welcome_page(&attachment, cursor.as_ref())
+                            .await
+                        {
+                            Err(failure) => {
+                                failed = Some(failure);
+                                break;
+                            }
+                            Ok(
+                                fleet_contracts::mail_link::WelcomeDeliveryPage::AuthorityLapsed(_),
+                            ) => {
+                                lapsed = true;
+                                break;
+                            }
+                            Ok(fleet_contracts::mail_link::WelcomeDeliveryPage::Ready(rows)) => {
+                                cursor = rows
+                                    .last()
+                                    .map(fleet_contracts::mail_link::WindowedDelivery::cursor);
+                                let count = rows.len();
+                                all_ids.extend(rows.into_iter().map(|row| row.message.message_id));
+                                if count < fleet_contracts::mail_link::WELCOME_PAGE_SIZE {
+                                    break;
+                                }
+                            }
+                        }
                     }
-                    Ok(fleet_contracts::mail_link::WelcomeDeliveryPage::Ready(rows)) => Ok(Some(
-                        rows.into_iter().map(|row| row.message.message_id).collect(),
-                    )),
-                },
+                    if let Some(failure) = failed {
+                        Err(failure)
+                    } else if lapsed {
+                        Ok(None)
+                    } else {
+                        Ok(Some(all_ids))
+                    }
+                }
             };
             Response::from_json(&result)
         }

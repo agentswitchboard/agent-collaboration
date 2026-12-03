@@ -32,11 +32,6 @@ fn every_workspace_collaboration_query_matches_central_schema() {
         ws_b
     );
     let _ = sqlx::query_file!(
-        "src/workspace_collaboration_sql/select_collaboration_state_by_pair.sql",
-        ws_a,
-        ws_b
-    );
-    let _ = sqlx::query_file!(
         "src/workspace_collaboration_sql/insert_collaboration.sql",
         collab_id,
         ws_a,

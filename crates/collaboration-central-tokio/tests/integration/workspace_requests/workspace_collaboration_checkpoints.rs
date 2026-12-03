@@ -24,25 +24,25 @@ use workspace_model::workspace_collaboration_wire::{
     WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
 };
 
-struct CrossWorkspacePair {
-    fixture: Fixture,
-    ws_a: WorkspaceId,
-    ws_b: WorkspaceId,
-    collab_id: WorkspaceCollaborationId,
-    shared_thread: ThreadId,
-    machine_a: MachineId,
-    machine_b: MachineId,
-    enrollment_a: String,
-    enrollment_b: String,
-    sess_a: SessionRef,
-    sess_b: SessionRef,
-    caller_a: WorkspaceCaller,
-    caller_b: WorkspaceCaller,
-    actor_b: m::ActorIdentityId,
+pub(super) struct CrossWorkspacePair {
+    pub(super) fixture: Fixture,
+    pub(super) ws_a: WorkspaceId,
+    pub(super) ws_b: WorkspaceId,
+    pub(super) collab_id: WorkspaceCollaborationId,
+    pub(super) shared_thread: ThreadId,
+    pub(super) machine_a: MachineId,
+    pub(super) machine_b: MachineId,
+    pub(super) enrollment_a: String,
+    pub(super) enrollment_b: String,
+    pub(super) sess_a: SessionRef,
+    pub(super) sess_b: SessionRef,
+    pub(super) caller_a: WorkspaceCaller,
+    pub(super) caller_b: WorkspaceCaller,
+    pub(super) actor_b: m::ActorIdentityId,
 }
 
 impl CrossWorkspacePair {
-    async fn setup(seed_base: u32) -> Self {
+    pub(super) async fn setup(seed_base: u32) -> Self {
         let fixture = Fixture::new().await;
         let org = fixture.caller.organization_id().clone();
         let runtime = fixture.host.central(&org).await.unwrap();
@@ -237,7 +237,7 @@ impl CrossWorkspacePair {
         }
     }
 
-    async fn refresh_callers(&mut self) {
+    pub(super) async fn refresh_callers(&mut self) {
         let now_s = self.fixture.clock.utc_now().timestamp();
         self.caller_a = authenticated(
             &self.fixture.host,
@@ -255,7 +255,7 @@ impl CrossWorkspacePair {
         .await;
     }
 
-    async fn send_direct(&self, req_num: u32, body: &str) -> CentralMailResult {
+    pub(super) async fn send_direct(&self, req_num: u32, body: &str) -> CentralMailResult {
         let runtime = self
             .fixture
             .host
@@ -301,7 +301,7 @@ impl CrossWorkspacePair {
         ));
     }
 
-    async fn mail_count_for_b(&self, kind: &str) -> i64 {
+    pub(super) async fn mail_count_for_b(&self, kind: &str) -> i64 {
         let runtime = self
             .fixture
             .host
@@ -321,6 +321,43 @@ impl CrossWorkspacePair {
             SqlValue::Integer(n) => n.into(),
             _ => panic!("expected integer count"),
         }
+    }
+
+    async fn assert_zero_pending_notice_windows_for_b(&self, context: &str) {
+        let runtime = self
+            .fixture
+            .host
+            .central(self.fixture.caller.organization_id())
+            .await
+            .unwrap();
+        let windows = runtime
+            .runtime()
+            .statement_host()
+            .read(Statement {
+                sql: "SELECT COUNT(*) FROM mail_notification_windows WHERE recipient_actor = ?",
+                args: vec![text(&self.actor_b)],
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            windows.rows,
+            vec![vec![SqlValue::Integer(0.try_into().unwrap())]],
+            "CP2 drain guard must prevent opening mail_notification_windows ({context})"
+        );
+        let items = runtime
+            .runtime()
+            .statement_host()
+            .read(Statement {
+                sql: "SELECT COUNT(*) FROM mail_notification_window_items i JOIN mail_notification_windows w ON w.window_id = i.window_id WHERE w.recipient_actor = ?",
+                args: vec![text(&self.actor_b)],
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            items.rows,
+            vec![vec![SqlValue::Integer(0.try_into().unwrap())]],
+            "CP2 drain guard must prevent writing mail_notification_window_items ({context})"
+        );
     }
 
     async fn latest_notice_id_for_b(&self) -> MessageId {
@@ -345,7 +382,7 @@ impl CrossWorkspacePair {
         }
     }
 
-    async fn revoke_collaboration(&self, req_num: u32) {
+    pub(super) async fn revoke_collaboration(&self, req_num: u32) {
         let runtime = self
             .fixture
             .host
@@ -402,7 +439,7 @@ impl CrossWorkspacePair {
         ));
     }
 
-    async fn close(self) {
+    pub(super) async fn close(self) {
         self.fixture.host.close().await;
     }
 }
@@ -496,6 +533,8 @@ async fn cp1_direct_send_enqueue_blocks_on_allowance_withdrawal_and_on_collabora
     );
 
     pair.close().await;
+
+    super::workspace_collaboration_regressions::verify_mixed_registration_cp1_and_cp3().await;
 }
 
 /// CP2 × Allowance Withdrawn (collab stays Active), CP2 × Collaboration Revoked (allowance stays Active),
@@ -535,6 +574,10 @@ async fn cp2_notice_fanout_blocks_on_allowance_withdrawal_collab_revocation_and_
     pair_allow
         .post_shared_thread_for_b(4291, "Blocked by withdrawn allowance")
         .await;
+    // Assert BEFORE firing alarms that CP2 drain itself blocked opening any window/item!
+    pair_allow
+        .assert_zero_pending_notice_windows_for_b("allowance withdrawn")
+        .await;
     pair_allow
         .fixture
         .clock
@@ -556,6 +599,9 @@ async fn cp2_notice_fanout_blocks_on_allowance_withdrawal_collab_revocation_and_
     pair_rev.revoke_collaboration(4390).await;
     pair_rev
         .post_shared_thread_for_b(4391, "Blocked by revoked collab")
+        .await;
+    pair_rev
+        .assert_zero_pending_notice_windows_for_b("collaboration revoked")
         .await;
     pair_rev
         .fixture
@@ -580,6 +626,9 @@ async fn cp2_notice_fanout_blocks_on_allowance_withdrawal_collab_revocation_and_
         .post_shared_thread_for_b(4491, "Blocked by thread uninvite")
         .await;
     pair_uninv
+        .assert_zero_pending_notice_windows_for_b("shared thread uninvited")
+        .await;
+    pair_uninv
         .fixture
         .clock
         .advance(Duration::from_secs(900))
@@ -592,6 +641,8 @@ async fn cp2_notice_fanout_blocks_on_allowance_withdrawal_collab_revocation_and_
         "CP2 must queue zero notices after shared-thread uninvite"
     );
     pair_uninv.close().await;
+
+    super::workspace_collaboration_regressions::verify_cp2_and_cp3_private_items_with_invited_thread_id().await;
 }
 
 /// CP3 × Allowance Withdrawn (collab stays Active), CP3 × Collaboration Revoked (allowance stays Active),
@@ -824,4 +875,8 @@ async fn cp3_in_flight_delivery_stops_immediately_on_allowance_withdrawal_collab
 
         pair.close().await;
     }
+
+    super::workspace_collaboration_regressions::verify_cp3_welcome_page_over_250_with_blocked_rows(
+    )
+    .await;
 }

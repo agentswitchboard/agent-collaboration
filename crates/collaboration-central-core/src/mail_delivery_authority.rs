@@ -153,9 +153,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .await?
                 {
                     admitted.push(delivery);
+                    if admitted.len() == fleet_contracts::mail_link::WELCOME_PAGE_SIZE {
+                        return Ok(WelcomeDeliveryPage::Ready(admitted));
+                    }
                 }
             }
-            if !admitted.is_empty() || raw_len < fleet_contracts::mail_link::WELCOME_PAGE_SIZE {
+            if raw_len < fleet_contracts::mail_link::WELCOME_PAGE_SIZE {
                 break;
             }
             let Some(next_cursor) = last_cursor else {

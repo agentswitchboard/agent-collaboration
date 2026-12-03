@@ -7,3 +7,5 @@ pub use central_link_protocol::person_link_rpc::{
     WorkspaceCollaborationResult, WorkspaceCollaborationState, WorkspaceCollaborationView,
 };
 pub use workspace_ids::{RequestId, ThreadId, WorkspaceCollaborationId, WorkspaceId};
+
+pub use super::person_link_client::WorkspaceCollaborationOutcome;
