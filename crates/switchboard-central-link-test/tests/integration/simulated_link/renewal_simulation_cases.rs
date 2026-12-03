@@ -124,6 +124,17 @@ async fn outlast_stalled_answer(rig: &RenewalRig, stalled: &SignInExchange) {
     // The lost answer left the stored credential untouched.
     rig.assert_stored_refresh(1, INITIAL_REFRESH).await;
     assert_eq!(rig.dials(), 0);
+    // Read before the clock reaches the retry, so the retry cannot have run:
+    // the stalled answer rotated the family and nothing has revoked it yet.
+    assert_eq!(
+        rig.sign_in.family().await,
+        FamilySnapshot {
+            current: ROTATED_REFRESH.to_owned(),
+            rotations: 1,
+            revoked: false,
+        },
+        "the stalled answer rotated the family before the Mac gave up"
+    );
     rig.advance_to(retry);
 }
 
@@ -193,15 +204,6 @@ fn a_replay_window_shorter_than_the_retry_ends_the_enrollment_instead_of_converg
             RenewalRig::start(clock, central, config(REPLAY_WINDOW_BELOW_RETRY, steps)).await;
         let stalled = rig.sign_in.next_exchange().await;
         outlast_stalled_answer(&rig, &stalled).await;
-        assert_eq!(
-            rig.sign_in.family().await,
-            FamilySnapshot {
-                current: ROTATED_REFRESH.to_owned(),
-                rotations: 1,
-                revoked: false,
-            },
-            "the stalled answer rotated the family before the Mac gave up"
-        );
 
         // The retry presents the token the stalled rotation replaced, after
         // the family stopped remembering it.

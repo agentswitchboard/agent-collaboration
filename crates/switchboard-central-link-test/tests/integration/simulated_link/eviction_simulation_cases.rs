@@ -42,20 +42,11 @@ const NEVER_SUBMITTED: u8 = 0x7e;
 /// case runs, so Central answers its status with the recorded reply rather
 /// than `NotFound`.
 const CADENCE_REQUEST: u8 = 0;
-/// Central's frames reach the Mac unmasked, so a status reply's tag is
-/// readable in the bytes the Mac reads.
-const STATUS_REPLY_TAG: &[u8] = br#""requestStatusReply""#;
 
 fn correlation(round: u8) -> CorrelationId {
     format!("019f0000-0000-7000-8000-0000000000e{round:x}")
         .parse()
         .unwrap()
-}
-
-fn carries_status_reply(bytes: &[u8]) -> bool {
-    bytes
-        .windows(STATUS_REPLY_TAG.len())
-        .any(|window| window == STATUS_REPLY_TAG)
 }
 
 fn status_answer(frame: &InFlightFrame, correlation_id: &CorrelationId) -> RequestStatusAnswer {
@@ -203,12 +194,10 @@ async fn evict_mid_status_call(case: &mut NetworkCustody, round: u8) {
 
     // The replacement call reuses the correlation and asks about a request
     // Central has answered, so its own answer cannot be mistaken for the
-    // stale `NotFound`. Its answer is held where the Mac reads the new
-    // socket, independently of the stale reply held on the old one.
-    let fresh_read = case
-        .link
-        .read_probe
-        .discard_matching_read(carries_status_reply);
+    // stale `NotFound`. The Mac's reader of the new socket is closed first,
+    // so its answer stays whole in that socket however TCP cuts it,
+    // independently of the stale reply held on the old one.
+    case.link.read_probe.close_reads();
     let replacement = spawn_status_call(
         case,
         status_command(case, CADENCE_REQUEST, correlation_id.clone()),
@@ -231,7 +220,6 @@ async fn evict_mid_status_call(case: &mut NetworkCustody, round: u8) {
         "{fresh_answer:?}"
     );
     assert_ne!(fresh_answer, stale_answer);
-    let fresh_bytes = fresh_read.await.unwrap();
     assert!(!replacement.is_finished(), "its answer is still held");
 
     // Release the stale reply while the replacement call waits.
@@ -244,7 +232,7 @@ async fn evict_mid_status_call(case: &mut NetworkCustody, round: u8) {
         "the stale reply settled the replacement call"
     );
 
-    case.link.read_probe.replay_read(fresh_bytes);
+    case.link.read_probe.open_reads();
     let fresh = replacement.await.unwrap();
     assert!(
         matches!(&fresh, LinkLaneDisposition::Answered {
@@ -459,12 +447,20 @@ fn assert_one_receipt_confirmation(case: &NetworkCustody, message: &MessageId) {
 /// Each request reached one canonical message, delivered once and confirmed
 /// once over the whole case, and the link still answers a live round trip.
 /// Every round consumed its own confirmation, so one still queued at the end
-/// of the case is a second confirmation.
+/// of the case is a second confirmation. Every other event still queued is
+/// read too: a flush must have no issues, and a custody failure or operator
+/// event fails the case.
 async fn assert_one_canonical_state(case: &mut NetworkCustody, settled: &[(RequestId, MessageId)]) {
     let mut unconsumed: Vec<_> = case.receipt_outcomes.drain(..).collect();
     while let Ok(event) = case.events.try_recv() {
-        if let CustodyTaskEvent::Receipt(outcome) = event {
-            unconsumed.push(outcome);
+        match event {
+            CustodyTaskEvent::Receipt(outcome) => unconsumed.push(outcome),
+            CustodyTaskEvent::Flush(report) => {
+                assert!(report.issues.is_empty(), "{:?}", report.issues);
+            }
+            failure @ (CustodyTaskEvent::Operator(_) | CustodyTaskEvent::Failed(_)) => {
+                panic!("custody reported a failure by the end of the case: {failure:?}");
+            }
         }
     }
     assert!(

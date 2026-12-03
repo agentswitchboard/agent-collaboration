@@ -1,5 +1,6 @@
 //! The Mac's read half of a simulated socket: a test can reset it, observe one
-//! read turn, discard one matching read, or replay bytes into it.
+//! read turn, discard one matching read, replay bytes into it, or close it so
+//! the Mac reads nothing at all until it is opened again.
 
 use std::{
     collections::VecDeque,
@@ -23,6 +24,15 @@ pub(super) struct ReadProbe {
     report: Arc<Mutex<Option<ReadBytesSender>>>,
     discard: Arc<Mutex<Option<DiscardedRead>>>,
     replay: Arc<Mutex<DeferredRead>>,
+    gate: Arc<Mutex<ReadGate>>,
+}
+
+/// While closed, the reader never polls its socket: every byte, whole frames
+/// and parts of frames alike, stays in the simulated TCP stream.
+#[derive(Default)]
+struct ReadGate {
+    closed: bool,
+    waiting: Option<Waker>,
 }
 
 struct DiscardedRead {
@@ -62,6 +72,26 @@ impl ReadProbe {
         observed
     }
 
+    /// Holds everything Central sends on the live socket from now on, however
+    /// the stream is cut into reads, until [`Self::open_reads`].
+    pub(super) fn close_reads(&self) {
+        let mut gate = self.gate.lock().unwrap();
+        assert!(!gate.closed, "the reader is already closed");
+        gate.closed = true;
+    }
+
+    pub(super) fn open_reads(&self) {
+        let waiting = {
+            let mut gate = self.gate.lock().unwrap();
+            assert!(gate.closed, "the reader is not closed");
+            gate.closed = false;
+            gate.waiting.take()
+        };
+        if let Some(waker) = waiting {
+            waker.wake();
+        }
+    }
+
     pub(super) fn replay_read(&self, bytes: Vec<u8>) {
         let mut replay = self.replay.lock().unwrap();
         assert!(replay.bytes.is_empty());
@@ -98,6 +128,13 @@ impl<Reader: AsyncRead + Unpin> AsyncRead for ResettableRead<Reader> {
     ) -> Poll<io::Result<()>> {
         if Pin::new(&mut self.reset).poll(context).is_ready() {
             return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+        }
+        {
+            let mut gate = self.read_probe.gate.lock().unwrap();
+            if gate.closed {
+                gate.waiting = Some(context.waker().clone());
+                return Poll::Pending;
+            }
         }
         // Report the previous bytes when the driver re-enters the read
         // stream, rather than while it is still decoding the reply.
