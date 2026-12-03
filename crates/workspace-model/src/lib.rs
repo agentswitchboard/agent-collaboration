@@ -11,6 +11,7 @@ mod rule_results;
 pub mod s4a_wake_wire;
 pub mod s4b_schedule_wire;
 mod validated_values;
+pub mod workspace_collaboration_wire;
 pub use central_mail::NoticeCadence;
 pub use request_contract::*;
 
@@ -29,9 +30,19 @@ pub fn encode_json(value: &impl serde::Serialize) -> Result<String, ValueValidat
         requirement: "cannot be encoded",
     })
 }
+
+/// Decode a typed JSON value symmetrically with [`encode_json`].
+pub fn decode_json<T: serde::de::DeserializeOwned>(
+    encoded: &str,
+) -> Result<T, ValueValidationError> {
+    serde_json::from_str(encoded).map_err(|_| ValueValidationError {
+        field: "json",
+        requirement: "cannot be decoded",
+    })
+}
 pub use workspace_ids::{
     ActorIdentityId, AreaId, BacklogItemId, ChangeId, DeliverableId, DeliverableRoleId,
     DependencyId, InitiativeId, IssueId, LinkId, MessageId, PersonId, PostId, ProjectId,
     ProjectRoleId, ReadMarkId, ReferenceId, RequestId, ThreadId, ThreadMemberId, WorkLogEntryId,
-    WorkLogTagId, WorkspaceId,
+    WorkLogTagId, WorkspaceCollaborationId, WorkspaceId,
 };

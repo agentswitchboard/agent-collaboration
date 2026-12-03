@@ -1,6 +1,6 @@
 use super::{
     ApprovalRequestId, AreaId, CentralSessionId, MachineId, ProjectId, RouterRunId, SessionId,
-    SessionOperationId, SessionOperationIdError, SessionRef, WorkspaceId,
+    SessionOperationId, SessionOperationIdError, SessionRef, WorkspaceCollaborationId, WorkspaceId,
     assert_uuid_v7_identifier_schemas,
 };
 use serde::de::DeserializeOwned;
@@ -43,6 +43,11 @@ fn approval_request_id_requires_canonical_uuid_v7() {
 #[test]
 fn central_session_id_requires_canonical_uuid_v7() {
     assert_canonical_approval_id::<CentralSessionId>("CentralSessionId");
+}
+
+#[test]
+fn workspace_collaboration_id_requires_canonical_uuid_v7() {
+    assert_canonical_approval_id::<WorkspaceCollaborationId>("WorkspaceCollaborationId");
 }
 
 fn assert_canonical_approval_id<Id: FromStr + DeserializeOwned>(identifier: &str) {

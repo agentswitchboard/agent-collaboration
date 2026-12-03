@@ -100,6 +100,9 @@ workspace_identifiers!(
     /// One workspace in central's directory.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     WorkspaceId,
+    /// One bilateral collaboration between two distinct workspaces (`workspace-collaboration/D1`).
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    WorkspaceCollaborationId,
     RequestId,
     /// The Router install's durable identity, shared with central.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]

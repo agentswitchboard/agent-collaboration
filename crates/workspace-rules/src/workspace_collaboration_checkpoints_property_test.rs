@@ -1,0 +1,826 @@
+//! Tier 2 Hegel property campaign 2 (`hegeltest = "=0.52.6"`): multi-workspace three-checkpoint
+//! admission predicates, private-by-default isolation, shared-thread invitations, and in-flight
+//! revocation isolation (withdrawing ONLY allowance or ONLY bilateral collaboration).
+//!
+//! Expected outcomes are computed by an independent pure spec oracle inside this module without
+//! calling any production decision helper; every branch counter is asserted `> 0` across 320 sequences.
+use crate::fixtures::id;
+use crate::workspace_collaboration_checkpoints::{
+    BilateralCollaborationStatus, DirectSendEnqueueCheck, DirectSendEnqueueDecision,
+    DirectSendEnqueueRefusal, MachineWorkspaceAllowance, MailDeliveryBlock, MailDeliveryCheck,
+    MailDeliveryDecision, MailDeliveryScope, SharedThreadInvitationCheck,
+    SharedThreadInvitationDecision, WorkspaceDrainNoticeCheck, WorkspaceDrainNoticeDecision,
+    WorkspaceDrainNoticeSkip, WorkspaceResourceVisibility, admit_direct_send_enqueue,
+    admit_mail_delivery, admit_shared_thread_invitation, admit_workspace_drain_notice,
+};
+use hegel::generators as gs;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use workspace_model::workspace_collaboration_wire::{
+    CollaborationCaller, SessionRef, WorkspaceCollaborationRefusal, WorkspaceCollaborationState,
+};
+use workspace_model::{PersonId, ThreadId, WorkspaceId};
+
+const CAMPAIGN_CASES: u64 = 320;
+const WORKSPACES: usize = 4;
+
+fn ws(index: usize) -> WorkspaceId {
+    id(u32::try_from(index + 1).unwrap())
+}
+
+fn thread_id(index: usize) -> ThreadId {
+    id(u32::try_from(100 + index).unwrap())
+}
+
+fn person_id(index: usize) -> PersonId {
+    id(u32::try_from(200 + index).unwrap())
+}
+
+fn make_caller(is_person: bool, person_idx: usize) -> CollaborationCaller {
+    if is_person {
+        CollaborationCaller::Person {
+            person_id: person_id(person_idx),
+        }
+    } else {
+        CollaborationCaller::Session {
+            session: SessionRef {
+                machine_id: id(900),
+                session_id: "codex/session-pbt".parse().unwrap(),
+            },
+        }
+    }
+}
+
+fn ordered_pair(a: usize, b: usize) -> (usize, usize) {
+    if a < b { (a, b) } else { (b, a) }
+}
+
+fn draw_index(tc: &hegel::TestCase, len: usize) -> usize {
+    let max = u8::try_from(len.min(255) - 1).unwrap();
+    usize::from(tc.draw(gs::integers::<u8>().max_value(max)))
+}
+
+fn draw_ws(tc: &hegel::TestCase) -> usize {
+    draw_index(tc, WORKSPACES)
+}
+
+fn bump(counter: &AtomicUsize) {
+    counter.fetch_add(1, Ordering::Relaxed);
+}
+
+struct CheckpointWorld {
+    allowances: [bool; WORKSPACES],
+    bilaterals: BTreeMap<(usize, usize), OracleBilateral>,
+    invitations: BTreeSet<(usize, usize)>,
+    in_flight: Vec<InFlightMail>,
+}
+
+impl CheckpointWorld {
+    fn new() -> Self {
+        Self {
+            allowances: [true; WORKSPACES],
+            bilaterals: BTreeMap::new(),
+            invitations: BTreeSet::new(),
+            in_flight: Vec::new(),
+        }
+    }
+
+    fn bilateral(&self, a: usize, b: usize) -> OracleBilateral {
+        if a == b {
+            OracleBilateral::Absent
+        } else {
+            self.bilaterals
+                .get(&ordered_pair(a, b))
+                .copied()
+                .unwrap_or(OracleBilateral::Absent)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OracleBilateral {
+    Absent,
+    Proposed,
+    Active,
+    Revoked,
+}
+
+impl OracleBilateral {
+    fn to_prod(self) -> BilateralCollaborationStatus {
+        match self {
+            Self::Absent => BilateralCollaborationStatus::Absent,
+            Self::Proposed => {
+                BilateralCollaborationStatus::State(WorkspaceCollaborationState::Proposed)
+            }
+            Self::Active => {
+                BilateralCollaborationStatus::State(WorkspaceCollaborationState::Active)
+            }
+            Self::Revoked => {
+                BilateralCollaborationStatus::State(WorkspaceCollaborationState::Revoked)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct InFlightMail {
+    origin: usize,
+    recipient: usize,
+    thread_idx: Option<usize>,
+}
+
+#[derive(Default)]
+struct CheckpointReach {
+    cp1_same_ws_admitted: AtomicUsize,
+    cp1_cross_ws_admitted: AtomicUsize,
+    cp1_sender_allowance_refused_with_active_collab: AtomicUsize,
+    cp1_recipient_allowance_refused_with_active_collab: AtomicUsize,
+    cp1_bilateral_absent_refused_with_active_allowances: AtomicUsize,
+    cp1_bilateral_proposed_refused_with_active_allowances: AtomicUsize,
+    cp1_bilateral_revoked_refused_with_active_allowances: AtomicUsize,
+    cp2_same_ws_internal_admitted: AtomicUsize,
+    cp2_cross_ws_invited_thread_admitted: AtomicUsize,
+    cp2_cross_ws_internal_project_refused_while_active: AtomicUsize,
+    cp2_cross_ws_internal_worklog_refused_while_active: AtomicUsize,
+    cp2_cross_ws_uninvited_thread_refused_while_active: AtomicUsize,
+    cp2_cross_ws_allowance_refused_with_active_collab_and_invite: AtomicUsize,
+    cp2_cross_ws_bilateral_absent_refused_with_active_allowance: AtomicUsize,
+    cp2_cross_ws_bilateral_proposed_refused_with_active_allowance: AtomicUsize,
+    cp2_cross_ws_bilateral_revoked_refused_with_active_allowance: AtomicUsize,
+    cp3_same_ws_delivered: AtomicUsize,
+    cp3_cross_ws_dm_delivered: AtomicUsize,
+    cp3_cross_ws_shared_thread_delivered: AtomicUsize,
+    cp3_cross_ws_allowance_blocked_with_active_collab: AtomicUsize,
+    cp3_cross_ws_bilateral_absent_blocked_with_active_allowance: AtomicUsize,
+    cp3_cross_ws_bilateral_proposed_blocked_with_active_allowance: AtomicUsize,
+    cp3_cross_ws_bilateral_revoked_blocked_with_active_allowance: AtomicUsize,
+    cp3_cross_ws_invitation_revoked_blocked_with_active_collab_and_allowance: AtomicUsize,
+    cp3_inflight_blocked_by_allowance_only: AtomicUsize,
+    cp3_inflight_blocked_by_bilateral_only: AtomicUsize,
+    invite_ok: AtomicUsize,
+    invite_refused_non_person: AtomicUsize,
+    invite_refused_same_ws: AtomicUsize,
+    invite_refused_wrong_host: AtomicUsize,
+    invite_refused_inactive_collab: AtomicUsize,
+    invite_refused_duplicate: AtomicUsize,
+}
+
+fn allowance_of(active: bool) -> MachineWorkspaceAllowance {
+    if active {
+        MachineWorkspaceAllowance::Active
+    } else {
+        MachineWorkspaceAllowance::Withdrawn
+    }
+}
+
+fn check_cp1(reach: &CheckpointReach, world: &mut CheckpointWorld, a: usize, b: usize) {
+    let bilat = world.bilateral(a, b);
+    let actual = admit_direct_send_enqueue(&DirectSendEnqueueCheck {
+        sender_workspace_id: ws(a),
+        sender_allowance: allowance_of(world.allowances[a]),
+        recipient_workspace_id: ws(b),
+        recipient_allowance: allowance_of(world.allowances[b]),
+        bilateral_state: bilat.to_prod(),
+    });
+    if !world.allowances[a] {
+        assert_eq!(
+            actual,
+            DirectSendEnqueueDecision::Refused(
+                DirectSendEnqueueRefusal::SenderWorkspaceAllowanceWithdrawn
+            )
+        );
+        if a != b && bilat == OracleBilateral::Active {
+            bump(&reach.cp1_sender_allowance_refused_with_active_collab);
+        }
+    } else if !world.allowances[b] {
+        assert_eq!(
+            actual,
+            DirectSendEnqueueDecision::Refused(
+                DirectSendEnqueueRefusal::RecipientWorkspaceAllowanceWithdrawn
+            )
+        );
+        if a != b && bilat == OracleBilateral::Active {
+            bump(&reach.cp1_recipient_allowance_refused_with_active_collab);
+        }
+    } else if a == b {
+        assert_eq!(actual, DirectSendEnqueueDecision::Admitted);
+        bump(&reach.cp1_same_ws_admitted);
+    } else {
+        match bilat {
+            OracleBilateral::Active => {
+                assert_eq!(actual, DirectSendEnqueueDecision::Admitted);
+                bump(&reach.cp1_cross_ws_admitted);
+                world.in_flight.push(InFlightMail {
+                    origin: a,
+                    recipient: b,
+                    thread_idx: None,
+                });
+            }
+            OracleBilateral::Absent => {
+                assert_eq!(
+                    actual,
+                    DirectSendEnqueueDecision::Refused(
+                        DirectSendEnqueueRefusal::BilateralCollaborationInactive {
+                            state: bilat.to_prod(),
+                        }
+                    )
+                );
+                bump(&reach.cp1_bilateral_absent_refused_with_active_allowances);
+            }
+            OracleBilateral::Proposed => {
+                assert_eq!(
+                    actual,
+                    DirectSendEnqueueDecision::Refused(
+                        DirectSendEnqueueRefusal::BilateralCollaborationInactive {
+                            state: bilat.to_prod(),
+                        }
+                    )
+                );
+                bump(&reach.cp1_bilateral_proposed_refused_with_active_allowances);
+            }
+            OracleBilateral::Revoked => {
+                assert_eq!(
+                    actual,
+                    DirectSendEnqueueDecision::Refused(
+                        DirectSendEnqueueRefusal::BilateralCollaborationInactive {
+                            state: bilat.to_prod(),
+                        }
+                    )
+                );
+                bump(&reach.cp1_bilateral_revoked_refused_with_active_allowances);
+            }
+        }
+    }
+}
+
+fn check_cp2(
+    tc: &hegel::TestCase,
+    reach: &CheckpointReach,
+    world: &mut CheckpointWorld,
+    a: usize,
+    b: usize,
+) {
+    let recipient_allowed = world.allowances[b];
+    let bilat = world.bilateral(a, b);
+    let invited = world.invitations.contains(&(a, b));
+    let (resource, is_invited) = match tc.draw(gs::integers::<u8>().max_value(3)) {
+        0 => (WorkspaceResourceVisibility::InternalProject, false),
+        1 => (WorkspaceResourceVisibility::InternalWorkLog, false),
+        2 => (
+            WorkspaceResourceVisibility::Thread {
+                thread_id: thread_id(a),
+                invited_to_recipient_workspace: invited,
+            },
+            invited,
+        ),
+        _ => (
+            WorkspaceResourceVisibility::Thread {
+                thread_id: thread_id(a),
+                invited_to_recipient_workspace: true,
+            },
+            true,
+        ),
+    };
+    let actual = admit_workspace_drain_notice(&WorkspaceDrainNoticeCheck {
+        source_workspace_id: ws(a),
+        recipient_workspace_id: ws(b),
+        recipient_allowance: allowance_of(recipient_allowed),
+        bilateral_state: bilat.to_prod(),
+        resource: resource.clone(),
+    });
+    if !recipient_allowed {
+        assert_eq!(
+            actual,
+            WorkspaceDrainNoticeDecision::Skip(
+                WorkspaceDrainNoticeSkip::RecipientWorkspaceAllowanceWithdrawn
+            )
+        );
+        if a != b && bilat == OracleBilateral::Active && is_invited {
+            bump(&reach.cp2_cross_ws_allowance_refused_with_active_collab_and_invite);
+        }
+    } else if a == b {
+        assert_eq!(actual, WorkspaceDrainNoticeDecision::Fanout);
+        if matches!(
+            resource,
+            WorkspaceResourceVisibility::InternalProject
+                | WorkspaceResourceVisibility::InternalWorkLog
+        ) {
+            bump(&reach.cp2_same_ws_internal_admitted);
+        }
+    } else {
+        match resource {
+            WorkspaceResourceVisibility::InternalProject => {
+                assert_eq!(
+                    actual,
+                    WorkspaceDrainNoticeDecision::Skip(
+                        WorkspaceDrainNoticeSkip::InternalProjectPrivate
+                    )
+                );
+                if bilat == OracleBilateral::Active {
+                    bump(&reach.cp2_cross_ws_internal_project_refused_while_active);
+                }
+            }
+            WorkspaceResourceVisibility::InternalWorkLog => {
+                assert_eq!(
+                    actual,
+                    WorkspaceDrainNoticeDecision::Skip(
+                        WorkspaceDrainNoticeSkip::InternalWorkLogPrivate
+                    )
+                );
+                if bilat == OracleBilateral::Active {
+                    bump(&reach.cp2_cross_ws_internal_worklog_refused_while_active);
+                }
+            }
+            WorkspaceResourceVisibility::Thread {
+                thread_id: tid,
+                invited_to_recipient_workspace: false,
+            } => {
+                assert_eq!(
+                    actual,
+                    WorkspaceDrainNoticeDecision::Skip(
+                        WorkspaceDrainNoticeSkip::ThreadNotInvitedToWorkspace { thread_id: tid }
+                    )
+                );
+                if bilat == OracleBilateral::Active {
+                    bump(&reach.cp2_cross_ws_uninvited_thread_refused_while_active);
+                }
+            }
+            WorkspaceResourceVisibility::Thread {
+                invited_to_recipient_workspace: true,
+                ..
+            } => match bilat {
+                OracleBilateral::Active => {
+                    assert_eq!(actual, WorkspaceDrainNoticeDecision::Fanout);
+                    bump(&reach.cp2_cross_ws_invited_thread_admitted);
+                    if invited {
+                        world.in_flight.push(InFlightMail {
+                            origin: a,
+                            recipient: b,
+                            thread_idx: Some(a),
+                        });
+                    }
+                }
+                OracleBilateral::Absent => {
+                    assert_eq!(
+                        actual,
+                        WorkspaceDrainNoticeDecision::Skip(
+                            WorkspaceDrainNoticeSkip::BilateralCollaborationInactive {
+                                state: bilat.to_prod(),
+                            }
+                        )
+                    );
+                    bump(&reach.cp2_cross_ws_bilateral_absent_refused_with_active_allowance);
+                }
+                OracleBilateral::Proposed => {
+                    assert_eq!(
+                        actual,
+                        WorkspaceDrainNoticeDecision::Skip(
+                            WorkspaceDrainNoticeSkip::BilateralCollaborationInactive {
+                                state: bilat.to_prod(),
+                            }
+                        )
+                    );
+                    bump(&reach.cp2_cross_ws_bilateral_proposed_refused_with_active_allowance);
+                }
+                OracleBilateral::Revoked => {
+                    assert_eq!(
+                        actual,
+                        WorkspaceDrainNoticeDecision::Skip(
+                            WorkspaceDrainNoticeSkip::BilateralCollaborationInactive {
+                                state: bilat.to_prod(),
+                            }
+                        )
+                    );
+                    bump(&reach.cp2_cross_ws_bilateral_revoked_refused_with_active_allowance);
+                }
+            },
+        }
+    }
+}
+
+fn check_cp3(
+    reach: &CheckpointReach,
+    world: &CheckpointWorld,
+    item: InFlightMail,
+    from_inflight: bool,
+) {
+    let recipient_allowed = world.allowances[item.recipient];
+    let bilat = world.bilateral(item.origin, item.recipient);
+    let invited = item
+        .thread_idx
+        .is_some_and(|t| world.invitations.contains(&(t, item.recipient)));
+    let scope = match item.thread_idx {
+        None => MailDeliveryScope::DirectMessage,
+        Some(t) => MailDeliveryScope::SharedThreadNotice {
+            thread_id: thread_id(t),
+            invitation_still_active: invited,
+        },
+    };
+    let actual = admit_mail_delivery(&MailDeliveryCheck {
+        origin_workspace_id: ws(item.origin),
+        recipient_workspace_id: ws(item.recipient),
+        recipient_allowance: allowance_of(recipient_allowed),
+        bilateral_state: bilat.to_prod(),
+        scope,
+    });
+    if !recipient_allowed {
+        assert_eq!(
+            actual,
+            MailDeliveryDecision::Block(MailDeliveryBlock::RecipientWorkspaceAllowanceWithdrawn)
+        );
+        if item.origin != item.recipient && bilat == OracleBilateral::Active {
+            bump(&reach.cp3_cross_ws_allowance_blocked_with_active_collab);
+            if from_inflight {
+                bump(&reach.cp3_inflight_blocked_by_allowance_only);
+            }
+        }
+    } else if item.origin == item.recipient {
+        assert_eq!(actual, MailDeliveryDecision::Deliver);
+        bump(&reach.cp3_same_ws_delivered);
+    } else {
+        match bilat {
+            OracleBilateral::Absent => {
+                assert_eq!(
+                    actual,
+                    MailDeliveryDecision::Block(
+                        MailDeliveryBlock::BilateralCollaborationInactive {
+                            state: bilat.to_prod(),
+                        }
+                    )
+                );
+                bump(&reach.cp3_cross_ws_bilateral_absent_blocked_with_active_allowance);
+            }
+            OracleBilateral::Proposed => {
+                assert_eq!(
+                    actual,
+                    MailDeliveryDecision::Block(
+                        MailDeliveryBlock::BilateralCollaborationInactive {
+                            state: bilat.to_prod(),
+                        }
+                    )
+                );
+                bump(&reach.cp3_cross_ws_bilateral_proposed_blocked_with_active_allowance);
+            }
+            OracleBilateral::Revoked => {
+                assert_eq!(
+                    actual,
+                    MailDeliveryDecision::Block(
+                        MailDeliveryBlock::BilateralCollaborationInactive {
+                            state: bilat.to_prod(),
+                        }
+                    )
+                );
+                bump(&reach.cp3_cross_ws_bilateral_revoked_blocked_with_active_allowance);
+                if from_inflight {
+                    bump(&reach.cp3_inflight_blocked_by_bilateral_only);
+                }
+            }
+            OracleBilateral::Active => match item.thread_idx {
+                None => {
+                    assert_eq!(actual, MailDeliveryDecision::Deliver);
+                    bump(&reach.cp3_cross_ws_dm_delivered);
+                }
+                Some(t) if !invited => {
+                    assert_eq!(
+                        actual,
+                        MailDeliveryDecision::Block(
+                            MailDeliveryBlock::SharedThreadInvitationRevoked {
+                                thread_id: thread_id(t),
+                            }
+                        )
+                    );
+                    bump(
+                        &reach.cp3_cross_ws_invitation_revoked_blocked_with_active_collab_and_allowance,
+                    );
+                }
+                Some(_) => {
+                    assert_eq!(actual, MailDeliveryDecision::Deliver);
+                    bump(&reach.cp3_cross_ws_shared_thread_delivered);
+                }
+            },
+        }
+    }
+}
+
+fn check_invite(
+    tc: &hegel::TestCase,
+    reach: &CheckpointReach,
+    a: usize,
+    b: usize,
+    bilat: OracleBilateral,
+    invitations: &mut BTreeSet<(usize, usize)>,
+) {
+    let is_person = tc.draw(gs::integers::<u8>().max_value(4)) != 0;
+    let person_idx = usize::from(tc.draw(gs::integers::<u8>().max_value(3)));
+    let t = if tc.draw(gs::integers::<u8>().max_value(3)) == 0 {
+        draw_ws(tc)
+    } else {
+        a
+    };
+    let already = invitations.contains(&(t, b));
+    let actual = admit_shared_thread_invitation(&SharedThreadInvitationCheck {
+        caller: make_caller(is_person, person_idx),
+        host_workspace_id: ws(a),
+        thread_workspace_id: ws(t),
+        thread_id: thread_id(t),
+        invited_workspace_id: ws(b),
+        bilateral_state: bilat.to_prod(),
+        already_invited: already,
+    });
+    if !is_person {
+        assert_eq!(
+            actual,
+            SharedThreadInvitationDecision::Refused(
+                WorkspaceCollaborationRefusal::PersonCallerRequired {}
+            )
+        );
+        bump(&reach.invite_refused_non_person);
+    } else if a == b {
+        assert_eq!(
+            actual,
+            SharedThreadInvitationDecision::Refused(
+                WorkspaceCollaborationRefusal::SameWorkspaceNotAllowed {
+                    workspace_id: ws(a),
+                }
+            )
+        );
+        bump(&reach.invite_refused_same_ws);
+    } else if t != a {
+        assert_eq!(
+            actual,
+            SharedThreadInvitationDecision::Refused(
+                WorkspaceCollaborationRefusal::ThreadNotInHostWorkspace {
+                    host_workspace_id: ws(a),
+                    thread_id: thread_id(t),
+                }
+            )
+        );
+        bump(&reach.invite_refused_wrong_host);
+    } else if bilat != OracleBilateral::Active {
+        let (lo, hi) = ordered_pair(a, b);
+        assert_eq!(
+            actual,
+            SharedThreadInvitationDecision::Refused(
+                WorkspaceCollaborationRefusal::CollaborationNotActive {
+                    workspace_a_id: ws(lo),
+                    workspace_b_id: ws(hi),
+                    state: bilat.to_prod().into_option(),
+                }
+            )
+        );
+        bump(&reach.invite_refused_inactive_collab);
+    } else if already {
+        assert_eq!(
+            actual,
+            SharedThreadInvitationDecision::Refused(
+                WorkspaceCollaborationRefusal::SharedThreadAlreadyInvited {
+                    thread_id: thread_id(t),
+                    invited_workspace_id: ws(b),
+                }
+            )
+        );
+        bump(&reach.invite_refused_duplicate);
+    } else {
+        assert_eq!(
+            actual,
+            SharedThreadInvitationDecision::Admitted {
+                invited_by_person_id: person_id(person_idx),
+            }
+        );
+        invitations.insert((t, b));
+        bump(&reach.invite_ok);
+    }
+}
+
+fn pick_pair_maybe_active(
+    tc: &hegel::TestCase,
+    bilaterals: &BTreeMap<(usize, usize), OracleBilateral>,
+    fallback: (usize, usize),
+) -> (usize, usize) {
+    let active_pairs: Vec<(usize, usize)> = bilaterals
+        .iter()
+        .filter_map(|(&k, &v)| (v == OracleBilateral::Active).then_some(k))
+        .collect();
+    if !active_pairs.is_empty() && tc.draw(gs::booleans()) {
+        let (lo, hi) = active_pairs[draw_index(tc, active_pairs.len())];
+        if tc.draw(gs::booleans()) {
+            (lo, hi)
+        } else {
+            (hi, lo)
+        }
+    } else {
+        fallback
+    }
+}
+
+#[test]
+fn hegel_campaign_2_three_checkpoints_and_shared_thread_isolation() {
+    let reach = CheckpointReach::default();
+
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let mut world = CheckpointWorld::new();
+
+        let steps = tc.draw(gs::integers::<u8>().min_value(1).max_value(50));
+        for _ in 0..steps {
+            let op = tc.draw(gs::integers::<u8>().max_value(9));
+            let a = draw_ws(&tc);
+            let b = draw_ws(&tc);
+            match op {
+                0 | 1 => {
+                    let peer = (a + 1 + usize::from(tc.draw(gs::integers::<u8>().max_value(2))))
+                        % WORKSPACES;
+                    let key = ordered_pair(a, peer);
+                    let cur = world
+                        .bilaterals
+                        .get(&key)
+                        .copied()
+                        .unwrap_or(OracleBilateral::Absent);
+                    let next = match cur {
+                        OracleBilateral::Absent => OracleBilateral::Proposed,
+                        OracleBilateral::Proposed => {
+                            if tc.draw(gs::integers::<u8>().max_value(4)) == 0 {
+                                OracleBilateral::Revoked
+                            } else {
+                                OracleBilateral::Active
+                            }
+                        }
+                        OracleBilateral::Active | OracleBilateral::Revoked => {
+                            OracleBilateral::Revoked
+                        }
+                    };
+                    world.bilaterals.insert(key, next);
+                }
+                2 => world.allowances[a] = !world.allowances[a],
+                3 => {
+                    let (host, invited_ws) = pick_pair_maybe_active(&tc, &world.bilaterals, (a, b));
+                    let bilat = world.bilateral(host, invited_ws);
+                    check_invite(&tc, &reach, host, invited_ws, bilat, &mut world.invitations);
+                }
+                4 => {
+                    if !world.invitations.is_empty() && tc.draw(gs::booleans()) {
+                        let items: Vec<(usize, usize)> =
+                            world.invitations.iter().copied().collect();
+                        let victim = items[draw_index(&tc, items.len())];
+                        world.invitations.remove(&victim);
+                    } else {
+                        world.invitations.remove(&(a, b));
+                    }
+                }
+                5 => {
+                    let (src, dst) = pick_pair_maybe_active(&tc, &world.bilaterals, (a, b));
+                    check_cp1(&reach, &mut world, src, dst);
+                }
+                6 | 7 => {
+                    let (src, dst) = pick_pair_maybe_active(&tc, &world.bilaterals, (a, b));
+                    check_cp2(&tc, &reach, &mut world, src, dst);
+                }
+                8 => {
+                    let item = if !world.invitations.is_empty() && tc.draw(gs::booleans()) {
+                        let items: Vec<(usize, usize)> =
+                            world.invitations.iter().copied().collect();
+                        let (host, invited_ws) = items[draw_index(&tc, items.len())];
+                        InFlightMail {
+                            origin: host,
+                            recipient: invited_ws,
+                            thread_idx: Some(host),
+                        }
+                    } else {
+                        let (src, dst) = pick_pair_maybe_active(&tc, &world.bilaterals, (a, b));
+                        InFlightMail {
+                            origin: src,
+                            recipient: dst,
+                            thread_idx: tc.draw(gs::booleans()).then_some(src),
+                        }
+                    };
+                    check_cp3(&reach, &world, item, false);
+                }
+                _ => {
+                    if !world.in_flight.is_empty() {
+                        let item = world.in_flight[draw_index(&tc, world.in_flight.len())];
+                        check_cp3(&reach, &world, item, true);
+                    }
+                }
+            }
+        }
+    })
+    .settings(hegel::Settings::new().test_cases(CAMPAIGN_CASES))
+    .run();
+
+    for (name, counter) in [
+        ("cp1_same_ws_admitted", &reach.cp1_same_ws_admitted),
+        ("cp1_cross_ws_admitted", &reach.cp1_cross_ws_admitted),
+        (
+            "cp1_sender_allowance_refused_with_active_collab",
+            &reach.cp1_sender_allowance_refused_with_active_collab,
+        ),
+        (
+            "cp1_recipient_allowance_refused_with_active_collab",
+            &reach.cp1_recipient_allowance_refused_with_active_collab,
+        ),
+        (
+            "cp1_bilateral_absent_refused_with_active_allowances",
+            &reach.cp1_bilateral_absent_refused_with_active_allowances,
+        ),
+        (
+            "cp1_bilateral_proposed_refused_with_active_allowances",
+            &reach.cp1_bilateral_proposed_refused_with_active_allowances,
+        ),
+        (
+            "cp1_bilateral_revoked_refused_with_active_allowances",
+            &reach.cp1_bilateral_revoked_refused_with_active_allowances,
+        ),
+        (
+            "cp2_same_ws_internal_admitted",
+            &reach.cp2_same_ws_internal_admitted,
+        ),
+        (
+            "cp2_cross_ws_invited_thread_admitted",
+            &reach.cp2_cross_ws_invited_thread_admitted,
+        ),
+        (
+            "cp2_cross_ws_internal_project_refused_while_active",
+            &reach.cp2_cross_ws_internal_project_refused_while_active,
+        ),
+        (
+            "cp2_cross_ws_internal_worklog_refused_while_active",
+            &reach.cp2_cross_ws_internal_worklog_refused_while_active,
+        ),
+        (
+            "cp2_cross_ws_uninvited_thread_refused_while_active",
+            &reach.cp2_cross_ws_uninvited_thread_refused_while_active,
+        ),
+        (
+            "cp2_cross_ws_allowance_refused_with_active_collab_and_invite",
+            &reach.cp2_cross_ws_allowance_refused_with_active_collab_and_invite,
+        ),
+        (
+            "cp2_cross_ws_bilateral_absent_refused_with_active_allowance",
+            &reach.cp2_cross_ws_bilateral_absent_refused_with_active_allowance,
+        ),
+        (
+            "cp2_cross_ws_bilateral_proposed_refused_with_active_allowance",
+            &reach.cp2_cross_ws_bilateral_proposed_refused_with_active_allowance,
+        ),
+        (
+            "cp2_cross_ws_bilateral_revoked_refused_with_active_allowance",
+            &reach.cp2_cross_ws_bilateral_revoked_refused_with_active_allowance,
+        ),
+        ("cp3_same_ws_delivered", &reach.cp3_same_ws_delivered),
+        (
+            "cp3_cross_ws_dm_delivered",
+            &reach.cp3_cross_ws_dm_delivered,
+        ),
+        (
+            "cp3_cross_ws_shared_thread_delivered",
+            &reach.cp3_cross_ws_shared_thread_delivered,
+        ),
+        (
+            "cp3_cross_ws_allowance_blocked_with_active_collab",
+            &reach.cp3_cross_ws_allowance_blocked_with_active_collab,
+        ),
+        (
+            "cp3_cross_ws_bilateral_absent_blocked_with_active_allowance",
+            &reach.cp3_cross_ws_bilateral_absent_blocked_with_active_allowance,
+        ),
+        (
+            "cp3_cross_ws_bilateral_proposed_blocked_with_active_allowance",
+            &reach.cp3_cross_ws_bilateral_proposed_blocked_with_active_allowance,
+        ),
+        (
+            "cp3_cross_ws_bilateral_revoked_blocked_with_active_allowance",
+            &reach.cp3_cross_ws_bilateral_revoked_blocked_with_active_allowance,
+        ),
+        (
+            "cp3_cross_ws_invitation_revoked_blocked_with_active_collab_and_allowance",
+            &reach.cp3_cross_ws_invitation_revoked_blocked_with_active_collab_and_allowance,
+        ),
+        (
+            "cp3_inflight_blocked_by_allowance_only",
+            &reach.cp3_inflight_blocked_by_allowance_only,
+        ),
+        (
+            "cp3_inflight_blocked_by_bilateral_only",
+            &reach.cp3_inflight_blocked_by_bilateral_only,
+        ),
+        ("invite_ok", &reach.invite_ok),
+        (
+            "invite_refused_non_person",
+            &reach.invite_refused_non_person,
+        ),
+        ("invite_refused_same_ws", &reach.invite_refused_same_ws),
+        (
+            "invite_refused_wrong_host",
+            &reach.invite_refused_wrong_host,
+        ),
+        (
+            "invite_refused_inactive_collab",
+            &reach.invite_refused_inactive_collab,
+        ),
+        ("invite_refused_duplicate", &reach.invite_refused_duplicate),
+    ] {
+        assert!(
+            counter.load(Ordering::Relaxed) > 0,
+            "campaign 2 branch `{name}` was never reached across {CAMPAIGN_CASES} sequences"
+        );
+    }
+}
