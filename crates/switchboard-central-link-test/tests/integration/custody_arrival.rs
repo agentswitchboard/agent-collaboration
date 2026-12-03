@@ -156,7 +156,10 @@ async fn a_real_socket_offer_keeps_its_arrival_while_queued_behind_a_held_lookup
         lane,
         clock.clone(),
         jitter.clone(),
-        OutboxWork::new(Box::new(outbox), clock.clone()),
+        OutboxWork::new(Box::new(outbox), clock.clone()).with_session_proof(
+            crate::registered_session_fixture::fixture_custody_proof(&journey.central, &session)
+                .await,
+        ),
         RecipientInbox::new(
             InboxStore::new(inbox_store),
             session.machine_id.clone(),
@@ -320,7 +323,10 @@ async fn custody_stop_waits_for_an_in_progress_inbox_commit() {
         }),
         clock.clone(),
         Arc::new(MachineFlushJitter::new(&session.machine_id)),
-        OutboxWork::new(Box::new(outbox), clock.clone()),
+        OutboxWork::new(Box::new(outbox), clock.clone()).with_session_proof(
+            crate::registered_session_fixture::fixture_custody_proof(&journey.central, &session)
+                .await,
+        ),
         RecipientInbox::new(
             inbox,
             session.machine_id.clone(),

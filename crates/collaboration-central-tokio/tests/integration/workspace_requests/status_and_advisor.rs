@@ -94,6 +94,8 @@ async fn advisor_replacement_ends_old_assignment_and_refuses_a_nonlead_advisor_g
     first.session_id = "first-advisor".to_owned().try_into().unwrap();
     let mut second = first.clone();
     second.session_id = "second-advisor".to_owned().try_into().unwrap();
+    f.bind_fixture_session(first.clone(), &f.workspace).await;
+    let (nonlead, _) = f.bind_fixture_session(second.clone(), &f.workspace).await;
     for (request, holder) in [(1022, first.clone()), (1023, second.clone())] {
         assert!(matches!(
             f.call(
@@ -149,12 +151,6 @@ async fn advisor_replacement_ends_old_assignment_and_refuses_a_nonlead_advisor_g
             .collect::<Vec<_>>(),
         vec![&vec![text(&new), SqlValue::Null]]
     );
-    let mut nonlead = f.caller.clone();
-    nonlead = collaboration_central_core::WorkspaceCaller::new(
-        nonlead.connection().clone(),
-        m::Caller::Session(second),
-    )
-    .unwrap();
     let refused = call(
         &f.host,
         &nonlead,

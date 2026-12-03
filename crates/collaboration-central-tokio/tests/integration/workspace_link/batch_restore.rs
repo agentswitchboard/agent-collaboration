@@ -28,6 +28,7 @@ async fn transient_admission_faults(fixture: &Fixture) -> Result<()> {
         return Err("machine did not receive Welcome".into());
     }
     let socket = &mut connection;
+    let proof = super::link_support::register_fixture_caller(fixture, socket).await?;
     let runtime = fixture
         .host
         .central(&signed::ORGANIZATION.to_owned().try_into()?)
@@ -37,7 +38,9 @@ async fn transient_admission_faults(fixture: &Fixture) -> Result<()> {
         .enumerate()
     {
         let requests = (0..3)
-            .map(|index| request(round, index))
+            .map(|index| {
+                request(round, index).map(|request| request.with_session_proof(proof.clone()))
+            })
             .collect::<Result<Vec<_>>>()?;
         runtime.fail_machine_restore_after(1, failure);
         let frame = DataFrame::Batch {
@@ -94,8 +97,10 @@ async fn transient_admission_faults(fixture: &Fixture) -> Result<()> {
             args: vec![],
         })
         .await?;
-    let expected = [(0, 0), (0, 2), (1, 0), (1, 2)]
-        .map(|(round, index)| vec![SqlValue::Text(name(round, index))]);
+    let expected = std::iter::once("Fixture session workspace".to_owned())
+        .chain([(0, 0), (0, 2), (1, 0), (1, 2)].map(|(round, index)| name(round, index)))
+        .map(|name| vec![SqlValue::Text(name)])
+        .collect::<Vec<_>>();
     if rows.rows != expected {
         return Err(format!(
             "the batch persisted incorrect directory rows: {:?}",

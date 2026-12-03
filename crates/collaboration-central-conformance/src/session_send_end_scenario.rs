@@ -25,17 +25,28 @@ pub enum RaceFence {
     Release,
 }
 
+pub struct RaceSessionSocket<'link> {
+    pub socket: &'link mut WebSocket,
+    pub address: SessionRef,
+}
+
 pub async fn check_send_end_order(
     order: SendEndOrder,
-    sender_socket: &mut WebSocket,
-    recipient_socket: &mut WebSocket,
+    sender_link: RaceSessionSocket<'_>,
+    recipient_link: RaceSessionSocket<'_>,
     organization: &OrganizationId,
-    sender_address: &SessionRef,
-    recipient_address: &SessionRef,
     now: Timestamp,
     read: impl AsyncFn(Statement) -> std::result::Result<ReadOutcome, StoreFailure>,
     mut fence: impl AsyncFnMut(RaceFence) -> Result<()>,
 ) -> Result<()> {
+    let RaceSessionSocket {
+        socket: sender_socket,
+        address: sender_address,
+    } = sender_link;
+    let RaceSessionSocket {
+        socket: recipient_socket,
+        address: recipient_address,
+    } = recipient_link;
     let sender = bind(
         sender_socket,
         organization,

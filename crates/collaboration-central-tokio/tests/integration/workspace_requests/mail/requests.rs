@@ -36,7 +36,7 @@ fn send(to: workspace_ids::SessionRef, body: &str) -> Operation {
 }
 
 #[tokio::test]
-async fn direct_send_admits_an_enrolled_machine_without_a_session_actor() {
+async fn direct_send_wake_and_schedule_refuse_an_unregistered_session() {
     let fixture = Fixture::new().await;
     let mut unregistered = session(&fixture.caller);
     unregistered.session_id = "unregistered-direct-recipient"
@@ -48,10 +48,15 @@ async fn direct_send_admits_an_enrolled_machine_without_a_session_actor() {
         &fixture,
         &fixture.caller,
         909_002,
-        send(unregistered.clone(), "D6"),
+        send(unregistered.clone(), "Unregistered recipient"),
     )
     .await;
-    assert!(matches!(send_result, Result::Done(Answer::Queued { .. })));
+    assert_eq!(
+        send_result,
+        Result::Refused(Refusal::UnknownSession {
+            target: unregistered.clone()
+        })
+    );
 
     let wake = Operation::SetWake {
         target: unregistered.clone(),
@@ -69,9 +74,9 @@ async fn direct_send_admits_an_enrolled_machine_without_a_session_actor() {
     };
     let before = stored_wake_schedule_and_message_counts(&fixture).await;
     assert_eq!(
-        before.get(..2),
-        Some([integer(0), integer(0)].as_slice()),
-        "no wake or schedule row may exist before the refused requests"
+        before,
+        [integer(0), integer(0), integer(0)],
+        "refused send must create no wake, schedule or message row"
     );
     for (request_id, operation) in [(909_003, wake), (909_004, schedule)] {
         assert_eq!(
@@ -253,7 +258,39 @@ async fn direct_mail_replays_expires_and_routes_to_both_machines() {
         now,
     )
     .await;
-    // Resolve the second session as an admitted caller before targeting it.
+    let binding =
+        collaboration_central_conformance::workspace_schema_fixture::registered_session_rows(
+            &runtime.runtime().mint().unwrap(),
+            &second,
+            second_caller.connection().enrollment_id(),
+            &fixture.workspace,
+            runtime.runtime().now().unwrap(),
+        );
+    assert!(matches!(
+        runtime
+            .runtime()
+            .statement_host()
+            .run_batch(central_storage::StatementBatch {
+                statements: [central_storage::GuardedStatement {
+                    statement: Statement {
+                        sql: collaboration_central_conformance::REPLACE_FIXTURE_ALLOWANCES_SQL,
+                        args: vec![
+                            text(serde_json::to_string(&[&fixture.workspace]).unwrap()),
+                            text(&second.machine_id),
+                        ],
+                    },
+                    expect: central_storage::RowExpectation::Exactly(1),
+                }]
+                .into_iter()
+                .chain(binding)
+                .collect(),
+                alarm: central_storage::AlarmUpdate::Unchanged,
+            })
+            .await
+            .unwrap(),
+        central_storage::BatchOutcome::Applied { .. },
+    ));
+    // The second enrolled session sends through the same Central owner.
     assert!(matches!(
         request(
             &fixture,

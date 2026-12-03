@@ -210,48 +210,57 @@ pub(super) struct Fixture {
     pub workspace: m::WorkspaceId,
     pub clock: Arc<HeldClock>,
 }
+pub(super) async fn bind_fixture_session(
+    host: &WorkerdHost,
+    caller: &FixtureCaller,
+    address: workspace_ids::SessionRef,
+    workspace: &m::WorkspaceId,
+) -> (FixtureCaller, m::ActorIdentityId) {
+    let store = host.central(&caller.organization_id).await;
+    let existing = store.read(Statement {
+            sql: "SELECT central_session_id FROM actor_machine_sessions WHERE machine_id=? AND agent_session_id=?",
+            args: vec![text(&address.machine_id), text(&address.session_id)],
+        }).await.unwrap();
+    let actor: workspace_ids::CentralSessionId = match existing.rows.as_slice() {
+        [row] => {
+            let [SqlValue::Text(actor)] = row.as_slice() else {
+                panic!("invalid fixture actor");
+            };
+            actor.parse().unwrap()
+        }
+        [] => {
+            let now = host.now_seconds();
+            let actor = signed::fresh_request_id(now).unwrap().parse().unwrap();
+            let rows = collaboration_central_conformance::workspace_schema_fixture::registered_session_rows(
+                    &actor, &address, &caller.enrollment_id.clone().try_into().unwrap(), workspace,
+                    chrono::DateTime::from_timestamp(now, 0).unwrap(),
+                );
+            assert!(matches!(
+                store
+                    .run_batch(StatementBatch {
+                        statements: rows.into(),
+                        alarm: AlarmUpdate::Unchanged,
+                    })
+                    .await
+                    .unwrap(),
+                BatchOutcome::Applied { .. }
+            ));
+            actor
+        }
+        _ => panic!("ambiguous fixture session"),
+    };
+    let mut caller = caller.clone();
+    caller.caller = m::Caller::Session(address);
+    (caller, actor.as_str().parse().unwrap())
+}
+
 impl Fixture {
     pub async fn bind_fixture_session(
         &self,
         address: workspace_ids::SessionRef,
         workspace: &m::WorkspaceId,
     ) -> (FixtureCaller, m::ActorIdentityId) {
-        let store = self.host.central(&self.caller.organization_id).await;
-        let existing = store.read(Statement {
-            sql: "SELECT central_session_id FROM actor_machine_sessions WHERE machine_id=? AND agent_session_id=?",
-            args: vec![text(&address.machine_id), text(&address.session_id)],
-        }).await.unwrap();
-        let actor: workspace_ids::CentralSessionId = match existing.rows.as_slice() {
-            [row] => {
-                let [SqlValue::Text(actor)] = row.as_slice() else {
-                    panic!("invalid fixture actor");
-                };
-                actor.parse().unwrap()
-            }
-            [] => {
-                let now = self.host.now_seconds();
-                let actor = signed::fresh_request_id(now).unwrap().parse().unwrap();
-                let rows = collaboration_central_conformance::workspace_schema_fixture::registered_session_rows(
-                    &actor, &address, &self.caller.enrollment_id.clone().try_into().unwrap(), workspace,
-                    chrono::DateTime::from_timestamp(now, 0).unwrap(),
-                );
-                assert!(matches!(
-                    store
-                        .run_batch(StatementBatch {
-                            statements: rows.into(),
-                            alarm: AlarmUpdate::Unchanged,
-                        })
-                        .await
-                        .unwrap(),
-                    BatchOutcome::Applied { .. }
-                ));
-                actor
-            }
-            _ => panic!("ambiguous fixture session"),
-        };
-        let mut caller = self.caller.clone();
-        caller.caller = m::Caller::Session(address);
-        (caller, actor.as_str().parse().unwrap())
+        bind_fixture_session(&self.host, &self.caller, address, workspace).await
     }
 
     pub async fn new() -> Self {

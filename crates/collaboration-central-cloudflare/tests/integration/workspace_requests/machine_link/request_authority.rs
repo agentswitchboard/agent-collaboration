@@ -51,7 +51,11 @@ async fn check_request_refusal(
     state: EnrollmentAtApply,
     check: AuthorityCheck,
 ) -> Result<()> {
-    let mut socket = ConnectedLink::open(fixture).await?.socket;
+    let link = ConnectedLink::open_with_session(fixture).await?;
+    let proof = link
+        .proof()
+        .ok_or("request authority fixture has no session proof")?;
+    let mut socket = link.socket;
     let central = fixture.runtime();
     let lapse_authority = || async {
         super::renewal::advance(fixture, 601).await?;
@@ -88,7 +92,8 @@ async fn check_request_refusal(
                 name: WORKSPACE_NAME.to_owned().try_into()?,
             },
         }),
-    )?;
+    )?
+    .with_session_proof(proof);
     let message = DataFrame::Request {
         request: Box::new(request),
     };

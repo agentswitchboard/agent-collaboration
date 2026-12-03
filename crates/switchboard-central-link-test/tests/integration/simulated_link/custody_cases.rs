@@ -148,6 +148,10 @@ impl NetworkCustody {
             OutboxWork::new(
                 Box::new(MachineLocalOutbox::new(opened)),
                 link.clock.clone(),
+            )
+            .with_session_proof(
+                crate::registered_session_fixture::fixture_custody_proof(&link.central, &session)
+                    .await,
             ),
             RecipientInbox::new(
                 recipient_store,

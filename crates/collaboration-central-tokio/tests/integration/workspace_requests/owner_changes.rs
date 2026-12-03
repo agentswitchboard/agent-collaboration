@@ -266,14 +266,9 @@ async fn r32_self_join_roles_and_promotion_allow_posts_but_adding_others_names_c
     let f = Fixture::new().await;
     let area = f.area(2040).await;
     let thread = f.thread(2041, area).await;
-    let mut other = f.caller.clone();
-    let mut address = session(&other);
+    let mut address = session(&f.caller);
     address.session_id = "owner-change-self-join".to_owned().try_into().unwrap();
-    other = collaboration_central_core::WorkspaceCaller::new(
-        other.connection().clone(),
-        m::Caller::Session(address),
-    )
-    .unwrap();
+    let (other, _) = f.bind_fixture_session(address, &f.workspace).await;
     let join = |role| m::WorkspaceOperation::JoinThread {
         thread_id: thread.clone(),
         role,
@@ -372,15 +367,10 @@ async fn r32_self_join_roles_and_promotion_allow_posts_but_adding_others_names_c
         },
     )
     .await;
-    let mut fresh = other.clone();
-    let mut address = session(&fresh);
+    let mut address = session(&other);
     address.session_id = "fresh-self-participant".to_owned().try_into().unwrap();
-    fresh = collaboration_central_core::WorkspaceCaller::new(
-        fresh.connection().clone(),
-        m::Caller::Session(address),
-    )
-    .unwrap();
-    // Register the third actor through an ordinary read, before it is a member.
+    let (fresh, _) = f.bind_fixture_session(address, &f.workspace).await;
+    // The third actor is registered before it becomes a thread member.
     call(
         &f.host,
         &fresh,

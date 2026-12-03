@@ -38,10 +38,20 @@ pub async fn check_live_session_admission(
         machine_id: machine,
         session_id: "admission-unbound".parse()?,
     };
+    let foreign = SessionRef {
+        machine_id: "019f0000-0000-7000-8000-00000000e701".parse()?,
+        session_id: sender.0.session_id.clone(),
+    };
     let first = send_request(0xe701, &recipient.0, now)?;
 
     for (key, caller, proof, refusal) in [
         (0xe711, &unknown, None, RefusalReason::NoSessionSecret),
+        (
+            0xe71c,
+            &foreign,
+            Some(&sender.1),
+            RefusalReason::NoSuchSession,
+        ),
         (
             0xe712,
             &unknown,

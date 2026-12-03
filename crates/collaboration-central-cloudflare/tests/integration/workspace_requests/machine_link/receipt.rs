@@ -1,10 +1,10 @@
 use super::super::workerd_host::c2_controls::WitnessRecord;
 use super::fixture;
-use central_link_protocol::{CorrelationId, DataFrame};
+use central_link_protocol::{CorrelationId, DataFrame, LinkRequest, LinkRequestBatch};
 use central_storage::ReadOutcome;
 use collaboration_central_conformance::{ConformanceResult as Result, signin_fixtures as signed};
 use fleet_identity_protocol::OrganizationId;
-use serde::Serialize;
+use serde::{Serialize, Serializer, ser::Error};
 use workspace_ids::MachineId;
 use workspace_model::AreaId;
 
@@ -15,10 +15,13 @@ pub(super) struct HibernationReceipt {
     pub organization: OrganizationId,
     pub machine_id: MachineId,
     pub welcome: DataFrame,
+    #[serde(serialize_with = "serialize_request")]
     pub baseline_request: DataFrame,
     pub baseline_reply: DataFrame,
+    #[serde(serialize_with = "serialize_request")]
     pub deciding_request: DataFrame,
     pub deciding_reply: DataFrame,
+    #[serde(serialize_with = "serialize_request")]
     pub read_request: DataFrame,
     pub read_reply: DataFrame,
     pub before_events: Vec<WitnessRecord>,
@@ -43,10 +46,13 @@ pub(super) struct BatchHibernationReceipt {
     pub organization: OrganizationId,
     pub machine_id: MachineId,
     pub welcome: DataFrame,
+    #[serde(serialize_with = "serialize_request")]
     pub baseline_request: DataFrame,
     pub baseline_reply: DataFrame,
+    #[serde(serialize_with = "serialize_request")]
     pub batch_request: DataFrame,
     pub batch_replies: Vec<DataFrame>,
+    #[serde(serialize_with = "serialize_requests")]
     pub read_requests: Vec<DataFrame>,
     pub read_replies: Vec<DataFrame>,
     pub before_events: Vec<WitnessRecord>,
@@ -56,6 +62,54 @@ pub(super) struct BatchHibernationReceipt {
     pub store: ReadOutcome,
     pub wakes: ReadOutcome,
     pub disposed: bool,
+}
+
+fn request_without_proof(request: &LinkRequest) -> Result<LinkRequest> {
+    Ok(LinkRequest::new(
+        request.correlation_id().clone(),
+        request.caller().clone(),
+        request.payload().clone(),
+    )?)
+}
+
+fn frame_without_proof(frame: &DataFrame) -> Result<DataFrame> {
+    match frame {
+        DataFrame::Request { request } => Ok(DataFrame::Request {
+            request: Box::new(request_without_proof(request)?),
+        }),
+        DataFrame::Batch { requests } => {
+            let members = requests
+                .requests()
+                .iter()
+                .map(request_without_proof)
+                .collect::<Result<Vec<_>>>()?;
+            Ok(DataFrame::Batch {
+                requests: LinkRequestBatch::new(members)?,
+            })
+        }
+        _ => Err("receipt expected an ordinary request or batch".into()),
+    }
+}
+
+fn serialize_request<S: Serializer>(
+    frame: &DataFrame,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    frame_without_proof(frame)
+        .map_err(S::Error::custom)?
+        .serialize(serializer)
+}
+
+fn serialize_requests<S: Serializer>(
+    frames: &[DataFrame],
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    frames
+        .iter()
+        .map(frame_without_proof)
+        .collect::<Result<Vec<_>>>()
+        .map_err(S::Error::custom)?
+        .serialize(serializer)
 }
 
 pub(super) async fn receipt_result(

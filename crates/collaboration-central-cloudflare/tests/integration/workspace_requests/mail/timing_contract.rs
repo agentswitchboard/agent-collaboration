@@ -55,6 +55,21 @@ fn body() -> m::PostText {
 }
 
 pub(super) async fn exercise_timing_contract(f: &mut Fixture) {
+    let owner = f.host.central(&f.caller.organization_id).await;
+    let actor =
+        collaboration_central_conformance::signin_fixtures::fresh_request_id(now(f).timestamp())
+            .unwrap()
+            .parse()
+            .unwrap();
+    let seed = collaboration_central_conformance::workspace_schema_fixture::fixture_person_actor(
+        &actor,
+        &id(39998),
+        now(f),
+    );
+    assert!(matches!(
+        owner.run_batch(seed).await.unwrap(),
+        central_storage::BatchOutcome::Applied { .. }
+    ));
     let mut person = f.caller.clone();
     person.caller = m::Caller::Person {
         machine_id: f.caller.caller.machine_id().clone(),
@@ -73,10 +88,9 @@ pub(super) async fn exercise_timing_contract(f: &mut Fixture) {
         Result::Refused(Refusal::NotSession)
     );
     // Arrange a distinct target, so old queued messages from the reused process cannot mask grouping.
-    let mut target_caller = f.caller.clone();
     let mut target = session(&f.caller);
     target.session_id = "timing-direct-target".to_owned().try_into().unwrap();
-    target_caller.caller = m::Caller::Session(target.clone());
+    let (target_caller, _) = f.bind_fixture_session(target.clone(), &f.workspace).await;
     assert_eq!(
         request(
             f,
@@ -264,10 +278,11 @@ pub(super) async fn exercise_timing_contract(f: &mut Fixture) {
         }
     );
     drop(r);
-    let mut second_caller = f.caller.clone();
     let mut second_target = session(&f.caller);
     second_target.session_id = "timing-second-target".to_owned().try_into().unwrap();
-    second_caller.caller = m::Caller::Session(second_target.clone());
+    let (second_caller, _) = f
+        .bind_fixture_session(second_target.clone(), &f.workspace)
+        .await;
     assert!(matches!(
         request(
             f,

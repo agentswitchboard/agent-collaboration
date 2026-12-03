@@ -94,8 +94,12 @@ async fn the_owning_host_reopens_stored_state_with_zero_applied_migrations() {
     } else {
         capture(&root).await
     };
-    // Twenty-two production migrations plus the Engine probe fixture, and one workspace migration.
-    for (history, rows) in witness.histories.iter().zip([23, 1]) {
+    use fleet_storage_schema::workspace_migrations::{central_migrator, workspace_migrator};
+    let counts = [
+        central_migrator().iter().count(),
+        workspace_migrator().iter().count(),
+    ];
+    for (history, rows) in witness.histories.iter().zip(counts) {
         assert_eq!(history.rows.len(), rows);
         assert_eq!(history.columns.len(), 6);
     }

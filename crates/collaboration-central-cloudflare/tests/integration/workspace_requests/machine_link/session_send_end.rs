@@ -4,7 +4,7 @@ use central_link_protocol::DataFrame;
 use central_storage::BatchOutcome;
 use collaboration_central_conformance::{
     session_link_scenarios::session_workspace_allowance_batch,
-    session_send_end_scenario::{RaceFence, SendEndOrder, check_send_end_order},
+    session_send_end_scenario::{RaceFence, RaceSessionSocket, SendEndOrder, check_send_end_order},
     signin_fixtures as signed,
 };
 use fleet_contracts::MachineTokenDecision;
@@ -73,17 +73,21 @@ async fn workerd_orders_direct_send_and_recipient_end_in_both_held_orders() -> R
             ));
             check_send_end_order(
                 order,
-                &mut sender.socket,
-                &mut recipient,
+                RaceSessionSocket {
+                    socket: &mut sender.socket,
+                    address: SessionRef {
+                        machine_id: MACHINE_ID.parse()?,
+                        session_id: format!("sender-{suffix}").parse()?,
+                    },
+                },
+                RaceSessionSocket {
+                    socket: &mut recipient,
+                    address: SessionRef {
+                        machine_id: RECIPIENT_MACHINE.parse()?,
+                        session_id: format!("recipient-{suffix}").parse()?,
+                    },
+                },
                 &fixture.organization,
-                &SessionRef {
-                    machine_id: MACHINE_ID.parse()?,
-                    session_id: format!("sender-{suffix}").parse()?,
-                },
-                &SessionRef {
-                    machine_id: RECIPIENT_MACHINE.parse()?,
-                    session_id: format!("recipient-{suffix}").parse()?,
-                },
                 workspace_model::Timestamp::from_timestamp(signed::NOW_SECONDS, 0)
                     .ok_or("fixture time outside range")?,
                 async |statement| store.read(statement).await,

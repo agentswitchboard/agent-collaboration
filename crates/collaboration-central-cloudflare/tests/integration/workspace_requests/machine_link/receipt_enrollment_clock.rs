@@ -37,7 +37,7 @@ async fn check_clock_move(boundary: AfterEnrollmentRead) -> Result<()> {
 }
 
 async fn clock_move(fixture: &Fixture, boundary: AfterEnrollmentRead) -> Result<()> {
-    let mut link = ConnectedLink::open(fixture).await?;
+    let mut link = ConnectedLink::open_with_session(fixture).await?;
     let DataFrame::Welcome {
         effective_expires_at,
         ..

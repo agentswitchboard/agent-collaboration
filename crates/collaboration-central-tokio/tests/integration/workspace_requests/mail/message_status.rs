@@ -43,11 +43,9 @@ async fn only_the_original_sender_can_read_direct_message_status() {
         session_id: "status-other-session".to_owned().try_into().unwrap(),
         ..session(&fixture.caller)
     };
-    let other_caller = collaboration_central_core::WorkspaceCaller::new(
-        fixture.caller.connection().clone(),
-        m::Caller::Session(other_session),
-    )
-    .unwrap();
+    let (other_caller, _) = fixture
+        .bind_fixture_session(other_session, &fixture.workspace)
+        .await;
     let registered = runtime
         .request_central(
             &other_caller,

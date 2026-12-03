@@ -200,11 +200,18 @@ impl EngineOrg {
         thread: &m::ThreadId,
         session: &str,
     ) -> m::ActorIdentityId {
-        let mut observer = super::super::support::fresh_auth(&self.f.host, &self.caller);
-        let m::Caller::Session(address) = &mut observer.caller else {
+        let observer = super::super::support::fresh_auth(&self.f.host, &self.caller);
+        let m::Caller::Session(mut address) = observer.caller.clone() else {
             panic!("session caller")
         };
         address.session_id = session.to_owned().try_into().unwrap();
+        let (observer, _) = super::super::support::bind_fixture_session(
+            &self.f.host,
+            &observer,
+            address,
+            &self.workspace,
+        )
+        .await;
         let joined = self
             .f
             .host

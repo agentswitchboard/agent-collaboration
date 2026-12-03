@@ -45,8 +45,7 @@ use super::fixture::{INSTALLATION, OTHER_MACHINE};
 use collaboration_central_conformance::{
     machine_link_boundary::{
         WelcomeInterleaving, assert_empty_welcome, assert_replacement_backlog, assert_welcome,
-        offered_message, queue_direct_mail, read_pong_checkpoint, register_mail_session,
-        send_pong_checkpoint,
+        offered_message, queue_direct_mail, read_pong_checkpoint, send_pong_checkpoint,
     },
     signin_fixtures,
 };
@@ -75,12 +74,13 @@ async fn observe_welcome_mail(order: WelcomeInterleaving) -> Result<()> {
         };
         let mut registered = fixture.connect().await?;
         assert_empty_welcome(&mut registered).await?;
-        register_mail_session(&mut registered, &recipient, 0xc300).await?;
+        super::delivery::register_delivery_session(&fixture, &mut registered, &recipient).await?;
         registered
             .close(reqwest_websocket::CloseCode::Normal, None)
             .await?;
         let mut source = connect_other_machine(&fixture).await?;
-        register_mail_session(&mut source, &sender, 0xc301).await?;
+        let proof =
+            super::delivery::register_delivery_session(&fixture, &mut source, &sender).await?;
         let central = fixture.host.central(&fixture.organization_id).await?;
         let mut hold = central.runtime().pause_points().hold_central(match order {
             WelcomeInterleaving::BeforeWrite => PausePoint::BeforeMachineLinkWelcome,
@@ -90,7 +90,8 @@ async fn observe_welcome_mail(order: WelcomeInterleaving) -> Result<()> {
             .ok_or("fixture clock")?;
         let (target, message) = futures_util::join!(fixture.connect(), async {
             hold.until_held().await;
-            let result = queue_direct_mail(&mut source, &sender, &recipient, 0xc302, now).await;
+            let result =
+                queue_direct_mail(&mut source, &sender, &proof, &recipient, 0xc302, now).await;
             hold.release();
             result
         });
@@ -100,7 +101,8 @@ async fn observe_welcome_mail(order: WelcomeInterleaving) -> Result<()> {
         assert_welcome(&mut target).await?;
         assert_eq!(offered_message(&mut target).await?, message);
         read_pong_checkpoint(&mut target).await?;
-        let sentinel = queue_direct_mail(&mut source, &sender, &recipient, 0xc303, now).await?;
+        let sentinel =
+            queue_direct_mail(&mut source, &sender, &proof, &recipient, 0xc303, now).await?;
         assert_eq!(
             offered_message(&mut target).await?,
             sentinel,
@@ -216,7 +218,8 @@ async fn native_live_mail_recovers_a_transient_read_and_reconnects_after_an_ambi
 -> Result<()> {
     let fixture = start_fixture().await?;
     let observed = async {
-        let (mut target, mut source, recipient, sender) = open_mail_sockets(&fixture).await?;
+        let (mut target, mut source, recipient, sender, proof) =
+            open_mail_sockets(&fixture).await?;
         let runtime = fixture.host.central(&fixture.organization_id).await?;
         let now = chrono::DateTime::from_timestamp(signin_fixtures::NOW_SECONDS, 0)
             .ok_or("fixture time")?;
@@ -225,14 +228,16 @@ async fn native_live_mail_recovers_a_transient_read_and_reconnects_after_an_ambi
             .pause_points()
             .hold_central(PausePoint::AfterMachineMailOffer);
         runtime.fail_next_mail_offer(true);
-        let first = queue_direct_mail(&mut source, &sender, &recipient, 0xcc01, now).await?;
+        let first =
+            queue_direct_mail(&mut source, &sender, &proof, &recipient, 0xcc01, now).await?;
         completed.until_held().await;
         send_pong_checkpoint(&mut target).await?;
         completed.release();
         assert_eq!(offered_message(&mut target).await?, first);
         read_pong_checkpoint(&mut target).await?;
         runtime.fail_next_mail_offer(false);
-        let unwritten = queue_direct_mail(&mut source, &sender, &recipient, 0xcc02, now).await?;
+        let unwritten =
+            queue_direct_mail(&mut source, &sender, &proof, &recipient, 0xcc02, now).await?;
         collaboration_central_conformance::machine_link_boundary::expect_close(&mut target, 1011)
             .await?;
         let mut replacement = fixture.connect().await?;
@@ -250,13 +255,13 @@ async fn native_busy_socket_refills_claims_across_welcome_pages() -> Result<()> 
     };
     let fixture = start_fixture().await?;
     let observed = async {
-        let (target, mut source, recipient, sender) = open_mail_sockets(&fixture).await?;
+        let (target, mut source, recipient, sender, proof) = open_mail_sockets(&fixture).await?;
         target
             .close(reqwest_websocket::CloseCode::Normal, None)
             .await?;
         let now = chrono::DateTime::from_timestamp(signin_fixtures::NOW_SECONDS, 0)
             .ok_or("fixture time")?;
-        let queued = queue_backlog(&mut source, &sender, &recipient, now).await?;
+        let queued = queue_backlog(&mut source, &sender, &proof, &recipient, now).await?;
         let mut target = fixture.connect().await?;
         drain_bounded_backlog(
             &mut target,
@@ -279,6 +284,7 @@ async fn open_mail_sockets(
     reqwest_websocket::WebSocket,
     workspace_ids::SessionRef,
     workspace_ids::SessionRef,
+    central_link_protocol::SessionRequestProof,
 )> {
     let recipient = workspace_ids::SessionRef {
         machine_id: INSTALLATION.parse()?,
@@ -290,10 +296,10 @@ async fn open_mail_sockets(
     };
     let mut target = fixture.connect().await?;
     assert_empty_welcome(&mut target).await?;
-    register_mail_session(&mut target, &recipient, 0xcc11).await?;
+    super::delivery::register_delivery_session(fixture, &mut target, &recipient).await?;
     let mut source = connect_other_machine(fixture).await?;
-    register_mail_session(&mut source, &sender, 0xcc12).await?;
-    Ok((target, source, recipient, sender))
+    let proof = super::delivery::register_delivery_session(fixture, &mut source, &sender).await?;
+    Ok((target, source, recipient, sender, proof))
 }
 
 #[tokio::test]
@@ -303,14 +309,17 @@ async fn native_expiry_alarm_refills_a_deferred_offer_without_recipient_input() 
     };
     let fixture = start_fixture().await?;
     let observed = async {
-        let (mut target, mut source, recipient, sender) = open_mail_sockets(&fixture).await?;
+        let (mut target, mut source, recipient, sender, proof) =
+            open_mail_sockets(&fixture).await?;
         let early = chrono::DateTime::from_timestamp(signin_fixtures::NOW_SECONDS, 0)
             .ok_or("fixture time")?;
-        fill_early_mail_claims(&mut target, &mut source, &sender, &recipient, early).await?;
+        fill_early_mail_claims(&mut target, &mut source, &sender, &proof, &recipient, early)
+            .await?;
         fixture.clock.advance(Duration::from_secs(500))?;
         let late = queue_direct_mail(
             &mut source,
             &sender,
+            &proof,
             &recipient,
             0x33100,
             early + chrono::TimeDelta::seconds(500),

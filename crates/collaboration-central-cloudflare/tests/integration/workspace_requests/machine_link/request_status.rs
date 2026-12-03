@@ -26,7 +26,7 @@ async fn worker_machine_link_reads_the_retained_decision_from_the_selected_store
 }
 
 async fn query_journey(fixture: &Fixture) -> Result<()> {
-    let mut link = ConnectedLink::open(fixture).await?;
+    let mut link = ConnectedLink::open_with_session(fixture).await?;
     let organization_request: RequestId = "019f0000-0000-7000-8000-00000000cf11".parse()?;
     let organization_reply = call(
         &mut link,
@@ -215,7 +215,7 @@ async fn worker_machine_link_status_opens_cold_workspace() -> Result<()> {
 }
 
 async fn cold_status_journey(fixture: &Fixture) -> Result<()> {
-    let mut link = ConnectedLink::open(fixture).await?;
+    let mut link = ConnectedLink::open_with_session(fixture).await?;
     let runtime = fixture.runtime();
     let legacy = runtime
         .control::<u64>("raw-legacy-workspace-call-count", &())
@@ -306,7 +306,7 @@ async fn check_status(
     correlation: u8,
     expected: RequestStatusAnswer,
 ) -> Result<()> {
-    let request = status_frame(id, scope, correlation)?;
+    let request = status_frame(link, id, scope, correlation)?;
     let DataFrame::RequestStatus { correlation_id, .. } = &request else {
         return Err("status fixture constructed the wrong frame".into());
     };
@@ -321,12 +321,17 @@ async fn check_status(
     Ok(())
 }
 
-fn status_frame(id: &RequestId, scope: RequestScope, correlation: u8) -> Result<DataFrame> {
+fn status_frame(
+    link: &ConnectedLink,
+    id: &RequestId,
+    scope: RequestScope,
+    correlation: u8,
+) -> Result<DataFrame> {
     let correlation_id: CorrelationId =
         format!("019f0000-0000-7000-8000-00000000cf{correlation:02x}").parse()?;
     Ok(DataFrame::RequestStatus {
         correlation_id,
-        session_proof: None,
+        session_proof: link.proof(),
         caller: session_caller()?,
         query: RequestStatusQuery {
             request_id: id.clone(),
@@ -453,7 +458,7 @@ async fn check_corruption(
         })
     );
 
-    let frame = status_frame(id, RequestScope::Workspace(workspace.clone()), 0x19)?;
+    let frame = status_frame(link, id, RequestScope::Workspace(workspace.clone()), 0x19)?;
     assert_link_store_failure(link, &frame).await
 }
 

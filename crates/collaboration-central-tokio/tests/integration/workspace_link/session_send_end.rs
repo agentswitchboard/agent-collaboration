@@ -2,7 +2,7 @@ use super::{DataFrame, INSTALLATION, LinkFrame, Result, connect, receive, signed
 use central_storage::BatchOutcome;
 use collaboration_central_conformance::{
     session_link_scenarios::session_workspace_allowance_batch,
-    session_send_end_scenario::{RaceFence, SendEndOrder, check_send_end_order},
+    session_send_end_scenario::{RaceFence, RaceSessionSocket, SendEndOrder, check_send_end_order},
 };
 use collaboration_central_tokio::test_support::start_session_link_fixture;
 use fleet_runtime::PausePoint;
@@ -59,17 +59,21 @@ async fn tokio_orders_direct_send_and_recipient_end_in_both_held_orders() -> Res
             let mut held: Option<fleet_runtime::HeldPause> = None;
             check_send_end_order(
                 order,
-                &mut sender,
-                &mut recipient,
+                RaceSessionSocket {
+                    socket: &mut sender,
+                    address: SessionRef {
+                        machine_id: INSTALLATION.parse()?,
+                        session_id: format!("sender-{suffix}").parse()?,
+                    },
+                },
+                RaceSessionSocket {
+                    socket: &mut recipient,
+                    address: SessionRef {
+                        machine_id: RECIPIENT_MACHINE.parse()?,
+                        session_id: format!("recipient-{suffix}").parse()?,
+                    },
+                },
                 &fixture.organization_id,
-                &SessionRef {
-                    machine_id: INSTALLATION.parse()?,
-                    session_id: format!("sender-{suffix}").parse()?,
-                },
-                &SessionRef {
-                    machine_id: RECIPIENT_MACHINE.parse()?,
-                    session_id: format!("recipient-{suffix}").parse()?,
-                },
                 runtime.now()?,
                 async |statement| runtime.statement_host().read(statement).await,
                 async |phase| {

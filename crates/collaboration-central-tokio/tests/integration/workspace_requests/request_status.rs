@@ -74,14 +74,15 @@ async fn request_status_reads_only_its_scope_and_only_for_its_original_caller() 
     );
 
     // Give the second session a real actor on the same machine and access to the same workspace.
-    let other_caller = collaboration_central_core::WorkspaceCaller::new(
-        caller.connection().clone(),
-        m::Caller::Session(workspace_ids::SessionRef {
-            machine_id: caller.caller().machine_id().clone(),
-            session_id: "another-session".to_owned().try_into().unwrap(),
-        }),
-    )
-    .unwrap();
+    let (other_caller, _) = fixture
+        .bind_fixture_session(
+            workspace_ids::SessionRef {
+                machine_id: caller.caller().machine_id().clone(),
+                session_id: "another-session".to_owned().try_into().unwrap(),
+            },
+            &fixture.workspace,
+        )
+        .await;
     let refusal = call(
         &fixture.host,
         &other_caller,

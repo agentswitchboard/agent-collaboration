@@ -8,7 +8,8 @@ use central_link_protocol::{
     RequestStatusAnswer, RequestStatusQuery,
 };
 use router_clock::RuntimeClock;
-use serde_json::json;
+use workspace_ids::SessionRef;
+use workspace_model::Caller;
 
 use super::{MACHINE_LINK_FIXTURE_MACHINE, SimulatedLink, run_link_case};
 
@@ -21,18 +22,21 @@ async fn check_advertisement_and_status(link: &SimulatedLink, previous: Option<u
             .unwrap(),
     );
     let correlation_id: CorrelationId = "01890f2e-7b4c-7cc0-98c4-0000000000a1".parse().unwrap();
+    let address = SessionRef {
+        machine_id: MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
+        session_id: "fixture-lane".parse().unwrap(),
+    };
+    let proof =
+        crate::registered_session_fixture::registered_fixture_session(&link.central, &address)
+            .await;
     let outcome = link
         .lane
         .request_status(RequestStatusCommand {
-            session_proof: None,
+            session_proof: Some(proof),
             connection: link.admission.connection.clone(),
             send_before: link.clock.monotonic_now().after(Duration::from_secs(5)),
             correlation_id: correlation_id.clone(),
-            caller: serde_json::from_value(json!({
-                "kind": "session",
-                "value": {"machineId": MACHINE_LINK_FIXTURE_MACHINE, "sessionId": "fixture-lane"}
-            }))
-            .unwrap(),
+            caller: Caller::Session(address),
             query: RequestStatusQuery {
                 request_id: "01890f2e-7b4c-7cc0-98c4-0000000000a2".parse().unwrap(),
                 scope: RequestScope::Organization,
@@ -55,7 +59,7 @@ async fn check_advertisement_and_status(link: &SimulatedLink, previous: Option<u
         .find(|entry| {
             Some(entry.connection_port) != previous
                 && matches!(&entry.frame, LinkFrame::Data(DataFrame::RequestStatus {
-                    session_proof: None,
+                    session_proof: Some(_),
                     correlation_id: actual, ..
                 }) if actual == &correlation_id)
         })

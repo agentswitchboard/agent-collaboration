@@ -62,13 +62,18 @@ fn status_answer(frame: &InFlightFrame, correlation_id: &CorrelationId) -> Reque
     (**result).clone()
 }
 
-fn status_command(
+async fn status_command(
     case: &NetworkCustody,
     request: u8,
     correlation_id: CorrelationId,
 ) -> RequestStatusCommand {
+    let proof = crate::registered_session_fixture::registered_fixture_session(
+        &case.link.central,
+        &case.session,
+    )
+    .await;
     RequestStatusCommand {
-        session_proof: None,
+        session_proof: Some(proof),
         connection: case.link.admission.connection.clone(),
         send_before: case
             .link
@@ -163,7 +168,7 @@ async fn evict_mid_status_call(case: &mut NetworkCustody, round: u8) {
     let old_connection = case.link.admission.connection.clone();
     let call = spawn_status_call(
         case,
-        status_command(case, NEVER_SUBMITTED, correlation_id.clone()),
+        status_command(case, NEVER_SUBMITTED, correlation_id.clone()).await,
     );
     let held = case
         .link
@@ -178,7 +183,7 @@ async fn evict_mid_status_call(case: &mut NetworkCustody, round: u8) {
         matches!(settled, LinkLaneDisposition::AnswerLost),
         "an evicted call settles once as lost: {settled:?}"
     );
-    let mut stale = status_command(case, NEVER_SUBMITTED, correlation_id.clone());
+    let mut stale = status_command(case, NEVER_SUBMITTED, correlation_id.clone()).await;
     stale.connection = old_connection;
     let fenced = case.link.lane.request_status(stale).await;
     assert!(
@@ -202,7 +207,7 @@ async fn evict_mid_status_call(case: &mut NetworkCustody, round: u8) {
     case.link.read_probe.close_reads();
     let replacement = spawn_status_call(
         case,
-        status_command(case, CADENCE_REQUEST, correlation_id.clone()),
+        status_command(case, CADENCE_REQUEST, correlation_id.clone()).await,
     );
     let fresh_frame = case
         .link

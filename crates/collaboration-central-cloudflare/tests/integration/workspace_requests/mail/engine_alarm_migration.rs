@@ -86,8 +86,12 @@ async fn fresh_production_catalog_contains_machine_allowances_and_an_empty_due_t
         .unwrap()
         .unwrap();
     let ledger = catalog["ledger"]["rows"].as_array().unwrap();
-    // Every production central migration, through 0022 (workspace collaborations and shared threads).
-    assert_eq!(ledger.len(), 22);
+    let migrations = fleet_storage_schema::workspace_migrations::central_migrator();
+    let production = migrations
+        .iter()
+        .filter(|migration| migration.description != "engine probe fixture")
+        .count();
+    assert_eq!(ledger.len(), production);
     let tables = current.read(central_storage::Statement {
         sql: "SELECT COUNT(*) AS allowances, (SELECT COUNT(*) FROM engine_due_entries) AS due_entries FROM login_machine_allowances",
         args: vec![],

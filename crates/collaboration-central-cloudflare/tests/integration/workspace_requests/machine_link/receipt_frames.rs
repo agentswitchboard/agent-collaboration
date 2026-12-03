@@ -70,7 +70,7 @@ async fn a_mid_frame_revocation_preserves_only_the_committed_receipt_prefix() ->
 async fn revoke_between_receipts(fixture: &Fixture) -> Result<()> {
     use central_link_protocol::RequestPayload;
     use workspace_model::central_mail::{CentralMailAnswer, CentralMailResult, MessageRefusal};
-    let mut link = ConnectedLink::open(fixture).await?;
+    let mut link = ConnectedLink::open_with_session(fixture).await?;
     let Caller::Session(target) = fixture::session_caller()? else {
         return Err("receipt fixture needs a session".into());
     };
@@ -209,7 +209,7 @@ async fn replay_after_lost_answer(fixture: &Fixture) -> Result<()> {
     use central_storage::SqlValue as Cell;
     use workspace_model::central_mail::{CentralMailAnswer, CentralMailResult, MessageRefusal};
 
-    let mut socket = ConnectedLink::open(fixture).await?;
+    let mut socket = ConnectedLink::open_with_session(fixture).await?;
     let Caller::Session(target) = fixture::session_caller()? else {
         return Err("fixture must be a session".into());
     };
@@ -424,7 +424,7 @@ async fn check_receipt_authority_at_apply(enrollment: EnrollmentAtApply) -> Resu
 async fn receipt_expiry_journey(fixture: &Fixture, enrollment: EnrollmentAtApply) -> Result<()> {
     use workspace_model::central_mail::{CentralMailAnswer, CentralMailResult, MessageRefusal};
     let sent_at = chrono::DateTime::from_timestamp(signed::NOW_SECONDS, 0).ok_or("fixture UTC")?;
-    let mut socket = ConnectedLink::open(fixture).await?;
+    let mut socket = ConnectedLink::open_with_session(fixture).await?;
     let Caller::Session(recipient) = fixture::session_caller()? else {
         return Err("fixture must be a session".into());
     };

@@ -129,10 +129,8 @@ pub(super) async fn verify_mixed_registration_cp1_and_cp3() {
         .unwrap();
     assert_eq!(
         reg_to_unreg,
-        CentralMailResult::Refused(CentralMailRefusal::Workspace(
-            m::RefusalReason::WorkspaceNotAllowed
-        )),
-        "CP1 must refuse registered -> unregistered direct send"
+        CentralMailResult::Refused(CentralMailRefusal::UnknownSession { target: unreg_sess }),
+        "recipient admission must refuse before the registered-to-unregistered send reaches CP1"
     );
 
     // CP1 direction 2: unregistered sender -> registered recipient MUST be refused.

@@ -48,9 +48,12 @@ async fn clock_move(fixture: &Fixture, boundary: AfterEnrollmentRead) -> Result<
         machine_id: INSTALLATION.parse()?,
         session_id: "receipt-enrollment-clock".to_owned().try_into()?,
     };
+    let proof =
+        super::delivery::register_delivery_session(fixture, &mut socket, &recipient).await?;
     let result = super::delivery::mail_reply(
         &mut socket,
         &recipient,
+        &proof,
         84,
         serde_json::json!({
             "kind":"sendMessage", "to":recipient, "body":"receipt with a later authority sample",

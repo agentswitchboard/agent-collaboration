@@ -14,9 +14,9 @@ async fn business_upgrade_failure_preserves_both_owners_and_every_history_column
         .inspect_workspace(&f.workspace, history())
         .await
         .unwrap();
-    // Twenty-two production migrations plus the test-only Engine probe fixture.
-    assert_eq!(central.rows.len(), 23);
-    assert_eq!(workspace.rows.len(), 1);
+    use fleet_storage_schema::workspace_migrations::{central_migrator, workspace_migrator};
+    assert_eq!(central.rows.len(), central_migrator().iter().count());
+    assert_eq!(workspace.rows.len(), workspace_migrator().iter().count());
     assert_eq!(central.columns.len(), 6);
     assert_eq!(workspace.columns.len(), 6);
     let failed: Result<(), String> = runtime

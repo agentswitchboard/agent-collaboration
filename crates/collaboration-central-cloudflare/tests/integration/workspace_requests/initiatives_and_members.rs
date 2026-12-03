@@ -134,10 +134,9 @@ async fn only_creator_adds_or_promotes_members_and_posts_require_active_particip
     let f = Fixture::new().await;
     let area = f.area(530).await;
     let thread = f.thread(531, area.clone()).await;
-    let mut other = f.caller.clone();
-    let mut other_session = session(&other);
+    let mut other_session = session(&f.caller);
     other_session.session_id = "other-participant".to_owned().try_into().unwrap();
-    other.caller = m::Caller::Session(other_session);
+    let (other, _) = f.bind_fixture_session(other_session, &f.workspace).await;
     let join = m::WorkspaceOperation::JoinThread {
         thread_id: thread.clone(),
         role: m::MemberRole::Observer,

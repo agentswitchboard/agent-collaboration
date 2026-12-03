@@ -19,7 +19,8 @@ use collaboration_central_tokio::test_support::{
 use router_clock::RuntimeClock;
 use serde_json::json;
 use switchboard_central_link::central_call_lane::{CallSettlement, CentralCallSubmission};
-use workspace_ids::{ApprovalRequestId, MachineId, RouterRunId};
+use workspace_ids::{ApprovalRequestId, MachineId, RouterRunId, SessionRef};
+use workspace_model::Caller;
 
 use super::{
     MACHINE_LINK_FIXTURE_MACHINE, SimulatedLink, run_link_case, run_link_case_with_handled_calls,
@@ -69,18 +70,21 @@ async fn wait_registered_run(link: &SimulatedLink) -> RouterRunId {
 
 async fn ordinary_status_exchange(link: &SimulatedLink, corr_hex: &str) {
     let correlation_id: CorrelationId = corr_hex.parse().unwrap();
+    let address = SessionRef {
+        machine_id: MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
+        session_id: "fixture-mac-calls".parse().unwrap(),
+    };
+    let proof =
+        crate::registered_session_fixture::registered_fixture_session(&link.central, &address)
+            .await;
     let outcome = link
         .lane
         .request_status(RequestStatusCommand {
-            session_proof: None,
+            session_proof: Some(proof),
             connection: link.admission.connection.clone(),
             send_before: link.clock.monotonic_now().after(Duration::from_secs(5)),
             correlation_id: correlation_id.clone(),
-            caller: serde_json::from_value(json!({
-                "kind": "session",
-                "value": {"machineId": MACHINE_LINK_FIXTURE_MACHINE, "sessionId": "fixture-mac-calls"}
-            }))
-            .unwrap(),
+            caller: Caller::Session(address),
             query: RequestStatusQuery {
                 request_id: "01890f2e-7b4c-7cc0-98c4-0000000000f2".parse().unwrap(),
                 scope: RequestScope::Organization,

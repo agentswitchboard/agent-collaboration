@@ -56,7 +56,7 @@ async fn rejected_callers(fixture: &Fixture) -> Result<()> {
                 field: "caller".to_owned(),
             },
         ),
-        (foreign_session, RefusalReason::MachineRevoked),
+        (foreign_session, RefusalReason::NoSessionSecret),
     ]
     .into_iter()
     .enumerate()

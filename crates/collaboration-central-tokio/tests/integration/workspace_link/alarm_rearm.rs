@@ -1,7 +1,8 @@
 //! A warm connection must repair a lost physical alarm before its Welcome is observable.
 use super::fixture::{Fixture, INSTALLATION, receive, send, start_fixture};
+use super::link_support::{proved_request, register_fixture_caller};
 use central_link_client::{ClientAction, ClientEvent, ConnectionAttempt, LinkClient};
-use central_link_protocol::{LinkFrame, ReplyPayload, RequestPayload};
+use central_link_protocol::{LinkFrame, ReplyPayload, RequestPayload, SessionRequestProof};
 use central_storage::{AlarmUpdate, BatchOutcome, SqlValue, Statement, StatementBatch};
 use collaboration_central_conformance::{ConformanceResult as Result, signin_fixtures as signed};
 use collaboration_central_core::ENGINE_ALARM_INPUTS;
@@ -9,7 +10,7 @@ use reqwest_websocket::WebSocket;
 use std::sync::Arc;
 use workspace_ids::SessionRef;
 use workspace_model::{
-    Caller, WorkspaceAnswer, WorkspaceOperation, WorkspaceRequest, WorkspaceResult,
+    WorkspaceAnswer, WorkspaceOperation, WorkspaceRequest, WorkspaceResult,
     central_mail::{
         CentralMailAnswer, CentralMailOperation, CentralMailRequest, CentralMailResult,
     },
@@ -27,10 +28,10 @@ async fn call(
     client: &mut LinkClient,
     attempt: &ConnectionAttempt,
     socket: &mut WebSocket,
-    caller: &Caller,
+    proof: &SessionRequestProof,
     payload: RequestPayload,
 ) -> Result<ReplyPayload> {
-    let request = client.begin_request(caller.clone(), payload)?;
+    let request = proved_request(client, payload, proof)?;
     send(socket, &request).await?;
     match client.receive(attempt, receive(socket).await?)? {
         ClientEvent::Reply { result, .. } => Ok(result),
@@ -45,7 +46,6 @@ async fn reconnect_journey(fixture: &Fixture) -> Result<()> {
             .to_owned()
             .try_into()?,
     };
-    let caller = Caller::Session(target.clone());
     let mut client = LinkClient::new(INSTALLATION.parse()?, fixture.clock.clone());
     let Some(ClientAction::Connect { attempt }) = client.poll_time() else {
         return Err("fixture client did not start".into());
@@ -59,11 +59,12 @@ async fn reconnect_journey(fixture: &Fixture) -> Result<()> {
         return Err("fixture original connection did not Welcome".into());
     }
     client.ready(&attempt)?;
+    let proof = register_fixture_caller(fixture, &mut original).await?;
     let baseline = call(
         &mut client,
         &attempt,
         &mut original,
-        &caller,
+        &proof,
         RequestPayload::Workspace(WorkspaceRequest {
             request_id: Some("019f0000-0000-7000-8000-00000000d501".parse()?),
             workspace_id: None,
@@ -87,7 +88,7 @@ async fn reconnect_journey(fixture: &Fixture) -> Result<()> {
         &mut client,
         &attempt,
         &mut original,
-        &caller,
+        &proof,
         RequestPayload::Mail(CentralMailRequest {
             request_id: "019f0000-0000-7000-8000-00000000d502".parse()?,
             operation: CentralMailOperation::SetWake {
@@ -262,7 +263,6 @@ async fn unavailable_rearm_journey(fixture: &Fixture, logs: &CapturedRearmLogs) 
             .to_owned()
             .try_into()?,
     };
-    let caller = Caller::Session(target.clone());
     let mut client = LinkClient::new(INSTALLATION.parse()?, fixture.clock.clone());
     let Some(ClientAction::Connect { attempt }) = client.poll_time() else {
         return Err("failure fixture client did not start".into());
@@ -276,11 +276,12 @@ async fn unavailable_rearm_journey(fixture: &Fixture, logs: &CapturedRearmLogs) 
         return Err("failure fixture original connection did not Welcome".into());
     }
     client.ready(&attempt)?;
+    let proof = register_fixture_caller(fixture, &mut original).await?;
     let baseline = call(
         &mut client,
         &attempt,
         &mut original,
-        &caller,
+        &proof,
         RequestPayload::Workspace(WorkspaceRequest {
             request_id: Some("019f0000-0000-7000-8000-00000000d521".parse()?),
             workspace_id: None,
@@ -304,7 +305,7 @@ async fn unavailable_rearm_journey(fixture: &Fixture, logs: &CapturedRearmLogs) 
         &mut client,
         &attempt,
         &mut original,
-        &caller,
+        &proof,
         RequestPayload::Mail(CentralMailRequest {
             request_id: "019f0000-0000-7000-8000-00000000d522".parse()?,
             operation: CentralMailOperation::SetWake {

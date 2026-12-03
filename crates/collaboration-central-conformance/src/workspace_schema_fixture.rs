@@ -69,6 +69,25 @@ pub fn registered_session_rows(
     workspace: &workspace_ids::WorkspaceId,
     now: workspace_model::Timestamp,
 ) -> [central_storage::GuardedStatement; 2] {
+    registered_session_rows_with_hash(
+        actor,
+        address,
+        enrollment,
+        workspace,
+        now,
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    )
+}
+
+#[cfg(feature = "session-link-test-support")]
+pub fn registered_session_rows_with_hash(
+    actor: &workspace_ids::CentralSessionId,
+    address: &workspace_ids::SessionRef,
+    enrollment: &fleet_identity_protocol::EnrollmentId,
+    workspace: &workspace_ids::WorkspaceId,
+    now: workspace_model::Timestamp,
+    hash: &str,
+) -> [central_storage::GuardedStatement; 2] {
     use central_storage::{GuardedStatement, RowExpectation, SqlValue, Statement};
     let text = |value: &str| SqlValue::Text(value.to_owned());
     let at = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -82,19 +101,66 @@ pub fn registered_session_rows(
             vec![text(actor.as_str()), text(&at), text(&at)],
         ),
         add(
-            "INSERT INTO actor_machine_sessions(central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?,?,?,?,?,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','confirmed','active',?,?,?)",
+            "INSERT INTO actor_machine_sessions(central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?,?,?,?,?,'codex','ordinary','operator',?,'confirmed','active',?,?,?)",
             vec![
                 text(actor.as_str()),
                 text(address.machine_id.as_str()),
                 text(enrollment.as_str()),
                 text(address.session_id.as_str()),
                 text(workspace.as_str()),
+                text(hash),
                 text(&at),
                 text(&at),
                 text(&at),
             ],
         ),
     ]
+}
+
+/// Derive an isolated fixture proof and stored hash from its freshly minted ID.
+#[cfg(feature = "session-link-test-support")]
+pub fn fixture_session_binding(
+    central_session_id: workspace_ids::CentralSessionId,
+) -> (central_link_protocol::SessionRequestProof, String) {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::{Digest, Sha256};
+    let entropy: [u8; 32] = Sha256::digest(central_session_id.as_str().as_bytes()).into();
+    let hash = URL_SAFE_NO_PAD.encode(Sha256::digest(entropy));
+    let proof = central_link_protocol::SessionRequestProof {
+        central_session_id,
+        secret: fleet_identity_protocol::SessionSecret::from_bytes(&entropy),
+    };
+    (proof, hash)
+}
+
+#[cfg(feature = "session-link-test-support")]
+pub fn fixture_person_actor(
+    actor: &workspace_ids::ActorIdentityId,
+    person: &workspace_ids::PersonId,
+    now: workspace_model::Timestamp,
+) -> central_storage::StatementBatch {
+    use central_storage::{
+        AlarmUpdate, GuardedStatement, RowExpectation, SqlValue, Statement, StatementBatch,
+    };
+    let text = |value: &str| SqlValue::Text(value.to_owned());
+    let at = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let statements = [
+        (
+            "INSERT INTO actor_identities(actor_id,actor_kind,created_at,updated_at) VALUES (?,'person',?,?)",
+            vec![text(actor.as_str()), text(&at), text(&at)],
+        ),
+        (
+            "INSERT INTO actor_persons(actor_id,person_id,created_at,updated_at) VALUES (?,?,?,?)",
+            vec![text(actor.as_str()), text(person.as_str()), text(&at), text(&at)],
+        ),
+    ].into_iter().map(|(sql,args)| GuardedStatement {
+        statement: Statement {sql,args},
+        expect: RowExpectation::Exactly(1),
+    }).collect();
+    StatementBatch {
+        statements,
+        alarm: AlarmUpdate::Unchanged,
+    }
 }
 
 pub const ORGANIZATION_TABLES: &[&str] = &[

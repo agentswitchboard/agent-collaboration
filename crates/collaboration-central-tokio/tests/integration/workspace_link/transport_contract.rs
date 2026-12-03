@@ -1,7 +1,8 @@
 //! Real links retain each connection's grant, correlate concurrent calls and replay writes.
 use super::fixture::{Fixture, INSTALLATION, receive, send, start_fixture};
 use super::link_support::{
-    caller, connect_client, correlation, create_workspace, created_workspace, workspace_reply,
+    caller, connect_client, correlation, create_workspace, created_workspace, proved_request,
+    register_fixture_caller, workspace_reply,
 };
 use central_link_protocol::{
     CorrelationId, DataFrame, LinkFrame, ReplyPayload, RequestPayload, RequestScope,
@@ -12,6 +13,7 @@ use central_storage::{
     StatementBatch,
 };
 use collaboration_central_conformance::fixture_link_reader::read_fixture_frame;
+use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
 use collaboration_central_conformance::{ConformanceResult as Result, signin_fixtures as signed};
 use collaboration_central_tokio::ObjectStorage;
 use reqwest_websocket::{CloseCode, Message};
@@ -37,13 +39,16 @@ fn workspace_store(fixture: &Fixture, workspace: &WorkspaceId) -> ObjectStorage 
 async fn two_in_flight_requests_keep_distinct_correlations_and_payloads() -> Result<()> {
     let fixture = start_fixture().await?;
     let (mut client, attempt, mut socket, _) = connect_client(&fixture, &fixture.token).await?;
-    let first = client.begin_request(
-        caller()?,
+    let proof = register_fixture_caller(&fixture, &mut socket).await?;
+    let first = proved_request(
+        &mut client,
         create_workspace("019f0000-0000-7000-8000-00000000d201", "First outstanding")?,
+        &proof,
     )?;
-    let second = client.begin_request(
-        caller()?,
+    let second = proved_request(
+        &mut client,
         create_workspace("019f0000-0000-7000-8000-00000000d202", "Second outstanding")?,
+        &proof,
     )?;
     let first_id = correlation(&first)?;
     let second_id = correlation(&second)?;
@@ -76,8 +81,8 @@ async fn two_in_flight_requests_keep_distinct_correlations_and_payloads() -> Res
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT name FROM directory_workspaces ORDER BY name",
-            args: vec![],
+            sql: "SELECT name FROM directory_workspaces WHERE workspace_id<>? ORDER BY name",
+            args: vec![SqlValue::Text(SESSION_WORKSPACE.into())],
         })
         .await?;
     assert_eq!(
@@ -102,12 +107,14 @@ async fn lost_reply_after_commit_replays_one_durable_write_on_a_new_correlation(
     // Arrange: create a real workspace and establish its explicit allowance precondition.
     let fixture = start_fixture().await?;
     let (mut client, attempt, mut socket, _) = connect_client(&fixture, &fixture.token).await?;
-    let create = client.begin_request(
-        caller()?,
+    let proof = register_fixture_caller(&fixture, &mut socket).await?;
+    let create = proved_request(
+        &mut client,
         create_workspace(
             "019f0000-0000-7000-8000-00000000d301",
             "Replay owning store",
         )?,
+        &proof,
     )?;
     send(&mut socket, &create).await?;
     let (_, reply) = workspace_reply(&mut client, &attempt, &mut socket).await?;
@@ -124,13 +131,14 @@ async fn lost_reply_after_commit_replays_one_durable_write_on_a_new_correlation(
                 statement: Statement {
                     sql: collaboration_central_conformance::REPLACE_FIXTURE_ALLOWANCES_SQL,
                     args: vec![
-                        SqlValue::Text(serde_json::to_string(&vec![
-                            workspace.workspace_id.clone(),
+                        SqlValue::Text(serde_json::to_string(&[
+                            workspace.workspace_id.as_str(),
+                            SESSION_WORKSPACE,
                         ])?),
                         SqlValue::Text(INSTALLATION.into()),
                     ],
                 },
-                expect: RowExpectation::Exactly(1),
+                expect: RowExpectation::Exactly(2),
             }],
             alarm: AlarmUpdate::Unchanged,
         })
@@ -146,7 +154,7 @@ async fn lost_reply_after_commit_replays_one_durable_write_on_a_new_correlation(
     runtime.runtime().lose_reply_after_apply(write_id.parse()?);
 
     // Act: the response is unknown only after the actual workspace batch committed.
-    let write = client.begin_request(caller()?, payload.clone())?;
+    let write = proved_request(&mut client, payload.clone(), &proof)?;
     send(&mut socket, &write).await?;
     let (first_id, first_reply) = workspace_reply(&mut client, &attempt, &mut socket).await?;
     assert_eq!(first_id, correlation(&write)?);
@@ -190,7 +198,7 @@ async fn lost_reply_after_commit_replays_one_durable_write_on_a_new_correlation(
     );
 
     // Assert: a new transport correlation with the same durable id replays that exact answer.
-    let retry = client.begin_request(caller()?, payload)?;
+    let retry = proved_request(&mut client, payload, &proof)?;
     assert_ne!(correlation(&retry)?, first_id);
     send(&mut socket, &retry).await?;
     let (retry_id, replay) = workspace_reply(&mut client, &attempt, &mut socket).await?;
@@ -223,7 +231,7 @@ async fn lost_reply_after_commit_replays_one_durable_write_on_a_new_correlation(
     send(
         &mut socket,
         &LinkFrame::Data(DataFrame::RequestStatus {
-            session_proof: None,
+            session_proof: Some(proof.clone()),
             correlation_id: status_correlation.clone(),
             caller: caller()?,
             query: query.clone(),
@@ -260,7 +268,7 @@ async fn lost_reply_after_commit_replays_one_durable_write_on_a_new_correlation(
         send(
             &mut socket,
             &LinkFrame::Data(DataFrame::RequestStatus {
-                session_proof: None,
+                session_proof: Some(proof.clone()),
                 correlation_id: correlation_id.clone(),
                 caller: caller()?,
                 query: query.clone(),
@@ -303,7 +311,7 @@ async fn lost_reply_after_commit_replays_one_durable_write_on_a_new_correlation(
     send(
         &mut socket,
         &LinkFrame::Data(DataFrame::RequestStatus {
-            session_proof: None,
+            session_proof: Some(proof),
             correlation_id: "019f0000-0000-7000-8000-00000000d304".parse()?,
             caller: caller()?,
             query,
