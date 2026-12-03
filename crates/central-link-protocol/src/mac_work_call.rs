@@ -197,7 +197,8 @@ impl MacReplyExpectation {
             | CentralCall::DecidePersonApproval(_)
             | CentralCall::RevokeOrganizationMachineEnrollment(_)
             | CentralCall::ListOrganizationMachines(_)
-            | CentralCall::SetMachineWorkspaceAllowance(_) => {
+            | CentralCall::SetMachineWorkspaceAllowance(_)
+            | CentralCall::WorkspaceCollaboration(_) => {
                 return Err(NonMacWorkCall::Person);
             }
         };

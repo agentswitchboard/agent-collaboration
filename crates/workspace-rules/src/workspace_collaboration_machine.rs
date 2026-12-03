@@ -8,7 +8,7 @@ use state_machine_core::{
 use workspace_model::workspace_collaboration_wire::{
     CanonicalWorkspacePair, CollaborationCaller, CollaborationSide, CollaborationViewSeed,
     WorkspaceCollaborationRefusal, WorkspaceCollaborationState, WorkspaceCollaborationView,
-    WorkspacePairError,
+    WorkspaceCollaborationViewError, WorkspacePairError,
 };
 use workspace_model::{PersonId, Timestamp, WorkspaceCollaborationId, WorkspaceId};
 
@@ -195,6 +195,67 @@ impl WorkspaceCollaborationRecord {
     }
 }
 
+impl TryFrom<WorkspaceCollaborationView> for WorkspaceCollaborationRecord {
+    type Error = WorkspaceCollaborationViewError;
+
+    fn try_from(view: WorkspaceCollaborationView) -> Result<Self, Self::Error> {
+        let pair = CanonicalWorkspacePair::from_ordered(
+            view.workspace_a_id().clone(),
+            view.workspace_b_id().clone(),
+        )?;
+        let proposed_by_side = pair
+            .side_of(view.proposed_by_workspace_id())
+            .ok_or(WorkspaceCollaborationViewError::ProposerNotInPair)?;
+        let accepted = match (
+            view.accepted_by_workspace_id(),
+            view.accepted_by_person_id(),
+            view.accepted_at(),
+        ) {
+            (Some(ws), Some(person), Some(at)) => Some(CollaborationAcceptance {
+                accepted_by_workspace_id: ws.clone(),
+                accepted_by_person_id: person.clone(),
+                accepted_at: at,
+            }),
+            (None, None, None) => None,
+            _ => return Err(WorkspaceCollaborationViewError::IncompleteAcceptanceMetadata),
+        };
+        let phase = match view.state() {
+            WorkspaceCollaborationState::Proposed => WorkspaceCollaborationPhase::Proposed,
+            WorkspaceCollaborationState::Active => {
+                let acceptance =
+                    accepted.ok_or(WorkspaceCollaborationViewError::ActiveRequiresAcceptance)?;
+                WorkspaceCollaborationPhase::Active {
+                    accepted_by_workspace_id: acceptance.accepted_by_workspace_id,
+                    accepted_by_person_id: acceptance.accepted_by_person_id,
+                    accepted_at: acceptance.accepted_at,
+                }
+            }
+            WorkspaceCollaborationState::Revoked => match (
+                view.revoked_by_workspace_id(),
+                view.revoked_by_person_id(),
+                view.revoked_at(),
+            ) {
+                (Some(ws), Some(person), Some(at)) => WorkspaceCollaborationPhase::Revoked {
+                    accepted,
+                    revoked_by_workspace_id: ws.clone(),
+                    revoked_by_person_id: person.clone(),
+                    revoked_at: at,
+                },
+                _ => return Err(WorkspaceCollaborationViewError::RevokedRequiresRevocation),
+            },
+        };
+        Ok(Self {
+            collaboration_id: view.collaboration_id().clone(),
+            pair,
+            proposed_by_side,
+            proposed_by_person_id: view.proposed_by_person_id().clone(),
+            created_at: view.created_at(),
+            updated_at: view.updated_at(),
+            phase,
+        })
+    }
+}
+
 impl StateTag for WorkspaceCollaborationRecord {
     fn state_tag(&self) -> &'static str {
         self.state().as_str()
@@ -298,6 +359,30 @@ impl From<WorkspaceCollaborationTransitionRefusal> for WorkspaceCollaborationRef
 
 /// Pure `state-machine-core` governance machine for bilateral workspace collaboration.
 pub struct WorkspaceCollaborationMachine;
+
+impl WorkspaceCollaborationMachine {
+    /// Apply one governance event via `<Self as StateMachine>::transition`.
+    pub fn apply(
+        state: &WorkspaceCollaborationRecord,
+        event: WorkspaceCollaborationEvent,
+    ) -> Result<
+        (
+            WorkspaceCollaborationRecord,
+            Vec<WorkspaceCollaborationEffect>,
+        ),
+        WorkspaceCollaborationTransitionRefusal,
+    > {
+        match <Self as StateMachine>::transition(state, event) {
+            Ok(outcome) => Ok(outcome),
+            Err(TransitionError::Domain(refusal)) => Err(refusal),
+            Err(TransitionError::NotAllowed { .. } | TransitionError::Stale) => Err(
+                WorkspaceCollaborationTransitionRefusal::CollaborationAlreadyRevoked {
+                    collaboration_id: state.collaboration_id.clone(),
+                },
+            ),
+        }
+    }
+}
 
 impl StateMachine for WorkspaceCollaborationMachine {
     type State = WorkspaceCollaborationRecord;

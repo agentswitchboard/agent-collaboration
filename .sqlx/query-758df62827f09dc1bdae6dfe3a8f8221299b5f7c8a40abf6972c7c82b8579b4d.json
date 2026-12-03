@@ -1,0 +1,242 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT st.host_workspace_id, st.thread_id, st.invited_workspace_id,\n       st.collaboration_id, st.invited_by_person_id, st.invited_at,\n       c.workspace_a_id, c.workspace_b_id, c.state,\n       c.proposed_by_workspace_id, c.proposed_by_person_id,\n       c.accepted_by_workspace_id, c.accepted_by_person_id, c.accepted_at,\n       c.revoked_by_workspace_id, c.revoked_by_person_id, c.revoked_at,\n       c.created_at, c.updated_at\nFROM workspace_shared_threads st\nJOIN workspace_collaborations c\n  ON c.collaboration_id = st.collaboration_id\nWHERE st.host_workspace_id = ?1\n  AND (?2 IS NULL OR st.invited_workspace_id = ?2)\nORDER BY st.thread_id ASC, st.host_workspace_id ASC, st.invited_workspace_id ASC\nLIMIT ?3\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "host_workspace_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_shared_threads",
+            "name": "host_workspace_id"
+          }
+        }
+      },
+      {
+        "name": "thread_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_shared_threads",
+            "name": "thread_id"
+          }
+        }
+      },
+      {
+        "name": "invited_workspace_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_shared_threads",
+            "name": "invited_workspace_id"
+          }
+        }
+      },
+      {
+        "name": "collaboration_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_shared_threads",
+            "name": "collaboration_id"
+          }
+        }
+      },
+      {
+        "name": "invited_by_person_id",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_shared_threads",
+            "name": "invited_by_person_id"
+          }
+        }
+      },
+      {
+        "name": "invited_at",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_shared_threads",
+            "name": "invited_at"
+          }
+        }
+      },
+      {
+        "name": "workspace_a_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "workspace_a_id"
+          }
+        }
+      },
+      {
+        "name": "workspace_b_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "workspace_b_id"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "proposed_by_workspace_id",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "proposed_by_workspace_id"
+          }
+        }
+      },
+      {
+        "name": "proposed_by_person_id",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "proposed_by_person_id"
+          }
+        }
+      },
+      {
+        "name": "accepted_by_workspace_id",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "accepted_by_workspace_id"
+          }
+        }
+      },
+      {
+        "name": "accepted_by_person_id",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "accepted_by_person_id"
+          }
+        }
+      },
+      {
+        "name": "accepted_at",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "accepted_at"
+          }
+        }
+      },
+      {
+        "name": "revoked_by_workspace_id",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "revoked_by_workspace_id"
+          }
+        }
+      },
+      {
+        "name": "revoked_by_person_id",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "revoked_by_person_id"
+          }
+        }
+      },
+      {
+        "name": "revoked_at",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "revoked_at"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 17,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 18,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_collaborations",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "758df62827f09dc1bdae6dfe3a8f8221299b5f7c8a40abf6972c7c82b8579b4d"
+}

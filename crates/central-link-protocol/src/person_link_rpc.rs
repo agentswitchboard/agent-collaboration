@@ -327,6 +327,22 @@ impl Rpc for DecidePersonApprovalRpc {
     type Reply = approval_request_protocol::ApprovalDecideReply;
 }
 
+pub use workspace_model::workspace_collaboration_wire::{
+    CollaborationPageLimit, SharedThreadCursor, SharedThreadInvitationView,
+    WorkspaceCollaborationAnswer, WorkspaceCollaborationOperation, WorkspaceCollaborationRefusal,
+    WorkspaceCollaborationResult, WorkspaceCollaborationState, WorkspaceCollaborationView,
+};
+
+pub struct WorkspaceCollaborationRpc;
+
+impl IndependentReplyRpc for WorkspaceCollaborationRpc {}
+
+impl Rpc for WorkspaceCollaborationRpc {
+    type Target = OrganizationId;
+    type Request = WorkspaceCollaborationOperation;
+    type Reply = Box<WorkspaceCollaborationResult>;
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DecidePersonApproval {

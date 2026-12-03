@@ -83,6 +83,17 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         else {
             return Err(corrupt("direct send operation"));
         };
+        if !crate::workspace_collaboration_checkpoints::admit_direct_send_held(
+            self.execution.statement_host(),
+            &identity,
+            &to,
+        )
+        .await?
+        {
+            return Ok(Reply::Refused(Refusal::Workspace(
+                workspace_model::RefusalReason::WorkspaceNotAllowed,
+            )));
+        }
         let caller = match existing_actor {
             Some(actor) => actor,
             None => self.access().resolve_identity(&identity).await?,

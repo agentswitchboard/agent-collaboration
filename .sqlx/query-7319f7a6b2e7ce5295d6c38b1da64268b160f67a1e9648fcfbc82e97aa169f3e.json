@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM workspace_shared_threads\nWHERE host_workspace_id = ?1 AND thread_id = ?2 AND invited_workspace_id = ?3\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "7319f7a6b2e7ce5295d6c38b1da64268b160f67a1e9648fcfbc82e97aa169f3e"
+}

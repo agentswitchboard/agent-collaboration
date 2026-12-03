@@ -78,3 +78,65 @@ fn machine_revocation_wire_names_each_answer_and_refuses_unknown_fields() {
     let extra = json!({"operationId":CORRELATION,"enrollmentId":WORKSPACE,"actor":ORGANIZATION});
     assert!(serde_json::from_value::<RevokeOrganizationMachineEnrollment>(extra).is_err());
 }
+
+#[test]
+fn workspace_collaboration_codec_round_trips_and_rejects_positional_body() {
+    use crate::{
+        CentralCallReply, CentralLinkRpc, DataFrame, LinkFrame, TypedCallResult, encode_text,
+    };
+    use fleet_rpc::Envelope;
+    use workspace_model::workspace_collaboration_wire::{
+        CanonicalWorkspacePair, CollaborationSide, CollaborationViewSeed,
+        WorkspaceCollaborationAnswer, WorkspaceCollaborationResult, WorkspaceCollaborationView,
+    };
+
+    assert_named_body(
+        "workspaceCollaboration",
+        json!({
+            "kind": "propose",
+            "requestId": CORRELATION,
+            "proposingWorkspaceId": ORGANIZATION,
+            "peerWorkspaceId": WORKSPACE
+        }),
+        json!(["propose", CORRELATION, ORGANIZATION, WORKSPACE]),
+    );
+
+    let pair =
+        CanonicalWorkspacePair::new(ORGANIZATION.parse().unwrap(), WORKSPACE.parse().unwrap())
+            .unwrap();
+    let ts: workspace_model::Timestamp = "2026-12-03T10:00:00Z".parse().unwrap();
+    let view = WorkspaceCollaborationView::proposed(CollaborationViewSeed {
+        collaboration_id: CORRELATION.parse().unwrap(),
+        pair,
+        proposed_by_side: CollaborationSide::SideA,
+        proposed_by_person_id: ORGANIZATION.parse().unwrap(),
+        created_at: ts,
+        updated_at: ts,
+    });
+    let frame = LinkFrame::Data(DataFrame::CentralCallReply {
+        correlation_id: CORRELATION.parse().unwrap(),
+        result: Box::new(TypedCallResult::Answered {
+            reply: super::WorkspaceCollaborationRpc::reply(Envelope {
+                target: ORGANIZATION.to_owned().try_into().unwrap(),
+                body: Box::new(WorkspaceCollaborationResult::Done {
+                    answer: WorkspaceCollaborationAnswer::Proposed {
+                        request_id: CORRELATION.parse().unwrap(),
+                        collaboration: Box::new(view),
+                    },
+                }),
+            }),
+        }),
+    });
+    let encoded = encode_text(&frame, FrameDirection::ToRouter).unwrap();
+    let decoded = decode_text(&encoded, FrameDirection::ToRouter).unwrap();
+    assert_eq!(decoded, frame);
+    let LinkFrame::Data(DataFrame::CentralCallReply { result, .. }) = decoded else {
+        panic!("expected reply");
+    };
+    let TypedCallResult::Answered {
+        reply: CentralCallReply::WorkspaceCollaboration(_),
+    } = *result
+    else {
+        panic!("expected workspace collaboration reply");
+    };
+}

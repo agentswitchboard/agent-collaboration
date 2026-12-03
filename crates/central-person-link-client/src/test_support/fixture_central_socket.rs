@@ -153,6 +153,8 @@ async fn relay(
                         correlation: correlation_id.clone(),
                         request: request.body.clone(),
                     });
+                } else if let CentralCall::WorkspaceCollaboration(request) = &*request {
+                    assert_eq!(request.target.as_str(), signin.person.organization);
                 } else {
                     return;
                 }

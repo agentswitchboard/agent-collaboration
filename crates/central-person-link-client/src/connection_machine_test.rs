@@ -9,7 +9,9 @@ use central_link_protocol::{
         CreateOrganizationWorkspaceResult, CreateOrganizationWorkspaceRpc, MachineAllowanceState,
         OrganizationMachinePage, OrganizationMachineStateFilter, OrganizationWorkspacePage,
         PersonMachinePageLimit, PersonWorkspacePageLimit, SetMachineWorkspaceAllowanceRefusal,
-        SetMachineWorkspaceAllowanceResult, WorkspaceCreateDescription, WorkspaceCreateName,
+        SetMachineWorkspaceAllowanceResult, WorkspaceCollaborationOperation,
+        WorkspaceCollaborationResult, WorkspaceCollaborationRpc, WorkspaceCreateDescription,
+        WorkspaceCreateName,
     },
 };
 use hegel::generators as gs;
@@ -41,7 +43,7 @@ fn correlation(serial: u16) -> CorrelationId {
         .unwrap()
 }
 
-fn person_calls() -> [PersonCall; 7] {
+fn person_calls() -> [PersonCall; 8] {
     let request_id: ApprovalRequestId = "019f0000-0000-7000-8000-00000000c813".parse().unwrap();
     [
         PersonCall::ListWorkspaces(ListOrganizationWorkspaces {
@@ -80,6 +82,12 @@ fn person_calls() -> [PersonCall; 7] {
             machine_id: "019f0000-0000-7000-8000-00000000c818".parse().unwrap(),
             workspace_id: "019f0000-0000-7000-8000-00000000c819".parse().unwrap(),
             state: MachineAllowanceState::Active,
+        }),
+        PersonCall::WorkspaceCollaboration(WorkspaceCollaborationOperation::List {
+            workspace_id: "019f0000-0000-7000-8000-00000000c819".parse().unwrap(),
+            state: None,
+            limit: Default::default(),
+            after_collaboration_id: None,
         }),
     ]
 }
@@ -136,6 +144,10 @@ fn reply(call: &PersonCall, serial: u16, target: OrganizationId) -> Event {
                 },
             })
         }
+        PersonCall::WorkspaceCollaboration(_) => WorkspaceCollaborationRpc::reply(Envelope {
+            target,
+            body: Box::new(WorkspaceCollaborationResult::Conflict {}),
+        }),
     };
     Event::Reply {
         correlation: correlation(serial),
@@ -289,6 +301,7 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         decide,
         machine_list,
         machine_allowance,
+        workspace_collaboration,
     ] = person_calls();
     let state = State::Connected(Some(CallAttempt {
         call: person_call(decide),
@@ -302,6 +315,7 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         approval_read,
         machine_list,
         machine_allowance,
+        workspace_collaboration,
     ] {
         let (next, effects) = Machine::transition(&state, reply(&call, 1, organization())).unwrap();
 

@@ -75,3 +75,32 @@ fn both_client_routes_carry_approval_and_admin_frames_on_every_frame() {
         }
     }
 }
+
+#[test]
+fn workspace_collaboration_call_dispatches_on_both_client_routes() {
+    use central_link_protocol::{
+        CentralLinkRpc, DataFrame, FrameDirection, LinkFrame, encode_text,
+        person_link_rpc::{WorkspaceCollaborationOperation, WorkspaceCollaborationRpc},
+    };
+    use fleet_rpc::Envelope;
+    let frame = LinkFrame::Data(DataFrame::CallCentral {
+        correlation_id: "019f0000-0000-7000-8000-00000000f010".parse().unwrap(),
+        request: Box::new(WorkspaceCollaborationRpc::request(Envelope {
+            target: ORGANIZATION.to_owned().try_into().unwrap(),
+            body: WorkspaceCollaborationOperation::Propose {
+                request_id: "019f0000-0000-7000-8000-00000000f011".parse().unwrap(),
+                proposing_workspace_id: "019f0000-0000-7000-8000-00000000f012".parse().unwrap(),
+                peer_workspace_id: "019f0000-0000-7000-8000-00000000f013".parse().unwrap(),
+            },
+        })),
+    });
+    let text = encode_text(&frame, FrameDirection::ToCentral).unwrap();
+    for client in [PersonClientType::Web, PersonClientType::Cli] {
+        let connection = attachment(client);
+        let dispatched = dispatch(&connection, &text);
+        assert!(
+            matches!(dispatched, PersonFrame::WorkspaceCollaboration { .. }),
+            "expected WorkspaceCollaboration frame for {client:?} on {text}"
+        );
+    }
+}
