@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT r.approval_request_id,\n       r.bot_id,\n       r.bot_session_id,\n       r.origin_kind,\n       r.workspace_id,\n       r.machine_id,\n       r.summary,\n       r.state,\n       r.created_at,\n       r.updated_at,\n       a.actor_kind AS bot_actor_kind,\n       b.workspace_id AS bot_workspace_id,\n       s.bot_session_id AS joined_session_id,\n       s.bot_id AS joined_session_bot_id,\n       s.workspace_id AS joined_session_workspace_id\nFROM switchboard_bot_approval_requests r\nJOIN actor_switchboard_bots b ON b.bot_id = r.bot_id\nJOIN actor_identities a ON a.actor_id = b.bot_id\nLEFT JOIN switchboard_bot_internal_sessions s ON s.bot_session_id = r.bot_session_id\nWHERE (?1 IS NULL OR r.bot_id = ?1)\n  AND (?2 IS NULL OR r.workspace_id = ?2)\n  AND (?3 IS NULL OR r.approval_request_id > ?3)\nORDER BY r.approval_request_id ASC\nLIMIT ?4\n",
+  "query": "SELECT r.approval_request_id,\n       r.bot_id,\n       r.bot_session_id,\n       r.origin_kind,\n       r.workspace_id,\n       r.machine_id,\n       r.summary,\n       r.state,\n       r.created_at,\n       r.updated_at,\n       a.actor_kind AS bot_actor_kind,\n       b.workspace_id AS bot_workspace_id,\n       s.bot_session_id AS joined_session_id,\n       s.bot_id AS joined_session_bot_id,\n       s.workspace_id AS joined_session_workspace_id\nFROM switchboard_bot_approval_requests r\nJOIN actor_switchboard_bots b ON b.bot_id = r.bot_id\nJOIN actor_identities a ON a.actor_id = b.bot_id\nLEFT JOIN switchboard_bot_internal_sessions s ON s.bot_session_id = r.bot_session_id\nWHERE (?1 IS NULL OR r.bot_id = ?1)\n  AND (?2 IS NULL OR r.workspace_id = ?2 OR b.workspace_id = ?2 OR s.workspace_id = ?2)\n  AND (?3 IS NULL OR r.approval_request_id > ?3)\nORDER BY r.approval_request_id ASC\nLIMIT ?4\n",
   "describe": {
     "columns": [
       {
@@ -190,5 +190,5 @@
       true
     ]
   },
-  "hash": "abe5b89ff7439a769844a2d58aad586e05481718b3b26ebb712f90bbf217ef81"
+  "hash": "96e0e1387f6eb24a958f0d99b20b97098b6120f62a39b16b190ae10df249f2f5"
 }

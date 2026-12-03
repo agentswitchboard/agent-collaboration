@@ -571,13 +571,6 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
         now_s + 1,
     )
     .await;
-    assert!(
-        !runtime
-            .admit_switchboard_bot_direct_send_to_session(&bot_bilat, &sess_peer)
-            .await
-            .unwrap(),
-        "CP1 must read live recipient machine workspace allowance (never hardcoded Active)"
-    );
     assert_eq!(
         send_from_bot(
             5232,
@@ -589,6 +582,13 @@ async fn switchboard_bot_obeys_home_and_bilateral_three_checkpoint_boundaries_wi
         CentralMailResult::Refused(CentralMailRefusal::Workspace(
             m::RefusalReason::WorkspaceNotAllowed
         ))
+    );
+    assert!(
+        !runtime
+            .admit_switchboard_bot_direct_send_to_session(&bot_bilat, &sess_peer)
+            .await
+            .unwrap(),
+        "CP1 must read live recipient machine workspace allowance (never hardcoded Active)"
     );
     let WelcomeDeliveryPage::Ready(after_withdraw) = runtime
         .windowed_welcome_page(&peer_attachment, None)

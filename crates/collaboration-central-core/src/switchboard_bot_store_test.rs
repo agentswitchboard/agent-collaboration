@@ -521,6 +521,20 @@ async fn live_sqlite_store_reads_fail_corrupt_on_invalid_filtered_state_and_cros
         ),
         "list_bot_approval_requests must reject approval whose workspace_id != owning bot workspace_id"
     );
+    assert!(
+        matches!(
+            list_bot_approval_requests(&store, None, Some(&ws1_id), None, 51).await,
+            Err(StoreFailure::Corrupt { .. })
+        ),
+        "list_bot_approval_requests filtered by owning bot home workspace must fail corrupt on mismatched approval workspace_id"
+    );
+    assert!(
+        matches!(
+            list_bot_approval_requests(&store, Some(&bot1_id), Some(&ws1_id), None, 51).await,
+            Err(StoreFailure::Corrupt { .. })
+        ),
+        "list_bot_approval_requests filtered by bot and home workspace must fail corrupt on mismatched approval workspace_id"
+    );
 
     // 3b. Approval for bot1 (ws1) pointing at foreign bot2's session sess2 -> Corrupt!
     {
