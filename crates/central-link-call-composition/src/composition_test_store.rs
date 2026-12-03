@@ -131,6 +131,7 @@ impl CompositionStore {
         TestLoan {
             transaction: self.pool.begin().await.unwrap(),
             organization: organization(),
+            alarm_marked: false,
         }
     }
 
@@ -248,6 +249,17 @@ impl TestLoan {
     pub(crate) async fn commit(self) {
         self.transaction.commit().await.unwrap();
     }
+
+    /// Whether an apply asked this loan's commit to publish the Engine alarm.
+    pub(crate) fn alarm_marked(&self) -> bool {
+        self.alarm_marked
+    }
+}
+
+impl crate::EngineAlarmMarking for TestLoan {
+    fn mark_engine_alarm_dirty(&mut self) {
+        self.alarm_marked = true;
+    }
 }
 
 impl Drop for CompositionStore {
@@ -281,6 +293,7 @@ impl CentralStore for CompositionStore {
 
 /// The organization's applying transaction on the test store.
 pub(crate) struct TestLoan {
+    alarm_marked: bool,
     transaction: sqlx::Transaction<'static, Sqlite>,
     organization: OrganizationId,
 }

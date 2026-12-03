@@ -31,7 +31,8 @@ pub use approval_delivery::{
 };
 pub use approval_transaction::{
     ApprovalAlarmPublication, ApprovalStatementLoan, ApprovalTransactionFailure,
-    ApprovalTransactionFuture, CommittedApprovalApply, OrganizationApprovalTransactions,
+    ApprovalTransactionFuture, CommittedApprovalApply, EngineAlarmMarking,
+    OrganizationApprovalTransactions,
 };
 #[cfg(feature = "test-support")]
 pub use approval_write_probe::{ApprovalWriteLoan, ApprovalWriteProbe, ProbedApprovalExecutor};

@@ -2,10 +2,11 @@
 //! Admit a session's S4a wake call by its secret in the organization loan, then run it as that
 //! session. The wire names no caller: the session the secret proves is the caller.
 //!
-//! A write commits with the Engine alarm recomputed over every due row, since the wake service
-//! changes its due rows through the loan's executor. A read or a first-fire wait leaves the
-//! alarm as it is; it still commits, since its first admission may confirm the session's
-//! secret (F9).
+//! An admitted write, a repeat included, marks the loan so its commit publishes the Engine
+//! alarm recomputed over every due row, since the wake service changes its due rows through the
+//! loan's executor. A refusal, a read or a first-fire wait never marks it, so it never
+//! publishes and no alarm failure can stand in for its answer. A read still commits, since its
+//! first admission may confirm the session's secret (F9).
 use std::sync::Arc;
 
 use central_engine_model::{Context, EngineTime};
@@ -31,7 +32,8 @@ use sqlx_core::{
 use workspace_ids::CentralSessionId;
 
 use crate::{
-    ApprovalAlarmPublication, ApprovalTransactionFuture, OrganizationApprovalTransactions,
+    ApprovalAlarmPublication, ApprovalTransactionFuture, EngineAlarmMarking,
+    OrganizationApprovalTransactions,
     approval_dispatch::{
         ApprovalApplyingIds, ApprovalDispatchFailure, ApprovalLinkApplication,
         report_approval_failure,
@@ -52,13 +54,11 @@ impl WakeLinkCall {
         }
     }
 
-    /// A write publishes the recomputed alarm with its commit; nothing else touches it.
-    fn alarm_publication(&self) -> ApprovalAlarmPublication {
+    /// Whether the call may change due rows once admitted.
+    fn is_write(&self) -> bool {
         match self {
-            Self::Command(call) if call.input.is_write() => {
-                ApprovalAlarmPublication::WithEveryCommit
-            }
-            Self::Command(_) | Self::Wait(_) => ApprovalAlarmPublication::AtDueBatchEnd,
+            Self::Command(call) => call.input.is_write(),
+            Self::Wait(_) => false,
         }
     }
 }
@@ -102,15 +102,17 @@ where
         Ok(call) => call,
         Err(reason) => return Ok(TypedCallResult::Refused { reason }.into()),
     };
-    let alarm = call.alarm_publication();
     let applying = machine.clone();
     let clock = application.clock.clone();
     let ids = application.ids.clone();
+    // Publishes only when an admitted write marked the loan (see `apply_wake_call`).
     let committed = application
         .transactions
-        .apply_approval(machine.organization_id().clone(), alarm, move |loan| {
-            apply_wake_call(loan, applying, call, clock, ids)
-        })
+        .apply_approval(
+            machine.organization_id().clone(),
+            ApprovalAlarmPublication::WithCommit,
+            move |loan| apply_wake_call(loan, applying, call, clock, ids),
+        )
         .await;
     match committed {
         Ok(committed) => match committed.output {
@@ -136,7 +138,7 @@ pub(crate) fn apply_wake_call<'loan, Transaction, Db>(
     ids: Arc<dyn IdSource>,
 ) -> ApprovalTransactionFuture<'loan, WakeApplied>
 where
-    Transaction: ApprovalStoreTransaction<Database = Db> + 'loan,
+    Transaction: ApprovalStoreTransaction<Database = Db> + EngineAlarmMarking + 'loan,
     Db: Database,
     Db::Arguments: IntoArguments<Db>,
     String: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
@@ -163,6 +165,11 @@ where
         };
         let session = admitted.address().clone();
         let organization = admitted.organization_id().clone();
+        // Admitted: only now may a write's commit publish the alarm. A failed apply rolls the
+        // whole transaction back, publication included.
+        if call.is_write() {
+            loan.mark_engine_alarm_dirty();
+        }
         let reply = match call {
             WakeLinkCall::Command(call) => {
                 let expected = WakeCommandRpc::reply_context(&call);
@@ -236,3 +243,7 @@ where
 #[cfg(test)]
 #[path = "wake_dispatch_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "wake_dispatch_page_test.rs"]
+mod page_tests;

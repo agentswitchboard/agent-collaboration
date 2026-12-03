@@ -16,6 +16,14 @@ use workspace_model::s4a_wake_wire::{
     WakeCommandReply, WakeOperation, WakeRequestSubject, WakeResult,
 };
 
+/// A listed page of wakes, with the reply frame around it (its correlation, the echoed request
+/// subject with its one session filter, and the typed-call wrapper), always fits one outbound
+/// frame, so a valid page is never swapped for a fault and never loses its continuation.
+const _: () = assert!(
+    workspace_model::s4a_wake_wire::MAX_WAKE_LIST_PAGE_BYTES + 64 * 1024
+        <= crate::LINK_MAX_EGRESS_TEXT_BYTES
+);
+
 /// One wake call from a session on the Mac: the session's central id, the secret it was
 /// issued, and what it asks. The secret is a presented credential, never printed.
 #[derive(Clone, Eq, PartialEq, Serialize, schemars::JsonSchema)]

@@ -127,6 +127,81 @@ fn delivery_pages_list_every_delivery_once_in_ascending_order(case: hegel::TestC
     });
 }
 
+/// A 4,096-byte session name made of control characters, which JSON writes six bytes each.
+fn widest_session(number: u16) -> workspace_ids::SessionRef {
+    let mut name = "\u{1}".repeat(4_090);
+    name.push_str(&format!("{number:06}"));
+    session(&name)
+}
+
+#[tokio::test]
+async fn a_page_of_wide_wakes_stops_at_its_byte_budget_and_continues_through_every_wake() {
+    // Arrange: fifty wakes whose creator and target names each take about 24 KiB of JSON, so
+    // fifty together are far more than one link frame.
+    let mut connection = store().await;
+    for number in 0..50 {
+        let mut wake = repeating("creator");
+        wake.definition.wake_id = wake_id(number);
+        wake.definition.creator = crate::s4a_wake_model::WakeCreator::Session {
+            session: widest_session(1_000 + number),
+        };
+        wake.definition.message.target = widest_session(number);
+        let mut tx = lent(&mut connection);
+        WakeRepository { tx: &mut tx }
+            .insert_wake(&WakeRecord {
+                wake,
+                latest_change_id: format!("019f0000-0000-7000-8000-0000000e{number:04x}")
+                    .parse()
+                    .unwrap(),
+                updated_at: "2026-12-02T10:00:00Z".parse().unwrap(),
+            })
+            .await
+            .unwrap();
+    }
+
+    // Act: follow the default-limit pages from the start.
+    let mut ids = Ids(0);
+    let (mut listed, mut pages) = (Vec::new(), Vec::new());
+    let mut after: Option<WakeId> = None;
+    loop {
+        let list = operation(json!({"kind": "list", "afterWakeId": after}));
+        let WakeAnswer::Listed {
+            wakes,
+            next_after_wake_id,
+            ..
+        } = answer(run(&mut connection, &mut ids, &owner(), list, at(1)).await)
+        else {
+            panic!("expected a page");
+        };
+        let bytes: usize = wakes
+            .iter()
+            .map(|wake| serde_json::to_vec(wake).unwrap().len() + 1)
+            .sum();
+        pages.push((wakes.len(), bytes));
+        listed.extend(wakes.into_iter().map(|wake| wake.wake_id));
+        match next_after_wake_id {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+
+    // Assert: the first page stops short of its limit at the byte budget, every page fits it,
+    // and the continuations list every wake once, in order, ending without a cursor.
+    let total: usize = pages.iter().map(|(_, bytes)| bytes).sum();
+    assert!(
+        total > 1024 * 1024,
+        "the wakes must outgrow one link frame: {total}"
+    );
+    assert!(pages[0].0 < 50, "{pages:?}");
+    assert!(
+        pages
+            .iter()
+            .all(|(_, bytes)| *bytes <= workspace_model::s4a_wake_wire::MAX_WAKE_LIST_PAGE_BYTES),
+        "{pages:?}"
+    );
+    assert_eq!(listed, (0..50).map(wake_id).collect::<Vec<_>>());
+}
+
 #[tokio::test]
 async fn a_session_lists_only_wakes_it_made_or_that_target_it_inside_its_filters() {
     let mut connection = store().await;

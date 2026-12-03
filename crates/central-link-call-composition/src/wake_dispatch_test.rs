@@ -66,6 +66,11 @@ impl Harness {
 
     /// One call on its own loan with the clock at `at_ms`, committed when it applied.
     async fn apply(&self, call: WakeLinkCall, at_ms: i64) -> WakeApplied {
+        self.apply_marked(call, at_ms).await.0
+    }
+
+    /// One call, and whether it asked its commit to publish the Engine alarm.
+    async fn apply_marked(&self, call: WakeLinkCall, at_ms: i64) -> (WakeApplied, bool) {
         let mut loan = self.store.loan().await;
         let applied = apply_wake_call(
             &mut loan,
@@ -75,10 +80,11 @@ impl Harness {
             self.ids.clone(),
         )
         .await;
+        let marked = loan.alarm_marked();
         match applied {
             Ok(applied) => {
                 loan.commit().await;
-                applied
+                (applied, marked)
             }
             Err(failure) => panic!("the wake call rolled back: {failure:?}"),
         }
@@ -238,6 +244,82 @@ async fn a_wake_call_whose_link_authority_lapsed_is_refused_as_lapsed_and_writes
         Some(LinkCallRefusal::AuthorityLapsed { .. })
     ));
     assert_eq!(harness.wakes_stored().await, 0);
+}
+
+#[tokio::test]
+async fn only_an_admitted_wake_write_asks_its_commit_to_publish_the_alarm() {
+    // Arrange
+    let harness = Harness::new().await;
+    let session = harness.session("agent-a", 1).await;
+    let target = harness.address(&session);
+    let forged = Session {
+        id: session.id.clone(),
+        secret: SessionSecret::from_bytes(&[99; 32]),
+        agent: session.agent,
+    };
+
+    // Act
+    let lapsed = harness
+        .apply_marked(command(&session, send(&target, 1)), ATTACHMENT_EXPIRES_MS)
+        .await;
+    let unproven = harness
+        .apply_marked(command(&forged, send(&target, 1)), CALLED_MS)
+        .await;
+    let sent = harness
+        .apply_marked(command(&session, send(&target, 1)), CALLED_MS)
+        .await;
+    let repeated = harness
+        .apply_marked(command(&session, send(&target, 1)), CALLED_MS)
+        .await;
+    let WakeApplied::Answered(reply) = &sent.0 else {
+        panic!("expected the send's reply, got {:?}", sent.0);
+    };
+    let CentralCallReply::WakeCommand(envelope) = reply.as_ref() else {
+        panic!("expected a wake command reply, got {reply:?}");
+    };
+    let WakeResult::Answered(WakeAnswer::Created { wake_id, .. }) = &envelope.body.result else {
+        panic!("expected a created wake, got {envelope:?}");
+    };
+    let wake = wake_id.to_string();
+    let mut reads = Vec::new();
+    for read in [
+        json!({"kind": "list"}),
+        json!({"kind": "show", "wakeId": wake}),
+    ] {
+        reads.push(
+            harness
+                .apply_marked(command(&session, read), CALLED_MS)
+                .await
+                .1,
+        );
+    }
+    let input = json!({"waitId": operation(9), "wakeId": wake});
+    reads.push(
+        harness
+            .apply_marked(wait(&session, input), CALLED_MS)
+            .await
+            .1,
+    );
+
+    // Assert: a refusal never publishes, so no alarm failure can stand in for it; an admitted
+    // write and its repeat do; reads and waits never do.
+    assert!(matches!(
+        lapsed,
+        (
+            WakeApplied::Refused(LinkCallRefusal::AuthorityLapsed { .. }),
+            false
+        )
+    ));
+    assert!(matches!(
+        unproven,
+        (
+            WakeApplied::Refused(LinkCallRefusal::SessionProofNotAccepted),
+            false
+        )
+    ));
+    assert!(sent.1 && repeated.1);
+    assert!(matches!(repeated.0, WakeApplied::Answered(_)));
+    assert_eq!(reads, [false, false, false]);
 }
 
 #[tokio::test]

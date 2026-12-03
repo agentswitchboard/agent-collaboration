@@ -36,6 +36,10 @@ const FIVE_MINUTES: i64 = 300;
 pub trait ArmedAlarmFixture: ApprovalLinkFixture {
     /// The armed alarm in Unix milliseconds, or `None` when none is armed.
     fn armed_alarm_millis(&self) -> impl Future<Output = Result<Option<i64>>>;
+
+    /// Clears the armed alarm, as a platform that lost it would: only a later publication arms
+    /// it again.
+    fn drop_armed_alarm(&self) -> impl Future<Output = Result<()>>;
 }
 
 /// The registered session the journey calls as.
@@ -81,14 +85,14 @@ impl Caller {
     }
 }
 
-pub async fn a_session_sets_its_wake_over_the_link_and_waits_until_it_fires(
+/// The journey's session, registered over `socket`, with the secret Central issued it.
+async fn registered_caller(
     fixture: &impl ArmedAlarmFixture,
-) -> Result<()> {
+    socket: &mut WebSocket,
+) -> Result<Caller> {
     let target = fixture.target()?;
-    let mut socket = fixture.connect_without_capabilities().await?;
-    let (session_id, secret) =
-        register_session(&mut socket, &target.organization_id, AGENT).await?;
-    let caller = Caller {
+    let (session_id, secret) = register_session(socket, &target.organization_id, AGENT).await?;
+    Ok(Caller {
         organization: target.organization_id,
         session_id,
         secret,
@@ -96,14 +100,20 @@ pub async fn a_session_sets_its_wake_over_the_link_and_waits_until_it_fires(
             machine_id: target.machine_id,
             session_id: AGENT.parse()?,
         },
-    };
+    })
+}
 
-    // A wrong secret proves nothing, and the link stays open.
+/// `operation` sent with a secret Central never issued: proves nothing.
+async fn expect_forged_refused(
+    caller: &Caller,
+    socket: &mut WebSocket,
+    operation: Value,
+) -> Result<()> {
     let forged = WakeSessionCall {
         secret: SessionSecret::from_bytes(&[0x5a; 32]),
-        ..caller.call(serde_json::from_value(json!({"kind": "list"}))?)
+        ..caller.call(serde_json::from_value(operation)?)
     };
-    let refused = call::<WakeCommandRpc>(&mut socket, &caller.organization, forged).await?;
+    let refused = call::<WakeCommandRpc>(socket, &caller.organization, forged).await?;
     if refused
         != (TypedCallResult::Refused {
             reason: LinkCallRefusal::SessionProofNotAccepted,
@@ -111,6 +121,77 @@ pub async fn a_session_sets_its_wake_over_the_link_and_waits_until_it_fires(
     {
         return Err(format!("a wrong secret was not refused: {refused:?}").into());
     }
+    Ok(())
+}
+
+/// A write sent with a wrong secret is answered as refused, and the link stays open, whatever
+/// `arm` set up on the host once the session registered (an alarm publication armed to fail).
+pub async fn a_refused_wake_write_keeps_its_refusal(
+    fixture: &impl ArmedAlarmFixture,
+    arm: impl AsyncFnOnce() -> Result<()>,
+) -> Result<()> {
+    let mut socket = fixture.connect_without_capabilities().await?;
+    let caller = registered_caller(fixture, &mut socket).await?;
+    let due = next_mark_outside_look_ahead(fixture.now_seconds());
+    arm().await?;
+    expect_forged_refused(&caller, &mut socket, send(&caller.address, due)?).await?;
+    heartbeat(&mut socket).await?;
+    socket.close(CloseCode::Normal, None).await?;
+    Ok(())
+}
+
+/// A refused write and every read or wait leave the host's alarm alone: with the alarm
+/// cleared while a wake is due, none of them arms it again, so no alarm failure can ever stand
+/// in for their answers. An admitted write, even a repeat, publishes it again.
+pub async fn refused_and_read_wake_calls_never_publish_the_alarm(
+    fixture: &impl ArmedAlarmFixture,
+) -> Result<()> {
+    let mut socket = fixture.connect_without_capabilities().await?;
+    let caller = registered_caller(fixture, &mut socket).await?;
+    let due = next_mark_outside_look_ahead(fixture.now_seconds());
+    let sent = send(&caller.address, due)?;
+    let WakeAnswer::Created { wake_id, .. } = caller.command(&mut socket, sent.clone()).await?
+    else {
+        return Err("expected a created wake".into());
+    };
+    fixture.drop_armed_alarm().await?;
+    let cleared = fixture.armed_alarm_millis().await?;
+    if cleared.is_some() {
+        return Err(format!("the fixture did not clear the alarm: {cleared:?}").into());
+    }
+
+    let forged_send = send_as(&caller.address, due, "019f0000-0000-7000-8000-00000000e5a9")?;
+    expect_forged_refused(&caller, &mut socket, forged_send).await?;
+    caller.command(&mut socket, json!({"kind": "list"})).await?;
+    let show = json!({"kind": "show", "wakeId": wake_id});
+    caller.command(&mut socket, show).await?;
+    caller.wait(&mut socket, &wake_id, None).await?;
+    let untouched = fixture.armed_alarm_millis().await?;
+    if untouched.is_some() {
+        return Err(format!("a refused or read call published the alarm: {untouched:?}").into());
+    }
+
+    let repeated = caller.command(&mut socket, sent).await?;
+    if !matches!(&repeated, WakeAnswer::Created { wake_id: again, .. } if again == &wake_id) {
+        return Err(format!("the repeated send did not return its receipt: {repeated:?}").into());
+    }
+    let armed = fixture.armed_alarm_millis().await?;
+    if armed != Some(due * 1000) {
+        return Err(format!("the admitted repeat armed {armed:?}, not the due time").into());
+    }
+    heartbeat(&mut socket).await?;
+    socket.close(CloseCode::Normal, None).await?;
+    Ok(())
+}
+
+pub async fn a_session_sets_its_wake_over_the_link_and_waits_until_it_fires(
+    fixture: &impl ArmedAlarmFixture,
+) -> Result<()> {
+    let mut socket = fixture.connect_without_capabilities().await?;
+    let caller = registered_caller(fixture, &mut socket).await?;
+
+    // A wrong secret proves nothing, and the link stays open.
+    expect_forged_refused(&caller, &mut socket, json!({"kind": "list"})).await?;
     heartbeat(&mut socket).await?;
 
     // The session's own send arms the host's alarm at the wake's due time.
@@ -217,8 +298,13 @@ fn next_mark_outside_look_ahead(now_seconds: i64) -> i64 {
 }
 
 fn send(target: &SessionRef, due: i64) -> Result<Value> {
+    send_as(target, due, "019f0000-0000-7000-8000-00000000e5a0")
+}
+
+/// A one-shot send to `target` at `due` under the operation id `operation_id`.
+fn send_as(target: &SessionRef, due: i64, operation_id: &str) -> Result<Value> {
     Ok(json!({
-        "kind": "send", "operationId": "019f0000-0000-7000-8000-00000000e5a0", "target": target,
+        "kind": "send", "operationId": operation_id, "target": target,
         "timing": {"kind": "at", "at": utc(due)?}, "expiry": {"kind": "none"},
         "text": WAKE_TEXT, "deliveryMode": "auto", "onExisting": "refuse",
     }))
