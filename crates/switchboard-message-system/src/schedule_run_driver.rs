@@ -31,7 +31,7 @@ use crate::schedule_attempt_book::{
 use crate::schedule_run_port::{ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunReporter};
 use crate::schedule_run_reporter::{
     ObservedOutcome, OutboundDelivery, PersistNotice, ReportKey, ReportTaskDone, Reporter,
-    deliver_for_key, persist_fallback_outcomes, persist_outcomes,
+    deliver_for_key, flush_fallback_entries, persist_outcomes,
 };
 
 const MAX_REPORT_TASKS: usize = 4 * MAX_RUNNING_ATTEMPTS;
@@ -123,6 +123,11 @@ async fn run_schedule_calls_with_reporter(
             Some(notice) = driver.persist_events_rx.recv() => {
                 driver.handle_persist_notice(notice, &make_reporter);
             }
+            Some(joined) = driver.fallback_flush_tasks.join_next(), if !driver.fallback_flush_tasks.is_empty() => {
+                if let Ok(flushed) = joined {
+                    driver.finish_fallback_flush(flushed);
+                }
+            }
             Some(joined) = driver.report_tasks.join_next(), if !driver.report_tasks.is_empty() => {
                 if let Ok(done) = joined {
                     let progressed = driver.finish_report_task(done, &make_reporter);
@@ -181,6 +186,8 @@ struct AttemptDriver {
     // at most one ordered delivery task active per (run_id, attempt).
     jobs: JoinSet<()>,
     persist_tasks: JoinSet<()>,
+    persist_stop: watch::Sender<bool>,
+    fallback_flush_tasks: JoinSet<Vec<(ReportKey, Vec<ScheduleRunOutcome>)>>,
     report_tasks: JoinSet<ReportTaskDone>,
     active_reports: HashSet<ReportKey>,
     pending_followup: HashSet<ReportKey>,
@@ -199,12 +206,15 @@ impl AttemptDriver {
         attempt_store: Arc<dyn ScheduleAttemptStorePort>,
     ) -> Self {
         let (persist_events_tx, persist_events_rx) = mpsc::unbounded_channel();
+        let (persist_stop, _) = watch::channel(false);
         Self {
             executor,
             clock,
             attempt_store,
             jobs: JoinSet::new(),
             persist_tasks: JoinSet::new(),
+            persist_stop,
+            fallback_flush_tasks: JoinSet::new(),
             report_tasks: JoinSet::new(),
             active_reports: HashSet::new(),
             pending_followup: HashSet::new(),
@@ -263,35 +273,45 @@ impl AttemptDriver {
         done.progressed
     }
 
-    async fn flush_fallback_to_store(&mut self) {
+    fn spawn_fallback_flush(&mut self) {
+        if !self.fallback_flush_tasks.is_empty() || self.fallback_outcomes.is_empty() {
+            return;
+        }
         let entries: Vec<(ReportKey, Vec<ScheduleRunOutcome>)> = self
             .fallback_outcomes
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        for (key, outcomes) in entries {
-            let persisted = persist_fallback_outcomes(
-                self.attempt_store.as_ref(),
-                self.clock.as_ref(),
-                &key,
-                &outcomes,
-            )
-            .await;
-            if !persisted.is_empty() {
-                if let Some(queue) = self.fallback_outcomes.get_mut(&key) {
-                    queue.retain(|outcome| !persisted.contains(outcome));
-                    if queue.is_empty() {
-                        self.fallback_outcomes.remove(&key);
-                    }
+        let store = self.attempt_store.clone();
+        let clock = self.clock.clone();
+        self.fallback_flush_tasks.spawn(async move {
+            flush_fallback_entries(store.as_ref(), clock.as_ref(), entries).await
+        });
+    }
+
+    fn finish_fallback_flush(&mut self, flushed: Vec<(ReportKey, Vec<ScheduleRunOutcome>)>) {
+        for (key, persisted) in flushed {
+            if let Some(queue) = self.fallback_outcomes.get_mut(&key) {
+                queue.retain(|outcome| !persisted.contains(outcome));
+                if queue.is_empty() {
+                    self.fallback_outcomes.remove(&key);
                 }
-                if self.active_reports.contains(&key) {
-                    self.pending_followup.insert(key);
-                }
+            }
+            if self.active_reports.contains(&key) {
+                self.pending_followup.insert(key);
             }
         }
     }
 
     async fn drain_and_flush_on_stop(&mut self) {
+        // Quiesce observers so their channels close, wake persist workers from retry backoff,
+        // and wait for every already-observed outcome before the final SQLite flush.
+        self.jobs.abort_all();
+        while self.jobs.join_next().await.is_some() {}
+        self.fallback_flush_tasks.abort_all();
+        while self.fallback_flush_tasks.join_next().await.is_some() {}
+        self.persist_stop.send_replace(true);
+        while self.persist_tasks.join_next().await.is_some() {}
         while let Ok(notice) = self.persist_events_rx.try_recv() {
             if let PersistNotice::Unpersisted { key, outcome } = notice {
                 let queue = self.fallback_outcomes.entry(key).or_default();
@@ -300,7 +320,14 @@ impl AttemptDriver {
                 }
             }
         }
-        self.flush_fallback_to_store().await;
+        let entries: Vec<(ReportKey, Vec<ScheduleRunOutcome>)> = self
+            .fallback_outcomes
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let flushed =
+            flush_fallback_entries(self.attempt_store.as_ref(), self.clock.as_ref(), entries).await;
+        self.finish_fallback_flush(flushed);
     }
 
     fn admit<'a>(
@@ -350,9 +377,9 @@ impl AttemptDriver {
         &mut self,
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) {
-        // Persist any queued fallback outcomes independently of wire ownership so recovered
-        // SQLite never stays volatile while an earlier acceptance call is still in-flight.
-        self.flush_fallback_to_store().await;
+        // Persist queued fallback outcomes in a background task independent of wire ownership
+        // and start intake so contended SQLite writes can never stall StartScheduleRun replies.
+        self.spawn_fallback_flush();
         let total_free = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
         if total_free == 0 {
             return;
@@ -470,6 +497,7 @@ impl AttemptDriver {
                 let persist_store = self.attempt_store.clone();
                 let persist_clock = self.clock.clone();
                 let notices = self.persist_events_tx.clone();
+                let persist_stop = self.persist_stop.subscribe();
                 self.persist_tasks.spawn(async move {
                     persist_outcomes(
                         persist_store.as_ref(),
@@ -477,6 +505,7 @@ impl AttemptDriver {
                         &start,
                         observed,
                         notices,
+                        persist_stop,
                     )
                     .await;
                 });

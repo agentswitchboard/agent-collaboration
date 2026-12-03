@@ -12,6 +12,9 @@ use tokio::sync::oneshot;
 #[path = "schedule_run_driver_resume_test.rs"]
 mod resume;
 
+#[path = "schedule_run_driver_shutdown_test.rs"]
+mod shutdown;
+
 const ORGANIZATION: &str = "019a0000-0000-7000-8000-000000000001";
 const MACHINE: &str = "019a0000-0000-7000-8000-000000000002";
 const OTHER_MACHINE: &str = "019a0000-0000-7000-8000-000000000003";

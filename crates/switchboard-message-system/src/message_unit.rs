@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, future::Future, path::PathBuf, sync::Arc};
+use std::{collections::BTreeSet, future::Future, path::PathBuf, sync::Arc, time::Duration};
 
 use crate::{
     CentralWorkPort, schedule_run_driver::run_schedule_calls,
@@ -258,29 +258,22 @@ impl MessageUnit {
             status: link_status,
             lane: driver_lane,
         });
-        let driver = OwnedLinkTask::new(
+        let driver = spawn_driver_task(
             driver_stop,
-            tokio::spawn(async move {
-                if let Some((executor, central, store)) = schedule_executor {
-                    let execution = run_schedule_calls(
-                        mac_calls,
-                        target,
-                        executor,
-                        central,
-                        clock,
-                        store,
-                        schedule_shutdown,
-                    );
-                    let mut link_run = std::pin::pin!(link_run);
-                    tokio::select! {
-                        () = &mut link_run => {}
-                        () = execution => link_run.await,
-                    }
-                } else {
-                    link_run.await;
-                }
-            }),
             move || driver_lease.seal_ending_reports(),
+            link_run,
+            schedule_executor.map(|(executor, central, store)| {
+                run_schedule_calls(
+                    mac_calls,
+                    target,
+                    executor,
+                    central,
+                    clock.clone(),
+                    store,
+                    schedule_shutdown,
+                )
+            }),
+            clock,
         );
         let (front, custody) = custody_task(custody, custody_events);
         Ok(Self {
@@ -293,3 +286,48 @@ impl MessageUnit {
         })
     }
 }
+
+const SCHEDULE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(2);
+
+fn spawn_driver_task(
+    stop: watch::Sender<bool>,
+    on_join: impl FnOnce() + Send + 'static,
+    link_run: impl Future<Output = ()> + Send + 'static,
+    execution: Option<impl Future<Output = ()> + Send + 'static>,
+    clock: Arc<dyn RuntimeClock>,
+) -> OwnedLinkTask {
+    OwnedLinkTask::new(
+        stop,
+        tokio::spawn(async move {
+            if let Some(execution) = execution {
+                run_link_and_schedule(link_run, execution, clock.as_ref()).await;
+            } else {
+                link_run.await;
+            }
+        }),
+        on_join,
+    )
+}
+
+async fn run_link_and_schedule(
+    link_run: impl Future<Output = ()>,
+    execution: impl Future<Output = ()>,
+    clock: &dyn RuntimeClock,
+) {
+    let mut link_run = std::pin::pin!(link_run);
+    let mut execution = std::pin::pin!(execution);
+    tokio::select! {
+        () = &mut link_run => {
+            let deadline = clock.monotonic_now().after(SCHEDULE_SHUTDOWN_BUDGET);
+            tokio::select! {
+                () = &mut execution => {}
+                () = clock.sleep_until(deadline) => {}
+            }
+        }
+        () = &mut execution => link_run.await,
+    }
+}
+
+#[cfg(test)]
+#[path = "message_unit_test.rs"]
+mod tests;

@@ -568,9 +568,16 @@ async fn fallback_completion_never_drops_or_overtakes_held_acceptance() {
     );
 
     // Step 3: Even WHILE TurnAccepted is STILL held in flight (active_reports owns key),
-    // a resume tick flushes TurnFinished to recovered SQLite independently of wire ownership!
+    // a resume tick spawns a background flush that persists TurnFinished to recovered SQLite!
     assert!(driver.active_reports.contains(&key));
     driver.resume_unacknowledged(&outage_rep).await;
+    let flushed = driver
+        .fallback_flush_tasks
+        .join_next()
+        .await
+        .unwrap()
+        .unwrap();
+    driver.finish_fallback_flush(flushed);
     assert!(
         !driver.fallback_outcomes.contains_key(&key),
         "TurnFinished must persist to recovered SQLite even while TurnAccepted is in flight"
@@ -750,6 +757,13 @@ async fn full_fallback_queue_shares_capacity_with_healthy_persisted_reports() {
         })
     };
     driver.resume_unacknowledged(&make_reporter).await;
+    let flushed = driver
+        .fallback_flush_tasks
+        .join_next()
+        .await
+        .unwrap()
+        .unwrap();
+    driver.finish_fallback_flush(flushed);
     assert_eq!(
         driver.fallback_outcomes.len(),
         MAX_REPORT_TASKS,

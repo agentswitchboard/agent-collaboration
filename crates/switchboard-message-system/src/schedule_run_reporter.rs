@@ -15,7 +15,7 @@ use futures_util::future::BoxFuture;
 use router_clock::RuntimeClock;
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt, Timestamp};
 use switchboard_machine_core_store::ScheduleOutcomeWrite;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::schedule_attempt_book::ScheduleAttemptStorePort;
 use crate::{CallEnding, CallNotReached, CentralWorkOutcome, CentralWorkPort};
@@ -50,6 +50,7 @@ pub(crate) async fn persist_outcomes(
     start: &StartScheduleRun,
     mut observed: mpsc::Receiver<ObservedOutcome>,
     notices: mpsc::UnboundedSender<PersistNotice>,
+    mut stop: watch::Receiver<bool>,
 ) {
     let key = (start.run_id.clone(), start.attempt);
     while let Some(report) = observed.recv().await {
@@ -63,12 +64,26 @@ pub(crate) async fn persist_outcomes(
                     recorded = Some(write);
                     break;
                 }
-                Err(_) if retry < PERSIST_RETRIES => {
-                    clock
-                        .sleep_until(clock.monotonic_now().after(PERSIST_BACKOFF))
-                        .await;
+                Err(_) if retry < PERSIST_RETRIES && !*stop.borrow() => {
+                    let next = clock.monotonic_now().after(PERSIST_BACKOFF);
+                    tokio::select! {
+                        biased;
+                        () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => {
+                            if let Ok(write) = store
+                                .record(&start.run_id, start.attempt, &report.outcome, report.utc)
+                                .await
+                            {
+                                recorded = Some(write);
+                            }
+                            break;
+                        }
+                        () = clock.sleep_until(next) => {}
+                    }
                 }
-                Err(_) => tracing::warn!("could not persist schedule outcome after retries"),
+                Err(_) => {
+                    tracing::warn!("could not persist schedule outcome after retries");
+                    break;
+                }
             }
         }
         match recorded {
@@ -84,6 +99,21 @@ pub(crate) async fn persist_outcomes(
             }
         }
     }
+}
+
+pub(crate) async fn flush_fallback_entries(
+    store: &dyn ScheduleAttemptStorePort,
+    clock: &dyn RuntimeClock,
+    entries: Vec<(ReportKey, Vec<ScheduleRunOutcome>)>,
+) -> Vec<(ReportKey, Vec<ScheduleRunOutcome>)> {
+    let mut flushed = Vec::new();
+    for (key, outcomes) in entries {
+        let persisted = persist_fallback_outcomes(store, clock, &key, &outcomes).await;
+        if !persisted.is_empty() {
+            flushed.push((key, persisted));
+        }
+    }
+    flushed
 }
 
 pub(crate) async fn persist_fallback_outcomes(
