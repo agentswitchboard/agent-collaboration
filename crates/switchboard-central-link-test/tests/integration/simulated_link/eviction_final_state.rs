@@ -96,6 +96,7 @@ pub(super) async fn finish_and_assert_canonical_state(
         link,
         calls,
         mut events,
+        write_reports,
         receipt_outcomes,
         custody_group,
         ..
@@ -103,6 +104,10 @@ pub(super) async fn finish_and_assert_canonical_state(
     custody_group.request_stop();
     custody_group.join().await.unwrap();
     drop(calls);
+    assert!(
+        write_reports.is_empty(),
+        "a checked write report was never consumed"
+    );
     let mut unconsumed: Vec<_> = receipt_outcomes.into_iter().collect();
     loop {
         match events.try_recv() {

@@ -273,10 +273,6 @@ async fn the_private_entry_judges_path_and_method_before_reading_a_body() {
     f.close().await;
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "Missing socket data cannot prove an early HTTP response."
-)]
 async fn oversized_request_status(method: &str, url: &reqwest::Url, upload_bytes: usize) -> u16 {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpStream;
