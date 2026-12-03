@@ -40,7 +40,40 @@ fn checkpoint_1_direct_send_enqueue_checks_allowances_and_bilateral_independentl
     }
 
     // Cross-workspace admitted ONLY when both allowances AND bilateral collaboration are active.
-    for status in ALL_BILATERAL {
+    for (status, expected) in [
+        (
+            BilateralCollaborationStatus::Absent,
+            DirectSendEnqueueDecision::Refused(
+                DirectSendEnqueueRefusal::BilateralCollaborationInactive {
+                    state: BilateralCollaborationStatus::Absent,
+                },
+            ),
+        ),
+        (
+            BilateralCollaborationStatus::State(WorkspaceCollaborationState::Proposed),
+            DirectSendEnqueueDecision::Refused(
+                DirectSendEnqueueRefusal::BilateralCollaborationInactive {
+                    state: BilateralCollaborationStatus::State(
+                        WorkspaceCollaborationState::Proposed,
+                    ),
+                },
+            ),
+        ),
+        (
+            BilateralCollaborationStatus::State(WorkspaceCollaborationState::Active),
+            DirectSendEnqueueDecision::Admitted,
+        ),
+        (
+            BilateralCollaborationStatus::State(WorkspaceCollaborationState::Revoked),
+            DirectSendEnqueueDecision::Refused(
+                DirectSendEnqueueRefusal::BilateralCollaborationInactive {
+                    state: BilateralCollaborationStatus::State(
+                        WorkspaceCollaborationState::Revoked,
+                    ),
+                },
+            ),
+        ),
+    ] {
         let decision = admit_direct_send_enqueue(&DirectSendEnqueueCheck {
             sender_workspace_id: ws_a.clone(),
             sender_allowance: MachineWorkspaceAllowance::Active,
@@ -48,16 +81,7 @@ fn checkpoint_1_direct_send_enqueue_checks_allowances_and_bilateral_independentl
             recipient_allowance: MachineWorkspaceAllowance::Active,
             bilateral_state: status,
         });
-        if status.is_active() {
-            assert_eq!(decision, DirectSendEnqueueDecision::Admitted);
-        } else {
-            assert_eq!(
-                decision,
-                DirectSendEnqueueDecision::Refused(
-                    DirectSendEnqueueRefusal::BilateralCollaborationInactive { state: status }
-                )
-            );
-        }
+        assert_eq!(decision, expected);
     }
 
     // Withdrawing sender or recipient allowance refuses EVEN while bilateral collaboration is Active.
@@ -157,7 +181,40 @@ fn checkpoint_2_workspace_drain_enforces_private_by_default_and_dual_predicates(
     );
 
     // Invited thread across workspaces requires BOTH active allowance AND active bilateral collaboration.
-    for status in ALL_BILATERAL {
+    for (status, expected) in [
+        (
+            BilateralCollaborationStatus::Absent,
+            WorkspaceDrainNoticeDecision::Skip(
+                WorkspaceDrainNoticeSkip::BilateralCollaborationInactive {
+                    state: BilateralCollaborationStatus::Absent,
+                },
+            ),
+        ),
+        (
+            BilateralCollaborationStatus::State(WorkspaceCollaborationState::Proposed),
+            WorkspaceDrainNoticeDecision::Skip(
+                WorkspaceDrainNoticeSkip::BilateralCollaborationInactive {
+                    state: BilateralCollaborationStatus::State(
+                        WorkspaceCollaborationState::Proposed,
+                    ),
+                },
+            ),
+        ),
+        (
+            BilateralCollaborationStatus::State(WorkspaceCollaborationState::Active),
+            WorkspaceDrainNoticeDecision::Fanout,
+        ),
+        (
+            BilateralCollaborationStatus::State(WorkspaceCollaborationState::Revoked),
+            WorkspaceDrainNoticeDecision::Skip(
+                WorkspaceDrainNoticeSkip::BilateralCollaborationInactive {
+                    state: BilateralCollaborationStatus::State(
+                        WorkspaceCollaborationState::Revoked,
+                    ),
+                },
+            ),
+        ),
+    ] {
         let decision = admit_workspace_drain_notice(&WorkspaceDrainNoticeCheck {
             source_workspace_id: ws_a.clone(),
             recipient_workspace_id: ws_b.clone(),
@@ -168,16 +225,7 @@ fn checkpoint_2_workspace_drain_enforces_private_by_default_and_dual_predicates(
                 invited_to_recipient_workspace: true,
             },
         });
-        if status.is_active() {
-            assert_eq!(decision, WorkspaceDrainNoticeDecision::Fanout);
-        } else {
-            assert_eq!(
-                decision,
-                WorkspaceDrainNoticeDecision::Skip(
-                    WorkspaceDrainNoticeSkip::BilateralCollaborationInactive { state: status }
-                )
-            );
-        }
+        assert_eq!(decision, expected);
     }
 
     assert_eq!(
@@ -253,7 +301,30 @@ fn checkpoint_3_mail_delivery_rechecks_allowance_bilateral_and_thread_invitation
     );
 
     // Cross-workspace DM & shared thread notice respect every predicate independently.
-    for status in ALL_BILATERAL {
+    for (status, expected) in [
+        (
+            BilateralCollaborationStatus::Absent,
+            MailDeliveryDecision::Block(MailDeliveryBlock::BilateralCollaborationInactive {
+                state: BilateralCollaborationStatus::Absent,
+            }),
+        ),
+        (
+            BilateralCollaborationStatus::State(WorkspaceCollaborationState::Proposed),
+            MailDeliveryDecision::Block(MailDeliveryBlock::BilateralCollaborationInactive {
+                state: BilateralCollaborationStatus::State(WorkspaceCollaborationState::Proposed),
+            }),
+        ),
+        (
+            BilateralCollaborationStatus::State(WorkspaceCollaborationState::Active),
+            MailDeliveryDecision::Deliver,
+        ),
+        (
+            BilateralCollaborationStatus::State(WorkspaceCollaborationState::Revoked),
+            MailDeliveryDecision::Block(MailDeliveryBlock::BilateralCollaborationInactive {
+                state: BilateralCollaborationStatus::State(WorkspaceCollaborationState::Revoked),
+            }),
+        ),
+    ] {
         let dm = admit_mail_delivery(&MailDeliveryCheck {
             origin_workspace_id: ws_a.clone(),
             recipient_workspace_id: ws_b.clone(),
@@ -261,16 +332,7 @@ fn checkpoint_3_mail_delivery_rechecks_allowance_bilateral_and_thread_invitation
             bilateral_state: status,
             scope: MailDeliveryScope::DirectMessage,
         });
-        if status.is_active() {
-            assert_eq!(dm, MailDeliveryDecision::Deliver);
-        } else {
-            assert_eq!(
-                dm,
-                MailDeliveryDecision::Block(MailDeliveryBlock::BilateralCollaborationInactive {
-                    state: status
-                })
-            );
-        }
+        assert_eq!(dm, expected);
     }
 
     assert_eq!(

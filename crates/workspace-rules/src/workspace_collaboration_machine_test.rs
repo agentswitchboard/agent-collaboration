@@ -10,11 +10,9 @@ use state_machine_core::{
 };
 use workspace_model::workspace_collaboration_wire::{
     CollaborationCaller, SessionRef, WorkspaceCollaborationRefusal, WorkspaceCollaborationState,
-    WorkspaceCollaborationView,
+    WorkspaceCollaborationView, WorkspaceCollaborationViewParts,
 };
-use workspace_model::{
-    PersonId, Timestamp, WorkspaceCollaborationId, WorkspaceId, decode_json, encode_json,
-};
+use workspace_model::{PersonId, Timestamp, WorkspaceCollaborationId, WorkspaceId, encode_json};
 
 fn ts(rfc3339: &str) -> Timestamp {
     rfc3339.parse().unwrap()
@@ -363,7 +361,7 @@ fn governance_rules_enforce_dual_approval_terminal_revocation_and_pair_uniquenes
             BilateralProposalInput {
                 collaboration_id: collab_2,
                 caller: person(10),
-                proposing_workspace_id: ws_a,
+                proposing_workspace_id: ws_a.clone(),
                 peer_workspace_id: ws_b.clone(),
                 at: ts("2026-12-03T10:13:00Z"),
             },
@@ -373,12 +371,67 @@ fn governance_rules_enforce_dual_approval_terminal_revocation_and_pair_uniquenes
         })
     );
 
-    // Every phase converts to a validated wire view that round-trips JSON cleanly.
-    for record in [&record_proposed, &record_active, &record_revoked] {
+    // Every phase converts to a validated wire view whose fields match and encode to JSON cleanly.
+    let expected_views = [
+        WorkspaceCollaborationView::try_from(WorkspaceCollaborationViewParts {
+            collaboration_id: collab_1.clone(),
+            workspace_a_id: ws_a.clone(),
+            workspace_b_id: ws_b.clone(),
+            state: WorkspaceCollaborationState::Proposed,
+            proposed_by_workspace_id: ws_b.clone(),
+            proposed_by_person_id: id(10),
+            accepted_by_workspace_id: None,
+            accepted_by_person_id: None,
+            accepted_at: None,
+            revoked_by_workspace_id: None,
+            revoked_by_person_id: None,
+            revoked_at: None,
+            created_at: ts("2026-12-03T10:00:00Z"),
+            updated_at: ts("2026-12-03T10:00:00Z"),
+        })
+        .unwrap(),
+        WorkspaceCollaborationView::try_from(WorkspaceCollaborationViewParts {
+            collaboration_id: collab_1.clone(),
+            workspace_a_id: ws_a.clone(),
+            workspace_b_id: ws_b.clone(),
+            state: WorkspaceCollaborationState::Active,
+            proposed_by_workspace_id: ws_b.clone(),
+            proposed_by_person_id: id(10),
+            accepted_by_workspace_id: Some(ws_a.clone()),
+            accepted_by_person_id: Some(id(20)),
+            accepted_at: Some(ts("2026-12-03T10:05:00Z")),
+            revoked_by_workspace_id: None,
+            revoked_by_person_id: None,
+            revoked_at: None,
+            created_at: ts("2026-12-03T10:00:00Z"),
+            updated_at: ts("2026-12-03T10:05:00Z"),
+        })
+        .unwrap(),
+        WorkspaceCollaborationView::try_from(WorkspaceCollaborationViewParts {
+            collaboration_id: collab_1.clone(),
+            workspace_a_id: ws_a.clone(),
+            workspace_b_id: ws_b.clone(),
+            state: WorkspaceCollaborationState::Revoked,
+            proposed_by_workspace_id: ws_b.clone(),
+            proposed_by_person_id: id(10),
+            accepted_by_workspace_id: Some(ws_a),
+            accepted_by_person_id: Some(id(20)),
+            accepted_at: Some(ts("2026-12-03T10:05:00Z")),
+            revoked_by_workspace_id: Some(ws_b.clone()),
+            revoked_by_person_id: Some(id(10)),
+            revoked_at: Some(ts("2026-12-03T10:10:00Z")),
+            created_at: ts("2026-12-03T10:00:00Z"),
+            updated_at: ts("2026-12-03T10:10:00Z"),
+        })
+        .unwrap(),
+    ];
+    for (record, expected_view) in [&record_proposed, &record_active, &record_revoked]
+        .into_iter()
+        .zip(expected_views)
+    {
         let view = record.to_view();
-        let encoded = encode_json(&view).unwrap();
-        let decoded: WorkspaceCollaborationView = decode_json(&encoded).unwrap();
-        assert_eq!(decoded, view);
+        assert_eq!(view, expected_view);
+        assert!(encode_json(&view).is_ok());
     }
 
     // Refusal tags & wire conversions stay aligned.

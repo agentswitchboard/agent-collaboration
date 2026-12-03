@@ -30,16 +30,6 @@ pub fn encode_json(value: &impl serde::Serialize) -> Result<String, ValueValidat
         requirement: "cannot be encoded",
     })
 }
-
-/// Decode a typed JSON value symmetrically with [`encode_json`].
-pub fn decode_json<T: serde::de::DeserializeOwned>(
-    encoded: &str,
-) -> Result<T, ValueValidationError> {
-    serde_json::from_str(encoded).map_err(|_| ValueValidationError {
-        field: "json",
-        requirement: "cannot be decoded",
-    })
-}
 pub use workspace_ids::{
     ActorIdentityId, AreaId, BacklogItemId, ChangeId, DeliverableId, DeliverableRoleId,
     DependencyId, InitiativeId, IssueId, LinkId, MessageId, PersonId, PostId, ProjectId,

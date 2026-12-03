@@ -5,11 +5,44 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::marker::PhantomData;
 use workspace_ids::WorkspaceId;
+
+/// Deserialize strictly from a Serde map (JSON object), rejecting positional arrays and scalars.
+pub(super) fn deserialize_map_only<'de, D, T>(
+    deserializer: D,
+    expecting: &'static str,
+) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct MapOnlyVisitor<T> {
+        expecting: &'static str,
+        marker: PhantomData<T>,
+    }
+
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for MapOnlyVisitor<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(self.expecting)
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+
+    deserializer.deserialize_map(MapOnlyVisitor {
+        expecting,
+        marker: PhantomData,
+    })
+}
 
 /// The lifecycle state of a bilateral workspace collaboration (`workspace-collaboration/D1`).
 /// Wire and stored text match `0017_actor_machine_sessions.sql` (`proposed` | `active` | `revoked`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum WorkspaceCollaborationState {
     Proposed,
@@ -40,8 +73,29 @@ impl WorkspaceCollaborationState {
     }
 }
 
+impl<'de> Deserialize<'de> for WorkspaceCollaborationState {
+    fn deserialize<Input: serde::Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
+        struct StateVisitor;
+
+        impl serde::de::Visitor<'_> for StateVisitor {
+            type Value = WorkspaceCollaborationState;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a collaboration state string (proposed, active, or revoked)")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                WorkspaceCollaborationState::from_stored(value)
+                    .ok_or_else(|| E::unknown_variant(value, &["proposed", "active", "revoked"]))
+            }
+        }
+
+        input.deserialize_str(StateVisitor)
+    }
+}
+
 /// Which half of a canonical workspace pair (`workspaceAId < workspaceBId`) a workspace occupies.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum CollaborationSide {
     SideA,
@@ -59,6 +113,30 @@ impl CollaborationSide {
     }
 }
 
+impl<'de> Deserialize<'de> for CollaborationSide {
+    fn deserialize<Input: serde::Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
+        struct SideVisitor;
+
+        impl serde::de::Visitor<'_> for SideVisitor {
+            type Value = CollaborationSide;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a collaboration side string (sideA or sideB)")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value {
+                    "sideA" => Ok(CollaborationSide::SideA),
+                    "sideB" => Ok(CollaborationSide::SideB),
+                    _ => Err(E::unknown_variant(value, &["sideA", "sideB"])),
+                }
+            }
+        }
+
+        input.deserialize_str(SideVisitor)
+    }
+}
+
 /// Why two workspace IDs fail to form a canonical bilateral pair.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum WorkspacePairError {
@@ -71,11 +149,27 @@ pub enum WorkspacePairError {
 }
 
 /// Raw wire fields for [`CanonicalWorkspacePair`] prior to canonical-order validation.
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CanonicalWorkspacePairParts {
     pub workspace_a_id: WorkspaceId,
     pub workspace_b_id: WorkspaceId,
+}
+
+impl<'de> Deserialize<'de> for CanonicalWorkspacePairParts {
+    fn deserialize<Input: serde::Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            workspace_a_id: WorkspaceId,
+            workspace_b_id: WorkspaceId,
+        }
+
+        let raw: Raw = deserialize_map_only(input, "a canonical workspace pair object")?;
+        Ok(Self {
+            workspace_a_id: raw.workspace_a_id,
+            workspace_b_id: raw.workspace_b_id,
+        })
+    }
 }
 
 /// An unordered pair of two distinct workspaces stored canonically as `workspaceAId < workspaceBId`.

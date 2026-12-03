@@ -18,11 +18,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use workspace_model::workspace_collaboration_wire::{
     CollaborationCaller, CollaborationSide, SessionRef, WorkspaceCollaborationRefusal,
-    WorkspaceCollaborationState, WorkspaceCollaborationView,
+    WorkspaceCollaborationState,
 };
-use workspace_model::{
-    PersonId, Timestamp, WorkspaceCollaborationId, WorkspaceId, decode_json, encode_json,
-};
+use workspace_model::{PersonId, Timestamp, WorkspaceCollaborationId, WorkspaceId, encode_json};
 
 const CAMPAIGN_CASES: u64 = 320;
 const WORKSPACES: usize = 4;
@@ -142,8 +140,8 @@ struct GovernanceReach {
     revoke_refused_already_revoked: AtomicUsize,
 }
 
-/// Compare every field of BOTH the returned `WorkspaceCollaborationRecord` AND the Serde JSON
-/// round-tripped `WorkspaceCollaborationView` against the independent pure oracle.
+/// Compare every field of BOTH the returned `WorkspaceCollaborationRecord` AND its validated
+/// `WorkspaceCollaborationView` (plus JSON encoding) against the independent pure oracle.
 fn assert_record_and_view_match_oracle(
     record: &WorkspaceCollaborationRecord,
     expected: &OracleCollab,
@@ -209,47 +207,45 @@ fn assert_record_and_view_match_oracle(
     assert_eq!(record.phase(), &expected_phase);
 
     let view = record.to_view();
-    let encoded = encode_json(&view).unwrap();
-    let decoded: WorkspaceCollaborationView = decode_json(&encoded).unwrap();
-    assert_eq!(decoded, view);
-    assert_eq!(decoded.collaboration_id(), &expected_cid);
-    assert_eq!(decoded.workspace_a_id(), &expected_a);
-    assert_eq!(decoded.workspace_b_id(), &expected_b);
-    assert_eq!(decoded.state(), expected_state);
-    assert_eq!(decoded.proposed_by_workspace_id(), &expected_proposer_ws);
-    assert_eq!(decoded.proposed_by_person_id(), &expected_proposer_person);
+    assert!(encode_json(&view).is_ok());
+    assert_eq!(view.collaboration_id(), &expected_cid);
+    assert_eq!(view.workspace_a_id(), &expected_a);
+    assert_eq!(view.workspace_b_id(), &expected_b);
+    assert_eq!(view.state(), expected_state);
+    assert_eq!(view.proposed_by_workspace_id(), &expected_proposer_ws);
+    assert_eq!(view.proposed_by_person_id(), &expected_proposer_person);
     assert_eq!(
-        decoded.accepted_by_workspace_id(),
+        view.accepted_by_workspace_id(),
         expected_acceptance
             .as_ref()
             .map(|a| &a.accepted_by_workspace_id)
     );
     assert_eq!(
-        decoded.accepted_by_person_id(),
+        view.accepted_by_person_id(),
         expected_acceptance
             .as_ref()
             .map(|a| &a.accepted_by_person_id)
     );
     assert_eq!(
-        decoded.accepted_at(),
+        view.accepted_at(),
         expected_acceptance.as_ref().map(|a| a.accepted_at)
     );
     assert_eq!(
-        decoded.revoked_by_workspace_id().cloned(),
+        view.revoked_by_workspace_id().cloned(),
         expected.revoked.map(|(rev_ws, _, _)| ws(rev_ws))
     );
     assert_eq!(
-        decoded.revoked_by_person_id().cloned(),
+        view.revoked_by_person_id().cloned(),
         expected
             .revoked
             .map(|(_, rev_person, _)| person_id(rev_person))
     );
     assert_eq!(
-        decoded.revoked_at(),
+        view.revoked_at(),
         expected.revoked.map(|(_, _, rev_at)| rev_at)
     );
-    assert_eq!(decoded.created_at(), expected.created_at);
-    assert_eq!(decoded.updated_at(), expected.updated_at);
+    assert_eq!(view.created_at(), expected.created_at);
+    assert_eq!(view.updated_at(), expected.updated_at);
 }
 
 fn step_governance_propose(

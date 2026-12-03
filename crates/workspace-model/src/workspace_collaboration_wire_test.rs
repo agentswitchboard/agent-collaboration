@@ -652,9 +652,13 @@ fn json_schemas_close_objects_and_expose_expected_variants() {
 
     let view_schema =
         serde_json::to_value(schemars::schema_for!(WorkspaceCollaborationView)).unwrap();
-    assert_eq!(view_schema["additionalProperties"], json!(false));
-    assert!(view_schema["properties"]["workspaceAId"].is_object());
-    assert!(view_schema["properties"]["workspaceBId"].is_object());
+    let view_branches = view_schema["oneOf"].as_array().unwrap();
+    assert_eq!(view_branches.len(), 4);
+    for branch in view_branches {
+        assert_eq!(branch["additionalProperties"], json!(false));
+        assert!(branch["properties"]["workspaceAId"].is_object());
+        assert!(branch["properties"]["workspaceBId"].is_object());
+    }
 
     let invite_schema =
         serde_json::to_value(schemars::schema_for!(SharedThreadInvitationView)).unwrap();

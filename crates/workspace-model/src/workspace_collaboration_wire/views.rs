@@ -1,13 +1,15 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Validated wire views for bilateral workspace collaborations and shared-thread invitations.
-//! Every cross-field invariant is enforced on both construction and Serde decode.
+//! Every cross-field invariant is enforced on construction, map-only Serde decode, and JSON Schema.
 use super::values::{
     CanonicalWorkspacePair, CollaborationSide, WorkspaceCollaborationState, WorkspacePairError,
+    deserialize_map_only,
 };
 use crate::Timestamp;
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use workspace_ids::{PersonId, ThreadId, WorkspaceCollaborationId, WorkspaceId};
 
 /// Why a decoded or constructed [`WorkspaceCollaborationView`] breaks cross-field invariants.
@@ -40,8 +42,7 @@ pub enum WorkspaceCollaborationViewError {
 }
 
 /// Raw fields of [`WorkspaceCollaborationView`] prior to cross-field validation.
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkspaceCollaborationViewParts {
     pub collaboration_id: WorkspaceCollaborationId,
     pub workspace_a_id: WorkspaceId,
@@ -59,9 +60,50 @@ pub struct WorkspaceCollaborationViewParts {
     pub updated_at: Timestamp,
 }
 
+impl<'de> Deserialize<'de> for WorkspaceCollaborationViewParts {
+    fn deserialize<Input: serde::Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            collaboration_id: WorkspaceCollaborationId,
+            workspace_a_id: WorkspaceId,
+            workspace_b_id: WorkspaceId,
+            state: WorkspaceCollaborationState,
+            proposed_by_workspace_id: WorkspaceId,
+            proposed_by_person_id: PersonId,
+            accepted_by_workspace_id: Option<WorkspaceId>,
+            accepted_by_person_id: Option<PersonId>,
+            accepted_at: Option<Timestamp>,
+            revoked_by_workspace_id: Option<WorkspaceId>,
+            revoked_by_person_id: Option<PersonId>,
+            revoked_at: Option<Timestamp>,
+            created_at: Timestamp,
+            updated_at: Timestamp,
+        }
+
+        let raw: Raw = deserialize_map_only(input, "a workspace collaboration view object")?;
+        Ok(Self {
+            collaboration_id: raw.collaboration_id,
+            workspace_a_id: raw.workspace_a_id,
+            workspace_b_id: raw.workspace_b_id,
+            state: raw.state,
+            proposed_by_workspace_id: raw.proposed_by_workspace_id,
+            proposed_by_person_id: raw.proposed_by_person_id,
+            accepted_by_workspace_id: raw.accepted_by_workspace_id,
+            accepted_by_person_id: raw.accepted_by_person_id,
+            accepted_at: raw.accepted_at,
+            revoked_by_workspace_id: raw.revoked_by_workspace_id,
+            revoked_by_person_id: raw.revoked_by_person_id,
+            revoked_at: raw.revoked_at,
+            created_at: raw.created_at,
+            updated_at: raw.updated_at,
+        })
+    }
+}
+
 /// Wire view of one bilateral workspace collaboration with validated cross-field invariants.
 /// Explicit `workspaceAId` / `workspaceBId` fields avoid `#[serde(flatten)]` with `deny_unknown_fields`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceCollaborationView {
     collaboration_id: WorkspaceCollaborationId,
@@ -78,6 +120,91 @@ pub struct WorkspaceCollaborationView {
     revoked_at: Option<Timestamp>,
     created_at: Timestamp,
     updated_at: Timestamp,
+}
+
+impl JsonSchema for WorkspaceCollaborationView {
+    fn schema_name() -> Cow<'static, str> {
+        "WorkspaceCollaborationView".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let branch = |generator: &mut SchemaGenerator,
+                      state_const: &str,
+                      has_acceptance: bool,
+                      has_revocation: bool|
+         -> Schema {
+            let collab_id = generator.subschema_for::<WorkspaceCollaborationId>();
+            let ws_a = generator.subschema_for::<WorkspaceId>();
+            let ws_b = generator.subschema_for::<WorkspaceId>();
+            let proposed_ws = generator.subschema_for::<WorkspaceId>();
+            let proposed_person = generator.subschema_for::<PersonId>();
+            let null_schema = || json_schema!({ "type": "null" });
+            let (acc_ws, acc_person, acc_at) = if has_acceptance {
+                (
+                    generator.subschema_for::<WorkspaceId>(),
+                    generator.subschema_for::<PersonId>(),
+                    generator.subschema_for::<Timestamp>(),
+                )
+            } else {
+                (null_schema(), null_schema(), null_schema())
+            };
+            let (rev_ws, rev_person, rev_at) = if has_revocation {
+                (
+                    generator.subschema_for::<WorkspaceId>(),
+                    generator.subschema_for::<PersonId>(),
+                    generator.subschema_for::<Timestamp>(),
+                )
+            } else {
+                (null_schema(), null_schema(), null_schema())
+            };
+            let created_at = generator.subschema_for::<Timestamp>();
+            let updated_at = generator.subschema_for::<Timestamp>();
+            json_schema!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "collaborationId",
+                    "workspaceAId",
+                    "workspaceBId",
+                    "state",
+                    "proposedByWorkspaceId",
+                    "proposedByPersonId",
+                    "acceptedByWorkspaceId",
+                    "acceptedByPersonId",
+                    "acceptedAt",
+                    "revokedByWorkspaceId",
+                    "revokedByPersonId",
+                    "revokedAt",
+                    "createdAt",
+                    "updatedAt"
+                ],
+                "properties": {
+                    "collaborationId": collab_id,
+                    "workspaceAId": ws_a,
+                    "workspaceBId": ws_b,
+                    "state": { "type": "string", "const": state_const },
+                    "proposedByWorkspaceId": proposed_ws,
+                    "proposedByPersonId": proposed_person,
+                    "acceptedByWorkspaceId": acc_ws,
+                    "acceptedByPersonId": acc_person,
+                    "acceptedAt": acc_at,
+                    "revokedByWorkspaceId": rev_ws,
+                    "revokedByPersonId": rev_person,
+                    "revokedAt": rev_at,
+                    "createdAt": created_at,
+                    "updatedAt": updated_at
+                }
+            })
+        };
+
+        let proposed = branch(generator, "proposed", false, false);
+        let active = branch(generator, "active", true, false);
+        let revoked_from_proposed = branch(generator, "revoked", false, true);
+        let revoked_from_active = branch(generator, "revoked", true, true);
+        json_schema!({
+            "oneOf": [proposed, active, revoked_from_proposed, revoked_from_active]
+        })
+    }
 }
 
 /// Validated common seed for constructing a [`WorkspaceCollaborationView`] without fallible re-checks.
@@ -358,8 +485,7 @@ pub enum SharedThreadInvitationViewError {
 }
 
 /// Raw fields of [`SharedThreadInvitationView`] prior to host/invited distinctness validation.
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SharedThreadInvitationViewParts {
     pub host_workspace_id: WorkspaceId,
     pub thread_id: ThreadId,
@@ -367,6 +493,31 @@ pub struct SharedThreadInvitationViewParts {
     pub collaboration_id: WorkspaceCollaborationId,
     pub invited_by_person_id: PersonId,
     pub invited_at: Timestamp,
+}
+
+impl<'de> Deserialize<'de> for SharedThreadInvitationViewParts {
+    fn deserialize<Input: serde::Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            host_workspace_id: WorkspaceId,
+            thread_id: ThreadId,
+            invited_workspace_id: WorkspaceId,
+            collaboration_id: WorkspaceCollaborationId,
+            invited_by_person_id: PersonId,
+            invited_at: Timestamp,
+        }
+
+        let raw: Raw = deserialize_map_only(input, "a shared thread invitation view object")?;
+        Ok(Self {
+            host_workspace_id: raw.host_workspace_id,
+            thread_id: raw.thread_id,
+            invited_workspace_id: raw.invited_workspace_id,
+            collaboration_id: raw.collaboration_id,
+            invited_by_person_id: raw.invited_by_person_id,
+            invited_at: raw.invited_at,
+        })
+    }
 }
 
 /// Wire view of one shared-thread invitation (`workspace-collaboration/R1`, `R2`).
