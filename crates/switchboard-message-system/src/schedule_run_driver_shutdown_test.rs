@@ -347,16 +347,46 @@ async fn periodic_flush_does_not_block_new_start_intake() {
 }
 
 #[tokio::test]
-async fn bounded_attempt_store_bounds_admit_under_mutex_contention() {
+async fn overlapping_contended_admissions_preserve_recovery_within_single_lock_budget() {
+    use std::sync::atomic::AtomicUsize;
+
     use crate::schedule_attempt_book::{ADMIT_LOCK_BUDGET, BoundedAttemptStore};
+    use switchboard_machine_core_store::ScheduleAttemptClaim;
+
+    struct CountingExecutor(AtomicUsize);
+    impl ScheduleRunExecutionPort for CountingExecutor {
+        fn execute<'run>(
+            &'run self,
+            start: StartScheduleRun,
+            reporter: &'run dyn ScheduleRunReporter,
+        ) -> ScheduleRunFuture<'run> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                reporter
+                    .report(ScheduleRunOutcome::TurnAccepted {
+                        accepted_at: start.due_at,
+                    })
+                    .await;
+            })
+        }
+    }
 
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join(MACHINE_LOCAL_DATABASE);
-    let contended = scheduled_start(404);
-    let later = scheduled_start(405);
-    let clock = Arc::new(ManualClock::new(contended.due_at));
-    let raw_store = ScheduleAttemptStore::open(&path).await.unwrap();
+    let recovery = scheduled_start(404);
+    let fresh = scheduled_start(405);
+    let clock = Arc::new(ManualClock::new(recovery.due_at));
+    let mut raw_store = ScheduleAttemptStore::open(&path).await.unwrap();
+    // Seed an existing empty claim (provider took the prompt before outcome persisted).
+    assert_eq!(
+        raw_store
+            .admit_and_claim(&recovery.run_id, recovery.attempt, recovery.due_at)
+            .await
+            .unwrap(),
+        ScheduleAttemptClaim::Execute
+    );
     let bounded = Arc::new(BoundedAttemptStore::new(raw_store, clock.clone()));
+    let executor = Arc::new(CountingExecutor(AtomicUsize::new(0)));
     let (calls_tx, calls_rx) = mpsc::unbounded_channel();
     let (stop_tx, stop_rx) = watch::channel(false);
     let this_mac = target();
@@ -364,85 +394,120 @@ async fn bounded_attempt_store_bounds_admit_under_mutex_contention() {
     let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
         ChannelCalls(calls_rx),
         this_mac.clone(),
-        Arc::new(FinishImmediately),
+        executor.clone(),
         clock.clone(),
         bounded.clone(),
         stop_rx,
         |_, _| Arc::new(DiscardDelivery),
     ));
 
-    // Let t=0 initial ticks settle, then hold the production store mutex directly (reproducing
-    // contention from background SQLite writes / resume scans).
     for _ in 0..8 {
         tokio::task::yield_now().await;
     }
     let guard = bounded.store_mutex().lock().await;
 
-    // Trigger periodic resume scan while the mutex is held: intake must NOT stall behind it.
+    // Trigger periodic resume scan while the mutex is held.
     clock.advance(REPORT_RESUME_BACKOFF).unwrap();
     for _ in 0..4 {
         tokio::task::yield_now().await;
     }
 
-    // Send a fresh StartScheduleRun while the production mutex is held.
-    let (reply_tx, reply_rx) = oneshot::channel();
-    calls_tx
-        .send(ReceivedCall {
-            request: Box::new(MacCall::StartScheduleRun(start_schedule_run_envelope(
-                this_mac.organization_id.clone(),
-                contended.clone(),
-            ))),
-            reply: Box::new(move |res| {
-                let _ = reply_tx.send(res);
-            }),
-        })
-        .unwrap();
-    for _ in 0..8 {
-        tokio::task::yield_now().await;
-    }
-
-    // Advancing only ADMIT_LOCK_BUDGET (2s < 5s Central reply deadline) must reply CapacityFull
-    // without touching SQLite or letting admission slip past Central's deadline.
-    clock.advance(ADMIT_LOCK_BUDGET).unwrap();
-    let reply = reply_rx.await.unwrap().expect("bounded reply");
-    let MacCallReply::StartScheduleRun(receipt) = reply else {
-        panic!("expected StartScheduleRun reply");
-    };
-    assert_eq!(
-        receipt.body.admission,
-        StartScheduleRunAdmission::CapacityFull
-    );
-
-    // Release the production mutex: no partial claim exists for `contended`, and a fresh start admits.
-    drop(guard);
+    // Send TWO overlapping calls simultaneously: a recovery offer AND a fresh start.
+    let (reply1_tx, reply1_rx) = oneshot::channel();
     let (reply2_tx, reply2_rx) = oneshot::channel();
     calls_tx
         .send(ReceivedCall {
             request: Box::new(MacCall::StartScheduleRun(start_schedule_run_envelope(
                 this_mac.organization_id.clone(),
-                later.clone(),
+                recovery.clone(),
+            ))),
+            reply: Box::new(move |res| {
+                let _ = reply1_tx.send(res);
+            }),
+        })
+        .unwrap();
+    calls_tx
+        .send(ReceivedCall {
+            request: Box::new(MacCall::StartScheduleRun(start_schedule_run_envelope(
+                this_mac.organization_id.clone(),
+                fresh.clone(),
             ))),
             reply: Box::new(move |res| {
                 let _ = reply2_tx.send(res);
             }),
         })
         .unwrap();
-    let reply2 = reply2_rx.await.unwrap().expect("uncontended reply");
-    let MacCallReply::StartScheduleRun(receipt2) = reply2 else {
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+
+    // Advancing a SINGLE ADMIT_LOCK_BUDGET (2s < 5s Central reply deadline) must resolve BOTH
+    // overlapping calls as LinkCallRefusal::CentralFault (NEVER CapacityFull!), preserving
+    // same-attempt recovery on Central without queueing serially past Central's deadline.
+    clock.advance(ADMIT_LOCK_BUDGET).unwrap();
+    assert_eq!(
+        reply1_rx.await.unwrap(),
+        Err(LinkCallRefusal::CentralFault),
+        "contended recovery offer must refuse as CentralFault, never CapacityFull"
+    );
+    assert_eq!(
+        reply2_rx.await.unwrap(),
+        Err(LinkCallRefusal::CentralFault),
+        "overlapping fresh start must share the same 2s window instead of queueing behind call 1"
+    );
+    assert_eq!(executor.0.load(Ordering::SeqCst), 0);
+
+    // Release the production mutex: re-offering `recovery` inspects the preserved empty claim
+    // and replays without re-invoking the provider, while `fresh` admits and executes once.
+    drop(guard);
+    let (recovery_reply_tx, recovery_reply_rx) = oneshot::channel();
+    let (fresh_reply_tx, fresh_reply_rx) = oneshot::channel();
+    calls_tx
+        .send(ReceivedCall {
+            request: Box::new(MacCall::StartScheduleRun(start_schedule_run_envelope(
+                this_mac.organization_id.clone(),
+                recovery.clone(),
+            ))),
+            reply: Box::new(move |res| {
+                let _ = recovery_reply_tx.send(res);
+            }),
+        })
+        .unwrap();
+    calls_tx
+        .send(ReceivedCall {
+            request: Box::new(MacCall::StartScheduleRun(start_schedule_run_envelope(
+                this_mac.organization_id.clone(),
+                fresh.clone(),
+            ))),
+            reply: Box::new(move |res| {
+                let _ = fresh_reply_tx.send(res);
+            }),
+        })
+        .unwrap();
+    let MacCallReply::StartScheduleRun(rec_receipt) =
+        recovery_reply_rx.await.unwrap().expect("recovery reply")
+    else {
         panic!("expected StartScheduleRun reply");
     };
-    assert_eq!(receipt2.body.admission, StartScheduleRunAdmission::Accepted);
+    assert_eq!(
+        rec_receipt.body.admission,
+        StartScheduleRunAdmission::Accepted
+    );
+    let MacCallReply::StartScheduleRun(fresh_receipt) =
+        fresh_reply_rx.await.unwrap().expect("fresh reply")
+    else {
+        panic!("expected StartScheduleRun reply");
+    };
+    assert_eq!(
+        fresh_receipt.body.admission,
+        StartScheduleRunAdmission::Accepted
+    );
 
     stop_tx.send_replace(true);
     loop_task.await.unwrap();
-
-    let mut reopened = ScheduleAttemptStore::open(&path).await.unwrap();
-    assert!(
-        reopened
-            .pending_for(&contended.run_id, contended.attempt)
-            .await
-            .unwrap()
-            .is_none(),
-        "CapacityFull admission timeout must never leave a committed SQLite claim"
+    assert_eq!(
+        executor.0.load(Ordering::SeqCst),
+        1,
+        "only the fresh start may execute; the preserved empty recovery claim must never duplicate"
     );
 }

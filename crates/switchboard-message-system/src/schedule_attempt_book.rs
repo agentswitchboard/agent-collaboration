@@ -50,9 +50,9 @@ impl ScheduleAttemptStorePort for BoundedAttemptStore {
             let deadline = self.clock.monotonic_now().after(ADMIT_LOCK_BUDGET);
             let Ok(mut store) = timeout_at(self.clock.as_ref(), deadline, self.store.lock()).await
             else {
-                // Lock was not acquired; no SQLite claim was written, so CapacityFull lets Central
-                // schedule a clean retry without an ambiguous start timeout.
-                return Ok(StartAdmission::Full);
+                // Lock was not acquired; we could not inspect any existing claim, so refuse as
+                // StoreBusy (CentralFault) to preserve same-attempt recovery without duplicate runs.
+                return Ok(StartAdmission::StoreBusy);
             };
             if !available {
                 return Ok(match store.replay(&start.run_id, start.attempt).await? {
@@ -117,6 +117,10 @@ pub enum StartAdmission {
     Execute,
     Replay(Vec<ScheduleRunOutcome>),
     Full,
+    /// Could not inspect the owning attempt store before the admission lock budget elapsed.
+    /// Replies as a link refusal (`CentralFault`) so Central preserves same-attempt recovery
+    /// rather than treating an unverified claim as a proved non-start (`CapacityFull`).
+    StoreBusy,
 }
 
 pub trait ScheduleAttemptStorePort: Send + Sync {

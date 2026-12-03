@@ -422,6 +422,31 @@ impl JoinedScheduleStack {
         offered
     }
 
+    pub(super) async fn start_concurrent_runs(
+        &mut self,
+        at: Timestamp,
+        count: usize,
+    ) -> Vec<RunOffer> {
+        self.renew_before(at).await;
+        let mut alarm = std::pin::pin!(drive_alarm(&self.central, &self.clock, at, at));
+        let mut alarm_done = false;
+        let mut offers = Vec::with_capacity(count);
+        while offers.len() < count {
+            if alarm_done {
+                offers.push(self.starts.recv().await.unwrap());
+            } else {
+                tokio::select! {
+                    offered = self.starts.recv() => offers.push(offered.unwrap()),
+                    () = &mut alarm => alarm_done = true,
+                }
+            }
+        }
+        if !alarm_done {
+            alarm.await;
+        }
+        offers
+    }
+
     pub(super) async fn drive_without_start(&mut self, at: Timestamp) {
         self.renew_before(at).await;
         tokio::select! {

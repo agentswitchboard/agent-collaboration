@@ -3,12 +3,12 @@
 //! Admits bounded schedule attempts and reports their ordered outcomes.
 
 use central_link_protocol::{
-    LinkCallRefusal, MacCall, MacCallReply,
+    LinkCallRefusal, MacCallReply,
     schedule_rpc::{
         ScheduleRunOutcome, ScheduleRunTarget, StartScheduleRun, StartScheduleRunAdmission,
-        StartScheduleRunReceipt, dispatch_start_schedule_run,
     },
 };
+#[cfg(test)]
 use futures_util::future::BoxFuture;
 use router_clock::RuntimeClock;
 use std::{
@@ -32,8 +32,9 @@ use crate::schedule_attempt_book::{
 };
 use crate::schedule_run_port::ScheduleRunExecutionPort;
 use crate::schedule_run_reporter::{
-    OutboundDelivery, PersistNotice, ReportKey, ReportTaskDone, Reporter, deliver_for_key,
-    flush_fallback_entries, observe_attempt, persist_outcomes,
+    MacCallSource, OutboundDelivery, PersistNotice, ReceivedCall, ReportKey, ReportTaskDone,
+    Reporter, deliver_for_key, flush_fallback_entries, observe_attempt, persist_outcomes,
+    validate_start,
 };
 
 const MAX_REPORT_TASKS: usize = 4 * MAX_RUNNING_ATTEMPTS;
@@ -72,35 +73,6 @@ pub(crate) async fn run_schedule_calls(
     .await;
 }
 
-struct ReceivedCall {
-    request: Box<MacCall>,
-    reply: Box<dyn FnOnce(Result<MacCallReply, LinkCallRefusal>) + Send>,
-}
-
-trait MacCallSource {
-    fn next_call(&mut self) -> BoxFuture<'_, Option<ReceivedCall>>;
-}
-
-impl MacCallSource for MacCallHandle {
-    fn next_call(&mut self) -> BoxFuture<'_, Option<ReceivedCall>> {
-        Box::pin(async move {
-            MacCallHandle::next_call(self)
-                .await
-                .map(|incoming| ReceivedCall {
-                    request: incoming.request,
-                    reply: Box::new(move |outcome| match outcome {
-                        Ok(reply) => {
-                            let _ = incoming.answer.answer(reply);
-                        }
-                        Err(reason) => {
-                            let _ = incoming.answer.refuse(reason);
-                        }
-                    }),
-                })
-        })
-    }
-}
-
 async fn run_schedule_calls_with_reporter(
     mut calls: impl MacCallSource,
     this_mac: ScheduleRunTarget,
@@ -124,6 +96,11 @@ async fn run_schedule_calls_with_reporter(
             Some(_) = driver.persist_tasks.join_next(), if !driver.persist_tasks.is_empty() => {}
             Some(notice) = driver.persist_events_rx.recv() => {
                 driver.handle_persist_notice(notice, &make_reporter);
+            }
+            Some(joined) = driver.admit_tasks.join_next(), if !driver.admit_tasks.is_empty() => {
+                if let Ok(admitted) = joined {
+                    driver.finish_admit_task(admitted, &make_reporter);
+                }
             }
             Some(joined) = driver.fallback_flush_tasks.join_next(), if !driver.fallback_flush_tasks.is_empty() => {
                 if let Ok(flushed) = joined {
@@ -157,31 +134,26 @@ async fn run_schedule_calls_with_reporter(
                     driver.drain_and_flush_on_stop().await;
                     return;
                 };
-                let (start, mut receipt) = match validate_start(&this_mac, *request).await {
+                let (start, receipt) = match validate_start(&this_mac, *request).await {
                     Ok(start) => start,
                     Err(reason) => {
                         reply(Err(reason));
                         continue;
                     }
                 };
-                let admission = match driver.admit(&start).await {
-                    Ok(admission) => admission,
-                    Err(_) => {
-                        reply(Err(LinkCallRefusal::CentralFault));
-                        continue;
-                    }
-                };
-                if matches!(admission, StartAdmission::Full)
-                    && let MacCallReply::StartScheduleRun(envelope) = &mut receipt {
-                    envelope.body.admission = StartScheduleRunAdmission::CapacityFull;
-                }
-                // The claim is already persisted for Execute; dispatch even if the receipt
-                // frame drops so the claimed attempt is never stranded with empty outcomes.
-                reply(Ok(receipt));
-                driver.dispatch(start, admission, &make_reporter);
+                // Spawn admission off the intake loop so overlapping calls start their bounded
+                // lock timer immediately on arrival instead of queueing serially behind each other.
+                driver.spawn_admit(start, receipt, reply);
             }
         }
     }
+}
+
+struct AdmittedCall {
+    start: StartScheduleRun,
+    receipt: MacCallReply,
+    reply: Box<dyn FnOnce(Result<MacCallReply, LinkCallRefusal>) + Send>,
+    admission: Result<StartAdmission, ScheduleAttemptStoreError>,
 }
 
 struct AttemptDriver {
@@ -191,6 +163,7 @@ struct AttemptDriver {
     // Independently polled Tokio tasks prevent SQLite mutex self-deadlock and keep
     // at most one ordered delivery task active per (run_id, attempt).
     jobs: JoinSet<()>,
+    admit_tasks: JoinSet<AdmittedCall>,
     persist_tasks: JoinSet<()>,
     persist_stop: watch::Sender<bool>,
     fallback_flush_tasks: JoinSet<Vec<(ReportKey, Vec<ScheduleRunOutcome>)>>,
@@ -220,6 +193,7 @@ impl AttemptDriver {
             clock,
             attempt_store,
             jobs: JoinSet::new(),
+            admit_tasks: JoinSet::new(),
             persist_tasks: JoinSet::new(),
             persist_stop,
             fallback_flush_tasks: JoinSet::new(),
@@ -238,10 +212,63 @@ impl AttemptDriver {
     }
 
     fn available(&self) -> bool {
-        self.jobs.len() < MAX_RUNNING_ATTEMPTS
-            && self.persist_tasks.len() < MAX_REPORT_TASKS
+        self.jobs.len() + self.admit_tasks.len() < MAX_RUNNING_ATTEMPTS
+            && self.persist_tasks.len() + self.admit_tasks.len() < MAX_REPORT_TASKS
             && self.report_tasks.len() < MAX_REPORT_TASKS
             && self.fallback_outcomes.len() < MAX_REPORT_TASKS
+    }
+
+    fn spawn_admit(
+        &mut self,
+        start: StartScheduleRun,
+        receipt: MacCallReply,
+        reply: Box<dyn FnOnce(Result<MacCallReply, LinkCallRefusal>) + Send>,
+    ) {
+        if self.admit_tasks.len() >= MAX_REPORT_TASKS {
+            reply(Err(LinkCallRefusal::CentralFault));
+            return;
+        }
+        let available = self.available();
+        let store = self.attempt_store.clone();
+        let now = self.clock.utc_now();
+        self.admit_tasks.spawn(async move {
+            let admission = store.admit(&start, available, now).await;
+            AdmittedCall {
+                start,
+                receipt,
+                reply,
+                admission,
+            }
+        });
+    }
+
+    fn finish_admit_task(
+        &mut self,
+        admitted: AdmittedCall,
+        make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+    ) {
+        let AdmittedCall {
+            start,
+            mut receipt,
+            reply,
+            admission,
+        } = admitted;
+        let admission = match admission {
+            Ok(StartAdmission::StoreBusy) | Err(_) => {
+                reply(Err(LinkCallRefusal::CentralFault));
+                return;
+            }
+            Ok(admission) => admission,
+        };
+        if matches!(admission, StartAdmission::Full)
+            && let MacCallReply::StartScheduleRun(envelope) = &mut receipt
+        {
+            envelope.body.admission = StartScheduleRunAdmission::CapacityFull;
+        }
+        // The claim is already persisted for Execute; dispatch even if the receipt
+        // frame drops so the claimed attempt is never stranded with empty outcomes.
+        reply(Ok(receipt));
+        self.dispatch(start, admission, make_reporter);
     }
 
     fn handle_persist_notice(
@@ -318,6 +345,8 @@ impl AttemptDriver {
         // and wait for every already-observed outcome before the final SQLite flush.
         self.jobs.abort_all();
         while self.jobs.join_next().await.is_some() {}
+        self.admit_tasks.abort_all();
+        while self.admit_tasks.join_next().await.is_some() {}
         self.fallback_flush_tasks.abort_all();
         while self.fallback_flush_tasks.join_next().await.is_some() {}
         self.resume_scan_tasks.abort_all();
@@ -344,6 +373,7 @@ impl AttemptDriver {
         self.finish_fallback_flush(flushed);
     }
 
+    #[cfg(test)]
     fn admit<'a>(
         &'a self,
         start: &'a StartScheduleRun,
@@ -547,32 +577,9 @@ impl AttemptDriver {
             StartAdmission::Replay(outcomes) if !outcomes.is_empty() => {
                 self.schedule_delivery_for(key, make_reporter, outcomes);
             }
-            StartAdmission::Replay(_) | StartAdmission::Full => {}
+            StartAdmission::Replay(_) | StartAdmission::Full | StartAdmission::StoreBusy => {}
         }
     }
-}
-
-async fn validate_start(
-    target: &ScheduleRunTarget,
-    request: MacCall,
-) -> Result<(StartScheduleRun, MacCallReply), LinkCallRefusal> {
-    let MacCall::StartScheduleRun(envelope) = request else {
-        return Err(LinkCallRefusal::UnknownCall);
-    };
-    let mut checked = None;
-    let receipt = dispatch_start_schedule_run(target, envelope, |start| {
-        let receipt = StartScheduleRunReceipt {
-            run_id: start.run_id.clone(),
-            attempt: start.attempt,
-            admission: StartScheduleRunAdmission::Accepted,
-        };
-        checked = Some(start);
-        std::future::ready(receipt)
-    })
-    .await
-    .map_err(|_| LinkCallRefusal::WrongTarget)?;
-    let start = checked.ok_or(LinkCallRefusal::CentralFault)?;
-    Ok((start, MacCallReply::StartScheduleRun(receipt)))
 }
 
 #[cfg(test)]

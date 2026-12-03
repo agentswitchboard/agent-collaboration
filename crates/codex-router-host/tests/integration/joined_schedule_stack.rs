@@ -305,3 +305,55 @@ async fn disable_skips_marks_and_enable_fires_the_inclusive_end_only_once() {
     assert_eq!(stack.runs(id).await, [last, previous]);
     stack.close().await;
 }
+
+#[tokio::test]
+async fn overlapping_schedules_deliver_concurrently_through_the_real_link() {
+    let mut stack = JoinedScheduleStack::start().await;
+    let first_due = next_grid_mark(stack.clock.utc_now());
+    let first_schedule = stack
+        .create(stack.create_arguments(
+            &stack.author,
+            ThreadOwnership::ExistingSession,
+            TimingRule::Interval { seconds: 300 },
+            ScheduleEnd::None {},
+            900,
+            INITIAL_INSTRUCTION,
+        ))
+        .await;
+    let second_schedule = stack
+        .create(stack.create_arguments(
+            &stack.author,
+            ThreadOwnership::ExistingSession,
+            TimingRule::Interval { seconds: 300 },
+            ScheduleEnd::None {},
+            900,
+            INITIAL_INSTRUCTION,
+        ))
+        .await;
+
+    // Drive the single shared due mark so Central dispatches both schedules to the same Mac
+    // over the real WebSocket link without waiting for the first turn to finish.
+    let mut offers = stack.start_concurrent_runs(first_due, 2).await;
+    offers.sort_by(|a, b| {
+        a.start
+            .schedule_id
+            .as_str()
+            .cmp(b.start.schedule_id.as_str())
+    });
+    let mut expected_ids = vec![
+        first_schedule.schedule_id().as_str().to_owned(),
+        second_schedule.schedule_id().as_str().to_owned(),
+    ];
+    expected_ids.sort();
+    let got_ids: Vec<String> = offers
+        .iter()
+        .map(|offer| offer.start.schedule_id.as_str().to_owned())
+        .collect();
+    assert_eq!(got_ids, expected_ids);
+
+    for offer in &offers {
+        let completed = finish(&stack, offer).await;
+        assert_eq!(completed.state(), ScheduleRunStateKind::Finished);
+    }
+    stack.close().await;
+}

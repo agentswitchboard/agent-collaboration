@@ -5,14 +5,16 @@
 use std::{sync::Arc, time::Duration};
 
 use central_link_protocol::{
-    LinkCallRefusal,
+    LinkCallRefusal, MacCall, MacCallReply,
     schedule_rpc::{
         ReportScheduleRunOutcome, ReportScheduleRunOutcomeRpc, ScheduleRunOutcome,
         ScheduleRunReportReply, ScheduleRunReportResult, ScheduleRunTarget, StartScheduleRun,
+        StartScheduleRunAdmission, StartScheduleRunReceipt, dispatch_start_schedule_run,
     },
 };
 use futures_util::future::BoxFuture;
 use router_clock::{ClockInstant, RuntimeClock};
+use switchboard_central_link::mac_call_lane::MacCallHandle;
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt, Timestamp};
 use switchboard_machine_core_store::ScheduleOutcomeWrite;
 use tokio::sync::{mpsc, watch};
@@ -43,6 +45,58 @@ pub(crate) struct ReportTaskDone {
     pub(crate) key: ReportKey,
     pub(crate) progressed: bool,
     pub(crate) drained_fallback: Vec<ScheduleRunOutcome>,
+}
+
+pub(crate) struct ReceivedCall {
+    pub(crate) request: Box<MacCall>,
+    pub(crate) reply: Box<dyn FnOnce(Result<MacCallReply, LinkCallRefusal>) + Send>,
+}
+
+pub(crate) trait MacCallSource {
+    fn next_call(&mut self) -> BoxFuture<'_, Option<ReceivedCall>>;
+}
+
+impl MacCallSource for MacCallHandle {
+    fn next_call(&mut self) -> BoxFuture<'_, Option<ReceivedCall>> {
+        Box::pin(async move {
+            MacCallHandle::next_call(self)
+                .await
+                .map(|incoming| ReceivedCall {
+                    request: incoming.request,
+                    reply: Box::new(move |outcome| match outcome {
+                        Ok(reply) => {
+                            let _ = incoming.answer.answer(reply);
+                        }
+                        Err(reason) => {
+                            let _ = incoming.answer.refuse(reason);
+                        }
+                    }),
+                })
+        })
+    }
+}
+
+pub(crate) async fn validate_start(
+    target: &ScheduleRunTarget,
+    request: MacCall,
+) -> Result<(StartScheduleRun, MacCallReply), LinkCallRefusal> {
+    let MacCall::StartScheduleRun(envelope) = request else {
+        return Err(LinkCallRefusal::UnknownCall);
+    };
+    let mut checked = None;
+    let receipt = dispatch_start_schedule_run(target, envelope, |start| {
+        let receipt = StartScheduleRunReceipt {
+            run_id: start.run_id.clone(),
+            attempt: start.attempt,
+            admission: StartScheduleRunAdmission::Accepted,
+        };
+        checked = Some(start);
+        std::future::ready(receipt)
+    })
+    .await
+    .map_err(|_| LinkCallRefusal::WrongTarget)?;
+    let start = checked.ok_or(LinkCallRefusal::CentralFault)?;
+    Ok((start, MacCallReply::StartScheduleRun(receipt)))
 }
 
 pub(crate) async fn observe_attempt(
