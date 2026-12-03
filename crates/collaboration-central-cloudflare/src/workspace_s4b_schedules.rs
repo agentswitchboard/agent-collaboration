@@ -190,13 +190,15 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
                     }
                     Err(_) => return Err(CallFailure::NeverReached),
                 }
-                let remaining = deadline.saturating_duration_since(clock.now());
-                if remaining.is_zero() {
+                let remaining_ms = deadline
+                    .unix_millis()
+                    .saturating_sub(clock.now().unix_millis());
+                if remaining_ms <= 0 {
                     return Err(CallFailure::NeverReached);
                 }
                 if let MacCall::StartScheduleRun(envelope) = &mut request {
                     envelope.body.reply_budget_ms =
-                        Some(u32::try_from(remaining.as_millis()).unwrap_or(u32::MAX));
+                        Some(u32::try_from(remaining_ms).unwrap_or(u32::MAX));
                 }
                 let tag = socket_tag(state, &socket).ok_or(CallFailure::NeverReached)?;
                 self.pending.begin_mac_call(
