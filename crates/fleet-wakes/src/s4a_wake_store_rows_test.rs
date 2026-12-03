@@ -33,6 +33,9 @@ fn stored(record: &WakeRecord) -> StoredS4aWake {
         delivery_link_json: columns.delivery_link_json,
         finished_reason: columns.finished_reason,
         latest_change_id: Some(columns.latest_change_id),
+        target_machine_id: Some(columns.target_machine_id),
+        target_session_id: Some(columns.target_session_id),
+        created_by_key: Some(columns.created_by_key),
     }
 }
 
@@ -111,6 +114,54 @@ fn a_corrupt_s4a_wake_row_is_refused_never_coerced() {
         ),
         ("latest_change_id", StoredS4aWake { latest_change_id: None, ..base() }),
         ("text", StoredS4aWake { text: String::new(), ..base() }),
+        // M-2: stored timing admission could never have written.
+        (
+            "timing_rule",
+            StoredS4aWake {
+                timing_rule: Some(r#"{"kind":"interval","seconds":0}"#.to_owned()),
+                ..base()
+            },
+        ),
+        (
+            "timing_rule",
+            StoredS4aWake {
+                timing_rule: Some(r#"{"kind":"interval","seconds":301}"#.to_owned()),
+                ..base()
+            },
+        ),
+        (
+            "timing_rule",
+            StoredS4aWake { expires_at: Some("2026-12-10T10:00:00.000Z".to_owned()), ..base() },
+        ),
+        (
+            "timing_rule",
+            StoredS4aWake {
+                due_at: "2026-12-02T10:10:00.000Z".to_owned(),
+                next_due_at: Some("2026-12-02T10:10:00.000Z".to_owned()),
+                ..base()
+            },
+        ),
+        // M-3: the JSON identities must agree with, and be spelled as, the normalized columns.
+        (
+            "target",
+            StoredS4aWake { target_session_id: Some("other".to_owned()), ..base() },
+        ),
+        ("target", StoredS4aWake { target_machine_id: None, ..base() }),
+        (
+            "target",
+            StoredS4aWake { target: base().target.replace(',', ", "), ..base() },
+        ),
+        (
+            "created_by",
+            StoredS4aWake { created_by_key: Some("owner:someone".to_owned()), ..base() },
+        ),
+        (
+            "created_by",
+            StoredS4aWake {
+                created_by: base().created_by.map(|creator| creator.replace(':', ": ")),
+                ..base()
+            },
+        ),
     ];
     for (column, row) in cases {
         let reason = corrupt_column(row);

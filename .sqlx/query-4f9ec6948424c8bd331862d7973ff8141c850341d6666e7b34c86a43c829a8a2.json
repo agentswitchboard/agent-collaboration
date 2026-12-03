@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT wake_id,target,due_at,text,state,created_at,updated_at FROM automation_wakes WHERE wake_id=?\n",
+  "query": "SELECT wake_id,target,due_at,text,state,created_at,updated_at FROM automation_wakes WHERE wake_id=? AND wake_kind <> 's4a'\n",
   "describe": {
     "columns": [
       {
@@ -94,5 +94,5 @@
       false
     ]
   },
-  "hash": "e5cc435117acb92dd59592b3fd4f5dcde7782cf7aec7841c8bbb4304bca5cc57"
+  "hash": "4f9ec6948424c8bd331862d7973ff8141c850341d6666e7b34c86a43c829a8a2"
 }

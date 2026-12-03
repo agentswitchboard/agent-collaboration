@@ -1,10 +1,13 @@
 //! Reconcile and discard one delivery (R10, R15) through the delivery machine. A reconcile
-//! settles an uncertain delivery only from what Central's own mail store holds for its
-//! message; no caller can mark a delivery delivered.
+//! settles an uncertain delivery only from evidence of the session's own hand-over in
+//! Central's mail store: the Router's completed hand-over (`seen`) or its refusal on the
+//! session's behalf (`failed`). Inbox custody (`delivered`), a queued offer, an offer Central
+//! expired, and a missing message prove neither, so the delivery stays uncertain. No caller
+//! can mark a delivery delivered.
 use super::{S4aWakeService, WriteResult, central_fault};
 use crate::s4a_delivery_machine::{DeliveryEvent, DeliveryState, WakeDeliveryMachine};
 use crate::s4a_delivery_store_rows::DeliveryRecord;
-use crate::s4a_handoff::{HandoffOutcome, HandoffReceipt, TemporaryFailure};
+use crate::s4a_handoff::{HandoffOutcome, HandoffReceipt, PermanentFailure, TemporaryFailure};
 use crate::s4a_wake_errors::{Refusal, from_domain};
 use crate::s4a_wake_machine::{WakeEvent, WakeMachine};
 use crate::s4a_wake_model::WakeCaller;
@@ -20,16 +23,40 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
 };
+use workspace_model::central_mail::MessageRefusal;
 use workspace_model::s4a_wake_wire::{
     DeliveryEvidence, DeliveryReconciliation, WakeAnswer, WakeDeliveryState, WakeErrorCode,
     WakeFieldName, WakeOperation, WakeResult,
 };
 
-/// What Central's mail store says about one handed-off message.
-enum MailFinding {
+/// The reason the mail owner records when Central expires an unanswered offer.
+const EXPIRED_24_HOURS: &str = "expired24Hours";
+
+/// What Central's mail store proves about the session's hand-over of one message.
+#[derive(Debug, Eq, PartialEq)]
+enum SessionEvidence {
+    /// The Router completed the hand-over: the session accepted the message.
     Accepted(central_engine_model::EngineTime),
-    NeverReached,
-    StillQueued,
+    /// The Router refused the message on the session's behalf; the session never had it.
+    Refused(MessageRefusal),
+    /// Nothing proves acceptance or refusal.
+    Missing,
+}
+
+/// The delivery outcome a Router's refusal stands for. A session no Router owns is gone; a
+/// refusal a later hand-off may not meet again (an ambiguous owner, a session in a turn it
+/// cannot be steered into) is known not submitted, for a reason that may pass.
+fn refusal_outcome(refusal: MessageRefusal) -> HandoffOutcome {
+    match refusal {
+        MessageRefusal::UnknownSession => HandoffOutcome::PermanentFailure {
+            reason: PermanentFailure::SessionGone,
+        },
+        MessageRefusal::AmbiguousSession | MessageRefusal::CannotSteer => {
+            HandoffOutcome::KnownNotSubmitted {
+                reason: TemporaryFailure::RetryableRefusal,
+            }
+        }
+    }
 }
 
 impl<Transaction: OrganizationTransaction> S4aWakeService<'_, Transaction>
@@ -89,9 +116,8 @@ where
                     WakeDeliveryState::Uncertain,
                 ));
             };
-            let finding = self.mail_finding(&prior).await?;
-            let (outcome, evidence) = match finding {
-                MailFinding::Accepted(accepted_at) => (
+            let (outcome, evidence) = match self.session_evidence(&prior).await? {
+                SessionEvidence::Accepted(accepted_at) => (
                     Some(HandoffOutcome::Accepted {
                         receipt: HandoffReceipt {
                             message_id: prior.delivery.handoff.message_id.clone(),
@@ -100,13 +126,11 @@ where
                     }),
                     DeliveryEvidence::AcceptedBySession { accepted_at },
                 ),
-                MailFinding::NeverReached => (
-                    Some(HandoffOutcome::KnownNotSubmitted {
-                        reason: TemporaryFailure::MachineNotConnected,
-                    }),
+                SessionEvidence::Refused(refusal) => (
+                    Some(refusal_outcome(refusal)),
                     DeliveryEvidence::NotDelivered {},
                 ),
-                MailFinding::StillQueued => (None, DeliveryEvidence::NoEvidence {}),
+                SessionEvidence::Missing => (None, DeliveryEvidence::NoEvidence {}),
             };
             (
                 outcome.map(|outcome| DeliveryEvent::Reconciled { attempt, outcome }),
@@ -226,22 +250,35 @@ where
         Ok(())
     }
 
-    async fn mail_finding(
+    /// What the mail store proves about the session's hand-over of the delivery's message.
+    async fn session_evidence(
         &mut self,
         delivery: &DeliveryRecord,
-    ) -> Result<MailFinding, StoreFailure> {
+    ) -> Result<SessionEvidence, StoreFailure> {
         let message_id = delivery.delivery.handoff.message_id.as_str().to_owned();
+        // No message: the hand-off's result was lost before Central's mail owner saw it, or
+        // after; its absence proves nothing either way.
         let Some(mail) = self.repository.mail_evidence(&message_id).await? else {
-            return Ok(MailFinding::NeverReached);
+            return Ok(SessionEvidence::Missing);
         };
-        Ok(match mail.state.as_str() {
-            "queued" => MailFinding::StillQueued,
-            "delivered" | "seen" => MailFinding::Accepted(evidence_time(
-                mail.delivered_arrived_at
-                    .as_deref()
-                    .unwrap_or(&mail.updated_at),
+        if mail.message_kind != "wake" {
+            return Err(corrupt("mail_messages.message_kind"));
+        }
+        let state = mail.state.as_str();
+        let reason = mail.failure_reason.as_deref();
+        Ok(match (state, reason, mail.seen_completed_at.as_deref()) {
+            ("seen", None, Some(completed_at)) => SessionEvidence::Accepted(evidence_time(
+                completed_at,
+                "mail_messages.seen_completed_at",
             )?),
-            "expired" | "cancelled" | "failed" => MailFinding::NeverReached,
+            ("failed", Some(reason), None) => SessionEvidence::Refused(
+                serde_json::from_value(serde_json::Value::String(reason.to_owned()))
+                    .map_err(|_| corrupt("mail_messages.failure_reason"))?,
+            ),
+            // `delivered` is the Router's inbox custody, saved before any session takes the
+            // message; an expired offer may have reached the Router with its receipt lost.
+            ("queued" | "delivered" | "cancelled", None, None)
+            | ("cancelled", Some(EXPIRED_24_HOURS), None) => SessionEvidence::Missing,
             _ => return Err(corrupt("mail_messages.state")),
         })
     }

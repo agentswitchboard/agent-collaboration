@@ -106,12 +106,34 @@ async fn a_taken_slot_is_refused_or_replaced_and_a_moved_change_is_refused() {
         refused(&run(&mut connection, &mut ids, &creator, operation(stale), at(2)).await),
         WakeErrorCode::ChangeMoved
     );
-    let latest: String =
-        sqlx::query_scalar("SELECT latest_change_id FROM automation_wakes WHERE wake_id=?")
-            .bind(second.as_str())
-            .fetch_one(&mut connection)
-            .await
-            .unwrap();
+    // The caller learns the change to expect from the read contract itself.
+    let WakeAnswer::Shown { wake: shown, .. } = answer(
+        run(
+            &mut connection,
+            &mut ids,
+            &creator,
+            operation(json!({"kind": "show", "wakeId": second})),
+            at(2),
+        )
+        .await,
+    ) else {
+        panic!("expected shown");
+    };
+    let WakeAnswer::Listed { wakes, .. } = answer(
+        run(
+            &mut connection,
+            &mut ids,
+            &creator,
+            operation(json!({"kind": "list", "limit": 50})),
+            at(2),
+        )
+        .await,
+    ) else {
+        panic!("expected a page");
+    };
+    let listed = wakes.iter().find(|wake| wake.wake_id == second).unwrap();
+    assert_eq!(listed.latest_change_id, shown.latest_change_id);
+    let latest = shown.latest_change_id;
     let current = json!({"kind": "pause", "operationId": op_id(5), "wakeId": second, "expectedChangeId": latest});
     assert!(matches!(
         answer(
@@ -119,13 +141,20 @@ async fn a_taken_slot_is_refused_or_replaced_and_a_moved_change_is_refused() {
                 &mut connection,
                 &mut ids,
                 &creator,
-                operation(current),
+                operation(current.clone()),
                 at(2)
             )
             .await
         ),
         WakeAnswer::Paused { .. }
     ));
+    // The pause moved the change: the same expectation is now refused.
+    let mut moved = current;
+    moved["operationId"] = json!(op_id(6));
+    assert_eq!(
+        refused(&run(&mut connection, &mut ids, &creator, operation(moved), at(3)).await),
+        WakeErrorCode::ChangeMoved
+    );
 }
 
 #[tokio::test]

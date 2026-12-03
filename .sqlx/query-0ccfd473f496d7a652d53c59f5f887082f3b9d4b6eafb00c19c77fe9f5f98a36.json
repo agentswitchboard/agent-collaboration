@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT wake_id, target, due_at, text, state, created_at, updated_at, wake_kind, created_by,\n       delivery_mode, generation_guard, timing_rule, expires_at, next_due_at, first_fire_json,\n       delivery_link_json, finished_reason, latest_change_id\nFROM automation_wakes\nWHERE wake_id = ?1 AND wake_kind = 's4a';\n",
+  "query": "SELECT wake_id, target, due_at, text, state, created_at, updated_at, wake_kind, created_by,\n       delivery_mode, generation_guard, timing_rule, expires_at, next_due_at, first_fire_json,\n       delivery_link_json, finished_reason, latest_change_id, target_machine_id,\n       target_session_id, created_by_key\nFROM automation_wakes INDEXED BY s4a_wakes_by_id\nWHERE wake_kind = 's4a'\n  AND wake_id > ?1\n  AND (?2 IS NULL OR state = ?2)\n  AND (?3 IS NULL OR (target_machine_id = ?3 AND target_session_id = ?4))\n  AND (?5 IS NULL OR created_by_key = ?5\n       OR (target_machine_id = ?6 AND target_session_id = ?7))\nORDER BY wake_id\nLIMIT ?8;\n",
   "describe": {
     "columns": [
       {
@@ -200,10 +200,43 @@
             "name": "latest_change_id"
           }
         }
+      },
+      {
+        "name": "target_machine_id",
+        "ordinal": 18,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "target_machine_id"
+          }
+        }
+      },
+      {
+        "name": "target_session_id",
+        "ordinal": 19,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "target_session_id"
+          }
+        }
+      },
+      {
+        "name": "created_by_key",
+        "ordinal": 20,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wakes",
+            "name": "created_by_key"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 8
     },
     "nullable": [
       true,
@@ -223,8 +256,11 @@
       true,
       true,
       true,
+      true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "6d7cbc31fe2451eaf572443fa1cb60ff9f1257ef299f4796f71104d97b665e5d"
+  "hash": "0ccfd473f496d7a652d53c59f5f887082f3b9d4b6eafb00c19c77fe9f5f98a36"
 }

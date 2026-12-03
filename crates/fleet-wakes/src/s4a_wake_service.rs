@@ -6,15 +6,14 @@
 //! is answered once.
 use crate::s4a_delivery_store_rows::DeliveryRecord;
 use crate::s4a_operation_receipt::{
-    OperationIdentity, ReceiptDecision, RecordedReceipt, caller_scope, decide_receipt,
+    OperationIdentity, ReceiptDecision, RecordedReceipt, caller_scope, decide_receipt, replay_fits,
 };
-use crate::s4a_store_values::encode_json;
 use crate::s4a_wake_errors::Refusal;
 use crate::s4a_wake_model::{TrackedWake, WakeCaller, WakeCreator, WakeRefusal};
 use crate::s4a_wake_repository::{
     StoredReceipt, WakeListQuery, WakeRepository, WakeVisibility, stored_state,
 };
-use crate::s4a_wake_store_rows::WakeRecord;
+use crate::s4a_wake_store_rows::{WakeRecord, creator_key};
 use crate::s4a_wake_views::{delivery, summary};
 use central_engine_model::Context;
 use central_storage::StoreFailure;
@@ -91,7 +90,14 @@ where
                     .map(StoredReceipt::decode)
                     .transpose()?;
                 match decide_receipt(&identity, recorded.as_ref()) {
-                    ReceiptDecision::Replay(result) => result,
+                    // The receipt matched by identity; its answer must still answer this
+                    // very request (its wake, its delivery), or the record is damaged.
+                    ReceiptDecision::Replay(result) => {
+                        if !replay_fits(&result, &subject) {
+                            return Err(corrupt("automation_operation_receipts.reply_json"));
+                        }
+                        result
+                    }
                     ReceiptDecision::Conflict => {
                         WakeResult::Failed(Refusal::operation_id_reused().about(&operation)?)
                     }
@@ -154,7 +160,7 @@ where
             }
             WakeOperation::Show { wake_id } => match self.visible_wake(caller, wake_id).await? {
                 Ok(record) => WakeAnswer::Shown {
-                    wake: Box::new(summary(&record.wake)),
+                    wake: Box::new(summary(&record)),
                     text: record.wake.definition.message.text.clone(),
                 },
                 Err(refusal) => return failed(refusal),
@@ -205,13 +211,10 @@ where
         let visibility = match caller {
             WakeCaller::Owner { .. } => None,
             WakeCaller::Session { session } => Some(WakeVisibility {
-                creator: encode_json(
-                    &WakeCreator::Session {
-                        session: session.clone(),
-                    },
-                    "automation_wakes.created_by",
-                )?,
-                target: encode_json(session, "automation_wakes.target")?,
+                creator_key: creator_key(&WakeCreator::Session {
+                    session: session.clone(),
+                }),
+                target: session.clone(),
             }),
         };
         let page = usize::from(limit.get());
@@ -220,9 +223,7 @@ where
             .list(WakeListQuery {
                 after: after.cloned(),
                 state: state.map(filter_state),
-                target: target
-                    .map(|target| encode_json(target, "automation_wakes.target"))
-                    .transpose()?,
+                target: target.cloned(),
                 visibility,
                 fetch: i64::from(limit.get()) + 1,
             })
@@ -239,7 +240,7 @@ where
         Ok(WakeAnswer::Listed {
             limit,
             after_wake_id: after.cloned(),
-            wakes: wakes.iter().map(|record| summary(&record.wake)).collect(),
+            wakes: wakes.iter().map(summary).collect(),
             next_after_wake_id,
         })
     }

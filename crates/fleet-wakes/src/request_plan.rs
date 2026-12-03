@@ -55,9 +55,11 @@ pub fn plan_set_wake(
     )))
 }
 
+/// The legacy timer wake `CancelWake` names. An S4a wake shares the table but is never a
+/// timer wake: it reads as absent here, so the legacy cancel answers `WakeNotFound`.
 pub fn cancel_wake_read(wake_id: &WakeId) -> Statement {
     Statement {
-        sql: "SELECT state FROM automation_wakes WHERE wake_id=?",
+        sql: "SELECT state FROM automation_wakes WHERE wake_id=? AND wake_kind <> 's4a'",
         args: vec![text(wake_id)],
     }
 }
@@ -82,7 +84,7 @@ pub fn plan_cancel_wake(wake_id: &WakeId, now: Timestamp, rows: &ReadOutcome) ->
         vec![]
     } else {
         vec![exact(
-            "UPDATE automation_wakes SET state='disabled',updated_at=? WHERE wake_id=? AND state='active'",
+            "UPDATE automation_wakes SET state='disabled',updated_at=? WHERE wake_id=? AND state='active' AND wake_kind <> 's4a'",
             vec![at(), text(wake_id)],
         )]
     };

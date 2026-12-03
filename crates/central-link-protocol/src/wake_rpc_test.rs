@@ -185,6 +185,7 @@ fn listed_wake(wake_id: &str, target: &str) -> Value {
         "nextDueAt": null,
         "firstFire": null,
         "latestDelivery": null,
+        "latestChangeId": "019f0000-0000-7000-8000-0000000000c1",
     })
 }
 

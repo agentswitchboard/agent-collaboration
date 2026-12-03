@@ -35,6 +35,7 @@ fn summary() -> Value {
         "nextDueAt": "2030-01-01T00:15:00Z",
         "firstFire": null,
         "latestDelivery": null,
+        "latestChangeId": NEXT_DELIVERY,
     })
 }
 
@@ -74,6 +75,20 @@ fn a_page_names_how_to_continue_when_central_has_more() {
     assert!(
         more_deliveries.ends_with(&format!("continue with afterDeliveryId {NEXT_DELIVERY}.")),
         "{more_deliveries}"
+    );
+}
+
+#[test]
+fn a_shown_wake_names_the_change_to_send_as_expected_change_id() {
+    // Act
+    let shown = text_of(json!({"kind": "shown", "wake": summary(), "text": "check the build"}));
+
+    // Assert
+    assert!(
+        shown.contains(&format!(
+            "change {NEXT_DELIVERY} (send as expectedChangeId)"
+        )),
+        "{shown}"
     );
 }
 

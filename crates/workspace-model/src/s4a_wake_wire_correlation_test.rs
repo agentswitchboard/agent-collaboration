@@ -35,6 +35,7 @@ fn summary(wake_id: &str, target: &str, state: Value) -> Value {
         "nextDueAt": "2030-01-01T00:15:00Z",
         "firstFire": null,
         "latestDelivery": null,
+        "latestChangeId": OTHER_OPERATION,
     })
 }
 

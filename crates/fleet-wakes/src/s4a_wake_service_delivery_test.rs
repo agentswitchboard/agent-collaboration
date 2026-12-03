@@ -72,14 +72,30 @@ pub(super) async fn seed_delivery(
     delivery_id
 }
 
-async fn mail(connection: &mut SqliteConnection, number: u16, state: &str) {
+/// What the mail owner recorded for one wake message: its state, the Router's refusal and the
+/// session's completed hand-over.
+struct Mail {
+    state: &'static str,
+    failure_reason: Option<&'static str>,
+    seen_completed_at: Option<&'static str>,
+}
+
+const fn mail_state(state: &'static str) -> Mail {
+    Mail {
+        state,
+        failure_reason: None,
+        seen_completed_at: None,
+    }
+}
+
+async fn mail(connection: &mut SqliteConnection, number: u16, row: &Mail) {
     sqlx::query("PRAGMA foreign_keys = OFF")
         .execute(&mut *connection)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,delivered_arrived_at) VALUES (?,'central',?,'target','wake','check',?,?,?,?)")
+    sqlx::query("INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,body,state,failure_reason,seen_completed_at,created_at,updated_at,delivered_arrived_at) VALUES (?,'central',?,'target','wake','check',?,?,?,?,?,?)")
         .bind(format!("019f0000-0000-7000-8000-0000000b{number:04x}"))
-        .bind(MACHINE).bind(state)
+        .bind(MACHINE).bind(row.state).bind(row.failure_reason).bind(row.seen_completed_at)
         .bind("2026-12-02T10:05:00.000Z").bind("2026-12-02T10:07:00.000Z").bind("2026-12-02T10:06:00.000Z")
         .execute(&mut *connection).await.unwrap();
     sqlx::query("PRAGMA foreign_keys = ON")
@@ -120,44 +136,94 @@ fn uncertain(attempt: u32) -> DeliveryState {
 }
 
 #[tokio::test]
-async fn a_reconcile_settles_an_uncertain_delivery_only_from_central_mail_evidence() {
+async fn a_reconcile_settles_an_uncertain_delivery_only_from_session_hand_over_evidence() {
     let mut connection = store().await;
     let mut ids = Ids(0);
     let wake_id = fired_wake(&mut connection, &mut ids).await;
     let creator = as_session("creator");
+    let unknown = || DeliveryEvidence::NoEvidence {};
+    let refused_by = |reason| Mail {
+        state: "failed",
+        failure_reason: Some(reason),
+        seen_completed_at: None,
+    };
     let cases = [
+        // (c) The Router completed the hand-over: the session accepted it.
         (
             1,
-            Some("delivered"),
+            Some(Mail {
+                state: "seen",
+                failure_reason: None,
+                seen_completed_at: Some("2026-12-02T10:06:30.000Z"),
+            }),
             uncertain(1),
-            DeliveryEvidence::AcceptedBySession { accepted_at: at(6) },
+            DeliveryEvidence::AcceptedBySession {
+                accepted_at: at(6) + chrono::Duration::seconds(30),
+            },
             WakeDeliveryState::Accepted,
         ),
+        // (a) Inbox custody is the Router's, saved before any session takes the message.
         (
             2,
+            Some(mail_state("delivered")),
+            uncertain(1),
+            unknown(),
+            WakeDeliveryState::Uncertain,
+        ),
+        // (b) An expired offer may have reached the Router with its receipt lost.
+        (
+            3,
+            Some(Mail {
+                state: "cancelled",
+                failure_reason: Some("expired24Hours"),
+                seen_completed_at: None,
+            }),
+            uncertain(1),
+            unknown(),
+            WakeDeliveryState::Uncertain,
+        ),
+        (
+            4,
+            Some(mail_state("queued")),
+            uncertain(1),
+            unknown(),
+            WakeDeliveryState::Uncertain,
+        ),
+        // No message at all proves nothing either.
+        (
+            5,
             None,
+            uncertain(1),
+            unknown(),
+            WakeDeliveryState::Uncertain,
+        ),
+        // (d) The Router refused for the session: no Router owns it, so it is gone for good.
+        (
+            6,
+            Some(refused_by("unknownSession")),
+            uncertain(1),
+            DeliveryEvidence::NotDelivered {},
+            WakeDeliveryState::NotDelivered,
+        ),
+        // A refusal a later hand-off may not meet queues the one retry, then retires it.
+        (
+            7,
+            Some(refused_by("cannotSteer")),
             uncertain(1),
             DeliveryEvidence::NotDelivered {},
             WakeDeliveryState::Undispatched,
         ),
         (
-            3,
-            Some("expired"),
+            8,
+            Some(refused_by("ambiguousSession")),
             uncertain(2),
             DeliveryEvidence::NotDelivered {},
             WakeDeliveryState::NotDelivered,
         ),
-        (
-            4,
-            Some("queued"),
-            uncertain(1),
-            DeliveryEvidence::NoEvidence {},
-            WakeDeliveryState::Uncertain,
-        ),
     ];
-    for (number, mail_state, state, evidence, settled) in cases {
-        if let Some(mail_state) = mail_state {
-            mail(&mut connection, number, mail_state).await;
+    for (number, stored_mail, state, evidence, settled) in cases {
+        if let Some(stored_mail) = &stored_mail {
+            mail(&mut connection, number, stored_mail).await;
         }
         let delivery = seed_delivery(&mut connection, &wake_id, number, state, true).await;
         let WakeAnswer::DeliveryReconciled(reconciled) = answer(

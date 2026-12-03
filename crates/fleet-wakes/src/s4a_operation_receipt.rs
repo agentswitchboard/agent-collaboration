@@ -10,7 +10,9 @@ use central_engine_model::EngineTime;
 use central_storage::StoreFailure;
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
 use workspace_model::operation_content_digest;
-use workspace_model::s4a_wake_wire::{OperationId, WakeOperation, WakeOperationKind, WakeResult};
+use workspace_model::s4a_wake_wire::{
+    OperationId, WakeAnswer, WakeOperation, WakeOperationKind, WakeRequestSubject, WakeResult,
+};
 
 /// Who sent one write, what it was and which request it carried, as Central compares them.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -138,7 +140,10 @@ impl StoredReceipt {
         let result: WakeResult =
             decode_json(&self.reply_json, "automation_operation_receipts.reply_json")?;
         let names_this_operation = match &result {
-            WakeResult::Answered(answer) => answer.recorded_operation_id() == Some(&operation_id),
+            WakeResult::Answered(answer) => {
+                answer.recorded_operation_id() == Some(&operation_id)
+                    && answered_kind(answer) == Some(kind)
+            }
             WakeResult::Failed(error) => error.operation_id.as_ref() == Some(&operation_id),
         };
         if !names_this_operation {
@@ -154,6 +159,32 @@ impl StoredReceipt {
             result,
             recorded_at,
         })
+    }
+}
+
+/// The write an answer can be recorded for; `None` for a read's answer, never recorded.
+fn answered_kind(answer: &WakeAnswer) -> Option<WakeOperationKind> {
+    match answer {
+        WakeAnswer::Created { .. } => Some(WakeOperationKind::Send),
+        WakeAnswer::Cancelled { .. } => Some(WakeOperationKind::Cancel),
+        WakeAnswer::Paused { .. } => Some(WakeOperationKind::Pause),
+        WakeAnswer::Resumed { .. } => Some(WakeOperationKind::Resume),
+        WakeAnswer::DeliveryReconciled(_) => Some(WakeOperationKind::DeliveryReconcile),
+        WakeAnswer::DeliveryDiscarded { .. } => Some(WakeOperationKind::DeliveryDiscard),
+        WakeAnswer::Listed { .. }
+        | WakeAnswer::Shown { .. }
+        | WakeAnswer::DeliveriesListed { .. }
+        | WakeAnswer::DeliveryShown { .. }
+        | WakeAnswer::OperationShown { .. } => None,
+    }
+}
+
+/// Whether a recorded result can be returned to `subject`: an answer that answers it, or a
+/// refusal that concerns it. A receipt that matched by identity but fails this is corrupt.
+pub(crate) fn replay_fits(result: &WakeResult, subject: &WakeRequestSubject) -> bool {
+    match result {
+        WakeResult::Answered(answer) => answer.answers(subject),
+        WakeResult::Failed(error) => error.concerns(subject),
     }
 }
 

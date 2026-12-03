@@ -165,9 +165,10 @@ fn answer_text(answer: &WakeAnswer) -> String {
             )
         }
         WakeAnswer::Shown { wake, text } => format!(
-            "Wake {} · {}\n{}",
+            "Wake {} · {} · change {} (send as expectedChangeId)\n{}",
             wake.wake_id,
             due_text(wake.next_due_at.as_ref()),
+            wake.latest_change_id,
             text.as_str()
         ),
         WakeAnswer::Cancelled {

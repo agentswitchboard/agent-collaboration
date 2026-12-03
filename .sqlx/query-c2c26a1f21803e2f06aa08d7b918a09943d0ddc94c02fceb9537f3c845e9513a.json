@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT delivery_id, wake_id, occurrence_id, mail_message_id, covered_through_at, state,\n       attempt_count, next_retry_at, state_json, handoff_json, created_at, updated_at\nFROM automation_wake_deliveries INDEXED BY wake_deliveries_by_wake\nWHERE wake_id = ?1 AND (?2 IS NULL OR delivery_id > ?2)\nORDER BY delivery_id\nLIMIT ?3;\n",
+  "query": "SELECT delivery_id, wake_id, occurrence_id, mail_message_id, covered_through_at, state,\n       attempt_count, next_retry_at, state_json, handoff_json, created_at, updated_at\nFROM automation_wake_deliveries INDEXED BY wake_deliveries_by_wake\nWHERE wake_id = ?1 AND delivery_id > ?2\nORDER BY delivery_id\nLIMIT ?3;\n",
   "describe": {
     "columns": [
       {
@@ -154,5 +154,5 @@
       false
     ]
   },
-  "hash": "5583b7d1f71e015bf72854ac72182b3a2ed1cb7f4a65110c1d56f6128e1f9dda"
+  "hash": "c2c26a1f21803e2f06aa08d7b918a09943d0ddc94c02fceb9537f3c845e9513a"
 }

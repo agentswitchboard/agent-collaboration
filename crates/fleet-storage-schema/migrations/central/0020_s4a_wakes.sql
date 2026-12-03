@@ -17,6 +17,13 @@ ALTER TABLE automation_wakes ADD COLUMN first_fire_json TEXT;
 ALTER TABLE automation_wakes ADD COLUMN delivery_link_json TEXT;
 ALTER TABLE automation_wakes ADD COLUMN finished_reason TEXT;
 ALTER TABLE automation_wakes ADD COLUMN latest_change_id TEXT;
+-- An S4a wake's identities in one spelling each: the target session's machine and
+-- session ids, and its creator's key. The slot, the slot read and a session's
+-- visibility are keyed on these, never on how the JSON in target or created_by is
+-- spelled; the Rust decoder refuses a row whose JSON disagrees with them.
+ALTER TABLE automation_wakes ADD COLUMN target_machine_id TEXT;
+ALTER TABLE automation_wakes ADD COLUMN target_session_id TEXT;
+ALTER TABLE automation_wakes ADD COLUMN created_by_key TEXT;
 
 -- The timer lane's views are rebuilt on indexes that exclude S4a wakes.
 -- Dependent views are dropped before the views they read, then rebuilt.
@@ -68,7 +75,7 @@ SELECT due_lane, is_subject, subject_key, occurrence_ms, due_at_ms, contributes_
 -- S4a wakes are listed in ascending UUIDv7 order, and a target session holds at
 -- most one active or paused S4a wake (R4): a second can never be written.
 CREATE INDEX s4a_wakes_by_id ON automation_wakes(wake_id) WHERE wake_kind = 's4a';
-CREATE UNIQUE INDEX s4a_wake_slot ON automation_wakes(target) WHERE wake_kind = 's4a' AND state IN ('active','paused');
+CREATE UNIQUE INDEX s4a_wake_slot ON automation_wakes(target_machine_id, target_session_id) WHERE wake_kind = 's4a' AND state IN ('active','paused');
 
 -- One delivery of an S4a wake's message. state names the delivery machine's
 -- state; state_json holds its whole detail and handoff_json the saved message.

@@ -17,6 +17,12 @@ mod paging_cases;
 #[path = "s4a_wake_service_slot_test.rs"]
 mod slot_cases;
 
+#[path = "s4a_wake_service_lifecycle_test.rs"]
+mod lifecycle_cases;
+
+#[path = "s4a_wake_service_store_test.rs"]
+mod store_cases;
+
 pub(super) struct Lent<'a> {
     connection: &'a mut SqliteConnection,
     organization: OrganizationId,

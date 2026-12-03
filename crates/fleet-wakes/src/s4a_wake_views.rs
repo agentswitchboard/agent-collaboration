@@ -5,7 +5,8 @@
 use crate::s4a_delivery_machine::WakeDelivery;
 use crate::s4a_delivery_store_rows::DeliveryRecord;
 use crate::s4a_wake_machine::DeliveryReport;
-use crate::s4a_wake_model::{DeliveryView, TrackedWake, WakeCaller, WakeCreator};
+use crate::s4a_wake_model::{DeliveryView, WakeCaller, WakeCreator};
+use crate::s4a_wake_store_rows::WakeRecord;
 use workspace_model::s4a_wake_wire::{
     CancelDeliveryOutcome, FirstFireView, WakeActor, WakeDeliveryState, WakeDeliveryView,
     WakeSummaryView,
@@ -46,7 +47,8 @@ pub(crate) fn delivery_state(view: DeliveryView) -> WakeDeliveryState {
     }
 }
 
-pub(crate) fn summary(wake: &TrackedWake) -> WakeSummaryView {
+pub(crate) fn summary(record: &WakeRecord) -> WakeSummaryView {
+    let wake = &record.wake;
     let definition = &wake.definition;
     WakeSummaryView {
         wake_id: definition.wake_id.clone(),
@@ -71,6 +73,7 @@ pub(crate) fn summary(wake: &TrackedWake) -> WakeSummaryView {
             covered_through_at: link.covered_through_at,
             state: delivery_state(link.view),
         }),
+        latest_change_id: record.latest_change_id.clone(),
     }
 }
 

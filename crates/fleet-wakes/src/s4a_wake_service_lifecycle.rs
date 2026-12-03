@@ -116,7 +116,7 @@ where
             };
             match WakeMachine::transition(&prior.wake, event, context) {
                 Ok((next, effects)) => {
-                    self.stop_deliveries(&effects, context).await?;
+                    self.stop_deliveries(&prior, &effects, context).await?;
                     self.record_change(
                         &prior,
                         next,
@@ -223,14 +223,10 @@ where
         {
             return failed(Refusal::change_moved());
         }
+        // A wake still holding its slot at or past its end finishes on its time limit inside the
+        // machine, whichever command arrives, as the end-time alarm would have finished it.
         let past_end =
             prior.wake.state.holds_slot() && context.now >= prior.wake.definition.expires_at;
-        if past_end && !matches!(event, WakeEvent::Cancel { .. }) {
-            // The wake has reached its end; the end-time alarm finishes it. Nothing changes.
-            return failed(from_domain(
-                &crate::s4a_wake_model::WakeRefusal::WakeExpired,
-            ));
-        }
         let (next, effects) = match WakeMachine::transition(&prior.wake, event, context) {
             Ok(step) => step,
             Err(error) => return self.transition_refused(operation, &prior.wake, error),
@@ -243,8 +239,20 @@ where
         }) else {
             return Err(corrupt("s4a wake lifecycle without a report"));
         };
+        // A paused wake whose last occurrence went by while it was paused has nothing left to
+        // resume: the machine finishes it, and the reply says so rather than `resumed`.
+        let finished_by_command = !past_end
+            && prior.wake.state.holds_slot()
+            && matches!(next.state, WakeState::Finished { .. });
+        let kind = if past_end {
+            "time_limit"
+        } else if finished_by_command {
+            "finished"
+        } else {
+            kind
+        };
         if next != prior.wake {
-            self.stop_deliveries(&effects, context).await?;
+            self.stop_deliveries(&prior, &effects, context).await?;
             self.record_change(
                 &prior,
                 next.clone(),
@@ -255,6 +263,14 @@ where
                 }),
             )
             .await?;
+        }
+        if past_end {
+            return failed(from_domain(
+                &crate::s4a_wake_model::WakeRefusal::WakeExpired,
+            ));
+        }
+        if finished_by_command {
+            return failed(Refusal::finished_instead(next.state, prior.wake.state));
         }
         let answer = match operation {
             WakeOperation::Cancel { .. } => WakeAnswer::Cancelled {
@@ -313,17 +329,23 @@ where
         Ok(record)
     }
 
-    /// Feeds `WakePausedOrCancelled` to each delivery the wake machine stopped.
+    /// Feeds `WakePausedOrCancelled` to each delivery the wake machine stopped. Every stopped
+    /// delivery is first proven to be this wake's own linked delivery, for the occurrence its
+    /// link names; a damaged link is corrupt and nothing is written.
     async fn stop_deliveries(
         &mut self,
+        wake: &WakeRecord,
         effects: &[WakeEffect],
         context: &mut Context<'_>,
     ) -> Result<(), StoreFailure> {
+        let mut stopping = Vec::new();
         for effect in effects {
             let WakeEffect::StopDelivery { delivery_id } = effect else {
                 continue;
             };
-            let prior = self.stored_delivery(delivery_id).await?;
+            stopping.push(self.linked_delivery(wake, delivery_id).await?);
+        }
+        for prior in stopping {
             match WakeDeliveryMachine::transition(
                 &prior.delivery,
                 DeliveryEvent::WakePausedOrCancelled,
@@ -347,21 +369,36 @@ where
         Ok(())
     }
 
-    pub(crate) async fn stored_delivery(
+    /// The delivery `wake`'s link names, when it is that wake's delivery for that occurrence.
+    async fn linked_delivery(
         &mut self,
+        wake: &WakeRecord,
         delivery_id: &DeliveryId,
     ) -> Result<DeliveryRecord, StoreFailure> {
+        let damaged = || corrupt("automation_wakes.delivery_link_json");
+        let definition = &wake.wake.definition;
+        let Some(link) = wake
+            .wake
+            .delivery
+            .as_ref()
+            .filter(|link| &link.delivery_id == delivery_id)
+        else {
+            return Err(damaged());
+        };
         let Some(stored) = self.repository.delivery(delivery_id).await? else {
-            return Err(corrupt("automation_wakes.delivery_link_json"));
+            return Err(damaged());
         };
-        let wake_id = stored
-            .wake_id
-            .parse()
-            .map_err(|_| corrupt("automation_wake_deliveries.wake_id"))?;
-        let Some(wake) = self.repository.wake(&wake_id).await? else {
-            return Err(corrupt("automation_wake_deliveries.wake_id"));
-        };
-        stored.decode(&wake.wake.definition.creator)
+        if stored.wake_id != definition.wake_id.as_str()
+            || stored.occurrence_id != link.occurrence_id.as_str()
+        {
+            return Err(damaged());
+        }
+        let record = stored.decode(&definition.creator)?;
+        let origin = &record.delivery.handoff.origin;
+        if origin.wake_id != definition.wake_id || origin.occurrence_id != link.occurrence_id {
+            return Err(damaged());
+        }
+        Ok(record)
     }
 
     pub(crate) fn mint_change(&self, context: &mut Context<'_>) -> Result<ChangeId, StoreFailure> {

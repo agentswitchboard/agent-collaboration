@@ -6,6 +6,7 @@ use crate::s4a_store_values::{decode_json, encode_json, from_token, required, ti
 use crate::s4a_wake_model::{
     AdmittedWake, SavedWakeMessage, TrackedWake, WakeCreator, WakeDeliveryLink, WakeFirstFire,
 };
+use crate::s4a_wake_rules::admitted_timing_holds;
 use central_engine_model::EngineTime;
 use central_storage::StoreFailure;
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
@@ -37,6 +38,22 @@ pub(crate) struct StoredS4aWake {
     pub(crate) delivery_link_json: Option<String>,
     pub(crate) finished_reason: Option<String>,
     pub(crate) latest_change_id: Option<String>,
+    pub(crate) target_machine_id: Option<String>,
+    pub(crate) target_session_id: Option<String>,
+    pub(crate) created_by_key: Option<String>,
+}
+
+/// A creator in the one spelling the slot and visibility columns compare. A machine id never
+/// holds a colon, so the session form cannot be mistaken for another session's.
+pub(crate) fn creator_key(creator: &WakeCreator) -> String {
+    match creator {
+        WakeCreator::Session { session } => format!(
+            "session:{}:{}",
+            session.machine_id.as_str(),
+            session.session_id.as_str()
+        ),
+        WakeCreator::Owner { person_id } => format!("owner:{}", person_id.as_str()),
+    }
 }
 
 /// A wake as the service holds it: the tracked wake, the change that last moved it, and
@@ -67,6 +84,9 @@ pub(crate) struct WakeColumns {
     pub(crate) delivery_link_json: Option<String>,
     pub(crate) finished_reason: Option<String>,
     pub(crate) latest_change_id: String,
+    pub(crate) target_machine_id: String,
+    pub(crate) target_session_id: String,
+    pub(crate) created_by_key: String,
 }
 
 impl WakeRecord {
@@ -109,6 +129,9 @@ impl WakeRecord {
                 .transpose()?,
             finished_reason: finished_reason.map(str::to_owned),
             latest_change_id: self.latest_change_id.as_str().to_owned(),
+            target_machine_id: definition.message.target.machine_id.as_str().to_owned(),
+            target_session_id: definition.message.target.session_id.as_str().to_owned(),
+            created_by_key: creator_key(&definition.creator),
         })
     }
 }
@@ -213,6 +236,24 @@ impl StoredS4aWake {
             first_due_at,
             expires_at,
         };
+        // R2/R3: only timing admission could have written; occurrence arithmetic never runs
+        // on a damaged rule (a zero interval, an off-grid step, an end past its bound).
+        if !admitted_timing_holds(&definition.timing, created_at, first_due_at, expires_at) {
+            return Err(corrupt("automation_wakes.timing_rule"));
+        }
+        let target = &definition.message.target;
+        if self.target_machine_id.as_deref() != Some(target.machine_id.as_str())
+            || self.target_session_id.as_deref() != Some(target.session_id.as_str())
+            || encode_json(target, "automation_wakes.target")? != self.target
+        {
+            return Err(corrupt("automation_wakes.target"));
+        }
+        if self.created_by_key.as_deref() != Some(creator_key(&definition.creator).as_str())
+            || self.created_by.as_deref()
+                != Some(encode_json(&definition.creator, "automation_wakes.created_by")?.as_str())
+        {
+            return Err(corrupt("automation_wakes.created_by"));
+        }
         let first_fire = self
             .first_fire_json
             .as_deref()

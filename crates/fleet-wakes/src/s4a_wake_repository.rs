@@ -35,27 +35,42 @@ pub(crate) struct StoredLiveSession {
     pub(crate) central_session_id: String,
 }
 
-/// What Central's mail store holds for one handed-off wake message.
+/// What Central's mail store holds for one handed-off wake message: its kind, its state, the
+/// Router's refusal and the session's completed hand-over, each as the mail owner wrote it.
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub(crate) struct StoredMailEvidence {
+    pub(crate) message_kind: String,
     pub(crate) state: String,
-    pub(crate) delivered_arrived_at: Option<String>,
-    pub(crate) updated_at: String,
+    pub(crate) failure_reason: Option<String>,
+    pub(crate) seen_completed_at: Option<String>,
 }
 
 /// The rows a session caller may see: wakes it made, or wakes that target it.
 pub(crate) struct WakeVisibility {
-    pub(crate) creator: String,
-    pub(crate) target: String,
+    pub(crate) creator_key: String,
+    pub(crate) target: SessionRef,
 }
 
 /// One wake-list query: its keyset cursor, its filters and the caller's visibility.
 pub(crate) struct WakeListQuery {
     pub(crate) after: Option<WakeId>,
     pub(crate) state: Option<&'static str>,
-    pub(crate) target: Option<String>,
+    pub(crate) target: Option<SessionRef>,
     pub(crate) visibility: Option<WakeVisibility>,
     pub(crate) fetch: i64,
+}
+
+/// The keyset cursor a first page starts from: every canonical UUIDv7 sorts above it, so the
+/// list reads an index range from its first entry instead of testing each entry for a cursor.
+const FIRST_PAGE: &str = "";
+
+fn session_columns(session: Option<&SessionRef>) -> (Option<String>, Option<String>) {
+    session.map_or((None, None), |session| {
+        (
+            Some(session.machine_id.as_str().to_owned()),
+            Some(session.session_id.as_str().to_owned()),
+        )
+    })
 }
 
 /// One change event, written beside the change it records.
@@ -127,7 +142,8 @@ where
         let mut rows = read_rows!(
             StoredS4aWake,
             "src/queries/s4a_read_slot.sql",
-            encode_json(target, "automation_wakes.target")?
+            target.machine_id.as_str().to_owned(),
+            target.session_id.as_str().to_owned()
         )
         .fetch_all(self.tx.executor())
         .await
@@ -142,22 +158,29 @@ where
         &mut self,
         list: WakeListQuery,
     ) -> Result<Vec<WakeRecord>, StoreFailure> {
-        let (creator, visible_target) = match list.visibility {
-            Some(visibility) => (Some(visibility.creator), Some(visibility.target)),
-            None => (None, None),
+        let (creator, (visible_machine, visible_session)) = match &list.visibility {
+            Some(visibility) => (
+                Some(visibility.creator_key.clone()),
+                session_columns(Some(&visibility.target)),
+            ),
+            None => (None, (None, None)),
         };
-        let after = list.after.map(|after| after.as_str().to_owned());
+        let after = list
+            .after
+            .map_or_else(|| FIRST_PAGE.to_owned(), |after| after.as_str().to_owned());
         let state = list.state.map(str::to_owned);
-        let target = list.target;
+        let (target_machine, target_session) = session_columns(list.target.as_ref());
         let fetch = list.fetch;
         read_rows!(
             StoredS4aWake,
             "src/queries/s4a_list_wakes.sql",
             after,
             state,
-            target,
+            target_machine,
+            target_session,
             creator,
-            visible_target,
+            visible_machine,
+            visible_session,
             fetch
         )
         .fetch_all(self.tx.executor())
@@ -189,7 +212,10 @@ where
             columns.first_fire_json,
             columns.delivery_link_json,
             columns.finished_reason,
-            columns.latest_change_id
+            columns.latest_change_id,
+            columns.target_machine_id,
+            columns.target_session_id,
+            columns.created_by_key
         );
         require_one(inserted)
     }
@@ -238,7 +264,7 @@ where
         after: Option<&DeliveryId>,
         fetch: i64,
     ) -> Result<Vec<DeliveryRecord>, StoreFailure> {
-        let after = after.map(|after| after.as_str().to_owned());
+        let after = after.map_or_else(|| FIRST_PAGE.to_owned(), |after| after.as_str().to_owned());
         read_rows!(
             StoredWakeDelivery,
             "src/queries/s4a_list_deliveries.sql",
@@ -393,8 +419,8 @@ pub(crate) fn stored_state(state: WakeState) -> &'static str {
 }
 
 /// A stored time the evidence names; corrupt when unreadable.
-pub(crate) fn evidence_time(stored: &str) -> Result<EngineTime, StoreFailure> {
-    time(stored, "mail_messages.updated_at")
+pub(crate) fn evidence_time(stored: &str, column: &str) -> Result<EngineTime, StoreFailure> {
+    time(stored, column)
 }
 
 fn require_one(rows: u64) -> Result<(), StoreFailure> {
