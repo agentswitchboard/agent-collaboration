@@ -2,7 +2,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use super::*;
-use crate::schedule_run_reporter::{ReportDisposition, classify_report};
+use crate::schedule_run_reporter::{ReportDisposition, classify_report, deliver_pending_list};
 use crate::{CallEnding, CallNotReached, CentralWorkOutcome};
 use central_link_protocol::schedule_rpc::{ScheduleRunReportResult, start_schedule_run_envelope};
 use tokio::sync::oneshot;
@@ -61,7 +61,6 @@ fn classifies_settled_retryable_and_deferred_report_outcomes_strictly() {
         ))),
         ReportDisposition::RetryNow
     );
-    // Interrupted or lapsed links MUST defer without advancing acknowledged_count.
     assert_eq!(
         classify_report(CentralWorkOutcome::AnswerLost(CallEnding::DriverDropped)),
         ReportDisposition::Defer
@@ -190,6 +189,12 @@ pub(super) fn wire(
     )
 }
 
+pub(super) fn fixed_reporter(
+    outbound: Arc<Wire>,
+) -> impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery> {
+    move |_, _| outbound.clone() as Arc<dyn OutboundDelivery>
+}
+
 pub(super) async fn reopened_driver(
     path: &std::path::Path,
     executor: Arc<Executor>,
@@ -210,6 +215,33 @@ pub(super) fn executor() -> Arc<Executor> {
     })
 }
 
+pub(super) async fn drain_driver(
+    driver: &mut AttemptDriver,
+    make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+) {
+    while !driver.jobs.is_empty()
+        || !driver.persist_tasks.is_empty()
+        || !driver.report_tasks.is_empty()
+    {
+        tokio::select! {
+            Some(_) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {}
+            Some(_) = driver.persist_tasks.join_next(), if !driver.persist_tasks.is_empty() => {}
+            Some(notice) = driver.persist_events_rx.recv() => {
+                driver.handle_persist_notice(notice, make_reporter);
+            }
+            Some(done) = driver.report_tasks.join_next(), if !driver.report_tasks.is_empty() => {
+                driver.finish_report_task(done.unwrap(), make_reporter);
+            }
+        }
+    }
+    while let Ok(notice) = driver.persist_events_rx.try_recv() {
+        driver.handle_persist_notice(notice, make_reporter);
+    }
+    while let Some(done) = driver.report_tasks.join_next().await {
+        driver.finish_report_task(done.unwrap(), make_reporter);
+    }
+}
+
 #[tokio::test]
 async fn restart_replays_the_accepted_and_finished_outcomes_without_executing_twice() {
     let directory = tempfile::tempdir().unwrap();
@@ -223,19 +255,24 @@ async fn restart_replays_the_accepted_and_finished_outcomes_without_executing_tw
         let mut first = reopened_driver(&path, executor.clone(), clock.clone()).await;
         let admission = first.admit(&start).await.unwrap();
         assert!(matches!(admission, StartAdmission::Execute));
-        let (lost, _discarded) = wire(None);
-        first.dispatch(start.clone(), admission, lost);
-        tokio::join!(first.jobs.join_next(), first.report_tasks.join_next());
+        let (lost_tx, _discarded) = mpsc::unbounded_channel();
+        let lost = Arc::new(Wire {
+            arrived: lost_tx,
+            hold_acceptance: tokio::sync::Mutex::new(None),
+            acknowledge: false,
+        });
+        let rep = fixed_reporter(lost);
+        first.dispatch(start.clone(), admission, &rep);
+        drain_driver(&mut first, &rep).await;
     }
     let mut second = reopened_driver(&path, executor.clone(), clock.clone()).await;
     let admission = second.admit(&start).await.unwrap();
     assert!(matches!(admission, StartAdmission::Replay(_)));
     let (restored, mut received) = wire(None);
-    second.dispatch(start.clone(), admission, restored);
-    assert_eq!(
-        second.report_tasks.join_next().await.unwrap().unwrap().0,
-        (start.run_id.clone(), start.attempt)
-    );
+    let rep = fixed_reporter(restored);
+    second.dispatch(start.clone(), admission, &rep);
+    let done = second.report_tasks.join_next().await.unwrap().unwrap();
+    assert_eq!(done.key, (start.run_id.clone(), start.attempt));
     assert_eq!(
         received.try_recv().unwrap(),
         ScheduleRunOutcome::TurnAccepted {
@@ -273,7 +310,8 @@ async fn restart_after_claim_before_execution_never_dispatches_that_attempt() {
     let mut second = reopened_driver(&path, executor.clone(), clock.clone()).await;
     let admission = second.admit(&start).await.unwrap();
     assert!(matches!(&admission, StartAdmission::Replay(outcomes) if outcomes.is_empty()));
-    second.dispatch(start, admission, wire(None).0);
+    let rep = fixed_reporter(wire(None).0);
+    second.dispatch(start, admission, &rep);
     assert!(second.jobs.is_empty());
     assert_eq!(
         executor
@@ -302,17 +340,31 @@ async fn observation_deadline_releases_the_slot_while_both_outcomes_wait_on_the_
     let policy = driver.admit(&start).await.unwrap();
     let (accept_reply, held) = oneshot::channel();
     let (outbound, mut received) = wire(Some(held));
-    driver.dispatch(start.clone(), policy, outbound);
+    let rep = fixed_reporter(outbound);
+    driver.dispatch(start.clone(), policy, &rep);
+    let store = driver.attempt_store.clone();
     let (released, slot) = oneshot::channel();
-    let run = async {
-        assert!(driver.jobs.join_next().await.unwrap().is_ok());
-        released.send(()).unwrap();
-    };
-    let reporting = async {
-        assert_eq!(
-            driver.report_tasks.join_next().await.unwrap().unwrap().0,
-            (start.run_id.clone(), start.attempt)
-        );
+    let mut released = Some(released);
+    let drive = async {
+        while !driver.jobs.is_empty()
+            || !driver.persist_tasks.is_empty()
+            || !driver.report_tasks.is_empty()
+        {
+            tokio::select! {
+                Some(_) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {
+                    if let Some(tx) = released.take() {
+                        let _ = tx.send(());
+                    }
+                }
+                Some(_) = driver.persist_tasks.join_next(), if !driver.persist_tasks.is_empty() => {}
+                Some(notice) = driver.persist_events_rx.recv() => {
+                    driver.handle_persist_notice(notice, &rep);
+                }
+                Some(done) = driver.report_tasks.join_next(), if !driver.report_tasks.is_empty() => {
+                    driver.finish_report_task(done.unwrap(), &rep);
+                }
+            }
+        }
     };
     let scenario = async {
         assert_eq!(
@@ -324,11 +376,7 @@ async fn observation_deadline_releases_the_slot_while_both_outcomes_wait_on_the_
         clock.advance(Duration::from_millis(999)).unwrap();
         finish.send(()).unwrap();
         loop {
-            let replay = driver
-                .attempt_store
-                .admit(&start, false, clock.utc_now())
-                .await
-                .unwrap();
+            let replay = store.admit(&start, false, clock.utc_now()).await.unwrap();
             if matches!(replay, StartAdmission::Replay(outcomes) if outcomes.len() == 2) {
                 break;
             }
@@ -342,7 +390,7 @@ async fn observation_deadline_releases_the_slot_while_both_outcomes_wait_on_the_
             Some(ScheduleRunOutcome::TurnFinished {})
         );
     };
-    tokio::join!(run, reporting, scenario);
+    tokio::join!(drive, scenario);
 }
 
 #[tokio::test]
@@ -361,10 +409,11 @@ async fn a_full_mac_replays_prior_claims_without_reserving_the_ninth_run() {
     });
     let mut driver = reopened_driver(&path, executor.clone(), clock.clone()).await;
     let (outbound, mut reports) = wire(None);
+    let rep = fixed_reporter(outbound);
     for ordinal in 31..39 {
         let start = scheduled_start(ordinal);
         let admission = driver.admit(&start).await.unwrap();
-        driver.dispatch(start, admission, outbound.clone());
+        driver.dispatch(start, admission, &rep);
     }
     let ninth = scheduled_start(39);
     assert!(matches!(
@@ -374,8 +423,7 @@ async fn a_full_mac_replays_prior_claims_without_reserving_the_ninth_run() {
     let replay = driver.admit(&first).await.unwrap();
     assert!(matches!(replay, StartAdmission::Replay(_)));
 
-    let observe = async { while driver.jobs.join_next().await.is_some() {} };
-    let send = async { while driver.report_tasks.join_next().await.is_some() {} };
+    let drive = drain_driver(&mut driver, &rep);
     let release = async {
         for _ in 0..8 {
             assert!(matches!(
@@ -385,29 +433,17 @@ async fn a_full_mac_replays_prior_claims_without_reserving_the_ninth_run() {
         }
         clock.advance(Duration::from_secs(1)).unwrap();
     };
-    tokio::join!(observe, send, release);
+    tokio::join!(drive, release);
     let admission = driver.admit(&ninth).await.unwrap();
     assert!(matches!(admission, StartAdmission::Execute));
-    let ninth_key = (ninth.run_id.clone(), ninth.attempt);
-    driver.dispatch(ninth, admission, outbound);
-    tokio::join!(
-        async {
-            assert!(driver.jobs.join_next().await.unwrap().is_ok());
-        },
-        async {
-            assert_eq!(
-                driver.report_tasks.join_next().await.unwrap().unwrap().0,
-                ninth_key
-            );
-        },
-        async {
-            assert!(matches!(
-                reports.recv().await,
-                Some(ScheduleRunOutcome::TurnAccepted { .. })
-            ));
-            clock.advance(Duration::from_secs(1)).unwrap();
-        }
-    );
+    driver.dispatch(ninth, admission, &rep);
+    tokio::join!(drain_driver(&mut driver, &rep), async {
+        assert!(matches!(
+            reports.recv().await,
+            Some(ScheduleRunOutcome::TurnAccepted { .. })
+        ));
+        clock.advance(Duration::from_secs(1)).unwrap();
+    });
     assert_eq!(
         executor
             .invocations
@@ -439,27 +475,30 @@ async fn live_observer_releases_delivery_ownership_after_outage_so_replay_resume
         hold_acceptance: tokio::sync::Mutex::new(None),
         acknowledge: false,
     });
-    driver.dispatch(start.clone(), admission, outage_wire);
+    let outage_rep = fixed_reporter(outage_wire);
+    driver.dispatch(start.clone(), admission, &outage_rep);
 
+    let notice = driver.persist_events_rx.recv().await.unwrap();
+    driver.handle_persist_notice(notice, &outage_rep);
     assert!(matches!(
         outage_rx.recv().await,
         Some(ScheduleRunOutcome::TurnAccepted { .. })
     ));
-    let (key, progressed) = driver.report_tasks.join_next().await.unwrap().unwrap();
-    assert!(!progressed);
-    assert_eq!(key, (start.run_id.clone(), start.attempt));
-    driver.finish_report_task(&key);
+    let done = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert!(!done.progressed);
+    assert_eq!(done.key, (start.run_id.clone(), start.attempt));
+    driver.finish_report_task(done, &outage_rep);
     assert!(
         !driver.jobs.is_empty(),
         "provider turn observer must still be active"
     );
 
     let (restored, mut received) = wire(None);
-    let make_reporter = |_, _| restored.clone() as Arc<dyn OutboundDelivery>;
-    driver.resume_unacknowledged(&make_reporter).await;
-    let (replayed_key, replayed_ok) = driver.report_tasks.join_next().await.unwrap().unwrap();
-    assert!(replayed_ok);
-    assert_eq!(replayed_key, key);
+    let restored_rep = fixed_reporter(restored);
+    driver.resume_unacknowledged(&restored_rep).await;
+    let replayed = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert!(replayed.progressed);
+    assert_eq!(replayed.key, (start.run_id.clone(), start.attempt));
     assert_eq!(
         received.try_recv().unwrap(),
         ScheduleRunOutcome::TurnAccepted {
@@ -477,62 +516,63 @@ async fn live_observer_releases_delivery_ownership_after_outage_so_replay_resume
     );
 }
 
-struct ErrorStore {
-    on_record: Option<mpsc::UnboundedSender<()>>,
-}
-
-impl ScheduleAttemptStorePort for ErrorStore {
-    fn admit<'call>(
-        &'call self,
-        _: &'call StartScheduleRun,
-        _: bool,
-        _: Timestamp,
-    ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
-        Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-    }
-    fn record<'call>(
-        &'call self,
-        _: &'call StartScheduleRun,
-        _: &'call ScheduleRunOutcome,
-        _: Timestamp,
-    ) -> BoxFuture<'call, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
-        if let Some(tx) = &self.on_record {
-            let _ = tx.send(());
-        }
-        Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-    }
-    fn mark_acknowledged<'call>(
-        &'call self,
-        _: &'call ScheduleRunId,
-        _: StartAttempt,
-        _: usize,
-        _: Timestamp,
-    ) -> BoxFuture<'call, Result<(), ScheduleAttemptStoreError>> {
-        Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-    }
-    fn unacknowledged<'call>(
-        &'call self,
-        _: usize,
-        _: Option<&'call switchboard_machine_core_store::PendingScheduleCursor>,
-    ) -> BoxFuture<
-        'call,
-        Result<switchboard_machine_core_store::PendingSchedulePage, ScheduleAttemptStoreError>,
-    > {
-        Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-    }
-    fn prune(&self, _: Timestamp) -> BoxFuture<'_, Result<u64, ScheduleAttemptStoreError>> {
-        Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-    }
-}
-
 #[tokio::test]
 async fn failed_ack_write_does_not_report_progress() {
+    use switchboard_machine_core_store::{
+        PendingScheduleAttempt, PendingScheduleCursor, PendingSchedulePage,
+    };
+    struct FailAckStore;
+    impl ScheduleAttemptStorePort for FailAckStore {
+        fn admit<'call>(
+            &'call self,
+            _: &'call StartScheduleRun,
+            _: bool,
+            _: Timestamp,
+        ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
+            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+        }
+        fn record<'call>(
+            &'call self,
+            _: &'call StartScheduleRun,
+            _: &'call ScheduleRunOutcome,
+            _: Timestamp,
+        ) -> BoxFuture<'call, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
+            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+        }
+        fn mark_acknowledged<'call>(
+            &'call self,
+            _: &'call ScheduleRunId,
+            _: StartAttempt,
+            _: usize,
+            _: Timestamp,
+        ) -> BoxFuture<'call, Result<(), ScheduleAttemptStoreError>> {
+            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+        }
+        fn pending_for<'call>(
+            &'call self,
+            _: &'call ScheduleRunId,
+            _: StartAttempt,
+        ) -> BoxFuture<'call, Result<Option<PendingScheduleAttempt>, ScheduleAttemptStoreError>>
+        {
+            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+        }
+        fn unacknowledged<'call>(
+            &'call self,
+            _: usize,
+            _: Option<&'call PendingScheduleCursor>,
+        ) -> BoxFuture<'call, Result<PendingSchedulePage, ScheduleAttemptStoreError>> {
+            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+        }
+        fn prune(&self, _: Timestamp) -> BoxFuture<'_, Result<u64, ScheduleAttemptStoreError>> {
+            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
+        }
+    }
     let start = scheduled_start(92);
     let clock = router_clock::ManualClock::new(start.due_at);
     let (outbound, _rx) = wire(None);
-    let progressed = deliver_pending_list(
+    let (sent_all, progressed) = deliver_pending_list(
         outbound.as_ref(),
-        &ErrorStore { on_record: None },
+        &FailAckStore,
         &clock,
         &start.run_id,
         start.attempt,
@@ -542,53 +582,9 @@ async fn failed_ack_write_does_not_report_progress() {
         }],
     )
     .await;
+    assert!(sent_all);
     assert!(
         !progressed,
         "failed mark_acknowledged must not count as progress"
-    );
-}
-
-#[tokio::test]
-async fn failed_terminal_persistence_after_delivery_exit_still_delivers_directly() {
-    let start = scheduled_start(93);
-    let clock = Arc::new(router_clock::ManualClock::new(start.due_at));
-    let (obs_tx, obs_rx) = mpsc::channel(2);
-    // Simulate original delivery task already exited by dropping the outgoing receiver.
-    let (out_tx, out_rx) = mpsc::channel(2);
-    drop(out_rx);
-    let (fallback, mut received) = wire(None);
-    let (attempt_tx, mut attempt_rx) = mpsc::unbounded_channel();
-    obs_tx
-        .send(ObservedOutcome {
-            outcome: ScheduleRunOutcome::TurnFinished {},
-            utc: start.due_at,
-        })
-        .await
-        .unwrap();
-    drop(obs_tx);
-
-    let store = ErrorStore {
-        on_record: Some(attempt_tx),
-    };
-    let persist = persist_outcomes(
-        &store,
-        clock.as_ref(),
-        fallback.as_ref(),
-        &start,
-        obs_rx,
-        out_tx,
-    );
-    let advance = async {
-        for _ in 0..PERSIST_RETRIES {
-            attempt_rx.recv().await.unwrap();
-            tokio::task::yield_now().await;
-            clock.advance(PERSIST_BACKOFF).unwrap();
-        }
-        attempt_rx.recv().await.unwrap();
-    };
-    tokio::join!(persist, advance);
-    assert_eq!(
-        received.try_recv().unwrap(),
-        ScheduleRunOutcome::TurnFinished {}
     );
 }

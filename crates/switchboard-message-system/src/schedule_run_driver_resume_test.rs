@@ -4,8 +4,8 @@
 use super::*;
 use central_link_protocol::schedule_rpc::start_schedule_run_envelope;
 use switchboard_machine_core_store::{
-    MACHINE_LOCAL_DATABASE, PendingScheduleCursor, PendingSchedulePage, ScheduleAttemptClaim,
-    ScheduleAttemptStore,
+    MACHINE_LOCAL_DATABASE, PendingScheduleAttempt, PendingScheduleCursor, PendingSchedulePage,
+    ScheduleAttemptClaim, ScheduleAttemptStore,
 };
 use tokio::sync::oneshot;
 
@@ -69,12 +69,12 @@ async fn restart_resumes_unacknowledged_terminal_outcome_without_start_reoffer()
     let executor = executor();
     let mut reopened = reopened_driver(&path, executor.clone(), clock.clone()).await;
     let (outbound, mut received) = wire(None);
-    let make_reporter = |_, _| outbound.clone() as Arc<dyn OutboundDelivery>;
-    reopened.resume_unacknowledged(&make_reporter).await;
-    let (completed, progressed) = reopened.report_tasks.join_next().await.unwrap().unwrap();
-    assert!(progressed);
-    assert_eq!(completed, (start.run_id.clone(), start.attempt));
-    reopened.finish_report_task(&completed);
+    let rep = fixed_reporter(outbound);
+    reopened.resume_unacknowledged(&rep).await;
+    let done = reopened.report_tasks.join_next().await.unwrap().unwrap();
+    assert!(done.progressed);
+    assert_eq!(done.key, (start.run_id.clone(), start.attempt));
+    reopened.finish_report_task(done, &rep);
     assert_eq!(
         received.try_recv().unwrap(),
         ScheduleRunOutcome::TurnFinished {}
@@ -133,26 +133,23 @@ async fn failing_first_page_does_not_starve_thirty_third_healthy_report() {
         })
     };
     let mut driver = reopened_driver(&path, executor(), clock.clone()).await;
-    // Pass 1: oldest 32 fail transiently; cursor advances past row 32.
     driver.resume_unacknowledged(&make_reporter).await;
     while let Some(joined) = driver.report_tasks.join_next().await {
-        let (key, progressed) = joined.unwrap();
-        assert!(!progressed);
-        driver.finish_report_task(&key);
+        let done = joined.unwrap();
+        assert!(!done.progressed);
+        driver.finish_report_task(done, &make_reporter);
     }
     assert!(driver.resume_cursor.is_some());
-    // Pass 2: reaches healthy row 33 immediately and acknowledges it.
     driver.resume_unacknowledged(&make_reporter).await;
-    let (joined, progressed) = driver.report_tasks.join_next().await.unwrap().unwrap();
-    assert!(progressed);
-    assert_eq!(joined.0, ids[32]);
-    driver.finish_report_task(&joined);
+    let done = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert!(done.progressed);
+    assert_eq!(done.key.0, ids[32]);
+    driver.finish_report_task(done, &make_reporter);
     let mut total = 0;
     while delivered_rx.try_recv().is_ok() {
         total += 1;
     }
     assert_eq!(total, 33);
-    // Row 33 is now acknowledged; only the 32 failing rows remain pending.
     let remaining = driver
         .attempt_store
         .unacknowledged(64, None)
@@ -180,7 +177,11 @@ async fn saturated_report_tasks_immediately_refuse_unclaimed_starts_with_capacit
         driver.active_reports.insert(key.clone());
         driver.report_tasks.spawn(async move {
             std::future::pending::<()>().await;
-            (key, false)
+            ReportTaskDone {
+                key,
+                progressed: false,
+                settled_fallback: 0,
+            }
         });
     }
     let unclaimed = scheduled_start(51);
@@ -234,7 +235,6 @@ impl ScheduleAttemptStorePort for MutexHeldStore {
         now: Timestamp,
     ) -> BoxFuture<'call, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
         Box::pin(async move {
-            // Hold the real store mutex across a yield to prove the outer loop never deadlocks.
             let mut store = self.inner.lock().await;
             if let Some(entered) = self.entered_record.lock().await.take() {
                 let _ = entered.send(());
@@ -262,6 +262,14 @@ impl ScheduleAttemptStorePort for MutexHeldStore {
                 .mark_acknowledged(run_id, attempt, count, now)
                 .await
         })
+    }
+
+    fn pending_for<'call>(
+        &'call self,
+        run_id: &'call ScheduleRunId,
+        attempt: StartAttempt,
+    ) -> BoxFuture<'call, Result<Option<PendingScheduleAttempt>, ScheduleAttemptStoreError>> {
+        Box::pin(async move { self.inner.lock().await.pending_for(run_id, attempt).await })
     }
 
     fn unacknowledged<'call>(
@@ -298,7 +306,6 @@ async fn run_schedule_calls_never_deadlocks_when_report_task_holds_store_mutex()
     let (calls_tx, calls_rx) = mpsc::channel(4);
     let (stop_tx, stop_rx) = watch::channel(false);
     let (outbound, mut received) = wire(None);
-    let make_reporter = move |_, _| outbound.clone() as Arc<dyn OutboundDelivery>;
     let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
         ChannelCalls(calls_rx),
         this_mac.clone(),
@@ -306,7 +313,7 @@ async fn run_schedule_calls_never_deadlocks_when_report_task_holds_store_mutex()
         clock.clone(),
         store,
         stop_rx,
-        make_reporter,
+        fixed_reporter(outbound),
     ));
 
     let (call1, answer1) = call_pair(MacCall::StartScheduleRun(start_schedule_run_envelope(
@@ -315,10 +322,8 @@ async fn run_schedule_calls_never_deadlocks_when_report_task_holds_store_mutex()
     )));
     calls_tx.send(call1).await.unwrap();
     assert!(matches!(answer1.await, Ok(Ok(_))));
-    // Wait until the spawned report task holds the store mutex inside record().
     entered_rx.await.unwrap();
 
-    // Send a second start while the report task holds the mutex; outer loop awaits the mutex.
     let (call2, answer2) = call_pair(MacCall::StartScheduleRun(start_schedule_run_envelope(
         this_mac.organization_id.clone(),
         second.clone(),
@@ -326,7 +331,6 @@ async fn run_schedule_calls_never_deadlocks_when_report_task_holds_store_mutex()
     calls_tx.send(call2).await.unwrap();
     tokio::task::yield_now().await;
 
-    // Release the report task's SQLite step; independently polled JoinSet task wakes the loop!
     release_tx.send(()).unwrap();
     assert!(matches!(answer2.await, Ok(Ok(_))));
     for _ in 0..4 {
@@ -352,37 +356,47 @@ async fn slow_sqlite_write_does_not_hide_an_on_time_completion() {
     let admission = driver.admit(&start).await.unwrap();
     assert!(matches!(admission, StartAdmission::Execute));
     let (outbound, mut received) = wire(None);
-    let key = (start.run_id.clone(), start.attempt);
-    driver.dispatch(start.clone(), admission, outbound);
+    let rep = fixed_reporter(outbound);
+    driver.dispatch(start.clone(), admission, &rep);
 
     let (observed_done, observed_wait) = oneshot::channel();
-    tokio::join!(
-        async {
-            assert!(driver.jobs.join_next().await.unwrap().is_ok());
-            observed_done.send(()).unwrap();
-        },
-        async {
-            assert_eq!(
-                driver.report_tasks.join_next().await.unwrap().unwrap().0,
-                key
-            );
-        },
-        async {
-            observed_wait.await.unwrap();
-            clock.advance(Duration::from_secs(2)).unwrap();
-            release_sqlite.send(()).unwrap();
-            assert_eq!(
-                received.recv().await,
-                Some(ScheduleRunOutcome::TurnAccepted {
-                    accepted_at: start.due_at
-                })
-            );
-            assert_eq!(
-                received.recv().await,
-                Some(ScheduleRunOutcome::TurnFinished {})
-            );
+    let mut observed_done = Some(observed_done);
+    let drive = async {
+        while !driver.jobs.is_empty()
+            || !driver.persist_tasks.is_empty()
+            || !driver.report_tasks.is_empty()
+        {
+            tokio::select! {
+                Some(_) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {
+                    if let Some(tx) = observed_done.take() {
+                        let _ = tx.send(());
+                    }
+                }
+                Some(_) = driver.persist_tasks.join_next(), if !driver.persist_tasks.is_empty() => {}
+                Some(notice) = driver.persist_events_rx.recv() => {
+                    driver.handle_persist_notice(notice, &rep);
+                }
+                Some(done) = driver.report_tasks.join_next(), if !driver.report_tasks.is_empty() => {
+                    driver.finish_report_task(done.unwrap(), &rep);
+                }
+            }
         }
-    );
+    };
+    tokio::join!(drive, async {
+        observed_wait.await.unwrap();
+        clock.advance(Duration::from_secs(2)).unwrap();
+        release_sqlite.send(()).unwrap();
+        assert_eq!(
+            received.recv().await,
+            Some(ScheduleRunOutcome::TurnAccepted {
+                accepted_at: start.due_at
+            })
+        );
+        assert_eq!(
+            received.recv().await,
+            Some(ScheduleRunOutcome::TurnFinished {})
+        );
+    });
 }
 
 #[tokio::test]
@@ -411,43 +425,55 @@ async fn partial_capacity_advances_resume_cursor_only_through_queued_rows() {
         store.close().await.unwrap();
     }
     let mut driver = reopened_driver(&path, executor(), clock.clone()).await;
-    // Occupy MAX_REPORT_TASKS - 1 slots so only 1 slot is free for resume_unacknowledged.
     for ordinal in 0..(MAX_REPORT_TASKS - 1) {
         let busy = scheduled_start(200 + u16::try_from(ordinal).unwrap());
         let key = (busy.run_id, busy.attempt);
         driver.active_reports.insert(key.clone());
         driver.report_tasks.spawn(async move {
             std::future::pending::<()>().await;
-            (key, false)
+            ReportTaskDone {
+                key,
+                progressed: false,
+                settled_fallback: 0,
+            }
         });
     }
     let (tx, _rx) = mpsc::unbounded_channel();
-    let make_reporter = move |_, _| -> Arc<dyn OutboundDelivery> {
-        Arc::new(Wire {
-            arrived: tx.clone(),
-            hold_acceptance: tokio::sync::Mutex::new(None),
-            acknowledge: false,
-        })
-    };
-    // Pass 1 queues ONLY row 1 and keeps a non-None rowid cursor (does NOT skip rows 2 and 3).
-    driver.resume_unacknowledged(&make_reporter).await;
+    let rep = fixed_reporter(Arc::new(Wire {
+        arrived: tx,
+        hold_acceptance: tokio::sync::Mutex::new(None),
+        acknowledge: false,
+    }));
+    driver.resume_unacknowledged(&rep).await;
     let first_cursor = driver.resume_cursor.expect("cursor after row 1");
-    let (key1, _) = driver.report_tasks.join_next().await.unwrap().unwrap();
-    assert_eq!(key1.0, ids[0]);
-    driver.finish_report_task(&key1);
+    let done1 = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert_eq!(done1.key.0, ids[0]);
+    driver.finish_report_task(done1, &rep);
 
-    // Pass 2 with 1 free slot reaches row 2 next (never wraps prematurely past row 2/3).
-    driver.resume_unacknowledged(&make_reporter).await;
+    driver.resume_unacknowledged(&rep).await;
     let second_cursor = driver.resume_cursor.expect("cursor after row 2");
     assert!(second_cursor.row_id > first_cursor.row_id);
-    let (key2, _) = driver.report_tasks.join_next().await.unwrap().unwrap();
-    assert_eq!(key2.0, ids[1]);
-    driver.finish_report_task(&key2);
+    let done2 = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert_eq!(done2.key.0, ids[1]);
+    driver.finish_report_task(done2, &rep);
 
-    // Pass 3 reaches row 3 cleanly.
-    driver.resume_unacknowledged(&make_reporter).await;
-    let (key3, _) = driver.report_tasks.join_next().await.unwrap().unwrap();
-    assert_eq!(key3.0, ids[2]);
+    driver.resume_unacknowledged(&rep).await;
+    let done3 = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert_eq!(done3.key.0, ids[2]);
+}
+
+async fn seed_accepted(path: &std::path::Path, start: &StartScheduleRun, at: Timestamp) {
+    let mut store = ScheduleAttemptStore::open(path).await.unwrap();
+    store
+        .admit_and_claim(&start.run_id, start.attempt, at)
+        .await
+        .unwrap();
+    let accepted = ScheduleRunOutcome::TurnAccepted { accepted_at: at };
+    store
+        .record_outcome(&start.run_id, start.attempt, &accepted, at)
+        .await
+        .unwrap();
+    store.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -456,21 +482,7 @@ async fn deferred_report_waits_for_paced_backoff_instead_of_tight_looping() {
     let path = directory.path().join(MACHINE_LOCAL_DATABASE);
     let start = scheduled_start(81);
     let clock = Arc::new(router_clock::ManualClock::new(start.due_at));
-    {
-        let mut store = ScheduleAttemptStore::open(&path).await.unwrap();
-        store
-            .admit_and_claim(&start.run_id, start.attempt, start.due_at)
-            .await
-            .unwrap();
-        let accepted = ScheduleRunOutcome::TurnAccepted {
-            accepted_at: start.due_at,
-        };
-        store
-            .record_outcome(&start.run_id, start.attempt, &accepted, start.due_at)
-            .await
-            .unwrap();
-        store.close().await.unwrap();
-    }
+    seed_accepted(&path, &start, start.due_at).await;
     let this_mac = ScheduleRunTarget {
         organization_id: ORGANIZATION.to_owned().try_into().unwrap(),
         machine_id: MACHINE.parse().unwrap(),
@@ -481,14 +493,11 @@ async fn deferred_report_waits_for_paced_backoff_instead_of_tight_looping() {
     let (_calls_tx, calls_rx) = mpsc::channel(2);
     let (stop_tx, stop_rx) = watch::channel(false);
     let (attempts_tx, mut attempts_rx) = mpsc::unbounded_channel();
-    let make_reporter = move |_, _| -> Arc<dyn OutboundDelivery> {
-        Arc::new(Wire {
-            arrived: attempts_tx.clone(),
-            hold_acceptance: tokio::sync::Mutex::new(None),
-            // Defer (not settled) on every delivery attempt.
-            acknowledge: false,
-        })
-    };
+    let rep = fixed_reporter(Arc::new(Wire {
+        arrived: attempts_tx,
+        hold_acceptance: tokio::sync::Mutex::new(None),
+        acknowledge: false,
+    }));
     let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
         ChannelCalls(calls_rx),
         this_mac,
@@ -496,10 +505,9 @@ async fn deferred_report_waits_for_paced_backoff_instead_of_tight_looping() {
         clock.clone(),
         store,
         stop_rx,
-        make_reporter,
+        rep,
     ));
 
-    // Initial startup sweep attempts delivery once, gets Defer, and then rests.
     assert!(attempts_rx.recv().await.is_some());
     for _ in 0..8 {
         tokio::task::yield_now().await;
@@ -509,7 +517,6 @@ async fn deferred_report_waits_for_paced_backoff_instead_of_tight_looping() {
         "deferred report must NOT tight-loop before REPORT_RESUME_BACKOFF"
     );
 
-    // Advancing past the 5-second backoff triggers exactly one paced retry.
     clock.advance(REPORT_RESUME_BACKOFF).unwrap();
     assert!(attempts_rx.recv().await.is_some());
     for _ in 0..8 {
@@ -519,4 +526,85 @@ async fn deferred_report_waits_for_paced_backoff_instead_of_tight_looping() {
 
     stop_tx.send_replace(true);
     loop_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn fallback_completion_never_drops_or_overtakes_held_acceptance() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(MACHINE_LOCAL_DATABASE);
+    let start = scheduled_start(94);
+    let clock = Arc::new(router_clock::ManualClock::new(start.due_at));
+    seed_accepted(&path, &start, start.due_at).await;
+    let key = (start.run_id.clone(), start.attempt);
+    let mut driver = reopened_driver(&path, executor(), clock.clone()).await;
+
+    // Step 1: TurnAccepted delivery is held in flight during an outage (will fail / return false).
+    let (release_outage, held_outage) = oneshot::channel();
+    let (outage_tx, mut outage_rx) = mpsc::unbounded_channel();
+    let outage_rep = fixed_reporter(Arc::new(Wire {
+        arrived: outage_tx,
+        hold_acceptance: tokio::sync::Mutex::new(Some(held_outage)),
+        acknowledge: false,
+    }));
+    driver.handle_persist_notice(PersistNotice::Persisted(key.clone()), &outage_rep);
+    assert_eq!(
+        outage_rx.recv().await,
+        Some(ScheduleRunOutcome::TurnAccepted {
+            accepted_at: start.due_at
+        })
+    );
+
+    // Step 2: While TurnAccepted is held and unacknowledged, TurnFinished fails SQLite persistence
+    // and arrives as Unpersisted. It MUST NOT overtake TurnAccepted and MUST NOT be dropped!
+    driver.handle_persist_notice(
+        PersistNotice::Unpersisted {
+            key: key.clone(),
+            outcome: ScheduleRunOutcome::TurnFinished {},
+        },
+        &outage_rep,
+    );
+    assert!(
+        outage_rx.try_recv().is_err(),
+        "TurnFinished must never be sent ahead of held TurnAccepted"
+    );
+
+    // Step 3: TurnAccepted delivery fails in outage and exits; fallback retains TurnFinished.
+    release_outage.send(()).unwrap();
+    let failed = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert!(!failed.progressed);
+    assert_eq!(failed.settled_fallback, 0);
+    driver.finish_report_task(failed, &outage_rep);
+    assert_eq!(
+        driver.fallback_outcomes.get(&key),
+        Some(&vec![ScheduleRunOutcome::TurnFinished {}])
+    );
+
+    // Step 4: Link recovers; resume_unacknowledged delivers TurnAccepted FIRST, then TurnFinished!
+    let (restored, mut received) = wire(None);
+    let restored_rep = fixed_reporter(restored);
+    driver.resume_unacknowledged(&restored_rep).await;
+    let recovered = driver.report_tasks.join_next().await.unwrap().unwrap();
+    assert!(recovered.progressed);
+    assert_eq!(recovered.settled_fallback, 1);
+    driver.finish_report_task(recovered, &restored_rep);
+    assert_eq!(
+        received.try_recv().unwrap(),
+        ScheduleRunOutcome::TurnAccepted {
+            accepted_at: start.due_at
+        }
+    );
+    assert_eq!(
+        received.try_recv().unwrap(),
+        ScheduleRunOutcome::TurnFinished {}
+    );
+    assert!(!driver.fallback_outcomes.contains_key(&key));
+    assert!(
+        driver
+            .attempt_store
+            .unacknowledged(10, None)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
 }

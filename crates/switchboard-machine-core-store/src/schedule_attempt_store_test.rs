@@ -207,4 +207,25 @@ async fn pending_scan_isolates_corrupt_rows_and_paginates_past_failing_pages() {
     assert_eq!(second.items[0].run_id, ids[28]);
     assert_eq!(second.items[4].run_id, ids[32]);
     assert_eq!(second.next_cursor, None);
+
+    // Verify continuation query uses partial index + rowid range seek (no prefix rescan).
+    let details: Vec<String> = sqlx::query(
+        "EXPLAIN QUERY PLAN
+         SELECT rowid, run_id FROM schedule_run_attempts
+         WHERE pending_delivery = 1 AND rowid > 10
+         ORDER BY rowid ASC LIMIT 1",
+    )
+    .fetch_all(&mut store.0.connection)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| sqlx::Row::get::<String, _>(&row, "detail"))
+    .collect();
+    assert!(
+        details
+            .iter()
+            .any(|detail| detail.contains("schedule_run_attempts_pending")
+                && detail.contains("rowid>?")),
+        "expected partial index + rowid range seek, got {details:?}"
+    );
 }

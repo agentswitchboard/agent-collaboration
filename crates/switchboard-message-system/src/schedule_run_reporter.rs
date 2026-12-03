@@ -15,7 +15,115 @@ use futures_util::future::BoxFuture;
 use router_clock::RuntimeClock;
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt};
 
+use crate::schedule_attempt_book::ScheduleAttemptStorePort;
 use crate::{CallEnding, CallNotReached, CentralWorkOutcome, CentralWorkPort};
+
+pub(crate) type ReportKey = (ScheduleRunId, StartAttempt);
+
+pub(crate) struct ReportTaskDone {
+    pub(crate) key: ReportKey,
+    pub(crate) progressed: bool,
+    pub(crate) settled_fallback: usize,
+}
+
+pub(crate) async fn acknowledge_outcome(
+    store: &dyn ScheduleAttemptStorePort,
+    clock: &dyn RuntimeClock,
+    run_id: &ScheduleRunId,
+    attempt: StartAttempt,
+    count: usize,
+) -> bool {
+    if store
+        .mark_acknowledged(run_id, attempt, count, clock.utc_now())
+        .await
+        .is_ok()
+    {
+        true
+    } else {
+        tracing::warn!("could not mark schedule outcome acknowledged");
+        false
+    }
+}
+
+pub(crate) async fn deliver_for_key(
+    reporter: &dyn OutboundDelivery,
+    store: &dyn ScheduleAttemptStorePort,
+    clock: &dyn RuntimeClock,
+    key: ReportKey,
+    fallback: Vec<ScheduleRunOutcome>,
+    explicit_replay: Vec<ScheduleRunOutcome>,
+) -> ReportTaskDone {
+    let mut progressed = false;
+    let can_deliver_fallback = match store.pending_for(&key.0, key.1).await {
+        Ok(Some(pending)) => {
+            let (sent_all, acked) = deliver_pending_list(
+                reporter,
+                store,
+                clock,
+                &pending.run_id,
+                pending.attempt,
+                pending.acknowledged_count,
+                pending.outcomes,
+            )
+            .await;
+            progressed |= acked;
+            // Never deliver fallback completion until every earlier persisted outcome settled.
+            sent_all
+        }
+        Ok(None) => {
+            if !explicit_replay.is_empty() {
+                for outcome in explicit_replay {
+                    if !reporter.deliver(outcome).await {
+                        return ReportTaskDone {
+                            key,
+                            progressed,
+                            settled_fallback: 0,
+                        };
+                    }
+                }
+            }
+            true
+        }
+        Err(_) => matches!(
+            fallback.first(),
+            Some(ScheduleRunOutcome::TurnAccepted { .. } | ScheduleRunOutcome::StartFailed { .. })
+        ),
+    };
+    let mut settled_fallback = 0;
+    if can_deliver_fallback {
+        for outcome in fallback {
+            if !reporter.deliver(outcome).await {
+                break;
+            }
+            settled_fallback += 1;
+        }
+    }
+    ReportTaskDone {
+        key,
+        progressed,
+        settled_fallback,
+    }
+}
+
+pub(crate) async fn deliver_pending_list(
+    reporter: &dyn OutboundDelivery,
+    store: &dyn ScheduleAttemptStorePort,
+    clock: &dyn RuntimeClock,
+    run_id: &ScheduleRunId,
+    attempt: StartAttempt,
+    acknowledged_count: usize,
+    outcomes: Vec<ScheduleRunOutcome>,
+) -> (bool, bool) {
+    let mut progressed = false;
+    for (offset, outcome) in outcomes.into_iter().enumerate() {
+        if !reporter.deliver(outcome).await {
+            return (false, progressed);
+        }
+        let count = acknowledged_count + offset + 1;
+        progressed |= acknowledge_outcome(store, clock, run_id, attempt, count).await;
+    }
+    (true, progressed)
+}
 
 const REPORT_RETRIES: usize = 4;
 const REPORT_BUDGET: Duration = Duration::from_secs(10);

@@ -11,7 +11,11 @@ use central_link_protocol::{
 };
 use futures_util::future::BoxFuture;
 use router_clock::{ClockInstant, RuntimeClock};
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 use switchboard_central_link::mac_call_lane::MacCallHandle;
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt, Timestamp};
 use switchboard_machine_core_store::{
@@ -23,19 +27,18 @@ use tokio::{
 };
 
 use crate::CentralWorkPort;
-use crate::schedule_run_port::{ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunReporter};
-use crate::schedule_run_reporter::{OutboundDelivery, Reporter};
-
 use crate::schedule_attempt_book::{
     MAX_RUNNING_ATTEMPTS, ScheduleAttemptStorePort, StartAdmission,
+};
+use crate::schedule_run_port::{ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunReporter};
+use crate::schedule_run_reporter::{
+    OutboundDelivery, ReportKey, ReportTaskDone, Reporter, deliver_for_key,
 };
 
 const MAX_REPORT_TASKS: usize = 4 * MAX_RUNNING_ATTEMPTS;
 const PERSIST_RETRIES: usize = 4;
 const PERSIST_BACKOFF: Duration = Duration::from_secs(1);
 const REPORT_RESUME_BACKOFF: Duration = Duration::from_secs(5);
-
-type ReportKey = (ScheduleRunId, StartAttempt);
 
 pub(crate) async fn run_schedule_calls(
     calls: MacCallHandle,
@@ -117,11 +120,12 @@ async fn run_schedule_calls_with_reporter(
             () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => return,
             Some(_) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {}
             Some(_) = driver.persist_tasks.join_next(), if !driver.persist_tasks.is_empty() => {}
+            Some(notice) = driver.persist_events_rx.recv() => {
+                driver.handle_persist_notice(notice, &make_reporter);
+            }
             Some(joined) = driver.report_tasks.join_next(), if !driver.report_tasks.is_empty() => {
-                if let Ok((key, progressed)) = joined {
-                    driver.finish_report_task(&key);
-                    // Only drain immediately after definitive progress; deferred/failing tasks
-                    // wait for the paced resume timer instead of tight-looping a parked link.
+                if let Ok(done) = joined {
+                    let progressed = driver.finish_report_task(done, &make_reporter);
                     if progressed {
                         driver.resume_unacknowledged(&make_reporter).await;
                     }
@@ -157,26 +161,37 @@ async fn run_schedule_calls_with_reporter(
                     && let MacCallReply::StartScheduleRun(envelope) = &mut receipt {
                     envelope.body.admission = StartScheduleRunAdmission::CapacityFull;
                 }
-                let reporter = make_reporter(start.run_id.clone(), start.attempt);
                 // The claim is already persisted for Execute; dispatch even if the receipt
                 // frame drops so the claimed attempt is never stranded with empty outcomes.
                 reply(Ok(receipt));
-                driver.dispatch(start, admission, reporter);
+                driver.dispatch(start, admission, &make_reporter);
             }
         }
     }
+}
+
+enum PersistNotice {
+    Persisted(ReportKey),
+    Unpersisted {
+        key: ReportKey,
+        outcome: ScheduleRunOutcome,
+    },
 }
 
 struct AttemptDriver {
     executor: Arc<dyn ScheduleRunExecutionPort>,
     clock: Arc<dyn RuntimeClock>,
     attempt_store: Arc<dyn ScheduleAttemptStorePort>,
-    // Independently polled Tokio tasks prevent SQLite mutex self-deadlock and decouple
-    // persistence lifetime from outbound delivery ownership.
+    // Independently polled Tokio tasks prevent SQLite mutex self-deadlock and keep
+    // at most one ordered delivery task active per (run_id, attempt).
     jobs: JoinSet<()>,
     persist_tasks: JoinSet<()>,
-    report_tasks: JoinSet<(ReportKey, bool)>,
+    report_tasks: JoinSet<ReportTaskDone>,
     active_reports: HashSet<ReportKey>,
+    pending_followup: HashSet<ReportKey>,
+    fallback_outcomes: BTreeMap<ReportKey, Vec<ScheduleRunOutcome>>,
+    persist_events_tx: mpsc::UnboundedSender<PersistNotice>,
+    persist_events_rx: mpsc::UnboundedReceiver<PersistNotice>,
     resume_cursor: Option<PendingScheduleCursor>,
 }
 
@@ -186,6 +201,7 @@ impl AttemptDriver {
         clock: Arc<dyn RuntimeClock>,
         attempt_store: Arc<dyn ScheduleAttemptStorePort>,
     ) -> Self {
+        let (persist_events_tx, persist_events_rx) = mpsc::unbounded_channel();
         Self {
             executor,
             clock,
@@ -194,6 +210,10 @@ impl AttemptDriver {
             persist_tasks: JoinSet::new(),
             report_tasks: JoinSet::new(),
             active_reports: HashSet::new(),
+            pending_followup: HashSet::new(),
+            fallback_outcomes: BTreeMap::new(),
+            persist_events_tx,
+            persist_events_rx,
             resume_cursor: None,
         }
     }
@@ -202,10 +222,48 @@ impl AttemptDriver {
         self.jobs.len() < MAX_RUNNING_ATTEMPTS
             && self.persist_tasks.len() < MAX_REPORT_TASKS
             && self.report_tasks.len() < MAX_REPORT_TASKS
+            && self.fallback_outcomes.len() < MAX_REPORT_TASKS
     }
 
-    fn finish_report_task(&mut self, key: &ReportKey) {
-        self.active_reports.remove(key);
+    fn handle_persist_notice(
+        &mut self,
+        notice: PersistNotice,
+        make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+    ) {
+        let key = match notice {
+            PersistNotice::Persisted(key) => key,
+            PersistNotice::Unpersisted { key, outcome } => {
+                let queue = self.fallback_outcomes.entry(key.clone()).or_default();
+                if !queue.contains(&outcome) {
+                    queue.push(outcome);
+                }
+                key
+            }
+        };
+        self.schedule_delivery_for(key, make_reporter, Vec::new());
+    }
+
+    fn finish_report_task(
+        &mut self,
+        done: ReportTaskDone,
+        make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+    ) -> bool {
+        self.active_reports.remove(&done.key);
+        if done.settled_fallback > 0
+            && let Some(queue) = self.fallback_outcomes.get_mut(&done.key)
+        {
+            let remove = done.settled_fallback.min(queue.len());
+            queue.drain(..remove);
+            if queue.is_empty() {
+                self.fallback_outcomes.remove(&done.key);
+            }
+        }
+        let progressed = done.progressed || done.settled_fallback > 0;
+        let had_followup = self.pending_followup.remove(&done.key);
+        if progressed && (had_followup || self.fallback_outcomes.contains_key(&done.key)) {
+            self.schedule_delivery_for(done.key, make_reporter, Vec::new());
+        }
+        progressed
     }
 
     fn admit<'a>(
@@ -216,10 +274,54 @@ impl AttemptDriver {
             .admit(start, self.available(), self.clock.utc_now())
     }
 
+    fn schedule_delivery_for(
+        &mut self,
+        key: ReportKey,
+        make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+        explicit_replay: Vec<ScheduleRunOutcome>,
+    ) {
+        if self.active_reports.contains(&key) {
+            self.pending_followup.insert(key);
+            return;
+        }
+        if self.report_tasks.len() >= MAX_REPORT_TASKS {
+            return;
+        }
+        self.active_reports.insert(key.clone());
+        let fallback = self
+            .fallback_outcomes
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        let reporter = make_reporter(key.0.clone(), key.1);
+        let store = self.attempt_store.clone();
+        let clock = self.clock.clone();
+        self.report_tasks.spawn(async move {
+            deliver_for_key(
+                reporter.as_ref(),
+                store.as_ref(),
+                clock.as_ref(),
+                key,
+                fallback,
+                explicit_replay,
+            )
+            .await
+        });
+    }
+
     async fn resume_unacknowledged(
         &mut self,
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) {
+        let fallback_keys: Vec<ReportKey> = self.fallback_outcomes.keys().cloned().collect();
+        for key in fallback_keys {
+            if self.report_tasks.len() >= MAX_REPORT_TASKS {
+                return;
+            }
+            if !self.active_reports.contains(&key) {
+                self.schedule_delivery_for(key, make_reporter, Vec::new());
+            }
+        }
         let free_slots = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
         if free_slots == 0 {
             return;
@@ -242,26 +344,10 @@ impl AttemptDriver {
             if self.report_tasks.len() >= MAX_REPORT_TASKS {
                 break;
             }
-            let key = (item.run_id.clone(), item.attempt);
-            if !self.active_reports.insert(key.clone()) {
-                continue;
+            let key = (item.run_id, item.attempt);
+            if !self.active_reports.contains(&key) {
+                self.schedule_delivery_for(key, make_reporter, Vec::new());
             }
-            let reporter = make_reporter(item.run_id.clone(), item.attempt);
-            let store = self.attempt_store.clone();
-            let clock = self.clock.clone();
-            self.report_tasks.spawn(async move {
-                let progressed = deliver_pending_list(
-                    reporter.as_ref(),
-                    store.as_ref(),
-                    clock.as_ref(),
-                    &item.run_id,
-                    item.attempt,
-                    item.acknowledged_count,
-                    item.outcomes,
-                )
-                .await;
-                (key, progressed)
-            });
         }
     }
 
@@ -269,17 +355,15 @@ impl AttemptDriver {
         &mut self,
         start: StartScheduleRun,
         admission: StartAdmission,
-        reporter: Arc<dyn OutboundDelivery>,
+        make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) {
         let key = (start.run_id.clone(), start.attempt);
         match admission {
             StartAdmission::Execute => {
                 let (pending, observed) = mpsc::channel(4);
-                let (outgoing, delivery) = mpsc::channel(4);
                 let (accepted, deadline) = watch::channel(None);
                 let timeout = Duration::from_secs(u64::from(start.run_timeout_seconds.seconds()));
                 let executor = self.executor.clone();
-                let store = self.attempt_store.clone();
                 let clock = self.clock.clone();
                 let execution = start.clone();
                 self.jobs.spawn(async move {
@@ -295,57 +379,21 @@ impl AttemptDriver {
                     .await;
                 });
                 let persist_store = self.attempt_store.clone();
-                let persist_start = start.clone();
                 let persist_clock = self.clock.clone();
-                let fallback_reporter = reporter.clone();
+                let notices = self.persist_events_tx.clone();
                 self.persist_tasks.spawn(async move {
                     persist_outcomes(
                         persist_store.as_ref(),
                         persist_clock.as_ref(),
-                        fallback_reporter.as_ref(),
-                        &persist_start,
+                        &start,
                         observed,
-                        outgoing,
+                        notices,
                     )
                     .await;
-                });
-                let clock = self.clock.clone();
-                self.active_reports.insert(key.clone());
-                // Delivery owns active_reports independently of observation/persistence, so a
-                // failed report releases the key for resume/replay while the turn still runs.
-                self.report_tasks.spawn(async move {
-                    let progressed = deliver_outcomes(
-                        reporter.as_ref(),
-                        store.as_ref(),
-                        clock.as_ref(),
-                        &start.run_id,
-                        start.attempt,
-                        delivery,
-                    )
-                    .await;
-                    (key, progressed)
                 });
             }
-            StartAdmission::Replay(outcomes)
-                if !outcomes.is_empty()
-                    && self.report_tasks.len() < MAX_REPORT_TASKS
-                    && self.active_reports.insert(key.clone()) =>
-            {
-                let store = self.attempt_store.clone();
-                let clock = self.clock.clone();
-                self.report_tasks.spawn(async move {
-                    let progressed = deliver_pending_list(
-                        reporter.as_ref(),
-                        store.as_ref(),
-                        clock.as_ref(),
-                        &start.run_id,
-                        start.attempt,
-                        0,
-                        outcomes,
-                    )
-                    .await;
-                    (key, progressed)
-                });
+            StartAdmission::Replay(outcomes) if !outcomes.is_empty() => {
+                self.schedule_delivery_for(key, make_reporter, outcomes);
             }
             StartAdmission::Replay(_) | StartAdmission::Full => {}
         }
@@ -414,11 +462,11 @@ impl ScheduleRunReporter for ObservedReporter<'_> {
 async fn persist_outcomes(
     store: &dyn ScheduleAttemptStorePort,
     clock: &dyn RuntimeClock,
-    fallback_reporter: &dyn OutboundDelivery,
     start: &StartScheduleRun,
     mut observed: mpsc::Receiver<ObservedOutcome>,
-    outgoing: mpsc::Sender<(Option<usize>, ScheduleRunOutcome)>,
+    notices: mpsc::UnboundedSender<PersistNotice>,
 ) {
+    let key = (start.run_id.clone(), start.attempt);
     while let Some(report) = observed.recv().await {
         let mut recorded = None;
         for retry in 0..=PERSIST_RETRIES {
@@ -436,80 +484,18 @@ async fn persist_outcomes(
             }
         }
         match recorded {
-            Some(ScheduleOutcomeWrite::Recorded { count }) => {
-                // If outgoing already closed after an outage, the row is persisted for resume.
-                let _ = outgoing.send((Some(count), report.outcome)).await;
+            Some(ScheduleOutcomeWrite::Recorded { .. }) => {
+                let _ = notices.send(PersistNotice::Persisted(key.clone()));
             }
             Some(ScheduleOutcomeWrite::Duplicate | ScheduleOutcomeWrite::StaleAttempt) => {}
             None => {
-                // If persistence failed AND the original delivery task already exited, deliver
-                // directly over the live Central link instead of dropping the outcome.
-                if let Err(unsent) = outgoing.send((None, report.outcome)).await {
-                    let _ = fallback_reporter.deliver(unsent.0.1).await;
-                }
+                let _ = notices.send(PersistNotice::Unpersisted {
+                    key: key.clone(),
+                    outcome: report.outcome,
+                });
             }
         }
     }
-}
-
-async fn acknowledge_outcome(
-    store: &dyn ScheduleAttemptStorePort,
-    clock: &dyn RuntimeClock,
-    run_id: &ScheduleRunId,
-    attempt: StartAttempt,
-    count: Option<usize>,
-) -> bool {
-    let Some(count) = count else {
-        return false;
-    };
-    if store
-        .mark_acknowledged(run_id, attempt, count, clock.utc_now())
-        .await
-        .is_ok()
-    {
-        true
-    } else {
-        tracing::warn!("could not mark schedule outcome acknowledged");
-        false
-    }
-}
-
-async fn deliver_outcomes(
-    reporter: &dyn OutboundDelivery,
-    store: &dyn ScheduleAttemptStorePort,
-    clock: &dyn RuntimeClock,
-    run_id: &ScheduleRunId,
-    attempt: StartAttempt,
-    mut outcomes: mpsc::Receiver<(Option<usize>, ScheduleRunOutcome)>,
-) -> bool {
-    let mut progressed = false;
-    while let Some((count, outcome)) = outcomes.recv().await {
-        if !reporter.deliver(outcome).await {
-            return progressed;
-        }
-        progressed |= acknowledge_outcome(store, clock, run_id, attempt, count).await;
-    }
-    progressed
-}
-
-async fn deliver_pending_list(
-    reporter: &dyn OutboundDelivery,
-    store: &dyn ScheduleAttemptStorePort,
-    clock: &dyn RuntimeClock,
-    run_id: &ScheduleRunId,
-    attempt: StartAttempt,
-    acknowledged_count: usize,
-    outcomes: Vec<ScheduleRunOutcome>,
-) -> bool {
-    let mut progressed = false;
-    for (offset, outcome) in outcomes.into_iter().enumerate() {
-        if !reporter.deliver(outcome).await {
-            return progressed;
-        }
-        let count = Some(acknowledged_count + offset + 1);
-        progressed |= acknowledge_outcome(store, clock, run_id, attempt, count).await;
-    }
-    progressed
 }
 
 async fn validate_start(

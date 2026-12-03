@@ -4,11 +4,11 @@
 
 use futures_util::future::BoxFuture;
 use switchboard_coordination_ports::schedule_tools::{
-    ScheduleRunOutcome, StartScheduleRun, Timestamp,
+    ScheduleRunId, ScheduleRunOutcome, StartAttempt, StartScheduleRun, Timestamp,
 };
 use switchboard_machine_core_store::{
-    PendingScheduleCursor, PendingSchedulePage, ScheduleAttemptClaim, ScheduleAttemptStore,
-    ScheduleAttemptStoreError, ScheduleOutcomeWrite,
+    PendingScheduleAttempt, PendingScheduleCursor, PendingSchedulePage, ScheduleAttemptClaim,
+    ScheduleAttemptStore, ScheduleAttemptStoreError, ScheduleOutcomeWrite,
 };
 use tokio::sync::Mutex;
 
@@ -37,11 +37,17 @@ pub trait ScheduleAttemptStorePort: Send + Sync {
 
     fn mark_acknowledged<'call>(
         &'call self,
-        run_id: &'call switchboard_coordination_ports::schedule_tools::ScheduleRunId,
-        attempt: switchboard_coordination_ports::schedule_tools::StartAttempt,
+        run_id: &'call ScheduleRunId,
+        attempt: StartAttempt,
         count: usize,
         now: Timestamp,
     ) -> BoxFuture<'call, Result<(), ScheduleAttemptStoreError>>;
+
+    fn pending_for<'call>(
+        &'call self,
+        run_id: &'call ScheduleRunId,
+        attempt: StartAttempt,
+    ) -> BoxFuture<'call, Result<Option<PendingScheduleAttempt>, ScheduleAttemptStoreError>>;
 
     fn unacknowledged<'call>(
         &'call self,
@@ -95,8 +101,8 @@ impl ScheduleAttemptStorePort for Mutex<ScheduleAttemptStore> {
 
     fn mark_acknowledged<'call>(
         &'call self,
-        run_id: &'call switchboard_coordination_ports::schedule_tools::ScheduleRunId,
-        attempt: switchboard_coordination_ports::schedule_tools::StartAttempt,
+        run_id: &'call ScheduleRunId,
+        attempt: StartAttempt,
         count: usize,
         now: Timestamp,
     ) -> BoxFuture<'call, Result<(), ScheduleAttemptStoreError>> {
@@ -106,6 +112,14 @@ impl ScheduleAttemptStorePort for Mutex<ScheduleAttemptStore> {
                 .mark_acknowledged(run_id, attempt, count, now)
                 .await
         })
+    }
+
+    fn pending_for<'call>(
+        &'call self,
+        run_id: &'call ScheduleRunId,
+        attempt: StartAttempt,
+    ) -> BoxFuture<'call, Result<Option<PendingScheduleAttempt>, ScheduleAttemptStoreError>> {
+        Box::pin(async move { self.lock().await.pending_for(run_id, attempt).await })
     }
 
     fn unacknowledged<'call>(

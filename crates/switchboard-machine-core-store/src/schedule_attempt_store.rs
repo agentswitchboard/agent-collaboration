@@ -176,6 +176,31 @@ impl ScheduleAttemptStore {
         Ok(())
     }
 
+    pub async fn pending_for(
+        &mut self,
+        run_id: &ScheduleRunId,
+        attempt: StartAttempt,
+    ) -> Result<Option<PendingScheduleAttempt>, ScheduleAttemptStoreError> {
+        let Some(row) = read(&mut self.0.connection, run_id)
+            .await?
+            .filter(|row| row.attempt == attempt)
+        else {
+            return Ok(None);
+        };
+        let Some(remaining) = row.outcomes.get(row.acknowledged_count..) else {
+            return Ok(None);
+        };
+        if remaining.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(PendingScheduleAttempt {
+            run_id: run_id.clone(),
+            attempt: row.attempt,
+            acknowledged_count: row.acknowledged_count,
+            outcomes: remaining.to_vec(),
+        }))
+    }
+
     pub async fn unacknowledged(
         &mut self,
         limit: usize,
@@ -188,20 +213,35 @@ impl ScheduleAttemptStore {
             });
         }
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
-        // Keyset pagination on SQLite's built-in integer rowid is immune to BLOB, NULL,
-        // or invalid UTF-8 corruption in any data column.
-        let rows = sqlx::query(
-            "SELECT rowid AS cursor_row_id, run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at
-             FROM schedule_run_attempts
-             WHERE pending_delivery = 1
-               AND (?1 IS NULL OR rowid > ?1)
-             ORDER BY rowid ASC
-             LIMIT ?2",
-        )
-        .bind(after.map(|cursor| cursor.row_id))
-        .bind(limit_i64)
-        .fetch_all(&mut self.0.connection)
-        .await?;
+        // Separate initial vs continuation query so SQLite seeks directly on `rowid > ?`
+        // inside the partial index without rescanning earlier pending entries.
+        let rows = match after {
+            None => {
+                sqlx::query(
+                    "SELECT rowid AS cursor_row_id, run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at
+                     FROM schedule_run_attempts
+                     WHERE pending_delivery = 1
+                     ORDER BY rowid ASC
+                     LIMIT ?1",
+                )
+                .bind(limit_i64)
+                .fetch_all(&mut self.0.connection)
+                .await?
+            }
+            Some(cursor) => {
+                sqlx::query(
+                    "SELECT rowid AS cursor_row_id, run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at
+                     FROM schedule_run_attempts
+                     WHERE pending_delivery = 1 AND rowid > ?1
+                     ORDER BY rowid ASC
+                     LIMIT ?2",
+                )
+                .bind(cursor.row_id)
+                .bind(limit_i64)
+                .fetch_all(&mut self.0.connection)
+                .await?
+            }
+        };
         let full_page = rows.len() == limit;
         let last_cursor = rows.last().and_then(|row| {
             Some(PendingScheduleCursor {
