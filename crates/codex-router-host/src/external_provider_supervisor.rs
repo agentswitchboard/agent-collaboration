@@ -182,52 +182,6 @@ struct RuntimeBinding {
 }
 
 impl ExternalProviderSupervisor {
-    /// Host composition calls this before serving its provider entry points.
-    pub(crate) fn require_central_start_authority(
-        &self,
-        calls: switchboard_message_system::CentralWorkPort,
-        custody: codex_router_secret_store::data_key_custody::KeychainDataKeyCustody,
-    ) {
-        self.inner.central_start_admission.get_or_init(|| {
-            crate::provider_session_registration::ProviderSessionRegistration::new(
-                calls,
-                custody,
-                self.inner.store.clone(),
-                self.inner.clock.clone(),
-            )
-        });
-    }
-
-    pub(crate) async fn start_central_registration_reconciliation(
-        &self,
-        status: tokio::sync::watch::Receiver<switchboard_message_system::MessageSystemObservation>,
-    ) {
-        let Some(registrar) = self.inner.central_start_admission.get().cloned() else {
-            return;
-        };
-        let Ok(startup_rows) = registrar.install_read_scope_and_snapshot().await else {
-            tracing::warn!("Central session registration startup scan was unavailable");
-            return;
-        };
-        let inner = Arc::downgrade(&self.inner);
-        let stopped = self.inner.central_registration_stop.clone();
-        self.inner.operation_tasks.spawn(async move {
-            tokio::select! {
-                () = stopped.cancelled() => {},
-                () = registrar.watch_registrations(startup_rows, status, stopped.clone(), move |target| {
-                    let inner = inner.clone();
-                    async move {
-                        if let Some(inner) = inner.upgrade()
-                            && let Some(binding) = inner.bindings.get(&target.endpoint)
-                        {
-                            binding.owners.retire_centrally_settled(&target).await;
-                        }
-                    }
-                }) => {},
-            }
-        });
-    }
-
     pub(crate) fn queued_operation_registry(&self) -> &ProviderQueueOperationRegistry {
         &self.inner.queued_operations
     }
