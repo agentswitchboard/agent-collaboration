@@ -58,6 +58,7 @@ impl RegisterReplyHold {
 #[derive(Default)]
 struct CarrierObservation {
     hold_register: Option<RegisterReplyHold>,
+    hold_run_registration: Option<RegisterReplyHold>,
     drop_register: Option<oneshot::Sender<CommittedRegistration>>,
     drop_end: Option<oneshot::Sender<CommittedEnd>>,
     registered: Option<oneshot::Sender<()>>,
@@ -119,6 +120,7 @@ pub(in crate::external_provider_supervisor::provider_conversation_backend) async
 pub(super) async fn start_reconnecting_register_wire_tap(
     upstream_url: String,
     organization: &str,
+    hold_replacement: RegisterReplyHold,
 ) -> (
     ReconnectingRegisterTap,
     oneshot::Receiver<CommittedRegistration>,
@@ -131,6 +133,7 @@ pub(super) async fn start_reconnecting_register_wire_tap(
             drop_register: Some(drop_register),
             ..Default::default()
         },
+        Some(hold_replacement),
     )
     .await;
     (tap, first_commit)
@@ -148,6 +151,7 @@ pub(in crate::external_provider_supervisor::provider_conversation_backend) async
             cut: Some(cut),
             ..Default::default()
         },
+        None,
     )
     .await;
     (tap, cut_first)
@@ -171,6 +175,7 @@ pub(in crate::external_provider_supervisor::provider_conversation_backend) async
             cut: Some(cut),
             ..Default::default()
         },
+        None,
     )
     .await;
     (tap, committed_end, cut_carrier)
@@ -180,6 +185,7 @@ async fn start_two_carrier_tap(
     upstream_url: String,
     organization: &str,
     first_observation: CarrierObservation,
+    hold_replacement: Option<RegisterReplyHold>,
 ) -> ReconnectingRegisterTap {
     let (listener, address) = bind_wire_tap(organization).await;
     let (retired, old_carrier_closed) = oneshot::channel();
@@ -194,6 +200,7 @@ async fn start_two_carrier_tap(
             incoming,
             &upstream_url,
             CarrierObservation {
+                hold_run_registration: hold_replacement,
                 registered: Some(registered),
                 end_request: Some(end_request),
                 ..Default::default()
@@ -331,6 +338,10 @@ impl CarrierObservation {
                 CentralCallReply::RegisterRun(answer)
                     if matches!(answer.body, RegisterRunReply::Registered {}) =>
                 {
+                    if let Some(hold) = self.hold_run_registration.take() {
+                        hold.observed.send(()).unwrap();
+                        hold.release.await.unwrap();
+                    }
                     return AnswerForwarding::Forward {
                         ready: self.registered.take(),
                     };

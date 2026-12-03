@@ -22,8 +22,8 @@ use super::{
     CALL_BUDGET, ProviderSessionRegistration, RegistrationFailure, attachment_uses_enrollment,
     attachment_uses_link,
     registration_state::{
-        RegisterFailure, RegistrationAttempt, SaveDisposition, StartupDuty, StartupRegistration,
-        save_disposition,
+        RegisterFailure, RegistrationAttempt, RegistrationEndDuty, SaveDisposition, StartupDuty,
+        StartupRegistration, save_disposition,
     },
     replacement_for,
 };
@@ -205,13 +205,16 @@ impl ProviderSessionRegistration {
                         RegisterFailure::Refused(RegistrationFailure::LinkChanged)
                         | RegisterFailure::KeyUnavailableBeforeSend,
                     ) => Some(duty.clone()),
-                    Err(RegisterFailure::Refused(RegistrationFailure::PossiblySent)) => {
-                        Some(StartupDuty::CleanUncertain(link.clone()))
-                    }
+                    Err(RegisterFailure::EndPending(RegistrationEndDuty::PossiblyWritten {
+                        originating_link,
+                        ..
+                    })) => Some(StartupDuty::CleanUncertain(originating_link)),
                     Err(RegisterFailure::VerifySaved(binding)) => {
                         Some(StartupDuty::VerifySaved(binding))
                     }
-                    Err(RegisterFailure::EndUncommitted(id)) => Some(StartupDuty::EndBinding(id)),
+                    Err(RegisterFailure::EndPending(RegistrationEndDuty::UncommittedBinding(
+                        id,
+                    ))) => Some(StartupDuty::EndBinding(id)),
                     _ => None,
                 }
             }

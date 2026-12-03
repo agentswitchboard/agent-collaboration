@@ -3,7 +3,10 @@
 use super::{
     CALL_BUDGET, LIVE_REGISTRATION_RETRY, ProviderSessionRegistration, RegistrationFailure,
     attachment_uses_link,
-    registration_state::{RegisterFailure, RegistrationAttempt, SaveDisposition, save_disposition},
+    registration_state::{
+        RegisterFailure, RegistrationAttempt, RegistrationEndDuty, SaveDisposition,
+        save_disposition,
+    },
     secret_context,
 };
 use central_link_protocol::session_lifecycle_rpc::{EndFleetSessionRpc, RegisterFleetSessionRpc};
@@ -118,14 +121,13 @@ impl ProviderSessionRegistration {
             }
             CentralWorkOutcome::Answered(RegisterFleetSessionReply::Registered { .. })
             | CentralWorkOutcome::AnswerLost(_) => {
-                if initial {
-                    let _settled = self
-                        .end_uncertain_start(&sending_link, target, attachment, agent_session_id)
-                        .await;
-                } else {
-                    self.calls.request_retirement(&sending_link);
-                }
-                return Err(RegistrationFailure::PossiblySent.into());
+                self.calls.request_retirement(&sending_link);
+                return Err(RegisterFailure::EndPending(
+                    RegistrationEndDuty::PossiblyWritten {
+                        originating_link: sending_link,
+                        agent_session_id,
+                    },
+                ));
             }
             CentralWorkOutcome::Answered(answer) => {
                 self.finish_unbound(target, attachment).await?;
@@ -155,7 +157,9 @@ impl ProviderSessionRegistration {
             .and_then(|(context, secret)| sealer.seal(&context, &secret).ok())
             .and_then(|sealed| ProviderSessionBinding::new(central_id.clone(), sealed).ok());
         let Some(binding) = binding else {
-            return Err(RegisterFailure::EndUncommitted(central_id));
+            return Err(RegisterFailure::EndPending(
+                RegistrationEndDuty::UncommittedBinding(central_id),
+            ));
         };
         let mut store = self.store.lock().await;
         if store
@@ -170,7 +174,9 @@ impl ProviderSessionRegistration {
                 SaveDisposition::Committed => return Ok(()),
                 SaveDisposition::Other => {}
                 SaveDisposition::Launched if initial => {
-                    return Err(RegisterFailure::EndUncommitted(central_id));
+                    return Err(RegisterFailure::EndPending(
+                        RegistrationEndDuty::UncommittedBinding(central_id),
+                    ));
                 }
                 SaveDisposition::Launched => {
                     drop(store);
@@ -186,7 +192,9 @@ impl ProviderSessionRegistration {
                         )
                         .await;
                     if settled.is_err() {
-                        return Err(RegisterFailure::EndUncommitted(central_id));
+                        return Err(RegisterFailure::EndPending(
+                            RegistrationEndDuty::UncommittedBinding(central_id),
+                        ));
                     }
                 }
             },

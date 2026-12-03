@@ -222,16 +222,22 @@ impl ProvisionalCreate {
             })));
         }
         let bound = self.bound.as_mut().ok_or(OwnerTaskError::ExecutorStopped)?;
+        let registration = self
+            .registration
+            .take()
+            .map(|registration| {
+                completions
+                    .reserve(address)
+                    .map(|waiting| (self.endpoint.clone(), registration, waiting))
+            })
+            .transpose()?;
         let reply = Box::new(CreateOpeningReply {
             operation,
             completion,
             prepared: self.prepared.clone(),
             stop: self.stop.clone(),
             tasks: door.tasks.clone(),
-            registration: self
-                .registration
-                .take()
-                .map(|registration| (self.endpoint.clone(), registration)),
+            registration,
             #[cfg(test)]
             preparation_fixture: door.preparation_fixture.clone(),
         });
@@ -549,7 +555,7 @@ struct CreateOpeningReply {
     prepared: Arc<Mutex<Option<PreparedCreate>>>,
     stop: CancellationToken,
     tasks: tokio_util::task::TaskTracker,
-    registration: Option<(EndpointRef, ProviderLaunchRegistration)>,
+    registration: Option<(EndpointRef, ProviderLaunchRegistration, OwnerCompletion)>,
     #[cfg(test)]
     preparation_fixture: Arc<crate::session_owner_preparation_fixture::PreparationFixture>,
 }
@@ -582,7 +588,7 @@ impl ReservedReply<OpeningFact> for CreateOpeningReply {
             ),
             _ => return,
         };
-        if let Some((endpoint, registration)) = self.registration.take()
+        if let Some((endpoint, registration, waiting)) = self.registration.take()
             && let CreateProgress::ProviderId { provider_id, .. } = &progress
         {
             let Ok(session_id) = SessionId::try_from(provider_id.clone()) else {
@@ -599,6 +605,9 @@ impl ReservedReply<OpeningFact> for CreateOpeningReply {
                     }));
                 return;
             };
+            waiting.send(OwnerEvent::Create(CreateProgress::AwaitingRegistration {
+                operation,
+            }));
             let Self {
                 stop,
                 tasks,

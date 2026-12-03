@@ -77,7 +77,15 @@ pub(super) enum RegisterFailure {
     Refused(RegistrationFailure),
     KeyUnavailableBeforeSend,
     VerifySaved(ProviderSessionBinding),
-    EndUncommitted(workspace_ids::CentralSessionId),
+    EndPending(RegistrationEndDuty),
+}
+
+pub(super) enum RegistrationEndDuty {
+    UncommittedBinding(CentralSessionId),
+    PossiblyWritten {
+        originating_link: RegisteredWorkLink,
+        agent_session_id: workspace_ids::SessionId,
+    },
 }
 
 impl From<RegistrationFailure> for RegisterFailure {

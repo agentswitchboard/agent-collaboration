@@ -3,7 +3,7 @@
 use super::{
     LIVE_REGISTRATION_RETRY, ProviderSessionRegistration, RegistrationFailure,
     attachment_uses_enrollment, attachment_uses_link,
-    registration_state::{RegisterFailure, SaveDisposition, save_disposition},
+    registration_state::{RegisterFailure, RegistrationEndDuty, SaveDisposition, save_disposition},
     replacement_for,
 };
 use collaboration_protocol::SessionRef;
@@ -13,7 +13,6 @@ use switchboard_session_store::{
     ProviderRegistrationAttachment, ProviderRegistrationState, ProviderSessionEnding,
 };
 use tokio_util::sync::CancellationToken;
-use workspace_ids::CentralSessionId;
 
 impl ProviderSessionRegistration {
     pub(super) async fn resolve_live_initial(
@@ -23,13 +22,13 @@ impl ProviderSessionRegistration {
         registration: Result<(), RegisterFailure>,
         stopped: &CancellationToken,
     ) -> Result<(), RegistrationFailure> {
-        let central_id = match registration {
+        let duty = match registration {
             Ok(()) => return Ok(()),
             Err(RegisterFailure::Refused(failure)) => return Err(failure),
             Err(RegisterFailure::KeyUnavailableBeforeSend) => {
                 return Err(RegistrationFailure::Store);
             }
-            Err(RegisterFailure::EndUncommitted(central_id)) => central_id,
+            Err(RegisterFailure::EndPending(duty)) => duty,
             Err(RegisterFailure::VerifySaved(expected)) => loop {
                 let deadline = self.clock.monotonic_now().after(LIVE_REGISTRATION_RETRY);
                 tokio::select! {
@@ -52,28 +51,61 @@ impl ProviderSessionRegistration {
                 let Ok(state) = state else { continue };
                 match save_disposition(state, attachment, &expected) {
                     SaveDisposition::Committed => return Ok(()),
-                    SaveDisposition::Launched => break expected.central_session_id,
+                    SaveDisposition::Launched => {
+                        break RegistrationEndDuty::UncommittedBinding(expected.central_session_id);
+                    }
                     SaveDisposition::Other => return Err(RegistrationFailure::Store),
                 }
             },
         };
-        self.finish_live_uncommitted(target, attachment, central_id, stopped)
+        let failure = match &duty {
+            RegistrationEndDuty::UncommittedBinding(_) => RegistrationFailure::Store,
+            RegistrationEndDuty::PossiblyWritten { .. } => RegistrationFailure::PossiblySent,
+        };
+        self.finish_live_end(target, attachment, duty, stopped)
             .await?;
-        Err(RegistrationFailure::Store)
+        Err(failure)
     }
 
-    async fn finish_live_uncommitted(
+    async fn finish_live_end(
         &self,
         target: &SessionRef,
         attachment: &ProviderRegistrationAttachment,
-        central_id: CentralSessionId,
+        duty: RegistrationEndDuty,
         stopped: &CancellationToken,
     ) -> Result<(), RegistrationFailure> {
+        let (excluded_link, end_target, enrollment_ending) = match duty {
+            RegistrationEndDuty::UncommittedBinding(central_session_id) => (
+                None,
+                EndSessionTarget::CentralId {
+                    session_id: central_session_id.clone(),
+                },
+                ProviderSessionEnding::EnrollmentEnded { central_session_id },
+            ),
+            RegistrationEndDuty::PossiblyWritten {
+                originating_link,
+                agent_session_id,
+            } => (
+                Some(originating_link),
+                EndSessionTarget::Address { agent_session_id },
+                ProviderSessionEnding::Unbound,
+            ),
+        };
         loop {
             let current = self.registered_link().ok();
             let enrollment_already_ended = self.exact_enrollment_ended(attachment);
-            let settle =
-                self.try_end_live_launch(target, attachment, &central_id, current.as_ref());
+            // An End by address must follow retirement of the attempt that
+            // may have written Register, even when that attempt still looks ready.
+            let eligible = current
+                .as_ref()
+                .filter(|link| Some(*link) != excluded_link.as_ref());
+            let settle = self.try_end_live_launch(
+                target,
+                attachment,
+                &end_target,
+                &enrollment_ending,
+                eligible,
+            );
             tokio::select! {
                 biased;
                 () = stopped.cancelled() => return Err(RegistrationFailure::LinkChanged),
@@ -82,7 +114,11 @@ impl ProviderSessionRegistration {
 
             let deadline = self.clock.monotonic_now().after(LIVE_REGISTRATION_RETRY);
             let ready = async {
-                match self.calls.next_registered_link(current.as_ref()).await {
+                match self
+                    .calls
+                    .next_registered_link(current.as_ref().or(excluded_link.as_ref()))
+                    .await
+                {
                     Some(Ok(_)) => {}
                     Some(Err(_))
                         if !enrollment_already_ended && self.exact_enrollment_ended(attachment) => {
@@ -103,7 +139,8 @@ impl ProviderSessionRegistration {
         &self,
         target: &SessionRef,
         attachment: &ProviderRegistrationAttachment,
-        central_id: &CentralSessionId,
+        end_target: &EndSessionTarget,
+        enrollment_ending: &ProviderSessionEnding,
         current: Option<&RegisteredWorkLink>,
     ) -> bool {
         let mut store = self.store.lock().await;
@@ -119,14 +156,7 @@ impl ProviderSessionRegistration {
             || current.is_some_and(|link| replacement_for(attachment, link))
         {
             return store
-                .settle_provider_registration(
-                    target,
-                    attachment,
-                    &ProviderSessionEnding::EnrollmentEnded {
-                        central_session_id: central_id.clone(),
-                    },
-                    self.now_ms(),
-                )
+                .settle_provider_registration(target, attachment, enrollment_ending, self.now_ms())
                 .await
                 .is_ok();
         }
@@ -137,9 +167,7 @@ impl ProviderSessionRegistration {
                     link,
                     target,
                     attachment,
-                    EndSessionTarget::CentralId {
-                        session_id: central_id.clone(),
-                    },
+                    end_target.clone(),
                     RouterEndCause::GivenUp {},
                 )
                 .await

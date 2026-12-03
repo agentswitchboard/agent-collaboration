@@ -69,11 +69,13 @@ async fn lost_initial_register_reply_retires_its_carrier_and_ends_on_the_replace
         .allow_session_workspace(enrolled.address.machine_id.as_str())
         .await
         .unwrap();
+    let (hold_replacement, replacement_answer, release_replacement) = RegisterReplyHold::new();
     let (tap, first_commit) = start_reconnecting_register_wire_tap(
         central
             .url(central.organization_id.as_str())
             .replacen("http://", "ws://", 1),
         central.organization_id.as_str(),
+        hold_replacement,
     )
     .await;
     let mac = enrolled
@@ -96,7 +98,7 @@ async fn lost_initial_register_reply_retires_its_carrier_and_ends_on_the_replace
 
     let result = host.supervisor.wait(ConversationOperationWaitRequest {
         operation_id: operation_id.clone(),
-        timeout_seconds: PositiveSeconds::try_from(30).unwrap(),
+        timeout_seconds: PositiveSeconds::try_from(60).unwrap(),
     });
     tokio::pin!(result);
     let committed = tokio::select! {
@@ -154,7 +156,26 @@ async fn lost_initial_register_reply_retires_its_carrier_and_ends_on_the_replace
     clock
         .not_due_check_now(clock.monotonic_now().after(retry_backoff))
         .await;
-    clock.advance(retry_backoff).unwrap();
+    // Jump over the old cleanup budget before the replacement begins its own
+    // run registration. Central's real replacement answer is then held at the tap.
+    clock.advance(register_budget + retry_backoff).unwrap();
+    tokio::select! {
+        biased;
+        early = &mut result => panic!("create settled while the replacement carrier was still unavailable: {early:?}"),
+        answer = replacement_answer => answer.unwrap(),
+    }
+    tokio::select! {
+        biased;
+        early = &mut result => panic!("create settled after the cleanup budget with the replacement answer still held: {early:?}"),
+        () = clock.not_due_check_now(clock.monotonic_now().after(Duration::from_millis(100))) => {},
+    }
+    assert!(mac.system.central_calls().registered_link().is_err());
+    assert_launched_and_hidden(&host, &target).await;
+    assert_eq!(
+        central_store.read(session_records()).await.unwrap().rows,
+        expected_row("active")
+    );
+    release_replacement.send(()).unwrap();
     tokio::select! {
         biased;
         registered = tap.second_registered => registered.unwrap(),
