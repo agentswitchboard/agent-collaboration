@@ -172,6 +172,37 @@ async fn an_offer_row_naming_another_wake_is_corrupt_before_anything_is_expired(
 }
 
 #[tokio::test]
+async fn an_offer_whose_body_is_not_json_is_corrupt_not_unavailable() {
+    // Arrange: the delivery's queued offer body is damaged to text no JSON reader accepts.
+    let mut ids = Ids(0);
+    let (mut connection, wake_id) = fired_store(&mut ids).await;
+    let message = offered(fire(&mut connection, &mut ids, &wake_id, at(5)).await);
+    let (delivery, ..) = delivery_row(&mut connection, &wake_id).await;
+    let window = at(5) + chrono::Duration::hours(24);
+    sqlx::query("UPDATE mail_messages SET body='{not json' WHERE message_id=?")
+        .bind(message.as_str())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    // Act
+    let result = handle(&mut connection, &mut ids, &delivery, window, connected).await;
+
+    // Assert: the damage is this delivery's own, charged to it, never a store outage that
+    // would stop the deliveries after it; nothing was written.
+    assert!(
+        matches!(result, Err(StoreFailure::Corrupt { .. })),
+        "{result:?}"
+    );
+    assert_eq!(
+        mail_row(&mut connection, &message).await,
+        ("queued".to_owned(), String::new())
+    );
+    let (_, state, ..) = delivery_row(&mut connection, &wake_id).await;
+    assert_eq!(state, "dispatching");
+}
+
+#[tokio::test]
 async fn the_window_end_expiry_also_retires_the_offers_own_expiry_entry() {
     // Arrange: the offer's own expiry entry is still armed at the same window end.
     let mut ids = Ids(0);

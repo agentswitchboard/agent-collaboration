@@ -198,6 +198,86 @@ async fn a_retry_that_waits_on_the_write_lock_past_its_wakes_end_is_discarded_no
 }
 
 #[tokio::test]
+async fn an_offer_body_that_is_not_json_fails_only_its_delivery_and_the_batch_goes_on() {
+    // Arrange: two live targets whose one-shot wakes fire at the same mark, so both offers'
+    // windows end together. Central's own expiry is gone for both, so each delivery's window
+    // end runs the inline expiry. The offer of the delivery the batch visits first is damaged.
+    let fixture = Fixture::new().await;
+    let central = runtime(&fixture).await;
+    let _link = connect(&fixture).await;
+    let first_target = session(&fixture.caller);
+    let second_target = SessionRef {
+        machine_id: first_target.machine_id.clone(),
+        session_id: "second-target".to_owned().try_into().unwrap(),
+    };
+    register_live(&central, &first_target, 1).await;
+    register_live(&central, &second_target, 2).await;
+    let due = due_mark(fixture.clock.utc_now());
+    let wakes = [
+        send_once(&central, &first_target, 93, due).await,
+        send_once(&central, &second_target, 94, due).await,
+    ];
+    fixture.set_utc(due).await;
+    central.after_event().await.unwrap();
+    let mut fired = Vec::new();
+    for wake_id in &wakes {
+        let (delivery_id, _, _, message) = delivery(&central, wake_id).await;
+        raw(
+            &central,
+            "DELETE FROM engine_due_entries WHERE work_kind='system_message_expiry' AND subject_key=?",
+            vec![text(&message)],
+        )
+        .await;
+        fired.push((wake_id.clone(), delivery_id, message));
+    }
+    // The due batch visits deliveries due together in subject order.
+    fired.sort_by(|left, right| left.1.cmp(&right.1));
+    let [
+        (damaged_wake, damaged, damaged_offer),
+        (healthy_wake, healthy, healthy_offer),
+    ] = fired.as_slice()
+    else {
+        panic!("expected two deliveries, got {fired:?}");
+    };
+    raw(
+        &central,
+        "UPDATE mail_messages SET body='{not json' WHERE message_id=?",
+        vec![text(damaged_offer)],
+    )
+    .await;
+
+    // Act: one alarm at the shared window end.
+    fixture.set_utc(due + chrono::Duration::hours(24)).await;
+    central.after_event().await.unwrap();
+
+    // Assert: the damaged delivery is charged to its own attempt record and left as it was;
+    // the healthy one after it still expired its offer and settled in the same batch.
+    let charged = rows(
+        &central,
+        "SELECT COUNT(*) FROM engine_work_attempts WHERE machine_kind='s4a_wake_delivery' AND subject_key=?",
+        vec![text(damaged)],
+    )
+    .await;
+    assert_eq!(number(&charged[0][0]), 1);
+    assert_eq!(delivery(&central, damaged_wake).await.1, "dispatching");
+    assert_eq!(
+        mail_state(&central, damaged_offer).await,
+        [vec![text("wake"), text("queued"), SqlValue::Null]]
+    );
+    assert_eq!(delivery(&central, healthy_wake).await.1, "uncertain");
+    assert_eq!(
+        mail_state(&central, healthy_offer).await,
+        [vec![
+            text("wake"),
+            text("cancelled"),
+            text("expired24Hours")
+        ]]
+    );
+    assert!(delivery_due(&central, healthy).await.is_empty());
+    fixture.host.close().await;
+}
+
+#[tokio::test]
 async fn a_reconcile_makes_a_held_delivery_uncertain_and_a_discard_says_it_may_have_arrived() {
     // Arrange
     let fixture = Fixture::new().await;

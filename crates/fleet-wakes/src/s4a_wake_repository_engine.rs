@@ -14,12 +14,14 @@ use central_engine_model::EngineTime;
 use central_storage::StoreFailure;
 use fleet_engine::{DueItemKey, DueTableChange, apply_due_table_change};
 use fleet_lent_transaction::CentralTransaction;
+use fleet_runtime_ports::workspace_decode_error::corrupt;
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, query::query, query_as::query_as, types::Type,
 };
 use workspace_ids::{MessageId, WakeId};
 use workspace_model::automation_timing::DeliveryId;
+use workspace_model::central_mail::MessageBody;
 
 /// A wake offer whose outcome its delivery has not heard yet: still queued, or expired by
 /// Central unanswered, with the window end the mail owner stored.
@@ -27,6 +29,27 @@ use workspace_model::automation_timing::DeliveryId;
 pub(crate) struct StoredOfferWindow {
     pub(crate) state: String,
     pub(crate) delivery_window_ends_at: Option<String>,
+}
+
+/// The kind and body of the mail message a delivery handed off, as the mail owner stored them.
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub(crate) struct StoredOfferBody {
+    pub(crate) message_kind: String,
+    pub(crate) body: String,
+}
+
+impl StoredOfferBody {
+    /// The wake the offer was made for, when it is a readable wake message; anything else
+    /// (malformed JSON, another kind of message, another body) names no wake.
+    fn wake_id(&self) -> Option<WakeId> {
+        if self.message_kind != "wake" {
+            return None;
+        }
+        let MessageBody::Wake { wake_id, .. } = serde_json::from_str(&self.body).ok()? else {
+            return None;
+        };
+        Some(wake_id)
+    }
 }
 
 /// Where a delivery in flight stands with its wake offer.
@@ -61,19 +84,43 @@ where
     for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
 {
     /// The delivery whose current hand-off is the wake mail message `message_id`. A delivery
-    /// that has since been handed off again under another message is not found by the old one.
+    /// that has since been handed off again under another message is not found by the old one,
+    /// and a message no S4a delivery handed off (a timer wake's) finds none.
+    ///
+    /// The offer's body is decoded here, never in SQL: an unreadable, foreign or mismatched
+    /// offer behind an S4a delivery is that delivery's damage, charged to it alone, and must
+    /// never fail the read as if the store were down.
     pub(crate) async fn delivery_by_message(
         &mut self,
         message_id: &MessageId,
     ) -> Result<Option<StoredWakeDelivery>, StoreFailure> {
-        read_rows!(
+        let mut deliveries = read_rows!(
             StoredWakeDelivery,
             "src/queries/s4a_read_delivery_by_message.sql",
             message_id.as_str().to_owned()
         )
+        .fetch_all(self.tx.executor())
+        .await
+        .map_err(read_failure)?;
+        if deliveries.len() > 1 {
+            return Err(corrupt("automation_wake_deliveries.mail_message_id"));
+        }
+        let Some(delivery) = deliveries.pop() else {
+            return Ok(None);
+        };
+        let offer = read_rows!(
+            StoredOfferBody,
+            "src/queries/s4a_read_offer_body.sql",
+            message_id.as_str().to_owned()
+        )
         .fetch_optional(self.tx.executor())
         .await
-        .map_err(read_failure)
+        .map_err(read_failure)?;
+        let offered_for = offer.and_then(|offer| offer.wake_id());
+        if offered_for.as_ref().map(WakeId::as_str) != Some(delivery.wake_id.as_str()) {
+            return Err(corrupt("mail_messages.body"));
+        }
+        Ok(Some(delivery))
     }
 
     /// Writes `next`, handed off under a new mail message, over the delivery exactly as

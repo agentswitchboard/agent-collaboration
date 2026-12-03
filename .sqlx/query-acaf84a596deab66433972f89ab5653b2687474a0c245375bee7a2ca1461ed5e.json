@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT delivery_id, wake_id, occurrence_id, mail_message_id, covered_through_at, state,\n       attempt_count, next_retry_at, state_json, handoff_json, created_at, updated_at\nFROM automation_wake_deliveries\nWHERE wake_id = (\n        SELECT json_extract(body, '$.wakeId') FROM mail_messages\n        WHERE message_id = ?1 AND message_kind = 'wake'\n    )\n  AND mail_message_id = ?1;\n",
+  "query": "SELECT delivery_id, wake_id, occurrence_id, mail_message_id, covered_through_at, state,\n       attempt_count, next_retry_at, state_json, handoff_json, created_at, updated_at\nFROM automation_wake_deliveries\nWHERE mail_message_id = ?1;\n",
   "describe": {
     "columns": [
       {
@@ -154,5 +154,5 @@
       false
     ]
   },
-  "hash": "38d6b780ff1bad02a4b9766994696bbb7b89bc57c7a16e89e6a66ca02df4bf56"
+  "hash": "acaf84a596deab66433972f89ab5653b2687474a0c245375bee7a2ca1461ed5e"
 }
