@@ -2,7 +2,7 @@
 
 use crate::{
     custody_operator::{CustodyOperatorEvent, inbox_scan},
-    handover::{HandoffEvent, changes_for},
+    handover::{HandoffEvent, changes_for, receipt_answer},
 };
 use central_link_client::{
     ConnectionAttempt, CorrelatedReceiptResults, LinkLaneDisposition, SubmitReceiptsCommand,
@@ -15,7 +15,7 @@ use router_clock::ClockInstant;
 use std::collections::BTreeSet;
 use switchboard_machine_core_store::{
     DirectHandoff, HandoffCommit, HandoffReceiptState, InboxDecision, InboxReceipt,
-    InboxRefusalReason, InboxStore, InboxStoreError, NoticeRefusalReason,
+    InboxRefusalReason, InboxStore, InboxStoreError, NoticeRefusalReason, WakeHandoff,
 };
 use workspace_ids::MessageId;
 use workspace_model::{Timestamp, central_mail::MessageRefusal};
@@ -139,6 +139,26 @@ impl ReceiptDelivery {
                     })
                     .take(free),
             );
+            let free = MAX_RECEIPTS - receipts.len();
+            if free > 0 {
+                let wakes = inbox_scan(store.scan_wake_handoffs().await?, operator_events);
+                receipts.extend(
+                    wakes
+                        .into_iter()
+                        .filter_map(|row| {
+                            // A final wake receipt follows the acknowledged Delivered receipt.
+                            if !row.delivery_receipt_confirmed {
+                                return None;
+                            }
+                            let (kind, _) = wake_receipt(row.handoff)?;
+                            Some(Receipt {
+                                message_id: row.message_id,
+                                kind,
+                            })
+                        })
+                        .take(free),
+                );
+            }
         }
         if receipts.is_empty() {
             self.flight = ReceiptFlight::Idle;
@@ -211,21 +231,28 @@ impl ReceiptDelivery {
             // A retry after a partially committed local confirmation can
             // receive the same checked answer. Confirm only the pending rows.
             match receipt.kind {
-                ReceiptKind::Delivered { .. }
-                | ReceiptKind::Refused {
-                    reason: MessageRefusal::UnknownSession | MessageRefusal::AmbiguousSession,
-                } => {
+                ReceiptKind::Delivered { .. } => {
                     if pending.contains(&receipt.message_id) {
                         store
                             .mark_receipt_confirmed(&receipt.message_id, now_ms)
                             .await?;
                     }
                 }
-                // The final receipt a handover owes settles through its machine.
                 ReceiptKind::Seen { .. }
                 | ReceiptKind::Refused {
                     reason: MessageRefusal::CannotSteer,
                 } => {
+                    handoff_answers.push((receipt.clone(), result));
+                }
+                ReceiptKind::Refused {
+                    reason: MessageRefusal::UnknownSession | MessageRefusal::AmbiguousSession,
+                } => {
+                    if pending.contains(&receipt.message_id) {
+                        store
+                            .mark_receipt_confirmed(&receipt.message_id, now_ms)
+                            .await?;
+                        continue;
+                    }
                     handoff_answers.push((receipt.clone(), result));
                 }
             }
@@ -234,7 +261,28 @@ impl ReceiptDelivery {
             let now = Timestamp::from_timestamp_millis(now_ms)
                 .ok_or(ReceiptDeliveryError::InvalidSettlementTime)?;
             let rows = inbox_scan(store.scan_direct_handoffs().await?, operator_events);
+            let wakes = inbox_scan(store.scan_wake_handoffs().await?, operator_events);
             for (receipt, result) in handoff_answers {
+                if let Some(row) = wakes
+                    .iter()
+                    .find(|row| row.message_id == receipt.message_id)
+                    && let Some((kind, settled)) = wake_receipt(row.handoff)
+                    && kind == receipt.kind
+                {
+                    if store
+                        .compare_and_set_wake_handoff(
+                            &row.message_id,
+                            row.handoff,
+                            settled(receipt_answer(result)),
+                            now,
+                        )
+                        .await?
+                        != HandoffCommit::Committed
+                    {
+                        return Ok(ReceiptFrameOutcome::RetryPending);
+                    }
+                    continue;
+                }
                 // Skip a row whose owed receipt is no longer the one sent.
                 let Some(row) = rows.iter().find(|row| {
                     row.message_id == receipt.message_id
@@ -258,6 +306,37 @@ impl ReceiptDelivery {
         self.flight = ReceiptFlight::Idle;
         Ok(ReceiptFrameOutcome::Confirmed { results })
     }
+}
+
+/// The pending final receipt and how to record Central's answer on the same wake claim.
+fn wake_receipt(
+    handoff: WakeHandoff,
+) -> Option<(ReceiptKind, impl FnOnce(HandoffReceiptState) -> WakeHandoff)> {
+    let kind = match handoff {
+        WakeHandoff::Seen {
+            completed_at,
+            receipt: HandoffReceiptState::Owed,
+        } => ReceiptKind::Seen { completed_at },
+        WakeHandoff::Refused {
+            reason,
+            receipt: HandoffReceiptState::Owed,
+        } => ReceiptKind::Refused { reason },
+        WakeHandoff::Seen { .. }
+        | WakeHandoff::Refused { .. }
+        | WakeHandoff::Waiting
+        | WakeHandoff::Writing { .. }
+        | WakeHandoff::NotKnown => return None,
+    };
+    let pending_kind = kind.clone();
+    let settled = move |receipt| match pending_kind {
+        ReceiptKind::Seen { completed_at } => WakeHandoff::Seen {
+            completed_at,
+            receipt,
+        },
+        ReceiptKind::Refused { reason } => WakeHandoff::Refused { reason, receipt },
+        ReceiptKind::Delivered { .. } => handoff,
+    };
+    Some((kind, settled))
 }
 
 /// The final receipt a handover row still owes central, if any.

@@ -157,7 +157,9 @@ impl StoredDelivery {
             // Completion predates the named writer-take evidence. Keep it
             // readable and suppress another notice without inventing Seen.
             HandoffState::Completed => Some(DirectHandoff::NotKnown),
-            HandoffState::NotRequired | HandoffState::BoardNotice { .. } => None,
+            HandoffState::NotRequired
+            | HandoffState::BoardNotice { .. }
+            | HandoffState::Wake { .. } => None,
             HandoffState::Direct { state } => Some(state),
         }
     }

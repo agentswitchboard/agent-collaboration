@@ -6,11 +6,12 @@
 //! admitted, so an owner never crosses the machine link. A reply is accepted only when it
 //! echoes the request it answers and its answer or error fits that request; anything else is
 //! a lost answer at the link boundary, never a result handed to the caller.
-use fleet_identity_protocol::{OrganizationId, SessionSecret};
+pub use fleet_identity_protocol::{OrganizationId, SessionSecret};
 use fleet_rpc::{CorrelatedRpc, Rpc};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt::{self, Debug};
-use workspace_ids::{CentralSessionId, WakeId};
+pub use workspace_ids::CentralSessionId;
+use workspace_ids::WakeId;
 use workspace_model::s4a_wake_wire::{
     FirstFireCursor, FirstFireReply, FirstFireResult, FirstFireWaitSeconds, OperationId,
     WakeCommandReply, WakeOperation, WakeRequestSubject, WakeResult,

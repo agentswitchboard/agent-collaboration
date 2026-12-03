@@ -1,0 +1,281 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+//! Routes admitted local wake tools through Central's typed work link.
+
+use std::{fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
+
+pub use central_link_protocol::wake_rpc::{CentralSessionId, OrganizationId, SessionSecret};
+use central_link_protocol::{
+    LinkCallRefusal,
+    wake_rpc::{WaitFirstFireSessionInput, WaitWakeFirstFireRpc, WakeCommandRpc, WakeSessionCall},
+};
+use router_clock::{ClockInstant, RuntimeClock};
+use switchboard_coordination_ports::wake_tools::{
+    AdmittedLocalSession, FirstFireAnswer, FirstFireWait, LostAnswer,
+    MAX_FIRST_FIRE_WAITS_PER_ROUTER, WakeAnswer, WakeCoordinationPort, WakeOperation,
+    WakeOperationFuture, WakeToolRefusal,
+};
+use tokio::sync::Semaphore;
+use workspace_model::s4a_wake_wire::{
+    FirstFireReply, FirstFireResult, WakeCommandReply, WakeResult,
+};
+
+use crate::{CentralWorkOutcome, CentralWorkPort};
+
+const WAKE_COMMAND_BUDGET: Duration = Duration::from_secs(30);
+const WAKE_WAIT_POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The proof Central issued for exactly the admitted local session.
+pub struct LocalSessionCentralProof {
+    pub organization_id: OrganizationId,
+    pub central_session_id: CentralSessionId,
+    pub secret: SessionSecret,
+}
+
+impl fmt::Debug for LocalSessionCentralProof {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LocalSessionCentralProof")
+            .field("organization_id", &self.organization_id)
+            .field("central_session_id", &self.central_session_id)
+            .finish_non_exhaustive()
+    }
+}
+
+pub trait LocalSessionProofProvider: Send + Sync {
+    fn proof_for<'call>(
+        &'call self,
+        caller: &'call AdmittedLocalSession,
+    ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>>;
+}
+
+/// This Mac cannot present session proof until Lane 3 (`sessions/DEL-16`)
+/// persists `central_session_id` and `central_secret_sealed` in `provider_session_records`.
+pub struct UnregisteredSessionProofProvider;
+
+impl LocalSessionProofProvider for UnregisteredSessionProofProvider {
+    fn proof_for<'call>(
+        &'call self,
+        _caller: &'call AdmittedLocalSession,
+    ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+type WorkCall<'call, Reply> =
+    Pin<Box<dyn Future<Output = CentralWorkOutcome<Reply>> + Send + 'call>>;
+
+trait WakeWorkLink: Send + Sync {
+    fn is_connected(&self) -> bool;
+    fn command(
+        &self,
+        organization: OrganizationId,
+        call: WakeSessionCall<SessionSecret, WakeOperation>,
+        deadline: ClockInstant,
+    ) -> WorkCall<'_, WakeCommandReply>;
+    fn observe(
+        &self,
+        organization: OrganizationId,
+        call: WakeSessionCall<SessionSecret, WaitFirstFireSessionInput>,
+        deadline: ClockInstant,
+    ) -> WorkCall<'_, FirstFireReply>;
+}
+
+impl WakeWorkLink for CentralWorkPort {
+    fn is_connected(&self) -> bool {
+        self.is_connected()
+    }
+
+    fn command(
+        &self,
+        organization: OrganizationId,
+        call: WakeSessionCall<SessionSecret, WakeOperation>,
+        deadline: ClockInstant,
+    ) -> WorkCall<'_, WakeCommandReply> {
+        Box::pin(self.call::<WakeCommandRpc>(organization, call, deadline))
+    }
+
+    fn observe(
+        &self,
+        organization: OrganizationId,
+        call: WakeSessionCall<SessionSecret, WaitFirstFireSessionInput>,
+        deadline: ClockInstant,
+    ) -> WorkCall<'_, FirstFireReply> {
+        Box::pin(self.call::<WaitWakeFirstFireRpc>(organization, call, deadline))
+    }
+}
+
+/// One coordinator per Router shares the first-fire limit across callers.
+pub struct WakeCoordinator {
+    link: Box<dyn WakeWorkLink>,
+    proof_provider: Arc<dyn LocalSessionProofProvider>,
+    clock: Arc<dyn RuntimeClock>,
+    first_fire_slots: Arc<Semaphore>,
+}
+
+impl WakeCoordinator {
+    pub fn new(
+        link: CentralWorkPort,
+        proof_provider: Arc<dyn LocalSessionProofProvider>,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> Self {
+        Self::with_link(Box::new(link), proof_provider, clock)
+    }
+
+    fn with_link(
+        link: Box<dyn WakeWorkLink>,
+        proof_provider: Arc<dyn LocalSessionProofProvider>,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> Self {
+        Self {
+            link,
+            proof_provider,
+            clock,
+            first_fire_slots: Arc::new(Semaphore::new(MAX_FIRST_FIRE_WAITS_PER_ROUTER)),
+        }
+    }
+
+    async fn required_proof(
+        &self,
+        caller: &AdmittedLocalSession,
+    ) -> Result<LocalSessionCentralProof, WakeToolRefusal> {
+        self.proof_provider
+            .proof_for(caller)
+            .await?
+            .ok_or(WakeToolRefusal::NoCentralLink)
+    }
+}
+
+impl WakeCoordinationPort for WakeCoordinator {
+    fn check_available(&self) -> Result<(), WakeToolRefusal> {
+        self.link
+            .is_connected()
+            .then_some(())
+            .ok_or(WakeToolRefusal::NoCentralLink)
+    }
+
+    fn run<'call>(
+        &'call self,
+        caller: &'call AdmittedLocalSession,
+        operation: WakeOperation,
+    ) -> WakeOperationFuture<'call, WakeAnswer> {
+        Box::pin(async move {
+            let proof = self.required_proof(caller).await?;
+            let lost = LostAnswer::of(&operation);
+            let call = WakeSessionCall {
+                session_id: proof.central_session_id,
+                secret: proof.secret,
+                input: operation,
+            };
+            let deadline = self.clock.monotonic_now().after(WAKE_COMMAND_BUDGET);
+            let reply = answered(
+                self.link
+                    .command(proof.organization_id, call, deadline)
+                    .await,
+                lost,
+            )?;
+            match reply.result {
+                WakeResult::Answered(answer) => Ok(answer),
+                WakeResult::Failed(error) => Err(WakeToolRefusal::Operation(Box::new(error))),
+            }
+        })
+    }
+
+    fn wait_first_fire<'call>(
+        &'call self,
+        caller: &'call AdmittedLocalSession,
+        wait: FirstFireWait,
+    ) -> WakeOperationFuture<'call, FirstFireAnswer> {
+        Box::pin(async move {
+            let _slot = self
+                .first_fire_slots
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| WakeToolRefusal::WaitCapacityReached)?;
+            let overall_deadline = self
+                .clock
+                .monotonic_now()
+                .after(Duration::from_secs(u64::from(wait.timeout.get())));
+            let proof = self.required_proof(caller).await?;
+            let mut cursor = wait.after_cursor;
+            loop {
+                let call = WakeSessionCall {
+                    session_id: proof.central_session_id.clone(),
+                    secret: proof.secret.clone(),
+                    input: WaitFirstFireSessionInput {
+                        wait_id: wait.wait_id.clone(),
+                        wake_id: wait.wake_id.clone(),
+                        timeout_seconds: wait.timeout,
+                        after_cursor: cursor,
+                    },
+                };
+                let deadline = self
+                    .clock
+                    .monotonic_now()
+                    .after(WAKE_COMMAND_BUDGET)
+                    .min(overall_deadline);
+                let reply = answered(
+                    self.link
+                        .observe(proof.organization_id.clone(), call, deadline)
+                        .await,
+                    LostAnswer::Read {},
+                )?;
+                match reply.result {
+                    FirstFireResult::Failed(error) => {
+                        return Err(WakeToolRefusal::Operation(Box::new(error)));
+                    }
+                    FirstFireResult::Answered(
+                        answer @ (FirstFireAnswer::Fired { .. }
+                        | FirstFireAnswer::Paused {}
+                        | FirstFireAnswer::Cancelled {}
+                        | FirstFireAnswer::FinishedWithoutFiring { .. }),
+                    ) => return Ok(answer),
+                    FirstFireResult::Answered(FirstFireAnswer::TimedOut {
+                        cursor: next_cursor,
+                    }) => {
+                        let now = self.clock.monotonic_now();
+                        if now < overall_deadline {
+                            self.clock
+                                .sleep_until(
+                                    now.after(WAKE_WAIT_POLL_INTERVAL).min(overall_deadline),
+                                )
+                                .await;
+                        }
+                        if self.clock.monotonic_now() >= overall_deadline {
+                            return Ok(FirstFireAnswer::TimedOut {
+                                cursor: next_cursor,
+                            });
+                        }
+                        cursor = Some(next_cursor);
+                    }
+                }
+            }
+        })
+    }
+}
+
+fn answered<Reply>(
+    outcome: CentralWorkOutcome<Reply>,
+    lost: LostAnswer,
+) -> Result<Reply, WakeToolRefusal> {
+    match outcome {
+        CentralWorkOutcome::Answered(reply) => Ok(reply),
+        CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::SessionProofNotAccepted) => {
+            Err(WakeToolRefusal::InvalidCaller)
+        }
+        CentralWorkOutcome::RefusedByCentral(
+            LinkCallRefusal::UnknownCall
+            | LinkCallRefusal::WrongTarget
+            | LinkCallRefusal::NotPermitted
+            | LinkCallRefusal::AuthorityLapsed { .. }
+            | LinkCallRefusal::CentralFault,
+        )
+        | CentralWorkOutcome::NotReached(_) => Err(WakeToolRefusal::TransportUnavailable),
+        CentralWorkOutcome::RefusedByLink(_) => Err(WakeToolRefusal::NoCentralLink),
+        CentralWorkOutcome::AnswerLost(_) => Err(WakeToolRefusal::AnswerLost(lost)),
+    }
+}
+
+#[cfg(test)]
+#[path = "wake_tool_port_test.rs"]
+mod tests;

@@ -119,6 +119,7 @@ pub struct CustodyLink {
     outbox_driver: OutboxDriver,
     pub(crate) inbox: SharedRecipientInbox,
     pub(crate) notice_port: Option<Arc<dyn crate::handover_notice::ManagedNoticePort>>,
+    pub(crate) wake_delivery_port: Option<Arc<dyn crate::wake_handover::WakeDeliveryPort>>,
 }
 
 impl CustodyLink {
@@ -137,6 +138,7 @@ impl CustodyLink {
             outbox_driver: OutboxDriver::new(outbox),
             inbox: Arc::new(tokio::sync::Mutex::new(inbox)),
             notice_port: None,
+            wake_delivery_port: None,
         }
     }
 
@@ -147,6 +149,16 @@ impl CustodyLink {
         port: Arc<dyn crate::handover_notice::ManagedNoticePort>,
     ) -> Self {
         self.notice_port = Some(port);
+        self
+    }
+
+    /// Supply the harness delivery port for kept wakes.
+    #[must_use]
+    pub fn with_wake_delivery_port(
+        mut self,
+        port: Arc<dyn crate::wake_handover::WakeDeliveryPort>,
+    ) -> Self {
+        self.wake_delivery_port = Some(port);
         self
     }
 

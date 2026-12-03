@@ -162,13 +162,13 @@ pub enum InboxOfferResult {
 
 /// Custody constructs this from the Part A inbox, the local identity and the Host's session lookup.
 pub struct RecipientInbox {
-    store: InboxStore,
+    pub(super) store: InboxStore,
     machine_id: MachineId,
     directory: Arc<dyn RecipientSessionDirectory>,
     clock: Arc<dyn RuntimeClock>,
     uncommitted: BTreeMap<MessageId, InboxOffer>,
     receipts: ReceiptDelivery,
-    operator_events: Vec<CustodyOperatorEvent>,
+    pub(super) operator_events: Vec<CustodyOperatorEvent>,
     /// Unit tests only: how many board-notice commits succeed before the next one fails, as a
     /// store fault would. The real store has no fault seam this crate's tests may enable.
     #[cfg(test)]

@@ -1,0 +1,347 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+
+use std::{collections::VecDeque, future::pending, sync::Mutex, task::Poll};
+
+use router_clock::ManualClock;
+use runtime_primitives::SyncTime;
+use switchboard_coordination_ports::wake_tools::{
+    FirstFireCursor, OperationId, SessionRef, WakeId,
+};
+use workspace_model::s4a_wake_wire::{
+    WakeErrorClass, WakeErrorCode, WakeErrorStage, WakeNextAction,
+};
+
+use super::*;
+use crate::{CallEnding, CallNotReached};
+
+const ORG: &str = "019f0000-0000-7000-8000-000000001001";
+const MACHINE: &str = "019f0000-0000-7000-8000-000000001002";
+const CENTRAL_SESSION: &str = "019f0000-0000-7000-8000-000000001003";
+const OPERATION: &str = "019f0000-0000-7000-8000-000000001004";
+const WAKE: &str = "019f0000-0000-7000-8000-000000001005";
+const OCCURRENCE: &str = "019f0000-0000-7000-8000-000000001006";
+
+struct IssuedProof;
+
+impl LocalSessionProofProvider for IssuedProof {
+    fn proof_for<'call>(
+        &'call self,
+        caller: &'call AdmittedLocalSession,
+    ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>> {
+        assert_eq!(caller.address(), session().address());
+        Box::pin(async {
+            Ok(Some(LocalSessionCentralProof {
+                organization_id: organization(),
+                central_session_id: CENTRAL_SESSION.parse().unwrap(),
+                secret: SessionSecret::from_bytes(&[12; 32]),
+            }))
+        })
+    }
+}
+
+type CommandCall = (
+    OrganizationId,
+    WakeSessionCall<SessionSecret, WakeOperation>,
+    ClockInstant,
+);
+type WaitCall = (
+    OrganizationId,
+    WakeSessionCall<SessionSecret, WaitFirstFireSessionInput>,
+    ClockInstant,
+);
+
+#[derive(Default)]
+struct Script {
+    commands: Mutex<VecDeque<CentralWorkOutcome<WakeCommandReply>>>,
+    observed_commands: Mutex<Vec<CommandCall>>,
+    waits: Mutex<VecDeque<FirstFireResult>>,
+    observed_waits: Mutex<Vec<WaitCall>>,
+}
+
+impl WakeWorkLink for Arc<Script> {
+    fn is_connected(&self) -> bool {
+        true
+    }
+
+    fn command(
+        &self,
+        organization: OrganizationId,
+        call: WakeSessionCall<SessionSecret, WakeOperation>,
+        deadline: ClockInstant,
+    ) -> WorkCall<'_, WakeCommandReply> {
+        self.observed_commands
+            .lock()
+            .unwrap()
+            .push((organization, call, deadline));
+        Box::pin(std::future::ready(
+            self.commands.lock().unwrap().pop_front().unwrap(),
+        ))
+    }
+
+    fn observe(
+        &self,
+        organization: OrganizationId,
+        call: WakeSessionCall<SessionSecret, WaitFirstFireSessionInput>,
+        deadline: ClockInstant,
+    ) -> WorkCall<'_, FirstFireReply> {
+        let input = call.input.clone();
+        self.observed_waits
+            .lock()
+            .unwrap()
+            .push((organization, call, deadline));
+        let result = self.waits.lock().unwrap().pop_front();
+        Box::pin(async move {
+            match result {
+                Some(result) => CentralWorkOutcome::Answered(FirstFireReply {
+                    wait_id: input.wait_id,
+                    wake_id: input.wake_id,
+                    after_cursor: input.after_cursor,
+                    result,
+                }),
+                None => pending().await,
+            }
+        })
+    }
+}
+
+fn fixture() -> (WakeCoordinator, Arc<Script>, Arc<ManualClock>) {
+    let link = Arc::new(Script::default());
+    let clock =
+        Arc::new(ManualClock::starting_at(SyncTime::from_unix_millis(1_763_380_800_000)).unwrap());
+    let coordinator =
+        WakeCoordinator::with_link(Box::new(link.clone()), Arc::new(IssuedProof), clock.clone());
+    (coordinator, link, clock)
+}
+
+fn session() -> AdmittedLocalSession {
+    AdmittedLocalSession::admitted_by_local_session_directory(SessionRef {
+        machine_id: MACHINE.parse().unwrap(),
+        session_id: "wake-tool-caller".parse().unwrap(),
+    })
+}
+
+fn organization() -> OrganizationId {
+    ORG.to_owned().try_into().unwrap()
+}
+
+fn poll_once<T>(future: &mut WakeOperationFuture<'_, T>) -> Poll<Result<T, WakeToolRefusal>> {
+    future
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+}
+
+fn operation_id() -> OperationId {
+    OPERATION.to_owned().try_into().unwrap()
+}
+
+fn wake_id() -> WakeId {
+    WAKE.parse().unwrap()
+}
+
+fn list() -> WakeOperation {
+    WakeOperation::List {
+        state: None,
+        target: None,
+        limit: Default::default(),
+        after_wake_id: None,
+    }
+}
+
+fn wait_for(seconds: u16) -> FirstFireWait {
+    FirstFireWait {
+        wait_id: operation_id(),
+        wake_id: wake_id(),
+        timeout: seconds.try_into().unwrap(),
+        after_cursor: None,
+    }
+}
+
+fn cursor(value: &str) -> FirstFireCursor {
+    value.to_owned().try_into().unwrap()
+}
+
+#[tokio::test]
+async fn run_uses_the_admitted_sessions_typed_call_and_preserves_central_outcomes() {
+    let (coordinator, link, clock) = fixture();
+    let caller = session();
+    let listed = WakeAnswer::Listed {
+        limit: Default::default(),
+        after_wake_id: None,
+        wakes: Vec::new(),
+        next_after_wake_id: None,
+    };
+    let unavailable = workspace_model::s4a_wake_wire::WakeOperationError::about(
+        &list(),
+        WakeErrorCode::CentralUnavailable,
+        WakeErrorStage::Link,
+        WakeErrorClass::BrieflyUnavailable {},
+        WakeNextAction::RetryRequest,
+    )
+    .unwrap();
+    let write = WakeOperation::Cancel {
+        operation_id: operation_id(),
+        wake_id: wake_id(),
+        expected_change_id: None,
+    };
+    let deadline = clock.monotonic_now().after(Duration::from_secs(30));
+    let cases = [
+        (
+            list(),
+            CentralWorkOutcome::Answered(WakeCommandReply {
+                subject: list().subject(),
+                result: WakeResult::Answered(listed.clone()),
+            }),
+            Ok(listed),
+        ),
+        (
+            list(),
+            CentralWorkOutcome::Answered(WakeCommandReply {
+                subject: list().subject(),
+                result: WakeResult::Failed(unavailable.clone()),
+            }),
+            Err(WakeToolRefusal::Operation(Box::new(unavailable))),
+        ),
+        (
+            list(),
+            CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::SessionProofNotAccepted),
+            Err(WakeToolRefusal::InvalidCaller),
+        ),
+        (
+            list(),
+            CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::CentralFault),
+            Err(WakeToolRefusal::TransportUnavailable),
+        ),
+        (
+            list(),
+            CentralWorkOutcome::NotReached(CallNotReached::LaneFull),
+            Err(WakeToolRefusal::TransportUnavailable),
+        ),
+        (
+            list(),
+            CentralWorkOutcome::AnswerLost(CallEnding::TransportLost),
+            Err(WakeToolRefusal::AnswerLost(LostAnswer::Read {})),
+        ),
+        (
+            write,
+            CentralWorkOutcome::AnswerLost(CallEnding::TransportLost),
+            Err(WakeToolRefusal::AnswerLost(LostAnswer::Write {
+                operation_id: operation_id(),
+            })),
+        ),
+    ];
+
+    for (operation, reply, expected) in cases {
+        link.commands.lock().unwrap().push_back(reply);
+        assert_eq!(coordinator.run(&caller, operation.clone()).await, expected);
+        let (target, call, sent_by) = link.observed_commands.lock().unwrap().pop().unwrap();
+        assert_eq!(target, organization());
+        assert_eq!(
+            call.session_id,
+            CENTRAL_SESSION.parse::<CentralSessionId>().unwrap()
+        );
+        assert!(call.secret == SessionSecret::from_bytes(&[12; 32]));
+        assert_eq!(call.input, operation);
+        assert_eq!(sent_by, deadline);
+    }
+}
+
+#[tokio::test]
+async fn an_unregistered_session_cannot_submit_a_wake_call() {
+    let (mut coordinator, link, _) = fixture();
+    coordinator.proof_provider = Arc::new(UnregisteredSessionProofProvider);
+    assert_eq!(
+        coordinator.run(&session(), list()).await,
+        Err(WakeToolRefusal::NoCentralLink)
+    );
+    assert!(link.observed_commands.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn first_fire_repolls_only_after_the_interval_and_continues_from_centrals_cursor() {
+    let (coordinator, link, clock) = fixture();
+    let caller = session();
+    let next = cursor("first-observation");
+    let fired = FirstFireAnswer::Fired {
+        occurrence_id: OCCURRENCE.to_owned().try_into().unwrap(),
+        due_at: clock.utc_now(),
+        fired_at: clock.utc_now(),
+    };
+    link.waits.lock().unwrap().extend([
+        FirstFireResult::Answered(FirstFireAnswer::TimedOut {
+            cursor: next.clone(),
+        }),
+        FirstFireResult::Answered(fired.clone()),
+    ]);
+    let first = cursor("resume-point");
+    let mut wait = coordinator.wait_first_fire(
+        &caller,
+        FirstFireWait {
+            after_cursor: Some(first.clone()),
+            ..wait_for(12)
+        },
+    );
+    assert!(poll_once(&mut wait).is_pending());
+    clock.advance(Duration::from_secs(4)).unwrap();
+    assert!(poll_once(&mut wait).is_pending());
+    assert_eq!(link.observed_waits.lock().unwrap().len(), 1);
+    clock.advance(Duration::from_secs(1)).unwrap();
+    assert_eq!(wait.await, Ok(fired));
+
+    let observed = link.observed_waits.lock().unwrap();
+    assert_eq!(observed.len(), 2);
+    assert_eq!(observed[0].1.input.after_cursor.as_ref(), Some(&first));
+    assert_eq!(observed[1].1.input.after_cursor.as_ref(), Some(&next));
+    for (target, call, deadline) in observed.iter() {
+        assert_eq!(target, &organization());
+        assert_eq!(
+            call.session_id,
+            CENTRAL_SESSION.parse::<CentralSessionId>().unwrap()
+        );
+        assert_eq!(call.input.wait_id, operation_id());
+        assert_eq!(call.input.wake_id, wake_id());
+        assert_eq!(call.input.timeout_seconds.get(), 12);
+        assert_eq!(*deadline, ClockInstant::ZERO.after(Duration::from_secs(12)));
+    }
+}
+
+#[tokio::test]
+async fn a_wait_ends_at_its_clock_deadline_with_the_last_observed_cursor() {
+    let (coordinator, link, clock) = fixture();
+    let caller = session();
+    let end = FirstFireAnswer::TimedOut {
+        cursor: cursor("last-observation"),
+    };
+    link.waits
+        .lock()
+        .unwrap()
+        .push_back(FirstFireResult::Answered(end.clone()));
+    let mut wait = coordinator.wait_first_fire(&caller, wait_for(2));
+    assert!(poll_once(&mut wait).is_pending());
+    clock.advance(Duration::from_secs(1)).unwrap();
+    assert!(poll_once(&mut wait).is_pending());
+    clock.advance(Duration::from_secs(1)).unwrap();
+    assert_eq!(poll_once(&mut wait), Poll::Ready(Ok(end)));
+    assert_eq!(link.observed_waits.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_seventeenth_wait_is_refused_and_cancellation_releases_a_slot() {
+    let (coordinator, link, _) = fixture();
+    let caller = session();
+    let mut admitted = Vec::new();
+    for _ in 0..16 {
+        let mut active = coordinator.wait_first_fire(&caller, wait_for(12));
+        assert!(poll_once(&mut active).is_pending());
+        admitted.push(active);
+    }
+    assert_eq!(link.observed_waits.lock().unwrap().len(), 16);
+    assert_eq!(
+        coordinator.wait_first_fire(&caller, wait_for(12)).await,
+        Err(WakeToolRefusal::WaitCapacityReached)
+    );
+    drop(admitted.pop());
+    let mut replacement = coordinator.wait_first_fire(&caller, wait_for(12));
+    assert!(poll_once(&mut replacement).is_pending());
+    assert_eq!(link.observed_waits.lock().unwrap().len(), 17);
+}
