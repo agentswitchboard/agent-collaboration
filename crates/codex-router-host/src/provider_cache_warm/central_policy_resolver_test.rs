@@ -279,8 +279,13 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         .await
         .unwrap();
 
-    // Also persist a second local record pointing at the SAME Central session + harness
-    // but with a DIFFERENT workspace ID so we independently prove workspace mismatch rejection.
+    // Also persist a local record in a second store pointing at the SAME Central session + harness
+    // but with a DIFFERENT workspace ID so we independently prove workspace mismatch rejection
+    // (provider_session_records enforces UNIQUE(central_session_id) within a single store).
+    let wrong_ws_db_path = enrolled.root().join("provider-operations-wrong-ws.sqlite");
+    let mut wrong_ws_store = ProviderOperationStore::open(&wrong_ws_db_path)
+        .await
+        .unwrap();
     let wrong_ws_target = SessionRef {
         endpoint: endpoint.clone(),
         session_id: "wrong-workspace-local".to_owned().try_into().unwrap(),
@@ -295,11 +300,11 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         approver: wrong_ws_target.clone().into(),
         ..record.clone()
     };
-    store
+    wrong_ws_store
         .record_provider_launch(&wrong_ws_record, &wrong_ws_attachment, &launch)
         .await
         .unwrap();
-    store
+    wrong_ws_store
         .save_provider_registration(
             &wrong_ws_target,
             &wrong_ws_attachment,
@@ -309,6 +314,11 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         .await
         .unwrap();
     let expected_enrollment = attachment.enrollment_id.clone();
+    let expected_enrollment_wrong_ws = attachment.enrollment_id.clone();
+    wrong_ws_store.restrict_registered_reads(move |_, row_attachment| {
+        row_attachment.enrollment_id == expected_enrollment_wrong_ws
+    });
+    let wrong_ws_store = Arc::new(Mutex::new(wrong_ws_store));
     store.restrict_registered_reads(move |_, row_attachment| {
         row_attachment.enrollment_id == expected_enrollment
     });
@@ -350,6 +360,10 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         runtime_client,
         Arc::downgrade(&store),
     ));
+    let wrong_ws_resolver = CentralKeepWarmPolicyResolver::new(
+        KeepWarmRuntimePolicyClient::new(mac.system.central_calls(), clock.clone()),
+        Arc::downgrade(&wrong_ws_store),
+    );
     let (resolved_tx, mut resolved_rx) = mpsc::unbounded_channel();
     warm.install_policy_resolver(Arc::new(ObservedResolver {
         inner: Arc::clone(&real_resolver),
@@ -383,12 +397,14 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         "resolver must reject a reply whose harness conflicts with the observer's harness"
     );
     assert_eq!(
-        real_resolver
+        wrong_ws_resolver
             .resolve_policy(wrong_ws_target, WarmHarness::Claude)
             .await,
         None,
         "resolver must reject a reply whose workspace conflicts with local registration"
     );
+    drop(wrong_ws_resolver);
+    drop(wrong_ws_store);
     let resolved_default = real_resolver
         .resolve_policy(target.clone(), WarmHarness::Claude)
         .await

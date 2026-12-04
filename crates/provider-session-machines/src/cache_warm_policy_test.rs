@@ -226,17 +226,25 @@ fn mutation_during_busy_turn_invalidates_cached_enabled_policy_before_turn_ends(
 
 #[test]
 fn admitted_warm_prompt_after_refresh_does_not_extend_keep_warm_window() {
-    let mut cell = CacheWarmPolicyCell::new(Some(cadence(55, 8)));
+    let mut cell = CacheWarmPolicyCell::new(Some(cadence(4, 1)));
     cell.turn_started(Some(InputId::new("real-1").expect("id")));
     let epoch1 = cell.turn_ended(instant(0)).expect("epoch");
-    let _ = cell.apply_resolved_policy(epoch1, instant(0), Some(Some(cadence(55, 8))), true);
+    let (armed, _) =
+        cell.apply_resolved_policy(epoch1, instant(0), Some(Some(cadence(4, 1))), true);
+    assert!(matches!(
+        armed,
+        WarmScheduleDecision::Arm {
+            kind: WarmTimerKind::FireWarm,
+            ..
+        }
+    ));
 
-    // At 7h55m, a warm prompt is submitted and admitted by the session owner.
+    // At 58m (inside the 1h window), a warm prompt is submitted and admitted by the session owner.
     let warm_input = InputId::new("warm-admitted").expect("id");
     let fire = cell.evaluate_fire_timer(
         epoch1,
-        instant(7 * 3600 + 55 * 60),
-        Some(Some(cadence(55, 8))),
+        instant(58 * 60),
+        Some(Some(cadence(4, 1))),
         warm_input.clone(),
         true,
     );
@@ -247,16 +255,12 @@ fn admitted_warm_prompt_after_refresh_does_not_extend_keep_warm_window() {
     assert!(refresh.cancel_submit_fence);
     assert!(matches!(cell.phase(), ManagedWarmPhase::Cold { .. }));
 
-    // The already-admitted warm prompt starts and finishes past the 8h window!
+    // The already-admitted warm prompt starts and finishes past the 1h window!
     // It must STILL be classified as warm (`real == false`) so it never extends `last_real_end`.
     cell.turn_started(Some(warm_input));
-    let epoch2 = cell.turn_ended(instant(8 * 3600 + 60)).expect("epoch");
-    let (decision, _) = cell.apply_resolved_policy(
-        epoch2,
-        instant(8 * 3600 + 60),
-        Some(Some(cadence(55, 8))),
-        true,
-    );
+    let epoch2 = cell.turn_ended(instant(61 * 60)).expect("epoch");
+    let (decision, _) =
+        cell.apply_resolved_policy(epoch2, instant(61 * 60), Some(Some(cadence(4, 1))), true);
     assert!(
         !matches!(
             decision,
@@ -265,13 +269,13 @@ fn admitted_warm_prompt_after_refresh_does_not_extend_keep_warm_window() {
                 ..
             }
         ),
-        "already-admitted warm prompt after refresh must not extend keep-warm window past 8h"
+        "already-admitted warm prompt after refresh must not extend keep-warm window past 1h"
     );
     assert_eq!(
         cell.phase(),
         &ManagedWarmPhase::Armed {
             last_real_end: instant(0),
-            deadline: instant(8 * 3600 + 60 + 5 * 60),
+            deadline: instant(61 * 60 + 5 * 60),
             kind: WarmTimerKind::PollPolicy,
         }
     );
