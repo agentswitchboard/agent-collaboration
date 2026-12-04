@@ -97,9 +97,7 @@ fn owner_decision_cli_binds_read_and_record_to_the_proposal_key() {
         ),
         (
             "record-owner-decision",
-            OwnerDecisionRequest::Record {
-                entry_id: entry_id.clone(),
-            },
+            OwnerDecisionRequest::Record { entry_id },
         ),
     ] {
         assert_eq!(
