@@ -6,6 +6,7 @@ use crate::{
         ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc, RaiseApprovalRpc,
         ReadApprovalForSessionRpc, RegisterRunRpc, StopApprovalRpc,
     },
+    keep_warm_rpc::KeepWarmCommandRpc,
     owner_decision_rpc::RecordOwnerDecisionRpc,
     person_link_rpc::{
         CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc, ListOrganizationMachinesRpc,
@@ -307,6 +308,7 @@ register_calls! {
     "reportScheduleRunOutcome" => ReportScheduleRunOutcome(ReportScheduleRunOutcomeRpc),
     "wakeCommand" => WakeCommand(WakeCommandRpc),
     "waitWakeFirstFire" => WaitWakeFirstFire(WaitWakeFirstFireRpc),
+    "keepWarmCommand" => KeepWarmCommand(KeepWarmCommandRpc),
 }
 
 register_calls! {

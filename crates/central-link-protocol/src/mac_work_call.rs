@@ -11,6 +11,7 @@ use crate::{
         DecideApprovalAsSessionRpc, ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc,
         RaiseApprovalRpc, ReadApprovalForSessionRpc, StopApprovalRpc,
     },
+    keep_warm_rpc::KeepWarmCommandRpc,
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
     session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
@@ -154,6 +155,7 @@ mac_work_calls! {
     ScheduleCommand(ScheduleCommandRpc, CorrelatedCheck),
     ReportScheduleRunOutcome(ReportScheduleRunOutcomeRpc, CorrelatedCheck),
     WaitWakeFirstFire(WaitWakeFirstFireRpc, CorrelatedCheck),
+    KeepWarmCommand(KeepWarmCommandRpc, CorrelatedCheck),
 }
 
 impl MacReplyExpectation {
@@ -195,6 +197,9 @@ impl MacReplyExpectation {
             }
             CentralCall::ReportScheduleRunOutcome(request) => {
                 Check::ReportScheduleRunOutcome(CorrelatedCheck::from_request(request))
+            }
+            CentralCall::KeepWarmCommand(request) => {
+                Check::KeepWarmCommand(CorrelatedCheck::from_request(request))
             }
             CentralCall::RegisterRun(_) => return Err(NonMacWorkCall::Registration),
             CentralCall::ListOrganizationWorkspaces(_)

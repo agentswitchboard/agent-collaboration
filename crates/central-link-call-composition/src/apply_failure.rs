@@ -1,5 +1,7 @@
 use central_engine_model::TransitionError;
-use central_link_protocol::{CentralCallReply, MachineLinkCloseCode};
+use central_link_protocol::{
+    CentralCallReply, MachineLinkCloseCode, keep_warm_rpc::KeepWarmReplyMismatch,
+};
 use central_storage::StoreFailure;
 use fleet_actor_identity::{SessionMachineRefusal, SessionServiceError};
 use fleet_identity_protocol::SessionReplyMismatch;
@@ -11,6 +13,7 @@ pub enum SessionApplyFailure {
     EntropyUnavailable,
     Wiring(SessionWiringFault),
     Terminal(SessionApplyFault),
+    SessionProofNotAccepted,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -36,6 +39,7 @@ pub enum SessionApplyFault {
     SessionMachine(TransitionError<SessionMachineRefusal>),
     ApplyingClockOutOfRange,
     CheckedReply(SessionReplyMismatch),
+    KeepWarmReply(KeepWarmReplyMismatch),
     InconsistentEnrollment,
 }
 
@@ -55,6 +59,12 @@ impl From<OrganizationLoanFailure> for SessionApplyFailure {
             OrganizationLoanFailure::Store(failure) => Self::Store(failure),
             OrganizationLoanFailure::Wiring(fault) => Self::Wiring(fault),
         }
+    }
+}
+
+impl From<KeepWarmReplyMismatch> for SessionApplyFailure {
+    fn from(mismatch: KeepWarmReplyMismatch) -> Self {
+        Self::Terminal(SessionApplyFault::KeepWarmReply(mismatch))
     }
 }
 

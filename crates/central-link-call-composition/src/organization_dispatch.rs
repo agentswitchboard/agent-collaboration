@@ -1,6 +1,6 @@
 use crate::{
     OrganizationApprovalTransactions, OrganizationSessionTransactions, SessionApplyFailure,
-    SessionApplyFault, SessionApplyFuture, SessionApplyResult,
+    SessionApplyFault,
     apply_failure::SessionApplySuccess,
     approval_delivery::ApprovalDelivery,
     approval_dispatch::{ApprovalLinkApplication, HolderCommand, HolderReply},
@@ -14,6 +14,7 @@ use central_engine_model::{Context, EngineTime};
 use central_link_protocol::{
     CentralCall, CentralLinkRpc, LinkCallRefusal, TypedCallResult,
     approval_rpc::{RaiseApprovalRpc, RegisterRunRpc, StopApprovalRpc},
+    keep_warm_rpc::KeepWarmCommandRpc,
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
     session_lifecycle_rpc::{
         ENDED_SESSIONS_PAGE_BYTES, EndedSessionsSinceRpc, RegisterFleetSessionRpc,
@@ -22,9 +23,9 @@ use central_link_protocol::{
 };
 use central_storage::StoreFailure;
 use collaboration_central_core::{
-    CentralCallDispatch, CentralCallWork, CentralLinkDispatcher, TargetCheckedCentralCall,
-    TypedCallCarrier, ValidatedMachineConnection, dispatch_fallible_central_call,
-    dispatch_fallible_correlated_central_call, recheck_lent_link_authority,
+    CentralCallWork, CentralLinkDispatcher, TypedCallCarrier, ValidatedMachineConnection,
+    apply_keep_warm_command, dispatch_fallible_central_call,
+    dispatch_fallible_correlated_central_call,
 };
 use fleet_actor_identity::{
     SessionCallOutcome, SessionSecretSource, SessionService, SessionServiceError,
@@ -43,6 +44,9 @@ use zeroize::Zeroizing;
 /// The host could not fill a session secret from secure entropy.
 #[derive(Clone, Copy, Debug)]
 pub struct SessionEntropyUnavailable;
+
+#[path = "organization_session_apply.rs"]
+mod organization_session_apply;
 
 #[path = "person_approval_dispatch.rs"]
 mod person_approval_dispatch;
@@ -102,70 +106,6 @@ impl<Transactions: OrganizationSessionTransactions, Approvals>
     }
 }
 
-impl<Transactions, Approvals, Db> OrganizationLinkDispatcher<Transactions, Approvals>
-where
-    Transactions: OrganizationSessionTransactions,
-    Approvals: Send + Sync,
-    for<'loan> Transactions::Transaction<'loan>: CentralTransaction<Database = Db>,
-    Db: Database,
-    Db::Arguments: IntoArguments<Db>,
-    String: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
-    Option<String>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
-    Option<i64>: Type<Db> + for<'row> Decode<'row, Db>,
-    i64: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
-    for<'row> &'row str: ColumnIndex<Db::Row>,
-{
-    fn apply<'call, R>(
-        &'call self,
-        machine: &'call ValidatedMachineConnection,
-        request: Envelope<R::Target, R::Request>,
-        dispatch: impl for<'loan, 'connection> FnOnce(
-            TargetCheckedCentralCall<R>,
-            &'loan mut Transactions::Transaction<'connection>,
-            ValidatedMachineConnection,
-            ApplyingInputs,
-            EngineTime,
-        ) -> SessionApplyFuture<'loan>
-        + Send
-        + 'static,
-    ) -> Pin<Box<dyn Future<Output = CentralCallDispatch> + Send + 'call>>
-    where
-        R: CentralLinkRpc<Target = OrganizationId> + 'static,
-    {
-        Box::pin(async move {
-            let request =
-                match TargetCheckedCentralCall::<R>::check(machine.organization_id(), request) {
-                    Ok(request) => request,
-                    Err(reason) => return Ok(TypedCallResult::Refused { reason }),
-                };
-            let machine = machine.clone();
-            let inputs = self.inputs.clone();
-            let result =
-                self.transactions
-                    .apply(machine.organization_id().clone(), move |loan| {
-                        Box::pin(async move {
-                            let (time, lapse) = recheck_lent_link_authority(
-                                loan,
-                                machine.attachment_ref(),
-                                inputs.clock.as_ref(),
-                            )
-                            .await?;
-                            if let Some(cause) = lapse {
-                                return Ok(SessionApplySuccess::AuthorityLapsed(cause));
-                            }
-                            let time = EngineTime::from_timestamp_millis(time.unix_millis())
-                                .ok_or(SessionApplyFailure::Terminal(
-                                    SessionApplyFault::ApplyingClockOutOfRange,
-                                ))?;
-                            dispatch(request, loan, machine, inputs, time).await
-                        })
-                    })
-                    .await;
-            report_application(result)
-        })
-    }
-}
-
 impl<Transactions, Approvals, Db> CentralLinkDispatcher
     for OrganizationLinkDispatcher<Transactions, Approvals>
 where
@@ -177,7 +117,7 @@ where
     Db::Arguments: IntoArguments<Db>,
     String: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     Option<String>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
-    Option<i64>: Type<Db> + for<'row> Decode<'row, Db>,
+    Option<i64>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     i64: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     for<'row> &'row str: ColumnIndex<Db::Row>,
 {
@@ -441,6 +381,67 @@ where
                     let call = check_wake_target::<WaitWakeFirstFireRpc>(machine, request);
                     dispatch_wake_call(&self.approvals, machine, call.map(WakeLinkCall::Wait)).await
                 }
+                CentralCall::KeepWarmCommand(request) => self
+                    .apply::<KeepWarmCommandRpc>(
+                        machine,
+                        request,
+                        |request, loan, machine, inputs, time| {
+                            Box::pin(async move {
+                                dispatch_fallible_correlated_central_call(request, |body| async {
+                                    match body {
+                                        central_link_protocol::keep_warm_rpc::KeepWarmCallRequest::Session {
+                                            session_id,
+                                            secret,
+                                            operation,
+                                        } => {
+                                            let proof = fleet_identity_protocol::PresentedSessionSecret::Secret {
+                                                secret,
+                                            };
+                                            let mut session_ids = ApplyingIds(inputs.ids.as_ref());
+                                            let mut context = Context {
+                                                now: time,
+                                                ids: &mut session_ids,
+                                            };
+                                            let admitted = SessionService::in_transaction(loan)
+                                                .authenticate_live_session(
+                                                    &machine,
+                                                    &session_id,
+                                                    &proof,
+                                                    &mut context,
+                                                )
+                                                .await?;
+                                            if admitted.is_none() {
+                                                return Err(
+                                                    SessionApplyFailure::SessionProofNotAccepted,
+                                                );
+                                            }
+                                            apply_keep_warm_command(
+                                                loan,
+                                                operation,
+                                                time,
+                                                inputs.ids.as_ref(),
+                                            )
+                                            .await
+                                            .map_err(SessionApplyFailure::Store)
+                                        }
+                                        central_link_protocol::keep_warm_rpc::KeepWarmCallRequest::ResolveForRegisteredSession {
+                                            session_id,
+                                        } => collaboration_central_core::apply_keep_warm_for_registered_session(
+                                            loan,
+                                            machine.machine_id(),
+                                            session_id,
+                                        )
+                                        .await
+                                        .map_err(SessionApplyFailure::Store),
+                                    }
+                                })
+                                .await
+                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
+                            })
+                        },
+                    )
+                    .await
+                    .map(CentralCallWork::from),
                 CentralCall::ListApprovalsForSession(request) => {
                     dispatch_parent_approval(
                         &self.approval_delivery(),
@@ -562,31 +563,5 @@ fn session_reply<Reply>(
         SessionCallOutcome::Revoked => Err(SessionApplyFailure::Terminal(
             SessionApplyFault::InconsistentEnrollment,
         )),
-    }
-}
-
-fn report_application(result: SessionApplyResult) -> CentralCallDispatch {
-    match result {
-        Ok(SessionApplySuccess::Answered(reply)) => Ok(TypedCallResult::Answered { reply: *reply }),
-        Ok(SessionApplySuccess::AuthorityLapsed(cause)) => Ok(TypedCallResult::Refused {
-            reason: LinkCallRefusal::AuthorityLapsed { cause },
-        }),
-        Err(SessionApplyFailure::Store(failure)) => Err(failure),
-        Err(failure @ SessionApplyFailure::EntropyUnavailable) => {
-            tracing::warn!(?failure, "session call could not get secure entropy");
-            Err(StoreFailure::Unavailable)
-        }
-        Err(SessionApplyFailure::Wiring(fault)) => {
-            tracing::error!(?fault, "session transaction owner did not match admission");
-            Err(fleet_runtime_ports::workspace_decode_error::corrupt(
-                "signin_organization_identity.id",
-            ))
-        }
-        Err(SessionApplyFailure::Terminal(fault)) => {
-            tracing::error!(?fault, "session call rolled back");
-            Ok(TypedCallResult::Refused {
-                reason: LinkCallRefusal::CentralFault,
-            })
-        }
     }
 }

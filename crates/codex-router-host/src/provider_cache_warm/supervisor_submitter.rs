@@ -1,14 +1,18 @@
-//! The real warm-prompt path: the supervisor's prompt admission, refusing a busy session.
-use super::{WARM_PROMPT_TEXT, WarmPromptFuture, WarmPromptRefused, WarmPromptSubmitter, WarmRun};
+//! The real warm-prompt path: the supervisor's prompt admission, refusing a busy session
+//! or a prompt fenced by a concurrent policy disable/change.
 use crate::{
     ExternalProviderSupervisor, ProviderPromptContentsRequest,
     external_provider_supervisor::PromptBusyPolicy, session_owner_calls::InputAcceptance,
 };
 use collaboration_protocol::{OperationId, SessionRef};
+use collaboration_runtime::provider_cache_warm::{
+    WARM_PROMPT_TEXT, WarmPromptFuture, WarmPromptRefused, WarmPromptSubmitter, WarmRun,
+};
 use session_event_model::InputId;
 use std::sync::{Arc, Weak};
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 /// Holds the supervisor and the operation store weakly: the supervisor owns the
 /// runtime whose event sink holds this module, so strong references would be a
@@ -36,16 +40,29 @@ impl WarmPromptSubmitter for SupervisorWarmPromptSubmitter {
         target: SessionRef,
         run: WarmRun,
         input_id: InputId,
+        fence: CancellationToken,
     ) -> WarmPromptFuture<'_> {
         Box::pin(async move {
+            if fence.is_cancelled() {
+                return Err(WarmPromptRefused);
+            }
             let (Some(supervisor), Some(store)) = (self.supervisor.upgrade(), self.store.upgrade())
             else {
                 return Err(WarmPromptRefused);
             };
-            let record = match store.lock().await.session_record(&target).await {
-                Ok(Some(record)) => record,
-                Ok(None) | Err(_) => return Err(WarmPromptRefused),
+            let record = tokio::select! {
+                biased;
+                () = fence.cancelled() => return Err(WarmPromptRefused),
+                loaded = async { store.lock().await.session_record(&target).await } => match loaded {
+                    Ok(Some(record)) => record,
+                    Ok(None) | Err(_) => return Err(WarmPromptRefused),
+                },
             };
+            // Re-check the policy fence right before handing the prompt to the provider owner
+            // so a disable acknowledged during the store await never submits a warm prompt.
+            if fence.is_cancelled() {
+                return Err(WarmPromptRefused);
+            }
             let content = session_event_model::PromptContent::text(WARM_PROMPT_TEXT.to_owned())
                 .map_err(|_| WarmPromptRefused)?;
             let request = ProviderPromptContentsRequest {
@@ -59,7 +76,13 @@ impl WarmPromptSubmitter for SupervisorWarmPromptSubmitter {
                 ),
                 busy: PromptBusyPolicy::RefuseBusy,
             };
-            match supervisor.submit_warm_owner_prompt(request, run).await {
+            if fence.is_cancelled() {
+                return Err(WarmPromptRefused);
+            }
+            match supervisor
+                .submit_warm_owner_prompt(request, run, fence)
+                .await
+            {
                 Ok(InputAcceptance::Started) => Ok(()),
                 _ => Err(WarmPromptRefused),
             }

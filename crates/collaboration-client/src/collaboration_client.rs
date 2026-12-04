@@ -466,6 +466,8 @@ pub(crate) fn read_manifest(directory: &Path) -> Result<ServiceManifest, ClientE
 #[path = "collaboration_client_link_calls.rs"]
 mod link_calls;
 
+#[path = "collaboration_client_keep_warm_calls.rs"]
+mod keep_warm_calls;
 #[path = "collaboration_client_schedule_calls.rs"]
 mod schedule_calls;
 #[path = "collaboration_client_wake_calls.rs"]

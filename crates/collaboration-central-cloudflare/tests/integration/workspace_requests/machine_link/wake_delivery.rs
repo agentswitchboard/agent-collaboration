@@ -1,6 +1,8 @@
 //! Fired wakes reach the target Mac over the real Workerd link (wakes/DEL-02).
 use super::fixture::Fixture;
 
+#[path = "d99_keep_warm_rpc.rs"]
+mod d99_keep_warm_rpc;
 #[path = "s4a_wake_links.rs"]
 mod s4a_wake_links;
 #[path = "s4a_wake_rpc.rs"]

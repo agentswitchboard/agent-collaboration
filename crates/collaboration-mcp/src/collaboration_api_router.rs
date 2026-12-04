@@ -103,6 +103,7 @@ pub fn collaboration_api_router(
         .with_json_response(true)
         .with_max_request_body_bytes(MAX_REQUEST_BODY_BYTES)
         .with_cancellation_token(config.shutdown.child_token());
+    let owner_socket = matches!(listener, CollaborationApiListener::UnixSocket);
     let normalization = match &listener {
         CollaborationApiListener::LoopbackTcp {
             proxy_authority, ..
@@ -133,7 +134,13 @@ pub fn collaboration_api_router(
     for endpoint in McpEndpoint::ALL {
         router = router.route_service(
             endpoint.path(),
-            endpoint_service(config, endpoint, service_config.clone(), &tool_calls),
+            endpoint_service(
+                config,
+                endpoint,
+                service_config.clone(),
+                &tool_calls,
+                owner_socket,
+            ),
         );
     }
     let admission = Arc::new(Semaphore::new(config.concurrent_requests));
@@ -161,6 +168,7 @@ fn endpoint_service(
     endpoint: McpEndpoint,
     service_config: StreamableHttpServerConfig,
     tool_calls: &ToolCallRegistry,
+    owner_socket: bool,
 ) -> StreamableHttpService<CollaborationMcpServer, NeverSessionManager> {
     let server_config = config.clone();
     let server_tool_calls = tool_calls.clone();
@@ -174,6 +182,7 @@ fn endpoint_service(
                 &server_config,
                 Arc::clone(&surface),
                 server_tool_calls.clone(),
+                owner_socket,
             ))
         },
         Arc::new(NeverSessionManager::default()),

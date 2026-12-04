@@ -43,6 +43,7 @@ mod catalog_descriptions;
 mod conversation_operation_tools;
 mod conversation_tool_requests;
 mod conversation_tool_results;
+mod coordination_keep_warm_tools;
 mod coordination_schedule_tools;
 mod interaction_tools;
 mod link_tools;
@@ -130,6 +131,7 @@ fn endpoint_tool_router(endpoint: McpEndpoint) -> ToolRouter<CollaborationMcpSer
                 + CollaborationMcpServer::notice_tool_router()
                 + CollaborationMcpServer::wake_tool_router()
                 + CollaborationMcpServer::schedule_tool_router()
+                + CollaborationMcpServer::keep_warm_tool_router()
         }
         McpEndpoint::Workspace => CollaborationMcpServer::link_tool_router(),
     }
@@ -178,6 +180,8 @@ pub(crate) struct CollaborationMcpServer {
     router_executable_check: Arc<dyn crate::RouterExecutableCheck>,
     /// The listener's running calls, which its shutdown aborts and joins.
     tool_calls: crate::tool_call_registry::ToolCallRegistry,
+    /// True only when this server copy is served on the owner-only local Unix control socket.
+    owner_socket: bool,
 }
 
 impl CollaborationMcpServer {
@@ -185,6 +189,7 @@ impl CollaborationMcpServer {
         config: &CollaborationApiConfig,
         surface: Arc<ToolSurface>,
         tool_calls: crate::tool_call_registry::ToolCallRegistry,
+        owner_socket: bool,
     ) -> Self {
         Self {
             surface,
@@ -192,6 +197,7 @@ impl CollaborationMcpServer {
             carrier_access: carrier_access(&config.application, &config.service_directory),
             router_executable_check: Arc::clone(&config.router_executable_check),
             tool_calls,
+            owner_socket,
         }
     }
 
@@ -210,6 +216,7 @@ impl CollaborationMcpServer {
             tool_calls: crate::tool_call_registry::ToolCallRegistry::new(
                 tokio_util::sync::CancellationToken::new(),
             ),
+            owner_socket: true,
         }
     }
 

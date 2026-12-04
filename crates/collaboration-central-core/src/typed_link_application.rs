@@ -85,7 +85,8 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::WakeCommand(_)
             | CentralCall::ScheduleCommand(_)
             | CentralCall::ReportScheduleRunOutcome(_)
-            | CentralCall::WaitWakeFirstFire(_),
+            | CentralCall::WaitWakeFirstFire(_)
+            | CentralCall::KeepWarmCommand(_),
         )
         | None => false,
     }

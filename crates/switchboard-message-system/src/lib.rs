@@ -3,6 +3,7 @@
 mod central_tool_port;
 mod central_work_port;
 mod interpreter;
+pub mod keep_warm_tool_port;
 mod machine;
 mod message_events;
 mod message_front;

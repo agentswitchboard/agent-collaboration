@@ -316,7 +316,8 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::WakeCommand(_)
             | CentralCall::ScheduleCommand(_)
             | CentralCall::ReportScheduleRunOutcome(_)
-            | CentralCall::WaitWakeFirstFire(_) => {
+            | CentralCall::WaitWakeFirstFire(_)
+            | CentralCall::KeepWarmCommand(_) => {
                 refusal(correlation_id, LinkCallRefusal::WrongTarget)
             }
         },
