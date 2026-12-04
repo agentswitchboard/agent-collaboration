@@ -9,8 +9,8 @@ use std::{sync::Weak, time::Duration};
 
 use collaboration_protocol::SessionRef;
 use collaboration_runtime::provider_cache_warm::{
-    ResolvedSessionWarmPolicy, WarmHarness, WarmPolicyResolveFuture, WarmPolicyResolver,
-    WarmSessionScope,
+    ResolvedSessionWarmPolicy, WarmHarness, WarmPolicyLookup, WarmPolicyResolveFuture,
+    WarmPolicyResolver, WarmSessionScope,
 };
 use provider_session_machines::cache_warm_policy::PolicyWarmCadence;
 use switchboard_coordination_ports::{
@@ -64,27 +64,45 @@ impl WarmPolicyResolver for CentralKeepWarmPolicyResolver {
             WarmHarness::Cursor => HarnessKind::Cursor,
         };
         Box::pin(async move {
-            let link = self.client.registered_link()?;
-            let store_arc = self.store.upgrade()?;
-            let local_session_id =
-                LocalSessionId::try_from(String::from(target.session_id.clone())).ok()?;
+            let Some(store_arc) = self.store.upgrade() else {
+                return WarmPolicyLookup::Unavailable { scope: None };
+            };
+            let Ok(local_session_id) =
+                LocalSessionId::try_from(String::from(target.session_id.clone()))
+            else {
+                return WarmPolicyLookup::Unavailable { scope: None };
+            };
             let registration = {
                 let mut store = store_arc.lock().await;
                 store
                     .lookup_provider_registration(&local_session_id)
                     .await
-                    .ok()??
+                    .ok()
+                    .flatten()
             };
-            let ProviderRegistrationRead::Readable(registered) = registration else {
-                return None;
+            let Some(ProviderRegistrationRead::Readable(registered)) = registration else {
+                return WarmPolicyLookup::Unavailable { scope: None };
             };
-            if registered.target != target
-                || registered.attachment.enrollment_id.as_str()
-                    != link.enrollment().enrollment_id.as_str()
-            {
-                return None;
+            if registered.target != target {
+                return WarmPolicyLookup::Unavailable { scope: None };
             }
-            let effective = self
+            let local_scope = WarmSessionScope {
+                organization_id: registered.attachment.organization_id.as_str().to_owned(),
+                workspace_id: registered.attachment.workspace_id.as_str().to_owned(),
+                machine_id: registered.attachment.machine_id.as_str().to_owned(),
+                central_session_id: registered.binding.central_session_id.as_str().to_owned(),
+            };
+            let Some(link) = self.client.registered_link() else {
+                return WarmPolicyLookup::Unavailable {
+                    scope: Some(local_scope),
+                };
+            };
+            if registered.attachment.enrollment_id.as_str()
+                != link.enrollment().enrollment_id.as_str()
+            {
+                return WarmPolicyLookup::Unavailable { scope: None };
+            }
+            let Ok(effective) = self
                 .client
                 .resolve_for_session_on(
                     &link,
@@ -92,14 +110,20 @@ impl WarmPolicyResolver for CentralKeepWarmPolicyResolver {
                     CENTRAL_KEEP_WARM_RESOLVE_BUDGET,
                 )
                 .await
-                .ok()?;
+            else {
+                return WarmPolicyLookup::Unavailable {
+                    scope: Some(local_scope),
+                };
+            };
             if effective.subject.harness != expected_harness
                 || effective.subject.workspace_id.as_str()
                     != registered.attachment.workspace_id.as_str()
             {
-                return None;
+                return WarmPolicyLookup::Unavailable {
+                    scope: Some(local_scope),
+                };
             }
-            Some(ResolvedSessionWarmPolicy {
+            WarmPolicyLookup::Resolved(ResolvedSessionWarmPolicy {
                 cadence: cadence_from_wire(effective.policy),
                 scope: Some(WarmSessionScope {
                     organization_id: effective.subject.organization_id.as_str().to_owned(),

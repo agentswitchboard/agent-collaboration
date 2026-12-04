@@ -43,7 +43,14 @@ impl WarmPolicyResolver for ScriptedPolicyResolver {
         lock(&self.observed_calls).push((local_id.clone(), harness));
         let current = *lock(&self.policy);
         let scope = lock(&self.scopes).get(&local_id).cloned();
-        Box::pin(async move { current.map(|cadence| ResolvedSessionWarmPolicy { cadence, scope }) })
+        Box::pin(async move {
+            match current {
+                Some(cadence) => {
+                    WarmPolicyLookup::Resolved(ResolvedSessionWarmPolicy { cadence, scope })
+                }
+                None => WarmPolicyLookup::Unavailable { scope },
+            }
+        })
     }
 }
 
@@ -143,22 +150,60 @@ async fn central_override_disables_claude_and_survives_subsequent_outage() {
 
 #[tokio::test]
 async fn disable_acknowledged_before_first_session_turn_suppresses_compiled_fallback() {
-    // A disable commits BEFORE any warm cell exists for the session (no turn has started yet).
-    // Central then disconnects before the session's first turn ends -> new cell must start
-    // `Stale` and NEVER warm on the compiled 55m Claude fallback!
+    // Exercise BOTH serial pre-cell disable AND concurrent cell creation racing
+    // `notify_policy_changed` across OS threads behind a barrier. Under a Central outage,
+    // neither ordering may leak Claude's compiled 55m fallback for matching sessions.
     let resolver = ScriptedPolicyResolver::new(None);
+    resolver.register_scope(
+        "brand-new-claude-session",
+        scope("019f0000-0000-7000-8000-00000000f002", "mac-1"),
+    );
     let mut harness = managed_harness(
         WarmHarness::Claude,
         Some(CLAUDE_DEFAULT_POLICY_CADENCE),
-        resolver,
+        resolver.clone(),
     );
 
     harness.warm.notify_policy_changed(&WarmChangeNotice {
         scope: WarmChangeScope::Session("019f0000-0000-7000-8000-00000000f002".to_owned()),
         harness: WarmHarness::Claude,
     });
-
     harness.real_turn("brand-new-claude-session", "turn-1");
+
+    // Concurrent race: for 16 fresh sessions, race first-turn `TurnStarted` (cell creation)
+    // against `notify_policy_changed` across two threads synchronized by a barrier.
+    let run = fixture_run();
+    for idx in 0..16 {
+        let local_id = format!("raced-session-{idx}");
+        let central_id = format!("019f0000-0000-7000-8000-00000000r{idx:03}");
+        resolver.register_scope(&local_id, scope(&central_id, "mac-1"));
+        let barrier = std::sync::Barrier::new(2);
+        let warm_a = Arc::clone(&harness.warm);
+        let warm_b = Arc::clone(&harness.warm);
+        let local_for_thread = local_id.clone();
+        let notice = WarmChangeNotice {
+            scope: WarmChangeScope::Session(central_id),
+            harness: WarmHarness::Claude,
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                barrier.wait();
+                warm_a.observe_live_event(
+                    &local_for_thread,
+                    run,
+                    &SessionEvent::TurnStarted {
+                        turn_id: "turn-1".to_owned(),
+                        input_id: InputId::new("real-race").expect("id"),
+                    },
+                );
+            });
+            s.spawn(|| {
+                barrier.wait();
+                warm_b.notify_policy_changed(&notice);
+            });
+        });
+        harness.end_turn(&local_id, "turn-1");
+    }
     harness.settle().await;
 
     for _ in 0..12 {
@@ -166,9 +211,85 @@ async fn disable_acknowledged_before_first_session_turn_suppresses_compiled_fall
     }
     assert!(
         harness.next_sent().is_none(),
-        "disable acknowledged before first session cell exists must suppress compiled 55m fallback"
+        "disable acknowledged before or racing first session cell creation must suppress compiled 55m fallback"
     );
     assert_eq!(harness.attempts(), 0);
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn scoped_disable_preserves_offline_compiled_fallback_for_unrelated_future_sessions() {
+    let resolver = ScriptedPolicyResolver::new(None);
+    resolver.register_scope("local-a", scope("central-a", "mac-1"));
+    resolver.register_scope("local-b", scope("central-b", "mac-1"));
+    resolver.register_scope("local-c", scope("central-c", "mac-1"));
+    resolver.register_scope(
+        "local-ws-other",
+        WarmSessionScope {
+            organization_id: "019f0000-0000-7000-8000-00000000c001".to_owned(),
+            workspace_id: "019f0000-0000-7000-8000-00000000w002".to_owned(),
+            machine_id: "mac-1".to_owned(),
+            central_session_id: "central-ws-other".to_owned(),
+        },
+    );
+    let mut harness = managed_harness(
+        WarmHarness::Claude,
+        Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+        resolver,
+    );
+
+    // `local-c` is ALREADY in its first turn (scope not yet cached) when `central-a` changes.
+    let in_c = InputId::new("real-c").expect("id");
+    harness.start_turn("local-c", "turn-c", &in_c);
+
+    // Scoped change targeting ONLY `central-a` arrives before `local-a` or `local-b` cells exist.
+    harness.warm.notify_policy_changed(&WarmChangeNotice {
+        scope: WarmChangeScope::Session("central-a".to_owned()),
+        harness: WarmHarness::Claude,
+    });
+
+    // End turns for all three during a Central outage (resolver returns Unavailable + local scope).
+    harness.real_turn("local-a", "turn-a");
+    harness.real_turn("local-b", "turn-b");
+    harness.end_turn("local-c", "turn-c");
+    harness.settle().await;
+
+    // Advance 55m: `local-b` and `local-c` MUST still warm on compiled 55m fallback,
+    // while `local-a` (which matched `Session("central-a")`) MUST stay suppressed!
+    for _ in 0..11 {
+        harness.advance(Duration::from_secs(5 * 60)).await;
+    }
+    let mut warmed = Vec::new();
+    while let Some((target, _)) = harness.next_sent() {
+        warmed.push(String::from(target.session_id));
+    }
+    warmed.sort();
+    assert_eq!(
+        warmed,
+        vec!["local-b".to_owned(), "local-c".to_owned()],
+        "session-scoped notice must suppress only matching session while preserving fallback for unrelated sessions"
+    );
+
+    // Now test Workspace-scoped notice: suppresses workspace w001 (`local-b`) for future runs,
+    // while preserving compiled fallback for a brand-new session in workspace w002 (`local-ws-other`).
+    harness.warm.notify_policy_changed(&WarmChangeNotice {
+        scope: WarmChangeScope::Workspace("019f0000-0000-7000-8000-00000000w001".to_owned()),
+        harness: WarmHarness::Claude,
+    });
+    harness.real_turn("local-ws-other", "turn-w2");
+    harness.settle().await;
+    for _ in 0..11 {
+        harness.advance(Duration::from_secs(5 * 60)).await;
+    }
+    let mut second_wave = Vec::new();
+    while let Some((target, _)) = harness.next_sent() {
+        second_wave.push(String::from(target.session_id));
+    }
+    assert_eq!(
+        second_wave,
+        vec!["local-ws-other".to_owned()],
+        "workspace-scoped notice must suppress only matching workspace while preserving other workspaces"
+    );
     harness.warm.shutdown().await;
 }
 
@@ -480,6 +601,7 @@ async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() 
     assert!(submitter.first_finished.load(Ordering::SeqCst));
     {
         let cell_ref = lock(&warm.inner.sessions)
+            .sessions
             .get("session-a")
             .cloned()
             .expect("session cell");
@@ -527,7 +649,7 @@ async fn cancelled_timer_drops_out_before_consuming_a_lookup_permit() {
                 if should_block {
                     self.release.notified().await;
                 }
-                Some(ResolvedSessionWarmPolicy {
+                WarmPolicyLookup::Resolved(ResolvedSessionWarmPolicy {
                     cadence: Some(cadence(4, 2)),
                     scope: None,
                 })

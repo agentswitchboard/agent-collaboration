@@ -161,24 +161,12 @@ pub struct CacheWarmPolicyCell {
 impl CacheWarmPolicyCell {
     #[must_use]
     pub const fn new(fallback: Option<PolicyWarmCadence>) -> Self {
-        Self::with_initial_policy(fallback, ResolvedWarmPolicy::Unresolved)
-    }
-
-    #[must_use]
-    pub const fn new_stale(fallback: Option<PolicyWarmCadence>) -> Self {
-        Self::with_initial_policy(fallback, ResolvedWarmPolicy::Stale)
-    }
-
-    const fn with_initial_policy(
-        fallback: Option<PolicyWarmCadence>,
-        policy: ResolvedWarmPolicy,
-    ) -> Self {
         Self {
             fallback,
             phase: ManagedWarmPhase::Cold {
                 last_real_end: None,
             },
-            policy,
+            policy: ResolvedWarmPolicy::Unresolved,
             last_turn_ended_at: None,
             pending_warm_inputs: Vec::new(),
             epoch: 0,
@@ -202,19 +190,23 @@ impl CacheWarmPolicyCell {
         self.epoch
     }
 
+    /// Marks the cell's policy `Stale` so compiled fallback is suppressed until Central confirms.
+    pub fn mark_stale(&mut self) {
+        self.policy = ResolvedWarmPolicy::Stale;
+    }
+
+    /// Restores `Unresolved` when an unconfirmed cell's scope proves no prior mutation matched it.
+    pub fn restore_unresolved(&mut self) {
+        if matches!(self.policy, ResolvedWarmPolicy::Stale) {
+            self.policy = ResolvedWarmPolicy::Unresolved;
+        }
+    }
+
     pub fn reset(&mut self) {
-        self.reset_with_policy(ResolvedWarmPolicy::Unresolved);
-    }
-
-    pub fn reset_stale(&mut self) {
-        self.reset_with_policy(ResolvedWarmPolicy::Stale);
-    }
-
-    fn reset_with_policy(&mut self, policy: ResolvedWarmPolicy) {
         self.phase = ManagedWarmPhase::Cold {
             last_real_end: None,
         };
-        self.policy = policy;
+        self.policy = ResolvedWarmPolicy::Unresolved;
         self.last_turn_ended_at = None;
         self.pending_warm_inputs.clear();
         self.epoch = self.epoch.wrapping_add(1);

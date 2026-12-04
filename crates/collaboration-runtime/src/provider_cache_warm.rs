@@ -22,7 +22,7 @@ use provider_session_machines::{
 use router_clock::{ClockInstant, RuntimeClock};
 use session_event_model::{InputId, SessionEvent, SessionState};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
     pin::Pin,
     sync::{
@@ -40,6 +40,9 @@ pub const WARM_PROMPT_TEXT: &str = "Cache warm: reply ok";
 /// Caps concurrent Central keep-warm lookups per warm owner so refresh bursts
 /// cannot saturate the shared 8-slot machine-link Central call lane.
 const MAX_CONCURRENT_POLICY_RESOLVES: usize = 2;
+
+/// Caps distinct tracked pre-cell invalidation scopes before conservatively widening to all scopes.
+const MAX_TRACKED_INVALIDATED_SCOPES: usize = 256;
 
 /// Default Claude keep-warm cadence when Central is unreachable before first confirmation.
 pub const CLAUDE_DEFAULT_POLICY_CADENCE: PolicyWarmCadence = PolicyWarmCadence {
@@ -63,7 +66,7 @@ pub enum WarmHarness {
 }
 
 /// Scope of a committed (or reply-lost) local keep-warm override change.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum WarmChangeScope {
     Org(String),
     Workspace(String),
@@ -108,11 +111,20 @@ pub struct ResolvedSessionWarmPolicy {
     pub scope: Option<WarmSessionScope>,
 }
 
-pub type WarmPolicyResolveFuture<'a> =
-    Pin<Box<dyn Future<Output = Option<ResolvedSessionWarmPolicy>> + Send + 'a>>;
+/// Outcome of one Central policy lookup for a live session.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WarmPolicyLookup {
+    /// Central answered with the authoritative policy and scope tuple.
+    Resolved(ResolvedSessionWarmPolicy),
+    /// Central could not be reached or did not confirm policy; carries the locally-registered
+    /// scope when available so scope-filtered invalidation stays exact while offline.
+    Unavailable { scope: Option<WarmSessionScope> },
+}
+
+pub type WarmPolicyResolveFuture<'a> = Pin<Box<dyn Future<Output = WarmPolicyLookup> + Send + 'a>>;
 
 /// Resolves the authoritative Central keep-warm policy for one session on this Mac.
-/// Returns `None` when Central is unavailable or the session has no active registration.
+/// Returns `Unavailable` when Central is unavailable or the session has no active registration.
 pub trait WarmPolicyResolver: Send + Sync + 'static {
     fn resolve_policy<'a>(
         &'a self,
@@ -145,6 +157,46 @@ pub struct ProviderCacheWarmRuntime {
     inner: Arc<WarmInner>,
 }
 
+#[derive(Default)]
+struct InvalidatedScopes {
+    all: bool,
+    scopes: HashSet<WarmChangeScope>,
+}
+
+impl InvalidatedScopes {
+    fn record(&mut self, scope: WarmChangeScope) {
+        if self.all {
+            return;
+        }
+        if !self.scopes.contains(&scope) && self.scopes.len() >= MAX_TRACKED_INVALIDATED_SCOPES {
+            self.all = true;
+            self.scopes.clear();
+            return;
+        }
+        self.scopes.insert(scope);
+    }
+
+    fn matches(&self, scope: Option<&WarmSessionScope>) -> bool {
+        if self.all {
+            return true;
+        }
+        match scope {
+            Some(known) => self.scopes.iter().any(|s| known.matches_scope(s)),
+            // Scope is unknown (e.g. unregistered session or scope-less offline resolver):
+            // conservatively suppress compiled fallback if any scope for this harness changed.
+            None => !self.scopes.is_empty(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct WarmSessionsState {
+    sessions: HashMap<String, Arc<StdMutex<SessionWarmCell>>>,
+    /// Scopes invalidated by local mutations for this harness, protected by the same mutex as
+    /// `sessions` so a mutation cannot race cell creation or lookup settlement.
+    invalidated_scopes: InvalidatedScopes,
+}
+
 struct WarmInner {
     endpoint: EndpointRef,
     harness: WarmHarness,
@@ -158,10 +210,7 @@ struct WarmInner {
     submitter: Arc<dyn WarmPromptSubmitter>,
     shutdown: CancellationToken,
     stopped: AtomicBool,
-    /// Set whenever a local mutation for this harness commits (or drops mid-flight),
-    /// ensuring cells created afterwards start `Stale` instead of using compiled defaults.
-    default_policy_invalidated: AtomicBool,
-    sessions: StdMutex<HashMap<String, Arc<StdMutex<SessionWarmCell>>>>,
+    sessions: StdMutex<WarmSessionsState>,
     tasks: StdMutex<Vec<JoinHandle<()>>>,
 }
 
@@ -169,6 +218,7 @@ struct SessionWarmCell {
     run: WarmRun,
     standalone: CacheWarm,
     managed: CacheWarmPolicyCell,
+    ever_confirmed: bool,
     scope: Option<WarmSessionScope>,
     timer: Option<CancellationToken>,
     resolve_cancel: Option<CancellationToken>,
@@ -177,18 +227,14 @@ struct SessionWarmCell {
 }
 
 impl SessionWarmCell {
-    fn new(run: WarmRun, fallback: Option<PolicyWarmCadence>, initial_stale: bool) -> Self {
-        let managed = if initial_stale {
-            CacheWarmPolicyCell::new_stale(fallback)
-        } else {
-            CacheWarmPolicyCell::new(fallback)
-        };
+    fn new(run: WarmRun, fallback: Option<PolicyWarmCadence>) -> Self {
         Self {
             run,
             standalone: CacheWarm::Cold {
                 last_real_end: None,
             },
-            managed,
+            managed: CacheWarmPolicyCell::new(fallback),
+            ever_confirmed: false,
             scope: None,
             timer: None,
             resolve_cancel: None,
@@ -233,20 +279,17 @@ impl SessionWarmCell {
         }
     }
 
-    fn reset(&mut self, run: WarmRun, initial_stale: bool) {
+    fn reset(&mut self, run: WarmRun) {
         self.disarm();
         self.cancel_resolve();
         self.cancel_submit_fence();
         self.run = run;
+        self.ever_confirmed = false;
         self.scope = None;
         self.standalone = CacheWarm::Cold {
             last_real_end: None,
         };
-        if initial_stale {
-            self.managed.reset_stale();
-        } else {
-            self.managed.reset();
-        }
+        self.managed.reset();
     }
 }
 
@@ -316,8 +359,7 @@ impl ProviderCacheWarmRuntime {
                 submitter,
                 shutdown: CancellationToken::new(),
                 stopped: AtomicBool::new(false),
-                default_policy_invalidated: AtomicBool::new(false),
-                sessions: StdMutex::new(HashMap::new()),
+                sessions: StdMutex::new(WarmSessionsState::default()),
                 tasks: StdMutex::new(Vec::new()),
             }),
         })
@@ -338,15 +380,18 @@ impl ProviderCacheWarmRuntime {
         {
             return;
         }
-        // Mark harness-wide default policy invalidated so sessions whose first turn arrives
-        // after this notice start `Stale` instead of falling back to compiled defaults.
-        inner
-            .default_policy_invalidated
-            .store(true, Ordering::SeqCst);
-        let entries: Vec<(String, Arc<StdMutex<SessionWarmCell>>)> = lock(&inner.sessions)
-            .iter()
-            .map(|(id, cell)| (id.clone(), Arc::clone(cell)))
-            .collect();
+        // Record the mutated scope under the same mutex as `sessions` so a concurrent first-turn
+        // cell creation cannot miss this notice, while preserving scope precision for unrelated
+        // future sessions on this endpoint.
+        let entries: Vec<(String, Arc<StdMutex<SessionWarmCell>>)> = {
+            let mut state = lock(&inner.sessions);
+            state.invalidated_scopes.record(notice.scope.clone());
+            state
+                .sessions
+                .iter()
+                .map(|(id, cell)| (id.clone(), Arc::clone(cell)))
+                .collect()
+        };
         for (session_id, cell_ref) in entries {
             let mut cell = lock(&cell_ref);
             if !cell.matches_notice(&notice.scope) {
@@ -436,11 +481,12 @@ impl ProviderCacheWarmRuntime {
             SessionEvent::StateChanged {
                 state: SessionState::Closed | SessionState::Unloaded,
             } => {
-                let mut sessions = lock(&inner.sessions);
-                if sessions
+                let mut state = lock(&inner.sessions);
+                if state
+                    .sessions
                     .get(session_id)
                     .is_some_and(|cell| lock(cell).run == run)
-                    && let Some(cell) = sessions.remove(session_id)
+                    && let Some(cell) = state.sessions.remove(session_id)
                 {
                     let mut cell = lock(&cell);
                     cell.disarm();
@@ -467,7 +513,7 @@ impl ProviderCacheWarmRuntime {
     pub async fn shutdown(&self) {
         self.inner.shutdown.cancel();
         self.inner.stopped.store(true, Ordering::SeqCst);
-        for cell in std::mem::take(&mut *lock(&self.inner.sessions)).into_values() {
+        for cell in std::mem::take(&mut lock(&self.inner.sessions).sessions).into_values() {
             let mut cell = lock(&cell);
             cell.disarm();
             cell.cancel_resolve();
@@ -482,18 +528,19 @@ impl ProviderCacheWarmRuntime {
 
 impl WarmInner {
     fn cell(&self, session_id: &str, run: WarmRun) -> Arc<StdMutex<SessionWarmCell>> {
-        let initial_stale = self.default_policy_invalidated.load(Ordering::SeqCst);
-        let mut sessions = lock(&self.sessions);
-        let cell = sessions.entry(session_id.to_owned()).or_insert_with(|| {
-            Arc::new(StdMutex::new(SessionWarmCell::new(
-                run,
-                self.managed_fallback,
-                initial_stale,
-            )))
-        });
+        let mut state = lock(&self.sessions);
+        let cell = state
+            .sessions
+            .entry(session_id.to_owned())
+            .or_insert_with(|| {
+                Arc::new(StdMutex::new(SessionWarmCell::new(
+                    run,
+                    self.managed_fallback,
+                )))
+            });
         let mut current = lock(cell);
         if current.run != run {
-            current.reset(run, initial_stale);
+            current.reset(run);
         }
         Arc::clone(cell)
     }
@@ -523,26 +570,64 @@ impl WarmInner {
         self.record_task(task);
     }
 
+    fn apply_lookup_to_cell(
+        cell: &mut SessionWarmCell,
+        lookup: WarmPolicyLookup,
+        invalidated: &InvalidatedScopes,
+    ) -> Option<Option<PolicyWarmCadence>> {
+        match lookup {
+            WarmPolicyLookup::Resolved(policy) => {
+                cell.ever_confirmed = true;
+                if policy.scope.is_some() {
+                    cell.scope = policy.scope;
+                }
+                Some(policy.cadence)
+            }
+            WarmPolicyLookup::Unavailable { scope } => {
+                if cell.scope.is_none() && scope.is_some() {
+                    cell.scope = scope;
+                }
+                if !cell.ever_confirmed {
+                    if invalidated.matches(cell.scope.as_ref()) {
+                        cell.managed.mark_stale();
+                    } else {
+                        cell.managed.restore_unresolved();
+                    }
+                }
+                None
+            }
+        }
+    }
+
     async fn fetch_central_policy(
         &self,
         session_id: &str,
         cancel: &CancellationToken,
-    ) -> Option<ResolvedSessionWarmPolicy> {
+    ) -> WarmPolicyLookup {
         if self.shutdown.is_cancelled() || cancel.is_cancelled() {
-            return None;
+            return WarmPolicyLookup::Unavailable { scope: None };
         }
-        let resolver = self.policy_resolver.get()?;
-        let session_id_value = SessionId::try_from(session_id.to_owned()).ok()?;
+        let Some(resolver) = self.policy_resolver.get() else {
+            return WarmPolicyLookup::Unavailable { scope: None };
+        };
+        let Ok(session_id_value) = SessionId::try_from(session_id.to_owned()) else {
+            return WarmPolicyLookup::Unavailable { scope: None };
+        };
         #[cfg(test)]
         self.permit_wait_entered.notify_waiters();
         let _permit = tokio::select! {
             biased;
-            () = self.shutdown.cancelled() => return None,
-            () = cancel.cancelled() => return None,
-            acquired = self.resolve_permits.acquire() => acquired.ok()?,
+            () = self.shutdown.cancelled() => return WarmPolicyLookup::Unavailable { scope: None },
+            () = cancel.cancelled() => return WarmPolicyLookup::Unavailable { scope: None },
+            acquired = self.resolve_permits.acquire() => {
+                let Ok(permit) = acquired else {
+                    return WarmPolicyLookup::Unavailable { scope: None };
+                };
+                permit
+            }
         };
         if self.shutdown.is_cancelled() || cancel.is_cancelled() {
-            return None;
+            return WarmPolicyLookup::Unavailable { scope: None };
         }
         let target = SessionRef {
             endpoint: self.endpoint.clone(),
@@ -550,8 +635,8 @@ impl WarmInner {
         };
         tokio::select! {
             biased;
-            () = self.shutdown.cancelled() => None,
-            () = cancel.cancelled() => None,
+            () = self.shutdown.cancelled() => WarmPolicyLookup::Unavailable { scope: None },
+            () = cancel.cancelled() => WarmPolicyLookup::Unavailable { scope: None },
             resolved = resolver.resolve_policy(target, self.harness) => resolved,
         }
     }
@@ -566,22 +651,17 @@ impl WarmInner {
         loop {
             let resolved = self.fetch_central_policy(&session_id, &cancel).await;
             let next_round = {
-                let Some(cell_ref) = lock(&self.sessions).get(&session_id).map(Arc::clone) else {
+                let state = lock(&self.sessions);
+                let Some(cell_ref) = state.sessions.get(&session_id).map(Arc::clone) else {
                     return;
                 };
                 let mut cell = lock(&cell_ref);
                 if self.stopped.load(Ordering::SeqCst) || cancel.is_cancelled() || cell.run != run {
                     return;
                 }
-                let cadence = match resolved {
-                    Some(policy) => {
-                        if policy.scope.is_some() {
-                            cell.scope = policy.scope;
-                        }
-                        Some(policy.cadence)
-                    }
-                    None => None,
-                };
+                let cadence =
+                    Self::apply_lookup_to_cell(&mut cell, resolved, &state.invalidated_scopes);
+                drop(state);
                 let now = machine_instant(self.clock.as_ref());
                 let (decision, follow_up) = cell
                     .managed
@@ -653,7 +733,8 @@ impl WarmInner {
         }
         let resolved = self.fetch_central_policy(&session_id, &timer).await;
         let submission = {
-            let Some(cell_ref) = lock(&self.sessions).get(&session_id).map(Arc::clone) else {
+            let state = lock(&self.sessions);
+            let Some(cell_ref) = state.sessions.get(&session_id).map(Arc::clone) else {
                 return;
             };
             let mut cell = lock(&cell_ref);
@@ -661,15 +742,9 @@ impl WarmInner {
                 return;
             }
             cell.timer = None;
-            let cadence = match resolved {
-                Some(policy) => {
-                    if policy.scope.is_some() {
-                        cell.scope = policy.scope;
-                    }
-                    Some(policy.cadence)
-                }
-                None => None,
-            };
+            let cadence =
+                Self::apply_lookup_to_cell(&mut cell, resolved, &state.invalidated_scopes);
+            drop(state);
             let now = machine_instant(self.clock.as_ref());
             match kind {
                 WarmTimerKind::PollPolicy => {
@@ -779,7 +854,11 @@ impl WarmInner {
             return;
         };
         let submission = {
-            let Some(cell_ref) = lock(&self.sessions).get(&session_id).map(Arc::clone) else {
+            let Some(cell_ref) = lock(&self.sessions)
+                .sessions
+                .get(&session_id)
+                .map(Arc::clone)
+            else {
                 return;
             };
             let mut cell = lock(&cell_ref);
@@ -826,7 +905,11 @@ impl WarmInner {
             () = self.shutdown.cancelled() => return,
             submitted = self.submitter.submit_warm_prompt(target, run, input_id.clone(), fence) => submitted,
         };
-        if let Some(cell_ref) = lock(&self.sessions).get(session_id).map(Arc::clone) {
+        if let Some(cell_ref) = lock(&self.sessions)
+            .sessions
+            .get(session_id)
+            .map(Arc::clone)
+        {
             let mut cell = lock(&cell_ref);
             if cell.run == run {
                 if submitted.is_err() && managed {
