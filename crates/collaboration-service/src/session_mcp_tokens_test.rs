@@ -1,0 +1,169 @@
+use std::{fs, sync::Arc};
+
+use collaboration_contracts::{
+    McpTokenAuthOutcome, SessionMcpTokenAuthenticator, SessionTokenAtCreation, SessionTokenIssuance,
+};
+use collaboration_protocol::{
+    EndpointId, EndpointRef, OperationId, SessionId, SessionRef, UuidIdentity,
+};
+
+use super::{PendingMcpTokenGuard, SessionMcpTokenRegistry};
+
+fn test_endpoint() -> EndpointRef {
+    EndpointRef {
+        service_id: UuidIdentity::try_from("01960000-0000-7000-8000-000000000001".to_owned())
+            .expect("valid uuid"),
+        endpoint_id: EndpointId::try_from("claude-local".to_owned()).expect("valid endpoint"),
+    }
+}
+
+fn test_session(id: &str) -> SessionRef {
+    SessionRef {
+        endpoint: test_endpoint(),
+        session_id: SessionId::try_from(id.to_owned()).expect("valid session id"),
+    }
+}
+
+#[test]
+fn pending_token_rejected_before_bind_authenticates_after_bind_and_revokes_cleanly() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let token_dir = dir.path().join("mcp-tokens");
+    let registry =
+        SessionMcpTokenRegistry::with_stdio_token_dir(token_dir.clone()).expect("registry");
+
+    let pending = registry
+        .mint_pending(test_endpoint(), OperationId::generate(), Some(&token_dir))
+        .expect("mint pending");
+    let raw_token = pending.bearer_token().to_owned();
+    assert!(raw_token.starts_with("sb_mcp_"));
+    assert_eq!(raw_token.len(), "sb_mcp_".len() + 64);
+    assert!(!format!("{pending:?}").contains(&raw_token));
+    assert!(!format!("{registry:?}").contains(&raw_token));
+
+    let token_file = pending
+        .stdio_token_file()
+        .expect("stdio token file")
+        .to_path_buf();
+    assert_eq!(fs::read_to_string(&token_file).expect("read"), raw_token);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir_mode = fs::metadata(&token_dir)
+            .expect("dir meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = fs::metadata(&token_file)
+            .expect("file meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+    }
+
+    assert_eq!(
+        registry.authenticate(&raw_token),
+        McpTokenAuthOutcome::Rejected,
+        "pending token must fail closed before binding"
+    );
+
+    let session = test_session("session-alpha");
+    assert!(registry.bind_pending(&pending.handle(), session.clone()));
+    assert_eq!(
+        registry.authenticate(&raw_token),
+        McpTokenAuthOutcome::Authenticated(session.clone())
+    );
+
+    registry.revoke_session(&session);
+    assert_eq!(
+        registry.authenticate(&raw_token),
+        McpTokenAuthOutcome::Rejected
+    );
+    assert!(!token_file.exists(), "revocation must unlink 0600 file");
+}
+
+#[test]
+fn mint_bound_rotates_and_revokes_prior_run_token_and_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let token_dir = dir.path().join("mcp-tokens");
+    let registry =
+        SessionMcpTokenRegistry::with_stdio_token_dir(token_dir.clone()).expect("registry");
+    let session = test_session("session-beta");
+
+    let first = registry
+        .mint_bound(session.clone(), Some(&token_dir))
+        .expect("first bound");
+    let first_token = first.bearer_token().to_owned();
+    let first_file = first.stdio_token_file().expect("first file").to_path_buf();
+    assert!(!format!("{first:?}").contains(&first_token));
+    assert_eq!(
+        registry.authenticate(&first_token),
+        McpTokenAuthOutcome::Authenticated(session.clone())
+    );
+
+    let second = registry
+        .mint_bound(session.clone(), Some(&token_dir))
+        .expect("second bound");
+    let second_token = second.bearer_token().to_owned();
+    let second_file = second
+        .stdio_token_file()
+        .expect("second file")
+        .to_path_buf();
+    assert_ne!(first_token, second_token);
+    assert_eq!(
+        registry.authenticate(&first_token),
+        McpTokenAuthOutcome::Rejected,
+        "prior run token must be revoked on reload"
+    );
+    assert!(!first_file.exists(), "prior token file must be unlinked");
+    assert_eq!(
+        registry.authenticate(&second_token),
+        McpTokenAuthOutcome::Authenticated(session)
+    );
+    assert!(second_file.exists());
+}
+
+#[test]
+fn pending_guard_revokes_on_drop_without_bind_and_startup_sweep_cleans_stale_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let token_dir = dir.path().join("mcp-tokens");
+    fs::create_dir_all(&token_dir).expect("mkdir");
+    let stale = token_dir.join("stale.token");
+    fs::write(&stale, "old-secret").expect("write stale");
+
+    let registry =
+        Arc::new(SessionMcpTokenRegistry::with_stdio_token_dir(token_dir.clone()).expect("boot"));
+    assert!(
+        !stale.exists(),
+        "startup sweep must remove stale token files"
+    );
+
+    let pending = registry
+        .mint_pending(test_endpoint(), OperationId::generate(), Some(&token_dir))
+        .expect("mint pending");
+    let file = pending.stdio_token_file().expect("file").to_path_buf();
+    let guard = PendingMcpTokenGuard::new(Arc::clone(&registry), pending.handle());
+    assert!(file.exists());
+    drop(guard);
+    assert!(!file.exists(), "dropping guard must unlink pending file");
+    assert!(!registry.bind_pending(&pending.handle(), test_session("late-bind")));
+}
+
+#[tokio::test]
+async fn session_token_at_creation_reports_issued_without_rotating_bound_token() {
+    let registry = SessionMcpTokenRegistry::new();
+    let session = test_session("session-gamma");
+    let pending = registry
+        .mint_pending(test_endpoint(), OperationId::generate(), None)
+        .expect("mint pending");
+    let token = pending.bearer_token().to_owned();
+    assert!(registry.bind_pending(&pending.handle(), session.clone()));
+
+    let outcome = registry.request(&session).await;
+    assert_eq!(outcome, SessionTokenIssuance::Issued);
+    assert_eq!(
+        registry.authenticate(&token),
+        McpTokenAuthOutcome::Authenticated(session)
+    );
+}

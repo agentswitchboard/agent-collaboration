@@ -33,6 +33,7 @@ impl CollaborationRuntime {
     pub async fn shutdown(mut self) -> io::Result<()> {
         self.manifest.take();
         self.shutdown.cancel();
+        self.mcp_tokens.revoke_all();
         for cache_warm in std::mem::take(&mut self.provider_cache_warms) {
             cache_warm.shutdown().await;
         }

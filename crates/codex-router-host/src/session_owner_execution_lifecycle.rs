@@ -1,15 +1,18 @@
 //! Open and activate a session through its owner binding.
 
-use super::{OwnerRun, SessionOwnerExecution};
+use super::{ActiveTurnApproval, ApprovalLeaseMoment, OwnerRun, SessionOwnerExecution};
 use crate::session_owner_lifecycle_reports::LifecycleObservationScope;
+#[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
+use crate::session_owner_work_observation::WorkObservationSink;
 use acp_client_runtime::session_owner_task::{OwnerCompletionPort, OwnerTaskError};
 use provider_session_machines::{
     ProviderSettingsCatalog,
     harness_lifecycle::{
         AUTO_PERMISSION_MODE, AcceptedRunSettings, ActivationRefusal, ActivationSetup,
-        CreateAttempt, HarnessSessionId, LifecycleRefusal, LifecycleReply, OpenAttempt,
-        OpenRequest, OpeningFact, OpeningFailure, RestoreSettingRefusal, RestoredOpening,
-        RunRetirement, SessionCreatedSetupFact, SettingAttempt, owner_event_for_restore_setting,
+        ApprovalLeaseRefusalReason, CreateAttempt, ExactTurn, HarnessSessionId, LifecycleRefusal,
+        LifecycleReply, McpSessionAuth, OpenAttempt, OpenRequest, OpeningFact, OpeningFailure,
+        RestoreSettingRefusal, RestoredOpening, RunRetirement, SessionCreatedSetupFact,
+        SettingAttempt, TransportRun, owner_event_for_restore_setting,
         owner_event_for_unsent_restore_setting,
     },
     session_lifecycle_machine::{LoadAttempt, RestoreVia},
@@ -23,6 +26,32 @@ use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 impl SessionOwnerExecution {
+    pub(crate) fn with_mcp_tokens(
+        mut self,
+        mcp_tokens: Option<Arc<collaboration_service::SessionMcpTokenRegistry>>,
+    ) -> Self {
+        self.mcp_tokens = mcp_tokens;
+        self
+    }
+
+    #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
+    pub(crate) fn with_work_observer(
+        mut self,
+        observer: Option<Arc<dyn WorkObservationSink>>,
+    ) -> Self {
+        self.work_observer = observer;
+        self
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn with_preparation_fixture(
+        mut self,
+        fixture: Arc<crate::session_owner_preparation_fixture::PreparationFixture>,
+    ) -> Self {
+        self.preparation_fixture = fixture;
+        self
+    }
+
     pub(super) fn restore(
         &mut self,
         owner: OwnerAddress,
@@ -45,8 +74,26 @@ impl SessionOwnerExecution {
             .storage
             .explicit_working_directory(run.attempt)
             .unwrap_or_else(|| PathBuf::from(String::from(saved.working_directory.clone())));
-        let setup =
+        let mut setup =
             crate::provider_session_setup::restore_setup(&self.work_roots, cwd, &saved.resume);
+        if let Some(registry) = &self.mcp_tokens {
+            match registry.mint_bound(self.target.clone(), registry.stdio_token_dir()) {
+                Ok(bound) => {
+                    let (_, bearer_token, stdio_token_file) = bound.into_parts();
+                    setup.mcp_session_auth =
+                        Some(McpSessionAuth::new(bearer_token.as_str(), stdio_token_file));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "failed to mint per-session Hop 1 MCP token for restore");
+                    return Ok(Some(restore_failed(
+                        run,
+                        RestoreFailure::LocalPrerequisite {
+                            stage: PreparationStage::HostSetup,
+                        },
+                    )));
+                }
+            }
+        }
         let requested_mode = saved.resume.requested_mode;
         let router_auto_requested = requested_mode.as_deref() == Some(AUTO_PERMISSION_MODE);
         let cancel = CancellationToken::new();
@@ -70,6 +117,9 @@ impl SessionOwnerExecution {
             )
             .is_err()
         {
+            if let Some(registry) = &self.mcp_tokens {
+                registry.revoke_session(&self.target);
+            }
             return Ok(Some(restore_failed(run, RestoreFailure::NotEnqueued)));
         }
         self.routes.insert(
@@ -229,6 +279,49 @@ impl SessionOwnerExecution {
             }
         }
         Ok(Some(OwnerEvent::Prepare(preparation)))
+    }
+
+    pub(super) fn install_approval_for(
+        &self,
+        owner: OwnerAddress,
+        input: &provider_session_machines::session_owner::OwnerInput,
+        moment: ApprovalLeaseMoment,
+    ) -> Result<Option<ActiveTurnApproval>, ApprovalLeaseRefusalReason> {
+        let Some(context) = self.calls.take_approval(&input.input) else {
+            return Ok(None);
+        };
+        let approver = context.approver.clone();
+        let turn = ExactTurn {
+            run: TransportRun {
+                incarnation: owner.incarnation,
+                generation: input.generation,
+            },
+            turn: input.turn,
+        };
+        let lease = match moment {
+            ApprovalLeaseMoment::BeforeOffer => self
+                .binding
+                .install_approval_lease_before_offer(turn, context)
+                .map_err(|refusal| refusal.0),
+            ApprovalLeaseMoment::ObservedTurn => self
+                .binding
+                .install_approval_lease_for_observed_turn(turn, context)
+                .map_err(|refusal| refusal.0),
+        }?;
+        Ok(Some(ActiveTurnApproval {
+            turn: input.turn,
+            approver,
+            _lease: lease,
+        }))
+    }
+}
+
+impl Drop for SessionOwnerExecution {
+    fn drop(&mut self) {
+        self.storage.stop_dispatch_waits();
+        for route in self.routes.values() {
+            route.cancel.cancel();
+        }
     }
 }
 

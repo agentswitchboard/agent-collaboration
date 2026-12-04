@@ -199,6 +199,11 @@ impl CollaborationRuntime {
             BoundCollaborationApi::bind(inputs.mcp_bind, proxy_authority).await?;
         let exposure_backend = collaboration_api.local_address();
         let mcp_selectors = collaboration_api.mcp_selectors();
+        let mcp_tokens = std::sync::Arc::new(
+            collaboration_service::SessionMcpTokenRegistry::with_stdio_token_dir(
+                inputs.directory.join("mcp-tokens"),
+            )?,
+        );
         // Every harness gets all three endpoints until a client's configuration narrows it.
         let harness_mcp_servers =
             crate::provider_mcp_servers::HarnessMcpEndpoints::default().servers(&mcp_selectors);
@@ -213,6 +218,7 @@ impl CollaborationRuntime {
                 .parent()
                 .map(codex_native_integration::router_scratch_root),
             Some(inputs.directory.join("hooks")),
+            std::sync::Arc::clone(&mcp_tokens),
             std::sync::Arc::clone(&worker_clock),
         )
         .await?;
@@ -288,62 +294,20 @@ impl CollaborationRuntime {
             &service_id,
         )?;
         let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(32));
-        let application = {
-            let native_control =
-                collaboration_service::collaboration_application::NativeSessionControl::new(
-                    identity.clone(),
-                    endpoint_directory.clone(),
-                    Some(native_backend.clone()),
-                    codex_recorder.clone().map(|recorder| {
-                        recorder as std::sync::Arc<dyn collaboration_runtime::CodexPermissionModes>
-                    }),
-                );
-            let codex_inventory = collaboration_service::CodexSessionInventory::new(
-                identity.clone(),
-                endpoint_directory.clone(),
-                Some(native_backend.clone()),
-            );
-            let provider_inventory = collaboration_service::ProviderSessionInventory::new(
-                identity.clone(),
-                endpoint_directory.clone(),
-                provider_store.clone(),
-                provider_session_hub
-                    .clone()
-                    .map(|hub| hub as std::sync::Arc<dyn collaboration_contracts::SessionEventHub>),
-                Some(claude_code_sessions.clone()),
-                Some(claude_background_jobs.clone()),
-            );
-            let sessions = collaboration_service::collaboration_application::SessionOperations::new(
-                identity.clone(),
-                endpoint_directory.clone(),
-                native_control,
-                codex_inventory,
-                provider_inventory,
-            );
-            let conversations =
-                collaboration_service::collaboration_application::ConversationOperations::new(
-                    identity.clone(),
-                    provider_conversations,
-                    provider_store.clone(),
-                    codex_recorder.clone(),
-                    endpoint_directory.clone(),
-                );
-            let observation =
-                collaboration_service::collaboration_application::ObservationOperations::new(
-                    identity.clone(),
-                    provider_session_hub.clone().map(|hub| {
-                        hub as std::sync::Arc<dyn collaboration_contracts::SessionEventHub>
-                    }),
-                    endpoint_directory.clone(),
-                    worker_clock.clone(),
-                );
-            collaboration_service::CollaborationApplication::new(
-                identity.clone(),
-                conversations,
-                observation,
-                sessions,
-            )
-        };
+        let application = super::application_composition::compose_collaboration_application(
+            super::application_composition::CollaborationApplicationInputs {
+                identity,
+                endpoint_directory: endpoint_directory.clone(),
+                native_backend,
+                codex_recorder: codex_recorder.clone(),
+                provider_conversations,
+                provider_store: provider_store.clone(),
+                provider_session_hub: provider_session_hub.clone(),
+                claude_code_sessions: claude_code_sessions.clone(),
+                claude_background_jobs,
+                clock: worker_clock.clone(),
+            },
+        );
         let collaboration_api =
             collaboration_api.with_service_socket(&inputs.directory.join("control.sock"))?;
         let native = NativeRelayListener::bind(
@@ -507,6 +471,8 @@ impl CollaborationRuntime {
                 service_directory: inputs.directory.clone(),
                 native_definitions,
                 router_executable_check,
+                mcp_token_authenticator: Some(std::sync::Arc::clone(&mcp_tokens)
+                    as std::sync::Arc<dyn collaboration_contracts::SessionMcpTokenAuthenticator>),
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),
             });
@@ -536,6 +502,7 @@ impl CollaborationRuntime {
             #[cfg(feature = "runtime-test-support")]
             provider_test_hub,
             external_provider_supervisor,
+            mcp_tokens,
             provider_cache_warms,
             provider_delivery_route,
             session_delivery_router,

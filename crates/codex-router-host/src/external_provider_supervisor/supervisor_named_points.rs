@@ -99,6 +99,7 @@ impl ExternalProviderSupervisor {
                     cwd,
                     scratch_folder: None,
                     work_roots: Default::default(),
+                    mcp_session_auth: None,
                 },
                 Default::default(),
                 roots,

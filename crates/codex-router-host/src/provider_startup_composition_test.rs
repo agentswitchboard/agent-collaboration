@@ -38,6 +38,7 @@ async fn unavailable_provider_start_uses_host_timestamp() {
         &[],
         None,
         None,
+        Arc::new(collaboration_service::SessionMcpTokenRegistry::new()),
         clock,
     )
     .await
@@ -101,6 +102,7 @@ async fn available_provider_start_and_retirement_use_distinct_host_timestamps() 
         &[],
         None,
         None,
+        Arc::new(collaboration_service::SessionMcpTokenRegistry::new()),
         clock.clone(),
     )
     .await

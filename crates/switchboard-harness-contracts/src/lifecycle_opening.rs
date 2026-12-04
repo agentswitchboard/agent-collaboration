@@ -21,11 +21,58 @@ pub enum OpenAttempt {
     Restore(RunAttempt<LoadAttempt>),
 }
 
+/// Per-session Hop 1 MCP bearer credential attached when opening or restoring a session.
+///
+/// The bearer token is never printed in `Debug` output and is cleared on drop.
+#[derive(Clone, Eq, PartialEq)]
+pub struct McpSessionAuth {
+    bearer_token: String,
+    stdio_token_file: Option<PathBuf>,
+}
+
+impl McpSessionAuth {
+    #[must_use]
+    pub fn new(bearer_token: impl Into<String>, stdio_token_file: Option<PathBuf>) -> Self {
+        Self {
+            bearer_token: bearer_token.into(),
+            stdio_token_file,
+        }
+    }
+
+    #[must_use]
+    pub fn bearer_token(&self) -> &str {
+        self.bearer_token.as_str()
+    }
+
+    #[must_use]
+    pub fn stdio_token_file(&self) -> Option<&std::path::Path> {
+        self.stdio_token_file.as_deref()
+    }
+}
+
+impl Drop for McpSessionAuth {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.bearer_token).into_bytes();
+        bytes.fill(0);
+    }
+}
+
+impl std::fmt::Debug for McpSessionAuth {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("McpSessionAuth")
+            .field("bearer_token", &"[REDACTED]")
+            .field("stdio_token_file", &self.stdio_token_file)
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OpenSetup {
     pub cwd: PathBuf,
     pub work_roots: SessionWorkRoots,
     pub scratch_folder: Option<PathBuf>,
+    pub mcp_session_auth: Option<McpSessionAuth>,
 }
 
 /// Settings requested for the new session. A harness may need these before it can open.

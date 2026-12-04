@@ -176,6 +176,7 @@ pub struct CollaborationRuntime {
     #[cfg(feature = "runtime-test-support")]
     provider_test_hub: Option<std::sync::Weak<switchboard_session_events::ProviderSessionEventHub>>,
     external_provider_supervisor: Option<std::sync::Arc<crate::ExternalProviderSupervisor>>,
+    mcp_tokens: std::sync::Arc<collaboration_service::SessionMcpTokenRegistry>,
     /// Keeps managed provider prompt caches warm (D99); stopped before MessageSystem and supervisor.
     provider_cache_warms: Vec<std::sync::Arc<crate::provider_cache_warm::ProviderCacheWarm>>,
     provider_delivery_route: Option<std::sync::Arc<crate::ProviderAcpDeliveryRoute>>,
@@ -262,6 +263,7 @@ impl CollaborationRuntime {
     }
 }
 
+pub(crate) mod application_composition;
 pub(crate) mod approval_startup;
 #[path = "collaboration_runtime/collaboration_api_serving.rs"]
 mod collaboration_api_serving;

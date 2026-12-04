@@ -1,6 +1,10 @@
 //! Shared collaboration vocabulary and capability ports; no runtime resource ownership.
 mod machine_identity;
 pub use machine_identity::MachineIdentity;
+mod mcp_session_auth;
+pub use mcp_session_auth::{
+    McpAuthenticatedCaller, McpTokenAuthOutcome, SessionMcpTokenAuthenticator,
+};
 mod native_delivery_result;
 mod provider_conversation_backend;
 mod session_command_port;

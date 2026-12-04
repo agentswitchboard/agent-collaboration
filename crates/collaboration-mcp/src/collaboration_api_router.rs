@@ -13,6 +13,9 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
+use collaboration_contracts::{
+    McpAuthenticatedCaller, McpTokenAuthOutcome, SessionMcpTokenAuthenticator,
+};
 use collaboration_protocol::McpEndpoint;
 use collaboration_service::CollaborationApplication;
 use rmcp::{
@@ -52,6 +55,8 @@ pub struct CollaborationApiConfig {
     pub native_definitions: Option<NativeSchemaDefinitions>,
     /// Asked at each MCP initialize whether the running Router's executable was replaced.
     pub router_executable_check: Arc<dyn crate::RouterExecutableCheck>,
+    /// Optional per-session Hop 1 MCP bearer token authenticator.
+    pub mcp_token_authenticator: Option<Arc<dyn SessionMcpTokenAuthenticator>>,
     /// Requests one listener runs at once; requests beyond it are shed as `overloaded`.
     pub concurrent_requests: usize,
     /// Cancelling it cancels every in-flight tool call and stops every listener.
@@ -144,10 +149,15 @@ pub fn collaboration_api_router(
         );
     }
     let admission = Arc::new(Semaphore::new(config.concurrent_requests));
-    let mut router = router.layer(middleware::from_fn_with_state(
-        admission,
-        shed_past_capacity,
-    ));
+    let mut router = router
+        .layer(middleware::from_fn_with_state(
+            admission,
+            shed_past_capacity,
+        ))
+        .layer(middleware::from_fn_with_state(
+            config.mcp_token_authenticator.clone(),
+            authenticate_mcp_caller,
+        ));
     if let Some(authority) = normalization.filter(|authority| authority.https_port().get() == 443) {
         router = router.layer(middleware::from_fn_with_state(
             authority,
@@ -337,6 +347,49 @@ fn overloaded_http_response() -> Response {
     (
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
         OVERLOADED_MESSAGE,
+    )
+        .into_response()
+}
+
+/// Verifies any presented Hop 1 `Authorization: Bearer <token>` header before request
+/// admission or tool dispatch. Unknown, pending-bind, revoked, or non-Bearer headers
+/// fail closed with HTTP `401 Unauthorized`. Absent headers proceed as `Unproven`.
+async fn authenticate_mcp_caller(
+    State(authenticator): State<Option<Arc<dyn SessionMcpTokenAuthenticator>>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let caller = match request.headers().get(axum::http::header::AUTHORIZATION) {
+        None => McpAuthenticatedCaller::Unproven,
+        Some(raw) => {
+            let Ok(header) = raw.to_str() else {
+                return unauthorized_http_response();
+            };
+            let Some(token) = header
+                .strip_prefix("Bearer ")
+                .filter(|token| !token.is_empty() && !token.chars().any(char::is_whitespace))
+            else {
+                return unauthorized_http_response();
+            };
+            match authenticator.as_ref().map(|auth| auth.authenticate(token)) {
+                Some(McpTokenAuthOutcome::Authenticated(session)) => {
+                    McpAuthenticatedCaller::Session(session)
+                }
+                Some(McpTokenAuthOutcome::Rejected) | None => {
+                    return unauthorized_http_response();
+                }
+            }
+        }
+    };
+    request.extensions_mut().insert(caller);
+    next.run(request).await
+}
+
+fn unauthorized_http_response() -> Response {
+    (
+        axum::http::StatusCode::UNAUTHORIZED,
+        [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+        "Unauthorized",
     )
         .into_response()
 }

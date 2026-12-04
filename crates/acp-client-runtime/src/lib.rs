@@ -147,6 +147,7 @@ pub use session_event_sink::{
     EventSinkClosed, GenerationPublication, HarnessCallbackEventSink, HistoryReplayFuture,
     HistoryReplayUnavailable, SessionEventSink,
 };
+pub use switchboard_harness_contracts::McpSessionAuth;
 
 #[cfg(feature = "test-observation")]
 pub const MAX_ACP_FRAME_BYTES: usize = agent_session_client::MAX_ACP_FRAME_BYTES;

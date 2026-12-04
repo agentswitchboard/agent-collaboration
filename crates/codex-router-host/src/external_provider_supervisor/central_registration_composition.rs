@@ -107,15 +107,16 @@ impl ExternalProviderSupervisor {
                 move |target| {
                     let inner = inner.clone();
                     async move {
-                        if let Some(inner) = inner.upgrade()
-                            && let Some(binding) = inner.bindings.get(&target.endpoint)
-                        {
-                            let provider_session_id = String::from(target.session_id.clone());
-                            binding
-                                .connection
-                                .notify_session_closed(&provider_session_id);
-                            binding.owners.retire_approval_binding(&target);
-                            binding.owners.retire_centrally_settled(&target).await;
+                        if let Some(inner) = inner.upgrade() {
+                            inner.revoke_session_mcp_token(&target);
+                            if let Some(binding) = inner.bindings.get(&target.endpoint) {
+                                let provider_session_id = String::from(target.session_id.clone());
+                                binding
+                                    .connection
+                                    .notify_session_closed(&provider_session_id);
+                                binding.owners.retire_approval_binding(&target);
+                                binding.owners.retire_centrally_settled(&target).await;
+                            }
                         }
                     }
                 },

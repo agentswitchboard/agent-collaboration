@@ -38,6 +38,7 @@ use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
 
 mod application_tool_results;
+mod caller_auth;
 mod carrier_tools;
 mod catalog_descriptions;
 mod conversation_operation_tools;
@@ -382,10 +383,18 @@ impl ServerHandler for CollaborationMcpServer {
 
     async fn call_tool(
         &self,
-        request: CallToolRequestParams,
+        mut request: CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
         let caller = context.ct.clone();
+        let authenticated = caller_auth::authenticated_caller(&context);
+        if let Err(refused) = caller_auth::enforce_bound_caller_session_id(
+            self.surface.endpoint,
+            &authenticated,
+            &mut request.arguments,
+        ) {
+            return Ok(CallToolResponse::Complete(*refused));
+        }
         let admission = context
             .extensions
             .get::<http::request::Parts>()

@@ -2,8 +2,9 @@
 //! name, the HTTP URL it is served on, and, for an agent without HTTP MCP, the
 //! stdio command that carries the agent to that same URL (D84).
 
-use agent_client_protocol::schema::v1::{McpServer, McpServerHttp, McpServerStdio};
+use agent_client_protocol::schema::v1::{HttpHeader, McpServer, McpServerHttp, McpServerStdio};
 use std::path::PathBuf;
+use switchboard_harness_contracts::McpSessionAuth;
 
 /// A Router MCP server handed to every session the provider opens.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -57,17 +58,34 @@ impl McpHttpServer {
         self
     }
 
-    fn http(&self) -> McpServer {
-        McpServer::Http(McpServerHttp::new(self.name.clone(), self.url.clone()))
+    fn http_with_auth(&self, auth: Option<&McpSessionAuth>) -> McpServer {
+        let mut server = McpServerHttp::new(self.name.clone(), self.url.clone());
+        if let Some(auth) = auth {
+            server = server.headers(vec![HttpHeader::new(
+                "Authorization",
+                format!("Bearer {}", auth.bearer_token()),
+            )]);
+        }
+        McpServer::Http(server)
     }
 
-    fn stdio(&self, patterns: crate::McpToolSchemaPatterns) -> Option<McpServer> {
+    fn stdio_with_auth(
+        &self,
+        patterns: crate::McpToolSchemaPatterns,
+        auth: Option<&McpSessionAuth>,
+    ) -> Option<McpServer> {
         let bridge = self.stdio_bridge.as_ref()?;
         let mut arguments = bridge.arguments.clone();
         if patterns == crate::McpToolSchemaPatterns::Re2 {
             arguments.push("--re2-schema-patterns".to_owned());
         }
         arguments.extend(["--url".to_owned(), self.url.clone()]);
+        if let Some(token_file) = auth.and_then(McpSessionAuth::stdio_token_file) {
+            arguments.extend([
+                "--bearer-token-file".to_owned(),
+                token_file.to_string_lossy().into_owned(),
+            ]);
+        }
         Some(McpServer::Stdio(
             McpServerStdio::new(self.name.clone(), bridge.executable.clone()).args(arguments),
         ))
@@ -82,6 +100,7 @@ pub(crate) struct RouterMcpServers(Vec<McpHttpServer>);
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InjectedMcpServers {
     /// Each server's request form.
+    #[cfg(test)]
     pub(crate) servers: Vec<McpServer>,
     /// The Router's own tools on the servers carried, and nothing else.
     pub(crate) router_tools: Vec<RouterMcpTool>,
@@ -92,23 +111,47 @@ impl RouterMcpServers {
         Self(servers)
     }
 
+    /// Per-session MCP server list carrying optional Hop 1 bearer proof:
+    /// HTTP `Authorization: Bearer` headers for HTTP MCP agents, or
+    /// `--bearer-token-file <0600-path>` for stdio-bridged agents.
+    pub(crate) fn for_session(
+        &self,
+        supports_mcp_http: bool,
+        patterns: crate::McpToolSchemaPatterns,
+        auth: Option<&McpSessionAuth>,
+    ) -> Vec<McpServer> {
+        self.0
+            .iter()
+            .filter_map(|server| {
+                if supports_mcp_http {
+                    Some(server.http_with_auth(auth))
+                } else {
+                    server.stdio_with_auth(patterns, auth)
+                }
+            })
+            .collect()
+    }
+
     /// Over HTTP when the agent advertises HTTP MCP; otherwise over stdio
     /// for each server that has a bridge, its tool schemas in the agent's
     /// `patterns` dialect; otherwise none.
     pub(crate) fn for_agent(
-        self,
+        &self,
         supports_mcp_http: bool,
         patterns: crate::McpToolSchemaPatterns,
     ) -> InjectedMcpServers {
         let mut injected = InjectedMcpServers::default();
         for server in &self.0 {
             let form = if supports_mcp_http {
-                Some(server.http())
+                Some(server.http_with_auth(None))
             } else {
-                server.stdio(patterns)
+                server.stdio_with_auth(patterns, None)
             };
             if let Some(form) = form {
+                #[cfg(test)]
                 injected.servers.push(form);
+                #[cfg(not(test))]
+                let _ = form;
                 injected
                     .router_tools
                     .extend(server.tool_names.iter().map(|tool| RouterMcpTool {

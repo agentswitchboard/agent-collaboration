@@ -399,14 +399,17 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     });
                     let opened = match admission {
                         Ok((admission, capabilities)) => {
-                            let injected_mcp = configured_mcp_servers.for_agent(admission.supports_mcp_http, connection_behavior.mcp_tool_schema_patterns());
+                            let mcp_tool_schema_patterns = connection_behavior.mcp_tool_schema_patterns();
+                            let injected_mcp = configured_mcp_servers.for_agent(admission.supports_mcp_http, mcp_tool_schema_patterns);
                             let _already_set = injected_mcp_names.set(injected_mcp.router_tools.clone());
                             let reasoning = super::provider_model_discovery::read_connection_models(
                                 &connection, connection_behavior.as_ref(), clock.as_ref(), initialize_deadline, &task_shutdown,
                             ).await;
                             let configuration = crate::owner_session_open::OwnerOpenConfiguration {
                                 behavior: connection_behavior,
-                                mcp_servers: injected_mcp.servers,
+                                mcp_servers: configured_mcp_servers,
+                                supports_mcp_http: admission.supports_mcp_http,
+                                mcp_tool_schema_patterns,
                                 capabilities: capabilities.clone(), reasoning,
                                 auth_status: open_auth_status,
                                 #[cfg(any(test, feature = "test-observation"))]

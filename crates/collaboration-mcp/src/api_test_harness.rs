@@ -54,6 +54,7 @@ pub(crate) fn api_config(
         router_executable_check: std::sync::Arc::new(crate::FixedRouterExecutableRelation(
             RouterExecutableRelation::Match,
         )),
+        mcp_token_authenticator: None,
         concurrent_requests: DEFAULT_CONCURRENT_REQUESTS,
         shutdown: CancellationToken::new(),
     }

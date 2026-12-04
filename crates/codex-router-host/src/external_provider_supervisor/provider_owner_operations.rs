@@ -386,6 +386,7 @@ pub(super) async fn close(
     let evidence = crate::session_close_evidence::classify_close(outcome);
     let result = match outcome {
         CloseOutcome::Confirmed | CloseOutcome::RouterOnly => {
+            supervisor.revoke_session_mcp_token(&target);
             Ok(ConversationOperationSettlement::Closed {
                 target: target.clone(),
                 router_closed: outcome == CloseOutcome::RouterOnly,
