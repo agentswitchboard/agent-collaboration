@@ -22,6 +22,35 @@ impl ObjectStorage {
         self.fail_registered_session_reply
             .store(true, std::sync::atomic::Ordering::Release);
     }
+
+    pub(crate) async fn list_registered_sessions_for_test(
+        &self,
+        organization: &OrganizationId,
+        now_unix_millis: i64,
+    ) -> Result<Vec<workspace_ids::CentralSessionId>, central_storage::StoreFailure> {
+        let org = organization.clone();
+        let _order = self.lock_batch_order().await;
+        let outcome = self
+            .opened()
+            .await?
+            .run_transaction(async |connection| {
+                let mut loan = OrganizationLoan::verify(NativeTransaction(connection), &org)
+                    .await
+                    .map_err(|_| central_storage::StoreFailure::Unavailable)?;
+                let sessions = central_link_call_composition::list_organization_sessions_for_test(
+                    &mut loan,
+                    &org,
+                    now_unix_millis,
+                )
+                .await?;
+                Ok(ControlFlow::Continue(sessions))
+            })
+            .await?;
+        match outcome {
+            ControlFlow::Continue(sessions) => Ok(sessions),
+            ControlFlow::Break(()) => Err(central_storage::StoreFailure::Unavailable),
+        }
+    }
 }
 
 impl OrganizationSessionTransactions for NativeSessionTransactions {

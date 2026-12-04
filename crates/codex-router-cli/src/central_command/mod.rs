@@ -1,5 +1,6 @@
 mod approvals;
 mod arguments;
+mod bots;
 mod collaborations;
 mod machines;
 mod person_connection;
@@ -11,6 +12,7 @@ mod workspace_directory;
 
 pub use approvals::ApprovalExit;
 pub(crate) use arguments::CentralCommand;
+pub use bots::BotExit;
 use collaboration_central_tokio::TokioWorkspaceServer;
 pub use collaborations::CollaborationExit;
 pub use machines::MachineAllowanceExit;
@@ -66,6 +68,8 @@ pub enum CentralCommandError {
     MachineAllowanceOutcome(MachineAllowanceExit),
     #[error("{0}")]
     CollaborationOutcome(CollaborationExit),
+    #[error("{0}")]
+    BotOutcome(BotExit),
 }
 
 impl CentralCommandError {
@@ -150,6 +154,15 @@ pub(crate) async fn run_central_command(
             let status = collaborations::run(command, &mut client, clock.as_ref(), stdout).await?;
             if status != CollaborationExit::Done {
                 return Err(CentralCommandError::CollaborationOutcome(status));
+            }
+        }
+        CentralCommand::Bot(command) => {
+            let target = command.fleet().resolve_target()?;
+            let clock = Arc::new(router_clock::SystemRuntimeClock::new());
+            let mut client = person_connection::build_person_client(&target, clock.clone()).await?;
+            let status = bots::run(command, &mut client, clock.as_ref(), stdout).await?;
+            if status != BotExit::Done {
+                return Err(CentralCommandError::BotOutcome(status));
             }
         }
         CentralCommand::Serve(arguments) => {

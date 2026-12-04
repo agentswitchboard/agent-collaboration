@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE switchboard_bot_internal_sessions\nSET session_state = ?1,\n    ended_at = ?2,\n    updated_at = ?3\nWHERE bot_session_id = ?4 AND bot_id = ?5 AND session_state = ?6\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "00535226e233bf44a1dd4f3a9a750a74930697eedbba3ec8181ea1511f7aa79e"
+}

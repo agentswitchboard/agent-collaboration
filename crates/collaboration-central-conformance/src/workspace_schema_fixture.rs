@@ -8,6 +8,7 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "actor_identities",
     "actor_machine_sessions",
     "actor_persons",
+    "actor_switchboard_bots",
     "admin_used_requests",
     "approval_applying_time",
     "approval_erased_requests",
@@ -37,6 +38,8 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "signin_change_records",
     "signin_organization_identity",
     "signin_person_authorization_floors",
+    "switchboard_bot_approval_requests",
+    "switchboard_bot_internal_sessions",
     "workspace_collaborations",
     "workspace_shared_threads",
 ];

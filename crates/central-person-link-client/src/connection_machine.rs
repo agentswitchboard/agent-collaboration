@@ -10,8 +10,9 @@ use central_link_protocol::{
         ListOrganizationWorkspacesRpc, ListPersonApprovals, ListPersonApprovalsRpc,
         OrganizationMachinePage, OrganizationWorkspacePage, ReadPersonApproval,
         ReadPersonApprovalRpc, SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
-        SetMachineWorkspaceAllowanceRpc, WorkspaceCollaborationOperation,
-        WorkspaceCollaborationResult, WorkspaceCollaborationRpc,
+        SetMachineWorkspaceAllowanceRpc, SwitchboardBotOperation, SwitchboardBotResult,
+        SwitchboardBotRpc, WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
+        WorkspaceCollaborationRpc,
     },
 };
 use fleet_identity_protocol::OrganizationId;
@@ -34,6 +35,7 @@ pub(crate) enum PersonCall {
     ListMachines(ListOrganizationMachines),
     SetMachineWorkspaceAllowance(SetMachineWorkspaceAllowance),
     WorkspaceCollaboration(WorkspaceCollaborationOperation),
+    SwitchboardBot(SwitchboardBotOperation),
 }
 
 #[derive(Debug)]
@@ -46,6 +48,7 @@ pub(crate) enum PersonReply {
     Machines(OrganizationMachinePage),
     MachineAllowance(SetMachineWorkspaceAllowanceResult),
     WorkspaceCollaboration(Box<WorkspaceCollaborationResult>),
+    SwitchboardBot(Box<SwitchboardBotResult>),
 }
 
 impl PersonCall {
@@ -71,6 +74,7 @@ impl PersonCall {
             Self::WorkspaceCollaboration(body) => {
                 WorkspaceCollaborationRpc::request(Envelope { target, body })
             }
+            Self::SwitchboardBot(body) => SwitchboardBotRpc::request(Envelope { target, body }),
         }
     }
 
@@ -112,6 +116,8 @@ impl PersonCall {
                 take_organization_reply::<WorkspaceCollaborationRpc>(target, reply)
                     .map(PersonReply::WorkspaceCollaboration)
             }
+            Self::SwitchboardBot(_) => take_organization_reply::<SwitchboardBotRpc>(target, reply)
+                .map(PersonReply::SwitchboardBot),
         }
     }
 }
