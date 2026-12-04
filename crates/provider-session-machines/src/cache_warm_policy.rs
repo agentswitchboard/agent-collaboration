@@ -150,6 +150,9 @@ pub struct CacheWarmPolicyCell {
     phase: ManagedWarmPhase,
     policy: ResolvedWarmPolicy,
     last_turn_ended_at: Option<MonotonicInstant>,
+    /// Warm prompt input IDs whose admission outcome is still pending. Retained across
+    /// policy refreshes so an already-admitted warm prompt never gets reclassified as real work.
+    pending_warm_inputs: Vec<InputId>,
     epoch: u64,
     in_flight_resolve: bool,
     pending_refresh: bool,
@@ -158,13 +161,26 @@ pub struct CacheWarmPolicyCell {
 impl CacheWarmPolicyCell {
     #[must_use]
     pub const fn new(fallback: Option<PolicyWarmCadence>) -> Self {
+        Self::with_initial_policy(fallback, ResolvedWarmPolicy::Unresolved)
+    }
+
+    #[must_use]
+    pub const fn new_stale(fallback: Option<PolicyWarmCadence>) -> Self {
+        Self::with_initial_policy(fallback, ResolvedWarmPolicy::Stale)
+    }
+
+    const fn with_initial_policy(
+        fallback: Option<PolicyWarmCadence>,
+        policy: ResolvedWarmPolicy,
+    ) -> Self {
         Self {
             fallback,
             phase: ManagedWarmPhase::Cold {
                 last_real_end: None,
             },
-            policy: ResolvedWarmPolicy::Unresolved,
+            policy,
             last_turn_ended_at: None,
+            pending_warm_inputs: Vec::new(),
             epoch: 0,
             in_flight_resolve: false,
             pending_refresh: false,
@@ -187,11 +203,20 @@ impl CacheWarmPolicyCell {
     }
 
     pub fn reset(&mut self) {
+        self.reset_with_policy(ResolvedWarmPolicy::Unresolved);
+    }
+
+    pub fn reset_stale(&mut self) {
+        self.reset_with_policy(ResolvedWarmPolicy::Stale);
+    }
+
+    fn reset_with_policy(&mut self, policy: ResolvedWarmPolicy) {
         self.phase = ManagedWarmPhase::Cold {
             last_real_end: None,
         };
-        self.policy = ResolvedWarmPolicy::Unresolved;
+        self.policy = policy;
         self.last_turn_ended_at = None;
+        self.pending_warm_inputs.clear();
         self.epoch = self.epoch.wrapping_add(1);
         self.in_flight_resolve = false;
         self.pending_refresh = false;
@@ -203,17 +228,25 @@ impl CacheWarmPolicyCell {
         self.in_flight_resolve = false;
         self.pending_refresh = false;
         let last_real_end = self.last_real_end();
-        let warm = match (&self.phase, &input) {
-            (ManagedWarmPhase::Warming { input: warm, .. }, Some(started)) if warm == started => {
-                Some(warm.clone())
+        let warm = match input {
+            Some(started) => {
+                let matched_pending = if let Some(pos) = self
+                    .pending_warm_inputs
+                    .iter()
+                    .position(|pending| pending == &started)
+                {
+                    let _ = self.pending_warm_inputs.swap_remove(pos);
+                    true
+                } else {
+                    false
+                };
+                let matched_warming = matches!(
+                    &self.phase,
+                    ManagedWarmPhase::Warming { input: warm, .. } if warm == &started
+                );
+                (matched_pending || matched_warming).then_some(started)
             }
-            (
-                ManagedWarmPhase::Cold { .. }
-                | ManagedWarmPhase::Busy { .. }
-                | ManagedWarmPhase::Armed { .. }
-                | ManagedWarmPhase::Warming { .. },
-                _,
-            ) => None,
+            None => None,
         };
         let real = warm.is_none();
         self.phase = ManagedWarmPhase::Busy {
@@ -415,6 +448,7 @@ impl CacheWarmPolicyCell {
                 epoch: self.epoch,
             };
         }
+        self.pending_warm_inputs.push(input.clone());
         self.phase = ManagedWarmPhase::Warming {
             input: input.clone(),
             last_real_end,
@@ -449,8 +483,14 @@ impl CacheWarmPolicyCell {
         self.schedule_from_policy(now, ended_at, last_real_end, enable_remote_poll)
     }
 
+    /// Clears a warm prompt input ID once its submission is confirmed refused or fenced.
+    pub fn forget_pending_warm_input(&mut self, input: &InputId) {
+        self.pending_warm_inputs.retain(|pending| pending != input);
+    }
+
     /// Warm prompt submission was refused or fenced; returns to `Cold` without retry.
-    pub fn warm_refused(&mut self) {
+    pub fn warm_refused(&mut self, input: &InputId) {
+        self.forget_pending_warm_input(input);
         if let ManagedWarmPhase::Warming { last_real_end, .. } = self.phase {
             self.phase = ManagedWarmPhase::Cold {
                 last_real_end: Some(last_real_end),

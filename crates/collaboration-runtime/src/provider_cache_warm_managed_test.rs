@@ -142,6 +142,37 @@ async fn central_override_disables_claude_and_survives_subsequent_outage() {
 }
 
 #[tokio::test]
+async fn disable_acknowledged_before_first_session_turn_suppresses_compiled_fallback() {
+    // A disable commits BEFORE any warm cell exists for the session (no turn has started yet).
+    // Central then disconnects before the session's first turn ends -> new cell must start
+    // `Stale` and NEVER warm on the compiled 55m Claude fallback!
+    let resolver = ScriptedPolicyResolver::new(None);
+    let mut harness = managed_harness(
+        WarmHarness::Claude,
+        Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+        resolver,
+    );
+
+    harness.warm.notify_policy_changed(&WarmChangeNotice {
+        scope: WarmChangeScope::Session("019f0000-0000-7000-8000-00000000f002".to_owned()),
+        harness: WarmHarness::Claude,
+    });
+
+    harness.real_turn("brand-new-claude-session", "turn-1");
+    harness.settle().await;
+
+    for _ in 0..12 {
+        harness.advance(Duration::from_secs(5 * 60)).await;
+    }
+    assert!(
+        harness.next_sent().is_none(),
+        "disable acknowledged before first session cell exists must suppress compiled 55m fallback"
+    );
+    assert_eq!(harness.attempts(), 0);
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
 async fn acknowledged_disable_suppresses_warming_even_if_central_disconnects_before_refresh() {
     let resolver = ScriptedPolicyResolver::new(Some(Some(cadence(4, 2))));
     resolver.register_scope("session-claude", scope("central-a", "mac-1"));
@@ -557,11 +588,14 @@ async fn cancelled_timer_drops_out_before_consuming_a_lookup_permit() {
     let permit2 = warm.inner.resolve_permits.acquire().await.expect("p2");
     let calls_before = lock(&resolver.calls).len();
 
-    // Timer wakes and waits on permits; then a real turn cancels the timer before permits free!
+    // Deterministically observe that the timer reached permit acquisition BEFORE cancelling!
+    let waiting_for_permit = warm.inner.permit_wait_entered.notified();
+    tokio::pin!(waiting_for_permit);
+    waiting_for_permit.as_mut().enable();
     clock.advance(Duration::from_secs(4 * 60)).expect("advance");
-    for _ in 0..8 {
-        tokio::task::yield_now().await;
-    }
+    waiting_for_permit.await;
+    tokio::task::yield_now().await;
+
     warm.observe_live_event(
         "session-a",
         run,

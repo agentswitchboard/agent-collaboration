@@ -152,10 +152,15 @@ struct WarmInner {
     managed_fallback: Option<PolicyWarmCadence>,
     policy_resolver: OnceLock<Arc<dyn WarmPolicyResolver>>,
     resolve_permits: Arc<Semaphore>,
+    #[cfg(test)]
+    permit_wait_entered: tokio::sync::Notify,
     clock: Arc<dyn RuntimeClock>,
     submitter: Arc<dyn WarmPromptSubmitter>,
     shutdown: CancellationToken,
     stopped: AtomicBool,
+    /// Set whenever a local mutation for this harness commits (or drops mid-flight),
+    /// ensuring cells created afterwards start `Stale` instead of using compiled defaults.
+    default_policy_invalidated: AtomicBool,
     sessions: StdMutex<HashMap<String, Arc<StdMutex<SessionWarmCell>>>>,
     tasks: StdMutex<Vec<JoinHandle<()>>>,
 }
@@ -172,13 +177,18 @@ struct SessionWarmCell {
 }
 
 impl SessionWarmCell {
-    fn new(run: WarmRun, fallback: Option<PolicyWarmCadence>) -> Self {
+    fn new(run: WarmRun, fallback: Option<PolicyWarmCadence>, initial_stale: bool) -> Self {
+        let managed = if initial_stale {
+            CacheWarmPolicyCell::new_stale(fallback)
+        } else {
+            CacheWarmPolicyCell::new(fallback)
+        };
         Self {
             run,
             standalone: CacheWarm::Cold {
                 last_real_end: None,
             },
-            managed: CacheWarmPolicyCell::new(fallback),
+            managed,
             scope: None,
             timer: None,
             resolve_cancel: None,
@@ -223,7 +233,7 @@ impl SessionWarmCell {
         }
     }
 
-    fn reset(&mut self, run: WarmRun) {
+    fn reset(&mut self, run: WarmRun, initial_stale: bool) {
         self.disarm();
         self.cancel_resolve();
         self.cancel_submit_fence();
@@ -232,7 +242,11 @@ impl SessionWarmCell {
         self.standalone = CacheWarm::Cold {
             last_real_end: None,
         };
-        self.managed.reset();
+        if initial_stale {
+            self.managed.reset_stale();
+        } else {
+            self.managed.reset();
+        }
     }
 }
 
@@ -296,10 +310,13 @@ impl ProviderCacheWarmRuntime {
                 managed_fallback,
                 policy_resolver: OnceLock::new(),
                 resolve_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_POLICY_RESOLVES)),
+                #[cfg(test)]
+                permit_wait_entered: tokio::sync::Notify::new(),
                 clock,
                 submitter,
                 shutdown: CancellationToken::new(),
                 stopped: AtomicBool::new(false),
+                default_policy_invalidated: AtomicBool::new(false),
                 sessions: StdMutex::new(HashMap::new()),
                 tasks: StdMutex::new(Vec::new()),
             }),
@@ -321,6 +338,11 @@ impl ProviderCacheWarmRuntime {
         {
             return;
         }
+        // Mark harness-wide default policy invalidated so sessions whose first turn arrives
+        // after this notice start `Stale` instead of falling back to compiled defaults.
+        inner
+            .default_policy_invalidated
+            .store(true, Ordering::SeqCst);
         let entries: Vec<(String, Arc<StdMutex<SessionWarmCell>>)> = lock(&inner.sessions)
             .iter()
             .map(|(id, cell)| (id.clone(), Arc::clone(cell)))
@@ -460,16 +482,18 @@ impl ProviderCacheWarmRuntime {
 
 impl WarmInner {
     fn cell(&self, session_id: &str, run: WarmRun) -> Arc<StdMutex<SessionWarmCell>> {
+        let initial_stale = self.default_policy_invalidated.load(Ordering::SeqCst);
         let mut sessions = lock(&self.sessions);
         let cell = sessions.entry(session_id.to_owned()).or_insert_with(|| {
             Arc::new(StdMutex::new(SessionWarmCell::new(
                 run,
                 self.managed_fallback,
+                initial_stale,
             )))
         });
         let mut current = lock(cell);
         if current.run != run {
-            current.reset(run);
+            current.reset(run, initial_stale);
         }
         Arc::clone(cell)
     }
@@ -509,6 +533,8 @@ impl WarmInner {
         }
         let resolver = self.policy_resolver.get()?;
         let session_id_value = SessionId::try_from(session_id.to_owned()).ok()?;
+        #[cfg(test)]
+        self.permit_wait_entered.notify_waiters();
         let _permit = tokio::select! {
             biased;
             () = self.shutdown.cancelled() => return None,
@@ -798,26 +824,30 @@ impl WarmInner {
         let submitted = tokio::select! {
             biased;
             () = self.shutdown.cancelled() => return,
-            submitted = self.submitter.submit_warm_prompt(target, run, input_id, fence) => submitted,
+            submitted = self.submitter.submit_warm_prompt(target, run, input_id.clone(), fence) => submitted,
         };
         if let Some(cell_ref) = lock(&self.sessions).get(session_id).map(Arc::clone) {
             let mut cell = lock(&cell_ref);
-            if cell.run == run
-                && cell
+            if cell.run == run {
+                if submitted.is_err() && managed {
+                    cell.managed.forget_pending_warm_input(&input_id);
+                }
+                if cell
                     .active_submission
                     .as_ref()
                     .is_some_and(|(active_id, _)| *active_id == attempt_id)
-            {
-                cell.active_submission = None;
-                if submitted.is_err() {
-                    if managed {
-                        cell.managed.warm_refused();
-                    } else {
-                        let _ = self.apply_standalone(
-                            &mut cell,
-                            session_id,
-                            CacheWarmEvent::WarmRefused,
-                        );
+                {
+                    cell.active_submission = None;
+                    if submitted.is_err() {
+                        if managed {
+                            cell.managed.warm_refused(&input_id);
+                        } else {
+                            let _ = self.apply_standalone(
+                                &mut cell,
+                                session_id,
+                                CacheWarmEvent::WarmRefused,
+                            );
+                        }
                     }
                 }
             }

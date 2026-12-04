@@ -278,6 +278,36 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         .save_provider_registration(&target, &attachment, &binding, record.updated_at_ms)
         .await
         .unwrap();
+
+    // Also persist a second local record pointing at the SAME Central session + harness
+    // but with a DIFFERENT workspace ID so we independently prove workspace mismatch rejection.
+    let wrong_ws_target = SessionRef {
+        endpoint: endpoint.clone(),
+        session_id: "wrong-workspace-local".to_owned().try_into().unwrap(),
+    };
+    let wrong_ws_attachment = ProviderRegistrationAttachment {
+        workspace_id: "019f0000-0000-7000-8000-00000000d9ff".parse().unwrap(),
+        ..attachment.clone()
+    };
+    let wrong_ws_record = ProviderSessionRecord {
+        target: wrong_ws_target.clone(),
+        created_by: wrong_ws_target.clone().into(),
+        approver: wrong_ws_target.clone().into(),
+        ..record.clone()
+    };
+    store
+        .record_provider_launch(&wrong_ws_record, &wrong_ws_attachment, &launch)
+        .await
+        .unwrap();
+    store
+        .save_provider_registration(
+            &wrong_ws_target,
+            &wrong_ws_attachment,
+            &binding,
+            wrong_ws_record.updated_at_ms,
+        )
+        .await
+        .unwrap();
     let expected_enrollment = attachment.enrollment_id.clone();
     store.restrict_registered_reads(move |_, row_attachment| {
         row_attachment.enrollment_id == expected_enrollment
@@ -344,13 +374,20 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     );
 
     // 2. Registered Claude session resolves compiled 55m/8h default from Central (plus scope),
-    //    and rejects a mismatched harness query (Cursor != Claude).
+    //    and independently rejects BOTH mismatched harness AND mismatched workspace!
     assert_eq!(
         real_resolver
             .resolve_policy(target.clone(), WarmHarness::Cursor)
             .await,
         None,
         "resolver must reject a reply whose harness conflicts with the observer's harness"
+    );
+    assert_eq!(
+        real_resolver
+            .resolve_policy(wrong_ws_target, WarmHarness::Claude)
+            .await,
+        None,
+        "resolver must reject a reply whose workspace conflicts with local registration"
     );
     let resolved_default = real_resolver
         .resolve_policy(target.clone(), WarmHarness::Claude)
@@ -481,18 +518,42 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     assert!(rx.try_recv().is_err());
     assert_eq!(submitter.attempts.load(Ordering::SeqCst), 1);
 
-    // 5b. Dropping an in-flight write future (simulating MCP client disconnect mid-write)
-    //     still fires the local invalidation hook via WriteInvalidationGuard::drop!
+    // 5b. Re-enable at 4m/2h, verify the warm cell arms at 4m, then send a Disabled write
+    //     whose caller future is DROPPED after the frame crosses the link and commits on Central
+    //     (simulating MCP client disconnect before reading the reply). Prove Central committed
+    //     Disabled, WriteInvalidationGuard::drop fired into the REAL warm cell, and the warm
+    //     cell refreshed to Disabled (5m PollPolicy) with zero warm prompt submitted!
+    coordinator
+        .run(
+            &caller,
+            KeepWarmRequest::Set {
+                scope: KeepWarmScopeInput::Session {
+                    id: central_session_id.clone(),
+                },
+                harness: HarnessKind::Claude,
+                policy: KeepWarmPolicyWire::Enabled {
+                    every_minutes: 4,
+                    for_hours: 2,
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(resolved_rx.recv().await.unwrap(), Some(Some(cadence(4, 2))));
     {
         let drop_hits = Arc::new(AtomicUsize::new(0));
         let drop_hits_hook = Arc::clone(&drop_hits);
+        let warm_for_drop = Arc::downgrade(&warm);
         let dropping_coordinator = KeepWarmCoordinator::new(
             mac.system.central_calls(),
             Arc::clone(&proof_provider),
             clock.clone(),
         )
-        .with_change_hook(Arc::new(move |_| {
+        .with_change_hook(Arc::new(move |notice| {
             drop_hits_hook.fetch_add(1, Ordering::SeqCst);
+            if let Some(warm) = warm_for_drop.upgrade() {
+                warm.notify_policy_changed(notice);
+            }
         }));
         let mut fut = dropping_coordinator.run(
             &caller,
@@ -504,18 +565,38 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
                 policy: KeepWarmPolicyWire::Disabled {},
             },
         );
-        // Poll once to advance past proof lookup into the Central call, then drop immediately!
+        // Poll once to dispatch the write frame across the real link, do NOT poll again so
+        // the caller never consumes the reply, wait until Central commits Disabled, then drop!
         let _ = futures_util::future::poll_fn(|cx| {
             let _ = fut.as_mut().poll(cx);
             std::task::Poll::Ready(())
         })
         .await;
+        loop {
+            if real_resolver
+                .resolve_policy(target.clone(), WarmHarness::Claude)
+                .await
+                .is_some_and(|resolved| resolved.cadence.is_none())
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
         drop(fut);
         assert_eq!(
             drop_hits.load(Ordering::SeqCst),
             1,
-            "dropping an in-flight keep-warm write future must still fire local invalidation"
+            "dropping a committed in-flight keep-warm write future must fire local invalidation"
         );
+        // Real warm cell observes the drop-guard invalidation and refreshes to Disabled!
+        assert_eq!(resolved_rx.recv().await.unwrap(), Some(None));
+        let poll_after_drop = clock
+            .monotonic_now()
+            .checked_add(REMOTE_POLICY_POLL_INTERVAL)
+            .unwrap();
+        clock.not_due_check_now(poll_after_drop).await;
+        assert!(rx.try_recv().is_err());
+        assert_eq!(submitter.attempts.load(Ordering::SeqCst), 1);
     }
 
     // 6. Shutdown and verify ZERO reference-cycle retention on `store`!

@@ -223,3 +223,56 @@ fn mutation_during_busy_turn_invalidates_cached_enabled_policy_before_turn_ends(
         }
     ));
 }
+
+#[test]
+fn admitted_warm_prompt_after_refresh_does_not_extend_keep_warm_window() {
+    let mut cell = CacheWarmPolicyCell::new(Some(cadence(55, 8)));
+    cell.turn_started(Some(InputId::new("real-1").expect("id")));
+    let epoch1 = cell.turn_ended(instant(0)).expect("epoch");
+    let _ = cell.apply_resolved_policy(epoch1, instant(0), Some(Some(cadence(55, 8))), true);
+
+    // At 7h55m, a warm prompt is submitted and admitted by the session owner.
+    let warm_input = InputId::new("warm-admitted").expect("id");
+    let fire = cell.evaluate_fire_timer(
+        epoch1,
+        instant(7 * 3600 + 55 * 60),
+        Some(Some(cadence(55, 8))),
+        warm_input.clone(),
+        true,
+    );
+    assert!(matches!(fire, WarmFireDecision::SubmitWarm { .. }));
+
+    // Before TurnStarted is published, a policy refresh moves Warming -> Cold.
+    let refresh = cell.request_policy_refresh();
+    assert!(refresh.cancel_submit_fence);
+    assert!(matches!(cell.phase(), ManagedWarmPhase::Cold { .. }));
+
+    // The already-admitted warm prompt starts and finishes past the 8h window!
+    // It must STILL be classified as warm (`real == false`) so it never extends `last_real_end`.
+    cell.turn_started(Some(warm_input));
+    let epoch2 = cell.turn_ended(instant(8 * 3600 + 60)).expect("epoch");
+    let (decision, _) = cell.apply_resolved_policy(
+        epoch2,
+        instant(8 * 3600 + 60),
+        Some(Some(cadence(55, 8))),
+        true,
+    );
+    assert!(
+        !matches!(
+            decision,
+            WarmScheduleDecision::Arm {
+                kind: WarmTimerKind::FireWarm,
+                ..
+            }
+        ),
+        "already-admitted warm prompt after refresh must not extend keep-warm window past 8h"
+    );
+    assert_eq!(
+        cell.phase(),
+        &ManagedWarmPhase::Armed {
+            last_real_end: instant(0),
+            deadline: instant(8 * 3600 + 60 + 5 * 60),
+            kind: WarmTimerKind::PollPolicy,
+        }
+    );
+}
