@@ -110,6 +110,13 @@ pub(super) async fn handle_incoming_permission_request<P: AcpRequestPayloads>(
     crate::provider_transport_diagnostics::record_callback_entered(
         crate::provider_transport_diagnostics::ProviderFrameKind::Permission,
     );
+    if responder.cancellation().is_cancelled() {
+        dispatch_state
+            .callback_claims
+            .retire_or_suppress_withdrawn(responder.id());
+        drop(responder);
+        return Ok(());
+    }
     if !permission_callbacks.allows_session_permission(
         request.session_id.0.as_ref(),
         request.tool_call.tool_call_id.0.as_ref(),
