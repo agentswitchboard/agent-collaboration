@@ -144,7 +144,7 @@ async fn session_snapshot(
     approval: &Raise,
 ) -> Result<Vec<Vec<SqlValue>>> {
     let result = fixture.read(Statement {
-        sql: "SELECT s.session_state,s.settled_at,s.updated_at,a.record_state,a.ending_json,a.delivery_state,a.updated_at,(SELECT COUNT(*) FROM engine_due_entries d WHERE d.work_kind='approval_request' AND d.subject_key=a.approval_row_id) AS pending_due FROM actor_machine_sessions s,approval_requests a WHERE s.central_session_id=? AND a.request_id=?",
+        sql: "SELECT s.session_state,s.settled_at,s.updated_at,a.record_state,a.ending_json,a.delivery_state,a.updated_at,(SELECT COUNT(*) FROM engine_due_entries d WHERE d.work_kind='approval_request' AND d.subject_key=a.approval_row_id) AS pending_due FROM actor_machine_sessions s,approval_lifecycle_requests a WHERE s.central_session_id=? AND a.request_id=?",
         args: vec![text(session), text(approval.request_id().as_str())],
     }).await?;
     if result.rows.len() != 1 {
@@ -158,7 +158,7 @@ async fn enrollment_snapshot(
     setup: &ParentSetup,
 ) -> Result<Vec<Vec<SqlValue>>> {
     let rows = fixture.read(Statement {
-        sql: "SELECT m.state,m.end_reason,m.updated_at,r.retired_at,r.updated_at,a.record_state,a.ending_json,a.delivery_state,a.updated_at,(SELECT COUNT(*) FROM signin_change_records) AS signin_changes,(SELECT COUNT(*) FROM engine_due_entries d WHERE d.work_kind='approval_request' AND d.subject_key=a.approval_row_id) AS pending_due FROM login_machine_approvals m,approval_router_runs r,approval_requests a WHERE m.approval_id=? AND r.router_run_id=? AND a.request_id=?",
+        sql: "SELECT m.state,m.end_reason,m.updated_at,r.retired_at,r.updated_at,a.record_state,a.ending_json,a.delivery_state,a.updated_at,(SELECT COUNT(*) FROM signin_change_records) AS signin_changes,(SELECT COUNT(*) FROM engine_due_entries d WHERE d.work_kind='approval_request' AND d.subject_key=a.approval_row_id) AS pending_due FROM login_machine_approvals m,approval_router_runs r,approval_lifecycle_requests a WHERE m.approval_id=? AND r.router_run_id=? AND a.request_id=?",
         args: vec![
             text(setup.target.enrollment_id.as_str()),
             text(setup.target.router_run.as_str()),
