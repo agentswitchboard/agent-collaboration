@@ -511,6 +511,8 @@ mod engine_evidence;
 
 mod machine_link;
 
+mod switchboard_bot;
+mod switchboard_bot_checkpoints;
 mod workspace_collaboration;
 mod workspace_collaboration_checkpoints;
 mod workspace_collaboration_discovery;

@@ -23,6 +23,8 @@ pub mod parent_approval_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod s4a_wake_rpc_scenarios;
 #[cfg(feature = "session-link-test-support")]
+pub mod s4b_schedule_rpc_scenarios;
+#[cfg(feature = "session-link-test-support")]
 pub mod session_actor_history_scenario;
 #[cfg(feature = "session-link-test-support")]
 pub mod session_admission_scenarios;

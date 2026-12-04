@@ -1,8 +1,8 @@
 use super::central_migrator;
 
 /// A non-test-support build returns `migrations/central` unchanged, so that
-/// directory holds exactly 0001–0022 and reserved 0025 on the DEL-03 draft.
-/// The integration of 0023 and 0024 must fill this gap before merge.
+/// directory must hold exactly 0001–0025. test-support appends only the probe
+/// fixture after it, so no probe migration can ship.
 #[test]
 fn production_history_matches_the_approved_catalog_and_test_support_appends_the_probe() {
     let production = sqlx::migrate!("migrations/central")
@@ -14,9 +14,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        vec![
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 25
-        ],
+        (1..=25).collect::<Vec<_>>(),
         "{production:?}"
     );
     assert!(
@@ -46,7 +44,9 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production[21].1,
         "workspace collaborations and shared threads"
     );
-    assert_eq!(production[22].1, "drop legacy actor identities");
+    assert_eq!(production[22].1, "s4b schedules and runs");
+    assert_eq!(production[23].1, "actor switchboard bots");
+    assert_eq!(production[24].1, "drop legacy actor identities");
     assert!(
         production
             .iter()

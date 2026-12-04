@@ -242,6 +242,22 @@ impl TokioWorkspaceHost {
         self
     }
 
+    /// Invoke `SessionService::list_sessions` (`SessionList`) on an organization's owning SQLite
+    /// transaction to prove Switchboard bot internal sessions never appear in machine session lists.
+    #[cfg(feature = "test-support")]
+    pub async fn list_registered_sessions_for_test(
+        &self,
+        organization: &OrganizationId,
+    ) -> Result<Vec<workspace_ids::CentralSessionId>, StoreFailure> {
+        let runtime = self.central(organization).await?;
+        let now_ms = runtime_primitives::Clock::now(self.clock.as_ref()).unix_millis();
+        runtime
+            .runtime()
+            .statement_host()
+            .list_registered_sessions_for_test(organization, now_ms)
+            .await
+    }
+
     pub async fn central(
         &self,
         organization: &OrganizationId,
@@ -290,6 +306,14 @@ impl TokioWorkspaceHost {
                 Arc::new(move |machine| registry.is_connected(&organization, machine))
             },
         )));
+        let central = central.with_s4b_schedule_transactions(Arc::new(
+            crate::object_storage::s4b_schedules::NativeScheduleTransactions {
+                storage: storage.clone(),
+                registry: self.push_registry.clone(),
+                organization: organization.clone(),
+                clock: self.clock.clone(),
+            },
+        ));
         let ending_transport = Arc::new(workspace_approval_delivery::NativeApprovalDelivery::new(
             self.push_registry.clone(),
             self.clock.clone(),

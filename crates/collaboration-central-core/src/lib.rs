@@ -43,6 +43,9 @@ mod machine_login_test_control;
 pub use machine_connection_admission::{
     MachineLinkAdmission, MachineLinkRequestAuthority, RenewalTermination, project_renewal_refusal,
 };
+mod switchboard_bot_boundary;
+mod switchboard_bot_requests;
+mod switchboard_bot_store;
 mod workspace_caller;
 pub use fleet_workspace_access::ActorIdentityPlan;
 pub use workspace_caller::PersonActorPlanFuture;
@@ -89,7 +92,16 @@ pub use s4a_wake_composition::{
     S4aWakeTransactions, apply_receipt_with_wakes,
 };
 mod s4a_wake_session_calls;
+mod s4b_schedule_composition;
+#[cfg(feature = "test-support")]
+pub use s4b_schedule_composition::S4bScheduleCommand;
+pub use s4b_schedule_composition::{
+    FailedScheduleStart, RejectedS4bDue, S4bDueApplied, S4bDueKind, S4bDueRollback, S4bDueWork,
+    S4bScheduleTransactions,
+};
+mod s4b_schedule_session_calls;
 pub use s4a_wake_session_calls::{apply_session_wake_command, observe_session_first_fire};
+pub use s4b_schedule_session_calls::{apply_schedule_run_report, apply_session_schedule_command};
 mod workspace_drain;
 pub use workspace_drain::DrainResult;
 mod central_organization_identity;

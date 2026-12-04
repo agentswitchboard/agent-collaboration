@@ -159,6 +159,7 @@ fn a_run_view_decodes_only_when_its_fields_agree_with_its_state() {
         run_view("timedOut", &[started.clone(), ended.clone()]),
         run_view("failed", &[started.clone(), ended.clone(), failure.clone()]),
         run_view("missed", &[ended.clone(), missed.clone()]),
+        run_view("startUnconfirmed", std::slice::from_ref(&ended)),
     ];
     for wire in consistent {
         let view: ScheduleRunSummaryView = serde_json::from_value(wire.clone()).unwrap();
@@ -389,6 +390,7 @@ fn run_state_word(state: ScheduleRunStateKind) -> &'static str {
         ScheduleRunStateKind::TimedOut => "timedOut",
         ScheduleRunStateKind::Failed => "failed",
         ScheduleRunStateKind::Missed => "missed",
+        ScheduleRunStateKind::StartUnconfirmed => "startUnconfirmed",
     }
 }
 
@@ -439,6 +441,7 @@ fn every_closed_word_matches_the_schedules_page() {
         ScheduleRunStateKind::TimedOut,
         ScheduleRunStateKind::Failed,
         ScheduleRunStateKind::Missed,
+        ScheduleRunStateKind::StartUnconfirmed,
     ] {
         words(serde_json::to_value(state).unwrap(), run_state_word(state));
     }

@@ -31,7 +31,8 @@ use fleet_rpc::{IndependentReplyRpc, Rpc};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use workspace_ids::{RequestId, WorkspaceId};
-use workspace_model::{Description, ResourceName};
+use workspace_model::Description;
+pub use workspace_model::{PostText, ResourceName};
 
 pub const PERSON_WORKSPACE_PAGE_LIMIT: u16 = 100;
 
@@ -327,6 +328,12 @@ impl Rpc for DecidePersonApprovalRpc {
     type Reply = approval_request_protocol::ApprovalDecideReply;
 }
 
+pub use workspace_model::switchboard_bot_wire::{
+    ApprovalOriginKind, BotApprovalProvenanceView, BotApprovalState, BotHarnessSubmission,
+    BotInternalSessionState, BotInternalSessionView, SwitchboardBotAnswer,
+    SwitchboardBotHarnessKind, SwitchboardBotOperation, SwitchboardBotRefusal,
+    SwitchboardBotResult, SwitchboardBotState, SwitchboardBotView,
+};
 pub use workspace_model::workspace_collaboration_wire::{
     CollaborationPageLimit, SharedThreadCursor, SharedThreadInvitationView,
     WorkspaceCollaborationAnswer, WorkspaceCollaborationOperation, WorkspaceCollaborationRefusal,
@@ -341,6 +348,16 @@ impl Rpc for WorkspaceCollaborationRpc {
     type Target = OrganizationId;
     type Request = WorkspaceCollaborationOperation;
     type Reply = Box<WorkspaceCollaborationResult>;
+}
+
+pub struct SwitchboardBotRpc;
+
+impl IndependentReplyRpc for SwitchboardBotRpc {}
+
+impl Rpc for SwitchboardBotRpc {
+    type Target = OrganizationId;
+    type Request = SwitchboardBotOperation;
+    type Reply = Box<SwitchboardBotResult>;
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]

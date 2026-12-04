@@ -136,13 +136,17 @@ where
         let result = match OperationIdentity::of(caller, &operation)? {
             None => self.read(caller, &operation).await?,
             Some(identity) => {
-                let recorded = self
-                    .repository
-                    .receipt(&identity.operation_id)
-                    .await?
-                    .map(StoredReceipt::decode)
-                    .transpose()?;
-                match decide_receipt(&identity, recorded.as_ref()) {
+                let stored = self.repository.receipt(&identity.operation_id).await?;
+                let decision = match stored {
+                    Some(receipt) if receipt.operation_kind.starts_with("s4b_schedule_") => {
+                        ReceiptDecision::Conflict
+                    }
+                    other => {
+                        let recorded = other.map(StoredReceipt::decode).transpose()?;
+                        decide_receipt(&identity, recorded.as_ref())
+                    }
+                };
+                match decision {
                     // The receipt matched by identity; its answer must still answer this
                     // very request (its wake, its delivery), or the record is damaged.
                     ReceiptDecision::Replay(result) => {
@@ -381,6 +385,7 @@ where
             .repository
             .receipt(operation_id)
             .await?
+            .filter(|receipt| !receipt.operation_kind.starts_with("s4b_schedule_"))
             .map(StoredReceipt::decode)
             .transpose()?
         else {

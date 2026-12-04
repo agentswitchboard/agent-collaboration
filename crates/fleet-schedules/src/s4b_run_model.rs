@@ -127,6 +127,18 @@ pub fn retry_takeup_deadline(due_at: EngineTime) -> Option<EngineTime> {
     retry_window_end(due_at)?.checked_add_signed(RETRY_TAKEUP_GRACE)
 }
 
+/// A committed start waits one minute for an outcome before recovering that same try.
+pub const STARTING_RECOVERY_TIMEOUT: chrono::TimeDelta = chrono::TimeDelta::seconds(60);
+
+/// Recover inside the take-up window and wake once just past it to record a miss.
+pub(crate) fn starting_recovery_due(run: &ScheduleRunRecord) -> Option<EngineTime> {
+    let closes = retry_takeup_deadline(run.due_at)?
+        .checked_add_signed(chrono::TimeDelta::milliseconds(1))?;
+    run.updated_at
+        .checked_add_signed(STARTING_RECOVERY_TIMEOUT)
+        .map(|next| next.min(closes))
+}
+
 /// Which of the three retries the five-minute `mark` is for a run due at `due_at`: its
 /// distance from the run's mark in five-minute steps. `None` when the mark is off the grid, at
 /// or before the run's mark, or later than `due_at + 15 minutes`.
@@ -206,7 +218,9 @@ pub enum ScheduleRunState {
     /// Recorded at its mark; not yet sent.
     Due {},
     /// The start was sent to the Mac for this try.
-    Starting { attempt: StartAttempt },
+    Starting {
+        attempt: StartAttempt,
+    },
     /// The last try could not start; the next one is at `next_retry_at`.
     Retrying {
         retries_used: StartAttempt,
@@ -232,6 +246,9 @@ pub enum ScheduleRunState {
         finished_at: EngineTime,
         reason: RunFailureSummary,
     },
+    StartUnconfirmed {
+        expired_at: EngineTime,
+    },
     Missed {
         missed_at: EngineTime,
         reason: MissedReason,
@@ -250,6 +267,7 @@ impl ScheduleRunState {
                 Some(*finished_at)
             }
             Self::TimedOut { timed_out_at, .. } => Some(*timed_out_at),
+            Self::StartUnconfirmed { expired_at } => Some(*expired_at),
             Self::Missed { missed_at, .. } => Some(*missed_at),
         }
     }
@@ -390,6 +408,11 @@ impl ScheduleRunRecord {
                     && started_at
                         .checked_add_signed(timeout)
                         .is_some_and(|timeout_at| *timed_out_at >= timeout_at)
+            }
+            ScheduleRunState::StartUnconfirmed { expired_at } => {
+                supported_time(*expired_at)
+                    && *expired_at <= self.updated_at
+                    && retry_takeup_deadline(self.due_at).is_some_and(|closes| *expired_at > closes)
             }
             ScheduleRunState::Missed { missed_at, .. } => *missed_at >= self.due_at,
         };

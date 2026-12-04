@@ -7,12 +7,14 @@ use crate::{
     parent_session_dispatch::{
         ParentApprovalCall, ParentApprovalOperation, dispatch_parent_approval,
     },
+    schedule_dispatch::{ScheduleLinkCall, dispatch_schedule_call},
     wake_dispatch::{WakeLinkCall, check_wake_target, dispatch_wake_call},
 };
 use central_engine_model::{Context, EngineTime};
 use central_link_protocol::{
     CentralCall, CentralLinkRpc, LinkCallRefusal, TypedCallResult,
     approval_rpc::{RaiseApprovalRpc, RegisterRunRpc, StopApprovalRpc},
+    schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
     session_lifecycle_rpc::{
         ENDED_SESSIONS_PAGE_BYTES, EndedSessionsSinceRpc, RegisterFleetSessionRpc,
     },
@@ -334,10 +336,12 @@ where
     ) -> Pin<Box<dyn Future<Output = Result<CentralCallWork, StoreFailure>> + Send + 'call>> {
         Box::pin(async move {
             match request {
-                CentralCall::WorkspaceCollaboration(_) => Ok(TypedCallResult::Refused {
-                    reason: LinkCallRefusal::NotPermitted,
+                CentralCall::WorkspaceCollaboration(_) | CentralCall::SwitchboardBot(_) => {
+                    Ok(TypedCallResult::Refused {
+                        reason: LinkCallRefusal::NotPermitted,
+                    }
+                    .into())
                 }
-                .into()),
                 CentralCall::ListOrganizationWorkspaces(_)
                 | CentralCall::CreateOrganizationWorkspace(_)
                 | CentralCall::LookupOrganizationWorkspace(_)
@@ -409,6 +413,24 @@ where
                     .map(CentralCallWork::from),
                 CentralCall::EndFleetSession(request) => {
                     self.approval_delivery().end_session(machine, request).await
+                }
+                CentralCall::ScheduleCommand(request) => {
+                    let call = check_wake_target::<ScheduleCommandRpc>(machine, request);
+                    dispatch_schedule_call(
+                        &self.approvals,
+                        machine,
+                        call.map(ScheduleLinkCall::Command),
+                    )
+                    .await
+                }
+                CentralCall::ReportScheduleRunOutcome(request) => {
+                    let call = check_wake_target::<ReportScheduleRunOutcomeRpc>(machine, request);
+                    dispatch_schedule_call(
+                        &self.approvals,
+                        machine,
+                        call.map(ScheduleLinkCall::Report),
+                    )
+                    .await
                 }
                 CentralCall::WakeCommand(request) => {
                     let call = check_wake_target::<WakeCommandRpc>(machine, request);

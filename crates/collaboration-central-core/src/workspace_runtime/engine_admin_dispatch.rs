@@ -18,6 +18,8 @@ const ENGINE_KINDS: &[(&str, EngineKindName)] = &[
     ("direct_message", EngineKindName::DirectMessage),
     ("system_message_expiry", EngineKindName::SystemMessageExpiry),
     ("notice_window", EngineKindName::NoticeWindow),
+    ("s4b_schedule", EngineKindName::S4bSchedule),
+    ("s4b_schedule_run", EngineKindName::S4bScheduleRun),
     (
         "legacy_workspace_drains",
         EngineKindName::LegacyWorkspaceDrains,
@@ -67,6 +69,8 @@ pub(crate) async fn finish_registered_discard<H: CentralStore, S: WorkspaceStore
         EngineKindName::DirectMessage
         | EngineKindName::SystemMessageExpiry
         | EngineKindName::LegacyWorkspaceDrains
+        | EngineKindName::S4bSchedule
+        | EngineKindName::S4bScheduleRun
         | EngineKindName::EngineSource => {
             Ok(DiscardOutcome::Refused(AttemptRefusal::DiscardUnsupported))
         }

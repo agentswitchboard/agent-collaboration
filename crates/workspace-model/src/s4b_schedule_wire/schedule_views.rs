@@ -178,6 +178,8 @@ pub enum ScheduleRunStateKind {
     /// The timeout passed with no end reported. The session was not stopped.
     TimedOut,
     Failed,
+    /// The Mac may have received the offer, but its start was never confirmed.
+    StartUnconfirmed,
     Missed,
 }
 
@@ -266,6 +268,7 @@ fn fields_for(state: ScheduleRunStateKind) -> [bool; 4] {
         }
         ScheduleRunStateKind::Failed => [true, true, false, true],
         ScheduleRunStateKind::Missed => [false, true, true, false],
+        ScheduleRunStateKind::StartUnconfirmed => [false, true, false, false],
     }
 }
 
@@ -297,7 +300,8 @@ impl TryFrom<ScheduleRunSummaryParts> for ScheduleRunSummaryView {
             | ScheduleRunStateKind::Finished
             | ScheduleRunStateKind::TimedOut
             | ScheduleRunStateKind::Failed
-            | ScheduleRunStateKind::Missed => true,
+            | ScheduleRunStateKind::Missed
+            | ScheduleRunStateKind::StartUnconfirmed => true,
         };
         if !retries_agree {
             return mismatch("retryCount");

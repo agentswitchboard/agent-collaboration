@@ -17,7 +17,12 @@ fn timer_job_reachability_rejects_forbidden_edges_through_an_allowed_leaf() {
     for kind in [DependencyKind::Normal, DependencyKind::Build] {
         let target = "fleet-wakes";
         let indirect = graph(&[
-            (FLEET_SCHEDULES, "agent-automation", DependencyKind::Normal),
+            (FLEET_SCHEDULES, "workspace-model", DependencyKind::Normal),
+            (
+                "workspace-model",
+                "agent-automation",
+                DependencyKind::Normal,
+            ),
             ("agent-automation", target, kind),
         ]);
         let failure = check_boundaries(&indirect)
@@ -33,7 +38,12 @@ fn timer_job_reachability_rejects_forbidden_edges_through_an_allowed_leaf() {
 fn schedules_rejects_a_transitive_host_dependency() {
     let outcomes = [DependencyKind::Normal, DependencyKind::Build].map(|kind| {
         let indirect = graph(&[
-            (FLEET_SCHEDULES, "agent-automation", DependencyKind::Normal),
+            (FLEET_SCHEDULES, "workspace-model", DependencyKind::Normal),
+            (
+                "workspace-model",
+                "agent-automation",
+                DependencyKind::Normal,
+            ),
             ("agent-automation", "codex-router-host", kind),
         ]);
         check_boundaries(&indirect).map_err(|failure| failure.to_string())
@@ -311,6 +321,10 @@ fn schedules_rejects_transitive_dependencies_on_services() {
         "codex-router-debug-hosts",
         "codex-router-tailnet-verification-host",
     ] {
-        assert_transitive_rejection("fleet-schedules", &["agent-automation"], service);
+        assert_transitive_rejection(
+            "fleet-schedules",
+            &["workspace-model", "agent-automation"],
+            service,
+        );
     }
 }

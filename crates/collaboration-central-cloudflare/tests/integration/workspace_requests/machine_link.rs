@@ -23,6 +23,7 @@ mod request_authority;
 mod request_status;
 mod revocation;
 mod session_calls;
+mod switchboard_bot;
 mod typed_calls;
 mod wake_delivery;
 mod witness_assertions;

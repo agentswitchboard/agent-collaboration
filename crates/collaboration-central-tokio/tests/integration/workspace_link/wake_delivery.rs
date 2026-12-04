@@ -13,6 +13,8 @@ use std::cell::{Cell, RefCell};
 
 #[path = "s4a_wake_rpc.rs"]
 mod s4a_wake_rpc;
+#[path = "s4b_schedule_rpc.rs"]
+mod s4b_schedule_rpc;
 
 async fn wake_fixture() -> Result<NativeApprovalFixture> {
     Ok(NativeApprovalFixture {

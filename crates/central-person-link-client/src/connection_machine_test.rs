@@ -9,9 +9,9 @@ use central_link_protocol::{
         CreateOrganizationWorkspaceResult, CreateOrganizationWorkspaceRpc, MachineAllowanceState,
         OrganizationMachinePage, OrganizationMachineStateFilter, OrganizationWorkspacePage,
         PersonMachinePageLimit, PersonWorkspacePageLimit, SetMachineWorkspaceAllowanceRefusal,
-        SetMachineWorkspaceAllowanceResult, WorkspaceCollaborationOperation,
-        WorkspaceCollaborationResult, WorkspaceCollaborationRpc, WorkspaceCreateDescription,
-        WorkspaceCreateName,
+        SetMachineWorkspaceAllowanceResult, SwitchboardBotOperation, SwitchboardBotResult,
+        SwitchboardBotRpc, WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
+        WorkspaceCollaborationRpc, WorkspaceCreateDescription, WorkspaceCreateName,
     },
 };
 use hegel::generators as gs;
@@ -43,7 +43,7 @@ fn correlation(serial: u16) -> CorrelationId {
         .unwrap()
 }
 
-fn person_calls() -> [PersonCall; 8] {
+fn person_calls() -> [PersonCall; 9] {
     let request_id: ApprovalRequestId = "019f0000-0000-7000-8000-00000000c813".parse().unwrap();
     [
         PersonCall::ListWorkspaces(ListOrganizationWorkspaces {
@@ -88,6 +88,12 @@ fn person_calls() -> [PersonCall; 8] {
             state: None,
             limit: Default::default(),
             after_collaboration_id: None,
+        }),
+        PersonCall::SwitchboardBot(SwitchboardBotOperation::ListBots {
+            workspace_id: None,
+            state: None,
+            limit: Default::default(),
+            after_bot_id: None,
         }),
     ]
 }
@@ -147,6 +153,10 @@ fn reply(call: &PersonCall, serial: u16, target: OrganizationId) -> Event {
         PersonCall::WorkspaceCollaboration(_) => WorkspaceCollaborationRpc::reply(Envelope {
             target,
             body: Box::new(WorkspaceCollaborationResult::Conflict {}),
+        }),
+        PersonCall::SwitchboardBot(_) => SwitchboardBotRpc::reply(Envelope {
+            target,
+            body: Box::new(SwitchboardBotResult::Conflict {}),
         }),
     };
     Event::Reply {
@@ -302,6 +312,7 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         machine_list,
         machine_allowance,
         workspace_collaboration,
+        switchboard_bot,
     ] = person_calls();
     let state = State::Connected(Some(CallAttempt {
         call: person_call(decide),
@@ -316,6 +327,7 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         machine_list,
         machine_allowance,
         workspace_collaboration,
+        switchboard_bot,
     ] {
         let (next, effects) = Machine::transition(&state, reply(&call, 1, organization())).unwrap();
 

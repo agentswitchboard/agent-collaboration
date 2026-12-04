@@ -349,6 +349,21 @@ async fn shipping_host_refuses_wake_for_unknown_legacy_provisional_and_ended_cal
             .expect("served wake_send result on coordination"),
         WakeToolResult::Refused(WakeToolRefusal::NoCentralLink),
     );
+    {
+        use switchboard_coordination_ports::schedule_tools::{
+            ScheduleListArguments, ScheduleToolRefusal, ScheduleToolResult,
+        };
+        let schedule: ScheduleListArguments =
+            serde_json::from_value(json!({"callerSessionId":"wake-startup-proof"}))
+                .expect("typed schedule request");
+        assert_eq!(
+            client
+                .schedule_list(schedule)
+                .await
+                .expect("served schedule result on coordination"),
+            ScheduleToolResult::Refused(ScheduleToolRefusal::NoCentralLink),
+        );
+    }
     wake_caller_refusal::assert_no_wake_proof_or_command(
         &runtime, &central, &session, input, clock,
     )

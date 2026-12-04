@@ -72,6 +72,8 @@ pub enum DueListKind {
     S4aWakes,
     /// S4a wake deliveries whose single retry is due.
     S4aWakeDeliveries,
+    S4bSchedules,
+    S4bScheduleRuns,
     #[cfg(feature = "test-support")]
     Probes,
 }
@@ -87,6 +89,8 @@ impl DueListKind {
             Self::NoticeWindows => "notice_window",
             Self::S4aWakes => "s4a_wake",
             Self::S4aWakeDeliveries => "s4a_wake_delivery",
+            Self::S4bSchedules => "s4b_schedule",
+            Self::S4bScheduleRuns => "s4b_schedule_run",
             #[cfg(feature = "test-support")]
             Self::Probes => "engine_probe",
         }

@@ -177,9 +177,15 @@ fn due(
         return Err(TransitionError::Stale);
     }
     // CO3: nothing fires after the end. That covers an occurrence after it, and an occurrence
-    // before it that is only handled after it, when Central was down across the end. The end
-    // itself is inclusive. The schedule finishes instead, with no run.
-    if !schedule.ends_at.allows(occurrence) || !schedule.ends_at.allows(now) {
+    // before it handled too late after downtime. The final mark can still be taken up
+    // within the Engine's usual grace period.
+    let missed_end = match schedule.ends_at {
+        crate::ScheduleEnd::None {} => false,
+        crate::ScheduleEnd::At { at } => {
+            now.signed_duration_since(at) > crate::s4b_run_model::RETRY_TAKEUP_GRACE
+        }
+    };
+    if !schedule.ends_at.allows(occurrence) || missed_end {
         let mut next = finished(schedule);
         next.evaluated_through_at = Some(occurrence.max(now));
         return Ok((next, vec![ScheduleEffect::ClearSchedule]));

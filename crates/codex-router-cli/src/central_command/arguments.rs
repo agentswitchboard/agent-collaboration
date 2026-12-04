@@ -22,6 +22,7 @@ pub(crate) enum CentralCommand {
     Machine(MachineAllowanceArguments),
     Approvals(ApprovalCommand),
     Collaboration(super::collaborations::CollaborationCommand),
+    Bot(super::bots::BotCommand),
     Help(String),
 }
 impl CentralCommand {
@@ -40,6 +41,7 @@ impl CentralCommand {
                 CentralAction::Collaboration { action } => {
                     Self::Collaboration(action.into_command())
                 }
+                CentralAction::Bot { action } => Self::Bot(action.into_command()),
             }),
             Err(error)
                 if matches!(
@@ -88,6 +90,11 @@ enum CentralAction {
     Collaboration {
         #[command(subcommand)]
         action: super::collaborations::CollaborationAction,
+    },
+    /// Manage first-class Switchboard bots, internal bot sessions, and bot approvals.
+    Bot {
+        #[command(subcommand)]
+        action: super::bots::BotAction,
     },
 }
 #[derive(Args, Clone, Debug, Eq, PartialEq)]

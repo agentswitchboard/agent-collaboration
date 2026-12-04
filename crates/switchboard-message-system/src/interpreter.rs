@@ -16,17 +16,13 @@ use switchboard_machine_enrollment::{
     MachineId, SignInDeployment,
 };
 use switchboard_machine_enrollment_store::{EnrollmentWorkerExit, MachineEnrollmentStore};
-use switchboard_message_custody::{
-    custody_task::CustodyEventSink, handover_notice::ManagedNoticePort,
-    recipient_sessions::RecipientSessionDirectory, session_proof::RequestSessionProofProvider,
-    wake_handover::WakeDeliveryPort,
-};
+use switchboard_message_custody::recipient_sessions::RecipientSessionDirectory;
 use tokio::sync::{mpsc, watch};
 
 use crate::{
     ActiveEnrollment, Effect, EnrollmentId, EnrollmentPair, Event, Fault, Front, FrontRefusal,
-    Generation, MessageSystemObservation, Metadata, ReadId, State, StopBudgets, StopTarget,
-    Supervisor, UnitPiece,
+    Generation, MessageSystemEvents, MessageSystemObservation, Metadata, ReadId, State,
+    StopBudgets, StopTarget, Supervisor, UnitPiece,
 };
 use crate::{
     central_work_port::{CentralWorkPort, WorkCallContext, WorkLinkEnrollment},
@@ -52,66 +48,6 @@ impl MessageRoots {
     #[must_use]
     pub fn secrets_root(&self) -> &std::path::Path {
         &self.secrets
-    }
-}
-
-type ManagedNoticeForMachine = dyn Fn(&MachineId) -> Arc<dyn ManagedNoticePort> + Send + Sync;
-type WakeDeliveryForMachine = dyn Fn(&MachineId) -> Arc<dyn WakeDeliveryPort> + Send + Sync;
-
-/// The Host supplies operator events and a managed notice port factory.
-pub struct MessageSystemEvents {
-    custody: Arc<dyn CustodyEventSink>,
-    notice_for_machine: Option<Box<ManagedNoticeForMachine>>,
-    wake_delivery: Option<Box<WakeDeliveryForMachine>>,
-    session_proofs: Option<Arc<dyn RequestSessionProofProvider>>,
-    #[cfg(all(feature = "test-support", debug_assertions))]
-    pub(crate) status_publication_hold: Option<crate::status::StatusPublicationHold>,
-}
-
-impl MessageSystemEvents {
-    #[must_use]
-    pub fn new(custody: Arc<dyn CustodyEventSink>) -> Self {
-        Self {
-            custody,
-            notice_for_machine: None,
-            wake_delivery: None,
-            session_proofs: None,
-            #[cfg(all(feature = "test-support", debug_assertions))]
-            status_publication_hold: None,
-        }
-    }
-
-    #[must_use]
-    pub fn with_request_session_proofs(
-        mut self,
-        provider: Arc<dyn RequestSessionProofProvider>,
-    ) -> Self {
-        self.session_proofs = Some(provider);
-        self
-    }
-
-    #[must_use]
-    pub fn with_managed_notice(
-        mut self,
-        notice_for_machine: impl Fn(&MachineId) -> Arc<dyn ManagedNoticePort> + Send + Sync + 'static,
-    ) -> Self {
-        self.notice_for_machine = Some(Box::new(notice_for_machine));
-        self
-    }
-
-    /// Install the Host's delivery port on each generation of the message unit.
-    #[must_use]
-    pub fn with_wake_delivery_port(self, port: Arc<dyn WakeDeliveryPort>) -> Self {
-        self.with_wake_delivery(move |_| port.clone())
-    }
-
-    #[must_use]
-    pub fn with_wake_delivery(
-        mut self,
-        wake_for_machine: impl Fn(&MachineId) -> Arc<dyn WakeDeliveryPort> + Send + Sync + 'static,
-    ) -> Self {
-        self.wake_delivery = Some(Box::new(wake_for_machine));
-        self
     }
 }
 
@@ -527,6 +463,20 @@ impl Interpreter {
                 .wake_delivery
                 .as_ref()
                 .map(|build| build(&opened.machine_id)),
+            schedule_executor: self
+                .inputs
+                .events
+                .schedule_executor
+                .clone()
+                .map(|executor| {
+                    (
+                        executor,
+                        CentralWorkPort::new(
+                            self.work_context.subscribe(),
+                            self.link_publication.subscribe(),
+                        ),
+                    )
+                }),
             link_status: self.link_publication.clone(),
         })
     }

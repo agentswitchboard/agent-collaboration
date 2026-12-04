@@ -5,7 +5,7 @@ use collaboration_service::collaboration_application::message_operations::{
 };
 use collaboration_service::collaboration_application::{
     link_tool_operations::LinkToolOperations, message_operations::MessageOperations,
-    wake_operations::WakeOperations,
+    schedule_operations::ScheduleOperations, wake_operations::WakeOperations,
 };
 use router_clock::RuntimeClock;
 use switchboard_coordination_ports::message_tools::{
@@ -20,6 +20,9 @@ use switchboard_message_custody::{
 };
 use switchboard_message_system::wake_tool_port::WakeCoordinator;
 use switchboard_message_system::{MessageFront, MessageRoots, MessageSystem, MessageSystemEvents};
+use switchboard_message_system::{
+    schedule_run_port::ScheduleRunExecutionPort, schedule_tool_port::ScheduleCoordinator,
+};
 
 pub(super) struct HostMessageInventory {
     pub(super) codex_home: PathBuf,
@@ -29,9 +32,22 @@ pub(super) struct HostMessageInventory {
     pub(super) machine_label: collaboration_protocol::MachineLabel,
     pub(super) provider_store:
         Option<Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>>,
+    pub(super) schedule_executor: Option<Arc<dyn ScheduleRunExecutionPort>>,
     pub(super) provider_supervisor: Option<Arc<crate::ExternalProviderSupervisor>>,
     pub(super) claude_code_sessions: Arc<claude_code_peer_messaging::ClaudeCodeSessionRegistry>,
     pub(super) antigravity_conversations_directory: Option<PathBuf>,
+}
+
+pub(super) fn provider_schedule_executor(
+    supervisor: Option<&Arc<crate::ExternalProviderSupervisor>>,
+    route: Option<&Arc<crate::ProviderAcpDeliveryRoute>>,
+    hub: Option<&Arc<switchboard_session_events::ProviderSessionEventHub>>,
+) -> Option<Arc<dyn ScheduleRunExecutionPort>> {
+    Some(crate::provider_schedule_delivery::schedule_execution_port(
+        supervisor?.clone(),
+        route?.ownership_check(),
+        hub?.clone(),
+    ))
 }
 
 pub(super) async fn start_message_services(
@@ -43,6 +59,7 @@ pub(super) async fn start_message_services(
     MessageOperations,
     LinkToolOperations,
     WakeOperations,
+    ScheduleOperations,
 )> {
     use crate::recipient_session_inventory::{
         AntigravityCliSessionInventory, ClaudeTerminalSessionInventory, CodexSessionInventory,
@@ -54,6 +71,7 @@ pub(super) async fn start_message_services(
             MessageOperations::default(),
             LinkToolOperations::default(),
             WakeOperations::default(),
+            ScheduleOperations::default(),
         ));
     };
     let antigravity_directory = inventories
@@ -92,6 +110,9 @@ pub(super) async fn start_message_services(
     ));
     let mut events =
         MessageSystemEvents::new(events).with_request_session_proofs(proof_provider.clone());
+    if let Some(executor) = inventories.schedule_executor {
+        events = events.with_schedule_run_executor(executor);
+    }
     if let Some(supervisor) = &inventories.provider_supervisor {
         let notice_supervisor = supervisor.clone();
         let wake_supervisor = supervisor.clone();
@@ -129,12 +150,18 @@ pub(super) async fn start_message_services(
     }
     let front = system.front();
     let admission = v0_message_admission(front.clone(), directory, clock.clone());
-    let wake = WakeCoordinator::new(system.central_calls(), proof_provider, clock.clone());
+    let wake = WakeCoordinator::new(
+        system.central_calls(),
+        proof_provider.clone(),
+        clock.clone(),
+    );
+    let schedule = ScheduleCoordinator::new(system.central_calls(), proof_provider, clock.clone());
     Ok((
         Some(system),
         MessageOperations::new(admission.clone(), Arc::new(front.clone()), clock.clone()),
         LinkToolOperations::new(admission.clone(), Arc::new(front), clock.clone()),
-        WakeOperations::new(admission, Arc::new(wake), clock),
+        WakeOperations::new(admission.clone(), Arc::new(wake), clock.clone()),
+        ScheduleOperations::new(admission, Arc::new(schedule), clock),
     ))
 }
 

@@ -180,6 +180,27 @@ impl MachineLinkFixture {
             .hold_engine(fleet_runtime::PausePoint::BeforeDriveGuard, "driver"))
     }
 
+    /// Holds the next live renewal before Central checks the replacement token's time.
+    pub async fn hold_next_machine_renewal(&self) -> Result<fleet_runtime::HeldPause> {
+        Ok(self
+            .host
+            .central(&self.organization_id)
+            .await?
+            .runtime()
+            .pause_points()
+            .hold_central(fleet_runtime::PausePoint::BeforeRenewalApplyingSample))
+    }
+
+    /// Reads the owning engine's typed health through the fixture control.
+    pub async fn engine_health(&self) -> Result<serde_json::Value> {
+        let runtime = self.host.central(&self.organization_id).await?;
+        Ok(collaboration_central_core::fixture_engine_admin(
+            &runtime,
+            collaboration_central_core::EngineAdminControl::Health {},
+        )
+        .await?)
+    }
+
     /// HTTP origin of the loopback listener.
     pub fn origin(&self) -> String {
         format!("http://{}", self.address)

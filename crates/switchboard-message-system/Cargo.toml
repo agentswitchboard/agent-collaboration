@@ -35,6 +35,7 @@ uuid = { version = "1.26.0", default-features = false }
 workspace-model.workspace = true
 
 [dev-dependencies]
+tempfile = "3.27.0"
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 runtime-primitives.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }

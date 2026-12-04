@@ -101,7 +101,7 @@ impl WakeDeliveryPort for ManagedAcpWakeAdapter {
             // idle-or-steer path without a board notice's separate writer-take fence.
             let accepted = self
                 .supervisor
-                .submit_on_observed_run(submission, run, None)
+                .submit_on_observed_run(submission, run, None, None)
                 .await;
             handover_outcome(request.delivery, accepted.as_ref(), clock.utc_now())
         })

@@ -50,8 +50,16 @@ const LIFECYCLE_STATES: [ScheduleLifecycleState; 3] = [
     ScheduleLifecycleState::Disabled,
     ScheduleLifecycleState::Finished,
 ];
-const RUN_STATES: [&str; 8] = [
-    "due", "starting", "retrying", "running", "finished", "timedOut", "failed", "missed",
+const RUN_STATES: [&str; 9] = [
+    "due",
+    "starting",
+    "retrying",
+    "running",
+    "finished",
+    "timedOut",
+    "failed",
+    "missed",
+    "startUnconfirmed",
 ];
 
 /// One value of a leaf type (an id, a session, a text) read from its wire form.
@@ -128,7 +136,7 @@ fn draw_operation(case: &hegel::TestCase) -> ScheduleOperation {
         },
         7 => ScheduleOperation::RunsList {
             schedule_id: draw_some(case, || schedule_id),
-            state: draw_some(case, || leaf(json!(RUN_STATES[draw_index(case, 7)]))),
+            state: draw_some(case, || leaf(json!(RUN_STATES[draw_index(case, 8)]))),
             limit,
             after_run_id: draw_some(case, || leaf(json!(draw_id(case)))),
         },
@@ -447,6 +455,7 @@ fn stated_fields(state: &str) -> [bool; 4] {
         "finished" | "timedOut" => [true, true, false, false],
         "failed" => [true, true, false, true],
         "missed" => [false, true, true, false],
+        "startUnconfirmed" => [false, true, false, false],
         _ => [false, false, false, false],
     }
 }
@@ -464,7 +473,7 @@ fn a_run_view_decodes_exactly_when_it_agrees_with_its_state_and_its_times_are_in
     case: hegel::TestCase,
 ) {
     // Arrange: a state, either its own fields or drawn ones, a try count and drawn time steps.
-    let state = RUN_STATES[draw_index(&case, 7)];
+    let state = RUN_STATES[draw_index(&case, 8)];
     let fields = if case.draw(gs::booleans()) {
         stated_fields(state)
     } else {

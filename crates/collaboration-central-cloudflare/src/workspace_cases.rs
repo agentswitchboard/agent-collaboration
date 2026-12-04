@@ -330,6 +330,134 @@ pub(super) async fn control(
                 request.json().await?;
             Response::from_json(&runtime.execute_workspace_collaboration(command).await)
         }
+        "/test/switchboard-bot-command" => {
+            let command: workspace_model::switchboard_bot_wire::SwitchboardBotCommand =
+                request.json().await?;
+            Response::from_json(&runtime.execute_switchboard_bot(command).await)
+        }
+        "/test/list-sessions" => {
+            use fleet_runtime_ports::Clock as _;
+            struct ListSessionsTxError(central_storage::StoreFailure);
+            impl From<sqlx_core::Error> for ListSessionsTxError {
+                fn from(_: sqlx_core::Error) -> Self {
+                    Self(central_storage::StoreFailure::Unavailable)
+                }
+            }
+            let now_ms = object.clock.now().unix_millis();
+            let org = organization.clone();
+            let result: std::result::Result<
+                Vec<workspace_ids::CentralSessionId>,
+                central_storage::StoreFailure,
+            > = object
+                .connection
+                .transaction(move |transaction| async move {
+                    let mut loan = central_link_call_composition::OrganizationLoan::verify(
+                        statement_store::WorkerExecutorLender::from_storage_executor(&transaction),
+                        &org,
+                    )
+                    .await
+                    .map_err(|_| ListSessionsTxError(central_storage::StoreFailure::Unavailable))?;
+                    central_link_call_composition::list_organization_sessions_for_test(
+                        &mut loan, &org, now_ms,
+                    )
+                    .await
+                    .map_err(ListSessionsTxError)
+                })
+                .await
+                .map_err(|error| error.0);
+            Response::from_json(&result)
+        }
+        "/test/switchboard-bot-direct-send" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct BotDirectSendCall {
+                bot_id: workspace_ids::SwitchboardBotId,
+                request: workspace_model::central_mail::CentralMailRequest,
+            }
+            let call: BotDirectSendCall = request.json().await?;
+            Response::from_json(
+                &runtime
+                    .send_direct_message_from_switchboard_bot(&call.bot_id, call.request)
+                    .await,
+            )
+        }
+        "/test/switchboard-bot-boundary" => {
+            #[derive(Deserialize)]
+            #[serde(
+                tag = "kind",
+                rename_all = "camelCase",
+                rename_all_fields = "camelCase",
+                deny_unknown_fields
+            )]
+            enum BotBoundaryProbe {
+                WorkspaceAccess {
+                    bot_id: workspace_ids::SwitchboardBotId,
+                    target_workspace_id: workspace_ids::WorkspaceId,
+                },
+                DirectSendToSession {
+                    bot_id: workspace_ids::SwitchboardBotId,
+                    recipient: workspace_ids::SessionRef,
+                },
+                NoticeFanout {
+                    source_workspace_id: workspace_ids::WorkspaceId,
+                    bot_id: workspace_ids::SwitchboardBotId,
+                    thread_id: Option<workspace_ids::ThreadId>,
+                    item: workspace_model::ItemRef,
+                },
+                MailDelivery {
+                    origin_workspace_id: workspace_ids::WorkspaceId,
+                    bot_id: workspace_ids::SwitchboardBotId,
+                    item: Option<workspace_model::ItemRef>,
+                    thread_id: Option<workspace_ids::ThreadId>,
+                },
+            }
+            let probe: BotBoundaryProbe = request.json().await?;
+            let result = match probe {
+                BotBoundaryProbe::WorkspaceAccess {
+                    bot_id,
+                    target_workspace_id,
+                } => {
+                    runtime
+                        .admit_switchboard_bot_workspace_access(&bot_id, &target_workspace_id)
+                        .await
+                }
+                BotBoundaryProbe::DirectSendToSession { bot_id, recipient } => {
+                    runtime
+                        .admit_switchboard_bot_direct_send_to_session(&bot_id, &recipient)
+                        .await
+                }
+                BotBoundaryProbe::NoticeFanout {
+                    source_workspace_id,
+                    bot_id,
+                    thread_id,
+                    item,
+                } => {
+                    runtime
+                        .admit_switchboard_bot_notice_fanout(
+                            &source_workspace_id,
+                            &bot_id,
+                            thread_id.as_ref(),
+                            &item,
+                        )
+                        .await
+                }
+                BotBoundaryProbe::MailDelivery {
+                    origin_workspace_id,
+                    bot_id,
+                    item,
+                    thread_id,
+                } => {
+                    runtime
+                        .admit_switchboard_bot_mail_delivery(
+                            &origin_workspace_id,
+                            &bot_id,
+                            item.as_ref().map(|item| (item, thread_id.as_ref())),
+                        )
+                        .await
+                }
+            };
+            Response::from_json(&result)
+        }
         "/test/windowed-welcome-ids" => {
             let token: String = request.json().await?;
             let result: std::result::Result<

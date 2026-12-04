@@ -16,8 +16,7 @@ const LINK_GROUPS: [&str; 12] = [
     "reference",
 ];
 
-const RETIRED_GROUP_COMMANDS: [[&str; 2]; 35] = [
-    ["schedule", "create"],
+const RETIRED_GROUP_COMMANDS: [[&str; 2]; 34] = [
     ["instruction", "show"],
     ["run", "show"],
     ["automation", "status"],

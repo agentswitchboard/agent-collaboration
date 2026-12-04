@@ -1,0 +1,52 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+
+use collaboration_central_conformance::{
+    ConformanceResult as Result, s4b_schedule_rpc_scenarios::*,
+};
+
+#[tokio::test]
+async fn tokio_schedule_commands_respect_proof_visibility_and_pages() -> Result<()> {
+    super::run(async |fixture| schedule_commands_respect_proof_visibility_and_pages(fixture).await)
+        .await
+}
+
+#[tokio::test]
+async fn tokio_schedule_run_finishes() -> Result<()> {
+    super::run(async |fixture| accepted_run_settles(fixture, RunEnd::Finished).await).await
+}
+
+#[tokio::test]
+async fn tokio_schedule_run_fails() -> Result<()> {
+    super::run(async |fixture| accepted_run_settles(fixture, RunEnd::Failed).await).await
+}
+
+#[tokio::test]
+async fn tokio_schedule_run_times_out() -> Result<()> {
+    super::run(async |fixture| accepted_run_settles(fixture, RunEnd::TimedOut).await).await
+}
+
+#[tokio::test]
+async fn tokio_schedule_run_retries_three_times() -> Result<()> {
+    super::run(async |fixture| rejected_start_retries_at_three_marks(fixture).await).await
+}
+
+#[tokio::test]
+async fn tokio_schedule_offline_run_retries_and_overlaps() -> Result<()> {
+    super::run(async |fixture| offline_runs_retry_and_overlaps_page_back(fixture).await).await
+}
+
+#[tokio::test]
+async fn tokio_schedule_running_turn_blocks_overlap() -> Result<()> {
+    super::run(async |fixture| overlapping_running_schedule_records_a_miss(fixture).await).await
+}
+
+#[tokio::test]
+async fn tokio_schedule_lost_start_reply_recovers_same_attempt() -> Result<()> {
+    super::run(async |fixture| lost_start_reply_reoffers_the_same_attempt(fixture).await).await
+}
+
+#[tokio::test]
+async fn tokio_schedule_full_capacity_retries_at_the_next_grid_mark() -> Result<()> {
+    super::run(async |fixture| capacity_refusal_retries_on_next_mark(fixture).await).await
+}

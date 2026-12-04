@@ -238,3 +238,5 @@ mod native_schema_cache;
 
 mod debug_readiness_timing;
 pub use debug_readiness_timing::record as record_debug_readiness_timing;
+
+mod provider_schedule_delivery;

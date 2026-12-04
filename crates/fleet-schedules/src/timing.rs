@@ -1,11 +1,11 @@
 //! Timing checks for the schedule request and stored occurrence.
-use agent_automation::{TimingError, TimingRule};
 use central_engine_model::{
     aligned_at_or_after, on_five_minute_grid as on_grid, supported_time as supported,
 };
 use chrono::Duration;
 use fleet_timer_policy::{LIFETIME_SECONDS, lifetime_end};
 use workspace_model::Timestamp;
+use workspace_model::automation_timing::{TimingError, TimingRule};
 use workspace_model::central_mail::{CentralMailRefusal, TimingRequirement};
 
 const GRID_SECONDS: u32 = 300;

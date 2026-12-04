@@ -121,6 +121,13 @@ pub enum PersonFrame {
             workspace_model::workspace_collaboration_wire::WorkspaceCollaborationOperation,
         >,
     },
+    SwitchboardBot {
+        correlation: CorrelationId,
+        request: Envelope<
+            OrganizationId,
+            workspace_model::switchboard_bot_wire::SwitchboardBotOperation,
+        >,
+    },
     Approval {
         correlation: CorrelationId,
         operation: ApprovalPersonOperation,
@@ -230,6 +237,14 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     request,
                 }
             }
+            CentralCall::SwitchboardBot(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::SwitchboardBot {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
             CentralCall::ListPersonApprovals(request) => approval(
                 connection,
                 correlation_id,
@@ -265,6 +280,7 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::ListOrganizationMachines(_)
             | CentralCall::SetMachineWorkspaceAllowance(_)
             | CentralCall::WorkspaceCollaboration(_)
+            | CentralCall::SwitchboardBot(_)
             | CentralCall::RegisterRun(_)
             | CentralCall::Raise(_)
             | CentralCall::Stop(_)
@@ -276,6 +292,8 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
             | CentralCall::WakeCommand(_)
+            | CentralCall::ScheduleCommand(_)
+            | CentralCall::ReportScheduleRunOutcome(_)
             | CentralCall::WaitWakeFirstFire(_) => {
                 refusal(correlation_id, LinkCallRefusal::WrongTarget)
             }
