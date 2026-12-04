@@ -131,6 +131,8 @@ fn corrupt_mac_inbox_row(database: &Path, message_id: &str) {
     );
     let output = Command::new("sqlite3")
         .arg("-batch")
+        .arg("-cmd")
+        .arg(".timeout 5000")
         .arg(database)
         .arg(&sql)
         .output()
