@@ -1,0 +1,70 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+//! Host-supplied delivery ports for a message system.
+
+use crate::schedule_run_port::ScheduleRunExecutionPort;
+use std::sync::Arc;
+use switchboard_machine_enrollment::MachineId;
+use switchboard_message_custody::{
+    custody_task::CustodyEventSink, handover_notice::ManagedNoticePort,
+    wake_handover::WakeDeliveryPort,
+};
+
+type ManagedNoticeForMachine = dyn Fn(&MachineId) -> Arc<dyn ManagedNoticePort> + Send + Sync;
+type WakeDeliveryForMachine = dyn Fn(&MachineId) -> Arc<dyn WakeDeliveryPort> + Send + Sync;
+
+/// The Host supplies operator events and a managed notice port factory.
+pub struct MessageSystemEvents {
+    pub(crate) custody: Arc<dyn CustodyEventSink>,
+    pub(crate) notice_for_machine: Option<Box<ManagedNoticeForMachine>>,
+    pub(crate) wake_delivery: Option<Box<WakeDeliveryForMachine>>,
+    pub(crate) schedule_executor: Option<Arc<dyn ScheduleRunExecutionPort>>,
+    #[cfg(all(feature = "test-support", debug_assertions))]
+    pub(crate) status_publication_hold: Option<crate::status::StatusPublicationHold>,
+}
+
+impl MessageSystemEvents {
+    #[must_use]
+    pub fn new(custody: Arc<dyn CustodyEventSink>) -> Self {
+        Self {
+            custody,
+            notice_for_machine: None,
+            wake_delivery: None,
+            schedule_executor: None,
+            #[cfg(all(feature = "test-support", debug_assertions))]
+            status_publication_hold: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_managed_notice(
+        mut self,
+        notice_for_machine: impl Fn(&MachineId) -> Arc<dyn ManagedNoticePort> + Send + Sync + 'static,
+    ) -> Self {
+        self.notice_for_machine = Some(Box::new(notice_for_machine));
+        self
+    }
+
+    /// Install the Host's delivery port on each generation of the message unit.
+    #[must_use]
+    pub fn with_wake_delivery_port(self, port: Arc<dyn WakeDeliveryPort>) -> Self {
+        self.with_wake_delivery(move |_| port.clone())
+    }
+
+    #[must_use]
+    pub fn with_wake_delivery(
+        mut self,
+        wake_for_machine: impl Fn(&MachineId) -> Arc<dyn WakeDeliveryPort> + Send + Sync + 'static,
+    ) -> Self {
+        self.wake_delivery = Some(Box::new(wake_for_machine));
+        self
+    }
+    #[must_use]
+    pub fn with_schedule_run_executor(
+        mut self,
+        executor: Arc<dyn ScheduleRunExecutionPort>,
+    ) -> Self {
+        self.schedule_executor = Some(executor);
+        self
+    }
+}

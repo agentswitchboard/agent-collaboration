@@ -267,7 +267,7 @@ impl S4aWakeTransactions for NativeS4aWakeTransactions {
 }
 
 impl ObjectStorage {
-    async fn write_checked_due<Answer, Rejected>(
+    pub(super) async fn write_checked_due<Answer, Rejected>(
         &self,
         apply: impl AsyncFnOnce(&mut sqlx::SqliteConnection) -> Result<Answer, Rejected>,
     ) -> Result<ControlFlow<Rejected, Answer>, CheckedDueFailure> {
@@ -285,7 +285,7 @@ impl ObjectStorage {
             .map_err(CheckedDueFailure::from_store)
     }
 
-    async fn write_direct_with_engine_alarm<Answer>(
+    pub(super) async fn write_direct_with_engine_alarm<Answer>(
         &self,
         apply: impl AsyncFnOnce(
             &mut sqlx::SqliteConnection,

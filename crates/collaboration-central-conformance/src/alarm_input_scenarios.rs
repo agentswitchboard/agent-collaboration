@@ -41,7 +41,7 @@ pub const ALARM_INPUT_SCENARIOS: &[AlarmInputScenario] = &[
                 1,
             ),
             (
-                "INSERT INTO automation_schedules VALUES ('01890f2e-7b4c-7cc0-98c4-000000000003','target','timing','1970-01-01T00:00:00.000Z','1970-01-08T00:00:00.000Z',NULL,'schedule','1970-01-01T00:07:00.000Z','active','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')",
+                "INSERT INTO automation_schedules (automation_id,target,timing_rule,anchor_at,expires_at,evaluated_through_at,text,next_due_at,state,created_at,updated_at) VALUES ('01890f2e-7b4c-7cc0-98c4-000000000003','target','timing','1970-01-01T00:00:00.000Z','1970-01-08T00:00:00.000Z',NULL,'schedule','1970-01-01T00:07:00.000Z','active','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')",
                 1,
             ),
         ],
@@ -222,7 +222,7 @@ pub const CORRUPT_ALARM_INPUT_SCENARIOS: &[AlarmInputScenario] = &[
     AlarmInputScenario {
         name: "active schedule with null due date",
         writes: &[(
-            "INSERT INTO automation_schedules VALUES ('01890f2e-7b4c-7cc0-98c4-000000000014','target','timing','1970-01-01T00:00:00.000Z','1970-01-08T00:00:00.000Z',NULL,'schedule',NULL,'active','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')",
+            "INSERT INTO automation_schedules (automation_id,target,timing_rule,anchor_at,expires_at,evaluated_through_at,text,next_due_at,state,created_at,updated_at) VALUES ('01890f2e-7b4c-7cc0-98c4-000000000014','target','timing','1970-01-01T00:00:00.000Z','1970-01-08T00:00:00.000Z',NULL,'schedule',NULL,'active','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')",
             1,
         )],
         expected: [Some(0), None],

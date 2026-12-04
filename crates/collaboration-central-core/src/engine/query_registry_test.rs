@@ -20,7 +20,7 @@ async fn the_static_alarm_query_combines_machine_and_window_control_deadlines() 
         database(&fleet_storage_schema::workspace_migrations::central_migrator()).await;
     assert_eq!(alarm(&mut connection).await, (None, None));
     wake(&mut connection, 2, "active", "1970-01-01T00:05:00.000Z").await;
-    sqlx::query("INSERT INTO automation_schedules VALUES (?,'target','timing','1970-01-01T00:00:00.000Z','1970-01-08T00:00:00.000Z',NULL,'automation','1970-01-01T00:07:00.000Z','active','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')").bind(key(3)).execute(&mut connection).await.unwrap();
+    sqlx::query("INSERT INTO automation_schedules (automation_id,target,timing_rule,anchor_at,expires_at,evaluated_through_at,text,next_due_at,state,created_at,updated_at) VALUES (?,'target','timing','1970-01-01T00:00:00.000Z','1970-01-08T00:00:00.000Z',NULL,'automation','1970-01-01T00:07:00.000Z','active','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')").bind(key(3)).execute(&mut connection).await.unwrap();
     sqlx::query("INSERT INTO mail_notification_windows VALUES (?,'recipient','1970-01-01T00:00:00.000Z','1970-01-01T00:15:00.000Z','1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z')").bind(key(4)).execute(&mut connection).await.unwrap();
     assert_eq!(
         alarm(&mut connection).await,

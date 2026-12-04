@@ -123,7 +123,7 @@ pub(crate) async fn ensure_provider_session_loaded(
                 };
                 return match owner
                     .join_restore(
-                        uuid::Uuid::now_v7(),
+                        restore_operation_id(supervisor),
                         RunAttempt {
                             generation,
                             attempt,
@@ -164,13 +164,26 @@ pub(crate) async fn ensure_provider_session_loaded(
     let Ok(owner) = supervisor.session_owner_for(target) else {
         return unavailable("provider session owner is unavailable");
     };
-    match owner.restore_for_delivery(uuid::Uuid::now_v7()).await {
+    match owner
+        .restore_for_delivery(restore_operation_id(supervisor))
+        .await
+    {
         Ok(settled) => match settled.reply {
             SessionOwnerReply::RestoreFinished(result) => owner_restore_outcome(result),
             _ => unavailable("provider session owner returned another result"),
         },
         Err(error) => unavailable(error.to_string()),
     }
+}
+
+fn restore_operation_id(supervisor: &ExternalProviderSupervisor) -> uuid::Uuid {
+    let now = supervisor.clock().utc_now();
+    let seconds = u64::try_from(now.timestamp()).unwrap_or_default();
+    uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+        uuid::NoContext,
+        seconds,
+        now.timestamp_subsec_nanos(),
+    ))
 }
 
 async fn checked_loadability(
@@ -243,7 +256,7 @@ pub(crate) async fn session_queue_plan(
             incarnation: before.owner.incarnation,
             generation,
         },
-        attempt: LoadAttempt(uuid::Uuid::now_v7()),
+        attempt: LoadAttempt(restore_operation_id(supervisor)),
     })
 }
 

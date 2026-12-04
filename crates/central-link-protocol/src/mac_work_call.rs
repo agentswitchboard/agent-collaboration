@@ -11,6 +11,7 @@ use crate::{
         DecideApprovalAsSessionRpc, ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc,
         RaiseApprovalRpc, ReadApprovalForSessionRpc, StopApprovalRpc,
     },
+    schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
     session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
@@ -150,6 +151,8 @@ mac_work_calls! {
     EndFleetSession(EndFleetSessionRpc, CorrelatedCheck),
     EndedSessionsSince(EndedSessionsSinceRpc, IndependentCheck),
     WakeCommand(WakeCommandRpc, CorrelatedCheck),
+    ScheduleCommand(ScheduleCommandRpc, CorrelatedCheck),
+    ReportScheduleRunOutcome(ReportScheduleRunOutcomeRpc, CorrelatedCheck),
     WaitWakeFirstFire(WaitWakeFirstFireRpc, CorrelatedCheck),
 }
 
@@ -186,6 +189,12 @@ impl MacReplyExpectation {
             }
             CentralCall::WaitWakeFirstFire(request) => {
                 Check::WaitWakeFirstFire(CorrelatedCheck::from_request(request))
+            }
+            CentralCall::ScheduleCommand(request) => {
+                Check::ScheduleCommand(CorrelatedCheck::from_request(request))
+            }
+            CentralCall::ReportScheduleRunOutcome(request) => {
+                Check::ReportScheduleRunOutcome(CorrelatedCheck::from_request(request))
             }
             CentralCall::RegisterRun(_) => return Err(NonMacWorkCall::Registration),
             CentralCall::ListOrganizationWorkspaces(_)

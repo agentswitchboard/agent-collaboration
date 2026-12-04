@@ -93,10 +93,27 @@ It waits on custody's reported events, never on time. A link outage is
 serving at the same address over the same stores. Its fixtures come from
 the owning crates' `test-support`: `collaboration-central-tokio`,
 `switchboard-message-system` and `switchboard-machine-enrollment-store`.
+
+`joined_schedule_stack` (debug builds) runs S4b through the real Tokio Central
+alarm driver, WebSocket machine link, enrolled Mac `MessageSystem`, and served
+`/mcp/coordination` calls from `CollaborationClient`. Central issues the caller's
+session proof. The test scripts only the Mac's execution port, which receives
+`StartScheduleRun` and sends typed outcomes back through the same link. The
+cases cover thread ownership, route isolation, frozen instructions and U16
+pagination, failed turns, timeouts, overlap, three retries, skipped disabled
+marks, and the inclusive schedule end. One `ManualClock` drives every mark and
+the live bearer renewals.
+
 `collaboration_runtime::message_startup_cases` (library) starts the shipping
 Host composition. It checks that an unenrolled message front and a Router with
 no message link refuse custody and a served `message_send` with different
 answers.
+
+The same Host startup proves persisted-session Wake delivery through an
+enrolled Tokio Central and a scripted ACP peer. The case matches the exact
+provider prompt and recorded Mac `Seen` receipt to Central's accepted delivery.
+Its companion refusal case exercises legacy, provisional and ended rows at the
+local proof boundary.
 
 The aggregate declares shared helper implementations once. Other directories
 retain case expansions and fixture data. Externally consumed service helpers

@@ -21,6 +21,7 @@ mod observation_failure;
 pub use observation_call_driver::test_support as observation_test_support;
 mod provider_observation_operations;
 mod request_id_mint;
+pub mod schedule_operations;
 mod session_native_control;
 mod session_operations;
 pub mod wake_operations;
@@ -46,6 +47,7 @@ pub(crate) use session_operations::{
 use collaboration_contracts::RouterIdentity;
 use link_tool_operations::LinkToolOperations;
 use message_operations::MessageOperations;
+use schedule_operations::ScheduleOperations;
 use wake_operations::WakeOperations;
 
 /// Constructed operation families serving one Router installation and run.
@@ -58,6 +60,7 @@ pub struct CollaborationApplication {
     messages: MessageOperations,
     link_tools: LinkToolOperations,
     wakes: WakeOperations,
+    schedules: ScheduleOperations,
 }
 impl CollaborationApplication {
     #[must_use]
@@ -75,6 +78,7 @@ impl CollaborationApplication {
             messages: MessageOperations::default(),
             link_tools: LinkToolOperations::default(),
             wakes: WakeOperations::default(),
+            schedules: ScheduleOperations::default(),
         }
     }
     #[must_use]
@@ -102,6 +106,17 @@ impl CollaborationApplication {
     pub fn with_wakes(mut self, wakes: WakeOperations) -> Self {
         self.wakes = wakes;
         self
+    }
+
+    #[must_use]
+    pub fn with_schedules(mut self, schedules: ScheduleOperations) -> Self {
+        self.schedules = schedules;
+        self
+    }
+
+    #[must_use]
+    pub fn schedules(&self) -> &ScheduleOperations {
+        &self.schedules
     }
 
     #[must_use]

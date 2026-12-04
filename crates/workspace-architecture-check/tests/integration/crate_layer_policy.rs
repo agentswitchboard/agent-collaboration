@@ -28,7 +28,12 @@ const LAYER_POLICY: [(&str, &[&str]); 56] = [
     ),
     (
         "switchboard-coordination-ports",
-        &["central-tool-port", "workspace-ids", "workspace-model"],
+        &[
+            "central-link-protocol",
+            "central-tool-port",
+            "workspace-ids",
+            "workspace-model",
+        ],
     ),
     (
         "switchboard-workspace-ports",
@@ -370,6 +375,8 @@ const LAYER_POLICY: [(&str, &[&str]); 56] = [
         "collaboration-runtime",
         &[
             "collaboration-contracts",
+            "provider-session-machines",
+            "workspace-model",
             "sqlite-storage-maintenance",
             "router-clock",
         ],

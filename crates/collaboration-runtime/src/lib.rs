@@ -87,3 +87,7 @@ pub use wake_driven_worker_observation::{LoopSnapshot, SleepGate, SourceWaitProb
 /// Test-only hooks for causal runtime steps observed through the application.
 #[cfg(feature = "test-support")]
 pub mod test_support;
+
+pub mod turn_observation;
+
+pub mod scheduled_prompt_runner;

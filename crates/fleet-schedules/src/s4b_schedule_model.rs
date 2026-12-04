@@ -3,13 +3,13 @@
 //! The S4b schedule vocabulary: who made a schedule and who may change it, whether it owns its
 //! own thread, when it ends, its run timeout, the stored schedule, and every typed refusal.
 //! Stored values decode strictly: an unknown field or an impossible combination is refused.
-use agent_automation::TimingRule;
 use central_engine_model::{
     EngineTime, IdSource, RefusalTag, aligned_at_or_after, on_five_minute_grid, supported_time,
 };
 use serde::{Deserialize, Serialize};
 use workspace_ids::{AutomationId, PersonId, SessionRef};
 use workspace_model::PostText;
+use workspace_model::automation_timing::TimingRule;
 use workspace_model::central_mail::TimingRequirement;
 
 /// The UTC grid every schedule time sits on.

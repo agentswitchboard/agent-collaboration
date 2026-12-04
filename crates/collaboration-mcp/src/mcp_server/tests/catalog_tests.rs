@@ -140,18 +140,14 @@ fn thread_show_advertises_only_the_current_read_inputs() {
 }
 
 /// The legacy automation tools this build no longer carries.
-const RETIRED_AUTOMATION_TOOLS: [&str; 30] = [
+const RETIRED_AUTOMATION_TOOLS: [&str; 25] = [
     "instruction_create",
     "instruction_update",
     "instruction_show",
     "delivery_show",
     "schedule_import",
     "schedule_export",
-    "schedule_create",
     "schedule_update",
-    "schedule_show",
-    "schedule_enable",
-    "schedule_disable",
     "schedule_prepare",
     "run_show",
     "run_summary_retry",
@@ -165,7 +161,6 @@ const RETIRED_AUTOMATION_TOOLS: [&str; 30] = [
     "delivery_attempts",
     "run_summaries",
     "instruction_list",
-    "schedule_list",
     "run_list",
     "delivery_list",
     "revision_list",
@@ -261,15 +256,18 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer_on_every_endpoint(
 #[test]
 fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     let tools = CollaborationMcpServer::every_endpoint_tools();
-    assert_eq!(tools.len(), 79);
+    assert_eq!(tools.len(), 88);
     let mut names = tools
         .iter()
         .map(|tool| tool.name.as_ref())
         .collect::<Vec<_>>();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 79);
-    for (name, description) in switchboard_coordination_ports::wake_tools::WAKE_TOOLS {
+    assert_eq!(names.len(), 88);
+    for (name, description) in switchboard_coordination_ports::wake_tools::WAKE_TOOLS
+        .into_iter()
+        .chain(switchboard_coordination_ports::schedule_tools::SCHEDULE_TOOLS)
+    {
         let tool = tools
             .iter()
             .find(|tool| tool.name.as_ref() == name)

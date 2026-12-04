@@ -2,14 +2,14 @@
 
 Cold-start verification recipe for `wakes/DEL-02`: Central S4a wake storage, firing engine, machine-link session dispatch (`WakeCommandRpc` / `WaitWakeFirstFireRpc`), Mac Router durable wake handover (`WakeHandoff` / `WakeHandoverRunner` / `ManagedAcpWakeAdapter`), the 12 `/mcp/coordination` wake tools, and `agent-collaboration wake ...`.
 
-## Scope and Named Production Stand-in
+## Scope
 
 - **Covered locally (real code paths, injected `ManualClock` where time-driven):**
   1. Central wake domain, SQLite/D1 schema (`0020`, `0021`), engine firing, retries, receipt settlement, and `SessionSecret`-authenticated machine-link dispatch on **both** Tokio and local `workerd` (`collaboration-central-cloudflare`, default + `link` variants).
   2. Mac Router durable wake handover (`switchboard-machine-core-store`, `switchboard-message-custody`, `codex-router-host` `ManagedAcpWakeAdapter`), `WakeCoordinator` + 16-wait cap, `WakeOperations`, 12 `/mcp/coordination` MCP tools & golden success schemas, `CollaborationClient`, and `agent-collaboration wake ...` CLI.
   3. Joined end-to-end Tokio Central + real WebSocket machine link + Mac `MessageSystem` + `/mcp/coordination` (`codex-router-host::integration joined_wake_stack`) using real `RegisterFleetSessionRpc` `(CentralSessionId, SessionSecret)` proofs.
-- **Explicit unverified / stand-in boundary:**
-  - Production `codex-router-host` startup (`crates/codex-router-host/src/collaboration_runtime/message_startup.rs`) currently wires `UnregisteredSessionProofProvider` as a named fail-closed stand-in until `sessions/DEL-16` persists `(central_session_id, central_secret_sealed)` on `provider_session_records`. Until that seam closes, live production Host wake calls refuse with `NoCentralLink` and never forge a session secret; live deployed staging wake execution remains separate and requires staging authorization.
+  4. Shipping Host startup uses the Session registrar for Wake tools and generation-guarded provider handover. The signed cases use isolated enrolled Tokio Central, a real WebSocket, an issued binding reopened from SQLite, a fixture Keychain adapter, and a scripted ACP peer.
+- Live two-Mac staging Wake and keep-warm execution requires its own staging authorization and evidence.
 
 ## Commands (Run from Repository Root)
 
@@ -34,6 +34,8 @@ pgrep -x workerd || true
 
 ### 2. Mac Router Handover, `/mcp/coordination`, CLI, and Joined End-to-End Stack
 
+Install the scripted ACP peer's pinned dependencies with `pnpm --dir verification install --frozen-lockfile` before running the signed Host case.
+
 ```sh
 env -u CC -u CXX cargo nextest run \
   -p switchboard-machine-core-store \
@@ -47,6 +49,7 @@ env -u CC -u CXX cargo nextest run \
   -E 'not binary(e2e)'
 
 env -u CC -u CXX cargo nextest run -p codex-router-host -E 'test(/joined_wake_stack|wake_delivery|notice_delivery|message_startup/)'
+env -u CC -u CXX cargo nextest run --locked -p codex-router-host --lib -E 'test(/persisted_wake_startup/) | test(shipping_host_refuses_wake_for_unknown_legacy_provisional_and_ended_callers)'
 ```
 
 ### 3. Static & Architecture Gates
@@ -62,7 +65,9 @@ node verification/tooling/check-rust-file-size.ts
 
 ## Deciding Evidence
 
+- **Shipping Host proof:** The served `wake_send` and `wake_wait_first_fire` use the reopened binding. The test matches the exact ACP prompt, generation guard and recorded Mac `Seen` receipt to Central's accepted first-fire delivery. The refusal case exercises the local proof boundary before Central command dispatch. The guarded retry case holds the real key read, observes the inbox return to `Waiting` and requires the same occurrence to reach the ACP peer and settle after custody recovers. Direct registrar cases cover startup withholding, exact row and carrier rechecks, stale enrollment and organization, and sanitized key and store failures.
+
 - **Central parity:** `s4a_wake_rpc_scenarios` pass identically on Tokio and local `workerd` (including skipping alarm publication on `SessionProofNotAccepted`/`AuthorityLapsed` and keeping `wake_list` pages below `LINK_MAX_EGRESS_TEXT_BYTES`).
 - **Mac durability & handover:** `wake_handover::*` proves durable `Writing` claims before `WakeDeliveryPort::deliver_wake`, restoring `Waiting` when a slow inbox commit consumes the mark budget before invoking the port, `WakeHandoverUncertain` and restart recovery settling `Writing -> NotKnown` without duplicate offers, `Delivered` before `Seen`/`Refused`, fair-share receipt frames that prevent direct-mail starvation, and `ManagedAcpWakeAdapter` rendering S4a R9 `⏰ Router wake @<machine>` notices and never returning `Accepted` for queued busy turns.
 - **Joined end-to-end proof:** `joined_wake_stack::*` proves `wake_send` -> Central alarm fire -> real link push -> Mac handover -> `Seen` receipt -> Central `Accepted` + concurrent `wake_wait_first_fire` `Fired`, `CannotSteer` single retry + `UnknownSession` immediate `NotDelivered`, and `UnregisteredSessionProofProvider` refusal without forging a secret.
-- **Surface & schema contract:** `/mcp/coordination` serves exactly 16 tools (12 `wake_*` + 3 `message_*` + `notice_cadence_set`), zero wake tools appear on `/mcp/session` or `/mcp/workspace`, `coordination_success_schemas.json` matches all 79 advertised tools, and `agent-collaboration wake` commands succeed while `schedule` stays retired.
+- **Surface & schema contract:** `/mcp/coordination` serves all 12 `wake_*` tools alongside message and schedule tools, zero wake tools appear on `/mcp/session` or `/mcp/workspace`, `coordination_success_schemas.json` matches the full advertised tool catalog, and `agent-collaboration wake` commands succeed over the served coordination socket.

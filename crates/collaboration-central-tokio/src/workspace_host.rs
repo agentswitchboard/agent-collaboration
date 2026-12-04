@@ -306,6 +306,14 @@ impl TokioWorkspaceHost {
                 Arc::new(move |machine| registry.is_connected(&organization, machine))
             },
         )));
+        let central = central.with_s4b_schedule_transactions(Arc::new(
+            crate::object_storage::s4b_schedules::NativeScheduleTransactions {
+                storage: storage.clone(),
+                registry: self.push_registry.clone(),
+                organization: organization.clone(),
+                clock: self.clock.clone(),
+            },
+        ));
         let ending_transport = Arc::new(workspace_approval_delivery::NativeApprovalDelivery::new(
             self.push_registry.clone(),
             self.clock.clone(),

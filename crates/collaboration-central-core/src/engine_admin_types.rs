@@ -37,6 +37,8 @@ pub enum EngineKindName {
     DirectMessage,
     SystemMessageExpiry,
     NoticeWindow,
+    S4bSchedule,
+    S4bScheduleRun,
     LegacyWorkspaceDrains,
     EngineSource,
 }

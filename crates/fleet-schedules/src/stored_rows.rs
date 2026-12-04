@@ -5,9 +5,9 @@ use fleet_runtime_ports::{stored_values::json, workspace_decode_error::corrupt};
 use workspace_ids::SessionRef;
 use workspace_model::{PostText, Timestamp, central_mail as mail};
 
-use agent_automation::TimingRule;
 use fleet_timer_policy::LIFETIME_SECONDS;
 use workspace_ids::AutomationId;
+use workspace_model::automation_timing::TimingRule;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AutomationRow {

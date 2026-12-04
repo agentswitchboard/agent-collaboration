@@ -14,8 +14,8 @@ async fn business_migration_upgrade_failure_rolls_back_both_real_owners_and_all_
                 .join("central")
                 .join(format!("{}.sqlite", f.caller.organization_id().as_str())),
             workspace_migrations::central_migrator as fn() -> sqlx::migrate::Migrator,
-            // Twenty-three production migrations (0001..=0022, 0024) plus the test-only Engine probe fixture.
-            24,
+            // Twenty-four production migrations (0001..=0024) plus the test-only Engine probe fixture.
+            25,
         ),
         (
             f.root

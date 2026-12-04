@@ -94,8 +94,8 @@ async fn the_owning_host_reopens_stored_state_with_zero_applied_migrations() {
     } else {
         capture(&root).await
     };
-    // Twenty-three production migrations (0001..=0022, 0024) plus the Engine probe fixture, and one workspace migration.
-    for (history, rows) in witness.histories.iter().zip([24, 1]) {
+    // Twenty-four production migrations (0001..=0024) plus the Engine probe fixture, and one workspace migration.
+    for (history, rows) in witness.histories.iter().zip([25, 1]) {
         assert_eq!(history.rows.len(), rows);
         assert_eq!(history.columns.len(), 6);
     }

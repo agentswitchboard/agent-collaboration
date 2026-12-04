@@ -18,6 +18,14 @@ use super::{
     RouterExecutableRelation, SocketAddr,
 };
 
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+#[path = "persisted_wake_startup_test.rs"]
+mod persisted_wake_startup;
+
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+#[path = "wake_caller_refusal_test.rs"]
+mod wake_caller_refusal;
+
 fn private_root() -> tempfile::TempDir {
     let root = tempfile::tempdir().expect("isolated Host root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
@@ -35,6 +43,15 @@ async fn start_host(
     root: &Path,
     startup: Option<HostMessageStartup>,
     clock: Arc<ManualClock>,
+) -> CollaborationRuntime {
+    start_host_with_providers(root, startup, clock, Vec::new()).await
+}
+
+async fn start_host_with_providers(
+    root: &Path,
+    startup: Option<HostMessageStartup>,
+    clock: Arc<ManualClock>,
+    providers: Vec<crate::ExternalProviderStartup>,
 ) -> CollaborationRuntime {
     CollaborationRuntime::start_for_host_with_router_proxy_endpoint(
         HostCollaborationInputs {
@@ -54,7 +71,7 @@ async fn start_host(
             remote_access: None,
             provider_operation_retention_days: None,
         },
-        Vec::new(),
+        providers,
         Arc::new(collaboration_mcp::FixedRouterExecutableRelation(
             RouterExecutableRelation::Match,
         )),
@@ -191,7 +208,7 @@ async fn served_message_send_distinguishes_unenrolled_front_from_missing_link() 
 
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 #[tokio::test]
-async fn shipping_host_serves_wake_send_with_the_unregistered_proof_configuration() {
+async fn shipping_host_refuses_wake_for_unknown_legacy_provisional_and_ended_callers() {
     use super::message_startup::HostMessageSystemFixture;
     use collaboration_central_tokio::test_support::start_production_link_fixture;
     use collaboration_protocol::{
@@ -250,7 +267,15 @@ async fn shipping_host_serves_wake_send_with_the_unregistered_proof_configuratio
     });
     let startup = HostMessageStartup::new(root.path().to_owned(), root.path().join("secrets"))
         .with_fixture(Some(link_fixture));
-    let runtime = start_host(root.path(), Some(startup), clock.clone()).await;
+    let configured = crate::ExternalProviderStartup::unavailable(
+        collaboration_protocol::ProviderKind::Cursor,
+        "fixture provides saved session rows".to_owned(),
+        "fixture needs no provider process".to_owned(),
+    )
+    .expect("configured unavailable provider");
+    let runtime =
+        start_host_with_providers(root.path(), Some(startup), clock.clone(), vec![configured])
+            .await;
     assert_eq!(
         runtime.message_status().map(|state| state.status),
         Some(MessageSystemStatus::Connected)
@@ -300,7 +325,7 @@ async fn shipping_host_serves_wake_send_with_the_unregistered_proof_configuratio
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
-            target: session,
+            target: session.clone(),
             working_directory: root
                 .path()
                 .display()
@@ -319,11 +344,30 @@ async fn shipping_host_serves_wake_send_with_the_unregistered_proof_configuratio
         .expect("record a locally known session");
     assert_eq!(
         client
-            .wake_send(input)
+            .wake_send(input.clone())
             .await
             .expect("served wake_send result on coordination"),
         WakeToolResult::Refused(WakeToolRefusal::NoCentralLink),
     );
+    {
+        use switchboard_coordination_ports::schedule_tools::{
+            ScheduleListArguments, ScheduleToolRefusal, ScheduleToolResult,
+        };
+        let schedule: ScheduleListArguments =
+            serde_json::from_value(json!({"callerSessionId":"wake-startup-proof"}))
+                .expect("typed schedule request");
+        assert_eq!(
+            client
+                .schedule_list(schedule)
+                .await
+                .expect("served schedule result on coordination"),
+            ScheduleToolResult::Refused(ScheduleToolRefusal::NoCentralLink),
+        );
+    }
+    wake_caller_refusal::assert_no_wake_proof_or_command(
+        &runtime, &central, &session, input, clock,
+    )
+    .await;
     drop(client);
     runtime.shutdown().await.expect("shut down the Host");
     central.close().await.expect("shut down Central");

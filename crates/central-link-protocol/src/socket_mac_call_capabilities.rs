@@ -3,6 +3,7 @@
 use crate::{HandledMacCalls, MacCall, MacCallKind, MacCapabilities};
 use serde::{Deserialize, Serialize};
 use workspace_ids::{ApprovalRequestId, CentralSessionId, RouterRunId};
+use workspace_model::s4b_schedule_wire::{ScheduleRunId, StartAttempt};
 
 /// Two UUIDv7 strings and compact tags per entry fit alongside the existing
 /// authority and run comfortably within Workerd's 16 KiB attachment.
@@ -25,6 +26,8 @@ pub enum MacCallDeliveryKey {
     Ending(ApprovalRequestId, RouterRunId),
     #[serde(rename = "n")]
     Notice(ApprovalRequestId, CentralSessionId),
+    #[serde(rename = "r")]
+    ScheduleRunStart(ScheduleRunId, StartAttempt),
 }
 
 impl MacCallDeliveryKey {
@@ -32,6 +35,7 @@ impl MacCallDeliveryKey {
         match self {
             Self::Ending(..) => MacCallKind::DeliverEnding,
             Self::Notice(..) => MacCallKind::ApprovalNotice,
+            Self::ScheduleRunStart(..) => MacCallKind::StartScheduleRun,
         }
     }
 }
@@ -103,6 +107,7 @@ impl SocketMacCallState {
         match request {
             MacCall::DeliverEnding(_) => self.check_kind(MacCallKind::DeliverEnding),
             MacCall::ApprovalNotice(_) => self.check_kind(MacCallKind::ApprovalNotice),
+            MacCall::StartScheduleRun(_) => self.check_kind(MacCallKind::StartScheduleRun),
             #[cfg(feature = "test-support")]
             MacCall::MacProbe(_) => Ok(()),
             #[cfg(all(test, not(feature = "test-support")))]

@@ -56,11 +56,15 @@ use workspace_model::{
     s4a_wake_wire::{OnExistingWake, WakeDeliveryView},
 };
 
-#[path = "fixture_sessions.rs"]
-mod fixture_sessions;
-pub(super) use fixture_sessions::Target;
-use fixture_sessions::{
-    CALLER, CallerSession, FixtureSessions, IssuedProof, OTHER_RECIPIENT, RECIPIENT,
+pub(super) use crate::joined_automation_sessions::Target;
+use crate::joined_automation_sessions::{CallerSession, FixtureSessions, IssuedProof};
+
+const CALLER: &str = "wake-author";
+const RECIPIENT: &str = "wake-recipient";
+const OTHER_RECIPIENT: &str = "wake-other-recipient";
+const SESSIONS: FixtureSessions = FixtureSessions {
+    callers: &[CALLER, RECIPIENT, OTHER_RECIPIENT],
+    recipients: &[RECIPIENT, OTHER_RECIPIENT],
 };
 
 const INITIAL: &str = "2030-03-17T17:48:55Z";
@@ -191,7 +195,7 @@ impl JoinedWakeStack {
             .start_with_events(
                 DialAddress::test_loopback(&link).unwrap(),
                 mac_clock.clone(),
-                Arc::new(FixtureSessions),
+                Arc::new(SESSIONS),
                 |events| {
                     events.with_wake_delivery(move |enrolled_machine| {
                         assert_eq!(enrolled_machine, &machine);
@@ -224,7 +228,7 @@ impl JoinedWakeStack {
         let coordinator_clock = ObservedClock::new(clock.clone());
         let admission = Arc::new(V0MessageAdmission::new(
             enrolled.address.machine_id.clone(),
-            Arc::new(FixtureSessions),
+            Arc::new(SESSIONS),
         ));
         let message_ops = MessageOperations::new(
             admission.clone(),

@@ -443,6 +443,11 @@ impl CollaborationRuntime {
         }
         #[cfg(feature = "runtime-test-support")]
         let provider_test_hub = provider_session_hub.as_ref().map(std::sync::Arc::downgrade);
+        let schedule_executor = super::message_startup::provider_schedule_executor(
+            external_provider_supervisor.as_ref(),
+            provider_delivery_route.as_ref(),
+            provider_session_hub.as_ref(),
+        );
         drop(provider_session_hub);
         let publication = publication.with_acp_listener()?;
         let manifest = collaboration_runtime::ManifestPublication::publish(
@@ -463,26 +468,29 @@ impl CollaborationRuntime {
                 router_proxy_endpoint,
             },
         )?;
-        let (message_system, message_tools, link_tools, wake_tools) = start_message_services(
-            message_roots,
-            worker_clock.clone(),
-            HostMessageInventory {
-                codex_home: inputs.codex_home.clone(),
-                unmaterialized_threads: unmaterialized_threads.clone(),
-                native_gate: publication.admission_gate(),
-                service_id: service_id.clone(),
-                machine_label: machine_identity.machine_label().clone(),
-                provider_store: provider_store.clone(),
-                provider_supervisor: external_provider_supervisor.clone(),
-                claude_code_sessions,
-                antigravity_conversations_directory,
-            },
-        )
-        .await?;
+        let (message_system, message_tools, link_tools, wake_tools, schedule_tools) =
+            start_message_services(
+                message_roots,
+                worker_clock.clone(),
+                HostMessageInventory {
+                    codex_home: inputs.codex_home.clone(),
+                    unmaterialized_threads: unmaterialized_threads.clone(),
+                    native_gate: publication.admission_gate(),
+                    service_id: service_id.clone(),
+                    machine_label: machine_identity.machine_label().clone(),
+                    provider_store: provider_store.clone(),
+                    provider_supervisor: external_provider_supervisor.clone(),
+                    schedule_executor,
+                    claude_code_sessions,
+                    antigravity_conversations_directory,
+                },
+            )
+            .await?;
         let application = application
             .with_messages(message_tools)
             .with_link_tools(link_tools)
-            .with_wakes(wake_tools);
+            .with_wakes(wake_tools)
+            .with_schedules(schedule_tools);
         let shutdown = CancellationToken::new();
         let collaboration_api =
             collaboration_api.serve(&collaboration_mcp::CollaborationApiConfig {

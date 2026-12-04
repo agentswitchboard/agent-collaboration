@@ -39,6 +39,9 @@ pub fn command_help() -> String {
     );
     help.push_str(collaboration_client::switchboard_coordination_ports::wake_tools::WAKE_CLI_HELP);
     help.push_str(
+        collaboration_client::switchboard_coordination_ports::schedule_tools::SCHEDULE_CLI_HELP,
+    );
+    help.push_str(
         collaboration_client::switchboard_workspace_ports::workspace_tools::WORKSPACE_CLI_HELP,
     );
     help
@@ -109,3 +112,5 @@ mod retired_command_groups;
 pub use retired_command_groups::refuse_retired_command_group;
 mod wake_commands;
 pub use wake_commands::{is_wake_command, run_wake_command};
+mod schedule_commands;
+pub use schedule_commands::{is_schedule_command, run_schedule_command};
