@@ -2,7 +2,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Authenticates schedule commands and run reports on the organization's machine link.
 
-use central_engine_model::{Context, EngineTime};
+use central_engine_model::EngineTime;
 use central_link_protocol::{
     CentralCallReply, CentralLinkRpc, LinkCallRefusal, TypedCallResult,
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc, ScheduleRunReportResult},
@@ -14,7 +14,7 @@ use collaboration_central_core::{
 };
 use fleet_actor_identity::SessionService;
 use fleet_approvals::ApprovalStoreTransaction;
-use fleet_identity_protocol::PresentedSessionSecret;
+use fleet_identity_protocol::{PresentedSessionSecret, SessionRecipientStanding};
 use fleet_lent_transaction::CentralTransaction;
 use fleet_rpc::{CorrelatedRpc, Envelope, Rpc};
 use fleet_runtime_ports::{Clock, IdSource, workspace_decode_error::corrupt};
@@ -28,8 +28,7 @@ use crate::{
     ApprovalAlarmPublication, ApprovalTransactionFuture, EngineAlarmMarking,
     OrganizationApprovalTransactions,
     approval_dispatch::{
-        ApprovalApplyingIds, ApprovalDispatchFailure, ApprovalLinkApplication,
-        report_approval_failure,
+        ApprovalDispatchFailure, ApprovalLinkApplication, report_approval_failure,
     },
 };
 
@@ -126,31 +125,43 @@ where
                 let proof = PresentedSessionSecret::Secret {
                     secret: call.secret.clone(),
                 };
-                let mut session_ids = ApprovalApplyingIds(ids.as_ref());
-                let mut context = Context {
-                    now,
-                    ids: &mut session_ids,
-                };
-                let admitted = SessionService::in_transaction(loan)
-                    .authenticate_live_session(&machine, &call.session_id, &proof, &mut context)
-                    .await?;
-                let Some(admitted) = admitted else {
+                let Ok(admission) = SessionService::in_transaction(loan)
+                    .plan_typed_link_session(&machine, &call.session_id, &proof, now)
+                    .await?
+                else {
                     return Ok(ScheduleApplied::Refused(
                         LinkCallRefusal::SessionProofNotAccepted,
                     ));
                 };
-                if call.input.operation_id().is_some() {
-                    loan.mark_engine_alarm_dirty();
-                }
+                let is_write = call.input.operation_id().is_some();
                 let expected = ScheduleCommandRpc::reply_context(&call);
-                let reply = apply_session_schedule_command(
+                let Some(reply) = apply_session_schedule_command(
                     loan,
-                    admitted.address().clone(),
+                    admission.session.address().clone(),
                     call.input,
                     now,
                     ids.as_ref(),
+                    |transaction, target| {
+                        Box::pin(async move {
+                            Ok(matches!(
+                                SessionService::in_transaction(transaction)
+                                    .recipient_standing(target)
+                                    .await?,
+                                SessionRecipientStanding::Live { .. }
+                            ))
+                        })
+                    },
                 )
-                .await?;
+                .await?
+                else {
+                    return Ok(ScheduleApplied::Refused(LinkCallRefusal::NotPermitted));
+                };
+                if let Some(confirmation) = admission.confirmation {
+                    fleet_engine::apply_guarded_statements(loan, vec![confirmation]).await?;
+                }
+                if is_write {
+                    loan.mark_engine_alarm_dirty();
+                }
                 let checked = ScheduleCommandRpc::check_reply(expected, reply)
                     .map_err(|_| StoreFailure::AnswerLost)?;
                 ScheduleCommandRpc::reply(Envelope {

@@ -152,8 +152,10 @@ impl S4bScheduleCommand {
                 &fleet_schedules::ScheduleActor::from(&self.command.caller),
                 &self.command.operation,
                 &mut context,
+                |_, _| Box::pin(async { Ok(true) }),
             )
-            .await?;
+            .await?
+            .ok_or_else(|| corrupt("s4b schedule fixture recipient"))?;
         Ok(fleet_mail::direct_store_writes::DirectWriteOutcome {
             outcome: answer,
             alarm: write.then_some(central_storage::EngineAlarmPlan::Recompute),

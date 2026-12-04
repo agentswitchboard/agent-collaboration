@@ -17,10 +17,10 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         (1..=25).collect::<Vec<_>>(),
         "{production:?}"
     );
-    assert!(
-        production[3].1.contains("central work attempts"),
-        "{production:?}"
-    );
+    assert_eq!(production[0].1, "workspace requests");
+    assert_eq!(production[1].1, "mail notices timers");
+    assert_eq!(production[2].1, "signin authority");
+    assert_eq!(production[3].1, "central work attempts");
 
     assert_eq!(production[4].1, "engine due views");
     assert_eq!(production[5].1, "signin provisioned for engine");

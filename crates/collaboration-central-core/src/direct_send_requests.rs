@@ -240,6 +240,15 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 workspace_model::RefusalReason::WorkspaceNotAllowed,
             )));
         };
+        if self
+            .recipient_refusal_held(self.execution.organization(), &to)
+            .await?
+            .is_some()
+        {
+            return Ok(Reply::Refused(Refusal::Workspace(
+                workspace_model::RefusalReason::WorkspaceNotAllowed,
+            )));
+        }
         let caller: ActorIdentityId = admitted_bot
             .bot_id()
             .as_str()

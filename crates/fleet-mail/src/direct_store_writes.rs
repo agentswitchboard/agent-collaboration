@@ -417,16 +417,16 @@ where
     if recipient.is_some_and(|recipient| recipient != &row.recipient) {
         return Ok(AppliedTransition::Missing);
     }
-    let sender = crate::direct_store_sender::read_sender_identity(tx, &row.sender)
+    use crate::direct_store_sender::{DirectSender, read_direct_sender};
+    let sender = read_direct_sender(tx, &row.sender)
         .await
-        .map_err(DirectApplyFailure::CorruptObserved)?
-        .ok_or_else(|| DirectApplyFailure::CorruptObserved(corrupt("mail_messages.sender")))?;
+        .map_err(|failure| DirectApplyFailure::CorruptObserved(failure.into()))?;
     let state = DirectReducerState {
         subject: DirectMessageSubject {
             id: row.id,
             sender_session: match sender {
-                workspace_model::Identity::AgentSession { session } => Some(session),
-                workspace_model::Identity::Person { .. } => None,
+                DirectSender::Session(session) => Some(session),
+                DirectSender::Person(_) | DirectSender::SwitchboardBot => None,
             },
             sender_request_id: row.sender_request_id,
             recipient: row.recipient,

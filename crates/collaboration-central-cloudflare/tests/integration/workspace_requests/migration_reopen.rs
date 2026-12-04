@@ -95,13 +95,22 @@ async fn the_owning_host_reopens_stored_state_with_zero_applied_migrations() {
         capture(&root).await
     };
     use fleet_storage_schema::workspace_migrations::{central_migrator, workspace_migrator};
-    let counts = [
-        central_migrator().iter().count(),
-        workspace_migrator().iter().count(),
-    ];
-    for (history, rows) in witness.histories.iter().zip(counts) {
-        assert_eq!(history.rows.len(), rows);
-        assert_eq!(history.columns.len(), 6);
+    for (history, migrator) in witness
+        .histories
+        .iter()
+        .zip([central_migrator(), workspace_migrator()])
+    {
+        collaboration_central_conformance::workspace_schema_fixture::assert_applied_migrations(
+            history,
+            migrator.iter().map(|migration| {
+                (
+                    migration.version,
+                    migration.description.as_ref(),
+                    migration.checksum.as_ref(),
+                )
+            }),
+        )
+        .unwrap();
     }
 
     let host = WorkerdHost::open_with_persistence(fixture_clock(&root), &root)

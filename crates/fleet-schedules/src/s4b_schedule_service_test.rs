@@ -70,8 +70,11 @@ async fn execute(
     let operation: ScheduleOperation = serde_json::from_value(command).unwrap();
     let mut tx = Lent(connection);
     let reply = ScheduleService::new(&mut tx)
-        .execute(actor, &operation, &mut Context { now, ids })
+        .execute(actor, &operation, &mut Context { now, ids }, |_, _| {
+            Box::pin(async { Ok(true) })
+        })
         .await
+        .unwrap()
         .unwrap();
     assert_eq!(reply.subject, operation.subject());
     reply.result
@@ -173,7 +176,8 @@ async fn decoded_schedules_refuse_identity_disagreement() {
                 &mut Context {
                     now: mark(0),
                     ids: &mut ids
-                }
+                },
+                |_, _| Box::pin(async { Ok(true) }),
             )
             .await,
         Err(StoreFailure::Corrupt { .. })

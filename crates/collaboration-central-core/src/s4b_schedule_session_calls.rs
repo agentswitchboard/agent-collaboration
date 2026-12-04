@@ -10,7 +10,8 @@ use central_storage::StoreFailure;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::{IdSource, workspace_decode_error::corrupt};
 use fleet_schedules::{
-    RunOutcome, RunReportResult, ScheduleActor, ScheduleService, StartFailureReason,
+    RunOutcome, RunReportResult, ScheduleActor, ScheduleRecipientAdmission, ScheduleService,
+    StartFailureReason,
 };
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
@@ -29,7 +30,8 @@ pub async fn apply_session_schedule_command<T: CentralTransaction>(
     operation: ScheduleOperation,
     now: EngineTime,
     ids: &dyn IdSource,
-) -> Result<ScheduleCommandReply, StoreFailure>
+    admit_recipient: ScheduleRecipientAdmission<T>,
+) -> Result<Option<ScheduleCommandReply>, StoreFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
     String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
@@ -46,6 +48,7 @@ where
             &ScheduleActor::Session { session },
             &operation,
             &mut context,
+            admit_recipient,
         )
         .await
 }

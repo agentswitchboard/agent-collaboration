@@ -87,11 +87,22 @@ async fn fresh_production_catalog_contains_machine_allowances_and_an_empty_due_t
         .unwrap();
     let ledger = catalog["ledger"]["rows"].as_array().unwrap();
     let migrations = fleet_storage_schema::workspace_migrations::central_migrator();
-    let production = migrations
-        .iter()
-        .filter(|migration| migration.description != "engine probe fixture")
-        .count();
-    assert_eq!(ledger.len(), production);
+    assert_eq!(ledger.len(), 25);
+    let full_history = serde_json::from_value(catalog["production_history"].clone()).unwrap();
+    collaboration_central_conformance::workspace_schema_fixture::assert_applied_migrations(
+        &full_history,
+        migrations
+            .iter()
+            .filter(|migration| migration.version <= 25)
+            .map(|migration| {
+                (
+                    migration.version,
+                    migration.description.as_ref(),
+                    migration.checksum.as_ref(),
+                )
+            }),
+    )
+    .unwrap();
     let tables = current.read(central_storage::Statement {
         sql: "SELECT COUNT(*) AS allowances, (SELECT COUNT(*) FROM engine_due_entries) AS due_entries FROM login_machine_allowances",
         args: vec![],

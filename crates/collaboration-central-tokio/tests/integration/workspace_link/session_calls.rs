@@ -191,6 +191,11 @@ async fn a_superseded_enrollments_sessions_are_listed_ended_without_any_end() ->
         }
         expect_listed_machine_revoked(&mut successor_socket, &fixture.organization_id, &session)
             .await?;
+        collaboration_central_conformance::session_recipient_timer_scenarios::check_replaced_schedule_recipient(
+            &mut successor_socket, &fixture.organization_id, INSTALLATION.parse()?,
+            owner.runtime().now()?,
+            async |statement| owner.runtime().statement_host().read(statement).await,
+        ).await?;
         Ok(())
     }
     .await;

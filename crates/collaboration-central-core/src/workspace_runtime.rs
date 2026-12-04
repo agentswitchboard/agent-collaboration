@@ -33,9 +33,10 @@ pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     #[cfg(feature = "test-support")]
     pub(crate) fixture_link_calls: bool,
     pub(crate) person_approval_transactions: Option<Arc<dyn crate::PersonApprovalTransactions>>,
+    /// The host's transaction loan for due S4b schedules and runs.
+    pub(crate) s4b_schedules: Option<Arc<dyn crate::S4bScheduleTransactions>>,
     /// The host's transaction loan for S4a wakes; without it, due S4a rows fail as Central
     /// store failures and nothing fires.
-    pub(crate) s4b_schedules: Option<Arc<dyn crate::S4bScheduleTransactions>>,
     pub(crate) s4a_wakes: Option<Arc<dyn crate::S4aWakeTransactions>>,
     pub(crate) signin_authority: crate::organization_authority_cache::OrganizationAuthority,
     #[cfg(feature = "test-support")]

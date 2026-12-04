@@ -209,8 +209,32 @@ where
         address: &SessionRef,
         now: EngineTime,
     ) -> Result<Result<LinkSessionPlan, SessionProofRefusal>, StoreFailure> {
+        self.plan_session(connection, session_id, presented, Some(address), now)
+            .await
+    }
+
+    /// A typed call supplies only the ID and proof. Its caller address comes from the binding.
+    pub async fn plan_typed_link_session(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        session_id: &CentralSessionId,
+        presented: &PresentedSessionSecret,
+        now: EngineTime,
+    ) -> Result<Result<LinkSessionPlan, SessionProofRefusal>, StoreFailure> {
+        self.plan_session(connection, session_id, presented, None, now)
+            .await
+    }
+
+    async fn plan_session(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        session_id: &CentralSessionId,
+        presented: &PresentedSessionSecret,
+        address: Option<&SessionRef>,
+        now: EngineTime,
+    ) -> Result<Result<LinkSessionPlan, SessionProofRefusal>, StoreFailure> {
         let live = match self
-            .checked_session(connection, session_id, presented, Some(address))
+            .checked_session(connection, session_id, presented, address)
             .await?
         {
             Ok(live) => live,

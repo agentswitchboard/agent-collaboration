@@ -287,8 +287,9 @@ pub async fn schedule_commands_respect_proof_visibility_and_pages(
     {
         return Err("schedule timeout was not updated".into());
     }
-    let mut owned_thread = caller.address.clone();
-    owned_thread.session_id = "owned-thread".parse()?;
+    let owned_thread = Caller::register(fixture, &mut socket, "owned-thread")
+        .await?
+        .address;
     let owned = require_created(
         caller
             .command(

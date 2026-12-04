@@ -15,10 +15,22 @@ async fn business_upgrade_failure_preserves_both_owners_and_every_history_column
         .await
         .unwrap();
     use fleet_storage_schema::workspace_migrations::{central_migrator, workspace_migrator};
-    assert_eq!(central.rows.len(), central_migrator().iter().count());
-    assert_eq!(workspace.rows.len(), workspace_migrator().iter().count());
-    assert_eq!(central.columns.len(), 6);
-    assert_eq!(workspace.columns.len(), 6);
+    for (history, migrator) in [
+        (&central, central_migrator()),
+        (&workspace, workspace_migrator()),
+    ] {
+        collaboration_central_conformance::workspace_schema_fixture::assert_applied_migrations(
+            history,
+            migrator.iter().map(|migration| {
+                (
+                    migration.version,
+                    migration.description.as_ref(),
+                    migration.checksum.as_ref(),
+                )
+            }),
+        )
+        .unwrap();
+    }
     let failed: Result<(), String> = runtime
         .control("central-failing-upgrade", &())
         .await
