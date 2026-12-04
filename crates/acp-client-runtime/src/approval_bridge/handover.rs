@@ -190,21 +190,6 @@ impl AcpApprovalHarness {
             .is_some_and(|slot| !slot.revoked)
     }
 
-    /// Returns whether `turn_key` was marked cancelled while `waiting_request` is still active.
-    #[must_use]
-    pub(crate) fn is_turn_cancelled_and_wait_active(
-        &self,
-        turn_key: &TurnWaitKey,
-        waiting_request: &WaitingRequestId,
-    ) -> bool {
-        let state = self.lock();
-        state.cancelled_turns.contains(turn_key)
-            && state
-                .slots
-                .get(waiting_request)
-                .is_some_and(|slot| !slot.revoked)
-    }
-
     /// Atomically marks `key` cancelled (rejecting any subsequent concurrent `register_wait`)
     /// and returns all currently active waits bound to that exact turn.
     #[must_use]

@@ -35,6 +35,9 @@ pub struct AcpApprovalCustodyAttachment {
     clock: Arc<dyn RuntimeClock>,
     uuid_context: Arc<Mutex<ContextV7>>,
     session_bindings: Arc<Mutex<HashMap<String, LocalSessionBindingId>>>,
+    /// Outermost lock strictly serializing `register_wait + admit_ask` against `emit_*`
+    /// cancellation/lifecycle events so no `admit_ask` can ever race past `emit_turn_stopped`.
+    admission_order: Arc<Mutex<()>>,
 }
 
 impl AcpApprovalCustodyAttachment {
@@ -52,7 +55,14 @@ impl AcpApprovalCustodyAttachment {
             clock,
             uuid_context: Arc::new(Mutex::new(ContextV7::new())),
             session_bindings: Arc::new(Mutex::new(HashMap::new())),
+            admission_order: Arc::new(Mutex::new(())),
         }
+    }
+
+    fn lock_admission(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.admission_order
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Associates a provider session ID with the session owner's live `LocalSessionBindingId`.
@@ -111,6 +121,7 @@ impl AcpApprovalCustodyAttachment {
             clock: Arc::clone(&self.clock),
             uuid_context: Arc::clone(&self.uuid_context),
             session_bindings: Arc::new(Mutex::new(HashMap::new())),
+            admission_order: Arc::clone(&self.admission_order),
         }
     }
 
@@ -217,9 +228,13 @@ impl ConnectionApprovalScope {
             generation: admitted.generation,
             turn: admitted.turn,
         };
+
+        // Hold outermost `admission_order` across BOTH `harness.register_wait` AND
+        // `custody.admit_ask` so `emit_turn_stopped` / `emit_*` can NEVER interleave between them.
+        let _order = self.attachment.lock_admission();
         let watcher_cancel = match self.attachment.harness.register_wait(
             waiting_request.clone(),
-            turn_key.clone(),
+            turn_key,
             responder,
             Some(response_guard),
             WaitClaimHandle {
@@ -241,16 +256,21 @@ impl ConnectionApprovalScope {
             }
         };
 
-        // If peer already sent $/cancel_request before admission, withdraw immediately after admit.
+        // If peer already sent $/cancel_request before admission, withdraw strictly after admit_ask
+        // completes (the watcher also takes outermost `admission_order`).
         let custody = Arc::clone(&self.attachment.custody);
         let values = Arc::clone(&self.attachment.values);
         let harness = Arc::clone(&self.attachment.harness);
+        let admission_order = Arc::clone(&self.attachment.admission_order);
         let watch_id = waiting_request.clone();
         let _spawned = connection.spawn(async move {
             tokio::select! {
                 biased;
                 () = watcher_cancel.cancelled() => {}
                 () = request_cancellation.cancelled() => {
+                    let _order = admission_order
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
                     if harness.is_wait_active(&watch_id) {
                         custody.wait_ended(
                             values.wait_ended(watch_id, MacWaitCause::AgentAskWithdrawn),
@@ -262,24 +282,11 @@ impl ConnectionApprovalScope {
         });
 
         self.attachment.custody.admit_ask(ask);
-        // Close the race where `begin_cancel` snapshotted this wait after `register_wait`
-        // but delivered `wait_ended` before `custody.admit_ask` recorded it.
-        if self
-            .attachment
-            .harness
-            .is_turn_cancelled_and_wait_active(&turn_key, &waiting_request)
-        {
-            self.attachment.custody.wait_ended(
-                self.attachment
-                    .values
-                    .wait_ended(waiting_request.clone(), MacWaitCause::TurnStopRequested),
-            );
-        }
         Ok(waiting_request)
     }
 
     /// Atomically marks this exact turn cancelled in the harness and emits `TurnStopRequested`
-    /// for every waiting request currently bound to it.
+    /// for every waiting request currently bound to it, serialized against `admit_translated_ask`.
     pub(crate) fn emit_turn_stopped(
         &self,
         provider_session_id: &str,
@@ -287,6 +294,7 @@ impl ConnectionApprovalScope {
         generation: SessionGeneration,
         turn: TurnId,
     ) {
+        let _order = self.attachment.lock_admission();
         let key = TurnWaitKey {
             connection_id: self.connection_id,
             provider_session_id: provider_session_id.to_owned(),
@@ -310,6 +318,7 @@ impl ConnectionApprovalScope {
         incarnation: Option<OwnerIncarnation>,
         generation: Option<SessionGeneration>,
     ) {
+        let _order = self.attachment.lock_admission();
         for wait_id in self.attachment.harness.waits_for_session(
             self.connection_id,
             provider_session_id,
@@ -332,6 +341,7 @@ impl ConnectionApprovalScope {
         incarnation: OwnerIncarnation,
         generation: SessionGeneration,
     ) {
+        let _order = self.attachment.lock_admission();
         for wait_id in self.attachment.harness.waits_for_session(
             self.connection_id,
             provider_session_id,
@@ -346,6 +356,7 @@ impl ConnectionApprovalScope {
 
     /// Emits `AgentConnectionLost` for every open waiting request on this connection.
     pub(crate) fn emit_connection_lost(&self) {
+        let _order = self.attachment.lock_admission();
         for wait_id in self.attachment.harness.close_connection(self.connection_id) {
             self.attachment.custody.wait_ended(
                 self.attachment

@@ -376,3 +376,104 @@ fn silent_release_clears_single_claim_and_strips_suppressed_batch_members() {
     assert_eq!(replies_43, vec![RequestId::Number(43)]);
     claims.flushed(replies_43);
 }
+
+#[test]
+fn tracked_unique_id_cancel_still_matches_after_seen_history_overflow() {
+    let claims = test_claims();
+
+    // Keep early tracked unique id = 1 and renumbered id = null open across history overflow.
+    assert!(
+        claims
+            .incoming(
+                json!({"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{}})
+                    .to_string()
+            )
+            .is_some()
+    );
+    let out_null: Value = serde_json::from_str(
+        &claims
+            .incoming(
+                json!({"jsonrpc":"2.0","id":null,"method":"cursor/ask_question","params":{}})
+                    .to_string(),
+            )
+            .expect("null req admitted"),
+    )
+    .expect("json");
+    let sdk_null: RequestId = serde_json::from_value(out_null["id"].clone()).expect("sdk null");
+
+    // Fill seen_peer_ids to its 16,384 cap (2 already tracked: 1 and null; add 16,382 more).
+    for id in 2..=16_383_i64 {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/request_permission",
+            "params": {}
+        });
+        assert!(claims.incoming(req.to_string()).is_some());
+        claims.retire_silent(&RequestId::Number(id));
+    }
+
+    // Overflow seen_peer_ids with a fresh post-overflow id = 99_999.
+    assert!(
+        claims
+            .incoming(
+                json!({"jsonrpc":"2.0","id":99_999,"method":"session/request_permission","params":{}})
+                    .to_string()
+            )
+            .is_some()
+    );
+
+    // 1. Bare cancel for untracked post-overflow id = 99_999 MUST be refused (None).
+    assert_eq!(
+        claims.incoming(
+            json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":99_999}})
+                .to_string()
+        ),
+        None
+    );
+
+    // 2. Bare cancel for still-open tracked unique id = 1 STILL MATCHES!
+    let cancel_1: Value = serde_json::from_str(
+        &claims
+            .incoming(
+                json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":1}})
+                    .to_string(),
+            )
+            .expect("tracked unique id = 1 must still match after overflow"),
+    )
+    .expect("json");
+    assert_eq!(cancel_1["params"]["requestId"], json!(1));
+
+    // And tracked unique renumbered id = null STILL MATCHES and renumbers to exact sdk_null!
+    let cancel_null: Value = serde_json::from_str(
+        &claims
+            .incoming(
+                json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":null}})
+                    .to_string(),
+            )
+            .expect("tracked unique id = null must still match after overflow"),
+    )
+    .expect("json");
+    assert_eq!(
+        cancel_null["params"]["requestId"],
+        serde_json::to_value(&sdk_null).expect("sdk_null json")
+    );
+
+    // 3. Reusing tracked id = 1 post-overflow marks it reused -> bare cancel is now refused!
+    claims.retire_silent(&RequestId::Number(1));
+    assert!(
+        claims
+            .incoming(
+                json!({"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{}})
+                    .to_string()
+            )
+            .is_some()
+    );
+    assert_eq!(
+        claims.incoming(
+            json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":1}})
+                .to_string()
+        ),
+        None
+    );
+}

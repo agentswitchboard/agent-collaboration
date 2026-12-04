@@ -6158,6 +6158,7 @@ dependencies = [
  "router-clock",
  "serde_json",
  "state-machine-core",
+ "switchboard-approval-custody",
  "switchboard-approval-holder",
  "switchboard-approval-ports",
  "switchboard-run-gate",

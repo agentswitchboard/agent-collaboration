@@ -24,7 +24,7 @@ use crate::{
     },
     ports::{
         ApprovalCustodyLinkCallbacks, ApprovalIdMint, ApprovalLinkPort, ApprovalSessionRecordPort,
-        CustodyObserver, LinkDispatch, NoopCustodyObserver, RecordedEndingConflict,
+        CustodyObserver, LinkDispatch, NoopCustodyObserver,
     },
     state::{CustodyState, PendingWireCommand},
 };
@@ -122,6 +122,7 @@ where
         self.dispatch_wire_commands(commands);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn authority(&self) -> Option<RunAuthority<L::Enrollment>> {
         self.lock()
@@ -130,6 +131,7 @@ where
             .map(|active| active.authority.clone())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn is_ready(&self) -> bool {
         self.lock()
@@ -138,19 +140,22 @@ where
             .is_some_and(|active| active.gate.ready_link().is_some())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn outstanding_count(&self) -> usize {
         self.lock().outstanding_count()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn active_wait_count(&self) -> usize {
         let state = self.lock();
         state.waits.len() + state.awaiting_run.len()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
-    pub fn ending_conflicts(&self) -> Vec<RecordedEndingConflict> {
+    pub fn ending_conflicts(&self) -> Vec<crate::RecordedEndingConflict> {
         self.lock().conflicts.iter().cloned().collect()
     }
 
@@ -181,6 +186,7 @@ where
     }
 
     /// Processes an incoming `DeliverEnding` call and immediately submits any claimed reply.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn handle_deliver_ending(
         &self,
         authority: RunAuthority<L::Enrollment>,

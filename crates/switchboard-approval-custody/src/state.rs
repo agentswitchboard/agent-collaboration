@@ -19,6 +19,7 @@ use workspace_ids::{ApprovalRequestId, CentralSessionId};
 /// Maximum outstanding approval waits per Router run (mirrors Central's admission cap).
 pub const MAX_OUTSTANDING_WAITS: usize = 256;
 
+#[cfg(any(test, feature = "test-support"))]
 const MAX_RETAINED_CONFLICTS: usize = 256;
 
 pub(crate) struct WaitEntry<Connection> {
@@ -90,6 +91,7 @@ pub(crate) struct CustodyState<Enrollment, Connection, Association> {
     pub(crate) wait_order: VecDeque<WaitingRequestId>,
     pub(crate) by_request_id: HashMap<ApprovalRequestId, WaitingRequestId>,
     pub(crate) next_call_attempt: u64,
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) conflicts: VecDeque<crate::RecordedEndingConflict>,
 }
 
@@ -108,6 +110,7 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
             wait_order: VecDeque::new(),
             by_request_id: HashMap::new(),
             next_call_attempt: 1,
+            #[cfg(any(test, feature = "test-support"))]
             conflicts: VecDeque::new(),
         }
     }
@@ -121,6 +124,7 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
             wait_order: VecDeque::new(),
             by_request_id: HashMap::new(),
             next_call_attempt: 1,
+            #[cfg(any(test, feature = "test-support"))]
             conflicts: VecDeque::new(),
         }
     }
@@ -170,6 +174,7 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn record_conflict(&mut self, conflict: crate::RecordedEndingConflict) {
         if self.conflicts.len() >= MAX_RETAINED_CONFLICTS {
             self.conflicts.pop_front();

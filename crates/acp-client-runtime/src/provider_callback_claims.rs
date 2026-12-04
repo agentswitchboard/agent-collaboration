@@ -293,7 +293,11 @@ impl ActiveCallbacks {
             *changed = true;
             return false;
         };
-        if self.seen_overflowed || self.reused_peer_ids.contains(&peer_id) {
+        if self.reused_peer_ids.contains(&peer_id) {
+            *changed = true;
+            return false;
+        }
+        if self.seen_overflowed && !self.seen_peer_ids.contains(&peer_id) {
             *changed = true;
             return false;
         }
