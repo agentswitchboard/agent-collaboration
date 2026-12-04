@@ -360,7 +360,6 @@ pub(crate) fn apply_single_wait_effect_locked<Enrollment, Connection, Associatio
     match effect {
         WaitEffect::EndingConflict { request_id, reason } => {
             let conflict = RecordedEndingConflict { request_id, reason };
-            #[cfg(any(test, feature = "test-support"))]
             state.record_conflict(conflict.clone());
             ctx.observer.on_ending_conflict(conflict);
         }
