@@ -95,7 +95,11 @@ fn reads_and_writes_get_the_next_step_their_kind_allows() {
             Refusal::wake_not_found(),
             Refusal::not_authorized(WakeFieldName::WakeId),
             Refusal::change_moved(),
-            Refusal::target_not_found(),
+            Refusal::invalid(
+                WakeErrorCode::RecipientSessionMissing,
+                WakeFieldName::Target,
+                WakeNextAction::FixRequest,
+            ),
         ] {
             let error = refusal.about(&operation).unwrap();
             assert!(error.concerns(&operation.subject()));

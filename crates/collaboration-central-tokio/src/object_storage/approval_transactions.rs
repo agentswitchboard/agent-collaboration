@@ -144,8 +144,9 @@ impl OrganizationApprovalTransactions for NativeSessionTransactions {
                     }
                 };
                 let wrote = wrote.into_inner();
+                // Schedule reports write through the executor and mark the alarm in the loan.
                 #[cfg(feature = "test-support")]
-                if wrote {
+                if wrote || alarm_dirty.load(Ordering::Relaxed) {
                     self.storage
                         .central_publication_pauses
                         .reached_central(fleet_runtime::PausePoint::BeforeApprovalCommit)

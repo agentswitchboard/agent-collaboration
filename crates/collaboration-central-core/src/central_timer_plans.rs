@@ -11,12 +11,7 @@ type TimerPlan = Result<
 >;
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
-    pub(crate) async fn plan_fresh_wake(&self, command: FreshWakeCommand<'_>) -> TimerPlan {
-        if !self.known_session(command.target()).await? {
-            return Ok(Err(mail::CentralMailRefusal::UnknownSession {
-                target: command.target().clone(),
-            }));
-        }
+    pub(crate) fn plan_fresh_wake(&self, command: FreshWakeCommand<'_>) -> TimerPlan {
         fleet_wakes::plan_set_wake(command, || self.execution.mint())
     }
 
@@ -25,7 +20,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         operation: &mail::CentralMailOperation,
         now: Timestamp,
     ) -> TimerPlan {
-        use mail::{CentralMailOperation as Op, CentralMailRefusal as Refusal};
+        use mail::CentralMailOperation as Op;
         match operation {
             Op::CancelWake { wake_id } => {
                 let rows = self
@@ -39,16 +34,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 target,
                 timing,
                 text,
-            } => {
-                if !self.known_session(target).await? {
-                    return Ok(Err(Refusal::UnknownSession {
-                        target: target.clone(),
-                    }));
-                }
-                fleet_schedules::plan_set_automation(target, timing, text, now, || {
-                    self.execution.mint()
-                })
-            }
+            } => fleet_schedules::plan_set_automation(target, timing, text, now, || {
+                self.execution.mint()
+            }),
             Op::DisableAutomation { automation_id } => {
                 let rows = self
                     .execution

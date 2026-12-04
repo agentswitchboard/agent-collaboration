@@ -1,7 +1,9 @@
 //! The applying boundary for the organization's session commands.
 use central_engine_model::{Context, EngineTime, Machine, TransitionError, supported_time};
-use central_storage::StoreFailure;
-use fleet_identity_protocol::{EnrollmentId, PresentedSessionSecret, SessionKind, SessionSecret};
+use central_storage::{GuardedStatement, StoreFailure};
+use fleet_identity_protocol::{
+    EnrollmentId, PresentedSessionSecret, SessionKind, SessionProofRefusal, SessionSecret,
+};
 use fleet_lent_transaction::OrganizationTransaction;
 use fleet_machine_login::{
     SessionEnrollmentStatus, SessionWorkspaceStanding, link_authority::ValidatedMachineConnection,
@@ -12,7 +14,7 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
 };
-use workspace_ids::{CentralSessionId, MachineId};
+use workspace_ids::{CentralSessionId, MachineId, SessionRef};
 
 use crate::session_repository::SessionRepository;
 use crate::{
@@ -37,6 +39,11 @@ pub enum SessionCallOutcome<Reply> {
 pub struct AppliedSessionEnd {
     pub reply: fleet_identity_protocol::EndFleetSessionReply,
     pub ended_session: Option<CentralSessionId>,
+}
+
+pub struct LinkSessionPlan {
+    pub session: AuthenticatedSession,
+    pub confirmation: Option<GuardedStatement>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -172,29 +179,162 @@ where
         presented: &PresentedSessionSecret,
         context: &mut Context<'_>,
     ) -> Result<Option<AuthenticatedSession>, StoreFailure> {
-        if self.repository.tx.organization_id() != connection.organization_id() {
-            return Ok(None);
-        }
-        let PresentedSessionSecret::Secret { secret } = presented else {
-            return Ok(None);
+        Ok(self
+            .authenticate_session(connection, session_id, presented, None, context)
+            .await?
+            .ok())
+    }
+
+    /// Authenticate and confirm inside a loan that already owns the operation's
+    /// admission. Ordinary request planning uses `plan_link_session`.
+    pub async fn authenticate_link_session(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        session_id: &CentralSessionId,
+        presented: &PresentedSessionSecret,
+        address: &SessionRef,
+        context: &mut Context<'_>,
+    ) -> Result<Result<AuthenticatedSession, SessionProofRefusal>, StoreFailure> {
+        self.authenticate_session(connection, session_id, presented, Some(address), context)
+            .await
+    }
+
+    /// Read the caller binding and prepare the guarded F9 write for the transaction
+    /// that admits the operation. Checking proof does not commit that write.
+    pub async fn plan_link_session(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        session_id: &CentralSessionId,
+        presented: &PresentedSessionSecret,
+        address: &SessionRef,
+        now: EngineTime,
+    ) -> Result<Result<LinkSessionPlan, SessionProofRefusal>, StoreFailure> {
+        self.plan_session(connection, session_id, presented, Some(address), now)
+            .await
+    }
+
+    /// A typed call supplies only the ID and proof. Its caller address comes from the binding.
+    pub async fn plan_typed_link_session(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        session_id: &CentralSessionId,
+        presented: &PresentedSessionSecret,
+        now: EngineTime,
+    ) -> Result<Result<LinkSessionPlan, SessionProofRefusal>, StoreFailure> {
+        self.plan_session(connection, session_id, presented, None, now)
+            .await
+    }
+
+    async fn plan_session(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        session_id: &CentralSessionId,
+        presented: &PresentedSessionSecret,
+        address: Option<&SessionRef>,
+        now: EngineTime,
+    ) -> Result<Result<LinkSessionPlan, SessionProofRefusal>, StoreFailure> {
+        let live = match self
+            .checked_session(connection, session_id, presented, address)
+            .await?
+        {
+            Ok(live) => live,
+            Err(refusal) => return Ok(Err(refusal)),
         };
-        let caller = SessionLookupScope {
-            machine_id: connection.machine_id().clone(),
-            enrollment_id: connection.enrollment_id().clone(),
+        let confirmation = (live.binding == SecretBindingState::Unconfirmed)
+            .then(|| crate::session_repository::plan_secret_confirmation(&live, now));
+        Ok(Ok(LinkSessionPlan {
+            session: AuthenticatedSession::from_checked_connection(
+                connection,
+                session_id.clone(),
+                live.launch.address(),
+            ),
+            confirmation,
+        }))
+    }
+
+    async fn authenticate_session(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        session_id: &CentralSessionId,
+        presented: &PresentedSessionSecret,
+        address: Option<&SessionRef>,
+        context: &mut Context<'_>,
+    ) -> Result<Result<AuthenticatedSession, SessionProofRefusal>, StoreFailure> {
+        let live = match self
+            .checked_session(connection, session_id, presented, address)
+            .await?
+        {
+            Ok(live) => live,
+            Err(reason) => return Ok(Err(reason)),
         };
-        let Some(live) = self.live_session(&caller, session_id).await? else {
-            return Ok(None);
-        };
-        if !live.secret_hash.matches(secret) {
-            return Ok(None);
-        }
         let address = live.launch.address();
         self.confirm_secret(live, context).await?;
-        Ok(Some(AuthenticatedSession::from_checked_connection(
+        Ok(Ok(AuthenticatedSession::from_checked_connection(
             connection,
             session_id.clone(),
             address,
         )))
+    }
+
+    async fn checked_session(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        session_id: &CentralSessionId,
+        presented: &PresentedSessionSecret,
+        address: Option<&SessionRef>,
+    ) -> Result<Result<RegisteredSession, SessionProofRefusal>, StoreFailure> {
+        if self.repository.tx.organization_id() != connection.organization_id() {
+            return Ok(Err(match presented {
+                PresentedSessionSecret::Nothing {} => SessionProofRefusal::NoSecret,
+                PresentedSessionSecret::Secret { .. } => SessionProofRefusal::NoSuchSession,
+            }));
+        }
+        let caller = SessionLookupScope {
+            machine_id: connection.machine_id().clone(),
+            enrollment_id: connection.enrollment_id().clone(),
+        };
+        self.check_session_proof(&caller, session_id, presented, address)
+            .await
+    }
+
+    /// Read the R5 decision. The calling operation owns when to confirm F9.
+    async fn check_session_proof(
+        &mut self,
+        caller: &SessionLookupScope,
+        session_id: &CentralSessionId,
+        presented: &PresentedSessionSecret,
+        address: Option<&SessionRef>,
+    ) -> Result<Result<RegisteredSession, SessionProofRefusal>, StoreFailure> {
+        let PresentedSessionSecret::Secret { secret } = presented else {
+            return Ok(Err(SessionProofRefusal::NoSecret));
+        };
+        let state = self
+            .repository
+            .by_id(&caller.machine_id, session_id)
+            .await?;
+        if address.is_some_and(|claimed| {
+            state
+                .session()
+                .is_none_or(|session| &session.launch.address() != claimed)
+        }) {
+            return Ok(Err(SessionProofRefusal::NoSuchSession));
+        }
+        let enrollment_end = self.enrollment_end_of(&state).await?;
+        let live = match state.read_at(enrollment_end) {
+            SessionState::Missing => return Ok(Err(SessionProofRefusal::NoSuchSession)),
+            SessionState::Ended { .. } => return Ok(Err(SessionProofRefusal::SessionEnded)),
+            SessionState::Active(live) => live,
+        };
+        if live.launch.enrollment_id != caller.enrollment_id {
+            return Ok(Err(SessionProofRefusal::SessionEnded));
+        }
+        if !live.secret_hash.matches(secret) {
+            return Ok(Err(SessionProofRefusal::WrongSecret));
+        }
+        if !self.may_use_workspace(&live).await? {
+            return Ok(Err(SessionProofRefusal::WorkspaceNotAllowed));
+        }
+        Ok(Ok(live))
     }
 
     /// Make an admitted session's secret confirmed, once (F9).

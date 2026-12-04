@@ -16,14 +16,9 @@ pub(super) async fn exercise_continued_activity(
     .into_iter()
     .enumerate()
     {
-        let mut caller = f.caller.clone();
-        let mut address = session(&caller);
+        let mut address = session(&f.caller);
         address.session_id = format!("sustained-cadence-{index}").try_into().unwrap();
-        caller = collaboration_central_core::WorkspaceCaller::new(
-            caller.connection().clone(),
-            m::Caller::Session(address.clone()),
-        )
-        .unwrap();
+        let (caller, _) = f.bind_fixture_session(address.clone(), &f.workspace).await;
         assert!(matches!(
             request(
                 f,
@@ -37,7 +32,7 @@ pub(super) async fn exercise_continued_activity(
         recipients.push(address);
     }
     let r = f.host.central(f.caller.organization_id()).await.unwrap();
-    let rows = r.runtime().statement_host().read(Statement {sql:"SELECT identity,actor_identity_id FROM access_actor_identities WHERE identity LIKE '%sustained-cadence-%'",args:vec![]}).await.unwrap();
+    let rows = r.runtime().statement_host().read(Statement {sql:collaboration_central_conformance::canonical_actor_readback!("SELECT identity,actor_identity_id FROM canonical_actors WHERE identity LIKE '%sustained-cadence-%'"),args:vec![]}).await.unwrap();
     let addressees: Vec<_> = recipients
         .iter()
         .map(|address| {

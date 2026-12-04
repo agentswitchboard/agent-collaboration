@@ -225,6 +225,7 @@ async fn one_session_s_failure_is_reported_and_the_next_session_is_served_in_the
     // Act: one mark, and no other. The board pass follows the direct pass in the same mark, so
     // once both board notices are handed the direct pass has finished.
     clock.advance(TO_FIRST_MARK).unwrap();
+    port.wait_for_offers(4).await;
     until_board_steps(&database, Vec::is_empty).await;
     let offered = port.offered();
     let failures = stop(running).await;

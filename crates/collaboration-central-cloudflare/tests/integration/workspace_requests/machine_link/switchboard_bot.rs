@@ -268,32 +268,51 @@ async fn workerd_machine_link_refuses_switchboard_bot_and_person_link_enforces_a
             &mut full_socket,
             "019f0000-0000-7000-8000-00000000e622",
             CentralCall::SwitchboardBot(Envelope {
-                target: org,
+                target: org.clone(),
                 body: SwitchboardBotOperation::RegisterBot {
                     request_id: "019f0000-0000-7000-8000-00000000e623".parse()?,
-                    home_workspaces: vec![workspace.workspace_id],
+                    home_workspaces: vec![workspace.workspace_id.clone()],
                     display_name: "Workerd Bot".to_owned().try_into()?,
                     harness_kind: BotHarnessSubmission::OssHarness,
                 },
             }),
         )
         .await?;
-        if !matches!(
-            bot_reply,
-            TypedCallResult::Answered {
-                reply: CentralCallReply::SwitchboardBot(ref env)
-            } if matches!(
-                env.body.as_ref(),
-                SwitchboardBotResult::Done {
-                    answer: SwitchboardBotAnswer::Registered { .. }
-                }
-            )
-        ) {
-            return Err(format!("expected Registered, got {bot_reply:?}").into());
-        }
+        let TypedCallResult::Answered { reply: CentralCallReply::SwitchboardBot(registered) } = bot_reply else {
+            return Err(format!("expected RegisterBot reply, got {bot_reply:?}").into());
+        };
+        let SwitchboardBotResult::Done { answer: SwitchboardBotAnswer::Registered { bot, .. } } = *registered.body else {
+            return Err(format!("expected Registered, got {:?}", registered.body).into());
+        };
+        let session_reply = send_person_call(
+            &mut full_socket,
+            "019f0000-0000-7000-8000-00000000e624",
+            CentralCall::SwitchboardBot(Envelope {
+                target: org.clone(),
+                body: SwitchboardBotOperation::StartInternalSession {
+                    request_id: "019f0000-0000-7000-8000-00000000e625".parse()?,
+                    bot_id: bot.bot_id().clone(),
+                },
+            }),
+        ).await?;
+        let TypedCallResult::Answered { reply: CentralCallReply::SwitchboardBot(started) } = session_reply else {
+            return Err(format!("expected StartInternalSession reply, got {session_reply:?}").into());
+        };
+        let SwitchboardBotResult::Done { answer: SwitchboardBotAnswer::InternalSessionStarted { session, .. } } = *started.body else {
+            return Err(format!("expected InternalSessionStarted, got {:?}", started.body).into());
+        };
         full_socket
             .close(reqwest_websocket::CloseCode::Normal, None)
             .await?;
+        let mut machine_link = ConnectedLink::open(&fixture).await?;
+        let store = fixture.runtime();
+        collaboration_central_conformance::switchboard_bot_session_scenario::check_bot_ids_on_machine_link(
+            &mut machine_link.socket, (&org, super::fixture::MACHINE_ID.parse()?, workspace.workspace_id),
+            (bot.bot_id(), session.bot_session_id()),
+            async |statement| store.read(statement).await,
+            async |batch| store.run_batch(batch).await,
+        ).await?;
+        machine_link.close().await?;
         Ok(())
     }
     .await;

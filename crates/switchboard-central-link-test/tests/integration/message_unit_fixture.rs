@@ -10,7 +10,7 @@ use switchboard_message_custody::{
     handover_notice::ManagedNoticePort, recipient_sessions::RecipientSessionDirectory,
 };
 use switchboard_message_system::test_support::{EnrolledFixtureMac, RunningFixtureMac};
-use workspace_ids::RequestId;
+use workspace_ids::{RequestId, SessionRef};
 
 pub(super) async fn grant_at_central(
     central: &MachineLinkFixture,
@@ -71,15 +71,27 @@ pub(super) async fn start_mac(
     central: &MachineLinkFixture,
     recipients: Arc<dyn RecipientSessionDirectory>,
     notice: Option<Arc<dyn ManagedNoticePort>>,
+    additional_sessions: &[SessionRef],
 ) -> RunningFixtureMac {
     let link = central
         .url(central.organization_id.as_str())
         .replacen("http://", "ws://", 1);
-    mac.start(
+    let addresses = std::iter::once(mac.address.clone())
+        .chain(additional_sessions.iter().cloned())
+        .collect::<Vec<_>>();
+    let proof =
+        crate::registered_session_fixture::fixture_custody_proofs(central, &addresses).await;
+    mac.start_with_events(
         DialAddress::test_loopback(&link).unwrap(),
         central.clock.clone(),
         recipients,
-        notice,
+        move |events| {
+            let events = events.with_request_session_proofs(proof);
+            match notice {
+                Some(notice) => events.with_managed_notice(move |_| notice.clone()),
+                None => events,
+            }
+        },
     )
     .await
 }

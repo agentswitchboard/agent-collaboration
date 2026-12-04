@@ -15,7 +15,7 @@ async fn worker_pushes_direct_mail_and_replacement_delivers_the_same_backlog_row
 }
 
 async fn delivery_journey(fixture: &Fixture) -> Result<()> {
-    let mut original = ConnectedLink::open(fixture).await?;
+    let mut original = ConnectedLink::open_with_session(fixture).await?;
     let Caller::Session(session) = fixture::session_caller()? else {
         return Err("fixture must be a session".into());
     };
@@ -89,7 +89,7 @@ async fn delivery_journey(fixture: &Fixture) -> Result<()> {
     wrong_machine
         .close(reqwest_websocket::CloseCode::Normal, None)
         .await?;
-    let mut replacement = ConnectedLink::open(fixture).await?;
+    let mut replacement = ConnectedLink::open_with_session(fixture).await?;
     if fixture::receive(&mut replacement.socket).await? != offered {
         return Err("replacement did not receive the original unacknowledged record".into());
     }
@@ -174,7 +174,7 @@ async fn delivery_journey(fixture: &Fixture) -> Result<()> {
     };
     let before = fixture.runtime().read(settled_rows()).await?;
     super::renewal::advance(fixture, 1).await?;
-    let mut reconnected = ConnectedLink::open(fixture).await?;
+    let mut reconnected = ConnectedLink::open_with_session(fixture).await?;
     receipt_result(
         &mut reconnected.socket,
         message_id.clone(),
@@ -215,7 +215,7 @@ async fn zero_time_direct_mail_is_never_offered_after_clock_rollback() -> Result
 async fn zero_time_offer_journey(fixture: &Fixture) -> Result<()> {
     use runtime_primitives::Clock as _;
 
-    let mut live = ConnectedLink::open(fixture).await?;
+    let mut live = ConnectedLink::open_with_session(fixture).await?;
     let Caller::Session(session) = fixture::session_caller()? else {
         return Err("fixture must be a session".into());
     };
@@ -295,7 +295,7 @@ async fn zero_time_offer_journey(fixture: &Fixture) -> Result<()> {
         matches!(read_fixture_frame(&mut live.socket, "delivery link frame").await?, Some(Ok(Message::Text(pong))) if pong=="pong")
     );
 
-    let mut reopened = ConnectedLink::open(fixture).await?;
+    let mut reopened = ConnectedLink::open_with_session(fixture).await?;
     assert!(
         matches!(fixture::receive(&mut reopened.socket).await?, DataFrame::Deliver { message, time_left: Some(time_left), .. } if message.message_id() == message_id && u32::from(time_left) == 900_000)
     );
@@ -343,7 +343,7 @@ async fn backlog_page_journey(fixture: &Fixture) -> Result<()> {
     };
 
     let sent_at = chrono::DateTime::from_timestamp(signed::NOW_SECONDS, 0).ok_or("fixture UTC")?;
-    let mut socket = ConnectedLink::open(fixture).await?;
+    let mut socket = ConnectedLink::open_with_session(fixture).await?;
     let Caller::Session(destination) = fixture::session_caller()? else {
         return Err("fixture must be a session".into());
     };
@@ -384,7 +384,7 @@ async fn backlog_page_journey(fixture: &Fixture) -> Result<()> {
         return Err("the test could not seed a backlog larger than one page".into());
     }
     super::renewal::advance(fixture, 62).await?;
-    let mut reopened = ConnectedLink::open(fixture).await?;
+    let mut reopened = ConnectedLink::open_with_session(fixture).await?;
     use collaboration_central_conformance::machine_link_boundary::{
         acknowledge_delivered_mail, mail_fixture_correlation,
     };

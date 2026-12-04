@@ -90,7 +90,7 @@ async fn last_ledger_statement_failure_rolls_back_create_record_and_actor_then_r
         created(operation, "Rollback create", "atomic description"),
         "the same operation applies after rollback"
     );
-    assert_eq!(f.rows(A,"SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM signin_change_records),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM access_actor_identities)",vec![]).await?,vec![vec![number(2)?,number(3)?,number(1)?,number(2)?]]);
+    assert_eq!(f.rows(A,"SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM signin_change_records),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM actor_identities),(SELECT COUNT(*) FROM actor_persons)",vec![]).await?,vec![vec![number(2)?,number(3)?,number(1)?,number(2)?,number(2)?]]);
     assert_eq!(
         create(
             &f,

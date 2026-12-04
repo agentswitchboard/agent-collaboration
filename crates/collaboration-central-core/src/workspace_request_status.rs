@@ -5,7 +5,8 @@ use crate::{
     organization_admin_contract::OrganizationAdminResult,
 };
 use central_link_protocol::{
-    ReplyPayload, RequestRefusal, RequestScope, RequestStatusAnswer, RequestStatusQuery,
+    MachineLinkCloseCode, ReplyPayload, RequestRefusal, RequestScope, RequestStatusAnswer,
+    RequestStatusQuery, SessionRequestProof,
 };
 use central_storage::{ReadOutcome, StoreFailure};
 use fleet_contracts::{
@@ -58,18 +59,20 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         connection: crate::ValidatedMachineConnection,
         caller: workspace_model::Caller,
         query: &RequestStatusQuery,
+        session_proof: Option<SessionRequestProof>,
     ) -> Result<RequestStatusAnswer, StoreFailure>
     where
         Stores: Transport<WorkspaceServiceProtocol>,
     {
-        let caller = match crate::WorkspaceCaller::from_machine_link(connection, caller) {
-            Ok(caller) => caller,
-            Err(reason) => {
-                return Ok(RequestStatusAnswer::Refused(RequestRefusal::Workspace(
-                    reason,
-                )));
-            }
-        };
+        let caller =
+            match crate::WorkspaceCaller::from_machine_link(connection, caller, session_proof) {
+                Ok(caller) => caller,
+                Err(reason) => {
+                    return Ok(RequestStatusAnswer::Refused(RequestRefusal::Workspace(
+                        reason,
+                    )));
+                }
+            };
         match self.request_status(&caller, query).await {
             Err(StoreFailure::Unavailable | StoreFailure::AnswerLost) => {
                 Ok(RequestStatusAnswer::CentralUnavailable {})
@@ -87,6 +90,25 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         Stores: Transport<WorkspaceServiceProtocol>,
     {
         let _turn = self.execution.take_central_turn().await;
+        let checked = match self.authenticate_request_session(caller).await {
+            Ok(Ok(actor)) => actor,
+            Ok(Err(reason)) => {
+                return Ok(RequestStatusAnswer::Refused(RequestRefusal::Workspace(
+                    reason,
+                )));
+            }
+            Err(crate::ApplyingRequestFailure::Store(error)) => return Err(error),
+            Err(crate::ApplyingRequestFailure::Authority(MachineLinkCloseCode::Expired)) => {
+                return Ok(RequestStatusAnswer::CentralUnavailable {});
+            }
+            Err(crate::ApplyingRequestFailure::Authority(
+                MachineLinkCloseCode::Revoked | MachineLinkCloseCode::Inactive,
+            )) => {
+                return Ok(RequestStatusAnswer::Refused(RequestRefusal::Workspace(
+                    workspace_model::RefusalReason::MachineRevoked,
+                )));
+            }
+        };
         let scope_workspace = match &query.scope {
             RequestScope::Organization => None,
             RequestScope::Workspace(workspace) => Some(workspace),
@@ -104,7 +126,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         {
             return Ok(RequestStatusAnswer::NotFound);
         }
-        let Some(actor) = self.access().existing_caller_actor(caller.caller()).await? else {
+        let (actor, confirmation) = match checked {
+            Some(session) => (Some(session.actor), session.confirmation),
+            None => (
+                self.access().existing_caller_actor(caller.caller()).await?,
+                None,
+            ),
+        };
+        let Some(actor) = actor else {
             return Ok(RequestStatusAnswer::NotFound);
         };
         let cutoff = self.execution.now()? - chrono::Duration::hours(24);
@@ -153,7 +182,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .await?;
             retained_organization_decision(&rows, &actor)?
         };
-        Ok(match decision {
+        let answer = match decision {
             None
             | Some(OrganizationDecision::PrivateAdmin(
                 OrganizationAdminResult::Applied { .. } | OrganizationAdminResult::Refused { .. },
@@ -173,8 +202,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 result @ (WorkspaceResult::Done(_) | WorkspaceResult::NotFound { .. }),
             )) => {
                 let actors = self
-                    .access()
-                    .actor_views(&crate::workspace_item_reads::actor_ids(&result))
+                    .presented_actor_views(&crate::workspace_item_reads::actor_ids(&result))
                     .await?;
                 RequestStatusAnswer::Answered(ReplyPayload::Workspace(WorkspaceReply {
                     result,
@@ -202,7 +230,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             ) => {
                 return Err(corrupt("request log answer"));
             }
-        })
+        };
+        self.confirm_request_session(confirmation).await?;
+        Ok(answer)
     }
 }
 

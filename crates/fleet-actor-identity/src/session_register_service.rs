@@ -9,13 +9,12 @@ use super::{
 };
 use crate::{
     RecordedSessionCreator, RegisteredSession, SessionEvent, SessionLaunch, SessionReceipt,
-    SessionState,
 };
 use central_engine_model::Context;
 use central_storage::StoreFailure;
 use fleet_identity_protocol::{
-    PresentedSessionSecret, RegisterFleetSession, RegisterFleetSessionReply,
-    RegisterSessionRefusal, SessionCreator, SessionKind,
+    RegisterFleetSession, RegisterFleetSessionReply, RegisterSessionRefusal, SessionCreator,
+    SessionKind, SessionProofRefusal,
 };
 use fleet_lent_transaction::OrganizationTransaction;
 use fleet_machine_login::{
@@ -180,56 +179,32 @@ where
         caller: &SessionLookupScope,
         source: &SessionCreator,
     ) -> Result<CreatorAdmission, StoreFailure> {
-        let (session_id, secret) = match source {
+        let (session_id, presented) = match source {
             SessionCreator::RouterOperator {} => {
                 return Ok(CreatorAdmission::Admitted(AdmittedCreator::Operator));
             }
             SessionCreator::Session {
-                presented: PresentedSessionSecret::Nothing {},
-                ..
-            } => {
-                return Ok(CreatorAdmission::Answer(
-                    RegisterFleetSessionReply::NoSecret {},
-                ));
-            }
-            SessionCreator::Session {
                 session_id,
-                presented: PresentedSessionSecret::Secret { secret },
-            } => (session_id, secret),
+                presented,
+            } => (session_id, presented),
         };
-        let state = self
-            .repository
-            .by_id(&caller.machine_id, session_id)
-            .await?;
-        let historical = self.historical_end(caller, &state).await?;
-        let live = match state.read_at(historical) {
-            SessionState::Missing => {
-                return Ok(CreatorAdmission::Answer(
-                    RegisterFleetSessionReply::NoSuchSession {},
-                ));
-            }
-            SessionState::Ended { .. } => {
-                return Ok(CreatorAdmission::Answer(
-                    RegisterFleetSessionReply::SessionEnded {},
-                ));
-            }
-            SessionState::Active(live) => live,
-        };
-        if !live.secret_hash.matches(secret) {
-            return Ok(CreatorAdmission::Answer(
-                RegisterFleetSessionReply::WrongSecret {},
-            ));
-        }
-        if !self.may_use_workspace(&live).await? {
-            return Ok(CreatorAdmission::Answer(
-                RegisterFleetSessionReply::Refused {
+        match self
+            .check_session_proof(caller, session_id, presented, None)
+            .await?
+        {
+            Ok(live) => Ok(CreatorAdmission::Admitted(AdmittedCreator::Session(
+                Box::new(live),
+            ))),
+            Err(reason) => Ok(CreatorAdmission::Answer(match reason {
+                SessionProofRefusal::NoSecret => RegisterFleetSessionReply::NoSecret {},
+                SessionProofRefusal::NoSuchSession => RegisterFleetSessionReply::NoSuchSession {},
+                SessionProofRefusal::SessionEnded => RegisterFleetSessionReply::SessionEnded {},
+                SessionProofRefusal::WrongSecret => RegisterFleetSessionReply::WrongSecret {},
+                SessionProofRefusal::WorkspaceNotAllowed => RegisterFleetSessionReply::Refused {
                     reason: RegisterSessionRefusal::WorkspaceNotAllowed {},
                 },
-            ));
+            })),
         }
-        Ok(CreatorAdmission::Admitted(AdmittedCreator::Session(
-            Box::new(live),
-        )))
     }
 
     /// An ordinary session names its workspace; `parent_workspace` is set only

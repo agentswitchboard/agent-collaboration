@@ -22,6 +22,7 @@ mod stop_part;
 mod teardown;
 mod transition_table;
 pub mod wake_tool_port;
+pub use switchboard_message_custody::session_proof;
 
 #[cfg(all(feature = "test-support", debug_assertions))]
 pub mod test_support;

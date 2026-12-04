@@ -167,15 +167,28 @@ where
         let organization = admitted.organization_id().clone();
         // Admitted: only now may a write's commit publish the alarm. A failed apply rolls the
         // whole transaction back, publication included.
-        if call.is_write() {
-            loan.mark_engine_alarm_dirty();
-        }
+        let is_write = call.is_write();
         let reply = match call {
             WakeLinkCall::Command(call) => {
                 let expected = WakeCommandRpc::reply_context(&call);
-                let reply =
-                    apply_session_wake_command(loan, session, call.input, now, ids.as_ref())
-                        .await?;
+                let (reply, refused_recipient) = apply_session_wake_command(
+                    loan,
+                    session,
+                    call.input,
+                    now,
+                    ids.as_ref(),
+                    |transaction, target| {
+                        Box::pin(async move {
+                            SessionService::in_transaction(transaction)
+                                .recipient_standing(target)
+                                .await
+                        })
+                    },
+                )
+                .await?;
+                if is_write && !refused_recipient {
+                    loan.mark_engine_alarm_dirty();
+                }
                 let checked = WakeCommandRpc::check_reply(expected, reply)
                     .map_err(|_| StoreFailure::AnswerLost)?;
                 WakeCommandRpc::reply(Envelope {

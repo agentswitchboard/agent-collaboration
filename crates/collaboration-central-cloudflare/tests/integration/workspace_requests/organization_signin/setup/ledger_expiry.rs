@@ -8,7 +8,9 @@ async fn unchanged_directory(f: &Fixture) -> Vec<Vec<Vec<SqlValue>>> {
     for sql in [
         "SELECT * FROM directory_workspaces ORDER BY workspace_id",
         "SELECT * FROM signin_change_records ORDER BY id",
-        "SELECT * FROM access_actor_identities ORDER BY actor_identity_id",
+        collaboration_central_conformance::canonical_actor_readback!(
+            "SELECT * FROM canonical_actors ORDER BY actor_identity_id"
+        ),
         "SELECT * FROM signin_organization_identity ORDER BY id",
         "SELECT * FROM signin_authorization_floors ORDER BY id",
         "SELECT * FROM signin_person_authorization_floors ORDER BY id",

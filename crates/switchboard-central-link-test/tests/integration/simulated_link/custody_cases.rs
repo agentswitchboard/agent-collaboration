@@ -70,7 +70,7 @@ use super::{
     run_link_case,
     simulation_clock::ObservedClock,
 };
-use crate::custody_journey::{KnownDeliverySession, next_receipt};
+use crate::custody_journey::KnownDeliverySession;
 use switchboard_message_system::test_support::RecordCustody;
 
 struct NetworkCustody {
@@ -79,6 +79,7 @@ struct NetworkCustody {
     session: SessionRef,
     calls: CustodyTaskHandle,
     events: mpsc::UnboundedReceiver<CustodyTaskEvent>,
+    write_reports: VecDeque<FlushReport>,
     receipt_outcomes: VecDeque<ReceiptFrameOutcome>,
     custody_group: CustodyRunGroup,
     jitter: Arc<MachineFlushJitter>,
@@ -148,6 +149,10 @@ impl NetworkCustody {
             OutboxWork::new(
                 Box::new(MachineLocalOutbox::new(opened)),
                 link.clock.clone(),
+            )
+            .with_session_proof(
+                crate::registered_session_fixture::fixture_custody_proof(&link.central, &session)
+                    .await,
             ),
             RecipientInbox::new(
                 recipient_store,
@@ -167,6 +172,7 @@ impl NetworkCustody {
             session,
             calls,
             events,
+            write_reports: VecDeque::new(),
             receipt_outcomes: VecDeque::new(),
             custody_group,
             jitter,
@@ -280,6 +286,9 @@ impl NetworkCustody {
     }
 
     async fn next_write_report(&mut self) -> FlushReport {
+        if let Some(report) = self.write_reports.pop_front() {
+            return report;
+        }
         loop {
             match self.events.recv().await.unwrap() {
                 CustodyTaskEvent::Flush(report) => return report,
@@ -397,9 +406,20 @@ impl NetworkCustody {
 
     async fn next_receipt_outcome(&mut self) -> ReceiptFrameOutcome {
         if let Some(outcome) = self.receipt_outcomes.pop_front() {
-            outcome
-        } else {
-            next_receipt(&mut self.events).await
+            return outcome;
+        }
+        loop {
+            match self.events.recv().await.unwrap() {
+                CustodyTaskEvent::Receipt(outcome) => return outcome,
+                CustodyTaskEvent::Flush(report) => {
+                    assert!(report.issues.is_empty(), "{:?}", report.issues);
+                    if !report.answered.is_empty() {
+                        // The write and receipt can settle in either order at the same mark.
+                        self.write_reports.push_back(report);
+                    }
+                }
+                failure => panic!("custody failed before observing a real receipt: {failure:?}"),
+            }
         }
     }
 

@@ -41,41 +41,29 @@ impl EngineOrg {
         let f = Fixture::new().await.unwrap();
         f.ready().await.unwrap();
         f.seed_machine().await.unwrap();
+        let workspace: m::WorkspaceId = WORKSPACE.parse().unwrap();
+        let at = f.clock.utc_now();
+        f.apply(A, "INSERT INTO directory_workspaces(workspace_id,name,state,created_at,updated_at) VALUES (?,'Engine admin','active',?,?)",
+                vec![text(&workspace), stamp(at), stamp(at)]).await.unwrap();
+        f.apply(
+            A,
+            collaboration_central_conformance::REPLACE_FIXTURE_ALLOWANCES_SQL,
+            vec![
+                text(serde_json::to_string(&vec![workspace.clone()]).unwrap()),
+                text(INSTALLATION),
+            ],
+        )
+        .await
+        .unwrap();
         let caller = f.machine_caller("engine-admin").await.unwrap();
-        let mut engine = Self {
+        Self {
             f,
             caller,
-            workspace: WORKSPACE.to_owned().try_into().unwrap(),
+            workspace,
             serial: std::cell::Cell::new(1),
-        };
-        let created = engine
-            .request(
-                None,
-                m::WorkspaceOperation::CreateWorkspace {
-                    name: "Engine admin".to_owned().try_into().unwrap(),
-                },
-            )
-            .await;
-        let m::WorkspaceResult::Done(m::WorkspaceAnswer::WorkspaceCreated { workspace }) =
-            created.result
-        else {
-            panic!("workspace creation refused: {created:?}")
-        };
-        engine.workspace = workspace.workspace_id;
-        engine
-            .f
-            .apply(
-                A,
-                collaboration_central_conformance::REPLACE_FIXTURE_ALLOWANCES_SQL,
-                vec![
-                    text(serde_json::to_string(&vec![engine.workspace.clone()]).unwrap()),
-                    text(INSTALLATION),
-                ],
-            )
-            .await
-            .unwrap();
-        engine
+        }
     }
+
     pub fn now(&self) -> Time {
         self.f.clock.utc_now()
     }
@@ -207,7 +195,9 @@ impl EngineOrg {
         );
         let actors = self
             .rows(
-                "SELECT actor_identity_id,identity FROM access_actor_identities",
+                collaboration_central_conformance::canonical_actor_readback!(
+                    "SELECT actor_identity_id,identity FROM canonical_actors"
+                ),
                 vec![],
             )
             .await;

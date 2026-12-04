@@ -109,7 +109,7 @@ async fn revoke_with_unread_reply(fixture: &Fixture) -> Result<()> {
     use central_link_protocol::{LinkRequest, RequestPayload};
     use workspace_model::{WorkspaceOperation, WorkspaceRequest};
 
-    let mut link = ConnectedLink::open(fixture).await?;
+    let mut link = ConnectedLink::open_with_session(fixture).await?;
     let origin = fixture.host.signin_origin();
     let person_url = super::person_admission::person_link_url(fixture.host.public_origin());
     let revocation = signed::RevocationJourney {
@@ -132,7 +132,11 @@ async fn revoke_with_unread_reply(fixture: &Fixture) -> Result<()> {
                 name: "Unread reply".to_owned().try_into()?,
             },
         }),
-    )?;
+    )?
+    .with_session_proof(
+        link.proof()
+            .ok_or("unread reply fixture has no session proof")?,
+    );
     super::fixture::send(
         &mut link.socket,
         &DataFrame::Request {

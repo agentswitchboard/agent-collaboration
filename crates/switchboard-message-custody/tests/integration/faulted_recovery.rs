@@ -29,7 +29,8 @@ async fn a_batch_member_accepted_at_its_deadline_reports_only_the_cutoff() {
     let database = campaign.root.path().join("machine_local.sqlite");
     let mut store = open_outbox(&database).await;
     store.insert(&item, START_MS - 840_000).await.unwrap();
-    let mut work = OutboxWork::new(Box::new(store), campaign.clock.clone());
+    let mut work = OutboxWork::new(Box::new(store), campaign.clock.clone())
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
     let admitted = campaign.peer.admitted.borrow().clone().unwrap();
     let mut dispatcher = OutboxDispatcher::default();
     campaign.clock.advance(Duration::from_secs(20)).unwrap();
@@ -103,7 +104,8 @@ async fn a_failed_next_claim_carries_the_member_settled_before_it() {
             plan: campaign.faults.clone(),
         }),
         campaign.clock.clone(),
-    );
+    )
+    .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
     let admitted = campaign.peer.admitted.borrow().clone().unwrap();
     let mut dispatcher = OutboxDispatcher::default();
     campaign.clock.advance(Duration::from_secs(20)).unwrap();
@@ -285,7 +287,8 @@ async fn a_reply_after_timeout_cannot_settle_the_replay() {
                 plan: campaign.faults.clone(),
             }),
             campaign.clock.clone(),
-        );
+        )
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
         let admitted = campaign.peer.admitted.borrow().clone().unwrap();
         let mut dispatcher = OutboxDispatcher::default();
         campaign.clock.advance(Duration::from_secs(20)).unwrap();

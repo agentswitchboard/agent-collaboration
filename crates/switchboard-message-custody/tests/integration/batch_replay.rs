@@ -649,7 +649,8 @@ async fn check_partial_replay(answers: &[bool]) {
         lane.clone(),
         observed_clock.clone(),
         Arc::new(NoFlushJitter),
-        OutboxWork::new(Box::new(outbox), clock.clone()),
+        OutboxWork::new(Box::new(outbox), clock.clone())
+            .with_session_proof(crate::fixture_session_proof::fixture_session_proof()),
         RecipientInbox::new(
             InboxStore::new(MachineLocalStore::open(&database).await.unwrap()),
             machine.clone(),

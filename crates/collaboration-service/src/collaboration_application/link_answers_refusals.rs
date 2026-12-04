@@ -8,6 +8,10 @@ pub(super) fn workspace_refusal(reason: &RefusalReason) -> Wording {
     let next_step = match reason {
         RefusalReason::DependencyNotFound { .. } => "Check the dependency's ID, then try again.",
         RefusalReason::MachineRevoked => "Enroll this Mac again, then try again.",
+        RefusalReason::NoSessionSecret
+        | RefusalReason::NoSuchSession
+        | RefusalReason::SessionEnded
+        | RefusalReason::WrongSessionSecret => "Call from a registered session with current proof.",
         RefusalReason::RequestIdReused => "Send this request with a new request ID.",
         RefusalReason::WorkspaceNotAllowed => {
             "Check the workspaceId, or ask the workspace's owner to allow this Mac."
@@ -71,8 +75,12 @@ pub(super) fn mail_refusal(reason: &CentralMailRefusal) -> Wording {
         ),
         CentralMailRefusal::Workspace(reason) => return workspace_refusal(reason),
         CentralMailRefusal::UnknownSession { .. } => (
-            "Central cannot route to that session's machine".into(),
+            "Central could not find the recipient session".into(),
             "Check the machineId and sessionId, then try again.",
+        ),
+        CentralMailRefusal::RecipientSessionEnded { .. } => (
+            "the recipient session has ended".into(),
+            "Use the address of a live session.",
         ),
         CentralMailRefusal::NoOccurrence => (
             "the schedule has no occurrence".into(),

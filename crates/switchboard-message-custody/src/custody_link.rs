@@ -46,6 +46,8 @@ const IMMEDIATE_COMMAND_WINDOW: Duration = Duration::from_secs(30);
 /// A failure produced while custody uses a ready link or its durable stores.
 #[derive(Debug, thiserror::Error)]
 pub enum CustodyLinkError {
+    #[error("the caller's local session binding could not be established")]
+    LocalSessionBinding(#[from] crate::session_proof::RequestSessionProofRefusal),
     #[error("the inbox handover could not complete its turn")]
     Handover(#[from] crate::handover::HandoverError),
     #[error("the custody task closed before giving an answer")]
@@ -193,6 +195,17 @@ impl CustodyLink {
         };
         match route {
             SubmissionRoute::Outbox { request, payload } => {
+                if self
+                    .outbox_driver
+                    .work
+                    .check_local_session_binding(&caller)
+                    .await
+                    .is_err()
+                {
+                    return PreparedSubmission::Complete(Submission::Refused(
+                        SubmitRefusal::CentralUnavailable,
+                    ));
+                }
                 self.queue_outbox_write(self.admitted_connection(), caller, request, payload)
                     .await
             }
@@ -202,12 +215,17 @@ impl CustodyLink {
                         SubmitRefusal::CentralUnavailable,
                     ));
                 };
+                let Ok(proof) = self.outbox_driver.work.session_proof(&caller).await else {
+                    return PreparedSubmission::Complete(Submission::Refused(
+                        SubmitRefusal::CentralUnavailable,
+                    ));
+                };
                 let request = match prepare_immediate_request(
                     caller,
                     payload,
                     self.outbox_driver.work.local_now_ms(),
                 ) {
-                    Ok(request) => request,
+                    Ok(request) => request.with_session_proof(proof),
                     Err(refusal) => {
                         return PreparedSubmission::Complete(Submission::Refused(refusal));
                     }
@@ -241,6 +259,15 @@ impl CustodyLink {
         caller: Caller,
         query: RequestStatusQuery,
     ) -> PreparedRequestStatus {
+        if self
+            .outbox_driver
+            .work
+            .check_local_session_binding(&caller)
+            .await
+            .is_err()
+        {
+            return PreparedRequestStatus::Complete(CustodyRequestStatus::StatusUnavailable);
+        }
         let stored = self
             .outbox_driver
             .work
@@ -261,6 +288,9 @@ impl CustodyLink {
         let Some(registered) = self.registered_connection() else {
             return PreparedRequestStatus::Complete(CustodyRequestStatus::StatusUnavailable);
         };
+        let Ok(proof) = self.outbox_driver.work.session_proof(&caller).await else {
+            return PreparedRequestStatus::Complete(CustodyRequestStatus::StatusUnavailable);
+        };
         let correlation_id = FreshCorrelationId::mint_at(self.outbox_driver.work.local_now_ms())
             .wire_id()
             .clone();
@@ -270,6 +300,7 @@ impl CustodyLink {
             correlation_id,
             caller,
             query,
+            session_proof: Some(proof),
         })
     }
 
@@ -288,6 +319,10 @@ impl CustodyLink {
         &mut self,
         caller: &Caller,
     ) -> Result<Vec<PendingWrite>, CustodyLinkError> {
+        self.outbox_driver
+            .work
+            .check_local_session_binding(caller)
+            .await?;
         let result = self
             .outbox_driver
             .work
@@ -303,6 +338,10 @@ impl CustodyLink {
         caller: &Caller,
         limit: u16,
     ) -> Result<Vec<OutgoingWrite>, CustodyLinkError> {
+        self.outbox_driver
+            .work
+            .check_local_session_binding(caller)
+            .await?;
         let result = self
             .outbox_driver
             .work
@@ -318,6 +357,10 @@ impl CustodyLink {
         caller: &Caller,
         request: &RequestId,
     ) -> Result<Option<StoredSenderOutcome>, CustodyLinkError> {
+        self.outbox_driver
+            .work
+            .check_local_session_binding(caller)
+            .await?;
         let result = self
             .outbox_driver
             .work

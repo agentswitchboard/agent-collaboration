@@ -46,7 +46,7 @@ async fn rejected_callers(fixture: &Fixture) -> Result<()> {
                 field: "caller".to_owned(),
             },
         ),
-        (foreign_session, RefusalReason::MachineRevoked),
+        (foreign_session, RefusalReason::NoSessionSecret),
     ]
     .into_iter()
     .enumerate()
@@ -74,6 +74,7 @@ async fn rejected_callers(fixture: &Fixture) -> Result<()> {
         let actual = exchange(
             socket,
             DataFrame::RequestStatus {
+                session_proof: None,
                 correlation_id: correlation_id.clone(),
                 caller: caller.clone(),
                 query: RequestStatusQuery {

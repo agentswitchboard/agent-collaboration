@@ -4,7 +4,11 @@
 use super::super::{NOW_SECONDS, fresh_request_id, machine_token};
 use super::{LinkRoute, correlation, dial, read_wire, send_frame};
 use crate::ConformanceResult as Result;
-use central_link_protocol::{DataFrame, LinkFrame, LinkRequest, ReplyPayload, RequestPayload};
+use central_link_protocol::{
+    DataFrame, LinkFrame, LinkRequest, ReplyPayload, RequestPayload, SessionRequestProof,
+    session_lifecycle_rpc::RegisterFleetSessionRpc,
+};
+use fleet_identity_protocol::{OrganizationId, RegisterFleetSessionReply};
 use reqwest_websocket::WebSocket;
 use workspace_model::{
     Caller, RefusalReason, WorkspaceAnswer, WorkspaceOperation, WorkspaceRequest, WorkspaceResult,
@@ -20,7 +24,8 @@ pub(super) enum WorkspaceAdmission {
 /// One open machine link and the next correlation it will use.
 pub(super) struct MachineLink {
     socket: WebSocket,
-    machine: String,
+    address: workspace_ids::SessionRef,
+    proof: SessionRequestProof,
     serial: u16,
 }
 
@@ -34,6 +39,7 @@ impl MachineLink {
         machine: &str,
         enrollment: &str,
         grant_expires_at: i64,
+        home: &str,
     ) -> Result<Self> {
         let token = machine_token(
             organization,
@@ -49,9 +55,27 @@ impl MachineLink {
         ) {
             return Err(format!("{machine}: the machine link did not welcome it").into());
         }
+        use crate::session_link_scenarios::{answer, call, register};
+        let organization: OrganizationId = organization.to_owned().try_into()?;
+        let mut registration = register("machine-admission-probe")?;
+        registration.workspace_id = Some(home.parse()?);
+        let reply =
+            call::<RegisterFleetSessionRpc>(&mut socket, &organization, registration).await?;
+        let RegisterFleetSessionReply::Registered {
+            central_session_id,
+            address,
+            secret,
+        } = answer::<RegisterFleetSessionRpc>(reply, &organization)?
+        else {
+            return Err("machine allowance probe could not register a session in its home".into());
+        };
         Ok(Self {
             socket,
-            machine: machine.to_owned(),
+            address,
+            proof: SessionRequestProof {
+                central_session_id,
+                secret,
+            },
             serial: 0x0a00,
         })
     }
@@ -68,10 +92,7 @@ impl MachineLink {
         let correlation_id = correlation(self.serial)?;
         let request = LinkRequest::new(
             correlation_id.clone(),
-            Caller::Session(workspace_ids::SessionRef {
-                machine_id: self.machine.parse()?,
-                session_id: "machine-admission-probe".parse()?,
-            }),
+            Caller::Session(self.address.clone()),
             RequestPayload::Workspace(WorkspaceRequest {
                 request_id: Some(fresh_request_id(NOW_SECONDS)?.parse()?),
                 workspace_id: Some(workspace.parse()?),
@@ -80,7 +101,8 @@ impl MachineLink {
                     description: "Proves the machine may work here".to_owned().try_into()?,
                 },
             }),
-        )?;
+        )?
+        .with_session_proof(self.proof.clone());
         send_frame(
             &mut self.socket,
             LinkFrame::Data(DataFrame::Request {

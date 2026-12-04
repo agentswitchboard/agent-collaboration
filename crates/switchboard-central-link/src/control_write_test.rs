@@ -532,6 +532,7 @@ async fn blocked_refusal_preserves_the_pending_command_deadline_and_discards_its
     assert!(drive.as_mut().now_or_never().is_none());
     assert!(lane.watch_registered().borrow().is_some());
     let mut command = lane.request_status(RequestStatusCommand {
+        session_proof: None,
         connection: attempt.clone(),
         send_before: elapsed_tick(12),
         correlation_id: "01890f2e-7b4c-7cc0-98c4-000000000012".parse().unwrap(),

@@ -5,10 +5,9 @@ use super::{CentralObject, OrgRuntime, OrganizationId};
 use super::{workspace_link_text::send, workspace_machine_link_io::renew};
 use central_link_protocol::{
     CentralCall, CorrelationId, DataFrame, FrameDirection, LinkFrame, LinkRequest,
-    LinkRequestBatch, ProtocolError, ReceiptBatch, ReceiptResult, ReplyPayload, RequestPayload,
-    RequestStatusAnswer, RequestStatusQuery,
+    LinkRequestBatch, ProtocolError, ReceiptBatch, ReceiptResult, ReplyPayload,
+    RequestStatusAnswer, RequestStatusQuery, SessionRequestProof,
 };
-use collaboration_central_core::WorkspaceCaller;
 use collaboration_central_core::{
     ApplyingRequestFailure, MachineLinkAdmission, MachineLinkRequestAuthority, RenewalTermination,
 };
@@ -42,6 +41,7 @@ enum IncomingRequests {
         correlation_id: central_link_protocol::CorrelationId,
         caller: workspace_model::Caller,
         query: RequestStatusQuery,
+        session_proof: Option<SessionRequestProof>,
     },
     Receipts {
         correlation_id: central_link_protocol::CorrelationId,
@@ -228,10 +228,12 @@ impl CentralObject {
                 correlation_id,
                 caller,
                 query,
+                session_proof,
             }) => IncomingRequests::Status {
                 correlation_id,
                 caller,
                 query,
+                session_proof,
             },
             LinkFrame::Data(DataFrame::Receipts {
                 correlation_id,
@@ -407,10 +409,13 @@ impl CentralObject {
                 correlation_id,
                 caller,
                 query,
+                session_proof,
             } => {
                 let result = match runtime.restore_machine_link_request(&attachment).await {
                     Ok(MachineLinkRequestAuthority::Admitted(active)) => {
-                        runtime.status_for_link_caller(active, caller, &query).await
+                        runtime
+                            .status_for_link_caller(active, caller, &query, session_proof)
+                            .await
                     }
                     Ok(MachineLinkRequestAuthority::Refused(cause)) => {
                         return self.close_machine_authority(&socket, cause);
@@ -583,25 +588,9 @@ impl CentralObject {
             }
             Err(error) => return Err(worker::Error::RustError(error.to_string())),
         };
-        let caller = match WorkspaceCaller::from_machine_link(connection, request.caller().clone())
-        {
-            Ok(caller) => caller,
-            Err(reason) => {
-                return Ok(MachineRequestResult::Reply(Box::new(
-                    ReplyPayload::workspace_refused(request.payload(), reason),
-                )));
-            }
-        };
-        let result = match request.payload() {
-            RequestPayload::Workspace(operation) => runtime
-                .request_with_authority(&caller, operation.clone())
-                .await
-                .map(ReplyPayload::Workspace),
-            RequestPayload::Mail(operation) => runtime
-                .request_central_with_authority(&caller, operation.clone())
-                .await
-                .map(ReplyPayload::Mail),
-        };
+        let result = runtime
+            .dispatch_machine_link_request(connection, request)
+            .await;
         match result {
             Ok(reply) => Ok(MachineRequestResult::Reply(Box::new(reply))),
             Err(ApplyingRequestFailure::Authority(cause)) => {

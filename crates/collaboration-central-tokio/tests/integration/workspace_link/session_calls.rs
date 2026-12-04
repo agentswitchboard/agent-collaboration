@@ -18,6 +18,8 @@ use collaboration_central_conformance::{
 use collaboration_central_tokio::test_support::start_session_link_fixture;
 use reqwest_websocket::RequestBuilderExt;
 
+#[path = "session_send_end.rs"]
+mod send_end;
 #[path = "session_socket_fence.rs"]
 mod socket_fence;
 
@@ -57,6 +59,84 @@ async fn production_link_routes_session_lifecycle_to_tokio_organization_store() 
         Ok(())
     }
     .await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_protects_live_session_mail_and_retained_answers() -> Result<()> {
+    let fixture = start_session_link_fixture(signed_clock()?).await?;
+    let observed = async {
+        let mut socket = connect(&fixture).await?;
+        let owner = fixture.host.central(&fixture.organization_id).await?;
+        let store = owner.runtime().statement_host();
+        collaboration_central_conformance::session_admission_scenarios::check_live_session_admission(
+            &mut socket,
+            &fixture.organization_id,
+            INSTALLATION.parse()?,
+            workspace_model::Timestamp::from_timestamp(collaboration_central_conformance::signin_fixtures::NOW_SECONDS, 0)
+                .ok_or("fixture time outside range")?,
+            async |statement| store.read(statement).await,
+        ).await
+    }.await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_confirms_session_proof_only_at_admission() -> Result<()> {
+    let fixture = start_session_link_fixture(signed_clock()?).await?;
+    let observed = async {
+        let mut socket = connect(&fixture).await?;
+        let owner = fixture.host.central(&fixture.organization_id).await?;
+        let store = owner.runtime().statement_host();
+        collaboration_central_conformance::session_admission_scenarios::check_confirmation_boundary(
+            &mut socket,
+            &fixture.organization_id,
+            INSTALLATION.parse()?,
+            owner.runtime().now()?,
+            async |statement| store.read(statement).await,
+            async |batch| store.run_batch(batch).await,
+        )
+        .await
+    }
+    .await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_preserves_canonical_actor_history_after_end() -> Result<()> {
+    let fixture = start_session_link_fixture(signed_clock()?).await?;
+    let observed = async {
+        let mut socket = connect(&fixture).await?;
+        let owner = fixture.host.central(&fixture.organization_id).await?;
+        let runtime = owner.runtime();
+        collaboration_central_conformance::session_actor_history_scenario::check_canonical_actor_history(
+            &mut socket,
+            &fixture.organization_id,
+            INSTALLATION.parse()?,
+            async |statement| runtime.statement_host().read(statement).await,
+            async |workspace, statement| runtime.inspect_workspace(workspace, statement).await,
+        ).await
+    }.await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_checks_live_wake_and_schedule_recipients() -> Result<()> {
+    let fixture = start_session_link_fixture(signed_clock()?).await?;
+    let observed = async {
+        let mut socket = connect(&fixture).await?;
+        let owner = fixture.host.central(&fixture.organization_id).await?;
+        collaboration_central_conformance::session_recipient_timer_scenarios::check_live_timer_recipients(
+            &mut socket, &fixture.organization_id, INSTALLATION.parse()?,
+            owner.runtime().now()?,
+            async |statement| owner.runtime().statement_host().read(statement).await,
+            async |batch| owner.runtime().statement_host().run_batch(batch).await,
+        ).await
+    }.await;
     fixture.close().await?;
     observed
 }
@@ -111,6 +191,11 @@ async fn a_superseded_enrollments_sessions_are_listed_ended_without_any_end() ->
         }
         expect_listed_machine_revoked(&mut successor_socket, &fixture.organization_id, &session)
             .await?;
+        collaboration_central_conformance::session_recipient_timer_scenarios::check_replaced_schedule_recipient(
+            &mut successor_socket, &fixture.organization_id, INSTALLATION.parse()?,
+            owner.runtime().now()?,
+            async |statement| owner.runtime().statement_host().read(statement).await,
+        ).await?;
         Ok(())
     }
     .await;

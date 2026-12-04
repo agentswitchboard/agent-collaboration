@@ -2,12 +2,14 @@
 use super::fixture::{INSTALLATION, receive, send, start_fixture};
 use central_link_protocol::{
     DataFrame, LinkFrame, LinkRequest, MachineLinkCloseCode, ReplyPayload, RequestPayload,
+    SessionRequestProof,
 };
 use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
     StatementBatch,
 };
 use collaboration_central_conformance::fixture_link_reader::read_fixture_frame;
+use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
 use collaboration_central_conformance::{ConformanceResult as Result, signin_fixtures as signed};
 use collaboration_central_core::{MachineLoginControl, machine_login_control};
 use fleet_runtime::PausePoint;
@@ -15,13 +17,21 @@ use reqwest_websocket::{Message, WebSocket};
 use serde_json::json;
 use workspace_model::{Caller, RefusalReason, WorkspaceAnswer, WorkspaceReply, WorkspaceResult};
 
-fn frame(correlation: &str, caller: &Caller, operation: serde_json::Value) -> Result<LinkFrame> {
+fn frame(
+    correlation: &str,
+    caller: &Caller,
+    proof: &SessionRequestProof,
+    operation: serde_json::Value,
+) -> Result<LinkFrame> {
     Ok(LinkFrame::Data(DataFrame::Request {
-        request: Box::new(LinkRequest::new(
-            correlation.parse()?,
-            caller.clone(),
-            RequestPayload::Workspace(serde_json::from_value(operation)?),
-        )?),
+        request: Box::new(
+            LinkRequest::new(
+                correlation.parse()?,
+                caller.clone(),
+                RequestPayload::Workspace(serde_json::from_value(operation)?),
+            )?
+            .with_session_proof(proof.clone()),
+        ),
     }))
 }
 
@@ -39,11 +49,13 @@ async fn revocation_after_rule_reads_refuses_before_workspace_or_drain_effects()
         LinkFrame::Data(DataFrame::Welcome { .. })
     ));
     let caller = super::link_support::caller()?;
+    let proof = super::link_support::register_fixture_caller(&fixture, &mut socket).await?;
     send(
         &mut socket,
         &frame(
             "019f0000-0000-7000-8000-00000000cf01",
             &caller,
+            &proof,
             json!({
                 "requestId":"019f0000-0000-7000-8000-00000000cf02", "workspaceId":null,
                 "operation":{"kind":"createWorkspace","name":"Revocation boundary"}
@@ -63,7 +75,7 @@ async fn revocation_after_rule_reads_refuses_before_workspace_or_drain_effects()
     };
     let organization = signed::ORGANIZATION.to_owned().try_into()?;
     let runtime = fixture.host.central(&organization).await?;
-    let allowed = serde_json::to_string(&vec![workspace.workspace_id.clone()])?;
+    let allowed = serde_json::to_string(&[workspace.workspace_id.as_str(), SESSION_WORKSPACE])?;
     assert!(matches!(
         runtime
             .runtime()
@@ -74,7 +86,7 @@ async fn revocation_after_rule_reads_refuses_before_workspace_or_drain_effects()
                         sql: collaboration_central_conformance::REPLACE_FIXTURE_ALLOWANCES_SQL,
                         args: vec![SqlValue::Text(allowed), SqlValue::Text(INSTALLATION.into())]
                     },
-                    expect: RowExpectation::Exactly(1)
+                    expect: RowExpectation::Exactly(2)
                 }],
                 alarm: AlarmUpdate::Unchanged,
             })
@@ -91,7 +103,7 @@ async fn revocation_after_rule_reads_refuses_before_workspace_or_drain_effects()
         .hold(&workspace.workspace_id, PausePoint::AfterReads);
 
     // Act: the real request is held after its reads; the owning revocation commits first.
-    send(&mut socket, &frame("019f0000-0000-7000-8000-00000000cf03", &caller, json!({
+    send(&mut socket, &frame("019f0000-0000-7000-8000-00000000cf03", &caller, &proof, json!({
         "requestId":"019f0000-0000-7000-8000-00000000cf04", "workspaceId":workspace.workspace_id,
         "operation":{"kind":"createArea","name":"Must not commit","description":"Test description"}
     }))?).await?;
@@ -173,11 +185,13 @@ async fn revocation_committing_while_request_waits_for_applying_turn_prevents_wr
         LinkFrame::Data(DataFrame::Welcome { .. })
     ));
     let caller = super::link_support::caller()?;
+    let proof = super::link_support::register_fixture_caller(&fixture, &mut socket).await?;
     send(
         &mut socket,
         &frame(
             "019f0000-0000-7000-8000-00000000cf11",
             &caller,
+            &proof,
             json!({
                 "requestId":"019f0000-0000-7000-8000-00000000cf12", "workspaceId":null,
                 "operation":{"kind":"createWorkspace","name":"Applying turn"}
@@ -209,11 +223,14 @@ async fn revocation_committing_while_request_waits_for_applying_turn_prevents_wr
                     statement: Statement {
                         sql: collaboration_central_conformance::REPLACE_FIXTURE_ALLOWANCES_SQL,
                         args: vec![
-                            SqlValue::Text(serde_json::to_string(&[&workspace])?),
+                            SqlValue::Text(serde_json::to_string(&[
+                                workspace.as_str(),
+                                SESSION_WORKSPACE
+                            ])?),
                             SqlValue::Text(INSTALLATION.into())
                         ],
                     },
-                    expect: RowExpectation::Exactly(1),
+                    expect: RowExpectation::Exactly(2),
                 }],
                 alarm: AlarmUpdate::Unchanged,
             })
@@ -226,7 +243,7 @@ async fn revocation_committing_while_request_waits_for_applying_turn_prevents_wr
 
     // Act: park the request after current authority and workspace reads have succeeded.
     let correlation = "019f0000-0000-7000-8000-00000000cf13";
-    send(&mut socket, &frame(correlation, &caller, json!({
+    send(&mut socket, &frame(correlation, &caller, &proof, json!({
         "requestId":"019f0000-0000-7000-8000-00000000cf14","workspaceId":workspace,
         "operation":{"kind":"createArea","name":"Refused while queued","description":"Test description"}
     }))?).await?;

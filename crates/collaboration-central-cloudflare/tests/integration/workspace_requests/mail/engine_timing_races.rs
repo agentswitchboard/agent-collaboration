@@ -343,11 +343,14 @@ async fn another_valid_stamp_refuses_every_event_and_touches_nothing() {
         Ok(central_storage::BatchOutcome::Applied { .. })
     ));
     set_now(&fixture, at(start, 1, 10, 0));
-    let _ = send_message(&fixture, 35706).await;
+    let refused_request = send_message(&fixture, 35706).await;
+    assert_eq!(refused_request, Err(StoreFailure::Unavailable));
+    // The unprovisioned request cannot start the mail event. Drive the real alarm.
+    runtime.after_event().await.unwrap();
     assert_eq!(
         alarm_ms(&runtime).await,
         None,
-        "unprovisioned: the request's event cleared the alarm"
+        "the unprovisioned alarm is cleared"
     );
     fixture.host.close().await;
 }

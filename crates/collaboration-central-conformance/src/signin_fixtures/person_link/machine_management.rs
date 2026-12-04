@@ -19,8 +19,9 @@ use super::machine_link_admission::{
 };
 use super::machine_management_fixture::{
     ALLOW, FIRST_MACHINE, LIST_CALL, PERSON_ALLOWANCE_RECORDS, SECOND_MACHINE, STORED_PAIRS,
-    WITHDRAW, WORKSPACE_NAME, allowance, applied, audited, audited_person_allowances, change,
-    enroll, expect_list, expect_rows, machine_view, manager, open, receipt, refused, set_call,
+    WITHDRAW, WORKSPACE_NAME, allowance, allowance_with_name, applied, audited,
+    audited_person_allowances, change, enroll, expect_list, expect_rows, machine_view, manager,
+    open, receipt, refused, set_call,
 };
 use super::machine_revocation::revoke;
 use super::organization_reads::{answered, expect_call};
@@ -30,6 +31,7 @@ use reqwest_websocket::WebSocket;
 use serde_json::{Value, json};
 
 const OTHER_WORKSPACE_NAME: &str = "Machine management second workspace";
+const MACHINE_ADMISSION_HOME: &str = "Machine admission home";
 const THIRD_MACHINE: &str = "019f0000-0000-7000-8000-00000000fa03";
 
 #[derive(Clone, Copy, Debug)]
@@ -307,7 +309,13 @@ async fn check_allow_withdraw_reallow(
     workspace: &str,
 ) -> Result<()> {
     let organization = host.organization();
-    let first = enroll(host, FIRST_MACHINE, &[]).await?;
+    let home = fresh_request_id(NOW_SECONDS)?;
+    expect_created(
+        &create(socket, organization, &home, MACHINE_ADMISSION_HOME, 29).await?,
+        &home,
+        MACHINE_ADMISSION_HOME,
+    )?;
+    let first = enroll(host, FIRST_MACHINE, &[&home]).await?;
     let second = enroll(host, SECOND_MACHINE, &[]).await?.enrollment;
     let other_workspace = fresh_request_id(NOW_SECONDS)?;
     expect_created(
@@ -329,10 +337,15 @@ async fn check_allow_withdraw_reallow(
         FIRST_MACHINE,
         &first.enrollment,
         first.grant_expires_at,
+        &home,
     )
     .await?;
     machine
-        .expect(workspace, NotAllowed, "before any allowance")
+        .expect(
+            workspace,
+            NotAllowed,
+            "before the target workspace allowance",
+        )
         .await?;
     let [allow, withdraw, reallow] = [
         fresh_request_id(NOW_SECONDS)?,
@@ -342,6 +355,7 @@ async fn check_allow_withdraw_reallow(
     let pair = Pair {
         organization,
         workspace,
+        home: &home,
         enrollment: &first.enrollment,
         second: machine_view(SECOND_MACHINE, &second, 1, "active", vec![]),
     };
@@ -420,6 +434,7 @@ async fn check_allow_withdraw_reallow(
 struct Pair<'scenario> {
     organization: &'scenario str,
     workspace: &'scenario str,
+    home: &'scenario str,
     enrollment: &'scenario str,
     second: Value,
 }
@@ -453,18 +468,30 @@ impl Pair<'_> {
         serial: u16,
         state: &str,
     ) -> Result<()> {
+        let mut pairs = [(self.home, "active"), (self.workspace, state)];
+        pairs.sort_unstable_by_key(|(workspace, _)| *workspace);
         expect_rows(
             host,
             STORED_PAIRS,
-            vec![json!([FIRST_MACHINE, self.workspace, state])],
+            pairs
+                .iter()
+                .map(|(workspace, standing)| json!([FIRST_MACHINE, workspace, standing]))
+                .collect(),
             "the stored pair after the change",
         )
         .await?;
-        let allowed = if state == "active" {
-            vec![allowance(self.workspace, "active")]
-        } else {
-            vec![]
-        };
+        let allowed = pairs
+            .into_iter()
+            .filter(|(_, standing)| *standing == "active")
+            .map(|(workspace, standing)| {
+                let name = if workspace == self.home {
+                    MACHINE_ADMISSION_HOME
+                } else {
+                    WORKSPACE_NAME
+                };
+                allowance_with_name(workspace, name, standing)
+            })
+            .collect();
         expect_list(
             socket,
             self.organization,

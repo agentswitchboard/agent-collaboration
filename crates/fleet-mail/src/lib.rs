@@ -4,7 +4,6 @@
 pub mod direct_mark_apply;
 mod direct_message;
 mod direct_message_rows;
-mod direct_recipient_admission;
 pub mod direct_status_apply;
 mod direct_store_port;
 pub mod direct_store_reads;

@@ -6,7 +6,6 @@ use crate::{
         apply_message_event,
     },
     direct_message_rows::enum_text,
-    direct_recipient_admission::admit_enrolled_direct_recipient,
     direct_store_port::{
         AdmittedDirectSend, AdmittedReceipt, ApplyReceipt, DirectSendResult, RestoredMailReceipt,
     },
@@ -37,8 +36,8 @@ use workspace_ids::{MachineId, MessageId};
 use workspace_model::{
     Timestamp,
     central_mail::{
-        CentralMailAnswer, CentralMailRefusal, CentralMailResult, MessageBody, MessageRecord,
-        MessageSender, MessageState, ReceiptResult,
+        CentralMailAnswer, CentralMailResult, MessageBody, MessageRecord, MessageSender,
+        MessageState, ReceiptResult,
     },
 };
 
@@ -120,68 +119,61 @@ where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database>,
     String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>: Type<T::Database> + for<'q> Encode<'q, T::Database>,
     &'static str: ColumnIndex<<T::Database as Database>::Row>,
 {
     let target = command.send.to;
-    let (reply, decision) = if admit_enrolled_direct_recipient(tx, &target.machine_id).await? {
-        let message_id: MessageId = command
-            .ids
-            .new_id()
-            .to_string()
-            .try_into()
-            .map_err(|_| corrupt("minted id"))?;
-        let message = MessageRecord {
-            message_id: message_id.clone(),
-            sender: MessageSender::Actor(command.caller.clone()),
-            target,
-            body: MessageBody::Direct {
-                body: command.send.body,
-                delivery: command.send.delivery,
-                reply_to: command.send.reply_to,
-            },
-            state: MessageState::Queued,
-            source: None,
-            created_at: command.accepted_at,
-            updated_at: command.accepted_at,
-        };
-        let cutoff = delivery_window_ends_at(command.sent_at, command.accepted_at)
-            .ok_or_else(|| corrupt("mail_messages.delivery_window_ends_at"))?;
-        let mark = direct_deadline_occurrence(cutoff)
-            .ok_or_else(|| corrupt("mail_messages.cancel_due_at"))?;
-        let timing = DueOwnerTiming::at(due_key(DueKind::DirectMessage, &message_id), mark)
-            .map_err(|_| corrupt("mail_messages.cancel_due_at"))?;
-        let result = insert_send!(
-            bind_direct_mail_write,
-            message,
-            mark,
-            command.request.request_id,
-            cutoff
-        )
-        .execute(tx.executor())
-        .await?;
-        require_one_affected_row::<T>(result)?;
-        apply_due_table_change(
-            tx,
-            &DueTableChange::PublishItem(timing),
-            command.accepted_at,
-        )
-        .await?;
-        (
-            CentralMailResult::Done(CentralMailAnswer::Queued {
-                message_id: message_id.clone(),
-            }),
-            DirectSendResult::Committed {
-                message_id,
-                ready: (&message).into(),
-            },
-        )
-    } else {
-        (
-            CentralMailResult::Refused(CentralMailRefusal::UnknownSession {
-                target: target.clone(),
-            }),
-            DirectSendResult::RetainedRefusal { target },
-        )
+    let message_id: MessageId = command
+        .ids
+        .new_id()
+        .to_string()
+        .try_into()
+        .map_err(|_| corrupt("minted id"))?;
+    let message = MessageRecord {
+        message_id: message_id.clone(),
+        sender: MessageSender::Actor(command.caller.clone()),
+        target,
+        body: MessageBody::Direct {
+            body: command.send.body,
+            delivery: command.send.delivery,
+            reply_to: command.send.reply_to,
+        },
+        state: MessageState::Queued,
+        source: None,
+        created_at: command.accepted_at,
+        updated_at: command.accepted_at,
+    };
+    let cutoff = delivery_window_ends_at(command.sent_at, command.accepted_at)
+        .ok_or_else(|| corrupt("mail_messages.delivery_window_ends_at"))?;
+    let mark =
+        direct_deadline_occurrence(cutoff).ok_or_else(|| corrupt("mail_messages.cancel_due_at"))?;
+    let timing = DueOwnerTiming::at(due_key(DueKind::DirectMessage, &message_id), mark)
+        .map_err(|_| corrupt("mail_messages.cancel_due_at"))?;
+    if let Some(confirmation) = command.confirmation {
+        fleet_engine::apply_guarded_statements(tx, vec![confirmation]).await?;
+    }
+    let result = insert_send!(
+        bind_direct_mail_write,
+        message,
+        mark,
+        command.request.request_id,
+        cutoff
+    )
+    .execute(tx.executor())
+    .await?;
+    require_one_affected_row::<T>(result)?;
+    apply_due_table_change(
+        tx,
+        &DueTableChange::PublishItem(timing),
+        command.accepted_at,
+    )
+    .await?;
+    let reply = CentralMailResult::Done(CentralMailAnswer::Queued {
+        message_id: message_id.clone(),
+    });
+    let decision = DirectSendResult::Committed {
+        message_id,
+        ready: (&message).into(),
     };
     let result = upsert_organization_request_answer(
         tx,
@@ -425,17 +417,16 @@ where
     if recipient.is_some_and(|recipient| recipient != &row.recipient) {
         return Ok(AppliedTransition::Missing);
     }
-    let sender = crate::direct_store_sender::read_sender_identity(tx, &row.sender)
+    use crate::direct_store_sender::{DirectSender, read_direct_sender};
+    let sender = read_direct_sender(tx, &row.sender)
         .await
-        .map_err(DirectApplyFailure::CorruptObserved)?
-        .ok_or_else(|| DirectApplyFailure::CorruptObserved(corrupt("mail_messages.sender")))?;
+        .map_err(|failure| DirectApplyFailure::CorruptObserved(failure.into()))?;
     let state = DirectReducerState {
         subject: DirectMessageSubject {
             id: row.id,
             sender_session: match sender {
-                workspace_model::Identity::AgentSession { session } => Some(session),
-                workspace_model::Identity::RouterComponent { .. }
-                | workspace_model::Identity::Person { .. } => None,
+                DirectSender::Session(session) => Some(session),
+                DirectSender::Person(_) | DirectSender::SwitchboardBot => None,
             },
             sender_request_id: row.sender_request_id,
             recipient: row.recipient,

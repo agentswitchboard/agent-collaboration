@@ -114,7 +114,12 @@ async fn board(
     central
         .allow_workspaces(
             &author.address().machine_id.to_string(),
-            std::slice::from_ref(&workspace),
+            &[
+                workspace.clone(),
+                collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE
+                    .parse()
+                    .unwrap(),
+            ],
         )
         .await
         .unwrap();
@@ -244,11 +249,16 @@ async fn a_post_is_the_author_s_own_pending_post_until_central_holds_it_under_th
     )
     .await;
     let author_address = enrolled.address.clone();
+    let neighbour_address = SessionRef {
+        machine_id: author_address.machine_id.clone(),
+        session_id: "neighbour-session".parse().unwrap(),
+    };
     let mut mac = start_mac(
         &enrolled,
         &central,
         Arc::new(KnownRecipient(author_address.session_id.clone())),
         None,
+        std::slice::from_ref(&neighbour_address),
     )
     .await;
     let anchor = WelcomeClockAnchor {
@@ -256,10 +266,7 @@ async fn a_post_is_the_author_s_own_pending_post_until_central_holds_it_under_th
         observed_at: clock.monotonic_now(),
     };
     let author = AdmittedLocalSession::admitted_by_local_session_directory(author_address.clone());
-    let neighbour = AdmittedLocalSession::admitted_by_local_session_directory(SessionRef {
-        machine_id: author_address.machine_id.clone(),
-        session_id: "neighbour-session".parse().unwrap(),
-    });
+    let neighbour = AdmittedLocalSession::admitted_by_local_session_directory(neighbour_address);
     let front = mac.front.clone();
     let (workspace, thread) = board(&central, &front, &author).await;
     let post_request: RequestId = POST_REQUEST.parse().unwrap();
@@ -396,6 +403,7 @@ async fn a_post_central_refuses_reads_as_refused_with_central_s_reason() {
         &central,
         Arc::new(KnownRecipient(author_address.session_id.clone())),
         None,
+        &[],
     )
     .await;
     let anchor = WelcomeClockAnchor {
@@ -491,6 +499,7 @@ async fn a_post_that_cannot_leave_within_15_minutes_reads_as_ended_and_stays_lis
         &central,
         Arc::new(KnownRecipient(author_address.session_id.clone())),
         None,
+        &[],
     )
     .await;
     let author = AdmittedLocalSession::admitted_by_local_session_directory(author_address);

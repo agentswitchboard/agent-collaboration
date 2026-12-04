@@ -134,14 +134,9 @@ async fn only_creator_adds_or_promotes_members_and_posts_require_active_particip
     let f = Fixture::new().await;
     let area = f.area(530).await;
     let thread = f.thread(531, area.clone()).await;
-    let mut other = f.caller.clone();
-    let mut other_session = session(&other);
+    let mut other_session = session(&f.caller);
     other_session.session_id = "other-participant".to_owned().try_into().unwrap();
-    other = collaboration_central_core::WorkspaceCaller::new(
-        other.connection().clone(),
-        m::Caller::Session(other_session),
-    )
-    .unwrap();
+    let (other, _) = f.bind_fixture_session(other_session, &f.workspace).await;
     let join = m::WorkspaceOperation::JoinThread {
         thread_id: thread.clone(),
         role: m::MemberRole::Observer,
@@ -211,7 +206,9 @@ async fn only_creator_adds_or_promotes_members_and_posts_require_active_particip
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT actor_identity_id,identity FROM access_actor_identities",
+            sql: collaboration_central_conformance::canonical_actor_readback!(
+                "SELECT actor_identity_id,identity FROM canonical_actors"
+            ),
             args: vec![],
         })
         .await

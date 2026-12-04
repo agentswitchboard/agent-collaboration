@@ -1,7 +1,8 @@
 use super::super::workerd_host::{RemoteRuntime, WorkerdHost};
 use central_link_client::{ClientAction, ClientEvent, ConnectionAttempt, LinkClient};
 use central_link_protocol::{
-    DataFrame, FrameDirection, LinkFrame, LinkRequestBatch, ReplyPayload, RequestPayload,
+    DataFrame, FrameDirection, LinkFrame, LinkRequest, LinkRequestBatch, ReplyPayload,
+    RequestPayload, SessionRequestProof,
 };
 use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
@@ -9,8 +10,10 @@ use central_storage::{
 };
 use collaboration_central_conformance::fixture_link_reader::read_fixture_frame;
 use collaboration_central_conformance::{
-    ConformanceResult as Result, session_link_scenarios::session_workspace_batch,
+    ConformanceResult as Result,
+    session_link_scenarios::{SESSION_WORKSPACE, session_workspace_batch},
     signin_fixtures as signed,
+    workspace_schema_fixture::{fixture_session_binding, registered_session_rows_with_hash},
 };
 use fleet_contracts::{
     DecideDeviceLogin, DecideMachineToken, DeviceLoginDecision, MachineTokenDecision,
@@ -19,7 +22,7 @@ use fleet_contracts::{ProvisionOrganization, ProvisionOrganizationResult};
 use fleet_identity_protocol::{EnrollmentId, OrganizationId};
 use futures_util::SinkExt;
 use reqwest_websocket::{CloseCode, Message, RequestBuilderExt, WebSocket};
-use router_clock::ManualClock;
+use router_clock::{ManualClock, RuntimeClock};
 use runtime_primitives::SyncTime;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
@@ -49,6 +52,7 @@ pub(super) struct Fixture {
     pub client: reqwest::Client,
     keys: signed::SignInKeys,
     _plan_root: tempfile::TempDir,
+    session_proof: tokio::sync::OnceCell<SessionRequestProof>,
 }
 
 impl Fixture {
@@ -142,6 +146,7 @@ impl Fixture {
             client,
             keys,
             _plan_root: root,
+            session_proof: tokio::sync::OnceCell::new(),
         })
     }
 
@@ -163,6 +168,10 @@ impl Fixture {
 
     pub async fn allow_workspace(&self, workspace: &WorkspaceId) -> Result<()> {
         // This is an allowance precondition, not proof of an admin authorization journey.
+        let mut workspaces = vec![workspace.as_str()];
+        if self.session_proof.get().is_some() {
+            workspaces.push(SESSION_WORKSPACE);
+        }
         let result = self
             .runtime()
             .run_batch(StatementBatch {
@@ -170,11 +179,11 @@ impl Fixture {
                     statement: Statement {
                         sql: collaboration_central_conformance::REPLACE_FIXTURE_ALLOWANCES_SQL,
                         args: vec![
-                            SqlValue::Text(serde_json::to_string(&vec![workspace])?),
+                            SqlValue::Text(serde_json::to_string(&workspaces)?),
                             SqlValue::Text(MACHINE_ID.into()),
                         ],
                     },
-                    expect: RowExpectation::Exactly(1),
+                    expect: RowExpectation::AtLeastOne,
                 }],
                 alarm: AlarmUpdate::Unchanged,
             })
@@ -292,6 +301,7 @@ pub(super) struct ConnectedLink {
     pub welcome: DataFrame,
     client: LinkClient,
     attempt: ConnectionAttempt,
+    session_proof: Option<(SessionRef, SessionRequestProof)>,
 }
 
 pub(super) struct Exchange {
@@ -328,7 +338,75 @@ impl ConnectedLink {
             welcome,
             client,
             attempt,
+            session_proof: None,
         })
+    }
+
+    /// Open an ordinary request fixture. A reconnect keeps the same session binding.
+    pub async fn open_with_session(fixture: &Fixture) -> Result<Self> {
+        let mut link = Self::open(fixture).await?;
+        let Caller::Session(address) = session_caller()? else {
+            return Err("ordinary request fixture caller must be a session".into());
+        };
+        let proof = fixture
+            .session_proof
+            .get_or_try_init(|| async {
+                let store = fixture.runtime();
+                collaboration_central_conformance::machine_link_boundary::register_mail_session(
+                    &mut link.socket,
+                    &fixture.organization,
+                    &address,
+                    async |statement| store.read(statement).await,
+                    async |batch| store.run_batch(batch).await,
+                )
+                .await
+            })
+            .await?
+            .clone();
+        link.session_proof = Some((address, proof));
+        Ok(link)
+    }
+
+    fn attach_proof(&self, request: Box<LinkRequest>) -> Box<LinkRequest> {
+        match &self.session_proof {
+            Some((address, proof)) if matches!(request.caller(), Caller::Session(claimed) if claimed == address) => {
+                Box::new(request.with_session_proof(proof.clone()))
+            }
+            _ => request,
+        }
+    }
+
+    /// The hibernation witness counts socket handlers, so seed its already registered caller.
+    pub async fn open_with_seeded_session(fixture: &Fixture) -> Result<Self> {
+        let mut link = Self::open(fixture).await?;
+        let Caller::Session(address) = session_caller()? else {
+            return Err("ordinary request fixture caller must be a session".into());
+        };
+        let now = fixture.clock.utc_now();
+        let actor = signed::fresh_request_id(now.timestamp())?.parse()?;
+        let (proof, hash) = fixture_session_binding(actor);
+        let mut batch = session_workspace_batch(address.machine_id.as_str());
+        batch.statements.extend(registered_session_rows_with_hash(
+            &proof.central_session_id,
+            &address,
+            &fixture.enrollment,
+            &SESSION_WORKSPACE.parse()?,
+            now,
+            &hash,
+        ));
+        if !matches!(
+            fixture.runtime().run_batch(batch).await?,
+            BatchOutcome::Applied { .. }
+        ) {
+            return Err("hibernation session fixture was refused".into());
+        }
+        fixture.session_proof.set(proof.clone())?;
+        link.session_proof = Some((address, proof));
+        Ok(link)
+    }
+
+    pub fn proof(&self) -> Option<SessionRequestProof> {
+        self.session_proof.as_ref().map(|(_, proof)| proof.clone())
     }
 
     pub async fn call(&mut self, request: WorkspaceRequest) -> Result<Exchange> {
@@ -340,7 +418,9 @@ impl ConnectedLink {
             .client
             .begin_request(caller, RequestPayload::Workspace(request))?
         {
-            LinkFrame::Data(frame) => Ok(frame),
+            LinkFrame::Data(DataFrame::Request { request }) => Ok(DataFrame::Request {
+                request: self.attach_proof(request),
+            }),
             _ => Err("ordinary client produced a non-request frame".into()),
         }
     }
@@ -382,7 +462,7 @@ impl ConnectedLink {
             else {
                 return Err("ordinary client produced a non-request batch member".into());
             };
-            members.push(*request);
+            members.push(*self.attach_proof(request));
         }
         let request = DataFrame::Batch {
             requests: LinkRequestBatch::new(members)?,

@@ -26,6 +26,8 @@ pub struct AppliedSenderNotice {
 /// A problem custody observed while settling a batch or returning a claim.
 #[derive(Debug, thiserror::Error)]
 pub enum BatchDispatchError {
+    #[error("current session proof could not be obtained for a stored write")]
+    SessionProof(#[from] crate::session_proof::RequestSessionProofRefusal),
     #[error("the outbox batch could not be prepared")]
     Work(#[from] OutboxWorkError),
     #[error("the outbox batch failed wire validation")]

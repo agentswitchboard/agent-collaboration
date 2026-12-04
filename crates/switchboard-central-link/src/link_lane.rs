@@ -397,6 +397,7 @@ impl ReadyLinkLane for LinkLaneHandle {
                 correlation_id: command.correlation_id,
                 caller: command.caller,
                 query: command.query,
+                session_proof: command.session_proof,
             };
             single_disposition(
                 self.handoff(

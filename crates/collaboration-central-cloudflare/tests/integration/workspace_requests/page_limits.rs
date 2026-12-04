@@ -41,7 +41,7 @@ async fn maximum_list_and_inbox_pages_retain_the_extra_row_and_skip_nothing() {
     let actors = runtime
         .statement_host()
         .read(Statement {
-            sql: "SELECT actor_identity_id FROM access_actor_identities",
+            sql: "SELECT actor_id FROM actor_identities",
             args: vec![],
         })
         .await

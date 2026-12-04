@@ -164,6 +164,9 @@ pub enum CentralMailRefusal {
     UnknownSession {
         target: SessionRef,
     },
+    RecipientSessionEnded {
+        target: SessionRef,
+    },
     NoOccurrence,
     InvalidInput {
         field: String,

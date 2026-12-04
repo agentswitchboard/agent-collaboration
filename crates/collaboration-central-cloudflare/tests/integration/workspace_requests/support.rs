@@ -178,39 +178,24 @@ pub(super) async fn call(
     .unwrap()
 }
 pub(super) async fn create_workspace(host: &WorkerdHost, caller: &FixtureCaller) -> m::WorkspaceId {
-    let reply = call(
-        host,
-        caller,
-        None,
-        10,
-        m::WorkspaceOperation::CreateWorkspace {
-            name: name("Workspace"),
-        },
-    )
-    .await;
-    let m::WorkspaceResult::Done(m::WorkspaceAnswer::WorkspaceCreated { workspace }) = reply.result
-    else {
-        panic!("workspace creation refused: {reply:?}");
-    };
+    let workspace = id(10);
+    let actor = id(0x4e000010);
     let runtime = host.central(&caller.organization_id).await;
-    let batch = StatementBatch {
-        statements: vec![GuardedStatement {
-            statement: Statement {
-                sql: collaboration_central_conformance::REPLACE_FIXTURE_ALLOWANCES_SQL,
-                args: vec![
-                    text(serde_json::to_string(&vec![workspace.workspace_id.clone()]).unwrap()),
-                    text(caller.caller.machine_id()),
-                ],
-            },
-            expect: RowExpectation::Exactly(1),
-        }],
-        alarm: AlarmUpdate::Unchanged,
+    let m::Caller::Session(address) = &caller.caller else {
+        panic!("expected a fixture session");
     };
+    let batch = collaboration_central_conformance::workspace_schema_fixture::seed_workspace_session(
+        &workspace,
+        &actor,
+        address,
+        &caller.enrollment_id.clone().try_into().unwrap(),
+        chrono::DateTime::from_timestamp(host.now_seconds(), 0).unwrap(),
+    );
     assert!(matches!(
-        runtime.statement_host().run_batch(batch).await.unwrap(),
+        runtime.run_batch(batch).await.unwrap(),
         BatchOutcome::Applied { .. }
     ));
-    workspace.workspace_id
+    workspace
 }
 pub(super) fn created(reply: m::WorkspaceReply) -> m::ItemRef {
     match reply.result {
@@ -225,7 +210,59 @@ pub(super) struct Fixture {
     pub workspace: m::WorkspaceId,
     pub clock: Arc<HeldClock>,
 }
+pub(super) async fn bind_fixture_session(
+    host: &WorkerdHost,
+    caller: &FixtureCaller,
+    address: workspace_ids::SessionRef,
+    workspace: &m::WorkspaceId,
+) -> (FixtureCaller, m::ActorIdentityId) {
+    let store = host.central(&caller.organization_id).await;
+    let existing = store.read(Statement {
+            sql: "SELECT central_session_id FROM actor_machine_sessions WHERE machine_id=? AND agent_session_id=?",
+            args: vec![text(&address.machine_id), text(&address.session_id)],
+        }).await.unwrap();
+    let actor: workspace_ids::CentralSessionId = match existing.rows.as_slice() {
+        [row] => {
+            let [SqlValue::Text(actor)] = row.as_slice() else {
+                panic!("invalid fixture actor");
+            };
+            actor.parse().unwrap()
+        }
+        [] => {
+            let now = host.now_seconds();
+            let actor = signed::fresh_request_id(now).unwrap().parse().unwrap();
+            let rows = collaboration_central_conformance::workspace_schema_fixture::registered_session_rows(
+                    &actor, &address, &caller.enrollment_id.clone().try_into().unwrap(), workspace,
+                    chrono::DateTime::from_timestamp(now, 0).unwrap(),
+                );
+            assert!(matches!(
+                store
+                    .run_batch(StatementBatch {
+                        statements: rows.into(),
+                        alarm: AlarmUpdate::Unchanged,
+                    })
+                    .await
+                    .unwrap(),
+                BatchOutcome::Applied { .. }
+            ));
+            actor
+        }
+        _ => panic!("ambiguous fixture session"),
+    };
+    let mut caller = caller.clone();
+    caller.caller = m::Caller::Session(address);
+    (caller, actor.as_str().parse().unwrap())
+}
+
 impl Fixture {
+    pub async fn bind_fixture_session(
+        &self,
+        address: workspace_ids::SessionRef,
+        workspace: &m::WorkspaceId,
+    ) -> (FixtureCaller, m::ActorIdentityId) {
+        bind_fixture_session(&self.host, &self.caller, address, workspace).await
+    }
+
     pub async fn new() -> Self {
         Self::open(false).await
     }

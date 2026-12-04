@@ -79,7 +79,7 @@ async fn show_backlog_item(stack: &JoinedBoardStack, item_id: &str) -> BacklogIt
 async fn actor_identity_for_session(stack: &JoinedBoardStack, session_id: &str) -> String {
     let rows = stack
         .read_central(
-            "SELECT actor_identity_id, identity FROM access_actor_identities WHERE identity_kind = 'agentSession'",
+            collaboration_central_conformance::canonical_actor_readback!("SELECT actor_identity_id, identity FROM canonical_actors WHERE identity_kind = 'agentSession'"),
         )
         .await;
     rows.into_iter()

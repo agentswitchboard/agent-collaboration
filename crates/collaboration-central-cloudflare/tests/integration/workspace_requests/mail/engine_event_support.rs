@@ -115,10 +115,11 @@ pub(super) async fn wake_state(runtime: &Runtime, wake: &workspace_ids::WakeId) 
 pub(super) async fn open_notice_window(fixture: &Fixture, first_request: u32) {
     let area = fixture.area(first_request).await;
     let thread = fixture.thread(first_request + 1, area).await;
-    let mut observer = fixture.caller.clone();
-    let mut address = session(&observer);
+    let mut address = session(&fixture.caller);
     address.session_id = "event-observer".to_owned().try_into().unwrap();
-    observer.caller = m::Caller::Session(address);
+    let (observer, _) = fixture
+        .bind_fixture_session(address, &fixture.workspace)
+        .await;
     let joined = call(
         &fixture.host,
         &observer,
