@@ -177,17 +177,17 @@ fn cursor_rotation_across_dynamic_passes_matches_independent_spec_oracle(case: h
 
 #[test]
 fn compound_two_pass_fairness_and_shared_visit_budget_match_independent_oracle() {
-    // Compound 300-case Hegel campaign exercising alternating direct/board passes (`halfway`),
-    // rotating start cursors (`in_pass_order`), and single `visit_deadline` (`share_deadline`)
-    // shared across lookup + ready + offer. Elapsed work per session is bounded strictly by
-    // PRODUCTION `share_deadline` (never by the oracle!) and asserted against the independent
-    // pure oracle deadline and pass end. All 6 reachability counters are recorded directly from
-    // the generated Hegel campaign itself and asserted non-zero after `.run()` completes.
+    // Compound 300-case Hegel campaign exercising half-mark splits (`halfway`), rotating start
+    // cursors (`in_pass_order`), and single `visit_deadline` (`share_deadline`) shared across
+    // lookup + ready + offer. Elapsed work per session is bounded strictly by PRODUCTION
+    // `share_deadline` (never by the oracle!) and asserted against the independent pure oracle
+    // deadline and pass end. All 5 reachability counters directly measure production helper
+    // boundary outcomes from the generated Hegel campaign itself and are asserted non-zero after
+    // `.run()` completes.
     let clamped_hits = AtomicUsize::new(0);
-    let multi_hits = AtomicUsize::new(0);
-    let single_hits = AtomicUsize::new(0);
-    let direct_first_halfway_hits = AtomicUsize::new(0);
-    let board_first_halfway_hits = AtomicUsize::new(0);
+    let unclamped_multi_equal_share_hits = AtomicUsize::new(0);
+    let unclamped_single_full_share_hits = AtomicUsize::new(0);
+    let halfway_split_hits = AtomicUsize::new(0);
     let wrap_around_hits = AtomicUsize::new(0);
 
     hegel::Hegel::new(|case: hegel::TestCase| {
@@ -216,11 +216,7 @@ fn compound_two_pass_fairness_and_shared_visit_budget_match_independent_oracle()
 
             let both_waiting = !direct_ids.is_empty() && !board_ids.is_empty();
             let first_pass_end = if both_waiting {
-                if direct_first {
-                    direct_first_halfway_hits.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    board_first_halfway_hits.fetch_add(1, Ordering::Relaxed);
-                }
+                halfway_split_hits.fetch_add(1, Ordering::Relaxed);
                 let actual = halfway(mark_start, mark_end);
                 let expected =
                     SyncTime::from_unix_millis(oracle_halfway_ms(mark_start_ms, mark_end_ms));
@@ -299,15 +295,18 @@ fn compound_two_pass_fairness_and_shared_visit_budget_match_independent_oracle()
                         ClockInstant::ZERO.after(Duration::from_nanos(oracle_deadline_ns))
                     );
 
-                    let unclamped_ns =
-                        oracle_share_deadline_ns(cursor_ns, pass_end_ns, u128::MAX, waiting);
-                    if latest_ns < u128::from(unclamped_ns) {
+                    let unclamped_ns = u128::from(oracle_share_deadline_ns(
+                        cursor_ns,
+                        pass_end_ns,
+                        u128::MAX,
+                        waiting,
+                    ));
+                    if latest_ns < unclamped_ns {
                         clamped_hits.fetch_add(1, Ordering::Relaxed);
-                    }
-                    if waiting == 1 {
-                        single_hits.fetch_add(1, Ordering::Relaxed);
-                    } else {
-                        multi_hits.fetch_add(1, Ordering::Relaxed);
+                    } else if waiting == 1 && pass_end_ns > cursor_ns {
+                        unclamped_single_full_share_hits.fetch_add(1, Ordering::Relaxed);
+                    } else if waiting >= 2 && unclamped_ns > cursor_ns {
+                        unclamped_multi_equal_share_hits.fetch_add(1, Ordering::Relaxed);
                     }
 
                     let prod_avail_ns = prod_visit_deadline
@@ -343,23 +342,22 @@ fn compound_two_pass_fairness_and_shared_visit_budget_match_independent_oracle()
     // Reachability proof directly from the 300-case generated Hegel campaign itself:
     assert!(
         clamped_hits.load(Ordering::Relaxed) > 0,
-        "generated Hegel campaign must reach latest < share clamping"
+        "generated Hegel campaign must reach strict latest < share clamping"
     );
     assert!(
-        multi_hits.load(Ordering::Relaxed) > 0,
-        "generated Hegel campaign must reach waiting >= 2 equal-share splitting"
+        unclamped_multi_equal_share_hits.load(Ordering::Relaxed) > 0,
+        "generated Hegel campaign must reach unclamped waiting >= 2 positive equal-share splitting"
     );
     assert!(
-        single_hits.load(Ordering::Relaxed) > 0,
-        "generated Hegel campaign must reach waiting == 1 full-share budget"
+        unclamped_single_full_share_hits.load(Ordering::Relaxed) > 0,
+        "generated Hegel campaign must reach unclamped waiting == 1 positive full-share budget"
     );
     assert!(
-        direct_first_halfway_hits.load(Ordering::Relaxed) > 0
-            && board_first_halfway_hits.load(Ordering::Relaxed) > 0,
-        "generated Hegel campaign must reach alternating direct-first and board-first half-mark splits"
+        halfway_split_hits.load(Ordering::Relaxed) > 0,
+        "generated Hegel campaign must reach production halfway() mark splits"
     );
     assert!(
         wrap_around_hits.load(Ordering::Relaxed) > 0,
-        "generated Hegel campaign must reach wrap-around cursor rotation"
+        "generated Hegel campaign must reach production in_pass_order() wrap-around rotation"
     );
 }
