@@ -46,7 +46,7 @@ pub fn run_keep_warm_command(arguments: Vec<OsString>) -> i32 {
             );
         }
     };
-    let call = match caller().and_then(|caller| args.operation.prepare(Some(caller))) {
+    let call = match caller().and_then(|caller| args.operation.prepare(caller)) {
         Ok(call) => call,
         Err(refusal) => return report_refusal(refusal, args.json, 2),
     };

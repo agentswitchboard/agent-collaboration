@@ -90,4 +90,5 @@ pub mod test_support;
 
 pub mod turn_observation;
 
+pub mod provider_cache_warm;
 pub mod scheduled_prompt_runner;

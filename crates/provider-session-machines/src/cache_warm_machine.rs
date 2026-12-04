@@ -4,7 +4,7 @@
 //! window; a turn started by the module's own warm input isn't real work; a
 //! refusal means "not now" and waits for the next turn end.
 
-use provider_session_machines::MonotonicInstant;
+use crate::MonotonicInstant;
 use session_event_model::InputId;
 use state_machine_core::{
     EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition, TransitionError,
@@ -137,6 +137,17 @@ const TRANSITIONS: &[Transition] = &[
 ];
 
 pub struct CacheWarmMachine;
+
+impl CacheWarmMachine {
+    /// Applies one event to `state`, returning `None` when the event is stale.
+    #[must_use]
+    pub fn apply(
+        state: &CacheWarm,
+        event: CacheWarmEvent,
+    ) -> Option<(CacheWarm, Vec<CacheWarmEffect>)> {
+        Self::transition(state, event).ok()
+    }
+}
 
 fn last_real(state: &CacheWarm) -> Option<MonotonicInstant> {
     match state {

@@ -24,10 +24,13 @@ impl CollaborationMcpServer {
         Parameters(input): Parameters<DecodedKeepWarmInput<KeepWarmSetArguments>>,
     ) -> CallToolResult {
         let result = async {
+            if !self.owner_socket {
+                return Err(KeepWarmToolRefusal::OwnerSocketRequired {});
+            }
             let arguments = input.0?;
             let operations = self.application.keep_warm();
             let caller = operations
-                .admit_caller(arguments.caller_session_id.clone())
+                .admit_caller(Some(arguments.caller_session_id.clone()))
                 .await?;
             operations.set(&caller, arguments).await
         }
@@ -42,10 +45,13 @@ impl CollaborationMcpServer {
         Parameters(input): Parameters<DecodedKeepWarmInput<KeepWarmClearArguments>>,
     ) -> CallToolResult {
         let result = async {
+            if !self.owner_socket {
+                return Err(KeepWarmToolRefusal::OwnerSocketRequired {});
+            }
             let arguments = input.0?;
             let operations = self.application.keep_warm();
             let caller = operations
-                .admit_caller(arguments.caller_session_id.clone())
+                .admit_caller(Some(arguments.caller_session_id.clone()))
                 .await?;
             operations.clear(&caller, arguments).await
         }
@@ -60,10 +66,13 @@ impl CollaborationMcpServer {
         Parameters(input): Parameters<DecodedKeepWarmInput<KeepWarmListArguments>>,
     ) -> CallToolResult {
         let result = async {
+            if !self.owner_socket {
+                return Err(KeepWarmToolRefusal::OwnerSocketRequired {});
+            }
             let arguments = input.0?;
             let operations = self.application.keep_warm();
             let caller = operations
-                .admit_caller(arguments.caller_session_id.clone())
+                .admit_caller(Some(arguments.caller_session_id.clone()))
                 .await?;
             operations.list(&caller, arguments).await
         }
@@ -78,10 +87,13 @@ impl CollaborationMcpServer {
         Parameters(input): Parameters<DecodedKeepWarmInput<KeepWarmEffectiveArguments>>,
     ) -> CallToolResult {
         let result = async {
+            if !self.owner_socket {
+                return Err(KeepWarmToolRefusal::OwnerSocketRequired {});
+            }
             let arguments = input.0?;
             let operations = self.application.keep_warm();
             let caller = operations
-                .admit_caller(arguments.caller_session_id.clone())
+                .admit_caller(Some(arguments.caller_session_id.clone()))
                 .await?;
             operations.effective(&caller, arguments).await
         }

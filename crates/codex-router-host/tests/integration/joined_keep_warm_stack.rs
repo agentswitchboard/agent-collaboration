@@ -122,10 +122,10 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
             .await
             .unwrap();
 
-    // 0. Unauthenticated call (missing caller_session_id) is refused before reaching Central!
-    let unauthenticated = client
+    // 0. Unknown caller session is refused before reaching Central!
+    let unknown_caller = client
         .keep_warm_set(KeepWarmSetArguments {
-            caller_session_id: None,
+            caller_session_id: "unknown-caller".parse().unwrap(),
             scope: KeepWarmScopeInput::Org { id: None },
             harness: HarnessKind::Claude,
             policy: KeepWarmPolicyInput::Disabled {},
@@ -133,9 +133,9 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
         .await
         .unwrap();
     assert_eq!(
-        unauthenticated,
+        unknown_caller,
         KeepWarmToolResult::Refused(KeepWarmToolRefusal::Caller {
-            reason: MessageCallerRefusal::CallerRequired,
+            reason: MessageCallerRefusal::UnknownSession,
         })
     );
     assert_eq!(hook_hits.load(Ordering::SeqCst), 0);
@@ -143,7 +143,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
     // 1. Compiled default resolved authoritatively from Central actor_machine_sessions.
     let initial_effective = client
         .keep_warm_effective(KeepWarmEffectiveArguments {
-            caller_session_id: Some(caller_id.clone()),
+            caller_session_id: caller_id.clone(),
             session_id: central_id.clone(),
         })
         .await
@@ -151,6 +151,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
     let KeepWarmToolResult::Returned(KeepWarmEffectiveOutput {
         effective:
             EffectiveKeepWarmView {
+                subject: _,
                 policy: default_policy,
                 source: KeepWarmSourceWire::CompiledDefault {},
             },
@@ -167,7 +168,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
     // 2. Stack overrides: org (auto-filled) -> workspace -> machine (auto-filled) -> session + cursor.
     let org_set = client
         .keep_warm_set(KeepWarmSetArguments {
-            caller_session_id: Some(caller_id.clone()),
+            caller_session_id: caller_id.clone(),
             scope: KeepWarmScopeInput::Org { id: None },
             harness: registered_harness.clone(),
             policy: KeepWarmPolicyInput::Enabled {
@@ -185,7 +186,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
 
     let ws_set = client
         .keep_warm_set(KeepWarmSetArguments {
-            caller_session_id: Some(caller_id.clone()),
+            caller_session_id: caller_id.clone(),
             scope: KeepWarmScopeInput::Workspace {
                 id: workspace_id.clone(),
             },
@@ -205,7 +206,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
 
     let machine_set = client
         .keep_warm_set(KeepWarmSetArguments {
-            caller_session_id: Some(caller_id.clone()),
+            caller_session_id: caller_id.clone(),
             scope: KeepWarmScopeInput::Machine { id: None },
             harness: registered_harness.clone(),
             policy: KeepWarmPolicyInput::Enabled {
@@ -223,7 +224,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
 
     let session_disable = client
         .keep_warm_set(KeepWarmSetArguments {
-            caller_session_id: Some(caller_id.clone()),
+            caller_session_id: caller_id.clone(),
             scope: KeepWarmScopeInput::Session {
                 id: central_id.clone(),
             },
@@ -240,7 +241,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
 
     let cursor_enable = client
         .keep_warm_set(KeepWarmSetArguments {
-            caller_session_id: Some(caller_id.clone()),
+            caller_session_id: caller_id.clone(),
             scope: KeepWarmScopeInput::Session {
                 id: central_id.clone(),
             },
@@ -261,7 +262,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
     // Effective resolution honors session disable.
     let effective_disabled = client
         .keep_warm_effective(KeepWarmEffectiveArguments {
-            caller_session_id: Some(caller_id.clone()),
+            caller_session_id: caller_id.clone(),
             session_id: central_id.clone(),
         })
         .await
@@ -270,6 +271,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
         effective_disabled,
         KeepWarmToolResult::Returned(KeepWarmEffectiveOutput {
             effective: EffectiveKeepWarmView {
+                subject: _,
                 policy: KeepWarmPolicyWire::Disabled {},
                 source: KeepWarmSourceWire::Override {
                     scope: KeepWarmScopeWire::Session { .. },
@@ -285,7 +287,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
     loop {
         let page = client
             .keep_warm_list(KeepWarmListArguments {
-                caller_session_id: Some(caller_id.clone()),
+                caller_session_id: caller_id.clone(),
                 after,
                 limit: Some(2),
             })
@@ -306,7 +308,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
     // 4. Clear session override -> reverts to machine (20m/3h); repeat clear does not fire hook.
     let cleared = client
         .keep_warm_clear(KeepWarmClearArguments {
-            caller_session_id: Some(caller_id.clone()),
+            caller_session_id: caller_id.clone(),
             scope: KeepWarmScopeInput::Session {
                 id: central_id.clone(),
             },
@@ -322,7 +324,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
 
     let repeat_clear = client
         .keep_warm_clear(KeepWarmClearArguments {
-            caller_session_id: Some(caller_id.clone()),
+            caller_session_id: caller_id.clone(),
             scope: KeepWarmScopeInput::Session {
                 id: central_id.clone(),
             },
@@ -338,7 +340,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
 
     let after_clear = client
         .keep_warm_effective(KeepWarmEffectiveArguments {
-            caller_session_id: Some(caller_id.clone()),
+            caller_session_id: caller_id.clone(),
             session_id: central_id.clone(),
         })
         .await
@@ -347,6 +349,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
         after_clear,
         KeepWarmToolResult::Returned(KeepWarmEffectiveOutput {
             effective: EffectiveKeepWarmView {
+                subject: _,
                 policy: KeepWarmPolicyWire::Enabled {
                     every_minutes: 20,
                     for_hours: 3,
@@ -363,7 +366,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
     let foreign_org: OrganizationId = FOREIGN_ORG.to_owned().try_into().unwrap();
     let refused_org = client
         .keep_warm_set(KeepWarmSetArguments {
-            caller_session_id: Some(caller_id.clone()),
+            caller_session_id: caller_id.clone(),
             scope: KeepWarmScopeInput::Org {
                 id: Some(foreign_org),
             },
@@ -382,7 +385,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
 
     let refused_ws = client
         .keep_warm_set(KeepWarmSetArguments {
-            caller_session_id: Some(caller_id),
+            caller_session_id: caller_id,
             scope: KeepWarmScopeInput::Workspace {
                 id: UNKNOWN_WORKSPACE.parse().unwrap(),
             },

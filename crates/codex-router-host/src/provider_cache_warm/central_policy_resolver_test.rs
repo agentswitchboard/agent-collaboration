@@ -52,13 +52,15 @@ use switchboard_session_store::{
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use super::{CentralKeepWarmPolicyResolver, KeepWarmPolicyResolver, PolicyResolveFuture};
+use super::CentralKeepWarmPolicyResolver;
 use crate::{
     external_provider_supervisor::WarmRun,
-    provider_cache_warm::{
-        ProviderCacheWarm, WarmPromptFuture, WarmPromptRefused, WarmPromptSubmitter,
-    },
+    provider_cache_warm::{ProviderCacheWarm, WarmPolicyResolver, WarmPromptSubmitter},
 };
+use collaboration_runtime::provider_cache_warm::{
+    WarmHarness, WarmPolicyResolveFuture, WarmPromptFuture, WarmPromptRefused,
+};
+use provider_session_machines::cache_warm_policy::PolicyWarmCadence;
 
 const LOCAL_SESSION: &str = "central-d99-claude-session";
 const UNREGISTERED_SESSION: &str = "unregistered-local-session";
@@ -89,20 +91,27 @@ impl WarmPromptSubmitter for RecordingSubmitter {
 
 struct ObservedResolver {
     inner: Arc<CentralKeepWarmPolicyResolver>,
-    resolved: mpsc::UnboundedSender<Option<KeepWarmPolicyWire>>,
+    resolved: mpsc::UnboundedSender<Option<Option<PolicyWarmCadence>>>,
 }
 
-impl KeepWarmPolicyResolver for ObservedResolver {
+impl WarmPolicyResolver for ObservedResolver {
     fn resolve_policy<'a>(
         &'a self,
         target: SessionRef,
-        harness: HarnessKind,
-    ) -> PolicyResolveFuture<'a> {
+        harness: WarmHarness,
+    ) -> WarmPolicyResolveFuture<'a> {
         Box::pin(async move {
             let outcome = self.inner.resolve_policy(target, harness).await;
-            let _ = self.resolved.send(outcome);
+            let _ = self.resolved.send(outcome.as_ref().map(|p| p.cadence));
             outcome
         })
+    }
+}
+
+fn cadence(every_minutes: u64, for_hours: u64) -> PolicyWarmCadence {
+    PolicyWarmCadence {
+        every: Duration::from_secs(every_minutes * 60),
+        keep_warm_for: Duration::from_secs(for_hours * 3600),
     }
 }
 
@@ -327,20 +336,23 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     };
     assert_eq!(
         real_resolver
-            .resolve_policy(unregistered, HarnessKind::Claude)
+            .resolve_policy(unregistered, WarmHarness::Claude)
             .await,
         None
     );
 
-    // 2. Registered Claude session resolves compiled 55m/8h default from Central.
+    // 2. Registered Claude session resolves compiled 55m/8h default from Central (plus scope).
+    let resolved_default = real_resolver
+        .resolve_policy(target.clone(), WarmHarness::Claude)
+        .await
+        .expect("registered Claude session resolves compiled default");
+    assert_eq!(resolved_default.cadence, Some(cadence(55, 8)));
     assert_eq!(
-        real_resolver
-            .resolve_policy(target.clone(), HarnessKind::Claude)
-            .await,
-        Some(KeepWarmPolicyWire::Enabled {
-            every_minutes: 55,
-            for_hours: 8,
-        })
+        resolved_default
+            .scope
+            .as_ref()
+            .map(|s| s.central_session_id.as_str()),
+        Some(central_session_id.as_str())
     );
 
     // 3. End a real turn -> arms 5m remote policy poll (since 55m > 5m poll interval).
@@ -366,10 +378,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     );
     assert_eq!(
         resolved_rx.recv().await.unwrap(),
-        Some(KeepWarmPolicyWire::Enabled {
-            every_minutes: 55,
-            for_hours: 8,
-        })
+        Some(Some(cadence(55, 8)))
     );
     let initial_poll = clock
         .monotonic_now()
@@ -394,13 +403,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         )
         .await
         .unwrap();
-    assert_eq!(
-        resolved_rx.recv().await.unwrap(),
-        Some(KeepWarmPolicyWire::Enabled {
-            every_minutes: 4,
-            for_hours: 2,
-        })
-    );
+    assert_eq!(resolved_rx.recv().await.unwrap(), Some(Some(cadence(4, 2))));
     let override_deadline = clock
         .monotonic_now()
         .checked_add(Duration::from_secs(4 * 60))
@@ -409,13 +412,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
 
     // Advance 4m -> pre-submit re-verification queries live Central, then warm prompt fires!
     clock.advance(Duration::from_secs(4 * 60)).unwrap();
-    assert_eq!(
-        resolved_rx.recv().await.unwrap(),
-        Some(KeepWarmPolicyWire::Enabled {
-            every_minutes: 4,
-            for_hours: 2,
-        })
-    );
+    assert_eq!(resolved_rx.recv().await.unwrap(), Some(Some(cadence(4, 2))));
     let (sent_target, warm_input) = rx.recv().await.unwrap();
     assert_eq!(sent_target, target);
 
@@ -440,13 +437,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
             },
         },
     );
-    assert_eq!(
-        resolved_rx.recv().await.unwrap(),
-        Some(KeepWarmPolicyWire::Enabled {
-            every_minutes: 4,
-            for_hours: 2,
-        })
-    );
+    assert_eq!(resolved_rx.recv().await.unwrap(), Some(Some(cadence(4, 2))));
     let second_fire = clock
         .monotonic_now()
         .checked_add(Duration::from_secs(4 * 60))
@@ -466,10 +457,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         )
         .await
         .unwrap();
-    assert_eq!(
-        resolved_rx.recv().await.unwrap(),
-        Some(KeepWarmPolicyWire::Disabled {})
-    );
+    assert_eq!(resolved_rx.recv().await.unwrap(), Some(None));
     // Deterministically observe that Disabled armed the 5m PollPolicy timer (not a 4m FireWarm!).
     let poll_after_disable = clock
         .monotonic_now()
@@ -479,10 +467,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
 
     // Advance past 4m to 5m -> PollPolicy wakes, re-confirms Disabled, zero warm prompts sent!
     clock.advance(REMOTE_POLICY_POLL_INTERVAL).unwrap();
-    assert_eq!(
-        resolved_rx.recv().await.unwrap(),
-        Some(KeepWarmPolicyWire::Disabled {})
-    );
+    assert_eq!(resolved_rx.recv().await.unwrap(), Some(None));
     assert!(rx.try_recv().is_err());
     assert_eq!(submitter.attempts.load(Ordering::SeqCst), 1);
 

@@ -28,13 +28,18 @@ pub struct PolicyWarmCadence {
 
 /// Authoritative policy remembered for one session.
 ///
-/// Distinct from `Option<PolicyWarmCadence>`: a confirmed `Disabled` decision is
-/// never undone by a transient Central outage (`None` resolution). Only
-/// `Unresolved` falls back to the compiled/local fallback cadence.
+/// Distinct from `Option<PolicyWarmCadence>`:
+/// - A confirmed `Disabled` decision is never undone by a transient Central outage (`None`).
+/// - A `Stale` decision (set immediately when a local mutation is acknowledged or its reply
+///   is lost) never falls back to a pre-mutation `Enabled` policy or compiled default; it
+///   suppresses warming and retries on `PollPolicy` until Central confirms the new policy.
+/// - Only `Unresolved` (no Central decision or local mutation yet) falls back to the
+///   compiled/local fallback cadence.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ResolvedWarmPolicy {
     #[default]
     Unresolved,
+    Stale,
     Disabled,
     Enabled(PolicyWarmCadence),
 }
@@ -43,8 +48,8 @@ impl ResolvedWarmPolicy {
     /// Updates this policy with a fresh lookup outcome:
     /// - `Some(Some(cadence))` -> `Enabled(cadence)`
     /// - `Some(None)` -> `Disabled`
-    /// - `None` (Central unreachable / unregistered) -> preserves any previously
-    ///   confirmed `Disabled` or `Enabled` decision.
+    /// - `None` (Central unreachable / unregistered) -> preserves `Stale`, `Disabled`,
+    ///   `Enabled`, or `Unresolved`.
     pub fn record_lookup(&mut self, resolved: Option<Option<PolicyWarmCadence>>) {
         match resolved {
             Some(Some(cadence)) => *self = Self::Enabled(cadence),
@@ -61,7 +66,7 @@ impl ResolvedWarmPolicy {
     ) -> Option<PolicyWarmCadence> {
         match self {
             Self::Enabled(cadence) => Some(cadence),
-            Self::Disabled => None,
+            Self::Disabled | Self::Stale => None,
             Self::Unresolved => fallback,
         }
     }
@@ -260,9 +265,14 @@ impl CacheWarmPolicyCell {
         Some(self.epoch)
     }
 
-    /// Requests a policy refresh for an idle or warming session (e.g. local mutation hook).
-    /// Coalesces multiple rapid refreshes so at most one resolve runs per session at a time.
+    /// Requests a policy refresh for a matching session after an acknowledged (or
+    /// reply-lost) local mutation.
+    ///
+    /// Always invalidates any cached policy to `ResolvedWarmPolicy::Stale` immediately
+    /// across every phase (including `Busy`) so a subsequent Central disconnect can never
+    /// warm on stale pre-mutation policy. Coalesces rapid refreshes to one in-flight lookup.
     pub fn request_policy_refresh(&mut self) -> RefreshRequestOutcome {
+        self.policy = ResolvedWarmPolicy::Stale;
         match &self.phase {
             ManagedWarmPhase::Warming { last_real_end, .. } => {
                 let last_real_end = *last_real_end;

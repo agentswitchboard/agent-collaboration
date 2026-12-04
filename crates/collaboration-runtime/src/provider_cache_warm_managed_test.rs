@@ -1,0 +1,544 @@
+//! Managed Central-policy runtime tests: stale invalidation on disconnect, scope-filtered
+//! notices, cancel-aware lookup permits, attempt-correlated submission settlement, and
+//! bounded cross-Mac remote polling.
+use super::*;
+use std::collections::HashMap as StdHashMap;
+use tokio::sync::{Notify, oneshot};
+
+struct ScriptedPolicyResolver {
+    policy: StdMutex<Option<Option<PolicyWarmCadence>>>,
+    scopes: StdMutex<StdHashMap<String, WarmSessionScope>>,
+    observed_calls: StdMutex<Vec<(String, WarmHarness)>>,
+}
+
+impl ScriptedPolicyResolver {
+    fn new(initial: Option<Option<PolicyWarmCadence>>) -> Arc<Self> {
+        Arc::new(Self {
+            policy: StdMutex::new(initial),
+            scopes: StdMutex::new(StdHashMap::new()),
+            observed_calls: StdMutex::new(Vec::new()),
+        })
+    }
+
+    fn set(&self, policy: Option<Option<PolicyWarmCadence>>) {
+        *lock(&self.policy) = policy;
+    }
+
+    fn register_scope(&self, local_session_id: &str, scope: WarmSessionScope) {
+        lock(&self.scopes).insert(local_session_id.to_owned(), scope);
+    }
+
+    fn calls(&self) -> Vec<(String, WarmHarness)> {
+        lock(&self.observed_calls).clone()
+    }
+}
+
+impl WarmPolicyResolver for ScriptedPolicyResolver {
+    fn resolve_policy<'a>(
+        &'a self,
+        target: SessionRef,
+        harness: WarmHarness,
+    ) -> WarmPolicyResolveFuture<'a> {
+        let local_id = String::from(target.session_id);
+        lock(&self.observed_calls).push((local_id.clone(), harness));
+        let current = *lock(&self.policy);
+        let scope = lock(&self.scopes).get(&local_id).cloned();
+        Box::pin(async move { current.map(|cadence| ResolvedSessionWarmPolicy { cadence, scope }) })
+    }
+}
+
+fn managed_harness(
+    harness_kind: WarmHarness,
+    fallback: Option<PolicyWarmCadence>,
+    resolver: Arc<dyn WarmPolicyResolver>,
+) -> Harness {
+    let clock = Arc::new(ManualClock::new(
+        "2026-11-15T00:00:00Z".parse().expect("start time"),
+    ));
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let submitter = Arc::new(RecordingSubmitter {
+        attempts: AtomicUsize::new(0),
+        refusals_left: AtomicUsize::new(0),
+        sent: sender,
+    });
+    let warm = ProviderCacheWarmRuntime::for_managed(
+        harness_kind,
+        None,
+        fallback,
+        endpoint(),
+        clock.clone(),
+        submitter.clone(),
+    );
+    warm.install_policy_resolver(resolver);
+    Harness {
+        clock,
+        submitter,
+        sent: receiver,
+        warm,
+    }
+}
+
+fn scope(central_id: &str, machine_id: &str) -> WarmSessionScope {
+    WarmSessionScope {
+        organization_id: "019f0000-0000-7000-8000-00000000c001".to_owned(),
+        workspace_id: "019f0000-0000-7000-8000-00000000w001".to_owned(),
+        machine_id: machine_id.to_owned(),
+        central_session_id: central_id.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn central_override_changes_claude_cadence() {
+    let resolver = ScriptedPolicyResolver::new(Some(Some(cadence(15, 1))));
+    let mut harness = managed_harness(
+        WarmHarness::Claude,
+        Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+        resolver.clone(),
+    );
+    harness.real_turn("session-claude", "turn-1");
+    harness.settle().await;
+
+    harness.advance(Duration::from_secs(5 * 60)).await;
+    harness.advance(Duration::from_secs(5 * 60)).await;
+    harness.advance(Duration::from_secs(4 * 60)).await;
+    assert!(harness.next_sent().is_none(), "14m is before 15m override");
+
+    harness.advance(Duration::from_secs(60)).await;
+    let (_, input_id) = harness.next_sent().expect("15m override fires warm prompt");
+    harness.warm_turn("session-claude", "warm-1", &input_id);
+    harness.settle().await;
+    assert!(
+        resolver
+            .calls()
+            .iter()
+            .all(|(_, h)| *h == WarmHarness::Claude)
+    );
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn central_override_disables_claude_and_survives_subsequent_outage() {
+    let resolver = ScriptedPolicyResolver::new(Some(None));
+    let mut harness = managed_harness(
+        WarmHarness::Claude,
+        Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+        resolver.clone(),
+    );
+    harness.real_turn("session-claude", "turn-1");
+    harness.settle().await;
+
+    harness.advance(Duration::from_secs(5 * 60)).await;
+    assert!(harness.next_sent().is_none());
+
+    resolver.set(None);
+    harness.real_turn("session-claude", "turn-2");
+    harness.settle().await;
+    for _ in 0..12 {
+        harness.advance(Duration::from_secs(5 * 60)).await;
+    }
+    assert!(harness.next_sent().is_none());
+    assert_eq!(harness.attempts(), 0);
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn acknowledged_disable_suppresses_warming_even_if_central_disconnects_before_refresh() {
+    let resolver = ScriptedPolicyResolver::new(Some(Some(cadence(4, 2))));
+    resolver.register_scope("session-claude", scope("central-a", "mac-1"));
+    let mut harness = managed_harness(
+        WarmHarness::Claude,
+        Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+        resolver.clone(),
+    );
+    harness.real_turn("session-claude", "turn-1");
+    harness.settle().await;
+
+    // Central disconnects right after acknowledging a disable mutation.
+    resolver.set(None);
+    harness.warm.notify_policy_changed(&WarmChangeNotice {
+        scope: WarmChangeScope::Session("central-a".to_owned()),
+        harness: WarmHarness::Claude,
+    });
+    harness.settle().await;
+
+    // Advance well past both 4m and 55m: stale policy must NEVER warm!
+    for _ in 0..12 {
+        harness.advance(Duration::from_secs(5 * 60)).await;
+    }
+    assert!(
+        harness.next_sent().is_none(),
+        "acknowledged mutation followed by outage must never warm on stale Enabled policy"
+    );
+    assert_eq!(harness.attempts(), 0);
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn session_and_machine_scoped_notices_leave_unrelated_same_harness_sessions_untouched() {
+    let resolver = ScriptedPolicyResolver::new(Some(Some(cadence(4, 2))));
+    resolver.register_scope("session-a", scope("central-a", "mac-1"));
+    resolver.register_scope("session-b", scope("central-b", "mac-1"));
+    let harness = managed_harness(
+        WarmHarness::Claude,
+        Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+        resolver.clone(),
+    );
+    harness.real_turn("session-a", "turn-1");
+    harness.real_turn("session-b", "turn-1");
+    harness.settle().await;
+    let baseline_b_calls = resolver
+        .calls()
+        .into_iter()
+        .filter(|(id, _)| id == "session-b")
+        .count();
+
+    // Machine notice for a different Mac touches neither session!
+    harness.warm.notify_policy_changed(&WarmChangeNotice {
+        scope: WarmChangeScope::Machine("mac-other".to_owned()),
+        harness: WarmHarness::Claude,
+    });
+    harness.settle().await;
+    assert_eq!(
+        resolver
+            .calls()
+            .into_iter()
+            .filter(|(id, _)| id == "session-b")
+            .count(),
+        baseline_b_calls
+    );
+
+    // Session notice for central-a refreshes ONLY session-a; session-b stays armed with zero lookups!
+    resolver.set(Some(None));
+    harness.warm.notify_policy_changed(&WarmChangeNotice {
+        scope: WarmChangeScope::Session("central-a".to_owned()),
+        harness: WarmHarness::Claude,
+    });
+    harness.settle().await;
+    let after_a_notice_b_calls = resolver
+        .calls()
+        .into_iter()
+        .filter(|(id, _)| id == "session-b")
+        .count();
+    assert_eq!(
+        after_a_notice_b_calls, baseline_b_calls,
+        "session-scoped notice for A must not queue lookups for unrelated session B"
+    );
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_cross_mac_enable_arms_idle_cursor_session_without_local_hook() {
+    let resolver = ScriptedPolicyResolver::new(Some(None));
+    let mut harness = managed_harness(WarmHarness::Cursor, None, resolver.clone());
+    harness.real_turn("session-cursor", "turn-1");
+    harness.settle().await;
+
+    resolver.set(Some(Some(cadence(10, 2))));
+    harness.advance(Duration::from_secs(5 * 60)).await;
+    assert!(harness.next_sent().is_none());
+
+    harness.advance(Duration::from_secs(5 * 60)).await;
+    assert!(harness.next_sent().is_some());
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn mid_idle_central_disable_and_cadence_increase_are_respected_at_fire_time() {
+    let resolver = ScriptedPolicyResolver::new(Some(Some(cadence(4, 2))));
+    let mut harness = managed_harness(WarmHarness::Claude, None, resolver.clone());
+    harness.real_turn("session-claude", "turn-1");
+    harness.settle().await;
+
+    harness.advance(Duration::from_secs(2 * 60)).await;
+    resolver.set(Some(None));
+    harness.advance(Duration::from_secs(2 * 60)).await;
+    assert!(harness.next_sent().is_none());
+    assert_eq!(harness.attempts(), 0);
+
+    // Next real turn with cadence increase mid-idle from 4m -> 10m.
+    resolver.set(Some(Some(cadence(4, 2))));
+    harness.real_turn("session-claude", "turn-2");
+    harness.settle().await;
+    harness.advance(Duration::from_secs(2 * 60)).await;
+    resolver.set(Some(Some(cadence(10, 2))));
+    harness.advance(Duration::from_secs(2 * 60)).await;
+    assert!(harness.next_sent().is_none(), "increased cadence re-arms");
+    harness.advance(Duration::from_secs(5 * 60)).await;
+    assert!(harness.next_sent().is_none(), "9m is still before 10m");
+    harness.advance(Duration::from_secs(60)).await;
+    assert!(harness.next_sent().is_some(), "fires at 10m from turn end");
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn offline_resolver_falls_back_to_compiled_defaults_when_never_resolved() {
+    let claude_resolver = ScriptedPolicyResolver::new(None);
+    let mut claude = managed_harness(
+        WarmHarness::Claude,
+        Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+        claude_resolver,
+    );
+    claude.real_turn("session-claude", "turn-1");
+    claude.settle().await;
+    for _ in 0..11 {
+        claude.advance(Duration::from_secs(5 * 60)).await;
+    }
+    assert!(claude.next_sent().is_some());
+    claude.warm.shutdown().await;
+
+    let cursor_resolver = ScriptedPolicyResolver::new(None);
+    let mut cursor = managed_harness(WarmHarness::Cursor, None, cursor_resolver);
+    cursor.real_turn("session-cursor", "turn-1");
+    cursor.settle().await;
+    for _ in 0..12 {
+        cursor.advance(Duration::from_secs(5 * 60)).await;
+    }
+    assert!(cursor.next_sent().is_none());
+    cursor.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() {
+    struct GatedSubmitter {
+        call_num: AtomicUsize,
+        first_entered: Notify,
+        first_release: StdMutex<Option<oneshot::Receiver<()>>>,
+        second_fence: StdMutex<Option<CancellationToken>>,
+        second_entered: Notify,
+        second_release: StdMutex<Option<oneshot::Receiver<()>>>,
+    }
+
+    impl WarmPromptSubmitter for GatedSubmitter {
+        fn submit_warm_prompt(
+            &self,
+            _target: SessionRef,
+            _run: WarmRun,
+            _input_id: InputId,
+            fence: CancellationToken,
+        ) -> WarmPromptFuture<'_> {
+            let n = self.call_num.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                if n == 0 {
+                    self.first_entered.notify_one();
+                    let rx = lock(&self.first_release).take();
+                    if let Some(rx) = rx {
+                        let _ = rx.await;
+                    }
+                    Err(WarmPromptRefused)
+                } else {
+                    *lock(&self.second_fence) = Some(fence);
+                    self.second_entered.notify_one();
+                    let rx = lock(&self.second_release).take();
+                    if let Some(rx) = rx {
+                        let _ = rx.await;
+                    }
+                    Ok(())
+                }
+            })
+        }
+    }
+
+    let (tx1, rx1) = oneshot::channel();
+    let (tx2, rx2) = oneshot::channel();
+    let submitter = Arc::new(GatedSubmitter {
+        call_num: AtomicUsize::new(0),
+        first_entered: Notify::new(),
+        first_release: StdMutex::new(Some(rx1)),
+        second_fence: StdMutex::new(None),
+        second_entered: Notify::new(),
+        second_release: StdMutex::new(Some(rx2)),
+    });
+    let clock = Arc::new(ManualClock::new(
+        "2026-11-15T00:00:00Z".parse().expect("start"),
+    ));
+    let resolver = ScriptedPolicyResolver::new(Some(Some(cadence(4, 2))));
+    resolver.register_scope("session-a", scope("central-a", "mac-1"));
+    let warm = ProviderCacheWarmRuntime::for_managed(
+        WarmHarness::Claude,
+        None,
+        Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+        endpoint(),
+        clock.clone(),
+        submitter.clone(),
+    );
+    warm.install_policy_resolver(resolver);
+
+    let run = fixture_run();
+    warm.observe_live_event(
+        "session-a",
+        run,
+        &SessionEvent::TurnStarted {
+            turn_id: "t1".to_owned(),
+            input_id: InputId::new("in-1").expect("id"),
+        },
+    );
+    warm.observe_live_event(
+        "session-a",
+        run,
+        &SessionEvent::TurnEnded {
+            turn_id: "t1".to_owned(),
+            outcome: TurnOutcome::Ended {
+                stop_reason: StopReason::EndTurn,
+                local_cause: None,
+            },
+        },
+    );
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+
+    // Attempt #1 fires at 4m and blocks inside submitter.
+    clock.advance(Duration::from_secs(4 * 60)).expect("advance");
+    submitter.first_entered.notified().await;
+
+    // Local mutation refreshes policy (cancelling attempt #1's fence) and immediately re-arms
+    // at 4m (already elapsed -> fires attempt #2 immediately on next tick).
+    warm.notify_policy_changed(&WarmChangeNotice {
+        scope: WarmChangeScope::Session("central-a".to_owned()),
+        harness: WarmHarness::Claude,
+    });
+    submitter.second_entered.notified().await;
+
+    // Now release stale attempt #1: it must NOT clear attempt #2's active submission or fence!
+    let _ = tx1.send(());
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    {
+        let cell_ref = lock(&warm.inner.sessions)
+            .get("session-a")
+            .cloned()
+            .expect("session cell");
+        let cell = lock(&cell_ref);
+        assert!(
+            cell.active_submission.is_some(),
+            "stale attempt #1 completion must not clear attempt #2's fence"
+        );
+        assert!(matches!(
+            cell.managed.phase(),
+            provider_session_machines::cache_warm_policy::ManagedWarmPhase::Warming { .. }
+        ));
+    }
+    assert!(
+        !lock(&submitter.second_fence)
+            .as_ref()
+            .expect("second fence")
+            .is_cancelled()
+    );
+    let _ = tx2.send(());
+    warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelled_timer_drops_out_before_consuming_a_lookup_permit() {
+    struct BlockingResolver {
+        block_calls: AtomicUsize,
+        release: Notify,
+        calls: StdMutex<Vec<String>>,
+    }
+
+    impl WarmPolicyResolver for BlockingResolver {
+        fn resolve_policy<'a>(
+            &'a self,
+            target: SessionRef,
+            _harness: WarmHarness,
+        ) -> WarmPolicyResolveFuture<'a> {
+            let id = String::from(target.session_id);
+            lock(&self.calls).push(id);
+            let should_block = self
+                .block_calls
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+            Box::pin(async move {
+                if should_block {
+                    self.release.notified().await;
+                }
+                Some(ResolvedSessionWarmPolicy {
+                    cadence: Some(cadence(4, 2)),
+                    scope: None,
+                })
+            })
+        }
+    }
+
+    let resolver = Arc::new(BlockingResolver {
+        block_calls: AtomicUsize::new(0),
+        release: Notify::new(),
+        calls: StdMutex::new(Vec::new()),
+    });
+    let clock = Arc::new(ManualClock::new(
+        "2026-11-15T00:00:00Z".parse().expect("start"),
+    ));
+    let (sender, _rx) = mpsc::unbounded_channel();
+    let submitter = Arc::new(RecordingSubmitter {
+        attempts: AtomicUsize::new(0),
+        refusals_left: AtomicUsize::new(0),
+        sent: sender,
+    });
+    let warm = ProviderCacheWarmRuntime::for_managed(
+        WarmHarness::Claude,
+        None,
+        None,
+        endpoint(),
+        clock.clone(),
+        submitter,
+    );
+    warm.install_policy_resolver(resolver.clone());
+
+    let run = fixture_run();
+    warm.observe_live_event(
+        "session-a",
+        run,
+        &SessionEvent::TurnStarted {
+            turn_id: "t1".to_owned(),
+            input_id: InputId::new("in-1").expect("id"),
+        },
+    );
+    warm.observe_live_event(
+        "session-a",
+        run,
+        &SessionEvent::TurnEnded {
+            turn_id: "t1".to_owned(),
+            outcome: TurnOutcome::Ended {
+                stop_reason: StopReason::EndTurn,
+                local_cause: None,
+            },
+        },
+    );
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+
+    // Saturate both lookup permits before advancing the timer.
+    let permit1 = warm.inner.resolve_permits.acquire().await.expect("p1");
+    let permit2 = warm.inner.resolve_permits.acquire().await.expect("p2");
+    let calls_before = lock(&resolver.calls).len();
+
+    // Timer wakes and waits on permits; then a real turn cancels the timer before permits free!
+    clock.advance(Duration::from_secs(4 * 60)).expect("advance");
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    warm.observe_live_event(
+        "session-a",
+        run,
+        &SessionEvent::TurnStarted {
+            turn_id: "t2".to_owned(),
+            input_id: InputId::new("in-2").expect("id"),
+        },
+    );
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    drop((permit1, permit2));
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+
+    assert_eq!(
+        lock(&resolver.calls).len(),
+        calls_before,
+        "cancelled timer must exit before calling resolver once permits free"
+    );
+    warm.shutdown().await;
+}

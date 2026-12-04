@@ -2,10 +2,14 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 use super::*;
 
+fn sample_caller() -> SessionId {
+    "fixture-caller".parse().expect("caller")
+}
+
 #[test]
 fn set_arguments_validate_cadence_bounds() {
     let valid = KeepWarmSetArguments {
-        caller_session_id: None,
+        caller_session_id: sample_caller(),
         scope: KeepWarmScopeInput::Org { id: None },
         harness: HarnessKind::Claude,
         policy: KeepWarmPolicyInput::Enabled {
@@ -16,7 +20,7 @@ fn set_arguments_validate_cadence_bounds() {
     assert!(valid.into_request().is_ok());
 
     let out_of_range = KeepWarmSetArguments {
-        caller_session_id: None,
+        caller_session_id: sample_caller(),
         scope: KeepWarmScopeInput::Org { id: None },
         harness: HarnessKind::Claude,
         policy: KeepWarmPolicyInput::Enabled {
@@ -30,7 +34,7 @@ fn set_arguments_validate_cadence_bounds() {
     ));
 
     let disabled = KeepWarmSetArguments {
-        caller_session_id: None,
+        caller_session_id: sample_caller(),
         scope: KeepWarmScopeInput::Machine { id: None },
         harness: HarnessKind::Cursor,
         policy: KeepWarmPolicyInput::Disabled {},
@@ -47,7 +51,7 @@ fn set_arguments_validate_cadence_bounds() {
 #[test]
 fn list_arguments_reject_out_of_range_limit() {
     let zero = KeepWarmListArguments {
-        caller_session_id: None,
+        caller_session_id: sample_caller(),
         after: None,
         limit: Some(0),
     };
@@ -57,7 +61,7 @@ fn list_arguments_reject_out_of_range_limit() {
     ));
 
     let over_max = KeepWarmListArguments {
-        caller_session_id: None,
+        caller_session_id: sample_caller(),
         after: None,
         limit: Some(101),
     };
@@ -67,7 +71,7 @@ fn list_arguments_reject_out_of_range_limit() {
     ));
 
     let ok = KeepWarmListArguments {
-        caller_session_id: None,
+        caller_session_id: sample_caller(),
         after: None,
         limit: Some(25),
     };

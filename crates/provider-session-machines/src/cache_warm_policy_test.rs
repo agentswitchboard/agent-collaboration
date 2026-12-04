@@ -151,3 +151,75 @@ fn mid_idle_cadence_increase_rearms_instead_of_firing_early() {
         }
     );
 }
+
+#[test]
+fn acknowledged_mutation_invalidates_cached_enabled_policy_even_if_central_drops() {
+    let mut cell = CacheWarmPolicyCell::new(Some(cadence(55, 8)));
+    cell.turn_started(Some(InputId::new("real-1").expect("id")));
+    let epoch1 = cell.turn_ended(instant(0)).expect("epoch");
+    let (armed, _) =
+        cell.apply_resolved_policy(epoch1, instant(0), Some(Some(cadence(4, 2))), true);
+    assert_eq!(
+        armed,
+        WarmScheduleDecision::Arm {
+            at: instant(4 * 60),
+            kind: WarmTimerKind::FireWarm,
+            epoch: epoch1,
+        }
+    );
+
+    // Local disable commits and invalidates cached policy immediately.
+    let refresh = cell.request_policy_refresh();
+    assert_eq!(cell.policy(), ResolvedWarmPolicy::Stale);
+    let epoch2 = refresh.spawn_resolve_epoch.expect("refresh epoch");
+
+    // Central disconnects before the follow-up lookup returns (`None`).
+    // Cell MUST stay Stale and MUST NOT fall back to 4m or 55m fallback; arms PollPolicy only.
+    let (after_outage, _) = cell.apply_resolved_policy(epoch2, instant(30), None, true);
+    assert_eq!(cell.policy(), ResolvedWarmPolicy::Stale);
+    assert_eq!(
+        after_outage,
+        WarmScheduleDecision::Arm {
+            at: instant(30 + 5 * 60),
+            kind: WarmTimerKind::PollPolicy,
+            epoch: epoch2,
+        }
+    );
+
+    // Once Central reconnects and confirms Disabled, poll locks in Disabled.
+    let after_reconnect = cell.evaluate_poll_timer(epoch2, instant(30 + 5 * 60), Some(None), true);
+    assert_eq!(cell.policy(), ResolvedWarmPolicy::Disabled);
+    assert!(matches!(
+        after_reconnect,
+        WarmScheduleDecision::Arm {
+            kind: WarmTimerKind::PollPolicy,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn mutation_during_busy_turn_invalidates_cached_enabled_policy_before_turn_ends() {
+    let mut cell = CacheWarmPolicyCell::new(Some(cadence(55, 8)));
+    cell.turn_started(Some(InputId::new("real-1").expect("id")));
+    let epoch1 = cell.turn_ended(instant(0)).expect("epoch");
+    let _ = cell.apply_resolved_policy(epoch1, instant(0), Some(Some(cadence(4, 2))), true);
+
+    // Second real turn starts; while Busy, an org disable commits.
+    cell.turn_started(Some(InputId::new("real-2").expect("id")));
+    let refresh = cell.request_policy_refresh();
+    assert_eq!(refresh.spawn_resolve_epoch, None);
+    assert_eq!(cell.policy(), ResolvedWarmPolicy::Stale);
+
+    // Turn ends while Central is unreachable -> must NOT warm on stale 4m or 55m fallback.
+    let epoch2 = cell.turn_ended(instant(100)).expect("epoch");
+    let (decision, _) = cell.apply_resolved_policy(epoch2, instant(100), None, true);
+    assert_eq!(cell.policy(), ResolvedWarmPolicy::Stale);
+    assert!(matches!(
+        decision,
+        WarmScheduleDecision::Arm {
+            kind: WarmTimerKind::PollPolicy,
+            ..
+        }
+    ));
+}

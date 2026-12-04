@@ -141,7 +141,15 @@ async fn resolve_for_session_with_link(
     match keep_warm_reply(outcome, false)? {
         KeepWarmResult::Answered {
             answer: KeepWarmAnswer::Effective { effective },
-        } => Ok(effective),
+        } => {
+            let enrollment = registered.enrollment();
+            if effective.subject.organization_id != enrollment.organization_id
+                || effective.subject.machine_id != enrollment.machine_id
+            {
+                return Err(KeepWarmToolRefusal::UnexpectedReply {});
+            }
+            Ok(effective)
+        }
         KeepWarmResult::Answered { .. } => Err(KeepWarmToolRefusal::UnexpectedReply {}),
         KeepWarmResult::Refused { code, message } => {
             Err(KeepWarmToolRefusal::CentralRefused { code, message })
@@ -201,8 +209,13 @@ impl KeepWarmCoordinationPort for KeepWarmCoordinator {
                     deadline,
                 )
                 .await;
-            match keep_warm_reply(outcome, is_write)? {
-                KeepWarmResult::Answered { answer } => {
+            match keep_warm_reply(outcome, is_write) {
+                Ok(KeepWarmResult::Answered { answer }) => {
+                    if let KeepWarmAnswer::Effective { ref effective } = answer
+                        && effective.subject.organization_id != enrollment.organization_id
+                    {
+                        return Err(KeepWarmToolRefusal::UnexpectedReply {});
+                    }
                     if matches!(
                         answer,
                         KeepWarmAnswer::Set { .. } | KeepWarmAnswer::Cleared { cleared: true }
@@ -213,9 +226,21 @@ impl KeepWarmCoordinationPort for KeepWarmCoordinator {
                     }
                     Ok(answer)
                 }
-                KeepWarmResult::Refused { code, message } => {
+                Ok(KeepWarmResult::Refused { code, message }) => {
                     Err(KeepWarmToolRefusal::CentralRefused { code, message })
                 }
+                Err(
+                    refusal @ KeepWarmToolRefusal::AnswerLost {
+                        operation_may_have_committed: true,
+                    },
+                ) => {
+                    // Fail closed locally when a mutation may have committed on Central.
+                    if let (Some(hook), Some(notice)) = (&self.on_policy_changed, change_notice) {
+                        hook(&notice);
+                    }
+                    Err(refusal)
+                }
+                Err(refusal) => Err(refusal),
             }
         })
     }

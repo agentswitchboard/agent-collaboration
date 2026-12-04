@@ -109,7 +109,7 @@ impl KeepWarmCall {
 impl KeepWarmSubcommand {
     pub(crate) fn prepare(
         self,
-        caller_session_id: Option<SessionId>,
+        caller_session_id: SessionId,
     ) -> Result<KeepWarmCall, KeepWarmToolRefusal> {
         match self {
             Self::Set {

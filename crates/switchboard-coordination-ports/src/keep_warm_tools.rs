@@ -9,8 +9,8 @@ pub use central_link_protocol::keep_warm_rpc::{
     CentralSessionId, EffectiveKeepWarmView, HarnessKind, KEEP_WARM_DEFAULT_PAGE_SIZE,
     KEEP_WARM_EVERY_MINUTES, KEEP_WARM_FOR_HOURS, KEEP_WARM_PAGE_MAX, KeepWarmAnswer,
     KeepWarmCallRequest, KeepWarmOperation, KeepWarmOverrideKeyWire, KeepWarmOverrideView,
-    KeepWarmPolicyWire, KeepWarmRefusalCode, KeepWarmScopeWire, KeepWarmSourceWire, MachineId,
-    OrganizationId, Timestamp, WorkspaceId,
+    KeepWarmPolicyWire, KeepWarmRefusalCode, KeepWarmScopeWire, KeepWarmSourceWire,
+    KeepWarmSubjectView, MachineId, OrganizationId, Timestamp, WorkspaceId,
 };
 pub use central_tool_port::MessageCallerRefusal;
 use schemars::JsonSchema;
@@ -82,8 +82,7 @@ pub enum KeepWarmPolicyInput {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KeepWarmSetArguments {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller_session_id: Option<SessionId>,
+    pub caller_session_id: SessionId,
     pub scope: KeepWarmScopeInput,
     pub harness: HarnessKind,
     pub policy: KeepWarmPolicyInput,
@@ -93,18 +92,16 @@ pub struct KeepWarmSetArguments {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KeepWarmClearArguments {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller_session_id: Option<SessionId>,
+    pub caller_session_id: SessionId,
     pub scope: KeepWarmScopeInput,
     pub harness: HarnessKind,
 }
 
 /// Tool arguments for `keep_warm_list`.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KeepWarmListArguments {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller_session_id: Option<SessionId>,
+    pub caller_session_id: SessionId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<KeepWarmOverrideKeyWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,8 +113,7 @@ pub struct KeepWarmListArguments {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KeepWarmEffectiveArguments {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller_session_id: Option<SessionId>,
+    pub caller_session_id: SessionId,
     pub session_id: CentralSessionId,
 }
 
@@ -253,6 +249,7 @@ impl KeepWarmEffectiveArguments {
     deny_unknown_fields
 )]
 pub enum KeepWarmToolRefusal {
+    OwnerSocketRequired {},
     Caller {
         reason: MessageCallerRefusal,
     },
@@ -387,6 +384,10 @@ pub fn keep_warm_effective_text(result: &KeepWarmToolResult<KeepWarmEffectiveOut
 
 fn format_refusal(refusal: &KeepWarmToolRefusal) -> String {
     match refusal {
+        KeepWarmToolRefusal::OwnerSocketRequired {} => {
+            "Keep-warm operations are only accepted over the local owner-only control socket."
+                .to_owned()
+        }
         KeepWarmToolRefusal::Caller { reason } => format!("Keep-warm caller refused: {reason:?}"),
         KeepWarmToolRefusal::InvalidArguments { detail } => {
             format!("Invalid keep-warm arguments: {detail}")

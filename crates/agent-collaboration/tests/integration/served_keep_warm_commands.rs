@@ -84,8 +84,15 @@ impl KeepWarmCoordinationPort for KeepWarmFixture {
                 }],
                 next: None,
             }),
-            KeepWarmRequest::ResolveEffective { .. } => Ok(KeepWarmAnswer::Effective {
+            KeepWarmRequest::ResolveEffective { session_id } => Ok(KeepWarmAnswer::Effective {
                 effective: EffectiveKeepWarmView {
+                    subject: collaboration_client::switchboard_coordination_ports::keep_warm_tools::KeepWarmSubjectView {
+                        organization_id: org.clone(),
+                        workspace_id: "019a0000-0000-7000-8000-000000000605".parse().unwrap(),
+                        machine_id: MACHINE.parse().unwrap(),
+                        session_id,
+                        harness: HarnessKind::Claude,
+                    },
                     policy: KeepWarmPolicyWire::Enabled {
                         every_minutes: 25,
                         for_hours: 4,

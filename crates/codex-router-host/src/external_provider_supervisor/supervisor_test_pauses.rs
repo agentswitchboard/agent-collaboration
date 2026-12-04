@@ -255,6 +255,24 @@ impl ExternalProviderSupervisor {
         (entered_receiver, release_sender)
     }
 
+    pub(crate) fn pause_before_owner_prompt(
+        &self,
+        operation_id: OperationId,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (entered, entered_receiver) = tokio::sync::oneshot::channel();
+        let (release_sender, release) = tokio::sync::oneshot::channel();
+        *self
+            .inner
+            .before_owner_prompt_test_pause
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((operation_id, AdmissionTestPause { entered, release }));
+        (entered_receiver, release_sender)
+    }
+
     pub(crate) fn pause_after_result_publication(
         &self,
         operation_id: OperationId,

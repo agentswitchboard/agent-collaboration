@@ -12,7 +12,7 @@ use central_link_protocol::keep_warm_rpc::{
     CentralSessionId, EffectiveKeepWarmView, HarnessKind, KEEP_WARM_DEFAULT_PAGE_SIZE,
     KeepWarmAnswer, KeepWarmCommandReply, KeepWarmOperation, KeepWarmOverrideKeyWire,
     KeepWarmOverrideView, KeepWarmPolicyWire, KeepWarmRefusalCode, KeepWarmResult,
-    KeepWarmScopeWire, KeepWarmSourceWire, MachineId,
+    KeepWarmScopeWire, KeepWarmSourceWire, KeepWarmSubjectView, MachineId,
 };
 use central_storage::StoreFailure;
 use fleet_lent_transaction::OrganizationTransaction;
@@ -202,7 +202,7 @@ where
     let mut service = KeepWarmService::in_transaction(tx);
     match service.resolve_effective(&subject).await {
         Ok(effective) => Ok(answered(KeepWarmAnswer::Effective {
-            effective: wire_effective(effective),
+            effective: wire_effective(&subject, effective),
         })),
         Err(error) => map_service_error(error),
     }
@@ -368,7 +368,10 @@ fn wire_override(row: KeepWarmOverride) -> KeepWarmOverrideView {
     }
 }
 
-fn wire_effective(effective: EffectiveKeepWarm) -> EffectiveKeepWarmView {
+fn wire_effective(
+    subject: &KeepWarmSubject,
+    effective: EffectiveKeepWarm,
+) -> EffectiveKeepWarmView {
     let source = match effective.source {
         KeepWarmSource::CompiledDefault => KeepWarmSourceWire::CompiledDefault {},
         KeepWarmSource::Override { scope, override_id } => KeepWarmSourceWire::Override {
@@ -377,6 +380,13 @@ fn wire_effective(effective: EffectiveKeepWarm) -> EffectiveKeepWarmView {
         },
     };
     EffectiveKeepWarmView {
+        subject: KeepWarmSubjectView {
+            organization_id: subject.organization.clone(),
+            workspace_id: subject.workspace.clone(),
+            machine_id: subject.machine.clone(),
+            session_id: subject.session.clone(),
+            harness: subject.harness.clone(),
+        },
         policy: wire_policy(effective.policy),
         source,
     }

@@ -1,11 +1,13 @@
 //! The real warm-prompt path: the supervisor's prompt admission, refusing a busy session
 //! or a prompt fenced by a concurrent policy disable/change.
-use super::{WARM_PROMPT_TEXT, WarmPromptFuture, WarmPromptRefused, WarmPromptSubmitter, WarmRun};
 use crate::{
     ExternalProviderSupervisor, ProviderPromptContentsRequest,
     external_provider_supervisor::PromptBusyPolicy, session_owner_calls::InputAcceptance,
 };
 use collaboration_protocol::{OperationId, SessionRef};
+use collaboration_runtime::provider_cache_warm::{
+    WARM_PROMPT_TEXT, WarmPromptFuture, WarmPromptRefused, WarmPromptSubmitter, WarmRun,
+};
 use session_event_model::InputId;
 use std::sync::{Arc, Weak};
 use switchboard_session_store::ProviderOperationStore;
@@ -77,7 +79,10 @@ impl WarmPromptSubmitter for SupervisorWarmPromptSubmitter {
             if fence.is_cancelled() {
                 return Err(WarmPromptRefused);
             }
-            match supervisor.submit_warm_owner_prompt(request, run).await {
+            match supervisor
+                .submit_warm_owner_prompt(request, run, fence)
+                .await
+            {
                 Ok(InputAcceptance::Started) => Ok(()),
                 _ => Err(WarmPromptRefused),
             }

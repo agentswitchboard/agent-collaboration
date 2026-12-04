@@ -137,10 +137,47 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
         .await
         .unwrap();
 
-    // 1. Unauthenticated keep_warm_set is refused by production KeepWarmOperations.
-    let unauthenticated = client
+    // 1. Impersonating the registered CURSOR_SESSION over the LoopbackTcp / Tailnet listener
+    //    is refused before admission or Central dispatch (`ownerSocketRequired`)!
+    let tcp_url = format!("http://{}/mcp/coordination", runtime.mcp_listen_address());
+    let tcp_body: Value = reqwest::Client::new()
+        .post(&tcp_url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(
+            reqwest::header::ACCEPT,
+            "application/json, text/event-stream",
+        )
+        .header("mcp-protocol-version", "2025-06-18")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "keep_warm_set",
+                "arguments": {
+                    "callerSessionId": CURSOR_SESSION,
+                    "scope": {"kind": "org"},
+                    "harness": "cursor",
+                    "policy": {"kind": "enabled", "everyMinutes": 4, "forHours": 2}
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        tcp_body.pointer("/result/structuredContent"),
+        Some(&json!({"kind": "refused", "value": {"kind": "ownerSocketRequired"}})),
+        "LoopbackTcp listener must refuse keep_warm_set even with a valid registered callerSessionId: {tcp_body}"
+    );
+
+    // 1b. Unknown caller on the owner-only Unix socket is also refused before Central.
+    let unknown = client
         .keep_warm_set(KeepWarmSetArguments {
-            caller_session_id: None,
+            caller_session_id: "unknown-caller".parse().unwrap(),
             scope: KeepWarmScopeInput::Session {
                 id: central_id.clone(),
             },
@@ -153,34 +190,98 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
         .await
         .unwrap();
     assert_eq!(
-        unauthenticated,
+        unknown,
         KeepWarmToolResult::Refused(KeepWarmToolRefusal::Caller {
-            reason: MessageCallerRefusal::CallerRequired,
+            reason: MessageCallerRefusal::UnknownSession,
         })
     );
 
-    // 2. Registered Cursor session starts Disabled by compiled default.
+    // 2. Registered Cursor session starts Disabled by compiled default (TCP call wrote nothing).
     let default_eff = client
         .keep_warm_effective(KeepWarmEffectiveArguments {
-            caller_session_id: Some(CURSOR_SESSION.parse().unwrap()),
+            caller_session_id: CURSOR_SESSION.parse().unwrap(),
             session_id: central_id.clone(),
         })
         .await
         .unwrap();
-    assert_eq!(
+    assert!(matches!(
         default_eff,
         KeepWarmToolResult::Returned(KeepWarmEffectiveOutput {
             effective: EffectiveKeepWarmView {
+                subject: _,
                 policy: KeepWarmPolicyWire::Disabled {},
                 source: KeepWarmSourceWire::CompiledDefault {},
             },
         })
-    );
+    ));
 
-    // 3. Enable Cursor keep-warm at 4m/2h through production /mcp/coordination -> Central.
+    // 2b. Cancelling the warm submission fence AFTER supervisor task retention and BEFORE
+    //     provider-owner admission aborts delivery with zero prompt reaching the Cursor ACP process!
+    let supervisor = runtime.external_provider_supervisor.as_ref().unwrap();
+    {
+        let owner = supervisor
+            .session_owner_for(&session.target)
+            .expect("loaded cursor owner");
+        let snap = owner.snapshots().borrow().clone();
+        let provider_session_machines::session_lifecycle_machine::SessionLifecycle::Live {
+            generation,
+        } = snap.lifecycle
+        else {
+            panic!("expected live cursor session");
+        };
+        let fenced_op = OperationId::generate();
+        let (entered, release) = supervisor.pause_before_owner_prompt(fenced_op.clone());
+        let fence = tokio_util::sync::CancellationToken::new();
+        let fence_for_submit = fence.clone();
+        let sup_clone = Arc::clone(supervisor);
+        let req = ProviderPromptContentsRequest {
+            operation_id: fenced_op,
+            input_id: InputId::generate(),
+            target: session.target.clone(),
+            requested_by: session.created_by.clone(),
+            approver: session.approver.clone(),
+            input: ProviderTurnInput::Prompt(ProviderSubmission::plain(vec![
+                PromptContent::text(WARM_PROMPT_TEXT.to_owned()).unwrap(),
+            ])),
+            busy: PromptBusyPolicy::RefuseBusy,
+        };
+        let run = crate::external_provider_supervisor::WarmRun {
+            owner: snap.owner,
+            generation,
+        };
+        let task = tokio::spawn(async move {
+            sup_clone
+                .submit_warm_owner_prompt(req, run, fence_for_submit)
+                .await
+        });
+        entered.await.unwrap();
+        fence.cancel();
+        let _ = release.send(());
+        assert!(
+            task.await.unwrap().is_err(),
+            "post-retention fence cancellation must refuse before owner admission"
+        );
+        if let Ok(bytes) = tokio::fs::read(&warm_wire).await
+            && let Ok(frames) = serde_json::from_slice::<Vec<Value>>(&bytes)
+        {
+            let leaked = frames.iter().any(|frame| {
+                frame
+                    .pointer("/params/prompt")
+                    .and_then(Value::as_array)
+                    .is_some_and(|parts| {
+                        parts.iter().any(|part| {
+                            part.get("text").and_then(Value::as_str) == Some(WARM_PROMPT_TEXT)
+                        })
+                    })
+            });
+            assert!(!leaked, "fenced warm prompt must never reach Cursor ACP");
+        }
+    }
+
+    // 3. Enable Cursor keep-warm at 4m/2h through production owner-only control socket -> Central.
     let set = client
         .keep_warm_set(KeepWarmSetArguments {
-            caller_session_id: Some(CURSOR_SESSION.parse().unwrap()),
+            caller_session_id: CURSOR_SESSION.parse().unwrap(),
             scope: KeepWarmScopeInput::Session { id: central_id },
             harness: HarnessKind::Cursor,
             policy: KeepWarmPolicyInput::Enabled {
@@ -198,7 +299,6 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
     // 4. Complete a real prompt turn on the production Cursor endpoint, wait for the 4m
     //    warm timer to arm on the Host's ManualClock, advance 4m, and prove the real Cursor
     //    ACP process receives `"Cache warm: reply ok"`!
-    let supervisor = runtime.external_provider_supervisor.as_ref().unwrap();
     let real_op = OperationId::generate();
     let content = PromptContent::text("real cursor work".to_owned()).unwrap();
     supervisor

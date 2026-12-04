@@ -5,31 +5,22 @@
 //! Holds the provider operation store weakly and uses a hook-free `KeepWarmRuntimePolicyClient`,
 //! so Host shutdown leaves zero retained references or cycles. Pins the registration check and
 //! Central RPC submission to the exact same `RegisteredWorkLink`.
-use std::{future::Future, pin::Pin, sync::Weak, time::Duration};
+use std::{sync::Weak, time::Duration};
 
 use collaboration_protocol::SessionRef;
+use collaboration_runtime::provider_cache_warm::{
+    ResolvedSessionWarmPolicy, WarmHarness, WarmPolicyResolveFuture, WarmPolicyResolver,
+    WarmSessionScope,
+};
+use provider_session_machines::cache_warm_policy::PolicyWarmCadence;
 use switchboard_coordination_ports::{
-    keep_warm_tools::{HarnessKind, KeepWarmPolicyWire},
-    wake_tools::SessionId as LocalSessionId,
+    keep_warm_tools::KeepWarmPolicyWire, wake_tools::SessionId as LocalSessionId,
 };
 use switchboard_message_system::keep_warm_tool_port::KeepWarmRuntimePolicyClient;
 use switchboard_session_store::{ProviderOperationStore, ProviderRegistrationRead};
 use tokio::sync::Mutex;
 
 const CENTRAL_KEEP_WARM_RESOLVE_BUDGET: Duration = Duration::from_secs(10);
-
-pub(crate) type PolicyResolveFuture<'a> =
-    Pin<Box<dyn Future<Output = Option<KeepWarmPolicyWire>> + Send + 'a>>;
-
-/// Resolves the authoritative Central keep-warm policy for one session on this Mac.
-/// Returns `None` when Central is unavailable or the session has no active registration.
-pub(crate) trait KeepWarmPolicyResolver: Send + Sync + 'static {
-    fn resolve_policy<'a>(
-        &'a self,
-        target: SessionRef,
-        harness: HarnessKind,
-    ) -> PolicyResolveFuture<'a>;
-}
 
 /// Production resolver backed by `Weak<Mutex<ProviderOperationStore>>` + hook-free
 /// `KeepWarmRuntimePolicyClient`, pinning read and RPC admission to one `RegisteredWorkLink`.
@@ -47,12 +38,25 @@ impl CentralKeepWarmPolicyResolver {
     }
 }
 
-impl KeepWarmPolicyResolver for CentralKeepWarmPolicyResolver {
+fn cadence_from_wire(policy: KeepWarmPolicyWire) -> Option<PolicyWarmCadence> {
+    match policy {
+        KeepWarmPolicyWire::Disabled {} => None,
+        KeepWarmPolicyWire::Enabled {
+            every_minutes,
+            for_hours,
+        } => Some(PolicyWarmCadence {
+            every: Duration::from_secs(u64::from(every_minutes) * 60),
+            keep_warm_for: Duration::from_secs(u64::from(for_hours) * 3600),
+        }),
+    }
+}
+
+impl WarmPolicyResolver for CentralKeepWarmPolicyResolver {
     fn resolve_policy<'a>(
         &'a self,
         target: SessionRef,
-        _harness: HarnessKind,
-    ) -> PolicyResolveFuture<'a> {
+        _harness: WarmHarness,
+    ) -> WarmPolicyResolveFuture<'a> {
         Box::pin(async move {
             let link = self.client.registered_link()?;
             let store_arc = self.store.upgrade()?;
@@ -82,7 +86,15 @@ impl KeepWarmPolicyResolver for CentralKeepWarmPolicyResolver {
                 )
                 .await
                 .ok()
-                .map(|effective| effective.policy)
+                .map(|effective| ResolvedSessionWarmPolicy {
+                    cadence: cadence_from_wire(effective.policy),
+                    scope: Some(WarmSessionScope {
+                        organization_id: effective.subject.organization_id.as_str().to_owned(),
+                        workspace_id: effective.subject.workspace_id.as_str().to_owned(),
+                        machine_id: effective.subject.machine_id.as_str().to_owned(),
+                        central_session_id: effective.subject.session_id.as_str().to_owned(),
+                    }),
+                })
         })
     }
 }

@@ -207,22 +207,88 @@ fn list_reply_rejects_duplicate_or_unsorted_rows_and_bad_cursors() {
     );
 }
 
+fn sample_workspace() -> WorkspaceId {
+    "019f0000-0000-7000-8000-000000000005"
+        .parse()
+        .expect("workspace")
+}
+
+fn sample_other_org() -> OrganizationId {
+    OrganizationId::try_from("019f0000-0000-7000-8000-000000000011".to_owned()).expect("other org")
+}
+
+fn sample_other_workspace() -> WorkspaceId {
+    "019f0000-0000-7000-8000-000000000015"
+        .parse()
+        .expect("other workspace")
+}
+
+fn sample_other_machine() -> MachineId {
+    "019f0000-0000-7000-8000-000000000012"
+        .parse()
+        .expect("other machine")
+}
+
+fn sample_subject() -> KeepWarmSubjectView {
+    KeepWarmSubjectView {
+        organization_id: sample_org(),
+        workspace_id: sample_workspace(),
+        machine_id: sample_machine(),
+        session_id: sample_session(),
+        harness: HarnessKind::Claude,
+    }
+}
+
 #[test]
-fn effective_reply_rejects_unrelated_session_override_source() {
+fn effective_reply_rejects_unrelated_scopes_and_non_rfc4122_override_ids() {
     let req = KeepWarmCallRequest::ResolveForRegisteredSession {
         session_id: sample_session(),
     };
-    let wrong_session_source = KeepWarmCommandReply {
+    let bad_sources = [
+        KeepWarmScopeWire::Session {
+            id: sample_other_session(),
+        },
+        KeepWarmScopeWire::Machine {
+            id: sample_other_machine(),
+        },
+        KeepWarmScopeWire::Workspace {
+            id: sample_other_workspace(),
+        },
+        KeepWarmScopeWire::Org {
+            id: sample_other_org(),
+        },
+    ];
+    for scope in bad_sources {
+        let wrong = KeepWarmCommandReply {
+            result: KeepWarmResult::Answered {
+                answer: KeepWarmAnswer::Effective {
+                    effective: EffectiveKeepWarmView {
+                        subject: sample_subject(),
+                        policy: KeepWarmPolicyWire::Disabled {},
+                        source: KeepWarmSourceWire::Override {
+                            scope,
+                            override_id: sample_override_id("0301"),
+                        },
+                    },
+                },
+            },
+        };
+        assert_eq!(
+            KeepWarmCommandRpc::check_reply(KeepWarmCommandRpc::reply_context(&req), wrong),
+            Err(KeepWarmReplyMismatch)
+        );
+    }
+
+    // Wrong subject session_id rejected even for CompiledDefault.
+    let mut wrong_subject = sample_subject();
+    wrong_subject.session_id = sample_other_session();
+    let wrong_subject_reply = KeepWarmCommandReply {
         result: KeepWarmResult::Answered {
             answer: KeepWarmAnswer::Effective {
                 effective: EffectiveKeepWarmView {
+                    subject: wrong_subject,
                     policy: KeepWarmPolicyWire::Disabled {},
-                    source: KeepWarmSourceWire::Override {
-                        scope: KeepWarmScopeWire::Session {
-                            id: sample_other_session(),
-                        },
-                        override_id: sample_override_id("0301"),
-                    },
+                    source: KeepWarmSourceWire::CompiledDefault {},
                 },
             },
         },
@@ -230,8 +296,45 @@ fn effective_reply_rejects_unrelated_session_override_source() {
     assert_eq!(
         KeepWarmCommandRpc::check_reply(
             KeepWarmCommandRpc::reply_context(&req),
-            wrong_session_source
+            wrong_subject_reply
         ),
         Err(KeepWarmReplyMismatch)
     );
+
+    // Non-RFC4122 variant UUIDv7 (variant nibble `c` instead of `8..b`) rejected.
+    let bad_variant = KeepWarmCommandReply {
+        result: KeepWarmResult::Answered {
+            answer: KeepWarmAnswer::Effective {
+                effective: EffectiveKeepWarmView {
+                    subject: sample_subject(),
+                    policy: KeepWarmPolicyWire::Disabled {},
+                    source: KeepWarmSourceWire::Override {
+                        scope: KeepWarmScopeWire::Org { id: sample_org() },
+                        override_id: "019f0000-0000-7000-c000-000000000301".to_owned(),
+                    },
+                },
+            },
+        },
+    };
+    assert_eq!(
+        KeepWarmCommandRpc::check_reply(KeepWarmCommandRpc::reply_context(&req), bad_variant),
+        Err(KeepWarmReplyMismatch)
+    );
+
+    // Matching Org override with valid RFC4122 UUIDv7 accepted.
+    let ok = KeepWarmCommandReply {
+        result: KeepWarmResult::Answered {
+            answer: KeepWarmAnswer::Effective {
+                effective: EffectiveKeepWarmView {
+                    subject: sample_subject(),
+                    policy: KeepWarmPolicyWire::Disabled {},
+                    source: KeepWarmSourceWire::Override {
+                        scope: KeepWarmScopeWire::Org { id: sample_org() },
+                        override_id: sample_override_id("0301"),
+                    },
+                },
+            },
+        },
+    };
+    assert!(KeepWarmCommandRpc::check_reply(KeepWarmCommandRpc::reply_context(&req), ok).is_ok());
 }

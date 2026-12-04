@@ -45,6 +45,13 @@ pub(super) fn valid_keep_warm_outputs() -> [(&'static str, Value); 4] {
                 "kind": "returned",
                 "value": {
                     "effective": {
+                        "subject": {
+                            "organizationId": "019a0000-0000-7000-8000-0000000000a2",
+                            "workspaceId": "019a0000-0000-7000-8000-0000000000a3",
+                            "machineId": "019a0000-0000-7000-8000-0000000000a4",
+                            "sessionId": "019a0000-0000-7000-8000-0000000000a5",
+                            "harness": "claude"
+                        },
                         "policy": {"kind": "enabled", "everyMinutes": 55, "forHours": 8},
                         "source": {"kind": "compiledDefault"}
                     }

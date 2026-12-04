@@ -241,10 +241,44 @@ impl<'de> Deserialize<'de> for KeepWarmSourceWire {
     }
 }
 
+/// Authoritative subject tuple for which Central resolved an effective keep-warm policy.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeepWarmSubjectView {
+    pub organization_id: OrganizationId,
+    pub workspace_id: WorkspaceId,
+    pub machine_id: MachineId,
+    pub session_id: CentralSessionId,
+    pub harness: HarnessKind,
+}
+
+impl<'de> Deserialize<'de> for KeepWarmSubjectView {
+    fn deserialize<Input: Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct NamedSubject {
+            organization_id: OrganizationId,
+            workspace_id: WorkspaceId,
+            machine_id: MachineId,
+            session_id: CentralSessionId,
+            harness: HarnessKind,
+        }
+        let fields: NamedSubject = crate::link_typed_calls::named_map(input)?;
+        Ok(Self {
+            organization_id: fields.organization_id,
+            workspace_id: fields.workspace_id,
+            machine_id: fields.machine_id,
+            session_id: fields.session_id,
+            harness: fields.harness,
+        })
+    }
+}
+
 /// Resolved effective policy for one registered session.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EffectiveKeepWarmView {
+    pub subject: KeepWarmSubjectView,
     pub policy: KeepWarmPolicyWire,
     pub source: KeepWarmSourceWire,
 }
@@ -254,11 +288,13 @@ impl<'de> Deserialize<'de> for EffectiveKeepWarmView {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct NamedEffective {
+            subject: KeepWarmSubjectView,
             policy: KeepWarmPolicyWire,
             source: KeepWarmSourceWire,
         }
         let fields: NamedEffective = crate::link_typed_calls::named_map(input)?;
         Ok(Self {
+            subject: fields.subject,
             policy: fields.policy,
             source: fields.source,
         })
@@ -579,8 +615,11 @@ pub enum KeepWarmReplyContext {
 pub struct KeepWarmReplyMismatch;
 
 fn is_canonical_uuid_v7(value: &str) -> bool {
-    uuid::Uuid::parse_str(value)
-        .is_ok_and(|id| id.get_version_num() == 7 && id.hyphenated().to_string() == value)
+    uuid::Uuid::parse_str(value).is_ok_and(|id| {
+        id.get_version() == Some(uuid::Version::SortRand)
+            && id.get_variant() == uuid::Variant::RFC4122
+            && id.hyphenated().to_string() == value
+    })
 }
 
 /// Correlated RPC for prompt-cache keep-warm commands on the machine link.
@@ -680,19 +719,26 @@ impl CorrelatedRpc for KeepWarmCommandRpc {
                 KeepWarmReplyContext::ResolveEffective { session_id },
                 KeepWarmAnswer::Effective { effective },
             ) => {
+                let subject_matches = effective.subject.session_id == session_id;
                 let source_valid = match &effective.source {
                     KeepWarmSourceWire::CompiledDefault {} => true,
                     KeepWarmSourceWire::Override { scope, override_id } => {
                         let scope_matches = match scope {
+                            KeepWarmScopeWire::Org { id } => {
+                                *id == effective.subject.organization_id
+                            }
+                            KeepWarmScopeWire::Workspace { id } => {
+                                *id == effective.subject.workspace_id
+                            }
+                            KeepWarmScopeWire::Machine { id } => {
+                                *id == effective.subject.machine_id
+                            }
                             KeepWarmScopeWire::Session { id } => *id == session_id,
-                            KeepWarmScopeWire::Org { .. }
-                            | KeepWarmScopeWire::Workspace { .. }
-                            | KeepWarmScopeWire::Machine { .. } => true,
                         };
                         scope_matches && is_canonical_uuid_v7(override_id)
                     }
                 };
-                source_valid && effective.policy.cadence_valid()
+                subject_matches && source_valid && effective.policy.cadence_valid()
             }
             (
                 KeepWarmReplyContext::Set { .. }
