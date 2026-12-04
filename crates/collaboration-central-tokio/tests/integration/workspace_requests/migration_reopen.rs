@@ -96,7 +96,7 @@ async fn the_owning_host_reopens_stored_state_with_zero_applied_migrations() {
         .iter()
         .zip([central_migrator(), workspace_migrator()])
     {
-        collaboration_central_conformance::workspace_schema_fixture::assert_applied_migrations(
+        collaboration_central_conformance::workspace_schema_fixture::check_applied_migrations(
             history,
             migrator.iter().map(|migration| {
                 (

@@ -19,7 +19,7 @@ async fn business_upgrade_failure_preserves_both_owners_and_every_history_column
         (&central, central_migrator()),
         (&workspace, workspace_migrator()),
     ] {
-        collaboration_central_conformance::workspace_schema_fixture::assert_applied_migrations(
+        collaboration_central_conformance::workspace_schema_fixture::check_applied_migrations(
             history,
             migrator.iter().map(|migration| {
                 (

@@ -89,7 +89,7 @@ async fn fresh_production_catalog_contains_machine_allowances_and_an_empty_due_t
     let migrations = fleet_storage_schema::workspace_migrations::central_migrator();
     assert_eq!(ledger.len(), 25);
     let full_history = serde_json::from_value(catalog["production_history"].clone()).unwrap();
-    collaboration_central_conformance::workspace_schema_fixture::assert_applied_migrations(
+    collaboration_central_conformance::workspace_schema_fixture::check_applied_migrations(
         &full_history,
         migrations
             .iter()

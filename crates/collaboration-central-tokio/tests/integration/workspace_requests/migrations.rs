@@ -44,7 +44,7 @@ async fn business_migration_upgrade_failure_rolls_back_both_real_owners_and_all_
             ]
         );
         assert_eq!(before.rows.len(), expected_count);
-        collaboration_central_conformance::workspace_schema_fixture::assert_applied_migrations(
+        collaboration_central_conformance::workspace_schema_fixture::check_applied_migrations(
             &before,
             migrator().iter().map(|migration| {
                 (

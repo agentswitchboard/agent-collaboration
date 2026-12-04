@@ -4,24 +4,34 @@ pub const APPLICATION_TABLE_NAMES: &str = "SELECT name FROM sqlite_schema WHERE 
 
 /// Compares every owning store ledger row with the approved migration source.
 /// Reopen and rollback witnesses also compare the complete before and after values.
-pub fn assert_applied_migrations<'a>(
+pub fn check_applied_migrations<'a>(
     history: &central_storage::ReadOutcome,
     expected: impl IntoIterator<Item = (i64, &'a str, &'a [u8])>,
 ) -> Result<(), String> {
     use central_storage::SqlValue;
-    assert_eq!(
-        history.columns,
-        [
+    if history.columns
+        != [
             "version",
             "description",
             "installed_on",
             "success",
             "checksum",
-            "execution_time"
+            "execution_time",
         ]
-    );
+    {
+        return Err(format!(
+            "unexpected migration history columns: {:?}",
+            history.columns
+        ));
+    }
     let expected: Vec<_> = expected.into_iter().collect();
-    assert_eq!(history.rows.len(), expected.len());
+    if history.rows.len() != expected.len() {
+        return Err(format!(
+            "expected {} migration history rows, found {}",
+            expected.len(),
+            history.rows.len()
+        ));
+    }
     for (row, (expected_version, expected_description, expected_checksum)) in
         history.rows.iter().zip(expected)
     {
@@ -38,26 +48,27 @@ pub fn assert_applied_migrations<'a>(
                 "migration {expected_version} has unexpected ledger values: {row:?}"
             ));
         };
-        assert_eq!(version.get(), expected_version);
-        assert_eq!(description, expected_description);
-        assert!(
-            chrono::NaiveDateTime::parse_from_str(installed_on, "%Y-%m-%d %H:%M:%S").is_ok(),
-            "{installed_on}"
-        );
-        assert_eq!(success.get(), 1, "migration {version:?}");
-        assert!(execution_time.get() >= -1, "migration {version:?}");
-        match checksum {
-            SqlValue::Blob(checksum) => assert_eq!(checksum, expected_checksum),
+        let checksum_matches = match checksum {
+            SqlValue::Blob(checksum) => checksum == expected_checksum,
             SqlValue::Text(checksum) => {
                 let expected_hex: String = expected_checksum
                     .iter()
                     .map(|byte| format!("{byte:02X}"))
                     .collect();
-                assert_eq!(checksum, &expected_hex);
+                checksum == &expected_hex
             }
-            SqlValue::Null | SqlValue::Integer(_) => {
-                return Err(format!("migration {version:?} checksum is missing"));
-            }
+            SqlValue::Null | SqlValue::Integer(_) => false,
+        };
+        if version.get() != expected_version
+            || description != expected_description
+            || chrono::NaiveDateTime::parse_from_str(installed_on, "%Y-%m-%d %H:%M:%S").is_err()
+            || success.get() != 1
+            || execution_time.get() < -1
+            || !checksum_matches
+        {
+            return Err(format!(
+                "migration {expected_version} ledger row did not match: {row:?}"
+            ));
         }
     }
     Ok(())
