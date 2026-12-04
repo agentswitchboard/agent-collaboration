@@ -229,7 +229,8 @@ pub async fn check_record_owner_decision(
     let forced_failure = person.call(CALL, organization.as_str(), &record).await?;
     match forced_failure {
         SocketApprovalReply::Answer(raw) => {
-            assert_eq!(serde_json::from_slice::<Value>(&raw)?["kind"], "conflict")
+            let reply: Value = serde_json::from_slice(&raw)?;
+            assert_eq!(reply.get("kind").and_then(Value::as_str), Some("conflict"));
         }
         SocketApprovalReply::Refused { reason } => assert_eq!(reason, "centralFault"),
         SocketApprovalReply::Closed { code } => {
@@ -272,7 +273,12 @@ pub async fn check_record_owner_decision(
         })
         .await?
         .rows;
-    assert_eq!(author.len(), 1);
+    let [author_row] = author.as_slice() else {
+        return Err("expected one canonical owner actor row".into());
+    };
+    let [author_id] = author_row.as_slice() else {
+        return Err("expected the canonical owner actor ID".into());
+    };
     assert_eq!(
         after,
         vec![
@@ -286,7 +292,7 @@ pub async fn check_record_owner_decision(
             vec![
                 text("decisionOwner"),
                 text("Adopt the revised decision"),
-                author[0][0].clone(),
+                author_id.clone(),
                 text("current"),
                 SqlValue::Null
             ],
