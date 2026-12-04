@@ -6144,6 +6144,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "switchboard-approval-custody"
+version = "0.1.179"
+dependencies = [
+ "approval-request-protocol",
+ "router-clock",
+ "serde_json",
+ "state-machine-core",
+ "switchboard-approval-holder",
+ "switchboard-approval-ports",
+ "switchboard-run-gate",
+ "tokio",
+ "tracing",
+ "uuid",
+ "workspace-ids",
+]
+
+[[package]]
 name = "switchboard-approval-holder"
 version = "0.1.179"
 dependencies = [

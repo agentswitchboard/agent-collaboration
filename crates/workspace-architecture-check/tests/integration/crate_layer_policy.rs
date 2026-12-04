@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 56] = [
+const LAYER_POLICY: [(&str, &[&str]); 58] = [
     ("workspace-ids", &[]),
     (
         "workspace-model",
@@ -91,10 +91,26 @@ const LAYER_POLICY: [(&str, &[&str]); 56] = [
         ],
     ),
     (
+        "switchboard-approval-ports",
+        &["approval-request-protocol", "workspace-ids"],
+    ),
+    (
         "switchboard-approval-holder",
         &[
             "approval-request-protocol",
             "state-machine-core",
+            "switchboard-run-gate",
+            "workspace-ids",
+        ],
+    ),
+    (
+        "switchboard-approval-custody",
+        &[
+            "approval-request-protocol",
+            "router-clock",
+            "state-machine-core",
+            "switchboard-approval-holder",
+            "switchboard-approval-ports",
             "switchboard-run-gate",
             "workspace-ids",
         ],
@@ -479,3 +495,7 @@ pub(super) fn layer_policy() -> impl Iterator<Item = (&'static str, &'static [&'
             workspace_boundaries::DIRECTORY_LAYER,
         ])
 }
+
+#[cfg(test)]
+#[path = "approval_custody_policy_test.rs"]
+mod approval_custody_policy_tests;

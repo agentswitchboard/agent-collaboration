@@ -425,7 +425,7 @@ pub(super) fn check(metadata: &CargoMetadata) -> Result<(), PolicyError> {
                 if !matches!(
                     (package.name.as_str(), kind),
                     (
-                        DRIVER | "switchboard-approval-holder",
+                        DRIVER | "switchboard-approval-holder" | "switchboard-approval-custody",
                         DependencyKind::Normal
                     ) | ("workspace-architecture-check", DependencyKind::Dev)
                 ) {

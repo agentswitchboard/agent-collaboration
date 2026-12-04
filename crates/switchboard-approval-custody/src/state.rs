@@ -1,0 +1,228 @@
+//! Single-authority custody state, capacity accounting, and type conversions.
+
+use std::collections::{HashMap, VecDeque};
+
+use approval_request_protocol::{
+    ProviderHolder, ProviderStopCause, Raise, RegisterRunRequest, StopRequest,
+};
+use switchboard_approval_holder::waiting_request::{
+    LocalNegative, ProviderReply, RaiseRefusal, WaitState, WriterOutcome,
+};
+use switchboard_approval_ports::{
+    CustodyApprovalValues, LocalApprovalRefusal, LocalSessionBindingId, ProviderAskOffer,
+    ReplyHandoverKind, ReplyKind, ReplySubmissionKind, ReplyableStopCause, TerminalRaiseRefusal,
+    WaitingRequestId,
+};
+use switchboard_run_gate::{CallAttempt, CallKey, LinkAttempt, RunAuthority, RunGateState};
+use workspace_ids::{ApprovalRequestId, CentralSessionId};
+
+/// Maximum outstanding approval waits per Router run (mirrors Central's admission cap).
+pub const MAX_OUTSTANDING_WAITS: usize = 256;
+
+const MAX_RETAINED_CONFLICTS: usize = 256;
+
+pub(crate) struct WaitEntry<Connection> {
+    pub(crate) wait: WaitState<WaitingRequestId, Connection>,
+    pub(crate) request_id: Option<ApprovalRequestId>,
+    pub(crate) writer_started: bool,
+    pub(crate) local_refusal_override: Option<LocalApprovalRefusal>,
+}
+
+impl<Connection> WaitEntry<Connection> {
+    pub(crate) fn new(
+        wait: WaitState<WaitingRequestId, Connection>,
+        request_id: Option<ApprovalRequestId>,
+        local_refusal_override: Option<LocalApprovalRefusal>,
+    ) -> Self {
+        Self {
+            wait,
+            request_id,
+            writer_started: false,
+            local_refusal_override,
+        }
+    }
+}
+
+pub(crate) enum PendingWireCommand<Enrollment, Connection> {
+    Register {
+        authority: RunAuthority<Enrollment>,
+        call: CallKey<Connection>,
+        request: RegisterRunRequest,
+    },
+    Raise {
+        waiting_request: WaitingRequestId,
+        authority: RunAuthority<Enrollment>,
+        call: CallKey<Connection>,
+        request: Box<Raise>,
+    },
+    Stop {
+        waiting_request: WaitingRequestId,
+        authority: RunAuthority<Enrollment>,
+        call: CallKey<Connection>,
+        request: Box<StopRequest>,
+    },
+    RetireConnection {
+        link: LinkAttempt<Connection>,
+    },
+}
+
+pub(crate) struct CustodyState<Enrollment, Connection, Association> {
+    pub(crate) authority: RunAuthority<Enrollment>,
+    pub(crate) gate: RunGateState<Enrollment, Connection>,
+    pub(crate) bindings: HashMap<LocalSessionBindingId, Association>,
+    pub(crate) waits: HashMap<WaitingRequestId, WaitEntry<Connection>>,
+    pub(crate) wait_order: VecDeque<WaitingRequestId>,
+    pub(crate) by_request_id: HashMap<ApprovalRequestId, WaitingRequestId>,
+    pub(crate) next_call_attempt: u64,
+    pub(crate) conflicts: VecDeque<crate::RecordedEndingConflict>,
+}
+
+impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
+    CustodyState<Enrollment, Connection, Association>
+{
+    pub(crate) fn new(authority: RunAuthority<Enrollment>) -> Self {
+        Self {
+            gate: RunGateState::new(authority.clone()),
+            authority,
+            bindings: HashMap::new(),
+            waits: HashMap::new(),
+            wait_order: VecDeque::new(),
+            by_request_id: HashMap::new(),
+            next_call_attempt: 1,
+            conflicts: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn next_call_key(&mut self, link: LinkAttempt<Connection>) -> CallKey<Connection> {
+        let attempt = CallAttempt::new(self.next_call_attempt);
+        self.next_call_attempt = self.next_call_attempt.saturating_add(1);
+        CallKey { link, attempt }
+    }
+
+    pub(crate) fn outstanding_count(&self) -> usize {
+        self.waits
+            .values()
+            .filter(|entry| entry.wait.holds_place())
+            .count()
+    }
+
+    pub(crate) fn insert_wait(
+        &mut self,
+        waiting_request: WaitingRequestId,
+        entry: WaitEntry<Connection>,
+    ) {
+        if let Some(request_id) = entry.request_id.clone() {
+            self.by_request_id
+                .insert(request_id, waiting_request.clone());
+        }
+        self.wait_order.push_back(waiting_request.clone());
+        self.waits.insert(waiting_request, entry);
+    }
+
+    pub(crate) fn prune_if_forgettable(&mut self, waiting_request: &WaitingRequestId) {
+        let should_remove = self
+            .waits
+            .get(waiting_request)
+            .is_some_and(|entry| entry.wait.may_be_forgotten());
+        if should_remove && let Some(removed) = self.waits.remove(waiting_request) {
+            if let Some(request_id) = removed.request_id {
+                self.by_request_id.remove(&request_id);
+            }
+            self.wait_order.retain(|id| id != waiting_request);
+        }
+    }
+
+    pub(crate) fn record_conflict(&mut self, conflict: crate::RecordedEndingConflict) {
+        if self.conflicts.len() >= MAX_RETAINED_CONFLICTS {
+            self.conflicts.pop_front();
+        }
+        self.conflicts.push_back(conflict);
+    }
+}
+
+pub(crate) fn build_raise(
+    request_id: ApprovalRequestId,
+    session_id: CentralSessionId,
+    router_run: workspace_ids::RouterRunId,
+    offer: ProviderAskOffer,
+) -> Raise {
+    let holder = ProviderHolder {
+        session_id,
+        router_run,
+    };
+    match offer {
+        ProviderAskOffer::ProviderApproval { offer } => Raise::ProviderApproval {
+            request_id,
+            holder,
+            offer,
+        },
+        ProviderAskOffer::ProviderQuestion { offer } => Raise::ProviderQuestion {
+            request_id,
+            holder,
+            offer,
+        },
+    }
+}
+
+pub(crate) fn reply_kind_from_provider_reply(
+    values: &CustodyApprovalValues,
+    reply: ProviderReply,
+    local_refusal_override: Option<LocalApprovalRefusal>,
+) -> Option<ReplyKind> {
+    match reply {
+        ProviderReply::CentralEnding(ending) => values.central_reply_kind(ending).ok(),
+        ProviderReply::LocalNegative(negative) => {
+            if let (LocalNegative::SessionNotBound, Some(override_refusal)) =
+                (&negative, local_refusal_override)
+            {
+                return Some(ReplyKind::LocalRefusal(override_refusal));
+            }
+            local_negative_to_refusal(negative).map(ReplyKind::LocalRefusal)
+        }
+    }
+}
+
+fn local_negative_to_refusal(negative: LocalNegative) -> Option<LocalApprovalRefusal> {
+    match negative {
+        LocalNegative::SessionNotBound => Some(LocalApprovalRefusal::UnknownCentralSession),
+        LocalNegative::HolderAtCapacity => Some(LocalApprovalRefusal::NoRoom),
+        LocalNegative::Stopped(cause) => match cause {
+            ProviderStopCause::TurnStopped => Some(LocalApprovalRefusal::WaitStopped(
+                ReplyableStopCause::TurnStopped,
+            )),
+            ProviderStopCause::SessionClosed => Some(LocalApprovalRefusal::WaitStopped(
+                ReplyableStopCause::SessionClosed,
+            )),
+            ProviderStopCause::AskReplaced => Some(LocalApprovalRefusal::WaitStopped(
+                ReplyableStopCause::AskReplaced,
+            )),
+            ProviderStopCause::AskWithdrawn
+            | ProviderStopCause::ProviderConnectionLost
+            | ProviderStopCause::HolderRefusedLocally => None,
+        },
+        LocalNegative::RaiseRefused(refusal) => {
+            Some(LocalApprovalRefusal::RaiseRefused(match refusal {
+                RaiseRefusal::AlreadyStopped => TerminalRaiseRefusal::AlreadyStopped,
+                RaiseRefusal::AlreadyEnded(ending) => TerminalRaiseRefusal::AlreadyEnded(ending),
+                RaiseRefusal::SessionEnded => TerminalRaiseRefusal::SessionEnded,
+                RaiseRefusal::ContentsDiffer => TerminalRaiseRefusal::ContentsDiffer,
+                RaiseRefusal::TooManyOutstanding => TerminalRaiseRefusal::TooManyOutstanding,
+            }))
+        }
+    }
+}
+
+pub(crate) const fn submission_to_writer_outcome(kind: ReplySubmissionKind) -> WriterOutcome {
+    match kind {
+        ReplySubmissionKind::SlotGoneBeforeSubmission
+        | ReplySubmissionKind::Handover(ReplyHandoverKind::NotHandedOver) => {
+            WriterOutcome::NotSubmitted
+        }
+        ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection) => {
+            WriterOutcome::WriteReturned
+        }
+        ReplySubmissionKind::Handover(ReplyHandoverKind::CannotTell) => {
+            WriterOutcome::OutcomeUnknown
+        }
+    }
+}

@@ -1,0 +1,24 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+//! Mac-side approval custody service executing the pure run-gate and wait state machines.
+
+mod executor;
+mod executor_gate;
+mod ports;
+mod service;
+mod state;
+
+pub use ports::{
+    ApprovalCustodyLinkCallbacks, ApprovalIdMint, ApprovalLinkPort, ApprovalSessionRecordPort,
+    ClockApprovalIdMint, CustodyObserver, LinkDispatch, NoopCustodyObserver,
+    RecordedEndingConflict,
+};
+pub use service::ApprovalCustodyService;
+pub use state::MAX_OUTSTANDING_WAITS;
+
+pub use switchboard_approval_holder::waiting_request::{
+    LinkAttemptDisposition, LinkCallAnswer, WriterOutcome,
+};
+pub use switchboard_run_gate::{
+    AuthorityEnd, CallAttempt, CallKey, DialAttempt, LinkAttempt, RunAuthority, RunGateEvent,
+};
