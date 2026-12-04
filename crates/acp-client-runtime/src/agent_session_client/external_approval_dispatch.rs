@@ -98,6 +98,12 @@ async fn report_permission_refusal<P: AcpRequestPayloads>(
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReplyWriteOutcome {
+    Enqueued,
+    SilentlyRetired,
+}
+
 pub(super) async fn handle_incoming_permission_request<P: AcpRequestPayloads>(
     request: RequestPermissionRequest,
     responder: Responder<RequestPermissionResponse>,
@@ -290,40 +296,50 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
                 .before_permission_reply(responder.id(), request_cancellation.clone())
                 .await;
             let declined = RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled);
-            let (committed, queued) = {
+            let (committed, write_outcome, queued) = {
                 // Lock order is refusal reasons, then the response scope.
                 // The peer can finish the prompt as soon as its reply is
                 // queued. Keep the reader fenced through the record write,
                 // with hashing outside the scope lock.
                 let mut reasons = state.refusal_reasons.lock().ok();
-                let (open, queued) = response_guard.commit(|disposition| match disposition {
-                    crate::approval_response_barrier::ResponseCommitDisposition::Open => {
-                        (true, responder.respond(response))
-                    }
-                    crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
-                        (false, responder.respond(declined))
-                    }
-                    crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
-                        state
-                            .callback_claims
-                            .retire_or_suppress_withdrawn(responder.id());
-                        drop(responder);
-                        (false, Ok(()))
-                    }
-                });
+                let (open, write_outcome, queued) =
+                    response_guard.commit(|disposition| match disposition {
+                        crate::approval_response_barrier::ResponseCommitDisposition::Open => (
+                            true,
+                            ReplyWriteOutcome::Enqueued,
+                            responder.respond(response),
+                        ),
+                        crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
+                            (
+                                false,
+                                ReplyWriteOutcome::Enqueued,
+                                responder.respond(declined),
+                            )
+                        }
+                        crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
+                            state
+                                .callback_claims
+                                .retire_or_suppress_withdrawn(responder.id());
+                            drop(responder);
+                            (false, ReplyWriteOutcome::SilentlyRetired, Ok(()))
+                        }
+                    });
                 let committed = open && queued.is_ok();
                 if committed && let Some(reasons) = reasons.as_mut() {
                     reasons.insert(operation_id, reason);
                 }
-                (committed, queued)
+                (committed, write_outcome, queued)
             };
             drop(response_guard);
             #[cfg(feature = "test-observation")]
-            if queued.is_ok()
+            if write_outcome == ReplyWriteOutcome::Enqueued
+                && queued.is_ok()
                 && let Some(witness) = queue_witness
             {
                 let _fixture = witness.send(());
             }
+            #[cfg(not(feature = "test-observation"))]
+            let _write_outcome = write_outcome;
             if committed {
                 report_permission_refusal(&state, &provider_session_id, reason).await;
                 #[cfg(feature = "test-observation")]
@@ -354,21 +370,27 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         let selected = matches!(outcome, RequestPermissionOutcome::Selected(_));
         let response = RequestPermissionResponse::new(outcome);
         let declined = RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled);
-        let (open, queued) = response_guard.commit(|disposition| match disposition {
-            crate::approval_response_barrier::ResponseCommitDisposition::Open => {
-                (true, responder.respond(response))
-            }
-            crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
-                (false, responder.respond(declined))
-            }
-            crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
-                state
-                    .callback_claims
-                    .retire_or_suppress_withdrawn(responder.id());
-                drop(responder);
-                (false, Ok(()))
-            }
-        });
+        let (open, write_outcome, queued) =
+            response_guard.commit(|disposition| match disposition {
+                crate::approval_response_barrier::ResponseCommitDisposition::Open => (
+                    true,
+                    ReplyWriteOutcome::Enqueued,
+                    responder.respond(response),
+                ),
+                crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => (
+                    false,
+                    ReplyWriteOutcome::Enqueued,
+                    responder.respond(declined),
+                ),
+                crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
+                    state
+                        .callback_claims
+                        .retire_or_suppress_withdrawn(responder.id());
+                    drop(responder);
+                    (false, ReplyWriteOutcome::SilentlyRetired, Ok(()))
+                }
+            });
+        drop(response_guard);
         #[cfg(any(test, feature = "test-observation"))]
         state.permission_outcome.store(
             if open && selected { 2 } else { 1 },
@@ -377,11 +399,14 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         #[cfg(not(any(test, feature = "test-observation")))]
         let _observation = (open, selected);
         #[cfg(feature = "test-observation")]
-        if queued.is_ok()
+        if write_outcome == ReplyWriteOutcome::Enqueued
+            && queued.is_ok()
             && let Some(witness) = queue_witness
         {
             let _fixture = witness.send(());
         }
+        #[cfg(not(feature = "test-observation"))]
+        let _write_outcome = write_outcome;
         queued
     })
 }
