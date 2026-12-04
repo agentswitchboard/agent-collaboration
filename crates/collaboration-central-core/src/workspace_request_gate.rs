@@ -1,9 +1,10 @@
 //! Replay precedes mutable rule decisions; the durable answer shares the effect batch.
 
 use crate::WorkspaceRuntime;
+use crate::workspace_request_reply::{reply, store_result};
 use crate::{ApplyingRequestFailure, WorkspaceCaller, applying_request_failure::applying_refusal};
 use central_link_protocol::ReplyPayload;
-use central_storage::{AlarmUpdate, BatchOutcome, StatementBatch, StoreFailure};
+use central_storage::{AlarmUpdate, StatementBatch, StoreFailure};
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_workspace_access::workspace_row_codec::WorkspaceRows;
@@ -26,30 +27,6 @@ async fn refuse_invalid<Host: CentralStore, Stores: WorkspaceStores>(
     match runtime.authenticate_request_session(caller).await? {
         Ok(_) => Ok(invalid(field)),
         Err(reason) => Ok(reply(m::WorkspaceResult::Refused(reason))),
-    }
-}
-pub(crate) fn reply(result: m::WorkspaceResult) -> m::WorkspaceReply {
-    m::WorkspaceReply {
-        result,
-        actors: vec![],
-    }
-}
-pub(crate) fn store_result(
-    result: Result<BatchOutcome, StoreFailure>,
-) -> Result<Option<m::WorkspaceResult>, StoreFailure> {
-    match result {
-        Ok(BatchOutcome::Applied { .. }) => Ok(None),
-        Ok(BatchOutcome::GuardFailed { .. } | BatchOutcome::ConstraintViolated { .. }) => {
-            Ok(Some(m::WorkspaceResult::Conflict))
-        }
-        Err(StoreFailure::AnswerLost) => Ok(Some(m::WorkspaceResult::OutcomeUnknown)),
-        Err(StoreFailure::Unavailable) => Ok(Some(m::WorkspaceResult::CentralUnavailable)),
-        Ok(BatchOutcome::StatementRejected { .. }) => {
-            Ok(Some(m::WorkspaceResult::CentralUnavailable))
-        }
-        Err(error @ (StoreFailure::Corrupt { .. } | StoreFailure::AlarmUnpublishable { .. })) => {
-            Err(error)
-        }
     }
 }
 pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(

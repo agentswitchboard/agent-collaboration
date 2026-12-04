@@ -24,13 +24,8 @@ use crate::{
     applying_request_failure::applying_refusal,
     central_statement_values::applied,
     workspace_collaboration_store::read_session_home_workspace,
-    workspace_request_gate::{reply, store_result},
+    workspace_request_reply::{reply, store_result},
 };
-
-pub(super) struct StoredOwnerDecisionProposal {
-    proposer: CentralSessionId,
-    pub(super) proposal: OwnerDecisionProposal,
-}
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(crate) async fn propose_owner_decision(
@@ -83,15 +78,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 args: vec![text(request_id)],
             })
             .await?;
-        if let Some(existing) = decode_proposal(&existing)? {
-            if existing.proposer != proposer
-                || &existing.proposal.workspace_id != workspace
-                || &existing.proposal.draft != draft
+        if let Some((existing_proposer, existing_proposal)) = decode_proposal(&existing)? {
+            if existing_proposer != proposer
+                || &existing_proposal.workspace_id != workspace
+                || &existing_proposal.draft != draft
             {
                 return Ok(proposal_refused(RefusalReason::RequestIdReused));
             }
             self.confirm_request_session(checked.confirmation).await?;
-            return Ok(proposal_answer(existing.proposal.entry_id));
+            return Ok(proposal_answer(existing_proposal.entry_id));
         }
 
         let sampled = self.execution.now()?;
@@ -175,7 +170,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     pub(super) async fn read_owner_decision_proposal(
         &self,
         entry_id: &WorkLogEntryId,
-    ) -> Result<Option<StoredOwnerDecisionProposal>, StoreFailure> {
+    ) -> Result<Option<(CentralSessionId, OwnerDecisionProposal)>, StoreFailure> {
         let rows = self
             .execution
             .statement_host()
@@ -211,11 +206,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     /// The caller holds the Workspace turn and current Person's organization turn.
     pub(super) async fn apply_owner_decision_held(
         &self,
-        stored: StoredOwnerDecisionProposal,
+        proposer: CentralSessionId,
+        proposal: OwnerDecisionProposal,
         request: &OwnerDecisionRequest,
         person: &PersonId,
     ) -> Result<OwnerDecisionReply, StoreFailure> {
-        let StoredOwnerDecisionProposal { proposer, proposal } = stored;
         let OwnerDecisionProposal {
             entry_id,
             workspace_id,
@@ -424,17 +419,17 @@ fn matches_recorded_draft(
 
 fn decode_proposal(
     rows: &ReadOutcome,
-) -> Result<Option<StoredOwnerDecisionProposal>, StoreFailure> {
+) -> Result<Option<(CentralSessionId, OwnerDecisionProposal)>, StoreFailure> {
     let row = match rows.rows.as_slice() {
         [] => return Ok(None),
         [row] => row,
         _ => return Err(corrupt("approval_owner_decision_proposals.uniqueness")),
     };
-    Ok(Some(StoredOwnerDecisionProposal {
-        proposer: string(rows, row, "proposer_session_id")?
+    Ok(Some((
+        string(rows, row, "proposer_session_id")?
             .parse()
             .map_err(|_| corrupt("approval_owner_decision_proposals.proposer_session_id"))?,
-        proposal: OwnerDecisionProposal {
+        OwnerDecisionProposal {
             entry_id: string(rows, row, "entry_id")?
                 .parse()
                 .map_err(|_| corrupt("approval_owner_decision_proposals.entry_id"))?,
@@ -446,7 +441,7 @@ fn decode_proposal(
                 "approval_owner_decision_proposals.draft_json",
             )?,
         },
-    }))
+    )))
 }
 
 fn proposal_refused(reason: RefusalReason) -> WorkspaceReply {
