@@ -212,7 +212,7 @@ async fn retiring_a_run_leaves_another_runs_waiting_request_alone() {
     ));
     fixture
         .alter_fixture(
-            "UPDATE approval_requests SET router_run_id = '019ac19f-aa00-7000-8000-00000000a103'",
+            "UPDATE approval_lifecycle_requests SET router_run_id = '019ac19f-aa00-7000-8000-00000000a103'",
         )
         .await;
 
@@ -226,7 +226,7 @@ async fn retiring_a_run_leaves_another_runs_waiting_request_alone() {
     );
     assert_eq!(
         fixture
-            .inspect_rows("SELECT record_state FROM approval_requests")
+            .inspect_rows("SELECT record_state FROM approval_lifecycle_requests")
             .await,
         ["waiting"]
     );

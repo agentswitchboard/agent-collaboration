@@ -2,6 +2,7 @@ use approval_request_protocol::{CentralTime, RequestView};
 use central_engine_model::{Context, IdSource, Machine, TransitionError};
 use central_storage::{GuardedStatement, StoreFailure};
 use fleet_runtime_ports::{Clock, workspace_decode_error::corrupt};
+use workspace_ids::WorkspaceId;
 
 use crate::{
     ApprovalCommitScope, ApprovalEffect, ApprovalEvent, ApprovalLifecycle, ApprovalReceipt,
@@ -155,6 +156,19 @@ where
         event: ApprovalEvent,
         at: CentralTime,
     ) -> Result<ApprovalTransitionOutput<Option<ApprovalReceipt>>, ApprovalApplyFailure> {
+        self.apply_request_event_with_workspace(row_id, scope, prior, event, at, None)
+            .await
+    }
+
+    async fn apply_request_event_with_workspace(
+        &mut self,
+        row_id: Option<&ApprovalRequestRowId>,
+        scope: &ApprovalHolderScope,
+        prior: &ApprovalState,
+        event: ApprovalEvent,
+        at: CentralTime,
+        workspace: Option<&WorkspaceId>,
+    ) -> Result<ApprovalTransitionOutput<Option<ApprovalReceipt>>, ApprovalApplyFailure> {
         let mut context = Context {
             now: at,
             ids: &mut *self.row_ids,
@@ -230,7 +244,8 @@ where
         }
 
         if let Some(row_id) = row_id {
-            let mut writes = plan_approval_state_change(row_id, scope, prior, &next, &mut context)?;
+            let mut writes =
+                plan_approval_state_change(row_id, scope, prior, &next, workspace, &mut context)?;
             writes.append(&mut due_writes);
             for write in writes {
                 self.execute_guarded_write(write).await?;

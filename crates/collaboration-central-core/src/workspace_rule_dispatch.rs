@@ -430,6 +430,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 through: *through,
             },
             Op::Show { .. }
+            | Op::ProposeOwnerDecision { .. }
             | Op::List { .. }
             | Op::Inbox { .. }
             | Op::CreateWorkspace { .. }

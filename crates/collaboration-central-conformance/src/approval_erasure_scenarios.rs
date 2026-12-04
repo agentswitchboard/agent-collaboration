@@ -61,7 +61,12 @@ pub async fn missed_cleanup_is_recovered_by_the_next_mark(
     require_receipt(raise(&mut socket, organization, request.clone()).await?)?;
     fixture.miss_cleanup_at(first_mark).await?;
     assert_eq!(fixture.now_seconds(), first_mark + 1);
-    assert_count(fixture, "SELECT count(*) FROM approval_requests", 1).await?;
+    assert_count(
+        fixture,
+        "SELECT count(*) FROM approval_lifecycle_requests",
+        1,
+    )
+    .await?;
     assert_count(
         fixture,
         "SELECT count(*) FROM approval_request_destinations",
@@ -73,14 +78,24 @@ pub async fn missed_cleanup_is_recovered_by_the_next_mark(
         raise(&mut socket, organization, request.clone()).await?,
         marker
     );
-    assert_count(fixture, "SELECT count(*) FROM approval_requests", 1).await?;
+    assert_count(
+        fixture,
+        "SELECT count(*) FROM approval_lifecycle_requests",
+        1,
+    )
+    .await?;
     assert_count(fixture, "SELECT count(*) FROM approval_erased_requests", 0).await?;
     let mut socket = fixture
         .prepare_catch_up(socket, first_mark + FIVE_MINUTES)
         .await?;
     advance_to_next_grid(fixture).await?;
     assert_eq!(fixture.now_seconds(), first_mark + FIVE_MINUTES);
-    assert_count(fixture, "SELECT count(*) FROM approval_requests", 0).await?;
+    assert_count(
+        fixture,
+        "SELECT count(*) FROM approval_lifecycle_requests",
+        0,
+    )
+    .await?;
     assert_count(
         fixture,
         "SELECT count(*) FROM approval_request_destinations",
@@ -95,7 +110,12 @@ pub async fn missed_cleanup_is_recovered_by_the_next_mark(
     )
     .await?;
     assert_eq!(raise(&mut socket, organization, request).await?, marker);
-    assert_count(fixture, "SELECT count(*) FROM approval_requests", 0).await?;
+    assert_count(
+        fixture,
+        "SELECT count(*) FROM approval_lifecycle_requests",
+        0,
+    )
+    .await?;
     assert_count(
         fixture,
         "SELECT count(*) FROM approval_request_destinations",
@@ -157,7 +177,12 @@ pub async fn cutoff_and_correlated_marker(fixture: &impl ApprovalLinkFixture) ->
         answer(StopReply::NotVisible {}),
         "the existing digest check still applies before cutoff",
     );
-    assert_count(fixture, "SELECT count(*) FROM approval_requests", 1).await?;
+    assert_count(
+        fixture,
+        "SELECT count(*) FROM approval_lifecycle_requests",
+        1,
+    )
+    .await?;
     assert_count(fixture, "SELECT count(*) FROM approval_erased_requests", 0).await?;
 
     fixture.advance(1).await?;
@@ -169,11 +194,21 @@ pub async fn cutoff_and_correlated_marker(fixture: &impl ApprovalLinkFixture) ->
         stop(&mut socket, organization, wrong_digest.clone()).await?,
         answer(StopReply::Stands { ending: standing }),
     );
-    assert_count(fixture, "SELECT count(*) FROM approval_requests", 1).await?;
+    assert_count(
+        fixture,
+        "SELECT count(*) FROM approval_lifecycle_requests",
+        1,
+    )
+    .await?;
     assert_count(fixture, "SELECT count(*) FROM approval_erased_requests", 0).await?;
 
     advance_to_next_grid(fixture).await?;
-    assert_count(fixture, "SELECT count(*) FROM approval_requests", 0).await?;
+    assert_count(
+        fixture,
+        "SELECT count(*) FROM approval_lifecycle_requests",
+        0,
+    )
+    .await?;
     assert_count(
         fixture,
         "SELECT count(*) FROM approval_request_destinations",
@@ -256,7 +291,7 @@ pub async fn erase_batches_isolate_corruption_and_retain_only_live_markers(
     let corrupt_id = held_start(&target.router_run, 1)?.request_id().clone();
     fixture
         .fixture_write(Statement {
-            sql: "UPDATE approval_requests SET ending_json='broken ending' WHERE request_id=?",
+            sql: "UPDATE approval_lifecycle_requests SET ending_json='broken ending' WHERE request_id=?",
             args: vec![SqlValue::Text(corrupt_id.to_string())],
         })
         .await?;
@@ -267,13 +302,23 @@ pub async fn erase_batches_isolate_corruption_and_retain_only_live_markers(
         register_run(&mut socket, organization, &target.router_run).await?,
         RegisterRunReply::Registered {}
     );
-    assert_count(fixture, "SELECT count(*) FROM approval_requests", 251).await?;
+    assert_count(
+        fixture,
+        "SELECT count(*) FROM approval_lifecycle_requests",
+        251,
+    )
+    .await?;
     let first_mark = cutoff + (-cutoff).rem_euclid(FIVE_MINUTES);
     fixture
         .advance(u64::try_from(first_mark - fixture.now_seconds())?)
         .await?;
     fixture.observe_due_alarm().await?;
-    assert_count(fixture, "SELECT count(*) FROM approval_requests", 2).await?;
+    assert_count(
+        fixture,
+        "SELECT count(*) FROM approval_lifecycle_requests",
+        2,
+    )
+    .await?;
     assert_count(
         fixture,
         "SELECT count(*) FROM approval_erased_requests",
@@ -282,7 +327,12 @@ pub async fn erase_batches_isolate_corruption_and_retain_only_live_markers(
     .await?;
 
     advance_to_next_grid(fixture).await?;
-    assert_count(fixture, "SELECT count(*) FROM approval_requests", 1).await?;
+    assert_count(
+        fixture,
+        "SELECT count(*) FROM approval_lifecycle_requests",
+        1,
+    )
+    .await?;
     assert_count(
         fixture,
         "SELECT count(*) FROM approval_erased_requests",
@@ -291,7 +341,7 @@ pub async fn erase_batches_isolate_corruption_and_retain_only_live_markers(
     .await?;
     let unresolved = fixture
         .read(Statement {
-            sql: "SELECT request_id FROM approval_requests",
+            sql: "SELECT request_id FROM approval_lifecycle_requests",
             args: vec![],
         })
         .await?;

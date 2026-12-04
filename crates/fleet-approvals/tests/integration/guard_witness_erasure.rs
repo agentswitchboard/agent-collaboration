@@ -44,7 +44,7 @@ async fn apply_due_at(
 
 async fn requests_left(fixture: &NativeApprovalStoreFixture) -> Vec<String> {
     fixture
-        .inspect_rows("SELECT request_id FROM approval_requests")
+        .inspect_rows("SELECT request_id FROM approval_lifecycle_requests")
         .await
 }
 
@@ -133,7 +133,7 @@ async fn an_ending_whose_cutoff_is_outside_supported_time_is_corrupt() {
     let (fixture, due) = ended_request_due().await;
     fixture
         .alter_fixture(
-            "UPDATE approval_requests
+            "UPDATE approval_lifecycle_requests
              SET ended_at = '0001-01-01T00:00:00.000Z', erase_after_ms = -62130412800000",
         )
         .await;

@@ -25,7 +25,9 @@ use workspace_ids::CentralSessionId;
 use super::{
     approval_store_cases::{first_holder, register},
     fixtures::{key, provider, time},
-    native_approval_store::{NativeApprovalStoreFixture, NativeApprovalTransaction},
+    native_approval_store::{
+        FIXTURE_WORKSPACE, NativeApprovalStoreFixture, NativeApprovalTransaction,
+    },
 };
 
 struct ReadOnlyMachineAuthority(std::path::PathBuf);
@@ -245,9 +247,6 @@ async fn seed_delegate_edge(
     .await
     .unwrap();
 }
-
-/// The workspace seeded by `approval_machine_authority.sql`.
-const FIXTURE_WORKSPACE: &str = "019ac19f-aa00-7000-8000-00000000a1f0";
 
 async fn register_session(
     service: &mut SessionService<'_, NativeApprovalTransaction>,

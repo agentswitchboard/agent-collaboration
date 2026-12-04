@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use central_tool_port::{
     AdmittedLocalSession, CentralSubmission, CentralToolPayload, CentralToolPort, LinkRefusal,
-    MessageCallerRefusal, RequestId, RequestScope, WorkspaceRequest,
+    MessageCallerRefusal, RequestId, RequestScope, WorkspaceOperation, WorkspaceRequest,
 };
 use router_clock::RuntimeClock;
 use switchboard_coordination_ports::message_tools::{MessageToolRefusal, SessionId};
@@ -18,7 +18,9 @@ use switchboard_workspace_ports::thread_write_tools::{
     ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
     ThreadResolveArguments,
 };
-use switchboard_workspace_ports::work_trail_write_tools::WorkTrailAddArguments;
+use switchboard_workspace_ports::work_trail_write_tools::{
+    ProposeOwnerDecisionArguments, WorkTrailAddArguments,
+};
 use switchboard_workspace_ports::workspace_list_tools::PostScope;
 use switchboard_workspace_ports::workspace_list_tools::{
     AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
@@ -195,6 +197,20 @@ impl LinkToolOperations {
         let requested = input.request_id.clone();
         self.write(caller, requested, |request_id| {
             work_trail_add_request(input, request_id)
+        })
+        .await
+    }
+
+    pub async fn propose_owner_decision(
+        &self,
+        input: ProposeOwnerDecisionArguments,
+    ) -> LinkToolOutput {
+        self.write(input.caller_session_id, input.request_id, |request_id| {
+            WorkspaceRequest {
+                request_id: Some(request_id),
+                workspace_id: Some(input.workspace_id),
+                operation: WorkspaceOperation::ProposeOwnerDecision { draft: input.draft },
+            }
         })
         .await
     }

@@ -34,7 +34,7 @@ test("Workerd persists an admitted retained refusal, conflict, or reoffer deadli
             command: { kind: "raise", holder, request },
           })
         ).writes,
-        3,
+        4,
       );
       const invalid = personDecision(request.requestId, uuid(5701), 15);
       const refused = await invokeApprovalWitness({ central, database, atMs: 1, command: invalid });

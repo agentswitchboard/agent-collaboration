@@ -6,7 +6,7 @@ use fleet_engine::{
     plan_due_table_change,
 };
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
-use workspace_ids::ApprovalRequestId;
+use workspace_ids::{ApprovalRequestId, WorkspaceId};
 
 use crate::{
     ApprovalRequestKey, ApprovalSession, ApprovalState, EndedApproval, RetainedApproval,
@@ -59,6 +59,7 @@ pub(crate) fn plan_approval_state_change(
     scope: &ApprovalHolderScope,
     prior: &ApprovalState,
     next: &ApprovalState,
+    workspace: Option<&WorkspaceId>,
     context: &mut Context<'_>,
 ) -> Result<Vec<GuardedStatement>, StoreFailure> {
     if prior == next {
@@ -82,7 +83,7 @@ pub(crate) fn plan_approval_state_change(
         )]),
         (ApprovalState::Unraised, ApprovalState::Waiting { saved }) => {
             let destination_id = ApprovalDestinationRowId::mint(context.ids)?;
-            Ok(vec![
+            let mut writes = vec![
                 plan_first_save(row_id, scope, saved)?,
                 plan_destination(
                     &destination_id,
@@ -93,7 +94,18 @@ pub(crate) fn plan_approval_state_change(
                     portable_integer(0, "approval_request_destinations.position")?,
                     saved.window.raised_at(),
                 ),
-            ])
+            ];
+            match (saved.raise.requesting_session(), workspace) {
+                (Some(_), Some(workspace)) => writes.push(plan_machine_provenance(
+                    row_id,
+                    scope,
+                    workspace,
+                    saved.window.raised_at(),
+                )),
+                (None, None) => {}
+                _ => return Err(corrupt("approval_requests.workspace_id")),
+            }
+            Ok(writes)
         }
         (ApprovalState::Waiting { saved }, ApprovalState::Waiting { saved: next }) => {
             let destination_id = ApprovalDestinationRowId::mint(context.ids)?;
@@ -179,6 +191,23 @@ pub(crate) fn approval_due_key(row_id: &ApprovalRequestRowId) -> DueItemKey {
         kind: DueKind::ApprovalRequestExpiry,
         subject: InstanceKey(row_id.as_str().to_owned()),
     }
+}
+
+fn plan_machine_provenance(
+    row_id: &ApprovalRequestRowId,
+    scope: &ApprovalHolderScope,
+    workspace: &WorkspaceId,
+    at: CentralTime,
+) -> GuardedStatement {
+    expect_one(checked_engine_statement!(
+        query_file,
+        [],
+        "src/queries/insert_machine_approval_provenance.sql",
+        row_id = row_id.as_str().to_owned(),
+        workspace = workspace.as_str().to_owned(),
+        machine = scope.run.enrollment.machine_id.as_str().to_owned(),
+        timestamp = format_utc_millis(at),
+    ))
 }
 
 fn plan_first_save(

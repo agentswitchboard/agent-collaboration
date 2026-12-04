@@ -62,7 +62,7 @@ async fn stop_markers_keep_the_family_of_a_shared_cause_across_reopens() {
     assert_eq!(
         fixture
             .inspect_rows(
-                "SELECT stop_family || ':' || stop_cause FROM approval_requests ORDER BY request_id"
+                "SELECT stop_family || ':' || stop_cause FROM approval_lifecycle_requests ORDER BY request_id"
             )
             .await,
         [
@@ -75,12 +75,12 @@ async fn stop_markers_keep_the_family_of_a_shared_cause_across_reopens() {
         (
             &provider_raise,
             true,
-            "UPDATE approval_requests SET stop_cause='call_withdrawn' WHERE stop_family='provider'",
+            "UPDATE approval_lifecycle_requests SET stop_cause='call_withdrawn' WHERE stop_family='provider'",
         ),
         (
             &parked_raise,
             false,
-            "UPDATE approval_requests SET stop_cause='ask_replaced' WHERE stop_family='unproven_call'",
+            "UPDATE approval_lifecycle_requests SET stop_cause='ask_replaced' WHERE stop_family='unproven_call'",
         ),
     ] {
         fixture.alter_fixture(corruption).await;
@@ -132,7 +132,7 @@ async fn stop_after_raise_persists_the_typed_local_refusal_and_replays_it() {
     }
 
     let stored_endings: Vec<DeliverEndingRequest> = fixture
-        .inspect_rows("SELECT ending_json FROM approval_requests ORDER BY request_id")
+        .inspect_rows("SELECT ending_json FROM approval_lifecycle_requests ORDER BY request_id")
         .await
         .into_iter()
         .map(|stored| serde_json::from_str(&stored).unwrap())
@@ -140,7 +140,7 @@ async fn stop_after_raise_persists_the_typed_local_refusal_and_replays_it() {
     assert_eq!(stored_endings, expected_endings);
     assert_eq!(
         fixture.inspect_rows(
-            "SELECT delivery_state FROM approval_requests WHERE stop_family IS NULL AND stop_cause IS NULL ORDER BY request_id"
+            "SELECT delivery_state FROM approval_lifecycle_requests WHERE stop_family IS NULL AND stop_cause IS NULL ORDER BY request_id"
         ).await,
         ["closed_without_receipt", "closed_without_receipt"],
     );

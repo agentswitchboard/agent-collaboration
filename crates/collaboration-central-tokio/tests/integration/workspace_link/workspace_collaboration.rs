@@ -338,6 +338,17 @@ async fn machine_link_refuses_workspace_collaboration_as_not_permitted_and_perso
         ) {
             return Err(format!("expected Accepted(Active), got {accepted:?}").into());
         }
+        let governance_rows = runtime.runtime().statement_host()
+            .read(Statement {
+                sql: "SELECT (SELECT COUNT(*) FROM workspace_collaborations WHERE state = 'active'),
+                             (SELECT COUNT(*) FROM approval_requests)",
+                args: vec![],
+            })
+            .await?;
+        let expected = [vec![SqlValue::Integer(1.try_into()?), SqlValue::Integer(0.try_into()?)]];
+        if governance_rows.rows != expected {
+            return Err("Person acceptance must store one active collaboration and no runtime approvals".into());
+        }
         drop(owner_socket);
 
         // Part 3: Drive a 252-row mixed blocked/eligible welcome backlog (row #1 blocked by CP3 +

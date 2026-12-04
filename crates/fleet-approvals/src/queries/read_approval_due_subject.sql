@@ -1,3 +1,11 @@
-SELECT requests.*
-FROM approval_requests AS requests
-WHERE approval_row_id = ?1 AND organization_id = ?2
+SELECT requests.*, provenance.origin_kind AS provenance_origin_kind,
+       provenance.machine_id AS provenance_machine_id,
+       provenance.workspace_id AS provenance_workspace_id,
+       holder.workspace_id AS holder_workspace_id
+FROM approval_lifecycle_requests AS requests
+LEFT JOIN approval_requests AS provenance ON provenance.approval_row_id = requests.approval_row_id
+LEFT JOIN actor_machine_sessions AS holder
+    ON holder.central_session_id = requests.holder_session_id
+    AND holder.machine_id = requests.machine_id
+    AND holder.enrollment_id = requests.enrollment_id
+WHERE requests.approval_row_id = ?1 AND requests.organization_id = ?2

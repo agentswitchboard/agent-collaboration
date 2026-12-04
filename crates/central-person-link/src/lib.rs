@@ -73,6 +73,7 @@ use central_link_protocol::{
     CentralCall, CorrelationId, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame,
     ProtocolError, ReplyPayload, RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal,
     TokenRenewalResult, TypedCallResult, decode_text,
+    owner_decision_rpc::OwnerDecisionRequest,
     person_link_rpc::{
         CreateOrganizationWorkspace, ListOrganizationMachines, ListOrganizationWorkspaces,
         LookupOrganizationWorkspace, ReadOrganizationChangeRecords,
@@ -131,6 +132,10 @@ pub enum PersonFrame {
     Approval {
         correlation: CorrelationId,
         operation: ApprovalPersonOperation,
+    },
+    OwnerDecision {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, OwnerDecisionRequest>,
     },
     ProtocolViolation,
 }
@@ -271,6 +276,23 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     operation_id: request.body.operation_id,
                     answer: request.body.answer,
                 }),
+            ),
+            CentralCall::RecordOwnerDecision(request)
+                if &request.target == connection.organization()
+                    && connection.client_type().allows_approval() =>
+            {
+                PersonFrame::OwnerDecision {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
+            CentralCall::RecordOwnerDecision(request) => refusal(
+                correlation_id,
+                if &request.target == connection.organization() {
+                    LinkCallRefusal::NotPermitted
+                } else {
+                    LinkCallRefusal::WrongTarget
+                },
             ),
             CentralCall::CreateOrganizationWorkspace(_)
             | CentralCall::ListOrganizationWorkspaces(_)

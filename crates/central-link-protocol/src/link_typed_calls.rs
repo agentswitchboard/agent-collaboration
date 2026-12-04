@@ -7,6 +7,7 @@ use crate::{
         ReadApprovalForSessionRpc, RegisterRunRpc, StopApprovalRpc,
     },
     keep_warm_rpc::KeepWarmCommandRpc,
+    owner_decision_rpc::RecordOwnerDecisionRpc,
     person_link_rpc::{
         CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc, ListOrganizationMachinesRpc,
         ListOrganizationWorkspacesRpc, ListPersonApprovalsRpc, LookupOrganizationWorkspaceRpc,
@@ -290,6 +291,7 @@ register_calls! {
     "listPersonApprovals" => ListPersonApprovals(ListPersonApprovalsRpc),
     "readPersonApproval" => ReadPersonApproval(ReadPersonApprovalRpc),
     "decidePersonApproval" => DecidePersonApproval(DecidePersonApprovalRpc),
+    "recordOwnerDecision" => RecordOwnerDecision(RecordOwnerDecisionRpc),
     "workspaceCollaboration" => WorkspaceCollaboration(WorkspaceCollaborationRpc),
     "switchboardBot" => SwitchboardBot(SwitchboardBotRpc),
     "registerRun" => RegisterRun(RegisterRunRpc),

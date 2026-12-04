@@ -56,7 +56,8 @@ async fn a_retired_runs_late_received_is_refused_by_the_run_fence_and_writes_not
         .await;
     assert_eq!(registered.unwrap().reply, RegisterRunReply::Registered {});
     let closed = ["ended", "closed_without_receipt"];
-    let read_delivery = "SELECT record_state || ',' || delivery_state FROM approval_requests";
+    let read_delivery =
+        "SELECT record_state || ',' || delivery_state FROM approval_lifecycle_requests";
     assert_eq!(
         fixture.inspect_rows(read_delivery).await,
         [closed.join(",")]
@@ -86,7 +87,8 @@ async fn a_retired_runs_late_received_is_refused_by_the_run_fence_and_writes_not
         evidence
             .sql_reads
             .iter()
-            .all(|sql| !sql.contains("approval_requests")),
+            .all(|sql| !sql.contains("approval_requests")
+                && !sql.contains("approval_lifecycle_requests")),
         "the retired run's answer reached the request: {:?}",
         evidence.sql_reads
     );

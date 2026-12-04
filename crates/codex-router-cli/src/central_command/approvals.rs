@@ -5,8 +5,9 @@ use central_person_link_client::{
     approvals::{
         ApprovalDecideReply, ApprovalDecisionOutcome, ApprovalInvalidReason, ApprovalListReply,
         ApprovalReadReply, ApprovalSummaryEnding, ApprovalSummaryState, DecidedBy, InvalidAnswer,
-        LinkCallRefusal, OptionEffect, OptionLifetime, RequestId, RequestKind, RequestSummary,
-        RequestView, RetainedOptionStorage, SessionCallOperation, TransientOptionStorage,
+        LinkCallRefusal, OptionEffect, OptionLifetime, OwnerDecisionOutcome, OwnerDecisionReply,
+        OwnerDecisionRequest, RequestId, RequestKind, RequestSummary, RequestView,
+        RetainedOptionStorage, SessionCallOperation, TransientOptionStorage,
     },
 };
 use router_clock::RuntimeClock;
@@ -94,9 +95,85 @@ pub(super) async fn run(
         ApprovalCommand::Decide(arguments) => {
             decide(arguments, resolved_target, client, clock, stdout, stderr).await?
         }
+        ApprovalCommand::OwnerDecision { output, request } => {
+            owner_decision(request, output.json, client, stdout, stderr).await?
+        }
     };
     stdout.flush()?;
     Ok(status)
+}
+
+async fn owner_decision(
+    request: OwnerDecisionRequest,
+    json: bool,
+    client: &mut PersonLinkClient,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<ApprovalExit, CentralCommandError> {
+    match client.owner_decision(request).await? {
+        OwnerDecisionOutcome::Reply(reply) => {
+            if json {
+                write_json(stdout, &reply)?;
+            }
+            Ok(match reply {
+                OwnerDecisionReply::Pending { proposal } => {
+                    if !json {
+                        writeln!(stdout, "Pending owner decision {}", proposal.entry_id)?;
+                        writeln!(
+                            stdout,
+                            "Workspace {} · Project {}",
+                            proposal.workspace_id, proposal.draft.project_id
+                        )?;
+                        writeln!(stdout, "{}", proposal.draft.body.as_str())?;
+                        if !proposal.draft.tags.is_empty() {
+                            let tags = proposal
+                                .draft
+                                .tags
+                                .iter()
+                                .map(|tag| tag.as_str())
+                                .collect::<Vec<_>>();
+                            writeln!(stdout, "Tags {}", tags.join(", "))?;
+                        }
+                        if let Some(supersedes) = proposal.draft.supersedes {
+                            writeln!(stdout, "Supersedes {supersedes}")?;
+                        }
+                        if let Some(deliverable) = proposal.draft.deliverable_id {
+                            writeln!(stdout, "Deliverable {deliverable}")?;
+                        }
+                    }
+                    ApprovalExit::Success
+                }
+                OwnerDecisionReply::Recorded { entry_id } => {
+                    if !json {
+                        writeln!(stdout, "Recorded owner decision {entry_id}.")?;
+                    }
+                    ApprovalExit::Success
+                }
+                OwnerDecisionReply::NotFound {} => ApprovalExit::NotVisible,
+                OwnerDecisionReply::Conflict {} => ApprovalExit::OperationConflict,
+                OwnerDecisionReply::Refused { reason } => {
+                    if !json {
+                        writeln!(stderr, "Owner decision refused ({reason:?}).")?;
+                    }
+                    ApprovalExit::Invalid
+                }
+            })
+        }
+        OwnerDecisionOutcome::Refused { reason } => {
+            writeln!(
+                stderr,
+                "Person link refused the owner decision ({reason:?})."
+            )?;
+            Ok(ApprovalExit::Refused)
+        }
+        OwnerDecisionOutcome::Unknown { entry_id, cause } => {
+            writeln!(
+                stderr,
+                "Outcome unknown ({cause}). Retry record-owner-decision with the same entry ID {entry_id}."
+            )?;
+            Ok(ApprovalExit::Unknown)
+        }
+    }
 }
 
 async fn decide(

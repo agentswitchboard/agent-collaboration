@@ -1,6 +1,6 @@
 SELECT requests.approval_row_id, requests.organization_id, requests.machine_id, requests.enrollment_id,
        requests.router_run_id, requests.request_id, requests.record_state, requests.ended_at
-FROM approval_requests AS requests
+FROM approval_lifecycle_requests AS requests
 WHERE requests.organization_id = ?1
   AND (?2 = '' OR requests.request_id < ?2)
   AND (?3 = 1 OR requests.record_state = 'waiting')

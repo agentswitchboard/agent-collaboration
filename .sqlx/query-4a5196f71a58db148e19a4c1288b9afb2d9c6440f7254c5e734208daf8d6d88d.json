@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM approval_requests\nWHERE approval_row_id = ?1 AND origin_kind = 'machine_session'\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "4a5196f71a58db148e19a4c1288b9afb2d9c6440f7254c5e734208daf8d6d88d"
+}

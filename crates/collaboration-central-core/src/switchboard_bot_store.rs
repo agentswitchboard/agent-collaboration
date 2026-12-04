@@ -1,6 +1,5 @@
-//! Portable SQL storage access for Switchboard bots (`actor_switchboard_bots`), isolated
-//! internal bot sessions (`switchboard_bot_internal_sessions`), and Switchboard-bot approval
-//! provenance (`switchboard_bot_approval_requests`) across Tokio SQLite and Cloudflare DO SQLite.
+//! Portable SQL storage for Switchboard bots, their internal sessions, and bot approvals.
+//! The approval ledger owns provenance and the bot subtype holds the action details.
 use central_storage::{GuardedStatement, ReadOutcome, SqlValue, Statement, StoreFailure};
 use fleet_runtime_ports::{
     CentralStore,
@@ -37,6 +36,8 @@ pub(crate) const UPDATE_BOT_INTERNAL_SESSION_END_SQL: &str =
     include_str!("switchboard_bot_sql/update_bot_internal_session_end.sql");
 pub(crate) const LIST_BOT_INTERNAL_SESSIONS_SQL: &str =
     include_str!("switchboard_bot_sql/list_bot_internal_sessions.sql");
+pub(crate) const INSERT_BOT_APPROVAL_PROVENANCE_SQL: &str =
+    include_str!("switchboard_bot_sql/insert_bot_approval_provenance.sql");
 pub(crate) const INSERT_BOT_APPROVAL_REQUEST_SQL: &str =
     include_str!("switchboard_bot_sql/insert_bot_approval_request.sql");
 pub(crate) const LIST_BOT_APPROVAL_REQUESTS_SQL: &str =
@@ -225,22 +226,29 @@ pub(crate) async fn list_bot_internal_sessions<Host: CentralStore>(
 
 pub(crate) fn plan_insert_bot_approval_request(
     view: &BotApprovalProvenanceView,
-) -> GuardedStatement {
-    exact(
-        INSERT_BOT_APPROVAL_REQUEST_SQL,
-        vec![
-            text(view.approval_request_id()),
-            text(view.bot_id()),
-            optional_text(view.bot_session_id().map(BotSessionId::as_str)),
-            text(view.origin_kind().as_str()),
-            text(view.workspace_id()),
-            optional_text(view.machine_id().map(MachineId::as_str)),
-            text(view.summary().as_str()),
-            text(view.state().as_str()),
-            text(format_utc_millis(view.created_at())),
-            text(format_utc_millis(view.updated_at())),
-        ],
-    )
+) -> [GuardedStatement; 2] {
+    [
+        exact(
+            INSERT_BOT_APPROVAL_PROVENANCE_SQL,
+            vec![
+                text(view.approval_request_id()),
+                text(view.workspace_id()),
+                text(view.origin_kind().as_str()),
+                text(format_utc_millis(view.created_at())),
+                text(format_utc_millis(view.updated_at())),
+            ],
+        ),
+        exact(
+            INSERT_BOT_APPROVAL_REQUEST_SQL,
+            vec![
+                text(view.approval_request_id()),
+                text(view.bot_id()),
+                optional_text(view.bot_session_id().map(BotSessionId::as_str)),
+                text(view.summary().as_str()),
+                text(view.state().as_str()),
+            ],
+        ),
+    ]
 }
 
 pub(crate) async fn list_bot_approval_requests<Host: CentralStore>(
@@ -385,18 +393,14 @@ fn decode_bot_approval_view(
         "actor_switchboard_bots.workspace_id",
     )?;
     let origin_kind = ApprovalOriginKind::from_stored(string(rows, row, "origin_kind")?)
-        .ok_or_else(|| corrupt("switchboard_bot_approval_requests.origin_kind"))?;
+        .ok_or_else(|| corrupt("approval_requests.origin_kind"))?;
     if origin_kind != ApprovalOriginKind::SwitchboardBot {
-        return Err(corrupt("switchboard_bot_approval_requests.origin_kind"));
+        return Err(corrupt("approval_requests.origin_kind"));
     }
-    let machine_id: Option<MachineId> = optional_parsed(
-        rows,
-        row,
-        "machine_id",
-        "switchboard_bot_approval_requests.machine_id",
-    )?;
+    let machine_id: Option<MachineId> =
+        optional_parsed(rows, row, "machine_id", "approval_requests.machine_id")?;
     if machine_id.is_some() {
-        return Err(corrupt("switchboard_bot_approval_requests.machine_id"));
+        return Err(corrupt("approval_requests.machine_id"));
     }
     let state = BotApprovalState::from_stored(string(rows, row, "state")?)
         .ok_or_else(|| corrupt("switchboard_bot_approval_requests.state"))?;
@@ -406,10 +410,10 @@ fn decode_bot_approval_view(
     )?;
     let workspace_id: WorkspaceId = parse_field(
         string(rows, row, "workspace_id")?,
-        "switchboard_bot_approval_requests.workspace_id",
+        "approval_requests.workspace_id",
     )?;
     if workspace_id != bot_workspace_id {
-        return Err(corrupt("switchboard_bot_approval_requests.workspace_id"));
+        return Err(corrupt("approval_requests.workspace_id"));
     }
     let bot_session_id: Option<BotSessionId> = optional_parsed(
         rows,
@@ -460,11 +464,11 @@ fn decode_bot_approval_view(
         state,
         created_at: parse_field(
             string(rows, row, "created_at")?,
-            "switchboard_bot_approval_requests.created_at",
+            "approval_requests.created_at",
         )?,
         updated_at: parse_field(
             string(rows, row, "updated_at")?,
-            "switchboard_bot_approval_requests.updated_at",
+            "approval_requests.updated_at",
         )?,
     };
     BotApprovalProvenanceView::try_from(parts)

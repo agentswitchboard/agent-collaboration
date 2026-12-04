@@ -3,7 +3,7 @@ SELECT json_array('erased', approval_row_id, request_id, organization_id, router
 FROM approval_erased_requests
 UNION ALL
 SELECT json_array('requestRetention', approval_row_id, erase_after_ms, compact_ending_json)
-FROM approval_requests
+FROM approval_lifecycle_requests
 UNION ALL
 SELECT json_array('destinationRead', approval_destination_id, request_id, position, first_read_at)
 FROM approval_request_destinations

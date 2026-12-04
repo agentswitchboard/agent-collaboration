@@ -136,6 +136,24 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let Some(actor) = actor else {
             return Ok(RequestStatusAnswer::NotFound);
         };
+        if let Some(workspace) = scope_workspace
+            && let Some((proposer, entry_id)) = self
+                .owner_decision_for_workspace_request(workspace, &query.request_id)
+                .await?
+        {
+            if proposer.as_str() != actor.as_str() {
+                return Ok(RequestStatusAnswer::NotFound);
+            }
+            self.confirm_request_session(confirmation).await?;
+            return Ok(RequestStatusAnswer::Answered(ReplyPayload::Workspace(
+                WorkspaceReply {
+                    result: WorkspaceResult::Done(WorkspaceAnswer::OwnerDecisionProposed {
+                        entry_id,
+                    }),
+                    actors: vec![],
+                },
+            )));
+        }
         let cutoff = self.execution.now()? - chrono::Duration::hours(24);
         let decision = if let Some(workspace) = scope_workspace {
             let workspace =

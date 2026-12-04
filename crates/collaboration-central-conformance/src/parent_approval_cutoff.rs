@@ -105,7 +105,7 @@ pub async fn session_page_and_durable_cutoff(fixture: &impl ApprovalLinkFixture)
 
     // Keep the old bytes, including broken data the admitted lookup must never read.
     fixture.fixture_write(Statement {
-        sql: "UPDATE approval_requests SET offer_json='broken expired offer', ending_json='broken expired ending' WHERE request_id=?",
+        sql: "UPDATE approval_lifecycle_requests SET offer_json='broken expired offer', ending_json='broken expired ending' WHERE request_id=?",
         args: vec![SqlValue::Text(id.to_string())],
     }).await?;
     for at in [cutoff, cutoff + 1] {
@@ -159,7 +159,7 @@ pub async fn session_page_uses_the_ending_when_stored_cutoff_is_corrupt(
     }
     setup.socket.close(CloseCode::Normal, None).await?;
     fixture.fixture_write(Statement {
-        sql: "UPDATE approval_requests SET erase_after_ms=?1 WHERE request_id=?2 AND erase_after_ms=?3",
+        sql: "UPDATE approval_lifecycle_requests SET erase_after_ms=?1 WHERE request_id=?2 AND erase_after_ms=?3",
         args: vec![
             SqlValue::Integer(SafeInteger::new(cutoff - 1)?),
             SqlValue::Text(second_id.to_string()),
@@ -168,7 +168,7 @@ pub async fn session_page_uses_the_ending_when_stored_cutoff_is_corrupt(
     }).await?;
     let stored = fixture
         .read(Statement {
-            sql: "SELECT erase_after_ms FROM approval_requests WHERE request_id=?",
+            sql: "SELECT erase_after_ms FROM approval_lifecycle_requests WHERE request_id=?",
             args: vec![SqlValue::Text(second_id.to_string())],
         })
         .await?;
@@ -254,7 +254,7 @@ pub async fn queued_ending_uses_persisted_cutoff(fixture: &impl LedgerFixture) -
     assert_eq!(floor(fixture).await?, cutoff);
     let observed = fixture
         .read(Statement {
-            sql: "SELECT delivery_state FROM approval_requests WHERE request_id=?",
+            sql: "SELECT delivery_state FROM approval_lifecycle_requests WHERE request_id=?",
             args: vec![SqlValue::Text(id.to_string())],
         })
         .await?;

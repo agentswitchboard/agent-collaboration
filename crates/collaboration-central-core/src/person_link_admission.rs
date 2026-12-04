@@ -3,42 +3,37 @@
 mod change_record_projection;
 mod machine_management;
 mod machine_revocation;
+mod organization_workspaces;
+mod owner_decision;
+mod replies;
+
+use replies::{approval_reply, committed_write_reply, organization_read_reply, person_call_reply};
 
 use crate::{
-    AdminRefusal, OrganizationAdminResult, PersonApprovalAnswer, WorkspaceRuntime,
-    organization_authority::SignInVerification, organization_authority_cache::StampStanding,
-    organization_workspace_plans::apply_workspace_create,
-    person_approval_application::PersonApprovalApplication, person_request::CreateWorkspaceRequest,
+    WorkspaceRuntime, organization_authority::SignInVerification,
+    organization_authority_cache::StampStanding,
+    person_approval_application::PersonApprovalApplication,
 };
 use central_link_protocol::{
-    CentralCallReply, CentralLinkRpc, CorrelationId, DataFrame, LinkCallRefusal, LinkFrame,
-    TypedCallResult,
+    CentralLinkRpc, LinkCallRefusal, LinkFrame, TypedCallResult,
     person_link_rpc::{
-        CreateOrganizationWorkspace, CreateOrganizationWorkspaceRefusal,
-        CreateOrganizationWorkspaceResult, CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc,
-        ListOrganizationMachinesRpc, ListOrganizationWorkspaces, ListOrganizationWorkspacesRpc,
-        ListPersonApprovalsRpc, LookupOrganizationWorkspace, LookupOrganizationWorkspaceResult,
-        LookupOrganizationWorkspaceRpc, OrganizationReadRefusal, OrganizationWorkspace,
-        OrganizationWorkspacePage, OrganizationWorkspaceState, ReadOrganizationChangeRecordsRpc,
-        ReadPersonApprovalRpc, RevokeOrganizationMachineEnrollmentRpc,
-        SetMachineWorkspaceAllowanceRpc, SwitchboardBotRpc, WorkspaceCollaborationRpc,
+        CreateOrganizationWorkspaceRpc, ListOrganizationMachinesRpc, ListOrganizationWorkspacesRpc,
+        LookupOrganizationWorkspaceRpc, ReadOrganizationChangeRecordsRpc,
+        RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc, SwitchboardBotRpc,
+        WorkspaceCollaborationRpc,
     },
 };
 use central_person_link::{PersonFrame, PersonSocketAttachment, dispatch};
 use central_storage::{AlarmUpdate, BatchOutcome, StatementBatch, StoreFailure};
-use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::Envelope;
-use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
+use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_signin::{
     FleetPermission,
     authorization_floor_store::{
         organization_guard, person_guard, read_organization_floor, read_person_floor,
     },
     person_link_token_store::claim_person_link_token,
-    person_proof::{
-        AdmissionRefusal, OrganizationFloor, PersonClientType, PersonFloor, PersonRequestRefusal,
-        SECOND_FACTOR_WINDOW_SECONDS,
-    },
+    person_proof::{OrganizationFloor, PersonClientType, PersonFloor, PersonRequestRefusal},
 };
 
 pub enum PersonLinkAdmission {
@@ -214,6 +209,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         text: &str,
     ) -> Result<PersonLinkReply, StoreFailure> {
         let request = dispatch(connection, text);
+        if let PersonFrame::OwnerDecision {
+            correlation,
+            request,
+        } = request
+        {
+            return self
+                .handle_person_owner_decision(connection, correlation, request)
+                .await;
+        }
         #[cfg(feature = "test-support")]
         if matches!(&request, PersonFrame::Approval { .. }) {
             self.execution
@@ -228,7 +232,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         };
         Ok(match request {
             PersonFrame::Reply(frames) => PersonLinkReply::Frames(frames),
-            PersonFrame::ProtocolViolation => PersonLinkReply::ProtocolViolation,
+            PersonFrame::ProtocolViolation | PersonFrame::OwnerDecision { .. } => {
+                PersonLinkReply::ProtocolViolation
+            }
             PersonFrame::CreateWorkspace {
                 correlation,
                 request,
@@ -510,224 +516,4 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             }
         })
     }
-
-    async fn create_workspace_on_person_link(
-        &self,
-        connection: &PersonSocketAttachment,
-        request: CreateOrganizationWorkspace,
-        now: workspace_model::Timestamp,
-        organization: &OrganizationFloor,
-        person: &PersonFloor,
-    ) -> Result<CreateOrganizationWorkspaceResult, StoreFailure> {
-        use CreateOrganizationWorkspaceRefusal as Refusal;
-        use CreateOrganizationWorkspaceResult::{Created, Refused};
-        if !connection.permits(FleetPermission::CreateWorkspace) {
-            return Ok(Refused {
-                reason: Refusal::NotPermitted {},
-            });
-        }
-        if !connection.has_fresh_second_factor(now.timestamp_millis()) {
-            let within_seconds = u32::try_from(SECOND_FACTOR_WINDOW_SECONDS)
-                .ok()
-                .and_then(std::num::NonZeroU32::new)
-                .ok_or(StoreFailure::Unavailable)?;
-            return Ok(Refused {
-                reason: Refusal::SecondFactorRequired { within_seconds },
-            });
-        }
-        let organization_id = connection.organization().as_str();
-        let statements = vec![
-            organization_guard(organization_id, organization)?,
-            person_guard(organization_id, connection.person().as_str(), person)?,
-        ];
-        let request = CreateWorkspaceRequest {
-            organization_id: connection.organization().clone(),
-            operation_id: String::from(request.operation_id)
-                .try_into()
-                .map_err(|_| corrupt("workspace.create.operation_id"))?,
-            name: String::from(request.name)
-                .try_into()
-                .map_err(|_| corrupt("workspace.create.name"))?,
-            description: request.description.into(),
-        };
-        match apply_workspace_create(self, connection.person(), &request, now, statements).await? {
-            OrganizationAdminResult::Applied { workspace } => Ok(Created {
-                workspace: project_workspace(workspace)?,
-            }),
-            OrganizationAdminResult::Refused {
-                reason: AdminRefusal::NameInUse,
-            } => Ok(Refused {
-                reason: Refusal::NameInUse {},
-            }),
-            OrganizationAdminResult::Refused {
-                reason: AdminRefusal::Conflict,
-            } => Ok(Refused {
-                reason: Refusal::Conflict {},
-            }),
-            OrganizationAdminResult::Refused { .. } => Err(corrupt("workspace.create.result")),
-        }
-    }
-
-    async fn lookup_workspace_on_person_link(
-        &self,
-        connection: &PersonSocketAttachment,
-        request: LookupOrganizationWorkspace,
-    ) -> Result<LookupOrganizationWorkspaceResult, StoreFailure> {
-        use LookupOrganizationWorkspaceResult::{Absent, Found, Refused};
-        if !connection.permits(FleetPermission::ViewOrganization) {
-            return Ok(Refused {
-                reason: OrganizationReadRefusal::NotPermitted {},
-            });
-        }
-        Ok(
-            match self
-                .find_organization_workspace(&request.workspace_id)
-                .await?
-            {
-                Some(workspace) => Found {
-                    workspace: project_workspace(workspace)?,
-                },
-                None => Absent {},
-            },
-        )
-    }
-
-    async fn read_person_workspace_page(
-        &self,
-        request: ListOrganizationWorkspaces,
-    ) -> Result<OrganizationWorkspacePage, StoreFailure> {
-        let after = request
-            .after
-            .map(|cursor| message_board::WorkspaceId::try_from(String::from(cursor)))
-            .transpose()
-            .map_err(|_| corrupt("directory_workspaces.workspace_id"))?;
-        let page = self
-            .list_organization_workspaces(after.as_ref(), request.limit.into())
-            .await?;
-        Ok(OrganizationWorkspacePage {
-            next: page.next.map(project_workspace_id).transpose()?,
-            workspaces: page
-                .workspaces
-                .into_iter()
-                .map(project_workspace)
-                .collect::<Result<_, StoreFailure>>()?,
-        })
-    }
-}
-
-fn organization_read_reply<Rpc: CentralLinkRpc>(
-    correlation_id: CorrelationId,
-    target: Rpc::Target,
-    answer: Result<Rpc::Reply, StoreFailure>,
-) -> PersonLinkReply {
-    let result = match answer {
-        Ok(body) => TypedCallResult::Answered {
-            reply: Rpc::reply(Envelope { target, body }),
-        },
-        Err(_) => TypedCallResult::Refused {
-            reason: LinkCallRefusal::CentralFault,
-        },
-    };
-    person_call_reply(correlation_id, result)
-}
-
-/// A write that may have committed before its answer was lost, or before its
-/// alarm published, gets no answer: `CentralFault` would claim a rollback, and a
-/// retry with the same operation reads the stored outcome.
-fn committed_write_reply<Rpc: CentralLinkRpc>(
-    correlation_id: CorrelationId,
-    target: Rpc::Target,
-    answer: Result<Rpc::Reply, StoreFailure>,
-) -> Result<PersonLinkReply, StoreFailure> {
-    match answer {
-        Err(error @ (StoreFailure::AnswerLost | StoreFailure::AlarmUnpublishable { .. })) => {
-            Err(error)
-        }
-        answer => Ok(organization_read_reply::<Rpc>(
-            correlation_id,
-            target,
-            answer,
-        )),
-    }
-}
-
-fn person_call_reply(
-    correlation_id: CorrelationId,
-    result: TypedCallResult<CentralCallReply>,
-) -> PersonLinkReply {
-    PersonLinkReply::Frames(vec![LinkFrame::Data(DataFrame::CentralCallReply {
-        correlation_id,
-        result: Box::new(result),
-    })])
-}
-
-fn project_workspace_id(
-    id: message_board::WorkspaceId,
-) -> Result<workspace_ids::WorkspaceId, StoreFailure> {
-    workspace_ids::WorkspaceId::try_from(String::from(id))
-        .map_err(|_| corrupt("directory_workspaces.workspace_id"))
-}
-
-fn project_workspace(
-    workspace: fleet_contracts::WorkspaceView,
-) -> Result<OrganizationWorkspace, StoreFailure> {
-    Ok(OrganizationWorkspace {
-        workspace_id: project_workspace_id(workspace.workspace_id)?,
-        name: workspace_model::ResourceName::try_from(String::from(workspace.name))
-            .map_err(|_| corrupt("directory_workspaces.name"))?,
-        description: workspace_model::Description::try_from(String::from(workspace.description))
-            .map_err(|_| corrupt("directory_workspaces.description"))?,
-        state: match workspace.state {
-            message_board::WorkspaceState::Active => OrganizationWorkspaceState::Active,
-            message_board::WorkspaceState::Archiving => OrganizationWorkspaceState::Archiving,
-            message_board::WorkspaceState::Archived => OrganizationWorkspaceState::Archived,
-        },
-    })
-}
-
-fn approval_reply(
-    correlation: CorrelationId,
-    organization: &OrganizationId,
-    answer: PersonApprovalAnswer,
-) -> PersonLinkReply {
-    let target = organization.clone();
-    let reply = match answer {
-        PersonApprovalAnswer::List(body) => {
-            ListPersonApprovalsRpc::reply(Envelope { target, body })
-        }
-        PersonApprovalAnswer::Read(body) => ReadPersonApprovalRpc::reply(Envelope {
-            target,
-            body: Box::new(body),
-        }),
-        PersonApprovalAnswer::Decide(body) => {
-            DecidePersonApprovalRpc::reply(Envelope { target, body })
-        }
-        PersonApprovalAnswer::Refused(AdmissionRefusal::NotPermitted) => {
-            return person_call_reply(
-                correlation,
-                TypedCallResult::Refused {
-                    reason: LinkCallRefusal::NotPermitted,
-                },
-            );
-        }
-        PersonApprovalAnswer::Refused(
-            AdmissionRefusal::Expired | AdmissionRefusal::RefreshRequired,
-        ) => {
-            return PersonLinkReply::Reconnect;
-        }
-        PersonApprovalAnswer::Refused(
-            AdmissionRefusal::AuthorizationSyncRequired
-            | AdmissionRefusal::SecondFactorRequired
-            | AdmissionRefusal::RequestTime
-            | AdmissionRefusal::RequestReused,
-        ) => {
-            return person_call_reply(
-                correlation,
-                TypedCallResult::Refused {
-                    reason: LinkCallRefusal::CentralFault,
-                },
-            );
-        }
-    };
-    person_call_reply(correlation, TypedCallResult::Answered { reply })
 }

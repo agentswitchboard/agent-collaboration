@@ -37,7 +37,7 @@ async fn hidden_and_absent_approval_stop_at_the_scoped_destination_index() {
         RaiseReply::Receipt { .. }
     ));
     fixture
-        .alter_fixture("UPDATE approval_requests SET offer_json='malformed'")
+        .alter_fixture("UPDATE approval_lifecycle_requests SET offer_json='malformed'")
         .await;
 
     let measure = |id: &str, caller: &str| {

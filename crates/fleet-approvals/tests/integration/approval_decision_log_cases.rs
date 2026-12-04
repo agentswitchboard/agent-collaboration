@@ -113,7 +113,7 @@ async fn admitted_refusal_and_acceptance_replay_their_first_answers_until_the_st
     assert_eq!(evidence.sql_writes.len(), 3);
     assert_eq!(
         fixture
-            .inspect_rows("SELECT decided_operation_id FROM approval_requests")
+            .inspect_rows("SELECT decided_operation_id FROM approval_lifecycle_requests")
             .await,
         ["019ac19f-aa00-7000-8000-000000000066"],
     );
@@ -188,7 +188,9 @@ async fn shared_request_log_conflicts_and_expired_operation_id_can_be_new_proven
     ));
     assert_eq!(
         fixture
-            .inspect_rows("SELECT decided_operation_id FROM approval_requests ORDER BY request_id")
+            .inspect_rows(
+                "SELECT decided_operation_id FROM approval_lifecycle_requests ORDER BY request_id"
+            )
             .await,
         ["019ac19f-aa00-7000-8000-000000000066"; 2],
     );

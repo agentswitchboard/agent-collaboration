@@ -2,6 +2,81 @@ use super::*;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 #[tokio::test]
+async fn owner_decision_cli_reads_records_and_replays_on_the_real_person_link() {
+    use central_person_link_client::approvals::OwnerDecisionReply;
+    use central_storage::{SqlValue, Statement};
+    use collaboration_central_conformance::signin_fixtures::person_approval_races::propose_owner_decision_for_cli;
+
+    let fixture = Fixture::start().await;
+    let mut machine = fixture.central.connect().await.unwrap();
+    assert!(matches!(
+        receive_frame(&mut machine).await.unwrap(),
+        LinkFrame::Data(DataFrame::Welcome { .. })
+    ));
+    let (workspace, entry_id) = propose_owner_decision_for_cli(
+        &mut machine,
+        &fixture.central.organization_id,
+        &MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    let mut client = fixture.signin.client();
+    let read = capture(
+        &fixture,
+        &mut client,
+        &["read-owner-decision", entry_id.as_str(), "--json"],
+    )
+    .await;
+    assert_eq!(read.status, ApprovalExit::Success);
+    let OwnerDecisionReply::Pending { proposal } = read.json() else {
+        panic!("the CLI must show the immutable pending draft");
+    };
+    assert_eq!(proposal.entry_id, entry_id);
+    assert_eq!(
+        proposal.draft.body.as_str(),
+        "Record the decision from the approval CLI"
+    );
+
+    let args = ["record-owner-decision", entry_id.as_str(), "--json"];
+    let applied = capture(&fixture, &mut client, &args).await;
+    assert_eq!(applied.status, ApprovalExit::Success);
+    let recorded = OwnerDecisionReply::Recorded {
+        entry_id: entry_id.clone(),
+    };
+    assert_eq!(applied.json::<OwnerDecisionReply>(), recorded);
+    let replay = capture(&fixture, &mut client, &args).await;
+    assert_eq!(replay.json::<OwnerDecisionReply>(), recorded);
+    let owner = fixture
+        .central
+        .host
+        .central(&fixture.central.organization_id)
+        .await
+        .unwrap();
+    let rows = owner
+        .runtime()
+        .inspect_workspace(
+            &workspace,
+            Statement {
+                sql: "SELECT body,category FROM workspace_work_log_entries WHERE entry_id = ?1",
+                args: vec![SqlValue::Text(entry_id.to_string())],
+            },
+        )
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(
+        rows,
+        vec![vec![
+            SqlValue::Text("Record the decision from the approval CLI".into()),
+            SqlValue::Text("decisionOwner".into()),
+        ]]
+    );
+    drop(machine);
+    drop(client);
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn refusal_on_replay_reports_unknown_and_recovers_with_the_same_operation() {
     let revision = Arc::new(AtomicI64::new(4));
     let claims_revision = revision.clone();

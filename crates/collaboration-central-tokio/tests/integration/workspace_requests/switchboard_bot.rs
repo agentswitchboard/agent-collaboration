@@ -5,10 +5,7 @@
 //! `workspace_id NOT NULL`, `machine_id = None`), and corrupt stored-row -> `StoreFailure::Corrupt`.
 use super::support::*;
 use super::workspace_collaboration::{create_named_workspace, person_caller};
-use central_storage::{
-    AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
-    StatementBatch, StoreFailure,
-};
+use central_storage::Statement;
 use collaboration_central_tokio::TokioWorkspaceHost;
 use workspace_ids::{BotSessionId, RequestId, SessionRef, SwitchboardBotId, WorkspaceId};
 use workspace_model::switchboard_bot_wire::{
@@ -18,6 +15,9 @@ use workspace_model::switchboard_bot_wire::{
 };
 use workspace_model::workspace_collaboration_wire::{CollaborationCaller, CollaborationPageLimit};
 use workspace_model::{PostText, ResourceName};
+
+#[path = "switchboard_bot_approval_checks.rs"]
+mod approval_checks;
 
 fn post_text(raw: &str) -> PostText {
     raw.to_owned().try_into().unwrap()
@@ -328,6 +328,7 @@ async fn switchboard_bot_registration_session_isolation_replay_and_reopen_parity
     else {
         panic!("expected ApprovalRaised, got {appr_res:?}");
     };
+    let approval_id = approval.approval_request_id().clone();
     assert_eq!(approval.origin_kind(), ApprovalOriginKind::SwitchboardBot);
     assert_eq!(approval.workspace_id(), &ws1);
     assert_eq!(approval.machine_id(), None);
@@ -550,31 +551,8 @@ async fn switchboard_bot_registration_session_isolation_replay_and_reopen_parity
             answer: SwitchboardBotAnswer::Bot { ref bot }
         } if bot.state() == SwitchboardBotState::Revoked && bot.workspace_id() == &ws1
     ));
-    let approvals = runtime2
-        .execute_switchboard_bot(SwitchboardBotCommand {
-            caller: owner.clone(),
-            operation: SwitchboardBotOperation::ListBotApprovals {
-                bot_id: Some(bot1_id.clone()),
-                workspace_id: Some(ws1.clone()),
-                limit: CollaborationPageLimit::default(),
-                after_approval_request_id: None,
-            },
-        })
-        .await
-        .unwrap();
-    let SwitchboardBotResult::Done {
-        answer: SwitchboardBotAnswer::ApprovalsListed { approvals, .. },
-    } = approvals
-    else {
-        panic!("expected ApprovalsListed");
-    };
-    assert_eq!(approvals.len(), 1);
-    assert_eq!(
-        approvals[0].origin_kind(),
-        ApprovalOriginKind::SwitchboardBot
-    );
-    assert_eq!(approvals[0].workspace_id(), &ws1);
-    assert_eq!(approvals[0].machine_id(), None);
+    approval_checks::assert_reopened_bot_approval(&runtime2, &owner, &bot1_id, &ws1, &approval_id)
+        .await;
     let listed_sessions = runtime2
         .execute_switchboard_bot(SwitchboardBotCommand {
             caller: owner.clone(),
@@ -602,124 +580,14 @@ async fn switchboard_bot_registration_session_isolation_replay_and_reopen_parity
         "the Mac session list must stay unchanged after store reopen"
     );
 
-    // 12. Corrupt stored rows -> StoreFailure::Corrupt across actor_kind, harness_kind, bot_state, origin_kind, machine_id!
-    let exec_sql = |sql: &'static str, args: Vec<SqlValue>| {
-        let rt = runtime2.clone();
-        async move {
-            let outcome = rt
-                .runtime()
-                .statement_host()
-                .run_batch(StatementBatch {
-                    statements: vec![GuardedStatement {
-                        statement: Statement { sql, args },
-                        expect: RowExpectation::Exactly(1),
-                    }],
-                    alarm: AlarmUpdate::Unchanged,
-                })
-                .await
-                .unwrap();
-            assert!(matches!(outcome, BatchOutcome::Applied { .. }));
-        }
-    };
-
-    // Corrupt origin_kind on approval -> ListBotApprovals returns Corrupt
-    exec_sql(
-        "UPDATE switchboard_bot_approval_requests SET origin_kind = 'machine_session' WHERE bot_id = ?1",
-        vec![text(&bot1_id)],
+    approval_checks::assert_bot_corruption_is_rejected(
+        &runtime2,
+        &owner,
+        &bot1_id,
+        &bot2_id,
+        &approval_id,
     )
     .await;
-    assert!(matches!(
-        runtime2
-            .execute_switchboard_bot(SwitchboardBotCommand {
-                caller: owner.clone(),
-                operation: SwitchboardBotOperation::ListBotApprovals {
-                    bot_id: Some(bot1_id.clone()),
-                    workspace_id: None,
-                    limit: CollaborationPageLimit::default(),
-                    after_approval_request_id: None,
-                },
-            })
-            .await,
-        Err(StoreFailure::Corrupt { .. })
-    ));
-
-    // Restore origin_kind, corrupt non-null machine_id -> Corrupt
-    exec_sql(
-        "UPDATE switchboard_bot_approval_requests SET origin_kind = 'switchboard_bot', machine_id = ?2 WHERE bot_id = ?1",
-        vec![text(&bot1_id), text(id::<workspace_ids::MachineId>(777))],
-    )
-    .await;
-    assert!(matches!(
-        runtime2
-            .execute_switchboard_bot(SwitchboardBotCommand {
-                caller: owner.clone(),
-                operation: SwitchboardBotOperation::ListBotApprovals {
-                    bot_id: Some(bot1_id.clone()),
-                    workspace_id: None,
-                    limit: CollaborationPageLimit::default(),
-                    after_approval_request_id: None,
-                },
-            })
-            .await,
-        Err(StoreFailure::Corrupt { .. })
-    ));
-
-    // Corrupt actor_kind -> GetBot returns Corrupt
-    exec_sql(
-        "UPDATE actor_identities SET actor_kind = 'agent_session' WHERE actor_id = ?1",
-        vec![text(&bot2_id)],
-    )
-    .await;
-    assert!(matches!(
-        runtime2
-            .execute_switchboard_bot(SwitchboardBotCommand {
-                caller: owner.clone(),
-                operation: SwitchboardBotOperation::GetBot {
-                    bot_id: bot2_id.clone(),
-                },
-            })
-            .await,
-        Err(StoreFailure::Corrupt { .. })
-    ));
-
-    // Restore actor_kind, corrupt harness_kind -> GetBot returns Corrupt
-    exec_sql(
-        "UPDATE actor_identities SET actor_kind = 'switchboard_bot' WHERE actor_id = ?1",
-        vec![text(&bot2_id)],
-    )
-    .await;
-    exec_sql(
-        "UPDATE actor_switchboard_bots SET harness_kind = 'external_webhook' WHERE bot_id = ?1",
-        vec![text(&bot2_id)],
-    )
-    .await;
-    assert!(matches!(
-        runtime2
-            .execute_switchboard_bot(SwitchboardBotCommand {
-                caller: owner.clone(),
-                operation: SwitchboardBotOperation::GetBot {
-                    bot_id: bot2_id.clone(),
-                },
-            })
-            .await,
-        Err(StoreFailure::Corrupt { .. })
-    ));
-
-    // Restore harness_kind, corrupt bot_state -> GetBot returns Corrupt
-    exec_sql(
-        "UPDATE actor_switchboard_bots SET harness_kind = 'oss_harness', bot_state = 'broken' WHERE bot_id = ?1",
-        vec![text(&bot2_id)],
-    )
-    .await;
-    assert!(matches!(
-        runtime2
-            .execute_switchboard_bot(SwitchboardBotCommand {
-                caller: owner,
-                operation: SwitchboardBotOperation::GetBot { bot_id: bot2_id },
-            })
-            .await,
-        Err(StoreFailure::Corrupt { .. })
-    ));
 
     let _: BotSessionId = sess1_id;
     let _: SwitchboardBotId = bot1_id;

@@ -184,7 +184,7 @@ pub async fn check_person_session_race(
     assert_eq!(read_winner(link, &request).await?, after_first);
     let deadline = link
         .read(Statement {
-            sql: "SELECT deadline_ms FROM approval_requests WHERE request_id=?",
+            sql: "SELECT deadline_ms FROM approval_lifecycle_requests WHERE request_id=?",
             args: vec![text(id.as_str())],
         })
         .await?;

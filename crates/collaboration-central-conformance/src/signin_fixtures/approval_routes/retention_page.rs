@@ -32,7 +32,7 @@ pub(super) async fn check(
     )
     .await?;
     host.write(
-        "UPDATE approval_requests SET erase_after_ms=?1 WHERE request_id=?2",
+        "UPDATE approval_lifecycle_requests SET erase_after_ms=?1 WHERE request_id=?2",
         vec![
             SqlValue::Integer((time(0)?.timestamp_millis() - 1).try_into()?),
             text(&still_visible),

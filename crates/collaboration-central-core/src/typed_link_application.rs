@@ -72,6 +72,7 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::ListPersonApprovals(_)
             | CentralCall::ReadPersonApproval(_)
             | CentralCall::DecidePersonApproval(_)
+            | CentralCall::RecordOwnerDecision(_)
             | CentralCall::WorkspaceCollaboration(_)
             | CentralCall::SwitchboardBot(_)
             | CentralCall::RegisterFleetSession(_)

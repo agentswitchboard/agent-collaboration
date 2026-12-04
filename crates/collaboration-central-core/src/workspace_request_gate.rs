@@ -1,9 +1,10 @@
 //! Replay precedes mutable rule decisions; the durable answer shares the effect batch.
 
 use crate::WorkspaceRuntime;
+use crate::workspace_request_reply::{reply, store_result};
 use crate::{ApplyingRequestFailure, WorkspaceCaller, applying_request_failure::applying_refusal};
 use central_link_protocol::ReplyPayload;
-use central_storage::{AlarmUpdate, BatchOutcome, StatementBatch, StoreFailure};
+use central_storage::{AlarmUpdate, StatementBatch, StoreFailure};
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_workspace_access::workspace_row_codec::WorkspaceRows;
@@ -28,30 +29,6 @@ async fn refuse_invalid<Host: CentralStore, Stores: WorkspaceStores>(
         Err(reason) => Ok(reply(m::WorkspaceResult::Refused(reason))),
     }
 }
-pub(crate) fn reply(result: m::WorkspaceResult) -> m::WorkspaceReply {
-    m::WorkspaceReply {
-        result,
-        actors: vec![],
-    }
-}
-pub(crate) fn store_result(
-    result: Result<BatchOutcome, StoreFailure>,
-) -> Result<Option<m::WorkspaceResult>, StoreFailure> {
-    match result {
-        Ok(BatchOutcome::Applied { .. }) => Ok(None),
-        Ok(BatchOutcome::GuardFailed { .. } | BatchOutcome::ConstraintViolated { .. }) => {
-            Ok(Some(m::WorkspaceResult::Conflict))
-        }
-        Err(StoreFailure::AnswerLost) => Ok(Some(m::WorkspaceResult::OutcomeUnknown)),
-        Err(StoreFailure::Unavailable) => Ok(Some(m::WorkspaceResult::CentralUnavailable)),
-        Ok(BatchOutcome::StatementRejected { .. }) => {
-            Ok(Some(m::WorkspaceResult::CentralUnavailable))
-        }
-        Err(error @ (StoreFailure::Corrupt { .. } | StoreFailure::AlarmUnpublishable { .. })) => {
-            Err(error)
-        }
-    }
-}
 pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     runtime: &WorkspaceRuntime<Host, Stores>,
     caller: &WorkspaceCaller,
@@ -59,6 +36,18 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
 ) -> Result<m::WorkspaceReply, ApplyingRequestFailure> {
     if request.operation.is_write() && request.request_id.is_none() {
         return refuse_invalid(runtime, caller, "requestId").await;
+    }
+    if let m::WorkspaceOperation::ProposeOwnerDecision { draft } = &request.operation {
+        let Some(workspace) = request.workspace_id.as_ref() else {
+            return refuse_invalid(runtime, caller, "workspaceId").await;
+        };
+        let request_id = request
+            .request_id
+            .as_ref()
+            .ok_or_else(|| corrupt("request_id"))?;
+        return runtime
+            .propose_owner_decision(caller, workspace, request_id, draft)
+            .await;
     }
     if let m::WorkspaceOperation::List {
         query: m::ListQuery::MessageStatus { message_id },
@@ -133,6 +122,15 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
             .request_id
             .as_ref()
             .ok_or_else(|| corrupt("request_id"))?;
+        if runtime
+            .owner_decision_for_workspace_request(workspace, request_id)
+            .await?
+            .is_some()
+        {
+            return Ok(reply(m::WorkspaceResult::Refused(
+                m::RefusalReason::RequestIdReused,
+            )));
+        }
         let logged = runtime
             .execution
             .read_workspace(

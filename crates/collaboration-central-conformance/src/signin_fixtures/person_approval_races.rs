@@ -1,5 +1,11 @@
 //! Force each competitor through its production entrance while the person socket Decide is held.
 
+#[path = "owner_decision_case.rs"]
+mod owner_decision_case;
+pub use owner_decision_case::{
+    OwnerDecisionRaceStep, check_record_owner_decision, propose_owner_decision_for_cli,
+};
+
 use crate::fixture_link_reader::read_fixture_frame;
 use std::future::Future;
 
@@ -365,7 +371,7 @@ impl Winner {
 async fn read_winner(fixture: &impl ApprovalLinkFixture, request: &Raise) -> Result<Winner> {
     let result = fixture
         .read(Statement {
-            sql: "SELECT record_state, ending_json, ended_at, decided_operation_id, delivery_state FROM approval_requests WHERE request_id=?",
+            sql: "SELECT record_state, ending_json, ended_at, decided_operation_id, delivery_state FROM approval_lifecycle_requests WHERE request_id=?",
             args: vec![text(request.request_id().as_str())],
         })
         .await?;

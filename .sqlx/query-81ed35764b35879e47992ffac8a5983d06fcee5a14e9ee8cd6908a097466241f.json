@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO approval_requests (\n    approval_row_id,\n    workspace_id,\n    origin_kind,\n    machine_id,\n    created_at,\n    updated_at\n) VALUES (?1, ?2, ?3, NULL, ?4, ?5)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "81ed35764b35879e47992ffac8a5983d06fcee5a14e9ee8cd6908a097466241f"
+}

@@ -1,5 +1,4 @@
-//! Compile-time SQLx verification of every Switchboard bot query against Central migration `0024`
-//! plus strict corrupt-row decode & live SQLite ownership/state corruption rejection tests.
+//! Check Switchboard bot SQL against the Central schema and exercise strict stored-row decoding.
 use super::{
     decode_bot_approval_view, decode_bot_internal_session_view, decode_switchboard_bot_view,
     list_bot_approval_requests, list_bot_internal_sessions, list_switchboard_bots,
@@ -15,104 +14,12 @@ use tokio::sync::Mutex;
 use workspace_ids::{BotSessionId, SwitchboardBotId, WorkspaceId};
 use workspace_model::switchboard_bot_wire::SwitchboardBotState;
 
+#[path = "switchboard_bot_store_sql_test.rs"]
+mod query_checks;
+
 #[test]
 fn every_switchboard_bot_query_matches_central_schema() {
-    let bot_id = "019f0000-0000-7000-8000-000000000101";
-    let ws_id = "019f0000-0000-7000-8000-000000000001";
-    let session_id = "019f0000-0000-7000-8000-000000000201";
-    let approval_id = "019f0000-0000-7000-8000-000000000301";
-    let person_id = "019f0000-0000-7000-8000-000000000501";
-    let opt_text: Option<&str> = None;
-    let ts = "2026-12-03T10:00:00.000Z";
-    let limit: i64 = 51;
-
-    let _ = sqlx::query_file!(
-        "src/switchboard_bot_sql/insert_actor_identity_bot.sql",
-        bot_id,
-        ts,
-        ts
-    );
-    let _ = sqlx::query_file!(
-        "src/switchboard_bot_sql/insert_switchboard_bot.sql",
-        bot_id,
-        ws_id,
-        "Deploy Bot",
-        "pi_durable",
-        "active",
-        person_id,
-        opt_text,
-        opt_text,
-        ts,
-        ts
-    );
-    let _ = sqlx::query_file!(
-        "src/switchboard_bot_sql/select_switchboard_bot_by_id.sql",
-        bot_id
-    );
-    let _ = sqlx::query_file!(
-        "src/switchboard_bot_sql/update_switchboard_bot_revoke.sql",
-        "revoked",
-        person_id,
-        ts,
-        ts,
-        bot_id,
-        "active"
-    );
-    let _ = sqlx::query_file!(
-        "src/switchboard_bot_sql/list_switchboard_bots.sql",
-        opt_text,
-        opt_text
-    );
-    let _ = sqlx::query_file!(
-        "src/switchboard_bot_sql/insert_bot_internal_session.sql",
-        session_id,
-        bot_id,
-        ws_id,
-        "active",
-        ts,
-        opt_text,
-        ts,
-        ts
-    );
-    let _ = sqlx::query_file!(
-        "src/switchboard_bot_sql/select_bot_internal_session_by_id.sql",
-        session_id
-    );
-    let _ = sqlx::query_file!(
-        "src/switchboard_bot_sql/update_bot_internal_session_end.sql",
-        "ended",
-        ts,
-        ts,
-        session_id,
-        bot_id,
-        "active"
-    );
-    let _ = sqlx::query_file!(
-        "src/switchboard_bot_sql/list_bot_internal_sessions.sql",
-        bot_id,
-        opt_text,
-        limit
-    );
-    let _ = sqlx::query_file!(
-        "src/switchboard_bot_sql/insert_bot_approval_request.sql",
-        approval_id,
-        bot_id,
-        opt_text,
-        "switchboard_bot",
-        ws_id,
-        opt_text,
-        "Approve deploy",
-        "waiting",
-        ts,
-        ts
-    );
-    let _ = sqlx::query_file!(
-        "src/switchboard_bot_sql/list_bot_approval_requests.sql",
-        opt_text,
-        opt_text,
-        opt_text,
-        limit
-    );
+    query_checks::assert_switchboard_bot_queries_match_central_schema();
 }
 
 #[test]
@@ -243,35 +150,49 @@ fn stored_row_decoders_reject_corrupt_actor_kind_enums_and_non_null_machine_id()
     .collect();
     for (origin_kind, machine_id, state, actor_kind, bot_ws) in [
         (
-            "machine_session",
+            Some("machine_session"),
             SqlValue::Null,
             "waiting",
             "switchboard_bot",
             "019f0000-0000-7000-8000-000000000001",
         ),
         (
+            None,
+            SqlValue::Null,
+            "waiting",
             "switchboard_bot",
+            "019f0000-0000-7000-8000-000000000001",
+        ),
+        (
+            Some("future_origin"),
+            SqlValue::Null,
+            "waiting",
+            "switchboard_bot",
+            "019f0000-0000-7000-8000-000000000001",
+        ),
+        (
+            Some("switchboard_bot"),
             SqlValue::Text("019f0000-0000-7000-8000-000000000601".into()),
             "waiting",
             "switchboard_bot",
             "019f0000-0000-7000-8000-000000000001",
         ),
         (
-            "switchboard_bot",
+            Some("switchboard_bot"),
             SqlValue::Null,
             "bogus",
             "switchboard_bot",
             "019f0000-0000-7000-8000-000000000001",
         ),
         (
-            "switchboard_bot",
+            Some("switchboard_bot"),
             SqlValue::Null,
             "waiting",
             "agent_session",
             "019f0000-0000-7000-8000-000000000001",
         ),
         (
-            "switchboard_bot",
+            Some("switchboard_bot"),
             SqlValue::Null,
             "waiting",
             "switchboard_bot",
@@ -282,7 +203,7 @@ fn stored_row_decoders_reject_corrupt_actor_kind_enums_and_non_null_machine_id()
             SqlValue::Text("019f0000-0000-7000-8000-000000000301".into()),
             SqlValue::Text("019f0000-0000-7000-8000-000000000101".into()),
             SqlValue::Null,
-            SqlValue::Text(origin_kind.into()),
+            origin_kind.map_or(SqlValue::Null, |kind: &str| SqlValue::Text(kind.into())),
             SqlValue::Text("019f0000-0000-7000-8000-000000000001".into()),
             machine_id,
             SqlValue::Text("Summary".into()),
@@ -504,12 +425,19 @@ async fn live_sqlite_store_reads_fail_corrupt_on_invalid_filtered_state_and_cros
         .unwrap();
         // 3a. Approval for bot1 (home ws1) with mismatched workspace_id = ws2 -> Corrupt!
         sqlx::query(
-            "INSERT INTO switchboard_bot_approval_requests (approval_request_id, bot_id, bot_session_id, origin_kind, workspace_id, machine_id, summary, state, created_at, updated_at) VALUES (?1, ?2, NULL, 'switchboard_bot', ?3, NULL, 'Deploy', 'waiting', ?4, ?4)",
+            "INSERT INTO approval_requests (approval_row_id, workspace_id, origin_kind, machine_id, created_at, updated_at) VALUES (?1, ?2, 'switchboard_bot', NULL, ?3, ?3)",
+        )
+        .bind(appr1)
+        .bind(ws2)
+        .bind(ts)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO switchboard_bot_approval_requests (approval_request_id, bot_id, bot_session_id, summary, state) VALUES (?1, ?2, NULL, 'Deploy', 'waiting')",
         )
         .bind(appr1)
         .bind(bot1)
-        .bind(ws2)
-        .bind(ts)
         .execute(&mut *conn)
         .await
         .unwrap();
@@ -539,15 +467,18 @@ async fn live_sqlite_store_reads_fail_corrupt_on_invalid_filtered_state_and_cros
     // 3b. Approval for bot1 (ws1) pointing at foreign bot2's session sess2 -> Corrupt!
     {
         let mut conn = store.0.lock().await;
-        sqlx::query(
-            "UPDATE switchboard_bot_approval_requests SET workspace_id = ?1, bot_session_id = ?2 WHERE approval_request_id = ?3",
-        )
-        .bind(ws1)
-        .bind(sess2)
-        .bind(appr1)
-        .execute(&mut *conn)
-        .await
-        .unwrap();
+        sqlx::query("UPDATE approval_requests SET workspace_id = ?1 WHERE approval_row_id = ?2")
+            .bind(ws1)
+            .bind(appr1)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE switchboard_bot_approval_requests SET bot_session_id = ?1 WHERE approval_request_id = ?2")
+            .bind(sess2)
+            .bind(appr1)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
     }
     assert!(
         matches!(
@@ -574,4 +505,26 @@ async fn live_sqlite_store_reads_fail_corrupt_on_invalid_filtered_state_and_cros
         .unwrap();
     assert_eq!(ok.len(), 1);
     assert_eq!(ok[0].bot_session_id(), Some(&sess1_id));
+
+    // Simulate an orphaned bot subtype encountered when opening a corrupt store.
+    {
+        let mut conn = store.0.lock().await;
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM approval_requests WHERE approval_row_id = ?1")
+            .bind(appr1)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        list_bot_approval_requests(&store, Some(&bot1_id), Some(&ws1_id), None, 51).await,
+        Err(StoreFailure::Corrupt { .. })
+    ));
 }

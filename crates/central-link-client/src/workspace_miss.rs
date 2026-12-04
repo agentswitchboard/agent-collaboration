@@ -61,6 +61,26 @@ impl WorkspaceMisses {
                         .map(|deliverable_id| Exact(ItemRef::Deliverable(deliverable_id.clone()))),
                 )
                 .collect(),
+            Op::ProposeOwnerDecision { draft } => {
+                std::iter::once(Exact(ItemRef::Project(draft.project_id.clone())))
+                    .chain(
+                        draft
+                            .supersedes
+                            .iter()
+                            .cloned()
+                            .map(ItemRef::WorkLogEntry)
+                            .map(Exact),
+                    )
+                    .chain(
+                        draft
+                            .deliverable_id
+                            .iter()
+                            .cloned()
+                            .map(ItemRef::Deliverable)
+                            .map(Exact),
+                    )
+                    .collect()
+            }
             Op::UpdateInitiative { initiative_id, .. }
             | Op::SetInitiativeStatus { initiative_id, .. } => {
                 vec![Exact(ItemRef::Initiative(initiative_id.clone()))]

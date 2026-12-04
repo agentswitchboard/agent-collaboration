@@ -45,7 +45,7 @@ async fn admitted_endings_saturate_retention_at_the_last_grid_mark() {
     }
     let stored = fixture
         .inspect_rows(
-            "SELECT CAST(erase_after_ms AS TEXT) FROM approval_requests ORDER BY request_id",
+            "SELECT CAST(erase_after_ms AS TEXT) FROM approval_lifecycle_requests ORDER BY request_id",
         )
         .await;
     assert_eq!(
@@ -236,7 +236,7 @@ pub(super) async fn fixture_with_erased_marker()
     );
     assert!(
         fixture
-            .inspect_rows("SELECT request_id FROM approval_requests")
+            .inspect_rows("SELECT request_id FROM approval_lifecycle_requests")
             .await
             .is_empty()
     );

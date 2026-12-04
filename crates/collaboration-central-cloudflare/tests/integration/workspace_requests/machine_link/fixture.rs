@@ -57,13 +57,21 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub async fn new() -> Result<Self> {
-        Self::open(true, false).await
+        Self::open(true, false, false).await
     }
 
     /// The production dispatcher, with the machine allowed to use
     /// the conformance session workspace, so its sessions can register (R48).
     pub async fn with_production_dispatcher() -> Result<Self> {
-        let fixture = Self::open(false, false).await?;
+        Self::open_seeded_production(false).await
+    }
+
+    pub(super) async fn with_persistent_production_dispatcher() -> Result<Self> {
+        Self::open_seeded_production(true).await
+    }
+
+    async fn open_seeded_production(persistent: bool) -> Result<Self> {
+        let fixture = Self::open(false, false, persistent).await?;
         let seeded = fixture
             .runtime()
             .run_batch(session_workspace_batch(MACHINE_ID))
@@ -77,17 +85,26 @@ impl Fixture {
     /// The production dispatcher with an empty workspace directory, for tests
     /// that seed the machine's exact workspaces themselves.
     pub async fn with_production_dispatcher_and_empty_directory() -> Result<Self> {
-        Self::open(false, false).await
+        Self::open(false, false, false).await
     }
 
     pub(super) async fn with_private_keys_probe() -> Result<Self> {
-        Self::open(false, true).await
+        Self::open(false, true, false).await
     }
 
-    async fn open(fixture_link_calls: bool, private_keys_probe: bool) -> Result<Self> {
+    async fn open(
+        fixture_link_calls: bool,
+        private_keys_probe: bool,
+        persistent: bool,
+    ) -> Result<Self> {
         let keys = signed::SignInKeys::start().await?;
-        let (host, clock, root) =
-            open_sign_in(Some(&keys.url), fixture_link_calls, private_keys_probe).await?;
+        let (host, clock, root) = open_sign_in_runtime(
+            Some(&keys.url),
+            fixture_link_calls,
+            private_keys_probe,
+            persistent,
+        )
+        .await?;
         let client = reqwest::Client::builder().no_proxy().build()?;
         let organization = ORGANIZATION.to_owned().try_into()?;
         let provision = ProvisionOrganization {
@@ -205,6 +222,15 @@ pub(super) async fn open_sign_in(
     fixture_link_calls: bool,
     private_keys_probe: bool,
 ) -> Result<(WorkerdHost, Arc<ManualClock>, tempfile::TempDir)> {
+    open_sign_in_runtime(fixture_url, fixture_link_calls, private_keys_probe, false).await
+}
+
+async fn open_sign_in_runtime(
+    fixture_url: Option<&str>,
+    fixture_link_calls: bool,
+    private_keys_probe: bool,
+    persistent: bool,
+) -> Result<(WorkerdHost, Arc<ManualClock>, tempfile::TempDir)> {
     let root = tempfile::Builder::new()
         .prefix("c2-machine-link-")
         .tempdir()?;
@@ -232,7 +258,16 @@ pub(super) async fn open_sign_in(
     let clock = Arc::new(ManualClock::starting_at(SyncTime::from_unix_millis(
         signed::NOW_SECONDS * 1000,
     ))?);
-    let host = WorkerdHost::open_c2(clock.clone(), &plan).await?;
+    let host = if persistent {
+        let storage = tempfile::Builder::new()
+            .prefix("storage-")
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in(root.path())?;
+        let persistence = storage.keep().canonicalize()?;
+        WorkerdHost::open_persistent_c2(clock.clone(), &plan, persistence).await?
+    } else {
+        WorkerdHost::open_c2(clock.clone(), &plan).await?
+    };
     Ok((host, clock, root))
 }
 

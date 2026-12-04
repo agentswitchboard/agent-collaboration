@@ -127,7 +127,9 @@ async fn passing_the_cutoff_rolls_back_the_floor_without_erasing_the_request() {
     );
     assert_eq!(
         fixture
-            .inspect_rows("SELECT request_id FROM approval_requests WHERE delivery_state = 'owed'")
+            .inspect_rows(
+                "SELECT request_id FROM approval_lifecycle_requests WHERE delivery_state = 'owed'"
+            )
             .await,
         [raise.request_id().as_str()],
     );
@@ -165,7 +167,7 @@ async fn erasure_rolls_back_the_marker_and_all_deletions() {
     );
     let due = due_work(&fixture, "").await;
 
-    assert_due_rollback(&fixture, &due, 6).await;
+    assert_due_rollback(&fixture, &due, 7).await;
 
     assert_eq!(
         fixture
@@ -175,7 +177,13 @@ async fn erasure_rolls_back_the_marker_and_all_deletions() {
     );
     assert!(
         fixture
-            .inspect_rows("SELECT request_id FROM approval_requests")
+            .inspect_rows("SELECT request_id FROM approval_lifecycle_requests")
+            .await
+            .is_empty()
+    );
+    assert!(
+        fixture
+            .inspect_rows("SELECT approval_row_id FROM approval_requests")
             .await
             .is_empty()
     );

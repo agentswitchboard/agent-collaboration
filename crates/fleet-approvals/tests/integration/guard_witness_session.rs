@@ -114,7 +114,7 @@ async fn a_retained_standing_answer_that_no_longer_matches_the_ending_is_corrupt
     ));
     fixture
         .alter_fixture(
-            "UPDATE approval_requests
+            "UPDATE approval_lifecycle_requests
              SET ending_json = replace(ending_json, '\"answer\":1', '\"answer\":2')",
         )
         .await;

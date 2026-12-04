@@ -102,7 +102,7 @@ pub(super) async fn scoped_authority(host: &impl PersonApprovalHarness) -> Confo
     assert_count(host, "SELECT COUNT(*) FROM runtime_request_log", 0).await?;
     assert_count(
         host,
-        "SELECT COUNT(*) FROM approval_requests WHERE record_state='waiting'",
+        "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE record_state='waiting'",
         1,
     )
     .await
@@ -151,7 +151,7 @@ pub(super) async fn expired_at_applying_sample(
     );
     assert_count(
         host,
-        "SELECT COUNT(*) FROM approval_requests WHERE record_state='waiting'",
+        "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE record_state='waiting'",
         1,
     )
     .await?;
@@ -169,7 +169,9 @@ pub(super) async fn admission(
     case: AdmissionCase,
 ) -> ConformanceResult<()> {
     let request = seed(host, 10, AnswerClass::Once, InitialApproval::Waiting).await?;
-    let before = host.read("SELECT * FROM approval_requests").await?;
+    let before = host
+        .read("SELECT * FROM approval_lifecycle_requests")
+        .await?;
     match case {
         AdmissionCase::OutdatedFloor => owner.revision -= 1,
         AdmissionCase::MissingFloor => {
@@ -203,7 +205,8 @@ pub(super) async fn admission(
     assert_eq!(status, 401);
     assert!(body.is_empty());
     assert_eq!(
-        host.read("SELECT * FROM approval_requests").await?,
+        host.read("SELECT * FROM approval_lifecycle_requests")
+            .await?,
         before,
         "{request}"
     );

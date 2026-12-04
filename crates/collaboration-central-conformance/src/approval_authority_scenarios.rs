@@ -84,7 +84,7 @@ pub async fn enrollment_end_settles_approval_run(
     assert_eq!(offered.request_id(), decided.request_id());
     let stored_ending = fixture
         .read(Statement {
-            sql: "SELECT ending_json FROM approval_requests WHERE request_id=?",
+            sql: "SELECT ending_json FROM approval_lifecycle_requests WHERE request_id=?",
             args: vec![text(decided.request_id().as_str())],
         })
         .await?;
@@ -94,7 +94,7 @@ pub async fn enrollment_end_settles_approval_run(
     fixture.end_enrollment_through_login(event).await?;
     let preserved = fixture
         .read(Statement {
-            sql: "SELECT ending_json FROM approval_requests WHERE request_id=?",
+            sql: "SELECT ending_json FROM approval_lifecycle_requests WHERE request_id=?",
             args: vec![text(decided.request_id().as_str())],
         })
         .await?;
@@ -112,7 +112,7 @@ pub async fn enrollment_end_settles_approval_run(
     assert!(matches!(runs.rows.as_slice(), [row] if matches!(row.as_slice(), [SqlValue::Text(_)])));
     let ended = fixture
         .read(Statement {
-            sql: "SELECT delivery_state,ending_json FROM approval_requests WHERE request_id=?",
+            sql: "SELECT delivery_state,ending_json FROM approval_lifecycle_requests WHERE request_id=?",
             args: vec![text(request.request_id().as_str())],
         })
         .await?;
@@ -203,7 +203,7 @@ pub async fn corrupt_approval_charges_only_its_own_attempt(
     }
     fixture
         .fixture_write(Statement {
-            sql: "UPDATE approval_requests SET offer_json='{}' WHERE request_id=?",
+            sql: "UPDATE approval_lifecycle_requests SET offer_json='{}' WHERE request_id=?",
             args: vec![text(corrupt.request_id().as_str())],
         })
         .await?;
@@ -228,7 +228,7 @@ pub async fn corrupt_approval_charges_only_its_own_attempt(
         [text("waiting"), SqlValue::Null]
     );
     let failures = fixture.read(Statement {
-        sql: "SELECT r.request_id,a.failure_count FROM engine_work_attempts a JOIN approval_requests r ON r.approval_row_id=a.subject_key WHERE a.machine_kind='approval_request' ORDER BY r.request_id",
+        sql: "SELECT r.request_id,a.failure_count FROM engine_work_attempts a JOIN approval_lifecycle_requests r ON r.approval_row_id=a.subject_key WHERE a.machine_kind='approval_request' ORDER BY r.request_id",
         args: vec![],
     }).await?;
     assert_eq!(

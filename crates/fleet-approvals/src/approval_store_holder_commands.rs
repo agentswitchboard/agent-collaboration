@@ -3,7 +3,7 @@ use approval_request_protocol::{
     StopReply, StopRequest,
 };
 use fleet_runtime_ports::workspace_decode_error::corrupt;
-use workspace_ids::ApprovalRequestId;
+use workspace_ids::{ApprovalRequestId, WorkspaceId};
 
 use super::{ApprovalApplyFailure, ApprovalApplyingStore, ApprovalTransitionOutput};
 use crate::{
@@ -222,9 +222,9 @@ where
         let prior = record
             .as_ref()
             .map_or(&ApprovalState::Unraised, |saved| &saved.state);
-        let event = match command {
+        let (event, workspace) = match command {
             ApprovalHolderCommand::Raise(raise) => {
-                let (routing, admission) = if record.is_none() {
+                let (routing, admission, workspace) = if record.is_none() {
                     self.resolve_first_raise(scope, &raise, at).await?
                 } else {
                     // The reducer replays the frozen row with its original route and admission.
@@ -234,28 +234,33 @@ where
                             provider_session: ProviderSessionAvailability::SessionFree,
                             outstanding: 0,
                         },
+                        None,
                     )
                 };
-                ApprovalEvent::Raise {
-                    key,
-                    raise,
-                    routing,
-                    admission,
-                }
+                (
+                    ApprovalEvent::Raise {
+                        key,
+                        raise,
+                        routing,
+                        admission,
+                    },
+                    workspace,
+                )
             }
-            ApprovalHolderCommand::Stop(request) => ApprovalEvent::Stop { key, request },
-            ApprovalHolderCommand::DeliveryReply { request, reply } => {
+            ApprovalHolderCommand::Stop(request) => (ApprovalEvent::Stop { key, request }, None),
+            ApprovalHolderCommand::DeliveryReply { request, reply } => (
                 ApprovalEvent::DeliveryReply {
                     key,
                     request,
                     reply,
-                }
-            }
-            ApprovalHolderCommand::Reoffer { .. } => ApprovalEvent::Reoffer,
+                },
+                None,
+            ),
+            ApprovalHolderCommand::Reoffer { .. } => (ApprovalEvent::Reoffer, None),
         };
         let row_id = record.as_ref().map(|saved| &saved.row_id);
         let applied = self
-            .apply_request_event(row_id, scope, prior, event, at)
+            .apply_request_event_with_workspace(row_id, scope, prior, event, at, workspace.as_ref())
             .await?;
         let reply = match &applied.reply {
             Some(ApprovalReceipt::Raise(reply)) => ApprovalHolderReply::Raised(reply.clone()),
@@ -346,11 +351,12 @@ where
         scope: &ApprovalHolderScope,
         raise: &Raise,
         at: approval_request_protocol::CentralTime,
-    ) -> Result<(ApprovalRouting, RaiseAdmission), ApprovalApplyFailure> {
-        let (routing, provider_session) = match raise.requesting_session() {
+    ) -> Result<(ApprovalRouting, RaiseAdmission, Option<WorkspaceId>), ApprovalApplyFailure> {
+        let (routing, provider_session, workspace) = match raise.requesting_session() {
             None => (
                 ApprovalRouting::Owner,
                 ProviderSessionAvailability::SessionFree,
+                None,
             ),
             Some(session_id) => {
                 let requester = ApprovalSession {
@@ -364,13 +370,13 @@ where
                 let Some(route) = route else {
                     return Ok(unavailable_requester());
                 };
-                if !self
+                let Some(workspace) = self
                     .sessions
-                    .session_is_live(self.transaction, &requester)
+                    .live_session_workspace(self.transaction, &requester)
                     .await?
-                {
+                else {
                     return Ok(unavailable_requester());
-                }
+                };
                 if let ApprovalRouting::Delegate { admitted_parent } = &route
                     && admitted_parent.session_id == requester.session_id
                 {
@@ -378,7 +384,7 @@ where
                         ApprovalRefusal::InvalidInitialRoute,
                     ));
                 }
-                (route, ProviderSessionAvailability::Live)
+                (route, ProviderSessionAvailability::Live, Some(workspace))
             }
         };
         let outstanding = count_outstanding_approvals(self.transaction, scope, at).await?;
@@ -388,16 +394,18 @@ where
                 provider_session,
                 outstanding,
             },
+            workspace,
         ))
     }
 }
 
-fn unavailable_requester() -> (ApprovalRouting, RaiseAdmission) {
+fn unavailable_requester() -> (ApprovalRouting, RaiseAdmission, Option<WorkspaceId>) {
     (
         ApprovalRouting::Owner,
         RaiseAdmission {
             provider_session: ProviderSessionAvailability::NotAvailable,
             outstanding: 0,
         },
+        None,
     )
 }

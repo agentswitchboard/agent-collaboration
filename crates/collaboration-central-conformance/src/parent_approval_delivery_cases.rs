@@ -66,7 +66,7 @@ async fn read_state(
     id: &ApprovalRequestId,
 ) -> Result<Vec<Vec<SqlValue>>> {
     Ok(fixture.read(Statement {
-        sql: "SELECT d.first_read_at,d.updated_at,r.record_state,r.deadline_ms,(SELECT observed_ms FROM approval_applying_time) FROM approval_request_destinations d JOIN approval_requests r ON r.approval_row_id=d.approval_row_id WHERE r.request_id=? ORDER BY d.position",
+        sql: "SELECT d.first_read_at,d.updated_at,r.record_state,r.deadline_ms,(SELECT observed_ms FROM approval_applying_time) FROM approval_request_destinations d JOIN approval_lifecycle_requests r ON r.approval_row_id=d.approval_row_id WHERE r.request_id=? ORDER BY d.position",
         args: vec![SqlValue::Text(id.as_str().to_owned())],
     }).await?.rows)
 }
@@ -403,7 +403,7 @@ pub async fn hidden_approval_matches_an_absent_one_on_wire(
     let absent = super::ABSENT_REQUEST.parse::<ApprovalRequestId>()?;
     fixture
         .fixture_write(Statement {
-            sql: "UPDATE approval_requests SET offer_json='malformed' WHERE request_id=?",
+            sql: "UPDATE approval_lifecycle_requests SET offer_json='malformed' WHERE request_id=?",
             args: vec![SqlValue::Text(hidden.as_str().to_owned())],
         })
         .await?;
