@@ -33,6 +33,8 @@ use tokio::{
 };
 
 #[cfg(debug_assertions)]
+mod board_notice_sigkill;
+#[cfg(debug_assertions)]
 mod board_post_journey;
 mod custody_journey;
 #[cfg(debug_assertions)]

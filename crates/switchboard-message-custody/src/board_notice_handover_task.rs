@@ -160,8 +160,8 @@ impl HandoverRunner {
         pass: PassSlot,
     ) -> Result<RecipientTurn, HandoverError> {
         let latest = self.clock.wall_deadline(pass.end);
-        let probe = self.probe_deadline(pass.end, latest, pass.waiting);
-        let lookup = directory.query_until(&target.session_id, self.clock.as_ref(), probe);
+        let visit_deadline = self.probe_deadline(pass.end, latest, pass.waiting);
+        let lookup = directory.query_until(&target.session_id, self.clock.as_ref(), visit_deadline);
         let recipient = tokio::select! {
             biased;
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
@@ -174,13 +174,13 @@ impl HandoverRunner {
         let ready = tokio::select! {
             biased;
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
-            () = self.clock.sleep_until(probe) => return Ok(RecipientTurn::Continue),
+            () = self.clock.sleep_until(visit_deadline) => return Ok(RecipientTurn::Continue),
             ready = self.port.ready(target) => ready,
         };
         let Ok(ready) = ready else {
             return Ok(RecipientTurn::Continue);
         };
-        if self.clock.monotonic_now() >= latest || self.stop.borrow().stopped {
+        if self.clock.monotonic_now() >= visit_deadline || self.stop.borrow().stopped {
             return Ok(RecipientTurn::Continue);
         }
         let attempt = NoticeAttemptId::mint(self.clock.utc_now());
@@ -200,14 +200,14 @@ impl HandoverRunner {
             target.clone(),
             attempt,
             &rows,
-            latest,
+            visit_deadline,
             self.authority.clone(),
         )?;
         let outcome = tokio::select! {
             biased;
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
             outcome = async { ready.offer(notice).await } => outcome,
-            () = self.clock.sleep_until(latest) => {
+            () = self.clock.sleep_until(visit_deadline) => {
                 NoticeWriteOutcome::NotKnown(NoticeUncertainty::WriterOutcomeLost)
             },
         };

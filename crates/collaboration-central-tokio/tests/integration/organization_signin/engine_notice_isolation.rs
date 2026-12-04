@@ -514,3 +514,49 @@ async fn an_unrelated_drain_leaves_an_empty_damaged_window_and_its_record() {
     assert_eq!(engine.record(WINDOW, &pair.window_a).await, record);
     engine.close().await;
 }
+
+#[tokio::test]
+async fn retiming_a_missing_item_window_past_its_retry_never_erases_its_failure_history() {
+    // Regression guard: a failing window whose items are missing (`Damage::NoItems`) must still
+    // fail validation at its active Engine retry mark even if `mail_notification_windows.due_at`
+    // is pushed past that retry (e.g., by a cadence change), preserving its `engine_work_attempts`
+    // failure count and 60-day retirement clock.
+    let engine = EngineOrg::new().await;
+    let pair = two_recipients(&engine, Damage::NoItems).await;
+    first_pass(&engine, &pair).await;
+    let first_record = engine.record(WINDOW, &pair.window_a).await;
+    assert_eq!(first_record[0][..2], [text("failing"), integer(1)]);
+
+    // Simulate a cadence-valid retime (+30m aligns on the default 15-minute cadence grid so
+    // header validation passes) pushing the window's `due_at` past the active 5-minute retry mark.
+    let future_due = pair.due + minutes(30);
+    engine
+        .raw(
+            "UPDATE mail_notification_windows SET due_at=? WHERE window_id=?",
+            vec![stamp(future_due), text(&pair.window_a)],
+        )
+        .await;
+
+    // Advance to the active 5-minute retry mark (well before `future_due`).
+    engine.set(pair.due + minutes(5)).await;
+    engine.after_event().await;
+
+    let after_retry = engine
+        .rows(
+            "SELECT state,failure_count,last_failure,last_failure_detail FROM engine_work_attempts WHERE machine_kind=? AND subject_key=?",
+            vec![text(WINDOW), text(&pair.window_a)],
+        )
+        .await;
+    assert_eq!(
+        after_retry,
+        [[
+            text("failing"),
+            integer(2),
+            text("corrupt_row"),
+            text("mail_notification_window_items"),
+        ]],
+        "missing-item corruption must keep accruing failure history on the item defect instead of clearing the attempt"
+    );
+    assert_eq!(notices(&engine, &pair.a).await, 0);
+    engine.close().await;
+}

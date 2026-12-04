@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "notice_admission_test.rs"]
 mod admission;
+#[path = "board_notice_adapter_test.rs"]
+mod board_notice_adapter;
 #[cfg(debug_assertions)]
 #[path = "notice_handover_fence_test.rs"]
 mod handover_fence;

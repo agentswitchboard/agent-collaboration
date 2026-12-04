@@ -335,6 +335,8 @@ pub struct InboxStore {
     store: MachineLocalStore,
     #[cfg(all(feature = "test-support", debug_assertions))]
     held_commit: Option<crate::inbox_commit_pause::InboxCommitPause>,
+    #[cfg(all(feature = "test-support", debug_assertions))]
+    pub(super) held_board_claim_commit: Option<crate::inbox_commit_pause::InboxCommitPause>,
     // Payloads are immutable. A failed due-row decode must not leave an
     // already elapsed retention wake armed for the lifetime of this store.
     corrupt_retention_payloads: BTreeSet<MessageId>,
@@ -346,6 +348,8 @@ impl InboxStore {
             store,
             #[cfg(all(feature = "test-support", debug_assertions))]
             held_commit: None,
+            #[cfg(all(feature = "test-support", debug_assertions))]
+            held_board_claim_commit: None,
             corrupt_retention_payloads: BTreeSet::new(),
         }
     }
@@ -355,6 +359,15 @@ impl InboxStore {
     pub fn hold_next_commit(&mut self) -> crate::HeldInboxCommit {
         let (pause, control) = crate::inbox_commit_pause::InboxCommitPause::new();
         self.held_commit = Some(pause);
+        control
+    }
+
+    /// Pause the next board-notice handover claim transaction after its row updates and
+    /// immediately before commit.
+    #[cfg(all(feature = "test-support", debug_assertions))]
+    pub fn hold_next_board_claim_commit(&mut self) -> crate::HeldInboxCommit {
+        let (pause, control) = crate::inbox_commit_pause::InboxCommitPause::new();
+        self.held_board_claim_commit = Some(pause);
         control
     }
 

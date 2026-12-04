@@ -19,3 +19,7 @@ pub(crate) fn notice_due_with_cadence(
     central_engine_model::aligned_strictly_after(decision_at, cadence.seconds())
         .ok_or_else(|| corrupt("mail_notification_windows.due_at"))
 }
+
+#[cfg(test)]
+#[path = "recipient_cadence_test.rs"]
+mod tests;
