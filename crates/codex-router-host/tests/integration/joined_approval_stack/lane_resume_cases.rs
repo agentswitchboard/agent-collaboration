@@ -9,13 +9,19 @@
 //!    the blocked `Raise` via `ApprovalLinkBridge::run_generation`'s `subscribe_capacity_freed()`
 //!    watcher WITHOUT ever calling `pump_due_calls()` directly!
 
-use std::{num::NonZeroU64, sync::Arc};
+use std::{
+    num::NonZeroU64,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use approval_request_protocol::{
-    ApprovalOffer, ApprovalWindow, CancelReason, CentralTime, Label, OfferedOption,
-    OfferedOptionId, OfferedOptions, OptionEffect, OptionLifetime, ProviderStopCause, Raise,
-    RaiseReceipt, RaiseReply, RegisterRunReply, RegisterRunRequest, StopReceiptEnding, StopReply,
-    StopRequest, Title,
+    ApprovalOffer, ApprovalWindow, CancelReason, CentralTime, DeliverEndingReply,
+    DeliverEndingRequest, Label, OfferedOption, OfferedOptionId, OfferedOptions, OptionEffect,
+    OptionLifetime, ProviderStopCause, Raise, RaiseReceipt, RaiseReply, RegisterRunReply,
+    RegisterRunRequest, StopReceiptEnding, StopReply, StopRequest, Title,
 };
 use central_link_client::{
     AdmittedConnection, ClientAction, LinkClient, PendingRunRegistration, RegisteredConnection,
@@ -29,8 +35,9 @@ use central_link_protocol::{
 use router_clock::{ManualClock, RuntimeClock as _};
 use serde_json::json;
 use switchboard_approval_custody::{
-    ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ApprovalSessionRecordPort,
-    ClockApprovalIdMint,
+    ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ApprovalSessionRecordPort, CallKey,
+    ClockApprovalIdMint, LinkAttempt, LinkAttemptDisposition, RunAuthority, RunGateEvent,
+    WaitingRequestId,
 };
 use switchboard_approval_ports::{
     ApprovalCustodyPort as _, ApprovalHarnessPort, ApprovalScope, ApprovalTurnId,
@@ -47,6 +54,47 @@ use switchboard_central_link::{
 use switchboard_message_system::ApprovalLinkBridge;
 use tokio::sync::watch;
 use workspace_ids::{CentralSessionId, MachineId, RequestId, RouterRunId};
+
+struct ObservingCallbacks {
+    inner: Arc<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>>,
+    settled_count: Arc<AtomicUsize>,
+}
+
+impl ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64> for ObservingCallbacks {
+    fn begin_run_authority_callback(&self, authority: RunAuthority<WorkLinkEnrollment>) {
+        self.inner.begin_run_authority_callback(authority);
+    }
+
+    fn handle_deliver_ending_boxed(
+        &self,
+        authority: RunAuthority<WorkLinkEnrollment>,
+        link: LinkAttempt<u64>,
+        request: DeliverEndingRequest,
+        on_reply: Box<dyn FnOnce(DeliverEndingReply) + Send>,
+    ) -> Option<DeliverEndingReply> {
+        self.inner
+            .handle_deliver_ending_boxed(authority, link, request, on_reply)
+    }
+
+    fn on_attempt_settled_callback(
+        &self,
+        waiting_request: &WaitingRequestId,
+        call: CallKey<u64>,
+        disposition: LinkAttemptDisposition,
+    ) {
+        self.inner
+            .on_attempt_settled_callback(waiting_request, call, disposition);
+        self.settled_count.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn on_run_gate_event_callback(&self, event: RunGateEvent<WorkLinkEnrollment, u64>) -> bool {
+        self.inner.on_run_gate_event_callback(event)
+    }
+
+    fn pump_due_calls_callback(&self) {
+        self.inner.pump_due_calls_callback();
+    }
+}
 
 struct NoopHarness(Arc<HarnessApprovalValues>);
 
@@ -213,7 +261,12 @@ async fn joined_bridge_auto_resumes_ninth_raise_and_owed_stop_without_manual_pum
         FixedSessionRecord(central_session),
         ClockApprovalIdMint::new(clock.clone()),
     ));
-    let callbacks: Arc<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>> = custody.clone();
+    let settled_count = Arc::new(AtomicUsize::new(0));
+    let callbacks: Arc<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>> =
+        Arc::new(ObservingCallbacks {
+            inner: custody.clone(),
+            settled_count: Arc::clone(&settled_count),
+        });
     bridge.attach_callbacks(Arc::downgrade(&callbacks));
 
     let (_reg_tx, reg_rx) = watch::channel(Some(registered));
@@ -310,12 +363,19 @@ async fn joined_bridge_auto_resumes_ninth_raise_and_owed_stop_without_manual_pum
         None
     }
     .expect("expected Raise for wait 0");
-    for _ in 0..64 {
-        if central_calls.in_flight_count_for_test() == 0 {
+    for _ in 0..128 {
+        if settled_count.load(Ordering::SeqCst) >= 1
+            && central_calls.in_flight_count_for_test() == 0
+        {
             break;
         }
         tokio::task::yield_now().await;
     }
+    assert_eq!(
+        settled_count.load(Ordering::SeqCst),
+        1,
+        "wait #0 Raise settlement callback MUST finish inside custody before filling non-approval slots"
+    );
 
     // 2. Fill ALL 8 slots of CentralCallHandle with 8 NON-approval `RegisterFleetSessionRpc`
     // calls submitted directly on the lane so freeing slots NEVER triggers approval
@@ -357,9 +417,9 @@ async fn joined_bridge_auto_resumes_ninth_raise_and_owed_stop_without_manual_pum
     );
     let attempt_while_full = custody.next_call_attempt();
 
-    // 3. Submit BOTH a blocked Raise AND an owed Stop for wait #0 while all 8 slots are occupied
-    // by non-approval calls. Both hit real CallNotReached::LaneFull -> rolled back with ZERO
-    // phantom attempts!
+    // 3. Submit BOTH a blocked Raise AND an owed Stop for wait #0 while all 8 non-approval slots
+    // occupy the lane. Because `settled_count == 1` already proved wait #0's Raise settlement task
+    // completed before step 2, ZERO approval settlement tasks remain in flight!
     let (_wait9, ask9) = make_ask(9, "Wait 9 blocked by full lane");
     custody.admit_ask(ask9);
     custody.wait_ended(harness_values.wait_ended(wait0, MacWaitCause::TurnStopRequested));
@@ -389,6 +449,11 @@ async fn joined_bridge_auto_resumes_ninth_raise_and_owed_stop_without_manual_pum
         }
         tokio::task::yield_now().await;
     }
+    assert_eq!(
+        settled_count.load(Ordering::SeqCst),
+        1,
+        "ZERO approval on_attempt_settled_callback may run while freeing non-approval slots"
+    );
     assert_eq!(
         custody.next_call_attempt(),
         attempt_while_full + 2,
