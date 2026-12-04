@@ -233,6 +233,7 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
                     drop(response_guard);
                     return result;
                 }
+                crate::approval_bridge::AdmitTranslatedAskError::AlreadyWithdrawn => return Ok(()),
                 crate::approval_bridge::AdmitTranslatedAskError::Unbound {
                     responder:
                         crate::approval_bridge::PendingAgentResponder::Permission { responder, .. },

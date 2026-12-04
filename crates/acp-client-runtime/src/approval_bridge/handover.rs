@@ -101,7 +101,7 @@ pub(crate) struct WaitClaimHandle {
 }
 
 impl WaitClaimHandle {
-    fn retire_or_suppress(&self) {
+    pub(crate) fn retire_or_suppress(&self) {
         if self.is_batch {
             self.claims.suppress_batch_member(&self.sdk_id);
         } else {

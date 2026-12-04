@@ -14,7 +14,6 @@ use provider_session_machines::harness_lifecycle::SlotEvidence;
 use provider_session_machines::session_owner::DispatchAuthorization;
 use provider_session_machines::{
     SessionGeneration,
-    session_lifecycle_machine::SessionLifecycle,
     session_owner::{
         ConnectionEpoch, OwnerAddress, OwnerEvidence, OwnerIncarnation, OwnerInputEvidence,
     },
@@ -138,22 +137,26 @@ impl SessionOwnerRegistry {
         if self.approval_bindings.set(hook).is_ok()
             && let Some(installed) = self.approval_bindings.get()
         {
-            let existing: Vec<_> =
-                self.entries()
-                    .sessions
-                    .iter()
-                    .map(|(target, entry)| {
-                        let run = match entry.owner.owner.handle.snapshots().borrow().lifecycle {
-                            SessionLifecycle::Live { generation }
-                            | SessionLifecycle::Loading { generation, .. } => {
-                                Some((entry.owner.owner.address.incarnation, generation))
-                            }
-                            SessionLifecycle::Closing { .. }
-                            | SessionLifecycle::NotLoaded { .. } => None,
-                        };
-                        (target.clone(), String::from(target.session_id.clone()), run)
-                    })
-                    .collect();
+            let existing: Vec<_> = self
+                .entries()
+                .sessions
+                .iter()
+                .filter_map(|(target, entry)| {
+                    let generation = entry
+                        .owner
+                        .owner
+                        .handle
+                        .snapshots()
+                        .borrow()
+                        .lifecycle
+                        .approval_run_generation()?;
+                    Some((
+                        target.clone(),
+                        String::from(target.session_id.clone()),
+                        Some((entry.owner.owner.address.incarnation, generation)),
+                    ))
+                })
+                .collect();
             installed.bind_existing_session_runs(existing);
         }
     }
@@ -207,8 +210,7 @@ impl SessionOwnerRegistry {
             Entry::Vacant(entry) => {
                 let launch = self.launch(connection_epoch);
                 let _already_set = launch.target_slot.set(target.clone());
-                let (lane, lane_task) =
-                    self.new_lane(launch.owner.address.incarnation, target.clone());
+                let (lane, lane_task) = self.new_lane(launch.owner.address.incarnation, target);
                 let saved = SessionEntry {
                     owner: OwnerEntry::from(&launch),
                     lane,
@@ -216,9 +218,6 @@ impl SessionOwnerRegistry {
                 let session = saved.registered();
                 entry.insert(saved);
                 drop(entries);
-                if let Some(hook) = self.approval_bindings.get() {
-                    hook.bind_session(&target, String::from(target.session_id.clone()));
-                }
                 SessionRegistration {
                     session,
                     launch: Some((launch, lane_task)),
@@ -277,11 +276,8 @@ impl SessionOwnerRegistry {
         let (lane, lane_task) = self.new_lane(incarnation, target.clone());
         let saved = SessionEntry { owner, lane };
         let session = saved.registered();
-        entries.sessions.insert(target.clone(), saved);
+        entries.sessions.insert(target, saved);
         drop(entries);
-        if let Some(hook) = self.approval_bindings.get() {
-            hook.bind_session(&target, String::from(target.session_id.clone()));
-        }
         Ok((session, lane_task))
     }
 
@@ -341,9 +337,6 @@ impl SessionOwnerRegistry {
         current.owner.shutdown.cancel();
         current.owner = OwnerEntry::from(&replacement);
         drop(entries);
-        if let Some(hook) = self.approval_bindings.get() {
-            hook.bind_session(target, String::from(target.session_id.clone()));
-        }
         Ok(FailedOwnerSettlement {
             replacement,
             handover,
@@ -472,3 +465,7 @@ impl SessionEntry {
 #[cfg(test)]
 #[path = "session_owner_registry_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "session_owner_registry_approval_test.rs"]
+mod approval_tests;

@@ -322,6 +322,9 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
                         result?;
                         return Ok(Handled::Yes);
                     }
+                    crate::approval_bridge::AdmitTranslatedAskError::AlreadyWithdrawn => {
+                        return Ok(Handled::Yes);
+                    }
                     crate::approval_bridge::AdmitTranslatedAskError::Unbound {
                         responder:
                             crate::approval_bridge::PendingAgentResponder::Form { responder, .. },

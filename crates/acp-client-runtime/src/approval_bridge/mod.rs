@@ -46,3 +46,7 @@ mod cancel_race_tests;
 #[cfg(test)]
 #[path = "scope_fence_test.rs"]
 mod scope_fence_tests;
+
+#[cfg(test)]
+#[path = "withdrawn_fence_test.rs"]
+mod withdrawn_fence_tests;

@@ -182,6 +182,9 @@ pub(crate) enum AdmitTranslatedAskError {
         responder: PendingAgentResponder,
         response_guard: PermissionResponseGuard,
     },
+    /// The peer already withdrew the callback via `$/cancel_request` before custody admission.
+    /// Claim and responder have already been silently retired/suppressed without replying.
+    AlreadyWithdrawn,
     Unbound {
         responder: PendingAgentResponder,
         response_guard: PermissionResponseGuard,
@@ -229,15 +232,26 @@ impl ConnectionApprovalScope {
             turn: admitted.turn,
         };
 
-        // Hold outermost `admission_order` across live-scope fence + `harness.register_wait` +
-        // `custody.admit_ask` so turn cancel, generation retirement, session close, and connection
-        // loss can NEVER interleave with admission (and zero per-turn tombstones are needed).
+        // Hold outermost `admission_order` across live-scope fence + peer-withdrawal fence +
+        // `harness.register_wait` + `custody.admit_ask` so turn cancel, generation retirement,
+        // session close, peer withdrawal, and connection loss can NEVER interleave with admission.
         let _order = self.attachment.lock_admission();
         if !response_guard.scope_is_active() {
             return Err(Box::new(AdmitTranslatedAskError::TurnCancelled {
                 responder,
                 response_guard,
             }));
+        }
+        if request_cancellation.is_cancelled() {
+            drop(response_guard);
+            let claim = WaitClaimHandle {
+                sdk_id: admitted.sdk_id,
+                claims: admitted.callback_claims,
+                is_batch: admitted.is_batch,
+            };
+            claim.retire_or_suppress();
+            drop(responder);
+            return Err(Box::new(AdmitTranslatedAskError::AlreadyWithdrawn));
         }
         let watcher_cancel = self.attachment.harness.register_wait(
             waiting_request.clone(),
