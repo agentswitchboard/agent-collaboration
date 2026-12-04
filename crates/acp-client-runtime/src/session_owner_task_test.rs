@@ -630,3 +630,62 @@ fn failed_effect_returns_prepared_caller_to_recovery_without_publishing() {
         Err(oneshot::error::TryRecvError::Closed)
     );
 }
+
+#[tokio::test]
+async fn fenced_warm_prompt_cancelled_after_mailbox_enqueue_is_rejected_without_reaching_ports() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingPorts(Arc<AtomicUsize>);
+    impl SessionOwnerPorts for CountingPorts {
+        fn execute(
+            &mut self,
+            _: OwnerAddress,
+            _: OwnerEffect,
+            _: &OwnerCompletionPort,
+            _: &mut OwnerCallerWakes,
+        ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(OwnerTaskError::ExecutorStopped)
+        }
+    }
+
+    let (task, handle, owner) = unpublished_live_owner();
+    let SessionLifecycle::Live { generation } = task.machine.snapshot().lifecycle else {
+        panic!("prepared owner must be live");
+    };
+    let fence = CancellationToken::new();
+    let decision = handle
+        .try_submit_fenced(
+            owner,
+            SessionOwnerCommand::WarmPrompt(provider_session_machines::session_owner::OwnerInput {
+                generation,
+                operation: Uuid::now_v7(),
+                input: session_event_model::InputId::new("warm-fenced").expect("id"),
+                turn: provider_session_machines::session_turn_machine::TurnId(Uuid::now_v7()),
+            }),
+            fence.clone(),
+        )
+        .expect("enqueue fenced warm prompt");
+
+    // Cancel AFTER mailbox enqueue and BEFORE the owner task processes the queued command!
+    fence.cancel();
+
+    let effects_seen = Arc::new(AtomicUsize::new(0));
+    let ports = CountingPorts(Arc::clone(&effects_seen));
+    let shutdown = CancellationToken::new();
+    let runner_shutdown = shutdown.clone();
+    let runner = tokio::spawn(async move { task.run(ports, runner_shutdown).await });
+
+    let refusal = decision
+        .await
+        .expect("owner reply")
+        .expect_err("fenced queued warm prompt must be rejected");
+    assert!(refusal.fenced, "rejection must report fence trip");
+    assert_eq!(
+        effects_seen.load(Ordering::SeqCst),
+        0,
+        "fenced warm prompt must never reach owner ports"
+    );
+    shutdown.cancel();
+    runner.await.expect("join").expect("clean shutdown");
+}

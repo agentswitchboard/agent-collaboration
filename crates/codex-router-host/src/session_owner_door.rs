@@ -605,7 +605,7 @@ impl SessionOwnerAddress {
         content: PreparedPrompt,
         command: SessionOwnerCommand,
     ) -> Result<OwnerDeliveryHandle, OwnerDoorError> {
-        self.start_delivery_with_evidence(input, content, command, None, None)
+        self.start_delivery_with_evidence(input, content, command, None, None, None)
             .await
     }
 
@@ -616,6 +616,7 @@ impl SessionOwnerAddress {
         command: SessionOwnerCommand,
         evidence: Option<crate::session_owner_delivery_evidence::OwnerDeliveryEvidence>,
         cold_restore: Option<LoadAttempt>,
+        fence: Option<CancellationToken>,
     ) -> Result<OwnerDeliveryHandle, OwnerDoorError> {
         use provider_session_machines::session_owner::DeliveryInput;
 
@@ -680,7 +681,7 @@ impl SessionOwnerAddress {
         self.calls.insert_content(&input, content);
         let terminal = self.calls.expect_settlement(input.operation);
         let accepted = self.calls.expect_acceptance(input.operation);
-        let admission = self.admit(command).await;
+        let admission = self.admit_with_fence(command, fence).await;
         #[cfg(any(test, feature = "test-support"))]
         let (admission, ack_finished) = match self.preparation_fixture.take_delivery_ack_pause() {
             Some(pause) => pause.resolve(admission).await,
@@ -753,13 +754,34 @@ impl SessionOwnerAddress {
     }
 
     pub async fn admit(&self, command: SessionOwnerCommand) -> Result<(), OwnerDoorError> {
-        let accepted = self.owner.handle.try_submit(self.owner.address, command)?;
+        self.admit_with_fence(command, None).await
+    }
+
+    async fn admit_with_fence(
+        &self,
+        command: SessionOwnerCommand,
+        fence: Option<CancellationToken>,
+    ) -> Result<(), OwnerDoorError> {
+        let accepted = match fence {
+            Some(fence) => {
+                self.owner
+                    .handle
+                    .try_submit_fenced(self.owner.address, command, fence)?
+            }
+            None => self.owner.handle.try_submit(self.owner.address, command)?,
+        };
         accepted
             .await
             .map_err(|_| OwnerDoorError::OwnerStopped)?
-            .map_err(|refusal| OwnerDoorError::Refused {
-                rejection: refusal.rejection,
-                snapshot: Some(refusal.snapshot),
+            .map_err(|refusal| {
+                if refusal.fenced {
+                    OwnerDoorError::Unavailable
+                } else {
+                    OwnerDoorError::Refused {
+                        rejection: refusal.rejection,
+                        snapshot: Some(refusal.snapshot),
+                    }
+                }
             })
     }
 

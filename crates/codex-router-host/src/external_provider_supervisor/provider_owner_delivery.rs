@@ -64,6 +64,7 @@ impl ExternalProviderSupervisor {
             None,
             take,
             on_handoff,
+            None,
         )
         .await
     }
@@ -126,11 +127,19 @@ impl ExternalProviderSupervisor {
         &self,
         request: ProviderPromptContentsRequest,
         run: WarmRun,
+        fence: tokio_util::sync::CancellationToken,
     ) -> Result<crate::session_owner_calls::InputAcceptance, Box<super::ConversationOperationFailure>>
     {
-        self.submit_owner_delivery_request(request, DeliveryAdmission::Warm(run), None)
-            .await
-            .map_err(Box::new)
+        self.submit_owner_delivery_with_notice(
+            request,
+            DeliveryAdmission::Warm(run),
+            None,
+            None,
+            None,
+            Some(fence),
+        )
+        .await
+        .map_err(Box::new)
     }
 
     #[expect(
@@ -165,7 +174,7 @@ impl ExternalProviderSupervisor {
         evidence: Option<(&dyn AttemptEvidenceSink, ProviderDeliveryEvidence)>,
     ) -> Result<crate::session_owner_calls::InputAcceptance, super::ConversationOperationFailure>
     {
-        self.submit_owner_delivery_with_notice(request, admission, evidence, None, None)
+        self.submit_owner_delivery_with_notice(request, admission, evidence, None, None, None)
             .await
     }
 
@@ -180,6 +189,7 @@ impl ExternalProviderSupervisor {
         evidence: Option<(&dyn AttemptEvidenceSink, ProviderDeliveryEvidence)>,
         notice: Option<NoticeWriterTake>,
         on_handoff: Option<&(dyn Fn() + Send + Sync)>,
+        warm_fence: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<crate::session_owner_calls::InputAcceptance, super::ConversationOperationFailure>
     {
         use crate::session_owner_calls::InputAcceptance;
@@ -248,7 +258,11 @@ impl ExternalProviderSupervisor {
             return Ok(InputAcceptance::QueuePlanChanged);
         }
         if let DeliveryAdmission::Warm(run) = admission
-            && (snapshot.owner != run.owner || generation != run.generation)
+            && (snapshot.owner != run.owner
+                || generation != run.generation
+                || warm_fence
+                    .as_ref()
+                    .is_some_and(tokio_util::sync::CancellationToken::is_cancelled))
         {
             return Ok(InputAcceptance::Unsent { reason: None });
         }
@@ -437,18 +451,23 @@ impl ExternalProviderSupervisor {
                     ),
                     snapshot: None,
                 })
-            } else if can_queue
-                && owner
-                    .defer_queued_admission(switchboard_session_store::ProviderOperationAdmission {
-                        operation_id: operation.clone(),
-                        operation_kind: ProviderOperationKind::ConversationPrompt,
-                        binding:
-                            collaboration_protocol::ConversationBindingIdentity::ExternalProvider {
-                                binding: binding.clone(),
+            } else if warm_fence
+                .as_ref()
+                .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+                || (can_queue
+                    && owner
+                        .defer_queued_admission(
+                            switchboard_session_store::ProviderOperationAdmission {
+                                operation_id: operation.clone(),
+                                operation_kind: ProviderOperationKind::ConversationPrompt,
+                                binding:
+                                    collaboration_protocol::ConversationBindingIdentity::ExternalProvider {
+                                        binding: binding.clone(),
+                                    },
+                                admitted_at_ms: backend.inner.now_ms(),
                             },
-                        admitted_at_ms: backend.inner.now_ms(),
-                    })
-                    .is_err()
+                        )
+                        .is_err())
             {
                 Err(crate::session_owner_door::OwnerDoorError::Unavailable)
             } else {
@@ -468,7 +487,14 @@ impl ExternalProviderSupervisor {
                     },
                 );
                 owner
-                    .start_delivery_with_evidence(input, content, command, writer, cold_restore)
+                    .start_delivery_with_evidence(
+                        input,
+                        content,
+                        command,
+                        writer,
+                        cold_restore,
+                        warm_fence,
+                    )
                     .await
             };
             match receipt {

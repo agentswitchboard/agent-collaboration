@@ -16,14 +16,13 @@ use collaboration_protocol::{
     ConversationOperationQueueState, MessageDelivery, NonEmptyText, ProviderOperationStage,
     ProviderPromptStopReason,
 };
+#[cfg(test)]
+use provider_session_machines::SessionGeneration;
 use provider_session_machines::harness_lifecycle::TransportRun;
 use provider_session_machines::{
-    SessionGeneration,
     session_lifecycle_answers::state_answer,
     session_lifecycle_machine::SessionLifecycle,
-    session_owner::{
-        OwnerAddress, OwnerInput, PromptAdmission, RemoteEffect, RevokeReason, SessionOwnerReply,
-    },
+    session_owner::{OwnerInput, PromptAdmission, RemoteEffect, RevokeReason, SessionOwnerReply},
     session_refusal_answers::settings_hold_answer,
     session_setting_machine::UnresolvedCause,
     session_turn_machine::{SessionTurn, TurnId},
@@ -48,11 +47,7 @@ impl SessionQueuePlan {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct WarmRun {
-    pub(crate) owner: OwnerAddress,
-    pub(crate) generation: SessionGeneration,
-}
+pub(crate) use collaboration_runtime::provider_cache_warm::WarmRun;
 
 impl ExternalProviderSupervisor {
     pub(super) fn owner_prompt(

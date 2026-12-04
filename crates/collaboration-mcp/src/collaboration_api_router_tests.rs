@@ -336,3 +336,62 @@ fn schema_required_object(schema: &Value, definitions: &Value) -> Value {
         _ => Value::Null,
     }
 }
+
+#[tokio::test]
+async fn keep_warm_tools_require_owner_only_unix_socket_and_reject_tcp() {
+    let directory = private_directory();
+    let config = api_config(test_identity().build(), directory.path());
+    let tcp = ServedApi::tcp(&config).await;
+    let unix = ServedApi::unix(&config, &directory.path().join("api.sock"));
+    let session_id = "019f0000-0000-7000-8000-000000000001";
+    let calls = [
+        (
+            "keep_warm_set",
+            json!({
+                "callerSessionId": "fixture-caller",
+                "scope": {"kind": "org"},
+                "harness": "claude",
+                "policy": {"kind": "disabled"}
+            }),
+        ),
+        (
+            "keep_warm_clear",
+            json!({
+                "callerSessionId": "fixture-caller",
+                "scope": {"kind": "org"},
+                "harness": "claude"
+            }),
+        ),
+        (
+            "keep_warm_list",
+            json!({"callerSessionId": "fixture-caller"}),
+        ),
+        (
+            "keep_warm_effective",
+            json!({
+                "callerSessionId": "fixture-caller",
+                "sessionId": session_id
+            }),
+        ),
+    ];
+
+    for (tool, arguments) in calls {
+        let tcp_reply = tcp.call_tool(tool, arguments.clone()).await;
+        assert_eq!(tcp_reply.is_error, Some(true), "{tool} must fail on TCP");
+        assert_eq!(
+            structured(&tcp_reply),
+            json!({"kind": "refused", "value": {"kind": "ownerSocketRequired"}}),
+            "{tool} must refuse TCP callers with ownerSocketRequired"
+        );
+
+        let unix_reply = unix.call_tool(tool, arguments).await;
+        assert_ne!(
+            structured(&unix_reply)["value"]["kind"],
+            json!("ownerSocketRequired"),
+            "{tool} on owner-only Unix socket must pass the owner-socket gate"
+        );
+    }
+
+    tcp.stop().await;
+    unix.stop().await;
+}
