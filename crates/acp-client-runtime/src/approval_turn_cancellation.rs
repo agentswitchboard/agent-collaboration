@@ -195,7 +195,7 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
         );
     }
 
-    pub fn apply_membership(
+    pub(crate) fn apply_membership(
         &self,
         session: &str,
         incarnation: provider_session_machines::session_owner::OwnerIncarnation,
@@ -225,6 +225,16 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
             }
             TurnMembership::Provisional { .. } | TurnMembership::ObservedEligible { .. } => {}
         }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn apply_membership_for_test(
+        &self,
+        session: &str,
+        incarnation: provider_session_machines::session_owner::OwnerIncarnation,
+        change: TurnMembership,
+    ) {
+        self.apply_membership(session, incarnation, change);
     }
 
     pub(crate) fn retire_run(&self, session: &str, run: TransportRun) {

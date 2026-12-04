@@ -174,8 +174,9 @@ async fn form_stays_bound_to_admitted_turn_and_session_close_and_connection_loss
     let form_wait = waits[0].clone();
 
     // 1. Ordinary turn completion (TurnMembership::End + dropping lease_1) MUST NOT fabricate
-    // TurnStopRequested! The form keeps its original turn_1 scope and is never moved to turn_2.
-    client.owner_approval_bindings().apply_membership(
+    // TurnStopRequested! Keep form_wait LIVE across turn_2 install + cancel to prove it stays
+    // bound to turn_1 and is never moved onto turn_2.
+    client.owner_approval_bindings().apply_membership_for_test(
         SESSION,
         run.incarnation,
         TurnMembership::End {
@@ -197,21 +198,9 @@ async fn form_stays_bound_to_admitted_turn_and_session_close_and_connection_loss
         "ordinary turn completion must NOT project TurnStopRequested"
     );
 
-    // Pre-submit revoke/release blocks subsequent submit_started_reply with SlotGoneBeforeSubmission
-    // and writes ZERO frame to the peer.
-    harness.revoke_wait_binding(custody_values.revoke_wait_binding(form_wait.clone()));
-    let _ =
-        harness.release_unstarted_wait(custody_values.release_unstarted_wait(form_wait.clone()));
-    let blocked = harness.submit_started_reply(custody_values.started_reply_submission(
-        form_wait,
-        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
-    ));
-    assert_eq!(
-        blocked.kind(),
-        ReplySubmissionKind::SlotGoneBeforeSubmission
-    );
-
-    // 2. Explicit turn cancellation (begin_cancel) DOES emit TurnStopRequested.
+    // 2. Install turn_2 while form_wait from turn_1 is STILL LIVE, admit cancelled_wait on turn_2,
+    // and cancel turn_2 via explicit begin_cancel: TurnStopRequested MUST fire ONLY for
+    // cancelled_wait (NOT for live form_wait from turn_1!).
     let turn_2 = deterministic_turn_id(2);
     client.owner_wire().apply_membership(
         run.incarnation,
@@ -257,6 +246,29 @@ async fn form_stays_bound_to_admitted_turn_and_session_close_and_connection_loss
         .wait_ended_event(MacWaitCause::TurnStopRequested)
         .await;
     assert_eq!(stopped, cancelled_wait);
+    assert!(
+        !custody
+            .ended
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|(id, _)| id == &form_wait),
+        "cancelling turn_2 must NOT end live form_wait admitted on turn_1"
+    );
+
+    // Pre-submit revoke/release on still-live form_wait blocks subsequent submit_started_reply
+    // with SlotGoneBeforeSubmission and writes ZERO frame to the peer.
+    harness.revoke_wait_binding(custody_values.revoke_wait_binding(form_wait.clone()));
+    let _ =
+        harness.release_unstarted_wait(custody_values.release_unstarted_wait(form_wait.clone()));
+    let blocked = harness.submit_started_reply(custody_values.started_reply_submission(
+        form_wait,
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+    ));
+    assert_eq!(
+        blocked.kind(),
+        ReplySubmissionKind::SlotGoneBeforeSubmission
+    );
 
     // Post-submit: once submit_started_reply hands the reply to the real SDK, a second submit
     // cannot undo or double-write (returns SlotGoneBeforeSubmission; peer observes one reply).
@@ -331,7 +343,7 @@ async fn form_stays_bound_to_admitted_turn_and_session_close_and_connection_loss
     let waits = custody.wait_admitted(4).await;
     let drop_wait = waits[3].clone();
 
-    client.owner_approval_bindings().apply_membership(
+    client.owner_approval_bindings().apply_membership_for_test(
         SESSION,
         run.incarnation,
         TurnMembership::Retire(run.generation),

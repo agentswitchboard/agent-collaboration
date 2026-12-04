@@ -168,15 +168,15 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
     }) else {
         return;
     };
-    let Some(current_wait) = state.waits.get(waiting_request).and_then(|entry| {
-        if entry.raise_retry_blocked_on.as_ref() == Some(&link) {
-            return None;
-        }
-        Some(entry.wait.clone())
+    let Some((current_wait, raise_retry_blocked)) = state.waits.get(waiting_request).map(|entry| {
+        (
+            entry.wait.clone(),
+            entry.raise_retry_blocked_on.as_ref() == Some(&link),
+        )
     }) else {
         return;
     };
-    let call = state.next_call_key(link);
+    let call = state.peek_call_key(link);
     let Some(gate) = state.run.as_ref().map(|active| &active.gate) else {
         return;
     };
@@ -187,13 +187,16 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
     ) else {
         return;
     };
-    if let Some(entry) = state.waits.get_mut(waiting_request) {
-        entry.wait = next;
-    }
-    let Some(gate) = state.run.as_ref().map(|active| &active.gate) else {
+    // Only block a same-link Raise retry; an owed Stop MUST still publish immediately on the live link.
+    if raise_retry_blocked
+        && effects
+            .iter()
+            .any(|effect| matches!(effect, WaitEffect::Raise { .. }))
+    {
         return;
-    };
+    }
     let mut emitted_raise_call = None;
+    let mut emitted_stop = false;
     for effect in effects {
         if !may_enqueue(gate, &effect) {
             continue;
@@ -216,12 +219,15 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
                 call,
                 authority,
                 request,
-            } => commands.push(PendingWireCommand::Stop {
-                waiting_request: waiting_request.clone(),
-                authority,
-                call,
-                request: Box::new(request),
-            }),
+            } => {
+                emitted_stop = true;
+                commands.push(PendingWireCommand::Stop {
+                    waiting_request: waiting_request.clone(),
+                    authority,
+                    call,
+                    request: Box::new(request),
+                });
+            }
             WaitEffect::EndingReply { .. }
             | WaitEffect::EndingConflict { .. }
             | WaitEffect::StopReconciled(_)
@@ -232,10 +238,18 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
             | WaitEffect::WriterResolved { .. } => {}
         }
     }
-    if let Some(raise_call) = emitted_raise_call
-        && let Some(entry) = state.waits.get_mut(waiting_request)
-    {
-        entry.last_raise_call = Some(raise_call);
+    let emitted_wire_call = emitted_raise_call.is_some() || emitted_stop;
+    if let Some(entry) = state.waits.get_mut(waiting_request) {
+        entry.wait = next;
+        if let Some(raise_call) = emitted_raise_call {
+            entry.last_raise_call = Some(raise_call);
+        }
+        if emitted_stop {
+            entry.raise_retry_blocked_on = None;
+        }
+    }
+    if emitted_wire_call {
+        state.advance_call_attempt();
     }
 }
 

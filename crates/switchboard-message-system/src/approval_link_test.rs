@@ -1,10 +1,17 @@
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use central_link_protocol::approval_rpc::ApprovalHolderTarget;
 use router_clock::ManualClock;
 use switchboard_approval_custody::{
-    ApprovalCustodyLinkCallbacks, CallKey, DeliverEndingReply, DeliverEndingRequest, DialAttempt,
-    LinkAttempt, LinkAttemptDisposition, RouterRunId, RunAuthority, RunGateEvent, WaitingRequestId,
+    ApprovalCustodyLinkCallbacks, ApprovalLinkPort, CallAttempt, CallKey, DeliverEndingReply,
+    DeliverEndingRequest, DialAttempt, LinkAttempt, LinkAttemptDisposition, RouterRunId,
+    RunAuthority, RunGateEvent, WaitingRequestId,
 };
 use switchboard_central_link::lease_source::WorkLinkEnrollment;
 
@@ -136,4 +143,87 @@ fn weak_callback_breaks_custody_and_bridge_reference_cycle_on_drop() {
         "ApprovalLinkBridge must not retain ApprovalCustodyService in an Arc cycle"
     );
     drop(bridge);
+}
+
+struct ReenteringEndGenerationCallbacks {
+    bridge: ApprovalLinkBridge,
+    observed_ended: AtomicBool,
+    reentered_bridge: AtomicBool,
+}
+
+impl ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64> for ReenteringEndGenerationCallbacks {
+    fn begin_run_authority_callback(&self, _authority: RunAuthority<WorkLinkEnrollment>) {}
+
+    fn handle_deliver_ending_boxed(
+        &self,
+        _authority: RunAuthority<WorkLinkEnrollment>,
+        _link: LinkAttempt<u64>,
+        _request: DeliverEndingRequest,
+        _on_reply: Box<dyn FnOnce(DeliverEndingReply) + Send>,
+    ) -> Option<DeliverEndingReply> {
+        None
+    }
+
+    fn on_attempt_settled_callback(
+        &self,
+        _waiting_request: &WaitingRequestId,
+        _call: CallKey<u64>,
+        _disposition: LinkAttemptDisposition,
+    ) {
+    }
+
+    fn on_run_gate_event_callback(&self, event: RunGateEvent<WorkLinkEnrollment, u64>) -> bool {
+        if let RunGateEvent::AuthenticatedEnrollmentEnded { enrollment } = event {
+            self.observed_ended.store(true, Ordering::SeqCst);
+            let authority = RunAuthority {
+                enrollment,
+                router_run: sample_run(),
+            };
+            let call = CallKey {
+                link: LinkAttempt {
+                    connection: 1,
+                    dial: DialAttempt::new(1),
+                },
+                attempt: CallAttempt::new(1),
+            };
+            // Re-acquiring `bridge.state` synchronously from inside the callback deadlocks if
+            // `end_generation` held its `MutexGuard` across the custody callback.
+            assert!(
+                self.bridge
+                    .lookup_live_and_callbacks(&authority, &call)
+                    .is_none()
+            );
+            assert!(self.bridge.current_router_run().is_none());
+            self.bridge.retire_connection(call.link);
+            self.reentered_bridge.store(true, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn pump_due_calls_callback(&self) {}
+}
+
+#[test]
+fn end_generation_drops_bridge_lock_before_invoking_custody_callback() {
+    let clock = Arc::new(ManualClock::new(
+        "2026-12-03T12:00:00Z".parse().expect("utc"),
+    ));
+    let bridge = ApprovalLinkBridge::new(clock);
+    let holder = Arc::new(ReenteringEndGenerationCallbacks {
+        bridge: bridge.clone(),
+        observed_ended: AtomicBool::new(false),
+        reentered_bridge: AtomicBool::new(false),
+    });
+    let callbacks: Arc<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>> = holder.clone();
+    bridge.attach_callbacks(Arc::downgrade(&callbacks));
+
+    let mut active = None;
+    let mut last_enrollment = Some(sample_enrollment());
+    bridge.end_generation(&mut active, &mut last_enrollment, None);
+
+    assert!(last_enrollment.is_none());
+    assert!(holder.observed_ended.load(Ordering::SeqCst));
+    assert!(holder.reentered_bridge.load(Ordering::SeqCst));
 }

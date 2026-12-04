@@ -295,9 +295,22 @@ async fn multi_endpoint_duplicate_session_id_and_replaced_holder_outstanding_wai
     let central = stack.central;
     let clock = stack.clock;
     let signin = stack.signin;
+    // Close Holder 1's Central link FIRST (fencing waits locally with zero Stops sent) before
+    // tearing down local ACP clients, so old_wait_id stays Waiting on Central until Holder 2 registers.
+    assert_eq!(stack.mac.system.close().await, CloseReport::Closed);
     client_b.shutdown().await;
     stack.client.shutdown().await;
-    assert_eq!(stack.mac.system.close().await, CloseReport::Closed);
+
+    let before_view = match person.read_approval(old_wait_id.clone()).await.unwrap() {
+        ApprovalReadReply::Request { view } => Some(view),
+        ApprovalReadReply::NotVisible {} => None,
+    }
+    .expect("old_wait_id must remain readable before Holder 2 registers");
+    let before_wire = serde_json::to_value(&before_view).unwrap();
+    assert_eq!(
+        before_wire["state"]["kind"], "waiting",
+        "old_wait_id must still be Waiting at Central before Holder 2 registers: {before_wire}"
+    );
 
     // Holder 2 starts via shipped compose_approval_core with a fresh RouterRunId and empty state.
     let core_2 = compose_approval_core(clock.clone(), ApprovalSessionRecord::default());

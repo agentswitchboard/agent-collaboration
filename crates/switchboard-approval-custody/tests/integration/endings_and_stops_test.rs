@@ -420,3 +420,58 @@ fn provider_withdrew_agent_connection_lost_and_capability_withdrawn_behave_disti
     );
     assert!(rig.harness.releases.lock().expect("lock").contains(&w_cap));
 }
+
+#[test]
+fn local_stop_while_raise_in_flight_publishes_stop_immediately_when_raise_answer_is_lost() {
+    let rig = TestRig::new(13);
+    let link = rig.make_ready(1);
+
+    let (waiting_request, ask) = rig.make_ask(rig.binding.clone(), "Stop after lost Raise");
+    rig.service.admit_ask(ask);
+    assert_eq!(rig.link.raises().len(), 1);
+    let raise_call = rig.link.raises()[0].call.clone();
+    assert_eq!(raise_call.link, link);
+
+    // LocalStop arrives while the initial Raise is still in flight on the ready link.
+    // WaitingRequest holds Stop until the in-flight Raise settles.
+    rig.service.wait_ended(
+        rig.harness_values
+            .wait_ended(waiting_request.clone(), MacWaitCause::TurnStopRequested),
+    );
+    assert!(
+        rig.link.stops().is_empty(),
+        "Stop must wait for the in-flight Raise to settle before publishing"
+    );
+
+    // The in-flight Raise settles with AnswerLost on the SAME still-ready link.
+    // Custody blocks same-link Raise retries, but MUST NOT block the newly owed Stop!
+    rig.service.on_attempt_settled(
+        &waiting_request,
+        raise_call.clone(),
+        LinkAttemptDisposition::AnswerLost,
+    );
+
+    assert_eq!(
+        rig.link.raises().len(),
+        1,
+        "lost Raise must NOT be retried on the same link"
+    );
+    let stops = rig.link.stops();
+    assert_eq!(
+        stops.len(),
+        1,
+        "owed Stop must publish immediately on the still-ready link after Raise AnswerLost"
+    );
+    assert_eq!(stops[0].call.link, link);
+    assert_ne!(
+        stops[0].call.attempt, raise_call.attempt,
+        "Stop must carry a fresh CallAttempt number"
+    );
+    assert!(matches!(
+        stops[0].request,
+        StopRequest::Provider {
+            cause: ProviderStopCause::TurnStopped,
+            ..
+        }
+    ));
+}

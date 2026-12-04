@@ -118,6 +118,7 @@ impl ApprovalLinkBridge {
     }
 
     /// Returns the currently registered Router run ID when the DEL-13 approval link is live.
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn current_router_run(&self) -> Option<RouterRunId> {
         self.lock()
@@ -391,23 +392,30 @@ impl ApprovalLinkBridge {
         last_enrollment: &mut Option<WorkLinkEnrollment>,
         schedule_feeder: Option<&MacCallFeeder>,
     ) {
-        if let Some((prev_id, _, prev_physical)) = active.take() {
-            if let Some(feeder) = schedule_feeder {
-                feeder.close_connection(&prev_physical);
-            }
-            let mut state = self.lock();
-            if state
-                .current
-                .as_ref()
-                .is_some_and(|live| live.conn_id == prev_id)
-            {
-                state.current = None;
-            }
-            state.known_connections.clear();
-        }
-        if let Some(enrollment) = last_enrollment.take()
-            && let Some(callbacks) = Self::upgrade_callbacks(&self.lock())
+        let prev = active.take();
+        if let Some((_, _, ref prev_physical)) = prev
+            && let Some(feeder) = schedule_feeder
         {
+            feeder.close_connection(prev_physical);
+        }
+        let ended_enrollment = last_enrollment.take();
+        let callbacks = {
+            let mut state = self.lock();
+            if let Some((prev_id, _, _)) = prev {
+                if state
+                    .current
+                    .as_ref()
+                    .is_some_and(|live| live.conn_id == prev_id)
+                {
+                    state.current = None;
+                }
+                state.known_connections.clear();
+            }
+            ended_enrollment
+                .as_ref()
+                .and_then(|_| Self::upgrade_callbacks(&state))
+        };
+        if let (Some(enrollment), Some(callbacks)) = (ended_enrollment, callbacks) {
             callbacks.on_run_gate_event_callback(RunGateEvent::AuthenticatedEnrollmentEnded {
                 enrollment,
             });

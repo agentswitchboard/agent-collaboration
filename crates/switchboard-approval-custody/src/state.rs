@@ -125,10 +125,15 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
         }
     }
 
-    pub(crate) fn next_call_key(&mut self, link: LinkAttempt<Connection>) -> CallKey<Connection> {
-        let attempt = CallAttempt::new(self.next_call_attempt);
+    pub(crate) fn peek_call_key(&self, link: LinkAttempt<Connection>) -> CallKey<Connection> {
+        CallKey {
+            link,
+            attempt: CallAttempt::new(self.next_call_attempt),
+        }
+    }
+
+    pub(crate) fn advance_call_attempt(&mut self) {
         self.next_call_attempt = self.next_call_attempt.saturating_add(1);
-        CallKey { link, attempt }
     }
 
     pub(crate) fn outstanding_count(&self) -> usize {
