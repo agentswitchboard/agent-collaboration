@@ -53,9 +53,8 @@ use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use super::CentralKeepWarmPolicyResolver;
-use crate::{
-    external_provider_supervisor::WarmRun,
-    provider_cache_warm::{ProviderCacheWarm, WarmPolicyResolver, WarmPromptSubmitter},
+use crate::provider_cache_warm::{
+    ProviderCacheWarm, WarmPolicyResolver, WarmPromptSubmitter, WarmRun,
 };
 use collaboration_runtime::provider_cache_warm::{
     WarmHarness, WarmPolicyResolveFuture, WarmPromptFuture, WarmPromptRefused,

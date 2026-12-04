@@ -34,8 +34,6 @@ pub(crate) use provider_owner_delivery::ExactTurnSteer;
 mod provider_owner_operations;
 mod provider_owner_prompt;
 pub(crate) use provider_owner_prompt::SessionQueuePlan;
-#[cfg(test)]
-pub(crate) use provider_owner_prompt::WarmRun;
 mod provider_prompt_contents;
 pub use provider_prompt_contents::{PromptBusyPolicy, ProviderPromptContentsRequest};
 mod central_registration_composition;
