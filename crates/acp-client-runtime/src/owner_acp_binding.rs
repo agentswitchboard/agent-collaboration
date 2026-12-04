@@ -1,9 +1,8 @@
 //! The ACP implementation of one session owner's harness work calls.
 
 use crate::{
-    AcpRequestPayloads, OwnerApprovalBindings,
-    approval_turn_cancellation::OwnerCancelDrainExecutor, owner_wire::OwnerAcpWire,
-    provider_prompt_content::acp_blocks_from_prompt_content,
+    AcpRequestPayloads, OwnerApprovalBindings, approval_cancel_drain::OwnerCancelDrainExecutor,
+    owner_wire::OwnerAcpWire, provider_prompt_content::acp_blocks_from_prompt_content,
 };
 use std::sync::{Arc, OnceLock};
 use switchboard_harness_contracts::{

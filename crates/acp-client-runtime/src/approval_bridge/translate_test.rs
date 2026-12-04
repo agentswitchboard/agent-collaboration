@@ -1,0 +1,390 @@
+//! V11 row 7: field-by-field offer translation and byte-for-byte reply writeback tests.
+
+use agent_client_protocol::schema::v1::{
+    Content, ContentBlock, CreateElicitationRequest, PermissionOption, PermissionOptionId,
+    PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest, SessionId,
+    TextContent, ToolCallContent, ToolCallId, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+};
+use approval_request_protocol::{
+    DecidedBy, HolderEnding, OfferedOptionId, OptionEffect, OptionLifetime, ProviderCancellation,
+    QuestionAnswer, QuestionAnswerValue, QuestionField, QuestionFieldAnswer, QuestionFieldId,
+};
+use serde_json::json;
+use switchboard_approval_ports::{
+    LocalApprovalRefusal, ProviderAskEnding, ProviderAskOffer, ReplyKind, UncarriableAsk,
+    UncarriableShape,
+};
+
+use super::{
+    CursorAskQuestionWire, ReplyTranslationFault, encode_cursor_question_reply, encode_form_reply,
+    encode_permission_reply, translate_cursor_question_request, translate_form_request,
+    translate_permission_request,
+};
+
+fn test_decider() -> DecidedBy {
+    DecidedBy::Person {
+        person_id: "01900000-0000-7000-8000-000000000099"
+            .parse()
+            .expect("person id"),
+    }
+}
+
+#[test]
+fn permission_translation_preserves_order_and_marks_always_options_unverified() {
+    let tool_call = ToolCallUpdate::new(
+        ToolCallId::new("tc-1"),
+        ToolCallUpdateFields::new()
+            .name("Bash")
+            .title("Run ls")
+            .kind(ToolKind::Execute)
+            .raw_input(json!({"command": "ls -la /tmp"}))
+            .content(vec![ToolCallContent::Content(Content::new(
+                ContentBlock::Text(TextContent::new("List directory")),
+            ))]),
+    );
+    let request = RequestPermissionRequest::new(
+        SessionId::new("sess-1"),
+        tool_call,
+        vec![
+            PermissionOption::new(
+                "allow_once_id",
+                "Allow once",
+                PermissionOptionKind::AllowOnce,
+            ),
+            PermissionOption::new(
+                "allow_always_id",
+                "Always allow",
+                PermissionOptionKind::AllowAlways,
+            ),
+            PermissionOption::new(
+                "reject_once_id",
+                "Reject once",
+                PermissionOptionKind::RejectOnce,
+            ),
+            PermissionOption::new(
+                "reject_always_id",
+                "Always reject",
+                PermissionOptionKind::RejectAlways,
+            ),
+        ],
+    );
+
+    let (offer, table) = translate_permission_request(&request).expect("translatable");
+    let ProviderAskOffer::ProviderApproval { offer } = offer else {
+        panic!("expected ProviderApproval");
+    };
+    assert_eq!(offer.title.as_str(), "Run ls");
+    assert!(
+        offer
+            .description
+            .as_ref()
+            .expect("description")
+            .as_str()
+            .contains("ls -la /tmp")
+    );
+    let opts = offer.options.as_slice();
+    assert_eq!(opts.len(), 4);
+    assert_eq!(opts[0].id.get(), 1);
+    assert_eq!(opts[0].effect, OptionEffect::Allow);
+    assert_eq!(opts[0].lasts, OptionLifetime::ThisRequest {});
+    assert_eq!(opts[1].id.get(), 2);
+    assert_eq!(opts[1].effect, OptionEffect::Allow);
+    assert_eq!(opts[1].lasts, OptionLifetime::NotVerified {});
+    assert_eq!(opts[2].id.get(), 3);
+    assert_eq!(opts[2].effect, OptionEffect::Decline);
+    assert_eq!(opts[2].lasts, OptionLifetime::ThisRequest {});
+    assert_eq!(opts[3].id.get(), 4);
+    assert_eq!(opts[3].effect, OptionEffect::Decline);
+    assert_eq!(opts[3].lasts, OptionLifetime::NotVerified {});
+
+    // Decision maps ordinal 2 back to exact agent PermissionOptionId("allow_always_id").
+    let selected = encode_permission_reply(
+        &table,
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval {
+            ending: HolderEnding::Decided {
+                answer: OfferedOptionId::new(2).expect("ordinal"),
+                by: test_decider(),
+            },
+        }),
+    )
+    .expect("selected");
+    assert_eq!(
+        selected.outcome,
+        RequestPermissionOutcome::Selected(
+            agent_client_protocol::schema::v1::SelectedPermissionOutcome::new(
+                PermissionOptionId::new("allow_always_id")
+            )
+        )
+    );
+
+    // Central timeout / cancel / local refusal map to Cancelled.
+    for reply in [
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval {
+            ending: HolderEnding::TimedOut {},
+        }),
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval {
+            ending: HolderEnding::Cancelled {
+                reason: ProviderCancellation::RequesterGone {},
+            },
+        }),
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+    ] {
+        let resp = encode_permission_reply(&table, reply).expect("cancelled");
+        assert_eq!(resp.outcome, RequestPermissionOutcome::Cancelled);
+    }
+
+    // Unknown ordinal is a hard fault, never a fallback.
+    let fault = encode_permission_reply(
+        &table,
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval {
+            ending: HolderEnding::Decided {
+                answer: OfferedOptionId::new(9).expect("ordinal"),
+                by: test_decider(),
+            },
+        }),
+    )
+    .expect_err("unknown ordinal must fault");
+    assert_eq!(fault, ReplyTranslationFault::UnknownOptionOrdinal);
+}
+
+#[test]
+fn cursor_question_translation_and_reply_roundtrip_strictly_in_order() {
+    let wire: CursorAskQuestionWire = serde_json::from_value(json!({
+        "toolCallId": "tool-q1",
+        "title": "Pick deployment",
+        "questions": [
+            {
+                "id": "env",
+                "prompt": "Target environment?",
+                "options": [
+                    {"id": "dev", "label": "Dev"},
+                    {"id": "staging", "label": "Staging"}
+                ],
+                "allowMultiple": false
+            },
+            {
+                "id": "regions",
+                "prompt": "Regions?",
+                "options": [
+                    {"id": "us", "label": "US"},
+                    {"id": "eu", "label": "EU"}
+                ],
+                "allowMultiple": true
+            }
+        ]
+    }))
+    .expect("wire");
+
+    let (offer, table) = translate_cursor_question_request(&wire).expect("translatable");
+    let ProviderAskOffer::ProviderQuestion { offer } = offer else {
+        panic!("expected ProviderQuestion");
+    };
+    assert_eq!(offer.prompt.as_str(), "Pick deployment");
+    assert_eq!(offer.fields.as_slice().len(), 2);
+    assert!(matches!(
+        offer.fields.as_slice()[0],
+        QuestionField::SingleChoice { required: true, .. }
+    ));
+    assert!(matches!(
+        offer.fields.as_slice()[1],
+        QuestionField::MultiChoice { required: true, .. }
+    ));
+
+    // Answers supplied out of order are written back in exact question order!
+    let answered = encode_cursor_question_reply(
+        &table,
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
+            ending: HolderEnding::Decided {
+                answer: QuestionAnswer::Answered {
+                    fields: vec![
+                        QuestionFieldAnswer {
+                            field_id: QuestionFieldId::new(2).expect("f2"),
+                            value: QuestionAnswerValue::SelectedOptions {
+                                selected_option_ids: vec![
+                                    OfferedOptionId::new(2).expect("eu"),
+                                    OfferedOptionId::new(1).expect("us"),
+                                ],
+                            },
+                        },
+                        QuestionFieldAnswer {
+                            field_id: QuestionFieldId::new(1).expect("f1"),
+                            value: QuestionAnswerValue::SelectedOptions {
+                                selected_option_ids: vec![
+                                    OfferedOptionId::new(2).expect("staging"),
+                                ],
+                            },
+                        },
+                    ],
+                },
+                by: test_decider(),
+            },
+        }),
+    )
+    .expect("answered");
+    assert_eq!(
+        answered,
+        json!({
+            "outcome": {
+                "outcome": "answered",
+                "answers": [
+                    {"questionId": "env", "selectedOptionIds": ["staging"]},
+                    {"questionId": "regions", "selectedOptionIds": ["eu", "us"]}
+                ]
+            }
+        })
+    );
+
+    // Declined -> skipped; Cancelled -> cancelled.
+    assert_eq!(
+        encode_cursor_question_reply(
+            &table,
+            ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
+                ending: HolderEnding::Decided {
+                    answer: QuestionAnswer::Declined {},
+                    by: test_decider(),
+                },
+            }),
+        )
+        .expect("declined"),
+        json!({"outcome": {"outcome": "skipped"}})
+    );
+    assert_eq!(
+        encode_cursor_question_reply(
+            &table,
+            ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom)
+        )
+        .expect("cancelled"),
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
+
+    // Missing required question is a hard fault, never a fallback.
+    let missing = encode_cursor_question_reply(
+        &table,
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
+            ending: HolderEnding::Decided {
+                answer: QuestionAnswer::Answered {
+                    fields: vec![QuestionFieldAnswer {
+                        field_id: QuestionFieldId::new(1).expect("f1"),
+                        value: QuestionAnswerValue::SelectedOptions {
+                            selected_option_ids: vec![OfferedOptionId::new(1).expect("dev")],
+                        },
+                    }],
+                },
+                by: test_decider(),
+            },
+        }),
+    )
+    .expect_err("missing field must fault");
+    assert_eq!(missing, ReplyTranslationFault::MissingRequiredField);
+}
+
+#[test]
+fn form_translation_rejects_non_session_number_and_constrained_and_accepts_empty_optional() {
+    // 1. Non-session form -> NonSessionForm.
+    let non_session: CreateElicitationRequest = serde_json::from_value(json!({
+        "mode": "form",
+        "requestId": "req-outside",
+        "message": "Outside session",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {"note": {"type": "string"}}
+        }
+    }))
+    .expect("valid non-session form request");
+    assert_eq!(
+        translate_form_request(&non_session).expect_err("non-session"),
+        UncarriableAsk::InvalidOffer(UncarriableShape::NonSessionForm)
+    );
+
+    // 2. Number field -> NumberField.
+    let number_form: CreateElicitationRequest = serde_json::from_value(json!({
+        "mode": "form",
+        "sessionId": "sess-form",
+        "message": "Pick retries",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {"retries": {"type": "number"}}
+        }
+    }))
+    .expect("valid number form request");
+    assert_eq!(
+        translate_form_request(&number_form).expect_err("number field"),
+        UncarriableAsk::InvalidOffer(UncarriableShape::NumberField)
+    );
+
+    // 3. Constrained string (pattern/length/format) -> ConstrainedField.
+    let constrained_form: CreateElicitationRequest = serde_json::from_value(json!({
+        "mode": "form",
+        "sessionId": "sess-form",
+        "message": "Enter email",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {"email": {"type": "string", "format": "email"}}
+        }
+    }))
+    .expect("valid constrained form request");
+    assert_eq!(
+        translate_form_request(&constrained_form).expect_err("constrained field"),
+        UncarriableAsk::InvalidOffer(UncarriableShape::ConstrainedField)
+    );
+
+    // 4. All-optional supported form: answered with empty content -> {"action":"accept","content":{}}!
+    let optional_form: CreateElicitationRequest = serde_json::from_value(json!({
+        "mode": "form",
+        "sessionId": "sess-form",
+        "message": "Optional settings",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {
+                "flag": {"type": "boolean"},
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "anyOf": [
+                            {"const": "fast", "title": "Fast"},
+                            {"const": "safe", "title": "Safe"}
+                        ]
+                    },
+                    "minItems": 0,
+                    "maxItems": 2
+                }
+            }
+        }
+    }))
+    .expect("valid optional form request");
+
+    let (session_id, _offer, table) =
+        translate_form_request(&optional_form).expect("supported optional form");
+    assert_eq!(session_id, "sess-form");
+
+    let empty_accept = encode_form_reply(
+        &table,
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
+            ending: HolderEnding::Decided {
+                answer: QuestionAnswer::Answered { fields: Vec::new() },
+                by: test_decider(),
+            },
+        }),
+    )
+    .expect("empty accept");
+    assert_eq!(empty_accept, json!({"action": "accept", "content": {}}));
+
+    let explicit_decline = encode_form_reply(
+        &table,
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
+            ending: HolderEnding::Decided {
+                answer: QuestionAnswer::Declined {},
+                by: test_decider(),
+            },
+        }),
+    )
+    .expect("decline");
+    assert_eq!(explicit_decline, json!({"action": "decline"}));
+
+    let cancel = encode_form_reply(
+        &table,
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::UnknownCentralSession),
+    )
+    .expect("cancel");
+    assert_eq!(cancel, json!({"action": "cancel"}));
+}

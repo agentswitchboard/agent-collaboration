@@ -3,12 +3,18 @@
 use provider_session_machines::session_owner::PendingTurnResponse;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::AtomicBool},
 };
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
-pub(super) struct PermissionResponseBarrier {
+pub(crate) struct PolicyStop {
+    pub(crate) started: AtomicBool,
+    pub(crate) finished: CancellationToken,
+}
+
+#[derive(Default)]
+pub(crate) struct PermissionResponseBarrier {
     scope: Mutex<ResponseScope>,
     ended: CancellationToken,
     drained: tokio::sync::Notify,
@@ -25,7 +31,7 @@ impl PermissionResponseBarrier {
         self.scope.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn track(
+    pub(crate) fn track(
         self: &Arc<Self>,
         method: &'static str,
         id: &impl serde::Serialize,
@@ -48,25 +54,25 @@ impl PermissionResponseBarrier {
     }
 
     /// Close admission and answer commitment before signaling pending requests.
-    pub(super) fn close(&self) -> bool {
+    pub(crate) fn close(&self) -> bool {
         let mut scope = self.scope();
         scope.closed = true;
         !scope.pending.is_empty()
     }
 
-    pub(super) fn signal_end(&self) {
+    pub(crate) fn signal_end(&self) {
         self.ended.cancel();
     }
 
-    pub(super) async fn ended(&self) {
+    pub(crate) async fn ended(&self) {
         self.ended.cancelled().await;
     }
 
-    pub(super) fn is_open(&self) -> bool {
+    pub(crate) fn is_open(&self) -> bool {
         !self.scope().closed
     }
 
-    pub(super) fn reserve_stop<T>(
+    pub(crate) fn reserve_stop<T>(
         &self,
         had_pending_at_close: bool,
         reserve: impl FnOnce() -> T,
@@ -76,15 +82,15 @@ impl PermissionResponseBarrier {
     }
 
     #[cfg(feature = "test-observation")]
-    pub(super) fn lock_available_for_test(&self) -> bool {
+    pub(crate) fn lock_available_for_test(&self) -> bool {
         self.scope.try_lock().is_ok()
     }
 
-    pub(super) fn pending_responses(&self) -> Vec<PendingTurnResponse> {
+    pub(crate) fn pending_responses(&self) -> Vec<PendingTurnResponse> {
         self.scope().pending.keys().cloned().collect()
     }
 
-    pub(super) async fn wait_drained(&self) {
+    pub(crate) async fn wait_drained(&self) {
         loop {
             let notified = self.drained.notified();
             tokio::pin!(notified);

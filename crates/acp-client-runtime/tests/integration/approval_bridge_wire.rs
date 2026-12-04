@@ -1,0 +1,333 @@
+//! V11 rows 5, 7, 8: real `agent-client-protocol` client library roundtrip, batch & cancel proofs.
+
+use approval_request_protocol::{
+    DecidedBy, HolderEnding, OfferedOptionId, ProviderCancellation, QuestionAnswer,
+    QuestionFieldAnswer, QuestionFieldId,
+};
+use serde_json::json;
+use switchboard_approval_ports::{
+    ApprovalHarnessPort, LocalApprovalRefusal, MacWaitCause, ProviderAskEnding, ReplyHandoverKind,
+    ReplyKind, ReplySubmissionKind, WaitReleaseKind,
+};
+
+use crate::approval_bridge_support::{ConnectedWireFixture, SESSION, setup_connected_client};
+
+#[tokio::test]
+async fn real_acp_client_roundtrips_permission_question_optional_form_and_refuses_plan() {
+    let ConnectedWireFixture {
+        client,
+        mut peer,
+        custody,
+        harness,
+        custody_values,
+        run,
+        turn,
+        ..
+    } = setup_connected_client().await;
+    let _lease = client
+        .owner_approval_bindings()
+        .install(SESSION.to_owned(), run, turn, 1)
+        .expect("lease");
+
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": SESSION,
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tool-1",
+                "title": "Run shell",
+                "kind": "execute",
+                "status": "pending"
+            }
+        }
+    }))
+    .await;
+    peer.sync().await;
+
+    // 1. Permission request -> custody -> decided option 1 -> agent receives exact PermissionOptionId.
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": SESSION,
+            "toolCall": {"toolCallId": "tool-1", "title": "Run shell", "kind": "execute"},
+            "options": [
+                {"optionId": "allow-once-exact", "name": "Allow once", "kind": "allow_once"},
+                {"optionId": "reject-once-exact", "name": "Reject once", "kind": "reject_once"}
+            ]
+        }
+    }))
+    .await;
+    let waits = custody.wait_admitted(1).await;
+    let decider = DecidedBy::Person {
+        person_id: "01900000-0000-7000-8000-000000000099".parse().expect("id"),
+    };
+    let outcome = harness.submit_started_reply(custody_values.started_reply_submission(
+        waits[0].clone(),
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval {
+            ending: HolderEnding::Decided {
+                answer: OfferedOptionId::new(1).expect("opt 1"),
+                by: decider.clone(),
+            },
+        }),
+    ));
+    assert_eq!(
+        outcome.kind(),
+        ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)
+    );
+    assert_eq!(
+        peer.read().await,
+        json!({"jsonrpc":"2.0","id":10,"result":{"outcome":{"outcome":"selected","optionId":"allow-once-exact"}}})
+    );
+
+    // 2. Cursor question -> custody -> answered -> exact JSON.
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "cursor/ask_question",
+        "params": {
+            "toolCallId": "tool-1",
+            "title": "Choose",
+            "questions": [{
+                "id": "q1",
+                "prompt": "Pick one",
+                "options": [{"id": "opt-a", "label": "A"}],
+                "allowMultiple": false
+            }]
+        }
+    }))
+    .await;
+    let waits = custody.wait_admitted(2).await;
+    let q_outcome = harness.submit_started_reply(custody_values.started_reply_submission(
+        waits[1].clone(),
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
+            ending: HolderEnding::Decided {
+                answer: QuestionAnswer::Answered {
+                    fields: vec![QuestionFieldAnswer {
+                        field_id: QuestionFieldId::new(1).expect("f1"),
+                        value: approval_request_protocol::QuestionAnswerValue::SelectedOptions {
+                            selected_option_ids: vec![OfferedOptionId::new(1).expect("o1")],
+                        },
+                    }],
+                },
+                by: decider.clone(),
+            },
+        }),
+    ));
+    assert_eq!(
+        q_outcome.kind(),
+        ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)
+    );
+    assert_eq!(
+        peer.read().await,
+        json!({"jsonrpc":"2.0","id":11,"result":{"outcome":{"outcome":"answered","answers":[{"questionId":"q1","selectedOptionIds":["opt-a"]}]}}})
+    );
+
+    // 3. All-optional session form answered with empty fields -> {"action":"accept","content":{}}.
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 12,
+        "method": "elicitation/create",
+        "params": {
+            "mode": "form",
+            "sessionId": SESSION,
+            "message": "Optional form",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {"note": {"type": "string"}}
+            }
+        }
+    }))
+    .await;
+    let waits = custody.wait_admitted(3).await;
+    let form_outcome = harness.submit_started_reply(custody_values.started_reply_submission(
+        waits[2].clone(),
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
+            ending: HolderEnding::Decided {
+                answer: QuestionAnswer::Answered { fields: Vec::new() },
+                by: decider,
+            },
+        }),
+    ));
+    assert_eq!(
+        form_outcome.kind(),
+        ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)
+    );
+    assert_eq!(
+        peer.read().await,
+        json!({"jsonrpc":"2.0","id":12,"result":{"action":"accept","content":{}}})
+    );
+
+    // 4. Cursor plan approval NEVER crosses to custody (keeps today's refusal).
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 13,
+        "method": "cursor/create_plan",
+        "params": {
+            "toolCallId": "tool-1",
+            "name": "Plan",
+            "overview": "Steps",
+            "plan": "# Plan",
+            "todos": []
+        }
+    }))
+    .await;
+    assert_eq!(
+        peer.read().await,
+        json!({"jsonrpc":"2.0","id":13,"result":{"outcome":"cancelled"}})
+    );
+    assert_eq!(custody.admitted.lock().expect("lock").len(), 3);
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn real_acp_client_batch_silent_release_ended_events_and_cancel_renumbering() {
+    let ConnectedWireFixture {
+        client,
+        mut peer,
+        custody,
+        harness,
+        custody_values,
+        run,
+        turn,
+        ..
+    } = setup_connected_client().await;
+    let lease = client
+        .owner_approval_bindings()
+        .install(SESSION.to_owned(), run, turn, 1)
+        .expect("lease");
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": SESSION,
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tool-b",
+                "title": "Batch tool",
+                "kind": "execute",
+                "status": "pending"
+            }
+        }
+    }))
+    .await;
+    peer.sync().await;
+
+    // 1. Batch with two permission members -> releasing batch member unstarted on a LIVE connection
+    // parks it (CannotReleaseSilently) with zero SDK error frame sent on the wire!
+    peer.send(json!([
+        {
+            "jsonrpc": "2.0",
+            "id": 50,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": SESSION,
+                "toolCall": {"toolCallId": "tool-b", "title": "Batch member", "kind": "execute"},
+                "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+            }
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 51,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": SESSION,
+                "toolCall": {"toolCallId": "tool-b", "title": "Batch sibling", "kind": "execute"},
+                "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+            }
+        }
+    ]))
+    .await;
+    let waits = custody.wait_admitted(2).await;
+    harness.revoke_wait_binding(custody_values.revoke_wait_binding(waits[0].clone()));
+    let release =
+        harness.release_unstarted_wait(custody_values.release_unstarted_wait(waits[0].clone()));
+    assert_eq!(release.kind(), WaitReleaseKind::CannotReleaseSilently);
+    assert_eq!(harness.parked_batch_count(), 1);
+    let late = harness.submit_started_reply(custody_values.started_reply_submission(
+        waits[0].clone(),
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+    ));
+    assert_eq!(late.kind(), ReplySubmissionKind::SlotGoneBeforeSubmission);
+
+    // A separate request on the same live connection still works cleanly with zero forbidden error frame.
+    peer.sync().await;
+
+    // 2. Two open requests with SAME peer_id = 77 -> ambiguous $/cancel_request selects NONE!
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 77,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": SESSION,
+            "toolCall": {"toolCallId": "tool-b", "title": "Shared id perm", "kind": "execute"},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+        }
+    }))
+    .await;
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 77,
+        "method": "cursor/ask_question",
+        "params": {
+            "toolCallId": "tool-b",
+            "title": "Shared id q",
+            "questions": [{"id": "q", "prompt": "?", "options": [{"id": "a", "label": "A"}]}]
+        }
+    }))
+    .await;
+    let waits = custody.wait_admitted(4).await;
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "method": "$/cancel_request",
+        "params": {"requestId": 77}
+    }))
+    .await;
+    peer.sync().await;
+    assert!(
+        custody.ended.lock().expect("lock").is_empty(),
+        "ambiguous cancel must select none"
+    );
+
+    // Finish first request (id 77 permission) so ONLY the renumbered cursor/ask_question remains!
+    let _ = harness.submit_started_reply(custody_values.started_reply_submission(
+        waits[2].clone(),
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval {
+            ending: HolderEnding::Cancelled {
+                reason: ProviderCancellation::RequesterGone {},
+            },
+        }),
+    ));
+    let _ = peer.read().await;
+
+    // Now $/cancel_request for 77 uniquely matches the renumbered cursor/ask_question -> AgentAskWithdrawn!
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "method": "$/cancel_request",
+        "params": {"requestId": 77}
+    }))
+    .await;
+    let withdrawn_id = custody
+        .wait_ended_event(MacWaitCause::AgentAskWithdrawn)
+        .await;
+    assert_eq!(withdrawn_id, waits[3]);
+    harness.revoke_wait_binding(custody_values.revoke_wait_binding(withdrawn_id.clone()));
+    let single_release =
+        harness.release_unstarted_wait(custody_values.release_unstarted_wait(withdrawn_id));
+    assert_eq!(single_release.kind(), WaitReleaseKind::ReleasedWithoutReply);
+
+    // 3. Dropping the turn lease emits TurnStopRequested for remaining waits of that turn!
+    drop(lease);
+    let stopped_id = custody
+        .wait_ended_event(MacWaitCause::TurnStopRequested)
+        .await;
+    assert_eq!(stopped_id, waits[1]);
+
+    // 4. Connection shutdown clears parked batch responders cleanly.
+    client.shutdown().await;
+    assert_eq!(harness.parked_batch_count(), 0);
+}

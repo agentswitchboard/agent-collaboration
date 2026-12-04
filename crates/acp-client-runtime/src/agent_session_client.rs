@@ -38,9 +38,7 @@ pub(crate) use crate::provider_frame_observation::frame_limit_exceeded_count_for
 use crate::{AcpRequestPayloads, AcpRequestPolicy, SessionEventSink};
 use agent_client_protocol::schema::v1::RequestPermissionRequest;
 use agent_client_protocol::{AcpAgent, Client, Lines};
-use external_approval_dispatch::{
-    PermissionDispatchState, record_permission_refusal, spawn_external_approval_dispatch,
-};
+use external_approval_dispatch::{PermissionDispatchState, handle_incoming_permission_request};
 use provider_auth_status_update::ProviderAuthStatusHandler;
 use provider_cursor_create_plan::ProviderCursorCreatePlanHandler;
 use provider_cursor_question::ProviderCursorQuestionHandler;
@@ -147,6 +145,13 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
     #[must_use]
     pub fn owner_approval_bindings(&self) -> OwnerApprovalBindings<P> {
         self.approval_bindings.clone()
+    }
+
+    pub fn attach_approval_custody(
+        &self,
+        attachment: crate::approval_bridge::AcpApprovalCustodyAttachment,
+    ) {
+        self.approval_bindings.attach_approval_custody(attachment);
     }
 
     #[must_use]

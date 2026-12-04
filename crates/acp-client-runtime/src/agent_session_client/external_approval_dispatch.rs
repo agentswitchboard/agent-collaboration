@@ -40,6 +40,7 @@ pub(crate) type MalformedApprovalObserver<P> = Arc<
 pub(super) struct PermissionDispatchState<P: AcpRequestPayloads> {
     pub(super) request_policy: Arc<AcpRequestPolicy<P>>,
     pub(super) approval_bindings: OwnerApprovalBindings<P>,
+    pub(super) callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
     #[cfg(feature = "test-observation")]
     pub(super) frame_observation: Arc<crate::provider_frame_observation::ProviderFrameObservation>,
     #[cfg(any(test, feature = "test-support"))]
@@ -97,6 +98,79 @@ async fn report_permission_refusal<P: AcpRequestPayloads>(
     }
 }
 
+pub(super) async fn handle_incoming_permission_request<P: AcpRequestPayloads>(
+    request: RequestPermissionRequest,
+    responder: Responder<RequestPermissionResponse>,
+    connection: ConnectionTo<Agent>,
+    permission_callbacks: &crate::owner_callback_routing::OwnerCallbackRouting,
+    permission_behavior: &dyn crate::ProviderBehavior,
+    injected_mcp_names: &[crate::mcp_http_server::RouterMcpTool],
+    dispatch_state: PermissionDispatchState<P>,
+) -> Result<(), Error> {
+    crate::provider_transport_diagnostics::record_callback_entered(
+        crate::provider_transport_diagnostics::ProviderFrameKind::Permission,
+    );
+    if !permission_callbacks.allows_session_permission(
+        request.session_id.0.as_ref(),
+        request.tool_call.tool_call_id.0.as_ref(),
+    ) {
+        let result = responder.respond(RequestPermissionResponse::new(
+            RequestPermissionOutcome::Cancelled,
+        ));
+        #[cfg(any(test, feature = "test-observation"))]
+        if result.is_ok() {
+            dispatch_state
+                .permission_outcome
+                .store(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        return result;
+    }
+    let scope = permission_callbacks.current_scope(request.session_id.0.as_ref());
+    let context = dispatch_state
+        .approval_bindings
+        .active
+        .lock()
+        .ok()
+        .and_then(|contexts| {
+            contexts
+                .get(request.session_id.0.as_ref())
+                .filter(|context| {
+                    scope.is_some_and(|(run, turn)| {
+                        context.incarnation == run.incarnation
+                            && context.generation == run.generation
+                            && context.turn == Some(turn)
+                    })
+                })
+                .cloned()
+        });
+    // The Router's own MCP tools (D84) and a scoped grant (D1 R18)
+    // answer without sending the request to a person.
+    if let Some(context) = context.as_ref()
+        && let Some(scope) = scope
+        && let Some(option) = super::permission_answer_without_person::option_without_a_person(
+            &request,
+            scope,
+            permission_callbacks,
+            permission_behavior,
+            injected_mcp_names,
+        )
+    {
+        return super::permission_answer_without_person::answer_without_a_person(
+            context, responder, option,
+        );
+    }
+    if context.is_none() {
+        record_permission_refusal(
+            &dispatch_state,
+            request.session_id.0.as_ref(),
+            None,
+            ExternalProviderApprovalRefusalReason::MissingPromptContext,
+        )
+        .await;
+    }
+    spawn_external_approval_dispatch(request, responder, connection, context, dispatch_state)
+}
+
 pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
     request: RequestPermissionRequest,
     responder: Responder<RequestPermissionResponse>,
@@ -123,6 +197,38 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         ));
     };
     let request_cancellation = responder.cancellation();
+    let (responder, response_guard) = if let Some(custody_scope) =
+        state.approval_bindings.approval_custody()
+        && let Some(turn) = context.turn
+        && let Ok((offer, table)) = crate::approval_bridge::translate_permission_request(&request)
+    {
+        let is_batch = state.callback_claims.is_batch_request(responder.id());
+        match custody_scope.admit_translated_ask(
+            crate::approval_bridge::AdmittedAskScope {
+                provider_session_id: request.session_id.0.to_string(),
+                incarnation: context.incarnation,
+                generation: context.generation,
+                turn,
+                is_batch,
+            },
+            offer,
+            crate::approval_bridge::PendingAgentResponder::Permission { responder, table },
+            response_guard,
+            request_cancellation.clone(),
+            &connection,
+        ) {
+            Ok(_wait_id) => return Ok(()),
+            Err(returned) => match *returned {
+                (
+                    crate::approval_bridge::PendingAgentResponder::Permission { responder, .. },
+                    guard,
+                ) => (responder, guard),
+                _ => return Ok(()),
+            },
+        }
+    } else {
+        (responder, response_guard)
+    };
     let bindings = state.approval_bindings.clone();
     bindings.spawn_callback(&connection, async move {
         if let Some(refusal) = context.managed_refusal(state.request_policy.as_ref()) {

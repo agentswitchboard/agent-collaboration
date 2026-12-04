@@ -181,3 +181,77 @@ fn generated_requests_and_flushes_claim_each_in_flight_callback_once(case: hegel
     scenario.flush();
     assert!(scenario.in_flight.is_empty());
 }
+
+#[test]
+fn cancel_request_renumbers_exact_unique_match_and_drops_ambiguous_or_unmatched() {
+    let claims = ProviderCallbackClaims::default();
+
+    // 0 open requests -> cancel dropped (selects none).
+    let unmatched = json!({
+        "jsonrpc": "2.0",
+        "method": "$/cancel_request",
+        "params": {"requestId": 7}
+    });
+    assert_eq!(claims.incoming(unmatched.to_string()), None);
+
+    // First request with peer_id = 7 keeps sdk_id = 7 (single request -> is_batch == false).
+    let req1 = json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "session/request_permission",
+        "params": {}
+    });
+    let out1: Value =
+        serde_json::from_str(&claims.incoming(req1.to_string()).expect("req1 admitted"))
+            .expect("json");
+    assert_eq!(out1["id"], json!(7));
+    assert!(!claims.is_batch_request(&RequestId::Number(7)));
+
+    // Unique match with unrenumbered ID -> forwarded unchanged.
+    let cancel7 = json!({
+        "jsonrpc": "2.0",
+        "method": "$/cancel_request",
+        "params": {"requestId": 7}
+    });
+    let forwarded: Value =
+        serde_json::from_str(&claims.incoming(cancel7.to_string()).expect("unique cancel"))
+            .expect("json");
+    assert_eq!(forwarded["params"]["requestId"], json!(7));
+
+    // Second open request with same peer_id = 7 (different method) gets renumbered sdk_id.
+    let req2 = json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "cursor/ask_question",
+        "params": {}
+    });
+    let out2: Value =
+        serde_json::from_str(&claims.incoming(req2.to_string()).expect("req2 admitted"))
+            .expect("json");
+    let sdk2: RequestId = serde_json::from_value(out2["id"].clone()).expect("sdk2");
+    assert_ne!(sdk2, RequestId::Number(7));
+
+    // NOW 2 open requests share peer_id = 7 -> ambiguous cancel MUST select NONE!
+    assert_eq!(claims.incoming(cancel7.to_string()), None);
+
+    // Flush the first request (sdk_id = 7); now ONLY req2 (renumbered to sdk2) remains open for peer_id = 7.
+    let (_, tokens) = claims.outgoing(json!({"jsonrpc": "2.0", "id": 7, "result": {}}).to_string());
+    claims.flushed(tokens);
+
+    // Unique match on renumbered request -> params.requestId rewritten to exact sdk2!
+    let renumbered: Value = serde_json::from_str(
+        &claims
+            .incoming(cancel7.to_string())
+            .expect("renumbered cancel forwarded"),
+    )
+    .expect("json");
+    let expected_sdk2 = serde_json::to_value(&sdk2).expect("sdk2 json");
+    assert_eq!(renumbered["params"]["requestId"], expected_sdk2);
+
+    // Batch request records is_batch_request == true.
+    let batch = json!([
+        {"jsonrpc": "2.0", "id": 42, "method": "session/request_permission", "params": {}}
+    ]);
+    assert!(claims.incoming(batch.to_string()).is_some());
+    assert!(claims.is_batch_request(&RequestId::Number(42)));
+}

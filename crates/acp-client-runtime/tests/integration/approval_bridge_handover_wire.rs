@@ -1,0 +1,239 @@
+//! V11 rows 5 & 8: form turn-binding, session close, connection loss, queue refusal, and no turn-stop on Central cancel/timeout.
+
+use std::sync::atomic::Ordering;
+
+use approval_request_protocol::{HolderEnding, ProviderCancellation};
+use provider_session_machines::session_turn_machine::TurnId;
+use serde_json::json;
+use switchboard_approval_ports::{
+    ApprovalHarnessPort, LocalApprovalRefusal, MacWaitCause, ProviderAskEnding, ReplyHandoverKind,
+    ReplyKind, ReplySubmissionKind,
+};
+use switchboard_harness_contracts::TurnMembership;
+
+use crate::approval_bridge_support::{ConnectedWireFixture, SESSION, setup_connected_client};
+
+#[tokio::test]
+async fn central_cancel_and_timeout_do_not_stop_turn_while_non_custody_refusal_keeps_policy() {
+    let ConnectedWireFixture {
+        client,
+        mut peer,
+        custody,
+        harness,
+        custody_values,
+        managed_cancel_calls,
+        run,
+        turn,
+    } = setup_connected_client().await;
+    let _lease = client
+        .owner_approval_bindings()
+        .install(SESSION.to_owned(), run, turn, 1)
+        .expect("lease");
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": SESSION,
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tool-ct",
+                "title": "Check timeout",
+                "kind": "execute",
+                "status": "pending"
+            }
+        }
+    }))
+    .await;
+    peer.sync().await;
+
+    // 1. Permission ended by Central TimedOut -> agent gets cancelled, ZERO managed_cancel_calls!
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 201,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": SESSION,
+            "toolCall": {"toolCallId": "tool-ct", "title": "Timed out", "kind": "execute"},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+        }
+    }))
+    .await;
+    let waits = custody.wait_admitted(1).await;
+    let outcome = harness.submit_started_reply(custody_values.started_reply_submission(
+        waits[0].clone(),
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval {
+            ending: HolderEnding::TimedOut {},
+        }),
+    ));
+    assert_eq!(
+        outcome.kind(),
+        ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)
+    );
+    assert_eq!(
+        peer.read().await,
+        json!({"jsonrpc":"2.0","id":201,"result":{"outcome":{"outcome":"cancelled"}}})
+    );
+
+    // 2. Permission ended by Central Cancelled -> agent gets cancelled, ZERO managed_cancel_calls!
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 202,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": SESSION,
+            "toolCall": {"toolCallId": "tool-ct", "title": "Cancelled", "kind": "execute"},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+        }
+    }))
+    .await;
+    let waits = custody.wait_admitted(2).await;
+    let outcome = harness.submit_started_reply(custody_values.started_reply_submission(
+        waits[1].clone(),
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval {
+            ending: HolderEnding::Cancelled {
+                reason: ProviderCancellation::RequesterGone {},
+            },
+        }),
+    ));
+    assert_eq!(
+        outcome.kind(),
+        ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)
+    );
+    assert_eq!(
+        peer.read().await,
+        json!({"jsonrpc":"2.0","id":202,"result":{"outcome":{"outcome":"cancelled"}}})
+    );
+    peer.sync().await;
+    assert_eq!(
+        managed_cancel_calls.load(Ordering::SeqCst),
+        0,
+        "Central cancel/timeout must NOT stop the turn"
+    );
+
+    // 3. Uncarriable number form keeps today's refusal & triggers managed refusal policy!
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 203,
+        "method": "elicitation/create",
+        "params": {
+            "mode": "form",
+            "sessionId": SESSION,
+            "message": "Number form",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {"count": {"type": "number"}}
+            }
+        }
+    }))
+    .await;
+    assert_eq!(
+        peer.read().await,
+        json!({"jsonrpc":"2.0","id":203,"result":{"action":"cancel"}})
+    );
+    assert_eq!(custody.admitted.lock().expect("lock").len(), 2);
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn form_stays_bound_to_admitted_turn_and_session_close_and_connection_loss_report_ended() {
+    let ConnectedWireFixture {
+        client,
+        mut peer,
+        custody,
+        harness,
+        custody_values,
+        run,
+        turn: turn_1,
+        ..
+    } = setup_connected_client().await;
+    let lease_1 = client
+        .owner_approval_bindings()
+        .install(SESSION.to_owned(), run, turn_1, 1)
+        .expect("lease 1");
+
+    // Admit session form on turn_1.
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 301,
+        "method": "elicitation/create",
+        "params": {
+            "mode": "form",
+            "sessionId": SESSION,
+            "message": "Turn 1 form",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {"note": {"type": "string"}}
+            }
+        }
+    }))
+    .await;
+    let waits = custody.wait_admitted(1).await;
+    let form_wait = waits[0].clone();
+
+    // End turn_1 and start turn_2 on the same session: turn_1's form MUST receive TurnStopRequested
+    // and is NEVER moved to turn_2!
+    drop(lease_1);
+    let stopped_form = custody
+        .wait_ended_event(MacWaitCause::TurnStopRequested)
+        .await;
+    assert_eq!(stopped_form, form_wait);
+    harness.revoke_wait_binding(custody_values.revoke_wait_binding(form_wait.clone()));
+    let _ = harness.release_unstarted_wait(custody_values.release_unstarted_wait(form_wait));
+
+    let turn_2 = TurnId(uuid::Uuid::now_v7());
+    client.owner_wire().apply_membership(
+        run.incarnation,
+        TurnMembership::ObservedEligible {
+            run: run.generation,
+            turn: turn_2,
+        },
+    );
+    let _lease_2 = client
+        .owner_approval_bindings()
+        .install(SESSION.to_owned(), run, turn_2, 2)
+        .expect("lease 2");
+
+    // Admit a form on turn_2, then call notify_session_closed -> SessionClosed!
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 302,
+        "method": "elicitation/create",
+        "params": {
+            "mode": "form",
+            "sessionId": SESSION,
+            "message": "Turn 2 form",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {"note": {"type": "string"}}
+            }
+        }
+    }))
+    .await;
+    let waits = custody.wait_admitted(2).await;
+    let session_wait = waits[1].clone();
+    client
+        .owner_approval_bindings()
+        .notify_session_closed(SESSION);
+    let closed_wait = custody.wait_ended_event(MacWaitCause::SessionClosed).await;
+    assert_eq!(closed_wait, session_wait);
+
+    // Drop the peer transport while session_wait is still unrevoked -> AgentConnectionLost!
+    drop(peer);
+    let lost_wait = custody
+        .wait_ended_event(MacWaitCause::AgentConnectionLost)
+        .await;
+    assert_eq!(lost_wait, session_wait);
+
+    // Submitting a reply after connection close returns Handover(NotHandedOver) cleanly.
+    let refused = harness.submit_started_reply(custody_values.started_reply_submission(
+        session_wait,
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+    ));
+    assert_eq!(
+        refused.kind(),
+        ReplySubmissionKind::Handover(ReplyHandoverKind::NotHandedOver)
+    );
+
+    client.shutdown().await;
+}

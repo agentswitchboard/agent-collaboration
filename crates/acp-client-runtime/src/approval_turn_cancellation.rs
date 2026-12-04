@@ -2,16 +2,19 @@
 //! context, its cancellation token and the barrier its permission responses
 //! drain through. The client's cancel and the session actor both use it.
 
+pub(crate) use crate::approval_context::ActiveApprovalContext;
 use crate::{
-    AcpRequestPayloads, AcpRequestPolicy, ApprovalPortOutcome, ExternalProviderRuntimeError,
-    acp_transport::TransportRun, interaction_port::observe_cancellation, owner_wire::OwnerAcpWire,
+    AcpRequestPayloads, AcpRequestPolicy, ExternalProviderRuntimeError,
+    acp_transport::TransportRun,
+    approval_bridge::{AcpApprovalCustodyAttachment, ConnectionApprovalScope},
+    approval_drain::OwnerApprovalDrain,
+    approval_response_barrier::PermissionResponseBarrier,
 };
-use provider_session_machines::session_owner::{
-    CancelDrainReport, DispatchAuthorization, DispatchResult, PendingTurnResponse,
-};
-use session_event_model::{ApprovalRequest, QuestionRequest, QuestionResponse};
+use provider_session_machines::session_owner::DispatchAuthorization;
+#[cfg(feature = "test-observation")]
+use provider_session_machines::session_owner::PendingTurnResponse;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     future::Future,
     sync::{
         Arc, Mutex,
@@ -19,200 +22,12 @@ use std::{
     },
 };
 use switchboard_harness_contracts::{
-    ApprovalContext, ApprovalLease, ApprovalLeaseRefusalReason, CancelDrainStart,
-    CancelReservationRefusal, Decision, ExactScope, ExactTurn, ReplyAdmission, RequestCancellation,
-    RequestDecisionRefusal, RunRetirement, StopRequestsCause, TurnMembership, WorkReply,
-    WriterState,
+    ApprovalLease, ApprovalLeaseRefusalReason, ExactTurn, StopRequestsCause, TurnMembership,
 };
 use tokio_util::{
     sync::CancellationToken,
     task::{TaskTracker, task_tracker::TaskTrackerToken},
 };
-
-#[cfg(test)]
-#[path = "approval_turn_cancellation_test.rs"]
-mod tests;
-
-#[path = "approval_response_barrier.rs"]
-mod response_barrier;
-use response_barrier::{PermissionResponseBarrier, PermissionResponseGuard};
-
-#[derive(Default)]
-struct PolicyStop {
-    started: AtomicBool,
-    finished: CancellationToken,
-}
-
-pub(crate) struct ActiveApprovalContext<P: AcpRequestPayloads> {
-    pub(crate) approval: Arc<P::Context>,
-    pub(crate) operation_id: Arc<P::OperationId>,
-    pub(crate) generation: provider_session_machines::SessionGeneration,
-    pub(crate) incarnation: provider_session_machines::session_owner::OwnerIncarnation,
-    pub(crate) turn: Option<provider_session_machines::session_turn_machine::TurnId>,
-    pub(crate) cancelling: CancellationToken,
-    responses: Arc<PermissionResponseBarrier>,
-    stop: Arc<PolicyStop>,
-}
-
-impl<P: AcpRequestPayloads> Clone for ActiveApprovalContext<P> {
-    fn clone(&self) -> Self {
-        Self {
-            approval: self.approval.clone(),
-            operation_id: self.operation_id.clone(),
-            generation: self.generation,
-            incarnation: self.incarnation,
-            turn: self.turn,
-            cancelling: self.cancelling.clone(),
-            responses: Arc::clone(&self.responses),
-            stop: Arc::clone(&self.stop),
-        }
-    }
-}
-
-impl<P: AcpRequestPayloads> ActiveApprovalContext<P> {
-    fn exact_turn(&self) -> Option<ExactTurn> {
-        Some(ExactTurn {
-            run: TransportRun {
-                incarnation: self.incarnation,
-                generation: self.generation,
-            },
-            turn: self.turn?,
-        })
-    }
-
-    pub(crate) fn track_response(
-        &self,
-        method: &'static str,
-        id: &impl serde::Serialize,
-        peer: agent_client_protocol::RequestCancellation,
-    ) -> Option<PermissionResponseGuard> {
-        self.responses.track(method, id, peer)
-    }
-
-    pub(crate) fn managed_refusal(
-        &self,
-        policy: &AcpRequestPolicy<P>,
-    ) -> Option<session_event_model::managed_interaction_refusal::ManagedInteractionRefusal> {
-        self.responses
-            .is_open()
-            .then(|| policy.managed_refusal())
-            .flatten()
-    }
-
-    fn policy_context(&self) -> ApprovalContext<P::Context> {
-        let run = TransportRun {
-            incarnation: self.incarnation,
-            generation: self.generation,
-        };
-        ApprovalContext {
-            scope: match self.turn {
-                Some(turn) => ExactScope::Turn(ExactTurn { run, turn }),
-                None => ExactScope::Session { run },
-            },
-            context: self.approval.as_ref().clone(),
-        }
-    }
-
-    fn policy_cancellation(&self, request: CancellationToken) -> RequestCancellation {
-        RequestCancellation {
-            turn: observe_cancellation(self.cancelling.clone()),
-            request: observe_cancellation(request),
-        }
-    }
-
-    pub(crate) async fn decide_approval(
-        &self,
-        policy: &AcpRequestPolicy<P>,
-        request: ApprovalRequest,
-        peer: agent_client_protocol::RequestCancellation,
-    ) -> ApprovalPortOutcome {
-        let cancellation = CancellationToken::new();
-        if !self.responses.is_open() {
-            return ApprovalPortOutcome::Cancelled;
-        }
-        let decision = policy.decide_approval(
-            self.policy_context(),
-            request,
-            self.policy_cancellation(cancellation.clone()),
-        );
-        self.wait_for_decision(decision, peer, cancellation)
-            .await
-            .unwrap_or(ApprovalPortOutcome::Cancelled)
-    }
-
-    pub(crate) async fn decide_question(
-        &self,
-        policy: &AcpRequestPolicy<P>,
-        request: QuestionRequest,
-        peer: agent_client_protocol::RequestCancellation,
-    ) -> QuestionResponse {
-        let cancellation = CancellationToken::new();
-        if !self.responses.is_open() {
-            return QuestionResponse::Cancelled;
-        }
-        let decision = policy.decide_question(
-            self.policy_context(),
-            request,
-            self.policy_cancellation(cancellation.clone()),
-        );
-        self.wait_for_decision(decision, peer, cancellation)
-            .await
-            .unwrap_or(QuestionResponse::Cancelled)
-    }
-
-    async fn wait_for_decision<Answer>(
-        &self,
-        decision: impl Future<Output = Decision<Answer>>,
-        peer: agent_client_protocol::RequestCancellation,
-        request: CancellationToken,
-    ) -> Option<Answer> {
-        let scope_stopped = async {
-            self.responses.ended().await;
-            self.stop.finished.cancelled().await;
-        };
-        tokio::pin!(decision, scope_stopped);
-        let decision = tokio::select! {
-            biased;
-            () = peer.cancelled() => {
-                request.cancel();
-                tokio::select! {
-                    biased;
-                    _ = &mut decision => {}
-                    () = &mut scope_stopped => {}
-                }
-                return None;
-            }
-            decision = &mut decision => decision,
-            () = &mut scope_stopped => return None,
-        };
-        match decision {
-            Decision::Answer(answer) => Some(answer),
-            // Even a standing policy answer leaves ACP owing this new wire
-            // request a response. Decline it without touching that answer.
-            Decision::Refused(
-                RequestDecisionRefusal::AlreadyAnswered
-                | RequestDecisionRefusal::AnsweredElsewhere
-                | RequestDecisionRefusal::NoOpenScope
-                | RequestDecisionRefusal::ScopeEnded,
-            ) => None,
-        }
-    }
-
-    pub(crate) async fn cancel_after_refusal(
-        self,
-        request_policy: Arc<AcpRequestPolicy<P>>,
-        refusal: session_event_model::managed_interaction_refusal::ManagedInteractionRefusal,
-    ) {
-        tracing::warn!(
-            reason_code = refusal.code(),
-            reason = refusal.reason(),
-            "managed provider interaction refused"
-        );
-        request_policy
-            .cancel_after_managed_refusal(self.policy_context())
-            .await;
-    }
-}
 
 struct ApprovalContextGuard<P: AcpRequestPayloads> {
     bindings: OwnerApprovalBindings<P>,
@@ -236,6 +51,7 @@ pub struct OwnerApprovalBindings<P: AcpRequestPayloads> {
     retirement: CancellationToken,
     closing: Arc<AtomicBool>,
     tasks: TaskTracker,
+    approval_custody: Arc<Mutex<Option<ConnectionApprovalScope>>>,
 }
 
 impl<P: AcpRequestPayloads> Clone for OwnerApprovalBindings<P> {
@@ -246,6 +62,7 @@ impl<P: AcpRequestPayloads> Clone for OwnerApprovalBindings<P> {
             retirement: self.retirement.clone(),
             closing: Arc::clone(&self.closing),
             tasks: self.tasks.clone(),
+            approval_custody: Arc::clone(&self.approval_custody),
         }
     }
 }
@@ -257,6 +74,28 @@ pub struct OwnerApprovalLease<P: AcpRequestPayloads> {
 impl<P: AcpRequestPayloads> ApprovalLease for OwnerApprovalLease<P> {}
 
 impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
+    pub fn attach_approval_custody(&self, attachment: AcpApprovalCustodyAttachment) {
+        let mut slot = self
+            .approval_custody
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = Some(attachment.for_connection());
+    }
+
+    pub(crate) fn approval_custody(&self) -> Option<ConnectionApprovalScope> {
+        self.approval_custody
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Emits `MacWaitCause::SessionClosed` for every waiting request belonging to `provider_session_id`.
+    pub fn notify_session_closed(&self, provider_session_id: &str) {
+        if let Some(custody) = self.approval_custody() {
+            custody.emit_session_closed(provider_session_id, None, None);
+        }
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn policy_operation_id(&self, context: &P::Context) -> P::OperationId {
         self.request_policy.operation_id(context)
@@ -281,6 +120,7 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
             retirement,
             closing: Arc::default(),
             tasks: TaskTracker::new(),
+            approval_custody: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -303,6 +143,9 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
     }
 
     pub(crate) fn stop_connection(&self) {
+        if let Some(custody) = self.approval_custody() {
+            custody.emit_connection_lost();
+        }
         let closed: Vec<_> = {
             let mut active = self
                 .active
@@ -416,9 +259,29 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
             } else {
                 cause
             };
-            self.close_context(context, cause)
+            (self.close_context(context, cause), cause)
         };
-        closed.finish();
+        if let Some(custody) = self.approval_custody() {
+            match closed.1 {
+                StopRequestsCause::ConnectionLost => custody.emit_connection_lost(),
+                StopRequestsCause::GenerationRetired => custody.emit_session_closed(
+                    session,
+                    Some(closed.0.context.incarnation),
+                    Some(closed.0.context.generation),
+                ),
+                StopRequestsCause::TurnEnded | StopRequestsCause::TurnCancelled => {
+                    if let Some(turn) = closed.0.context.turn {
+                        custody.emit_turn_stopped(
+                            session,
+                            closed.0.context.incarnation,
+                            closed.0.context.generation,
+                            turn,
+                        );
+                    }
+                }
+            }
+        }
+        closed.0.finish();
     }
 
     fn close_context(
@@ -561,6 +424,14 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
                 .then(|| self.drain(context))
                 .flatten()?
         };
+        if let Some(custody) = self.approval_custody() {
+            custody.emit_turn_stopped(
+                provider_session_id,
+                exact.run.incarnation,
+                exact.run.generation,
+                exact.turn,
+            );
+        }
         drain.mark_cancelling();
         Some(drain)
     }
@@ -578,154 +449,5 @@ impl<P: AcpRequestPayloads> ClosingApprovalScope<P> {
         if let Some((drain, reservation, cause)) = self.stop {
             drain.spawn_policy_stop(reservation, cause);
         }
-    }
-}
-
-pub struct OwnerApprovalDrain<P: AcpRequestPayloads> {
-    turn: ExactTurn,
-    pub(crate) cancelling: CancellationToken,
-    pub(crate) approval: Arc<P::Context>,
-    pub(crate) request_policy: Arc<AcpRequestPolicy<P>>,
-    responses: Arc<PermissionResponseBarrier>,
-    stop: Arc<PolicyStop>,
-    tasks: TaskTracker,
-}
-
-impl<P: AcpRequestPayloads> OwnerApprovalDrain<P> {
-    pub(crate) fn mark_cancelling(&self) {
-        self.cancelling.cancel();
-    }
-
-    pub async fn settle_pending_approvals(&self) {
-        if let Some(reservation) = self.reserve_policy_stop(false) {
-            self.spawn_policy_stop(reservation, StopRequestsCause::TurnCancelled);
-        }
-        tokio::select! {
-            () = self.stop.finished.cancelled() => {}
-            () = self.responses.ended() => {}
-        }
-        self.responses.wait_drained().await;
-    }
-
-    fn reserve_policy_stop(&self, had_pending_at_close: bool) -> Option<TaskTrackerToken> {
-        self.responses
-            .reserve_stop(had_pending_at_close, || {
-                (!self.stop.started.swap(true, Ordering::Relaxed)).then(|| self.tasks.token())
-            })
-            .flatten()
-    }
-
-    fn spawn_policy_stop(&self, reservation: TaskTrackerToken, cause: StopRequestsCause) {
-        let policy = Arc::clone(&self.request_policy);
-        let context = Arc::clone(&self.approval);
-        let turn = self.turn;
-        let finished = self.stop.finished.clone().drop_guard();
-        let responses = Arc::clone(&self.responses);
-        tokio::spawn(async move {
-            let _tracked = reservation;
-            policy.stop_all(context.as_ref().clone(), turn, cause).await;
-            drop(finished);
-            responses.wait_drained().await;
-        });
-    }
-
-    #[must_use]
-    pub fn pending_responses(&self) -> Vec<PendingTurnResponse> {
-        self.responses.pending_responses()
-    }
-}
-
-/// Per-owner executor for the exact turn's outstanding ACP responses.
-pub(crate) struct OwnerCancelDrainExecutor<P: AcpRequestPayloads> {
-    approvals: OwnerApprovalBindings<P>,
-    pending: BTreeMap<DispatchAuthorization, Arc<OwnerApprovalDrain<P>>>,
-}
-
-enum CancelDrainExit {
-    Finished,
-    Relinquished,
-}
-
-impl<P: AcpRequestPayloads> OwnerCancelDrainExecutor<P> {
-    pub fn new(approvals: OwnerApprovalBindings<P>) -> Self {
-        Self {
-            approvals,
-            pending: BTreeMap::new(),
-        }
-    }
-
-    pub(crate) fn begin_work(
-        &mut self,
-        session: &str,
-        authorization: DispatchAuthorization,
-        reserve_reply: &mut dyn FnMut() -> ReplyAdmission<WorkReply>,
-        tasks: &TaskTracker,
-        retired: RunRetirement,
-    ) -> CancelDrainStart {
-        let Some(drain) = self.approvals.begin_cancel(session, &authorization) else {
-            return CancelDrainStart::AlreadyDrained;
-        };
-        let completion = match reserve_reply() {
-            ReplyAdmission::Reserved(completion) => completion,
-            ReplyAdmission::Refused(WriterState::Full) => {
-                return CancelDrainStart::Refused(CancelReservationRefusal::Full);
-            }
-            ReplyAdmission::Refused(WriterState::Stopped) => {
-                return CancelDrainStart::Refused(CancelReservationRefusal::Stopped);
-            }
-        };
-        let drain = Arc::new(drain);
-        self.pending.insert(authorization.clone(), drain.clone());
-        tasks.spawn(async move {
-            let exit = tokio::select! {
-                biased;
-                () = drain.settle_pending_approvals() => CancelDrainExit::Finished,
-                () = retired => CancelDrainExit::Relinquished,
-            };
-            match exit {
-                CancelDrainExit::Finished => completion.send(WorkReply::Dispatch(
-                    DispatchResult::CancelDrainFinished(authorization),
-                )),
-                CancelDrainExit::Relinquished => drop(completion),
-            }
-        });
-        CancelDrainStart::Waiting
-    }
-
-    pub fn take(
-        &mut self,
-        wire: &OwnerAcpWire,
-        session: String,
-        authorization: DispatchAuthorization,
-        expired: bool,
-    ) -> DispatchResult {
-        let waiting = self.pending.remove(&authorization);
-        let drain = if expired {
-            CancelDrainReport::Expired {
-                pending: waiting.map_or_else(Vec::new, |waiting| waiting.pending_responses()),
-            }
-        } else {
-            CancelDrainReport::Drained
-        };
-        if wire.offer_cancel(authorization.clone(), session).is_err() {
-            return DispatchResult::DefinitelyUnsent(authorization);
-        }
-        match wire.take(&authorization) {
-            Ok(
-                DispatchResult::Taken(authorization) | DispatchResult::AlreadyTaken(authorization),
-            ) => DispatchResult::CancelTaken {
-                authorization,
-                drain,
-            },
-            Ok(other) => other,
-            Err(_) => {
-                let _rejected = wire.revoke(&authorization);
-                DispatchResult::DefinitelyUnsent(authorization)
-            }
-        }
-    }
-
-    pub fn discard(&mut self, authorization: &DispatchAuthorization) {
-        self.pending.remove(authorization);
     }
 }

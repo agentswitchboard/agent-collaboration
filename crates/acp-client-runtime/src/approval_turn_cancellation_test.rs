@@ -1,12 +1,13 @@
 use super::*;
 use crate::{
-    InteractionFuture, InteractionPort,
+    InteractionFuture, InteractionPort, OwnerApprovalLease,
+    acp_transport::TransportRun,
     fixture_policy::{FixturePayloads, FixturePolicy},
     owner_acp_binding::OwnerAcpBinding,
     owner_session_setting::tests::ConnectionCatalogueBehavior,
     owner_wire::OwnerAcpOutput,
 };
-use std::num::NonZeroUsize;
+use std::{collections::HashMap, num::NonZeroUsize, sync::Mutex};
 use switchboard_harness_contracts::{
     AuthorizationTarget, CancelDrainWait, HarnessBinding, InputId, OwnerIncarnation, ReservedReply,
     SessionGeneration, TurnId, TurnMembership,

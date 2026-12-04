@@ -41,6 +41,7 @@ pub(super) struct ProviderCursorQuestionHandler<P: AcpRequestPayloads> {
     tool_registry: Arc<OwnerCallbackRouting>,
     approval_bindings: OwnerApprovalBindings<P>,
     request_policy: Arc<AcpRequestPolicy<P>>,
+    callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
 }
 
 impl<P: AcpRequestPayloads> ProviderCursorQuestionHandler<P> {
@@ -48,11 +49,13 @@ impl<P: AcpRequestPayloads> ProviderCursorQuestionHandler<P> {
         tool_registry: Arc<OwnerCallbackRouting>,
         approval_bindings: OwnerApprovalBindings<P>,
         request_policy: Arc<AcpRequestPolicy<P>>,
+        callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
     ) -> Self {
         Self {
             tool_registry,
             approval_bindings,
             request_policy,
+            callback_claims,
         }
     }
 
@@ -205,6 +208,45 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
         };
         let port = Arc::clone(&self.request_policy);
         let request_cancellation = responder.cancellation();
+        let (responder, response_guard) = if let Some(custody_scope) =
+            self.approval_bindings.approval_custody()
+            && let Some(admitted_turn) = context.turn
+            && let Ok(wire) = serde_json::from_value::<crate::approval_bridge::CursorAskQuestionWire>(
+                request.params().clone(),
+            )
+            && let Ok((offer, table)) =
+                crate::approval_bridge::translate_cursor_question_request(&wire)
+        {
+            let is_batch = self.callback_claims.is_batch_request(responder.id());
+            match custody_scope.admit_translated_ask(
+                crate::approval_bridge::AdmittedAskScope {
+                    provider_session_id: session_id.clone(),
+                    incarnation: context.incarnation,
+                    generation: context.generation,
+                    turn: admitted_turn,
+                    is_batch,
+                },
+                offer,
+                crate::approval_bridge::PendingAgentResponder::CursorQuestion { responder, table },
+                response_guard,
+                request_cancellation.clone(),
+                &connection,
+            ) {
+                Ok(_wait_id) => return Ok(Handled::Yes),
+                Err(returned) => match *returned {
+                    (
+                        crate::approval_bridge::PendingAgentResponder::CursorQuestion {
+                            responder,
+                            ..
+                        },
+                        guard,
+                    ) => (responder, guard),
+                    _ => return Ok(Handled::Yes),
+                },
+            }
+        } else {
+            (responder, response_guard)
+        };
         if let Some(refusal) = context.managed_refusal(port.as_ref()) {
             self.approval_bindings
                 .spawn_callback(&connection, async move {
@@ -268,28 +310,5 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
 }
 
 #[cfg(test)]
-mod tests {
-    use super::cursor_answer;
-    use session_event_model::QuestionResponse;
-
-    #[test]
-    fn cursor_decline_cancel_and_empty_answer_remain_distinct() {
-        assert_eq!(
-            cursor_answer(QuestionResponse::Declined, &[]),
-            serde_json::json!({"outcome":{"outcome":"skipped"}})
-        );
-        assert_eq!(
-            cursor_answer(QuestionResponse::Cancelled, &[]),
-            serde_json::json!({"outcome":{"outcome":"cancelled"}})
-        );
-        assert_eq!(
-            cursor_answer(
-                QuestionResponse::Answered {
-                    content: Default::default()
-                },
-                &[]
-            ),
-            serde_json::json!({"outcome":{"outcome":"skipped"}})
-        );
-    }
-}
+#[path = "provider_cursor_question_test.rs"]
+mod tests;

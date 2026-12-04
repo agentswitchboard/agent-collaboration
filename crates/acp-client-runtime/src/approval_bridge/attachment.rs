@@ -1,0 +1,267 @@
+//! Custody attachment, local session-binding table, and ended-event emission for ACP connections.
+
+use std::{
+    collections::HashMap,
+    num::NonZeroU64,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use agent_client_protocol::{Agent, ConnectionTo, RequestCancellation};
+use provider_session_machines::{
+    SessionGeneration, session_owner::OwnerIncarnation, session_turn_machine::TurnId,
+};
+use router_clock::RuntimeClock;
+use switchboard_approval_ports::{
+    ApprovalCustodyPort, ApprovalScope, ApprovalTurnId, HarnessApprovalValues,
+    LocalSessionBindingId, MacWaitCause, ProviderAskOffer, WaitingRequestId,
+};
+use uuid::{ContextV7, Timestamp, Uuid};
+use workspace_ids::RequestId;
+
+use super::{AcpApprovalHarness, PendingAgentResponder, TurnWaitKey};
+use crate::approval_response_barrier::PermissionResponseGuard;
+
+/// Shared Host-injected attachment wiring ACP harnesses to Mac approval custody.
+#[derive(Clone)]
+pub struct AcpApprovalCustodyAttachment {
+    custody: Arc<dyn ApprovalCustodyPort + Send + Sync>,
+    harness: Arc<AcpApprovalHarness>,
+    values: Arc<HarnessApprovalValues>,
+    clock: Arc<dyn RuntimeClock>,
+    uuid_context: Arc<Mutex<ContextV7>>,
+    session_bindings: Arc<Mutex<HashMap<String, LocalSessionBindingId>>>,
+}
+
+impl AcpApprovalCustodyAttachment {
+    #[must_use]
+    pub fn new(
+        custody: Arc<dyn ApprovalCustodyPort + Send + Sync>,
+        harness: Arc<AcpApprovalHarness>,
+        values: Arc<HarnessApprovalValues>,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> Self {
+        Self {
+            custody,
+            harness,
+            values,
+            clock,
+            uuid_context: Arc::new(Mutex::new(ContextV7::new())),
+            session_bindings: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Associates a provider session ID with the session owner's live `LocalSessionBindingId`.
+    pub fn register_local_session_binding(
+        &self,
+        provider_session_id: String,
+        binding: LocalSessionBindingId,
+    ) {
+        self.session_bindings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(provider_session_id, binding);
+    }
+
+    /// Retires the binding for a provider session if it still matches `binding`.
+    pub fn retire_local_session_binding(
+        &self,
+        provider_session_id: &str,
+        binding: &LocalSessionBindingId,
+    ) {
+        let mut bindings = self
+            .session_bindings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if bindings.get(provider_session_id) == Some(binding) {
+            bindings.remove(provider_session_id);
+        }
+    }
+
+    #[must_use]
+    pub fn local_session_binding(
+        &self,
+        provider_session_id: &str,
+    ) -> Option<LocalSessionBindingId> {
+        self.session_bindings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(provider_session_id)
+            .cloned()
+    }
+
+    #[must_use]
+    pub fn harness(&self) -> &Arc<AcpApprovalHarness> {
+        &self.harness
+    }
+
+    #[must_use]
+    pub fn for_connection(&self) -> ConnectionApprovalScope {
+        ConnectionApprovalScope {
+            connection_id: self.harness.allocate_connection_id(),
+            attachment: self.clone(),
+        }
+    }
+
+    fn mint_local_nonce(&self) -> RequestId {
+        let now = self.clock.utc_now();
+        let secs = u64::try_from(now.timestamp()).unwrap_or(0);
+        let nanos = now.timestamp_subsec_nanos();
+        let ctx = self
+            .uuid_context
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let raw = Uuid::new_v7(Timestamp::from_unix(&*ctx, secs, nanos))
+            .hyphenated()
+            .to_string();
+        RequestId::try_from(raw).unwrap_or_else(|_| fallback_request_id())
+    }
+}
+
+#[cold]
+#[expect(
+    clippy::expect_used,
+    reason = "constant fallback is a validated lowercase RFC UUIDv7 literal"
+)]
+fn fallback_request_id() -> RequestId {
+    RequestId::try_from("01900000-0000-7000-8000-000000000001".to_owned())
+        .expect("static UUIDv7 literal is valid")
+}
+
+/// Per-ACP-connection handle that admits asks and emits exact ended events to custody.
+#[derive(Clone)]
+pub struct ConnectionApprovalScope {
+    connection_id: u64,
+    attachment: AcpApprovalCustodyAttachment,
+}
+
+/// Proved scope for one ask admitted through an ACP connection.
+pub(crate) struct AdmittedAskScope {
+    pub(crate) provider_session_id: String,
+    pub(crate) incarnation: OwnerIncarnation,
+    pub(crate) generation: SessionGeneration,
+    pub(crate) turn: TurnId,
+    pub(crate) is_batch: bool,
+}
+
+impl ConnectionApprovalScope {
+    /// Admits a losslessly translated offer to custody, wiring its responder and withdrawal watcher.
+    /// Returns `Err(responder)` if the session has no registered local binding or the turn ID is invalid.
+    pub(crate) fn admit_translated_ask(
+        &self,
+        admitted: AdmittedAskScope,
+        offer: ProviderAskOffer,
+        responder: PendingAgentResponder,
+        response_guard: PermissionResponseGuard,
+        request_cancellation: RequestCancellation,
+        connection: &ConnectionTo<Agent>,
+    ) -> Result<WaitingRequestId, Box<(PendingAgentResponder, PermissionResponseGuard)>> {
+        let Some(session_binding) = self
+            .attachment
+            .local_session_binding(&admitted.provider_session_id)
+        else {
+            return Err(Box::new((responder, response_guard)));
+        };
+        let Ok(turn_id) = ApprovalTurnId::parse(&admitted.turn.0.hyphenated().to_string()) else {
+            return Err(Box::new((responder, response_guard)));
+        };
+        let session_run = NonZeroU64::new(admitted.generation.number()).unwrap_or(NonZeroU64::MIN);
+        let scope = ApprovalScope::from_admitted_turn(session_binding, session_run, turn_id);
+        let nonce = self.attachment.mint_local_nonce();
+        let ask = self.attachment.values.admitted_ask(scope, nonce, offer);
+        let waiting_request = ask.waiting_request().clone();
+
+        let turn_key = TurnWaitKey {
+            connection_id: self.connection_id,
+            provider_session_id: admitted.provider_session_id,
+            incarnation: admitted.incarnation,
+            generation: admitted.generation,
+            turn: admitted.turn,
+        };
+        let watcher_cancel = self.attachment.harness.register_wait(
+            waiting_request.clone(),
+            turn_key,
+            responder,
+            Some(response_guard),
+            admitted.is_batch,
+        );
+
+        // If peer already sent $/cancel_request before admission, withdraw immediately after admit.
+        let custody = Arc::clone(&self.attachment.custody);
+        let values = Arc::clone(&self.attachment.values);
+        let harness = Arc::clone(&self.attachment.harness);
+        let watch_id = waiting_request.clone();
+        let _spawned = connection.spawn(async move {
+            tokio::select! {
+                biased;
+                () = watcher_cancel.cancelled() => {}
+                () = request_cancellation.cancelled() => {
+                    if harness.is_wait_active(&watch_id) {
+                        custody.wait_ended(
+                            values.wait_ended(watch_id, MacWaitCause::AgentAskWithdrawn),
+                        );
+                    }
+                }
+            }
+            Ok(())
+        });
+
+        self.attachment.custody.admit_ask(ask);
+        Ok(waiting_request)
+    }
+
+    /// Emits `TurnStopRequested` for every waiting request bound to this exact turn.
+    pub(crate) fn emit_turn_stopped(
+        &self,
+        provider_session_id: &str,
+        incarnation: OwnerIncarnation,
+        generation: SessionGeneration,
+        turn: TurnId,
+    ) {
+        let key = TurnWaitKey {
+            connection_id: self.connection_id,
+            provider_session_id: provider_session_id.to_owned(),
+            incarnation,
+            generation,
+            turn,
+        };
+        for wait_id in self.attachment.harness.waits_for_turn(&key) {
+            self.attachment.custody.wait_ended(
+                self.attachment
+                    .values
+                    .wait_ended(wait_id, MacWaitCause::TurnStopRequested),
+            );
+        }
+    }
+
+    /// Emits `SessionClosed` for every waiting request bound to this session (and optional run).
+    pub(crate) fn emit_session_closed(
+        &self,
+        provider_session_id: &str,
+        incarnation: Option<OwnerIncarnation>,
+        generation: Option<SessionGeneration>,
+    ) {
+        for wait_id in self.attachment.harness.waits_for_session(
+            self.connection_id,
+            provider_session_id,
+            incarnation,
+            generation,
+        ) {
+            self.attachment.custody.wait_ended(
+                self.attachment
+                    .values
+                    .wait_ended(wait_id, MacWaitCause::SessionClosed),
+            );
+        }
+    }
+
+    /// Emits `AgentConnectionLost` for every open waiting request on this connection.
+    pub(crate) fn emit_connection_lost(&self) {
+        for wait_id in self.attachment.harness.close_connection(self.connection_id) {
+            self.attachment.custody.wait_ended(
+                self.attachment
+                    .values
+                    .wait_ended(wait_id, MacWaitCause::AgentConnectionLost),
+            );
+        }
+    }
+}

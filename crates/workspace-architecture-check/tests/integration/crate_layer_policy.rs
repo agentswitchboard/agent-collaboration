@@ -379,6 +379,9 @@ const LAYER_POLICY: [(&str, &[&str]); 58] = [
     (
         "acp-client-runtime",
         &[
+            "approval-request-protocol",
+            "switchboard-approval-ports",
+            "workspace-ids",
             "vendor-protocol",
             "state-machine-core",
             "provider-session-machines",

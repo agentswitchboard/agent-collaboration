@@ -17,11 +17,14 @@ test-observation = ["switchboard-harness-contracts/test-support"]
 test-support = ["harness-work-observation"]
 
 [dependencies]
+approval-request-protocol.workspace = true
+switchboard-approval-ports.workspace = true
 switchboard-harness-contracts.workspace = true
 switchboard-harness-shared-mechanics.workspace = true
 agent-client-protocol.workspace = true
 provider-session-machines.workspace = true
 router-clock.workspace = true
+workspace-ids.workspace = true
 # The type of the child the ACP SDK spawns (provider_transport.rs).
 async-process = "2.5.0"
 futures-util.workspace = true

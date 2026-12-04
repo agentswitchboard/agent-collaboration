@@ -14,6 +14,7 @@ version = "0.1.179"
 dependencies = [
  "acp-client-runtime",
  "agent-client-protocol",
+ "approval-request-protocol",
  "async-process",
  "chrono",
  "codex-router-test-support",
@@ -27,6 +28,7 @@ dependencies = [
  "session-event-model",
  "sha2 0.10.9",
  "state-machine-core",
+ "switchboard-approval-ports",
  "switchboard-harness-contracts",
  "switchboard-harness-shared-mechanics",
  "tempfile",
@@ -38,6 +40,7 @@ dependencies = [
  "turmoil",
  "uuid",
  "vendor-protocol",
+ "workspace-ids",
 ]
 
 [[package]]
