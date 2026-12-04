@@ -120,6 +120,14 @@ impl ManualClock {
             .collect()
     }
 
+    /// Waits until a registered sleep wait has been dropped.
+    pub async fn wait_until_dropped(&self, wait_id: usize) {
+        let mut registrations = self.registrations.subscribe();
+        let _ = registrations
+            .wait_for(|regs| regs.get(wait_id).is_some_and(|reg| reg.dropped))
+            .await;
+    }
+
     fn register_wait(&self, deadline: ClockInstant) -> ObserveWaitDrop<'_> {
         let mut id = 0;
         self.registrations.send_modify(|registrations| {

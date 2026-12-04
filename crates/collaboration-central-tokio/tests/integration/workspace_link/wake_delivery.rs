@@ -11,6 +11,8 @@ use collaboration_central_conformance::{
 };
 use std::cell::{Cell, RefCell};
 
+#[path = "d99_keep_warm_rpc.rs"]
+mod d99_keep_warm_rpc;
 #[path = "s4a_wake_rpc.rs"]
 mod s4a_wake_rpc;
 #[path = "s4b_schedule_rpc.rs"]

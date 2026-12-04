@@ -91,7 +91,9 @@ pub use s4a_wake_composition::{
     ExpiredWakeMail, RejectedS4aDue, S4aDueApplied, S4aDueKind, S4aDueRollback, S4aDueWork,
     S4aWakeTransactions, apply_receipt_with_wakes,
 };
+mod keep_warm_calls;
 mod s4a_wake_session_calls;
+pub use keep_warm_calls::{apply_keep_warm_command, apply_keep_warm_for_registered_session};
 mod s4b_schedule_composition;
 #[cfg(feature = "test-support")]
 pub use s4b_schedule_composition::S4bScheduleCommand;

@@ -33,7 +33,7 @@ pub use provider_notice_delivery::ManagedAcpNoticeAdapter;
 pub(crate) use provider_owner_delivery::ExactTurnSteer;
 mod provider_owner_operations;
 mod provider_owner_prompt;
-pub(crate) use provider_owner_prompt::{SessionQueuePlan, WarmRun};
+pub(crate) use provider_owner_prompt::SessionQueuePlan;
 mod provider_prompt_contents;
 pub use provider_prompt_contents::{PromptBusyPolicy, ProviderPromptContentsRequest};
 mod central_registration_composition;

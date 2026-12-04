@@ -11,6 +11,7 @@
 //! (`provider_observation_operations`). Heavier paging logic stays in the crate's domain modules
 //! (`codex_session_inventory`, `provider_session_inventory`).
 mod conversation_operations;
+pub mod keep_warm_operations;
 pub mod link_answers;
 pub mod link_tool_operations;
 pub mod message_operations;
@@ -45,6 +46,7 @@ pub(crate) use session_operations::{
 };
 
 use collaboration_contracts::RouterIdentity;
+use keep_warm_operations::KeepWarmOperations;
 use link_tool_operations::LinkToolOperations;
 use message_operations::MessageOperations;
 use schedule_operations::ScheduleOperations;
@@ -61,6 +63,7 @@ pub struct CollaborationApplication {
     link_tools: LinkToolOperations,
     wakes: WakeOperations,
     schedules: ScheduleOperations,
+    keep_warm: KeepWarmOperations,
 }
 impl CollaborationApplication {
     #[must_use]
@@ -79,6 +82,7 @@ impl CollaborationApplication {
             link_tools: LinkToolOperations::default(),
             wakes: WakeOperations::default(),
             schedules: ScheduleOperations::default(),
+            keep_warm: KeepWarmOperations::default(),
         }
     }
     #[must_use]
@@ -117,6 +121,17 @@ impl CollaborationApplication {
     #[must_use]
     pub fn schedules(&self) -> &ScheduleOperations {
         &self.schedules
+    }
+
+    #[must_use]
+    pub fn with_keep_warm(mut self, keep_warm: KeepWarmOperations) -> Self {
+        self.keep_warm = keep_warm;
+        self
+    }
+
+    #[must_use]
+    pub fn keep_warm(&self) -> &KeepWarmOperations {
+        &self.keep_warm
     }
 
     #[must_use]

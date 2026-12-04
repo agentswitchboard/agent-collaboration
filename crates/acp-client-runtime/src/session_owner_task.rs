@@ -38,12 +38,15 @@ pub enum OwnerTaskError {
 pub struct OwnerCommandRefusal {
     pub rejection: SessionOwnerRejection,
     pub snapshot: Box<SessionSnapshot>,
+    /// True when the submission's cancellation fence tripped before owner admission.
+    pub fenced: bool,
 }
 
 struct Submission {
     address: OwnerAddress,
     command: SessionOwnerCommand,
     accepted: oneshot::Sender<Result<(), OwnerCommandRefusal>>,
+    fence: Option<CancellationToken>,
 }
 
 #[derive(Clone)]
@@ -59,12 +62,31 @@ impl SessionOwnerHandle {
         address: OwnerAddress,
         command: SessionOwnerCommand,
     ) -> Result<oneshot::Receiver<Result<(), OwnerCommandRefusal>>, OwnerMailboxUnavailable> {
+        self.try_submit_with_fence(address, command, None)
+    }
+
+    pub fn try_submit_fenced(
+        &self,
+        address: OwnerAddress,
+        command: SessionOwnerCommand,
+        fence: CancellationToken,
+    ) -> Result<oneshot::Receiver<Result<(), OwnerCommandRefusal>>, OwnerMailboxUnavailable> {
+        self.try_submit_with_fence(address, command, Some(fence))
+    }
+
+    fn try_submit_with_fence(
+        &self,
+        address: OwnerAddress,
+        command: SessionOwnerCommand,
+        fence: Option<CancellationToken>,
+    ) -> Result<oneshot::Receiver<Result<(), OwnerCommandRefusal>>, OwnerMailboxUnavailable> {
         let (accepted, decision) = oneshot::channel();
         self.commands
             .try_send(Submission {
                 address,
                 command,
                 accepted,
+                fence,
             })
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => OwnerMailboxUnavailable::Busy,
@@ -348,7 +370,15 @@ impl SessionOwnerTask {
                     })?;
                 }
                 submission = self.commands.recv(), if accepting_commands => {
-                    if let Some(Submission { address, command, accepted }) = submission {
+                    if let Some(Submission { address, command, accepted, fence }) = submission {
+                        if fence.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                            let _reader_gone = accepted.send(Err(OwnerCommandRefusal {
+                                rejection: SessionOwnerRejection::IgnoredLate,
+                                snapshot: Box::new(self.machine.snapshot()),
+                                fenced: true,
+                            }));
+                            continue;
+                        }
                         self.process(OwnerMailboxEvent {
                             owner: address,
                             event: OwnerEvent::Command(command),
@@ -377,6 +407,7 @@ impl SessionOwnerTask {
                         let _reader_gone = accepted.send(Err(OwnerCommandRefusal {
                             rejection: reason,
                             snapshot: Box::new(self.machine.snapshot()),
+                            fenced: false,
                         }));
                     }
                     continue;

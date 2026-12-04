@@ -27,6 +27,8 @@ mod conversation_catalog_tests;
 #[path = "tests/schema_tests.rs"]
 mod schema_tests;
 
+#[path = "tests/keep_warm_tool_schema_samples.rs"]
+mod keep_warm_tool_schema_samples;
 #[path = "tests/schedule_tool_schema_samples.rs"]
 mod schedule_tool_schema_samples;
 #[path = "tests/wake_tool_schema_samples.rs"]
