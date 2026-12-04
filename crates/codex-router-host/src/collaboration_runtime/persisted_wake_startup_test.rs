@@ -60,6 +60,8 @@ pub(super) fn test_session_key_custody(secrets_root: std::path::PathBuf) -> Keyc
 }
 #[path = "persisted_wake_proof_guard_test.rs"]
 mod proof_guard;
+#[path = "persisted_session_request_test_support.rs"]
+mod session_request;
 
 const SESSION: &str = "persisted-wake-session";
 const WAKE_TEXT: &str = "Check the signed Wake proof";
@@ -159,6 +161,7 @@ async fn shipping_host_wake(defer_first_handoff: bool) {
     let client = CollaborationClient::connect_fixture(&root, SESSION, clock.clone())
         .await
         .unwrap();
+    session_request::assert_persisted_request_admitted(&client, &central, &central_id).await;
     let input: WakeSendArguments = serde_json::from_value(json!({
         "callerSessionId": SESSION,
         "target": {"machineId": machine, "sessionId": SESSION},

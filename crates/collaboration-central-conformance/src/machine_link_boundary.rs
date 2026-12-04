@@ -3,7 +3,10 @@
 use crate::fixture_link_reader::read_fixture_frame;
 use central_link_protocol::{
     CorrelationId, DataFrame, FrameDirection, LINK_MAX_TEXT_BYTES, LinkFrame, LinkRequest,
-    MachineLinkCloseCode, RequestPayload, encode_text,
+    MachineLinkCloseCode, RequestPayload, SessionRequestProof, encode_text,
+};
+use central_storage::{
+    BatchOutcome, ReadOutcome, SqlValue, Statement, StatementBatch, StoreFailure,
 };
 use futures_util::{SinkExt, StreamExt};
 use reqwest_websocket::{Message, WebSocket};
@@ -159,28 +162,40 @@ pub enum WelcomeInterleaving {
 
 pub async fn register_mail_session(
     socket: &mut WebSocket,
+    organization: &fleet_identity_protocol::OrganizationId,
     session: &workspace_ids::SessionRef,
-    key: u32,
-) -> Result<()> {
-    let reply = mail_call(
-        socket,
-        session,
-        key,
-        serde_json::json!({"kind":"setNoticeCadence","cadence":"m15"}),
-    )
+    read: impl AsyncFnOnce(Statement) -> std::result::Result<ReadOutcome, StoreFailure>,
+    apply: impl AsyncFnOnce(StatementBatch) -> std::result::Result<BatchOutcome, StoreFailure>,
+) -> Result<SessionRequestProof> {
+    use crate::session_link_scenarios::{
+        SESSION_WORKSPACE, register_session, session_workspace_allowance_batch,
+        session_workspace_batch,
+    };
+    let directory = read(Statement {
+        sql: "SELECT workspace_id FROM directory_workspaces WHERE workspace_id=?",
+        args: vec![SqlValue::Text(SESSION_WORKSPACE.to_owned())],
+    })
     .await?;
-    assert!(matches!(
-        reply,
-        workspace_model::central_mail::CentralMailResult::Done(
-            workspace_model::central_mail::CentralMailAnswer::NoticeCadenceSet { .. }
-        )
-    ));
-    Ok(())
+    let batch = if directory.rows.is_empty() {
+        session_workspace_batch(session.machine_id.as_str())
+    } else {
+        session_workspace_allowance_batch(session.machine_id.as_str())
+    };
+    if !matches!(apply(batch).await?, BatchOutcome::Applied { .. }) {
+        return Err("mail workspace setup was refused".into());
+    }
+    let (central_session_id, secret) =
+        register_session(socket, organization, session.session_id.as_str()).await?;
+    Ok(SessionRequestProof {
+        central_session_id,
+        secret,
+    })
 }
 
 pub async fn queue_direct_mail(
     socket: &mut WebSocket,
     sender: &workspace_ids::SessionRef,
+    proof: &SessionRequestProof,
     recipient: &workspace_ids::SessionRef,
     key: u32,
     sent_at: chrono::DateTime<chrono::Utc>,
@@ -188,6 +203,7 @@ pub async fn queue_direct_mail(
     let reply = mail_call(
         socket,
         sender,
+        proof,
         key,
         serde_json::json!({
             "kind":"sendMessage", "to":recipient, "body":"offer during Welcome",
@@ -211,6 +227,7 @@ pub fn mail_fixture_correlation(key: u32) -> Result<CorrelationId> {
 pub(crate) async fn mail_call(
     socket: &mut WebSocket,
     sender: &workspace_ids::SessionRef,
+    proof: &SessionRequestProof,
     key: u32,
     operation: serde_json::Value,
 ) -> Result<workspace_model::central_mail::CentralMailResult> {
@@ -223,7 +240,8 @@ pub(crate) async fn mail_call(
             "requestId":format!("019f0000-0000-7000-8000-{:012x}", u64::from(key)+100),
             "operation":operation,
         }))?),
-    )?;
+    )?
+    .with_session_proof(proof.clone());
     crate::approval_link_scenarios::send_frame(
         socket,
         LinkFrame::Data(DataFrame::Request {
@@ -283,13 +301,16 @@ pub async fn assert_replacement_backlog(
 pub async fn queue_backlog(
     source: &mut WebSocket,
     sender: &workspace_ids::SessionRef,
+    proof: &SessionRequestProof,
     recipient: &workspace_ids::SessionRef,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<std::collections::BTreeSet<workspace_ids::MessageId>> {
     // The durable welcome page holds 250 records.
     let mut queued = std::collections::BTreeSet::new();
     for index in 0..257 {
-        queued.insert(queue_direct_mail(source, sender, recipient, 0x10000 + index, now).await?);
+        queued.insert(
+            queue_direct_mail(source, sender, proof, recipient, 0x10000 + index, now).await?,
+        );
     }
     assert_eq!(queued.len(), 257);
     Ok(queued)
@@ -423,11 +444,13 @@ pub async fn fill_early_mail_claims(
     target: &mut WebSocket,
     source: &mut WebSocket,
     sender: &workspace_ids::SessionRef,
+    proof: &SessionRequestProof,
     recipient: &workspace_ids::SessionRef,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
     for index in 0..u32::try_from(central_link_protocol::SOCKET_DIRECT_MAIL_LIMIT)? {
-        let offered = queue_direct_mail(source, sender, recipient, 0x33000 + index, now).await?;
+        let offered =
+            queue_direct_mail(source, sender, proof, recipient, 0x33000 + index, now).await?;
         let actual = offered_message(target).await?;
         if actual != offered {
             return Err(format!("expected claimed message {offered}, observed {actual}").into());

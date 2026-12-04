@@ -49,6 +49,9 @@ pub struct SessionEntropyUnavailable;
 #[path = "person_approval_dispatch.rs"]
 mod person_approval_dispatch;
 
+#[path = "session_request_dispatch.rs"]
+mod session_request_dispatch;
+
 type FillSessionSecret = fn(&mut [u8; 32]) -> Result<(), SessionEntropyUnavailable>;
 
 #[derive(Clone)]
@@ -180,6 +183,42 @@ where
     i64: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     for<'row> &'row str: ColumnIndex<Db::Row>,
 {
+    fn plan_verified_person_actor<'call>(
+        &'call self,
+        organization: &'call OrganizationId,
+        person: &'call workspace_ids::PersonId,
+        now: EngineTime,
+    ) -> collaboration_central_core::PersonActorPlanFuture<'call> {
+        self.plan_person_actor(organization, person, now)
+    }
+
+    fn session_recipient_standing<'call>(
+        &'call self,
+        organization: &'call OrganizationId,
+        address: &'call workspace_ids::SessionRef,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        fleet_identity_protocol::SessionRecipientStanding,
+                        StoreFailure,
+                    >,
+                > + Send
+                + 'call,
+        >,
+    > {
+        self.read_recipient_standing(organization, address)
+    }
+
+    fn authenticate_workspace_session<'call>(
+        &'call self,
+        machine: &'call ValidatedMachineConnection,
+        claimed: &'call workspace_ids::SessionRef,
+        proof: &'call central_link_protocol::SessionRequestProof,
+    ) -> collaboration_central_core::SessionAdmissionFuture<'call> {
+        self.check_workspace_session(machine, claimed, proof)
+    }
+
     #[cfg(feature = "test-support")]
     fn fixture_decide_approval(
         &self,

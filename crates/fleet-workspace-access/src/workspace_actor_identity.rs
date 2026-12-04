@@ -1,11 +1,9 @@
 use crate::WorkspaceAccess;
-use central_storage::{
-    AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
-    StatementBatch, StoreFailure,
-};
-use fleet_runtime_ports::stored_values::{format_utc_millis, json, string};
+use central_storage::{GuardedStatement, ReadOutcome, SqlValue, Statement, StoreFailure};
+use fleet_runtime_ports::stored_values::{format_utc_millis, string};
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
+use workspace_ids::SessionRef;
 use workspace_model::{
     ActorIdentity, ActorIdentityId, ActorRef, ActorView, Identity, RefusalReason, Timestamp,
     central_mail::NoticeCadence,
@@ -15,27 +13,7 @@ fn text(value: impl ToString) -> SqlValue {
     SqlValue::Text(value.to_string())
 }
 
-fn identity_fields(identity: &Identity) -> Result<(&'static str, String), StoreFailure> {
-    let kind = identity.stored_kind();
-    let encoded = serde_json_canonicalizer::to_string(identity).map_err(|_| corrupt("identity"))?;
-    Ok((kind, encoded))
-}
-
-fn identity_lookup(kind: &str, encoded: &str) -> Statement {
-    Statement {
-        sql: "SELECT actor_identity_id FROM access_actor_identities WHERE identity_kind=? AND identity=?",
-        args: vec![text(kind), text(encoded)],
-    }
-}
-
-fn identity_insert(actor: &ActorIdentityId, kind: &str, encoded: &str, now: &str) -> Statement {
-    Statement {
-        sql: "INSERT INTO access_actor_identities (actor_identity_id,identity_kind,identity,created_at,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(identity_kind,identity) DO NOTHING",
-        args: vec![text(actor), text(kind), text(encoded), text(now), text(now)],
-    }
-}
-
-/// A new caller identity joins the same atomic batch as its retained outcome.
+/// The existing actor or the guarded creation statements for an admitted person.
 pub struct ActorIdentityPlan {
     pub actor: ActorIdentityId,
     pub statements: Vec<GuardedStatement>,
@@ -58,100 +36,45 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceAccess<'_, Host, Stor
         self.read_existing_identity_actor(&identity).await
     }
 
-    /// Read the actor for an identity without creating one.
     pub async fn read_existing_identity_actor(
         &self,
         identity: &Identity,
     ) -> Result<Option<ActorIdentityId>, StoreFailure> {
-        let (kind, encoded) = identity_fields(identity)?;
-        let rows = self
-            .execution
-            .statement_host()
-            .read(identity_lookup(kind, &encoded))
-            .await?;
+        let (lookup, expected_kind) = match identity {
+            Identity::AgentSession { session } => (
+                Statement {
+                    sql: "SELECT s.central_session_id AS actor_id, a.actor_kind FROM actor_machine_sessions s LEFT JOIN actor_identities a ON a.actor_id=s.central_session_id WHERE s.machine_id=? AND s.agent_session_id=?",
+                    args: vec![text(&session.machine_id), text(&session.session_id)],
+                },
+                "session",
+            ),
+            Identity::Person { person_id } => (
+                Statement {
+                    sql: "SELECT p.actor_id, a.actor_kind FROM actor_persons p LEFT JOIN actor_identities a ON a.actor_id=p.actor_id WHERE p.person_id=?",
+                    args: vec![text(person_id)],
+                },
+                "person",
+            ),
+        };
+        let rows = self.execution.statement_host().read(lookup).await?;
         match rows.rows.as_slice() {
             [] => Ok(None),
-            [row] => string(&rows, row, "actor_identity_id")?
-                .parse()
-                .map(Some)
-                .map_err(|_| corrupt("access_actor_identities.actor_identity_id")),
-            _ => Err(corrupt("access_actor_identities.identity")),
+            [row] if string(&rows, row, "actor_kind")? == expected_kind => {
+                parse_actor_id(&rows, row).map(Some)
+            }
+            _ => Err(corrupt("actor_identities.actor_kind")),
         }
-    }
-
-    /// Caller holds the org turn and supplies its sole applying time sample.
-    pub async fn prepare_identity(
-        &self,
-        identity: &Identity,
-        now: workspace_model::Timestamp,
-    ) -> Result<ActorIdentityPlan, StoreFailure> {
-        let (kind, encoded) = identity_fields(identity)?;
-        let rows = self
-            .execution
-            .statement_host()
-            .read(identity_lookup(kind, &encoded))
-            .await?;
-        if rows.rows.len() > 1 {
-            return Err(corrupt("access_actor_identities.identity"));
-        }
-        if let Some(row) = rows.rows.first() {
-            let actor = string(&rows, row, "actor_identity_id")?
-                .parse()
-                .map_err(|_| corrupt("access_actor_identities.actor_identity_id"))?;
-            return Ok(ActorIdentityPlan {
-                actor,
-                statements: vec![],
-            });
-        }
-        let actor: ActorIdentityId = self.execution.mint()?;
-        let statement = identity_insert(&actor, kind, &encoded, &now.to_rfc3339());
-        Ok(ActorIdentityPlan {
-            actor,
-            statements: vec![GuardedStatement {
-                statement,
-                expect: RowExpectation::Exactly(1),
-            }],
-        })
     }
 
     pub async fn resolve_identity(
         &self,
         identity: &Identity,
     ) -> Result<ActorIdentityId, StoreFailure> {
-        let (kind, encoded) = identity_fields(identity)?;
-        let lookup = || identity_lookup(kind, &encoded);
-        let existing = self.execution.statement_host().read(lookup()).await?;
-        if let Some(row) = existing.rows.first() {
-            return string(&existing, row, "actor_identity_id")?
-                .parse()
-                .map_err(|_| corrupt("actor_identity_id"));
-        }
-        let minted: ActorIdentityId = self.execution.mint()?;
-        let now = self.execution.now()?.to_rfc3339();
-        let batch = StatementBatch {
-            statements: vec![GuardedStatement {
-                statement: identity_insert(&minted, kind, &encoded, &now),
-                expect: RowExpectation::Any,
-            }],
-            alarm: AlarmUpdate::Unchanged,
-        };
-        match self.execution.statement_host().run_batch(batch).await? {
-            BatchOutcome::Applied { .. } => {}
-            // A rejected statement keeps main's store-outage answer on this path.
-            BatchOutcome::StatementRejected { .. } => return Err(StoreFailure::Unavailable),
-            BatchOutcome::GuardFailed { .. } | BatchOutcome::ConstraintViolated { .. } => {
-                return Err(corrupt("actor insertion"));
-            }
-        }
-        let stored = self.execution.statement_host().read(lookup()).await?;
-        let row = stored
-            .rows
-            .first()
-            .ok_or_else(|| corrupt("actor_identity_id"))?;
-        string(&stored, row, "actor_identity_id")?
-            .parse()
-            .map_err(|_| corrupt("actor_identity_id"))
+        self.read_existing_identity_actor(identity)
+            .await?
+            .ok_or_else(|| corrupt("admitted caller has no canonical actor"))
     }
+
     pub async fn resolve_actor_ref(
         &self,
         reference: &ActorRef,
@@ -166,16 +89,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceAccess<'_, Host, Stor
                     actor_identity_id: actor.clone(),
                 })
             }),
-            ActorRef::Session(session) => {
-                let _turn = self.execution.take_central_turn().await;
-                self.resolve_identity(&Identity::AgentSession {
+            ActorRef::Session(session) => Ok(self
+                .read_existing_identity_actor(&Identity::AgentSession {
                     session: session.clone(),
                 })
-                .await
-                .map(Ok)
-            }
+                .await?
+                .ok_or(RefusalReason::NoSuchSession)),
         }
     }
+
     pub async fn actor_views(
         &self,
         ids: &[ActorIdentityId],
@@ -183,12 +105,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceAccess<'_, Host, Stor
         if ids.is_empty() {
             return Ok(vec![]);
         }
-        let encoded = serde_json::to_string(ids).map_err(|_| corrupt("actor ids"))?;
-        let rows=self.execution.statement_host().read(Statement {sql:"SELECT actor_identity_id,identity_kind,identity FROM access_actor_identities WHERE actor_identity_id IN (SELECT value FROM json_each(?))",args:vec![text(encoded)]}).await?;
-        let mut actors = Vec::new();
-        for row in &rows.rows {
-            actors.push(ActorView::from(decode_actor(&rows, row)?));
-        }
+        let rows = self.read_actors(ids).await?;
+        let actors = rows
+            .rows
+            .iter()
+            .map(|row| decode_actor(&rows, row).map(ActorView::from))
+            .collect::<Result<Vec<_>, _>>()?;
         if ids
             .iter()
             .any(|id| !actors.iter().any(|actor| actor.actor_identity_id == *id))
@@ -197,32 +119,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceAccess<'_, Host, Stor
         }
         Ok(actors)
     }
-}
 
-fn decode_actor(
-    rows: &central_storage::ReadOutcome,
-    row: &[SqlValue],
-) -> Result<ActorIdentity, StoreFailure> {
-    let identity: Identity = json(
-        string(rows, row, "identity")?,
-        "access_actor_identities.identity",
-    )?;
-    let expected = match identity {
-        Identity::AgentSession { .. } => "agentSession",
-        Identity::RouterComponent { .. } => "routerComponent",
-        Identity::Person { .. } => "person",
-    };
-    if string(rows, row, "identity_kind")? != expected {
-        return Err(corrupt("access_actor_identities.identity_kind"));
-    }
-    Ok(ActorIdentity {
-        actor_identity_id: string(rows, row, "actor_identity_id")?
-            .parse()
-            .map_err(|_| corrupt("actor_identity_id"))?,
-        identity,
-    })
-}
-impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceAccess<'_, Host, Stores> {
     pub async fn named_actor(&self, actor: &ActorIdentityId) -> Result<bool, StoreFailure> {
         Ok(self.read_actor_identity(actor).await?.is_some())
     }
@@ -231,13 +128,59 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceAccess<'_, Host, Stor
         &self,
         actor: &ActorIdentityId,
     ) -> Result<Option<Identity>, StoreFailure> {
-        let rows=self.execution.statement_host().read(Statement{sql:"SELECT actor_identity_id,identity_kind,identity FROM access_actor_identities WHERE actor_identity_id=?",args:vec![text(actor)]}).await?;
+        let rows = self.read_actors(std::slice::from_ref(actor)).await?;
         match rows.rows.as_slice() {
             [] => Ok(None),
             [row] => Ok(Some(decode_actor(&rows, row)?.identity)),
-            _ => Err(corrupt("access_actor_identities.actor_identity_id")),
+            _ => Err(corrupt("actor_identities.actor_id")),
         }
     }
+
+    async fn read_actors(&self, ids: &[ActorIdentityId]) -> Result<ReadOutcome, StoreFailure> {
+        let ids = serde_json::to_string(ids).map_err(|_| corrupt("actor ids"))?;
+        self.execution.statement_host().read(Statement {
+            sql: "WITH requested(actor_id) AS (SELECT DISTINCT value FROM json_each(?))
+                  SELECT a.actor_id, a.actor_kind, s.machine_id, s.agent_session_id, NULL AS person_id
+                  FROM requested r JOIN actor_identities a ON a.actor_id = r.actor_id
+                  JOIN actor_machine_sessions s ON s.central_session_id = a.actor_id
+                  UNION ALL
+                  SELECT a.actor_id, a.actor_kind, NULL, NULL, p.person_id
+                  FROM requested r JOIN actor_identities a ON a.actor_id = r.actor_id
+                  JOIN actor_persons p ON p.actor_id = a.actor_id",
+            args: vec![text(ids)],
+        }).await
+    }
+}
+
+fn parse_actor_id(rows: &ReadOutcome, row: &[SqlValue]) -> Result<ActorIdentityId, StoreFailure> {
+    string(rows, row, "actor_id")?
+        .parse()
+        .map_err(|_| corrupt("actor_identities.actor_id"))
+}
+
+fn decode_actor(rows: &ReadOutcome, row: &[SqlValue]) -> Result<ActorIdentity, StoreFailure> {
+    let identity = match string(rows, row, "actor_kind")? {
+        "session" => Identity::AgentSession {
+            session: SessionRef {
+                machine_id: string(rows, row, "machine_id")?
+                    .parse()
+                    .map_err(|_| corrupt("actor_machine_sessions.machine_id"))?,
+                session_id: string(rows, row, "agent_session_id")?
+                    .parse()
+                    .map_err(|_| corrupt("actor_machine_sessions.agent_session_id"))?,
+            },
+        },
+        "person" => Identity::Person {
+            person_id: string(rows, row, "person_id")?
+                .parse()
+                .map_err(|_| corrupt("actor_persons.person_id"))?,
+        },
+        _ => return Err(corrupt("actor_identities.actor_kind")),
+    };
+    Ok(ActorIdentity {
+        actor_identity_id: parse_actor_id(rows, row)?,
+        identity,
+    })
 }
 
 /// Read the stored cadence used to validate and schedule notice windows.
@@ -247,7 +190,7 @@ pub async fn read_notice_cadence(
 ) -> Result<NoticeCadence, StoreFailure> {
     let rows = host
         .read(Statement {
-            sql: "SELECT notice_cadence FROM access_actor_identities WHERE actor_identity_id=?",
+            sql: "SELECT notice_cadence FROM actor_identities WHERE actor_id=?",
             args: vec![text(recipient)],
         })
         .await?;
@@ -258,7 +201,7 @@ pub async fn read_notice_cadence(
     let cadence: NoticeCadence = serde_json::from_value(serde_json::Value::String(
         string(&rows, row, "notice_cadence")?.to_owned(),
     ))
-    .map_err(|_| corrupt("access_actor_identities.notice_cadence"))?;
+    .map_err(|_| corrupt("actor_identities.notice_cadence"))?;
     Ok(cadence)
 }
 
@@ -273,7 +216,7 @@ pub fn plan_notice_cadence(
     let cadence_text = encoded.as_str().ok_or_else(|| corrupt("notice cadence"))?;
     let updated_at = format_utc_millis(updated_at);
     Ok(exact(
-        "UPDATE access_actor_identities SET notice_cadence=?,updated_at=? WHERE actor_identity_id=?",
+        "UPDATE actor_identities SET notice_cadence=?,updated_at=? WHERE actor_id=?",
         vec![text(cadence_text), text(updated_at), text(actor)],
     ))
 }

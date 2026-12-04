@@ -83,7 +83,7 @@ impl MachineLinkFixture {
                         SqlValue::Text(machine_id.to_owned()),
                     ],
                 },
-                expect: RowExpectation::Exactly(1),
+                expect: RowExpectation::AtLeastOne,
             }],
             alarm: AlarmUpdate::Unchanged,
         };

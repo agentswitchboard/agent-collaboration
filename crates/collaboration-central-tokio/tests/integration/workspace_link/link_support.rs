@@ -3,7 +3,9 @@
 use super::fixture::{Fixture, INSTALLATION, receive};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use central_link_client::{ClientAction, ClientEvent, ConnectionAttempt, LinkClient};
-use central_link_protocol::{CorrelationId, DataFrame, LinkFrame, ReplyPayload, RequestPayload};
+use central_link_protocol::{
+    CorrelationId, DataFrame, LinkFrame, ReplyPayload, RequestPayload, SessionRequestProof,
+};
 use collaboration_central_conformance::{ConformanceResult as Result, signin_fixtures as signed};
 use fleet_contracts::MachineTokenDecision;
 use reqwest_websocket::{RequestBuilderExt, WebSocket};
@@ -24,6 +26,33 @@ pub(super) fn create_workspace(request_id: &str, name: &str) -> Result<RequestPa
         "requestId":request_id,"workspaceId":null,
         "operation":{"kind":"createWorkspace","name":name}
     }))?))
+}
+
+pub(super) async fn register_fixture_caller(
+    fixture: &Fixture,
+    socket: &mut WebSocket,
+) -> Result<SessionRequestProof> {
+    let Caller::Session(address) = caller()? else {
+        return Err("ordinary client fixture caller must be a session".into());
+    };
+    super::delivery::register_delivery_session(fixture, socket, &address).await
+}
+
+pub(super) fn proved_request(
+    client: &mut LinkClient,
+    payload: RequestPayload,
+    proof: &SessionRequestProof,
+) -> Result<LinkFrame> {
+    prove_frame(client.begin_request(caller()?, payload)?, proof)
+}
+
+pub(super) fn prove_frame(frame: LinkFrame, proof: &SessionRequestProof) -> Result<LinkFrame> {
+    let LinkFrame::Data(DataFrame::Request { request }) = frame else {
+        return Err("ordinary client did not produce a Request".into());
+    };
+    Ok(LinkFrame::Data(DataFrame::Request {
+        request: Box::new(request.with_session_proof(proof.clone())),
+    }))
 }
 
 pub(super) fn correlation(frame: &LinkFrame) -> Result<CorrelationId> {

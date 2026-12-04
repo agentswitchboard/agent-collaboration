@@ -124,6 +124,7 @@ impl Interpreter {
             lane: None,
             stored_ending: None,
             ended_enrollment: None,
+            enrollment_store: None,
         });
         let central_calls = CentralWorkPort::new(work_updates, link_status.clone());
         let interpreter = Self {
@@ -354,10 +355,15 @@ impl Interpreter {
             }
             _ => None,
         };
+        let enrollment_store = lane
+            .as_ref()
+            .and(self.enrollment.as_ref())
+            .map(|opened| opened.store.clone());
         self.work_context.send_replace(WorkCallContext {
             supervisor: state.clone(),
             lane,
             stored_ending: self.stored_ending.as_ref().map(|(_, cause)| *cause),
+            enrollment_store,
             ended_enrollment: self.stored_ending.as_ref().and_then(|(key, _)| {
                 Some(WorkLinkEnrollment {
                     machine_id: key.machine_id.clone(),
@@ -444,6 +450,7 @@ impl Interpreter {
             clock: self.inputs.clock.clone(),
             recipients: self.inputs.recipients.clone(),
             custody_events: self.inputs.events.custody.clone(),
+            session_proofs: self.inputs.events.session_proofs.clone(),
             notice_port: self
                 .inputs
                 .events

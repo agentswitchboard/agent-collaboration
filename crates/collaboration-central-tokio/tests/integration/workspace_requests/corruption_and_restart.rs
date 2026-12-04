@@ -22,6 +22,7 @@ async fn role_replacement_rolls_back_after_end_old_and_lost_success_replays_befo
     };
     let mut other = session(&f.caller);
     other.session_id = "other-session".to_owned().try_into().unwrap();
+    f.bind_fixture_session(other.clone(), &f.workspace).await;
     let operation = m::WorkspaceOperation::GrantProjectRole {
         project_id: project.clone(),
         role: m::ProjectRole::Lead,

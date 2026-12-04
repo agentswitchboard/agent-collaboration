@@ -3,9 +3,7 @@ use central_link_protocol::{
     CentralCall, DataFrame, FrameDirection, LinkFrame, Receipt, ReceiptKind, decode_text,
 };
 use collaboration_central_conformance::{
-    machine_link_boundary::{
-        assert_empty_welcome, offered_message, queue_direct_mail, register_mail_session,
-    },
+    machine_link_boundary::{assert_empty_welcome, offered_message, queue_direct_mail},
     signin_fixtures::machine_token,
 };
 use collaboration_central_tokio::test_support::MachineLinkFixture;
@@ -56,18 +54,16 @@ pub(super) async fn seed_backlog(central: &MachineLinkFixture, count: u32) -> Ve
         machine_id: known.machine_id.clone(),
         session_id: "unknown-on-this-mac".parse().unwrap(),
     };
-    register_mail_session(&mut source, &known, 0x800)
-        .await
-        .unwrap();
-    register_mail_session(&mut source, &unknown, 0x801)
-        .await
-        .unwrap();
+    let proof =
+        crate::registered_session_fixture::registered_fixture_session(central, &known).await;
+    crate::registered_session_fixture::registered_fixture_session(central, &unknown).await;
     let mut ids = Vec::new();
     for index in 0..count {
         let to = if index == 1 { &unknown } else { &known };
         let queued = queue_direct_mail(
             &mut source,
             &known,
+            &proof,
             to,
             0x810 + index,
             central.clock.utc_now(),

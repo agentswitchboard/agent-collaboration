@@ -138,7 +138,7 @@ async fn two_workspaces_share_one_actor_but_never_rows_or_foreign_area_placement
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT actor_identity_id FROM access_actor_identities",
+            sql: "SELECT actor_id FROM actor_identities",
             args: vec![],
         })
         .await
@@ -346,6 +346,21 @@ async fn backlog_removal_cascades_both_reference_directions_and_literal_link_tex
 async fn host_stamped_person_uses_the_same_allowance_and_has_a_distinct_typed_identity() {
     let f = Fixture::new().await;
     let area = f.area(830).await;
+    let owner = f.host.central(f.caller.organization_id()).await.unwrap();
+    let batch = collaboration_central_conformance::workspace_schema_fixture::fixture_person_actor(
+        &id(834),
+        &id(831),
+        owner.runtime().now().unwrap(),
+    );
+    assert!(matches!(
+        owner
+            .runtime()
+            .statement_host()
+            .run_batch(batch)
+            .await
+            .unwrap(),
+        central_storage::BatchOutcome::Applied { .. },
+    ));
     let mut person = f.caller.clone();
     person = collaboration_central_core::WorkspaceCaller::new(
         person.connection().clone(),

@@ -5,14 +5,11 @@ use super::super::fixture::{Fixture, MACHINE_ID, send};
 use central_link_protocol::{
     DataFrame, DeliveryMessage, LinkFrame, Receipt, ReceiptBatch, ReceiptKind, ReceiptResult,
 };
-use central_storage::{
-    AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
-    StatementBatch, StoreFailure,
-};
+use central_storage::{SqlValue, Statement, StoreFailure};
 use collaboration_central_conformance::{
     ConformanceResult as Result,
     approval_link_scenarios::{ApprovalLinkFixture, receive_frame},
-    machine_link_boundary::{mail_fixture_correlation, register_mail_session},
+    machine_link_boundary::mail_fixture_correlation,
 };
 use reqwest_websocket::{CloseCode, WebSocket};
 use serde_json::{Value, json};
@@ -175,72 +172,18 @@ fn row(state: &str, attempts: i64) -> Result<Vec<SqlValue>> {
 
 /// A connected Router with the target session registered on its socket for mail, and live in
 /// Central's session registry under the socket's enrollment, as session registration leaves it.
-async fn connected(fixture: &Fixture, key: u32) -> Result<(WebSocket, SessionRef)> {
+async fn connected(fixture: &Fixture) -> Result<(WebSocket, SessionRef)> {
     let session = target()?;
     let mut socket = fixture.connect_without_capabilities().await?;
-    register_mail_session(&mut socket, &session, key).await?;
-    register_live(fixture, &session).await?;
+    super::super::link_boundary::register_delivery_session(fixture, &mut socket, &session).await?;
     Ok((socket, session))
-}
-
-async fn register_live(fixture: &Fixture, session: &SessionRef) -> Result<()> {
-    let stamp = "2030-01-01T00:00:00.000Z";
-    let central_id = "019bc1c0-0000-7000-8000-0000000005a1";
-    let text = |value: &str| SqlValue::Text(value.to_owned());
-    let workspaces = fixture
-        .read(Statement {
-            sql: "SELECT workspace_id FROM directory_workspaces ORDER BY workspace_id LIMIT 1",
-            args: vec![],
-        })
-        .await?;
-    let [row] = workspaces.rows.as_slice() else {
-        return Err("the session workspace was not seeded".into());
-    };
-    let SqlValue::Text(workspace) = &row[0] else {
-        return Err("the workspace id is not text".into());
-    };
-    let statements = [
-        (
-            "INSERT INTO actor_identities (actor_id,actor_kind,created_at,updated_at) VALUES (?,'session',?,?)",
-            vec![text(central_id), text(stamp), text(stamp)],
-        ),
-        (
-            "INSERT INTO actor_machine_sessions (central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?,?,?,?,?,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?,?,?)",
-            vec![
-                text(central_id),
-                text(MACHINE_ID),
-                text(fixture.enrollment.as_str()),
-                text(session.session_id.as_str()),
-                text(workspace),
-                text(stamp),
-                text(stamp),
-                text(stamp),
-            ],
-        ),
-    ];
-    for (sql, args) in statements {
-        let outcome = fixture
-            .runtime()
-            .run_batch(StatementBatch {
-                statements: vec![GuardedStatement {
-                    statement: Statement { sql, args },
-                    expect: RowExpectation::Exactly(1),
-                }],
-                alarm: AlarmUpdate::Unchanged,
-            })
-            .await?;
-        if !matches!(outcome, BatchOutcome::Applied { .. }) {
-            return Err(format!("the live session was not registered: {outcome:?}").into());
-        }
-    }
-    Ok(())
 }
 
 #[tokio::test]
 async fn workerd_offers_a_fired_s4a_wake_on_the_live_socket_and_its_hand_over_accepts_it()
 -> Result<()> {
     run(async |fixture| {
-        let (mut socket, session) = connected(fixture, 0x5a01).await?;
+        let (mut socket, session) = connected(fixture).await?;
         let (wake_id, due) = send_wake(fixture, &session, 0x5a02).await?;
         alarm_at(fixture, due).await?;
         let message = offered(&mut socket, &wake_id).await?;
@@ -280,7 +223,7 @@ async fn workerd_offers_a_fired_s4a_wake_on_the_live_socket_and_its_hand_over_ac
 async fn workerd_retries_a_held_unsteerable_s4a_wake_once_on_a_new_socket_then_retires_it()
 -> Result<()> {
     run(async |fixture| {
-        let (mut first_socket, session) = connected(fixture, 0x5b01).await?;
+        let (mut first_socket, session) = connected(fixture).await?;
         let (wake_id, due) = send_wake(fixture, &session, 0x5b02).await?;
         alarm_at(fixture, due).await?;
         let first = offered(&mut first_socket, &wake_id).await?;
@@ -335,7 +278,7 @@ async fn workerd_retries_a_held_unsteerable_s4a_wake_once_on_a_new_socket_then_r
 #[tokio::test]
 async fn workerd_fails_a_held_s4a_wake_whose_session_no_router_owns_as_gone() -> Result<()> {
     run(async |fixture| {
-        let (mut socket, session) = connected(fixture, 0x5d01).await?;
+        let (mut socket, session) = connected(fixture).await?;
         let (wake_id, due) = send_wake(fixture, &session, 0x5d02).await?;
         alarm_at(fixture, due).await?;
         let message = offered(&mut socket, &wake_id).await?;
@@ -381,7 +324,7 @@ async fn workerd_fails_a_held_s4a_wake_whose_session_no_router_owns_as_gone() ->
 #[tokio::test]
 async fn workerd_leaves_an_unanswered_s4a_offer_uncertain_after_its_24_hour_window() -> Result<()> {
     run(async |fixture| {
-        let (mut socket, session) = connected(fixture, 0x5c01).await?;
+        let (mut socket, session) = connected(fixture).await?;
         let (wake_id, due) = send_wake(fixture, &session, 0x5c02).await?;
         alarm_at(fixture, due).await?;
         let message = offered(&mut socket, &wake_id).await?;

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use central_engine_model::{Context, EngineTime, supported_time};
 use central_storage::StoreFailure;
-use fleet_identity_protocol::{EnrollmentId, OrganizationId};
+use fleet_identity_protocol::{EnrollmentId, OrganizationId, SessionRecipientStanding};
 use fleet_lent_transaction::OrganizationTransaction;
 use fleet_machine_login::{SessionEnrollmentStatus, read_session_enrollment};
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
@@ -100,6 +100,29 @@ where
             .by_address(&address.machine_id, &address.session_id)
             .await?;
         self.project_registered_session(stored).await
+    }
+
+    /// The write owner keeps this decision ordered against session and
+    /// enrollment endings until its new addressed effect is committed.
+    pub async fn recipient_standing(
+        &mut self,
+        address: &SessionRef,
+    ) -> Result<SessionRecipientStanding, StoreFailure> {
+        let stored = self
+            .repository
+            .by_address(&address.machine_id, &address.session_id)
+            .await?;
+        let enrollment_ended_at = self.enrollment_end_of(&stored).await?;
+        Ok(match stored.read_at(enrollment_ended_at) {
+            SessionState::Missing => SessionRecipientStanding::Missing,
+            SessionState::Ended { .. } => SessionRecipientStanding::Ended,
+            SessionState::Active(session) if self.may_use_workspace(&session).await? => {
+                SessionRecipientStanding::Live {
+                    session_id: session.launch.session_id,
+                }
+            }
+            SessionState::Active(_) => SessionRecipientStanding::WorkspaceNotAllowed,
+        })
     }
 
     /// List registered sessions newest first with cursor pagination (R8, R14).
@@ -251,7 +274,7 @@ where
         ))
     }
 
-    async fn enrollment_end_of(
+    pub(super) async fn enrollment_end_of(
         &mut self,
         state: &SessionState,
     ) -> Result<Option<EngineTime>, StoreFailure> {

@@ -207,7 +207,8 @@ impl NoticeFixture {
             self.lane.clone(),
             self.clock.clone(),
             Arc::new(NoFlushJitter),
-            OutboxWork::new(outbox, self.clock.clone()),
+            OutboxWork::new(outbox, self.clock.clone())
+                .with_session_proof(crate::fixture_session_proof::fixture_session_proof()),
             inbox,
         );
         custody_task(custody, sink)

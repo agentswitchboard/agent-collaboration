@@ -3,8 +3,8 @@
 //! frame, refused once the current deadline has passed.
 use super::fixture::{Fixture, INSTALLATION, OTHER_MACHINE, receive, send, start_fixture};
 use super::link_support::{
-    caller, connect_client, correlation, create_workspace, created_workspace, renewed_token,
-    workspace_reply,
+    caller, connect_client, correlation, create_workspace, created_workspace, proved_request,
+    register_fixture_caller, renewed_token, workspace_reply,
 };
 use central_link_protocol::{
     CorrelationId, DataFrame, LinkFrame, LinkRequest, LinkRequestBatch, ReplyPayload,
@@ -12,6 +12,7 @@ use central_link_protocol::{
 };
 use central_storage::{SqlValue, Statement};
 use collaboration_central_conformance::fixture_link_reader::read_fixture_frame;
+use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
 use collaboration_central_conformance::{ConformanceResult as Result, signin_fixtures as signed};
 use collaboration_central_core::ValidatedMachineConnection;
 use collaboration_central_core::{MachineLoginControl, machine_login_control};
@@ -32,6 +33,7 @@ async fn renew_machine_token_extends_the_open_connection_and_a_refusal_keeps_its
     let fixture = start_fixture().await?;
     let (mut client, attempt, mut socket, initial_expiry) =
         connect_client(&fixture, &fixture.token).await?;
+    let proof = register_fixture_caller(&fixture, &mut socket).await?;
     let runtime = fixture
         .host
         .central(&signed::ORGANIZATION.to_owned().try_into()?)
@@ -105,16 +107,17 @@ async fn renew_machine_token_extends_the_open_connection_and_a_refusal_keeps_its
         fixture.clock.advance(Duration::from_secs(advance))?;
         send(&mut socket, &LinkFrame::Ping).await?;
         assert_eq!(receive(&mut socket).await?, LinkFrame::Pong);
-        let request = client.begin_request(caller()?, create_workspace(request_id, name)?)?;
+        let request = proved_request(&mut client, create_workspace(request_id, name)?, &proof)?;
         send(&mut socket, &request).await?;
         let (reply_id, reply) = workspace_reply(&mut client, &attempt, &mut socket).await?;
         assert_eq!(reply_id, correlation(&request)?);
         assert_eq!(created_workspace(&reply)?.name.as_str(), name);
     }
     fixture.clock.advance(Duration::from_secs(1))?;
-    let expired = client.begin_request(
-        caller()?,
+    let expired = proved_request(
+        &mut client,
         create_workspace("019f0000-0000-7000-8000-00000000d104", "Expired renewal")?,
+        &proof,
     )?;
     send(&mut socket, &expired).await?;
     let (_, reply) = workspace_reply(&mut client, &attempt, &mut socket).await?;
@@ -123,8 +126,8 @@ async fn renew_machine_token_extends_the_open_connection_and_a_refusal_keeps_its
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT name FROM directory_workspaces ORDER BY name",
-            args: vec![],
+            sql: "SELECT name FROM directory_workspaces WHERE workspace_id<>? ORDER BY name",
+            args: vec![SqlValue::Text(SESSION_WORKSPACE.into())],
         })
         .await?;
     assert_eq!(
@@ -278,6 +281,7 @@ async fn every_refused_renewal_keeps_the_current_deadline() -> Result<()> {
     let fixture = start_fixture().await?;
     let (mut client, attempt, mut socket, initial_expiry) =
         connect_client(&fixture, &fixture.token).await?;
+    let proof = register_fixture_caller(&fixture, &mut socket).await?;
     let runtime = fixture
         .host
         .central(&signed::ORGANIZATION.to_owned().try_into()?)
@@ -369,7 +373,7 @@ async fn every_refused_renewal_keeps_the_current_deadline() -> Result<()> {
         (1, "019f0000-0000-7000-8000-00000000d312", "At the deadline"),
     ] {
         fixture.clock.advance(Duration::from_secs(advance))?;
-        let request = client.begin_request(caller()?, create_workspace(request_id, name)?)?;
+        let request = proved_request(&mut client, create_workspace(request_id, name)?, &proof)?;
         send(&mut socket, &request).await?;
         let (reply_id, reply) = workspace_reply(&mut client, &attempt, &mut socket).await?;
         assert_eq!(reply_id, correlation(&request)?);
@@ -403,8 +407,8 @@ async fn every_refused_renewal_keeps_the_current_deadline() -> Result<()> {
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT name FROM directory_workspaces",
-            args: vec![],
+            sql: "SELECT name FROM directory_workspaces WHERE workspace_id<>?",
+            args: vec![SqlValue::Text(SESSION_WORKSPACE.into())],
         })
         .await?;
     assert_eq!(

@@ -89,6 +89,17 @@ fn body() -> m::PostText {
 }
 
 pub(super) async fn exercise_timing_contract(f: &mut Fixture) {
+    let owner = f.host.central(f.caller.organization_id()).await.unwrap();
+    let runtime = owner.runtime();
+    let seed = collaboration_central_conformance::workspace_schema_fixture::fixture_person_actor(
+        &runtime.mint().unwrap(),
+        &id(39998),
+        now(f),
+    );
+    assert!(matches!(
+        runtime.statement_host().run_batch(seed).await.unwrap(),
+        central_storage::BatchOutcome::Applied { .. }
+    ));
     let mut person = f.caller.clone();
     person = collaboration_central_core::WorkspaceCaller::new(
         person.connection().clone(),
@@ -111,14 +122,9 @@ pub(super) async fn exercise_timing_contract(f: &mut Fixture) {
         Result::Refused(Refusal::NotSession)
     );
     // Arrange a distinct target, so old queued messages from the reused process cannot mask grouping.
-    let mut target_caller = f.caller.clone();
     let mut target = session(&f.caller);
     target.session_id = "timing-direct-target".to_owned().try_into().unwrap();
-    target_caller = collaboration_central_core::WorkspaceCaller::new(
-        target_caller.connection().clone(),
-        m::Caller::Session(target.clone()),
-    )
-    .unwrap();
+    let (target_caller, _) = f.bind_fixture_session(target.clone(), &f.workspace).await;
     assert_eq!(
         request(
             f,
@@ -306,14 +312,11 @@ pub(super) async fn exercise_timing_contract(f: &mut Fixture) {
         }
     );
     drop(r);
-    let mut second_caller = f.caller.clone();
     let mut second_target = session(&f.caller);
     second_target.session_id = "timing-second-target".to_owned().try_into().unwrap();
-    second_caller = collaboration_central_core::WorkspaceCaller::new(
-        second_caller.connection().clone(),
-        m::Caller::Session(second_target.clone()),
-    )
-    .unwrap();
+    let (second_caller, _) = f
+        .bind_fixture_session(second_target.clone(), &f.workspace)
+        .await;
     assert!(matches!(
         request(
             f,
@@ -498,7 +501,7 @@ pub(super) async fn exercise_timing_contract(f: &mut Fixture) {
     )
     .await;
     assert!(!matches!(refused.result, m::WorkspaceResult::Done(_)));
-    let policy=r.runtime().statement_host().read(Statement{sql:"SELECT notice_cadence FROM access_actor_identities WHERE identity LIKE '%timing-direct-target%'",args:vec![]}).await.unwrap();
+    let policy=r.runtime().statement_host().read(Statement{sql:collaboration_central_conformance::canonical_actor_readback!("SELECT notice_cadence FROM canonical_actors WHERE identity LIKE '%timing-direct-target%'"),args:vec![]}).await.unwrap();
     assert_eq!(policy.rows, vec![vec![text("m25")]]);
     drop(r);
     notices::exercise_notice_cadences(f).await;

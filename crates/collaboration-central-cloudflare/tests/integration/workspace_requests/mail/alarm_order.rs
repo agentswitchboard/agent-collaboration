@@ -46,10 +46,9 @@ async fn earlier_wake_queued_behind_timer_commit_owns_next_physical_alarm() {
     // An observer's join opens the thread creator's notice window, due at `event`.
     let area = f.area(1402).await;
     let thread = f.thread(1403, area).await;
-    let mut observer = f.caller.clone();
-    let mut address = session(&observer);
+    let mut address = session(&f.caller);
     address.session_id = "alarm-order-observer".to_owned().try_into().unwrap();
-    observer.caller = m::Caller::Session(address);
+    let (observer, _) = f.bind_fixture_session(address, &f.workspace).await;
     let joined = call(
         &f.host,
         &observer,

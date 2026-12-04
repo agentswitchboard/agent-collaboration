@@ -4,7 +4,9 @@ use super::*;
 pub(super) async fn exercise_refusals(f: &Fixture, target: &workspace_ids::SessionRef) {
     let runtime = f.host.central(f.caller.organization_id()).await.unwrap();
     let snapshot = || Statement {
-        sql: "SELECT (SELECT json_group_array(json_array(automation_id,target,timing_rule,anchor_at,expires_at,evaluated_through_at,text,next_due_at,state,created_at,updated_at)) FROM automation_schedules),(SELECT json_group_array(json_array(wake_id,target,due_at,text,state,created_at,updated_at)) FROM automation_wakes),(SELECT json_group_array(json_array(message_id,sender,target_session,body,state,created_at,updated_at)) FROM mail_messages),(SELECT json_group_array(json_array(actor_identity_id,identity,notice_cadence,created_at,updated_at)) FROM access_actor_identities),(SELECT json_group_array(json_array(request_id,caller,content_digest,answer,created_at,updated_at)) FROM runtime_request_log)",
+        sql: collaboration_central_conformance::canonical_actor_readback!(
+            "SELECT (SELECT json_group_array(json_array(automation_id,target,timing_rule,anchor_at,expires_at,evaluated_through_at,text,next_due_at,state,created_at,updated_at)) FROM automation_schedules),(SELECT json_group_array(json_array(wake_id,target,due_at,text,state,created_at,updated_at)) FROM automation_wakes),(SELECT json_group_array(json_array(message_id,sender,target_session,body,state,created_at,updated_at)) FROM mail_messages),(SELECT json_group_array(json_array(actor_identity_id,identity,notice_cadence,created_at,updated_at)) FROM canonical_actors),(SELECT json_group_array(json_array(request_id,caller,content_digest,answer,created_at,updated_at)) FROM runtime_request_log)"
+        ),
         args: vec![],
     };
     let before = runtime

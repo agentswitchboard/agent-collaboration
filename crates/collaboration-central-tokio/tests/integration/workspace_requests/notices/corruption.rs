@@ -115,7 +115,9 @@ async fn later_drain_statement_failure_rolls_back_notices_windows_and_cursor_the
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT actor_identity_id,identity FROM access_actor_identities",
+            sql: collaboration_central_conformance::canonical_actor_readback!(
+                "SELECT actor_identity_id,identity FROM canonical_actors"
+            ),
             args: vec![],
         })
         .await
@@ -491,7 +493,9 @@ async fn cadence_retime_writes_canonical_utc_and_rejects_the_next_mark_above_the
         .unwrap();
     let store = runtime.runtime().statement_host();
     let snapshot = || Statement {
-        sql: "SELECT a.notice_cadence,w.due_at,w.updated_at,(SELECT COUNT(*) FROM runtime_request_log WHERE request_id=?1) FROM mail_notification_windows w JOIN access_actor_identities a ON a.actor_identity_id=w.recipient_actor WHERE w.recipient_actor=?2",
+        sql: collaboration_central_conformance::canonical_actor_readback!(
+            "SELECT a.notice_cadence,w.due_at,w.updated_at,(SELECT COUNT(*) FROM runtime_request_log WHERE request_id=?1) FROM mail_notification_windows w JOIN canonical_actors a ON a.actor_identity_id=w.recipient_actor WHERE w.recipient_actor=?2"
+        ),
         args: vec![text(id::<m::RequestId>(7604)), text(&actor)],
     };
     let operation = |number, cadence| CentralMailRequest {

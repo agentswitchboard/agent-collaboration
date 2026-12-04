@@ -5,17 +5,22 @@
 use crate::{
     ConformanceResult as Result,
     approval_link_scenarios::{ApprovalLinkFixture, heartbeat, receive_frame, send_frame},
-    machine_link_boundary::{mail_call, mail_fixture_correlation, register_mail_session},
+    machine_link_boundary::mail_fixture_correlation,
+    session_admission_scenarios::{bind, write},
 };
 use central_link_protocol::{
     DataFrame, DeliveryMessage, LinkFrame, Receipt, ReceiptBatch, ReceiptKind, ReceiptResult,
+    SessionRequestProof,
 };
 use central_storage::{SqlValue, Statement};
 use reqwest_websocket::{CloseCode, WebSocket};
 use workspace_ids::{MessageId, SessionRef, WakeId};
 use workspace_model::{
     ResolvedSender,
-    central_mail::{CentralMailAnswer, CentralMailResult, MessageBody, MessageRefusal},
+    central_mail::{
+        CentralMailAnswer, CentralMailOperation, CentralMailRequest, CentralMailResult,
+        MessageBody, MessageRefusal,
+    },
 };
 
 const WAKE_TEXT: &str = "wake for the delivery journey";
@@ -64,8 +69,9 @@ pub async fn fired_wake_is_offered_live_and_settles(
 ) -> Result<()> {
     let session = target_session(fixture)?;
     let mut socket = fixture.connect_without_capabilities().await?;
-    register_mail_session(&mut socket, &session, 0x7a01).await?;
-    let (wake_id, due) = set_wake(&mut socket, &session, 0x7a02, fixture.now_seconds()).await?;
+    let proof = register_wake_target(fixture, &mut socket, &session).await?;
+    let (wake_id, due) =
+        set_wake(&mut socket, &session, &proof, 0x7a02, fixture.now_seconds()).await?;
 
     fire(fixture, due).await?;
     let message_id = offered_wake(&mut socket, &session, &wake_id).await?;
@@ -104,8 +110,9 @@ pub async fn fired_wake_waits_for_a_reconnect_within_24_hours(
 ) -> Result<()> {
     let session = target_session(fixture)?;
     let mut setup = fixture.connect_without_capabilities().await?;
-    register_mail_session(&mut setup, &session, 0x7a11).await?;
-    let (wake_id, due) = set_wake(&mut setup, &session, 0x7a12, fixture.now_seconds()).await?;
+    let proof = register_wake_target(fixture, &mut setup, &session).await?;
+    let (wake_id, due) =
+        set_wake(&mut setup, &session, &proof, 0x7a12, fixture.now_seconds()).await?;
     setup.close(CloseCode::Normal, None).await?;
 
     fire(fixture, due).await?;
@@ -143,8 +150,9 @@ pub async fn undelivered_wake_expires_after_24_hours(
 ) -> Result<()> {
     let session = target_session(fixture)?;
     let mut setup = fixture.connect_without_capabilities().await?;
-    register_mail_session(&mut setup, &session, 0x7a21).await?;
-    let (wake_id, due) = set_wake(&mut setup, &session, 0x7a22, fixture.now_seconds()).await?;
+    let proof = register_wake_target(fixture, &mut setup, &session).await?;
+    let (wake_id, due) =
+        set_wake(&mut setup, &session, &proof, 0x7a22, fixture.now_seconds()).await?;
     setup.close(CloseCode::Normal, None).await?;
 
     fire(fixture, due).await?;
@@ -280,8 +288,9 @@ async fn fire_offline_wake(
 ) -> Result<(SessionRef, WakeId, MessageId, i64)> {
     let session = target_session(fixture)?;
     let mut setup = fixture.connect_without_capabilities().await?;
-    register_mail_session(&mut setup, &session, key).await?;
-    let (wake_id, due) = set_wake(&mut setup, &session, key + 1, fixture.now_seconds()).await?;
+    let proof = register_wake_target(fixture, &mut setup, &session).await?;
+    let (wake_id, due) =
+        set_wake(&mut setup, &session, &proof, key + 1, fixture.now_seconds()).await?;
     setup.close(CloseCode::Normal, None).await?;
     fire(fixture, due).await?;
     let message_id = fired_wake_message(fixture, &wake_id).await?;
@@ -297,11 +306,28 @@ fn target_session(fixture: &impl ApprovalLinkFixture) -> Result<SessionRef> {
     })
 }
 
+async fn register_wake_target(
+    fixture: &impl ApprovalLinkFixture,
+    socket: &mut WebSocket,
+    session: &SessionRef,
+) -> Result<SessionRequestProof> {
+    let (address, proof) = bind(
+        socket,
+        &fixture.target()?.organization_id,
+        &session.machine_id,
+        session.session_id.as_str(),
+    )
+    .await?;
+    assert_eq!(&address, session);
+    Ok(proof)
+}
+
 /// Sets a wake on the next five-minute mark that is outside the Engine's
 /// look-ahead, so it cannot fire before the journey moves the clock.
 async fn set_wake(
     socket: &mut WebSocket,
     session: &SessionRef,
+    proof: &SessionRequestProof,
     key: u32,
     now_seconds: i64,
 ) -> Result<(WakeId, i64)> {
@@ -313,15 +339,15 @@ async fn set_wake(
         due += FIVE_MINUTES;
     }
     let due_at = utc(due)?;
-    let reply = mail_call(
-        socket,
-        session,
-        key,
-        serde_json::json!({
-            "kind":"setWake", "target":session, "dueAt":due_at, "text":WAKE_TEXT,
-        }),
-    )
-    .await?;
+    let request = CentralMailRequest {
+        request_id: format!("019f0000-0000-7000-8000-{key:012x}").parse()?,
+        operation: CentralMailOperation::SetWake {
+            target: session.clone(),
+            due_at,
+            text: WAKE_TEXT.to_owned().try_into()?,
+        },
+    };
+    let reply = write(socket, key, session, Some(proof), &request).await?;
     match reply {
         CentralMailResult::Done(CentralMailAnswer::WakeSet {
             wake_id,

@@ -50,7 +50,7 @@ async fn out_of_range_grid_and_horizon_refusals_write_nothing_and_seven_days_is_
     let fixture = Fixture::new().await;
     let runtime = fixture.host.central(&fixture.caller.organization_id).await;
     let counts_query = || Statement {
-        sql: "SELECT (SELECT COUNT(*) FROM mail_messages),(SELECT COUNT(*) FROM automation_wakes),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM access_actor_identities)",
+        sql: "SELECT (SELECT COUNT(*) FROM mail_messages),(SELECT COUNT(*) FROM automation_wakes),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM actor_identities)",
         args: vec![],
     };
     let before = runtime

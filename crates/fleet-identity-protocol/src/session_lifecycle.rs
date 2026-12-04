@@ -9,6 +9,25 @@ use crate::{HarnessKind, SessionSecret, SessionTime};
 use serde::{Deserialize, Deserializer, de::value::StrDeserializer};
 use workspace_ids::{CentralSessionId, SessionId, SessionRef, WorkspaceId};
 
+/// The ordered reasons a session proof may be refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionProofRefusal {
+    NoSecret,
+    NoSuchSession,
+    SessionEnded,
+    WrongSecret,
+    WorkspaceNotAllowed,
+}
+
+/// The effective standing of a registered address for a new addressed effect.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SessionRecipientStanding {
+    Missing,
+    Ended,
+    WorkspaceNotAllowed,
+    Live { session_id: CentralSessionId },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[cfg_attr(
     all(feature = "wire-export", not(target_arch = "wasm32")),

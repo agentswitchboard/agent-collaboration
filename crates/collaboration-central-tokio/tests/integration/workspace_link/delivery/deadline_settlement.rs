@@ -31,11 +31,13 @@ async fn settlement_journey(fixture: &Fixture) -> Result<()> {
         receive(&mut socket).await?,
         LinkFrame::Data(DataFrame::Welcome { .. })
     ));
+    let proof = super::register_delivery_session(fixture, &mut socket, &session).await?;
     let mut message_ids = Vec::new();
     for request_number in 200..203 {
         let reply = mail_reply(
             &mut socket,
             &session,
+            &proof,
             request_number,
             json!({
                 "kind":"sendMessage", "to":session, "body":"direct deadline witness",
@@ -95,6 +97,7 @@ async fn settlement_journey(fixture: &Fixture) -> Result<()> {
     let reply = mail_reply(
         &mut socket,
         &session,
+        &proof,
         215,
         json!({
             "kind":"setNoticeCadence","cadence":"m15",
@@ -308,7 +311,8 @@ async fn fractional_cutoff_journey(fixture: &Fixture) -> Result<()> {
         "kind":"sendMessage", "to":session, "body":"fractional timestamp witness",
         "delivery":"queue", "replyTo":null, "sentAt":sent_at,
     });
-    let reply = mail_reply(&mut socket, &session, 219, operation).await?;
+    let proof = super::register_delivery_session(fixture, &mut socket, &session).await?;
+    let reply = mail_reply(&mut socket, &session, &proof, 219, operation).await?;
     let CentralMailResult::Done(CentralMailAnswer::Queued { message_id }) = reply else {
         return Err("send refused".into());
     };

@@ -1,5 +1,6 @@
 //! One native batch preserves ordered independent replies across a semantic refusal.
 use super::fixture::{INSTALLATION, receive, send, start_fixture};
+use super::link_support::{proved_request, register_fixture_caller};
 use central_link_client::{ClientAction, ClientEvent, LinkClient};
 use central_link_protocol::{
     DataFrame, LinkFrame, LinkRequest, LinkRequestBatch, ReplyPayload, RequestPayload,
@@ -8,13 +9,14 @@ use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
     StatementBatch,
 };
+use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
 use collaboration_central_conformance::{ConformanceResult as Result, signin_fixtures as signed};
 use collaboration_central_tokio::ObjectStorage;
 use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
 use workspace_ids::SessionRef;
 use workspace_model::{
-    Caller, ItemRef, WorkspaceAnswer, WorkspaceReply, WorkspaceResult,
+    ItemRef, WorkspaceAnswer, WorkspaceReply, WorkspaceResult,
     central_mail::{CentralMailRefusal, CentralMailResult, TimingRequirement},
 };
 
@@ -39,7 +41,6 @@ async fn native_batch_keeps_order_and_continues_after_a_middle_semantic_refusal(
         "machineId":INSTALLATION,
         "sessionId":"019f0000-0000-7000-8000-00000000cf07"
     }))?;
-    let caller = Caller::Session(target.clone());
     let mut client = LinkClient::new(INSTALLATION.parse()?, fixture.clock.clone());
     let Some(ClientAction::Connect { attempt }) = client.poll_time() else {
         return Err("client did not start a connection attempt".into());
@@ -53,12 +54,14 @@ async fn native_batch_keeps_order_and_continues_after_a_middle_semantic_refusal(
         return Err("normal machine_id did not receive Welcome".into());
     }
     client.ready(&attempt)?;
-    let create = client.begin_request(
-        caller.clone(),
+    let proof = register_fixture_caller(&fixture, &mut socket).await?;
+    let create = proved_request(
+        &mut client,
         RequestPayload::Workspace(serde_json::from_value(json!({
             "requestId":"019f0000-0000-7000-8000-00000000d401","workspaceId":null,
             "operation":{"kind":"createWorkspace","name":"Batch owning workspace"}
         }))?),
+        &proof,
     )?;
     send(&mut socket, &create).await?;
     let ClientEvent::Reply {
@@ -84,13 +87,14 @@ async fn native_batch_keeps_order_and_continues_after_a_middle_semantic_refusal(
                 statement: Statement {
                     sql: collaboration_central_conformance::REPLACE_FIXTURE_ALLOWANCES_SQL,
                     args: vec![
-                        SqlValue::Text(serde_json::to_string(&vec![
-                            workspace.workspace_id.clone(),
+                        SqlValue::Text(serde_json::to_string(&[
+                            workspace.workspace_id.as_str(),
+                            SESSION_WORKSPACE,
                         ])?),
                         SqlValue::Text(INSTALLATION.into()),
                     ],
                 },
-                expect: RowExpectation::Exactly(1),
+                expect: RowExpectation::Exactly(2),
             }],
             alarm: AlarmUpdate::Unchanged,
         })
@@ -98,25 +102,31 @@ async fn native_batch_keeps_order_and_continues_after_a_middle_semantic_refusal(
     if !matches!(allowance, BatchOutcome::Applied { .. }) {
         return Err("batch workspace allowance fixture did not apply".into());
     }
-    let first = request_from_client(client.begin_request(
-        caller.clone(),
+    let first = request_from_client(proved_request(
+        &mut client,
         RequestPayload::Workspace(serde_json::from_value(json!({
             "requestId":"019f0000-0000-7000-8000-00000000d402","workspaceId":workspace.workspace_id,
             "operation":{"kind":"createArea","name":"Batch area A","description":"Test description"}
         }))?),
+        &proof,
     )?)?;
     // The timestamp is on the five-minute grid and is earlier than NOW_SECONDS.
     // This must reach the semantic FutureTime refusal, not fail decoding or caller checks.
-    let middle = request_from_client(client.begin_request(caller.clone(), RequestPayload::Mail(serde_json::from_value(json!({
-        "requestId":PAST_WAKE_REQUEST,
-        "operation":{"kind":"setWake","target":target,"dueAt":"2030-03-17T17:45:00Z","text":"Past batch wake"}
-    }))?))?)?;
-    let last = request_from_client(client.begin_request(
-        caller,
+    let middle = request_from_client(proved_request(
+        &mut client,
+        RequestPayload::Mail(serde_json::from_value(json!({
+            "requestId":PAST_WAKE_REQUEST,
+            "operation":{"kind":"setWake","target":target,"dueAt":"2030-03-17T17:45:00Z","text":"Past batch wake"}
+        }))?),
+        &proof,
+    )?)?;
+    let last = request_from_client(proved_request(
+        &mut client,
         RequestPayload::Workspace(serde_json::from_value(json!({
             "requestId":"019f0000-0000-7000-8000-00000000d404","workspaceId":workspace.workspace_id,
             "operation":{"kind":"createArea","name":"Batch area B","description":"Test description"}
         }))?),
+        &proof,
     )?)?;
     let requests = vec![first, middle, last];
     let correlations: Vec<_> = requests

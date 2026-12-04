@@ -48,7 +48,7 @@ pub use link_renewal::{
 };
 pub use link_request::{
     LinkRequest, LinkRequestBatch, MAX_LINK_REQUEST_BATCH_SIZE, ReplyPayload, RequestPayload,
-    RequestScope,
+    RequestScope, SessionRequestProof,
 };
 pub use link_size::{LINK_MAX_EGRESS_TEXT_BYTES, LINK_MAX_TEXT_BYTES, LinkSizeRefusal};
 pub use mac_call_address::MacCallAddress;

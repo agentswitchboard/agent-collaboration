@@ -50,11 +50,24 @@ async fn workerd_switchboard_bot_registration_session_isolation_replay_and_reope
         .unwrap();
     let caller = caller();
     seed(&host, &caller).await;
+    create_workspace(&host, &caller).await;
     let runtime = host.central(&caller.organization_id).await;
     let ws1 = create_named_workspace(&host, &caller, 4001, "Bot Home W").await;
     let ws2 = create_named_workspace(&host, &caller, 4002, "Peer W2").await;
     let missing_ws: WorkspaceId = id(9999);
     let owner = person_caller(signed::OWNER);
+    let read_machine_rows = async || {
+        runtime.read(Statement {
+        sql: "SELECT central_session_id,agent_session_id FROM actor_machine_sessions ORDER BY central_session_id",
+        args: vec![],
+    }).await.unwrap()
+    };
+    let prior_machine_rows = read_machine_rows().await;
+    assert!(
+        !prior_machine_rows.rows.is_empty(),
+        "the fixture has a real machine session"
+    );
+    let prior_public_sessions = runtime.list_registered_sessions().await.unwrap();
 
     // 1. Non-person caller refused.
     assert_eq!(
@@ -227,7 +240,7 @@ async fn workerd_switchboard_bot_registration_session_isolation_replay_and_reope
     assert_eq!(bot2.harness_kind(), SwitchboardBotHarnessKind::OssHarness);
     let bot2_id = bot2.bot_id().clone();
 
-    // 7. Start internal session + replay #2 + RequestIdReused + verify 0 actor_machine_sessions!
+    // 7. Start an internal session and keep the existing Mac session projection unchanged.
     let start_req: RequestId = id(4112);
     let start_op = SwitchboardBotOperation::StartInternalSession {
         request_id: start_req.clone(),
@@ -273,21 +286,10 @@ async fn workerd_switchboard_bot_registration_session_isolation_replay_and_reope
         }
     );
 
-    let machine_sessions = runtime
-        .read(Statement {
-            sql: "SELECT COUNT(*) AS count FROM actor_machine_sessions",
-            args: vec![],
-        })
-        .await
-        .unwrap();
+    assert_eq!(read_machine_rows().await, prior_machine_rows);
     assert_eq!(
-        machine_sessions.rows,
-        vec![vec![SqlValue::Integer(0.try_into().unwrap())]]
-    );
-    let public_sessions = runtime.list_registered_sessions().await.unwrap();
-    assert!(
-        public_sessions.is_empty(),
-        "public SessionList must return 0 Switchboard bot internal sessions on Workerd, got {public_sessions:?}"
+        runtime.list_registered_sessions().await.unwrap(),
+        prior_public_sessions
     );
     let actor_kinds = runtime
         .read(Statement {
@@ -574,13 +576,10 @@ async fn workerd_switchboard_bot_registration_session_isolation_replay_and_reope
         panic!("expected InternalSessionsListed, got {listed_sessions:?}");
     };
     assert_eq!(sessions, vec![ended_session]);
-    assert!(
-        runtime2
-            .list_registered_sessions()
-            .await
-            .unwrap()
-            .is_empty(),
-        "public SessionList must stay empty after persistent DO reopen"
+    assert_eq!(
+        runtime2.list_registered_sessions().await.unwrap(),
+        prior_public_sessions,
+        "the Mac session list must stay unchanged after persistent DO reopen"
     );
 
     // 12. Corrupt stored rows -> StoreFailure::Corrupt across actor_kind, harness_kind, bot_state, origin_kind, machine_id!

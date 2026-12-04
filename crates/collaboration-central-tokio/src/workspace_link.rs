@@ -14,15 +14,15 @@ use axum::{
 };
 use central_link_protocol::{
     DataFrame, FrameDirection, LinkFrame, LinkRequest, MachineLinkCloseCode, ProtocolError,
-    ReceiptResult, ReplyPayload, RequestPayload, RequestStatusAnswer, TokenRenewalRefusal,
-    TokenRenewalResult, decode_text,
+    ReceiptResult, ReplyPayload, RequestStatusAnswer, TokenRenewalRefusal, TokenRenewalResult,
+    decode_text,
 };
+use collaboration_central_core::ValidatedMachineConnection;
 use collaboration_central_core::central_link_gate::CentralLinkRoute;
 use collaboration_central_core::{
     ApplyingRequestFailure, MachineLinkAdmission, MachineLinkRequestAuthority, RenewalTermination,
     WorkspaceRuntime, project_renewal_refusal,
 };
-use collaboration_central_core::{ValidatedMachineConnection, WorkspaceCaller};
 use fleet_contracts::EnrollmentInvalidation;
 use fleet_contracts::mail_link::MailReceiptSettlement;
 use fleet_identity_protocol::OrganizationId;
@@ -518,13 +518,16 @@ async fn serve_link(
                 correlation_id,
                 caller,
                 query,
+                session_proof,
             }) => {
                 let result = match runtime
                     .restore_machine_link_request(&connection.attachment())
                     .await
                 {
                     Ok(MachineLinkRequestAuthority::Admitted(active)) => {
-                        runtime.status_for_link_caller(active, caller, &query).await
+                        runtime
+                            .status_for_link_caller(active, caller, &query, session_proof)
+                            .await
                     }
                     Ok(MachineLinkRequestAuthority::Refused(cause)) => {
                         writes.close_authority(&mut socket, cause).await;
@@ -732,19 +735,7 @@ async fn dispatch_request(
     connection: &ValidatedMachineConnection,
     request: &LinkRequest,
 ) -> Result<ReplyPayload, ApplyingRequestFailure> {
-    let caller =
-        match WorkspaceCaller::from_machine_link(connection.clone(), request.caller().clone()) {
-            Ok(caller) => caller,
-            Err(reason) => return Ok(ReplyPayload::workspace_refused(request.payload(), reason)),
-        };
-    match request.payload() {
-        RequestPayload::Workspace(request) => runtime
-            .request_with_authority(&caller, request.clone())
-            .await
-            .map(ReplyPayload::Workspace),
-        RequestPayload::Mail(request) => runtime
-            .request_central_with_authority(&caller, request.clone())
-            .await
-            .map(ReplyPayload::Mail),
-    }
+    runtime
+        .dispatch_machine_link_request(connection.clone(), request)
+        .await
 }

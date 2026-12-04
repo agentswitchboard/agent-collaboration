@@ -1,7 +1,7 @@
 //! Durable work selected by the minute scheduler and the separate expiry wake.
 
 use central_link_client::WelcomeClockAnchor;
-use central_link_protocol::MAX_LINK_REQUEST_BATCH_SIZE;
+use central_link_protocol::{MAX_LINK_REQUEST_BATCH_SIZE, SessionRequestProof};
 use router_clock::{ClockInstant, RuntimeClock};
 use runtime_primitives::SyncTime;
 use std::{
@@ -13,12 +13,13 @@ use switchboard_machine_core_store::{
     ClaimedBatch, EndedWrite, OutboxStorage, OutboxStoreError, UnansweredOutboxClaim,
 };
 use workspace_ids::RequestId;
-use workspace_model::Timestamp;
+use workspace_model::{Caller, Timestamp};
 
 use crate::{
     custody_operator::{CustodyOperatorEvent, outbox_scan},
     flush_clock::shared_time_at,
     flush_marks::mark_in_window,
+    session_proof::{RequestSessionProofProvider, RequestSessionProofRefusal},
 };
 
 const ORIGINAL_WRITE_WINDOW_MS: i64 = 15 * 60 * 1_000;
@@ -76,6 +77,7 @@ pub struct OutboxWork {
     clock: Arc<dyn RuntimeClock>,
     local_epoch: LocalOutboxEpoch,
     operator_events: Vec<CustodyOperatorEvent>,
+    session_proofs: Option<Arc<dyn RequestSessionProofProvider>>,
 }
 
 /// Custody tracks waiting cutoff reads and failed writes separately from the live frame's cutoffs.
@@ -166,6 +168,46 @@ impl OutboxWork {
             clock,
             local_epoch,
             operator_events: Vec::new(),
+            session_proofs: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_session_proof(mut self, provider: Arc<dyn RequestSessionProofProvider>) -> Self {
+        self.session_proofs = Some(provider);
+        self
+    }
+
+    pub(crate) async fn check_local_session_binding(
+        &mut self,
+        caller: &Caller,
+    ) -> Result<(), RequestSessionProofRefusal> {
+        let Caller::Session(address) = caller else {
+            return Err(RequestSessionProofRefusal::NotRegistered);
+        };
+        self.session_proofs
+            .as_deref()
+            .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?
+            .current_local_binding(address)
+            .await
+    }
+
+    pub(crate) fn session_proof<'caller>(
+        &self,
+        caller: &'caller Caller,
+    ) -> impl Future<Output = Result<SessionRequestProof, RequestSessionProofRefusal>>
+    + Send
+    + use<'caller> {
+        let provider = self.session_proofs.clone();
+        async move {
+            let Caller::Session(address) = caller else {
+                return Err(RequestSessionProofRefusal::NotRegistered);
+            };
+            provider
+                .as_deref()
+                .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?
+                .current_proof(address)
+                .await
         }
     }
 

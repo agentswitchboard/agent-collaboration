@@ -10,28 +10,27 @@ async fn non_agent_addressees_are_counted_as_skipped_and_change_remains_in_works
     let thread = f.thread(7221, area.clone()).await;
     let (observer, agent) = joined_observer(&f, &thread).await;
     let person: m::ActorIdentityId = id(7222);
-    let component: m::ActorIdentityId = id(7223);
-    let identities = [
-        (
-            &person,
-            "person",
-            m::Identity::Person {
-                person_id: id(7224),
-            },
-        ),
-        (
-            &component,
-            "routerComponent",
-            m::Identity::RouterComponent {
-                machine_id: f.caller.caller.machine_id().clone(),
-                component: name("Router"),
-            },
-        ),
-    ];
+    let other_person: m::ActorIdentityId = id(7223);
     let runtime = f.host.central(&f.caller.organization_id).await;
-    let statements = identities.into_iter().map(|(actor, kind, identity)| GuardedStatement {
-        statement: Statement { sql: "INSERT INTO access_actor_identities(actor_identity_id,identity_kind,identity,created_at,updated_at) VALUES (?,?,?,?,?)", args: vec![text(actor), text(kind), text(serde_json::to_string(&identity).unwrap()), text("2026-11-13T00:00:00Z"), text("2026-11-13T00:00:00Z")] }, expect: RowExpectation::Exactly(1),
-    }).collect();
+    let stamp = "2026-11-13T00:00:00Z";
+    let statements = [(&person, id::<m::PersonId>(7224)), (&other_person, id::<m::PersonId>(7234))]
+        .into_iter()
+        .flat_map(|(actor, person)| [
+            GuardedStatement {
+                statement: Statement {
+                    sql: "INSERT INTO actor_identities(actor_id,actor_kind,created_at,updated_at) VALUES (?,'person',?,?)",
+                    args: vec![text(actor),text(stamp),text(stamp)],
+                },
+                expect: RowExpectation::Exactly(1),
+            },
+            GuardedStatement {
+                statement: Statement {
+                    sql: "INSERT INTO actor_persons(actor_id,person_id,created_at,updated_at) VALUES (?,?,?,?)",
+                    args: vec![text(actor),text(person),text(stamp),text(stamp)],
+                },
+                expect: RowExpectation::Exactly(1),
+            },
+        ]).collect();
     assert!(matches!(
         runtime
             .statement_host()
@@ -43,7 +42,7 @@ async fn non_agent_addressees_are_counted_as_skipped_and_change_remains_in_works
             .unwrap(),
         BatchOutcome::Applied { .. }
     ));
-    for (number, actor) in [(7225, &person), (7226, &component)] {
+    for (number, actor) in [(7225, &person), (7226, &other_person)] {
         f.workspace_batch("INSERT INTO workspace_thread_members(thread_member_id,thread_id,actor_identity_id,member_role,notifications,left_at,created_at,updated_at) VALUES (?,?,?,'observer',1,NULL,?,?)", vec![text(id::<m::ThreadMemberId>(number)), text(&thread), text(actor), text("2026-11-13T00:00:00Z"), text("2026-11-13T00:00:00Z")]).await;
     }
     let pause = serde_json::json!({"workspace":f.workspace,"point":"afterStoreApplied"});
@@ -54,7 +53,7 @@ async fn non_agent_addressees_are_counted_as_skipped_and_change_remains_in_works
         let workspace = f.workspace.clone();
         let operation = post(
             &thread,
-            [&person, &component, &agent]
+            [&person, &other_person, &agent]
                 .into_iter()
                 .map(|actor| m::Addressee::Actor {
                     actor_identity_id: actor.clone(),
@@ -87,12 +86,12 @@ async fn non_agent_addressees_are_counted_as_skipped_and_change_remains_in_works
     assert_eq!(rows.rows, vec![vec![text(&agent)]]);
     let workspace_rows = runtime.inspect_workspace(&f.workspace, Statement {
         sql: "SELECT c.position,m.actor_identity_id FROM workspace_changes c JOIN workspace_thread_members m ON m.thread_id=c.thread_id WHERE c.change_kind='posted' AND c.thread_id=? AND c.position=(SELECT MAX(position) FROM workspace_changes WHERE thread_id=c.thread_id AND change_kind='posted') AND m.actor_identity_id IN (?,?) AND m.left_at IS NULL AND m.notifications=1 ORDER BY m.actor_identity_id",
-        args: vec![text(&thread), text(&person), text(&component)],
+        args: vec![text(&thread), text(&person), text(&other_person)],
     }).await.unwrap();
     assert_eq!(workspace_rows.rows.len(), 2);
     assert_eq!(workspace_rows.rows[0][0], workspace_rows.rows[1][0]);
     assert_eq!(workspace_rows.rows[0][1], text(&person));
-    assert_eq!(workspace_rows.rows[1][1], text(&component));
+    assert_eq!(workspace_rows.rows[1][1], text(&other_person));
     let cursor = runtime
         .statement_host()
         .read(Statement {

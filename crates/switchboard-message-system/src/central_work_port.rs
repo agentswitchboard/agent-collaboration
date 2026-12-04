@@ -8,7 +8,8 @@ use switchboard_central_link::{
     },
     link_policy::LinkStatus,
 };
-use switchboard_machine_enrollment::EnrollmentEnd;
+use switchboard_machine_enrollment::{CredentialStore as _, EnrollmentEnd, EnrollmentMetadata};
+use switchboard_machine_enrollment_store::MachineEnrollmentStore;
 use tokio::sync::watch;
 
 use crate::{MessageSystemObservation, MessageSystemReason, MessageSystemStatus, State};
@@ -129,6 +130,7 @@ pub(crate) struct WorkCallContext {
     pub(crate) lane: Option<CentralCallHandle>,
     pub(crate) stored_ending: Option<EnrollmentEnd>,
     pub(crate) ended_enrollment: Option<WorkLinkEnrollment>,
+    pub(crate) enrollment_store: Option<MachineEnrollmentStore>,
 }
 
 /// Submits one of the nine Mac work RPCs through the current registered link.
@@ -139,6 +141,36 @@ pub struct CentralWorkPort {
 }
 
 impl CentralWorkPort {
+    /// Read the exact durable enrollment backing the active message unit.
+    /// A socket may reconnect independently of its enrollment.
+    pub async fn current_local_enrollment(&self) -> Option<WorkLinkEnrollment> {
+        let (front, store) = {
+            let context = self.context.borrow();
+            (
+                context.supervisor.front(),
+                context.enrollment_store.clone()?,
+            )
+        };
+        let EnrollmentMetadata::Active { key, .. } = store.read_metadata().await.ok()? else {
+            return None;
+        };
+        let context = self.context.borrow();
+        if context.supervisor.front() != front || context.stored_ending.is_some() {
+            return None;
+        }
+        if matches!(
+            *self.link.borrow(),
+            LinkStatus::RunRetired | LinkStatus::EnrollmentEnded { .. }
+        ) {
+            return None;
+        }
+        Some(WorkLinkEnrollment {
+            machine_id: key.machine_id,
+            organization_id: key.organization_id.to_string().try_into().ok()?,
+            enrollment_id: key.enrollment_id.to_string().try_into().ok()?,
+        })
+    }
+
     /// Enrollment identified by the owning enrollment store's terminal observation.
     #[must_use]
     pub fn ended_enrollment(&self) -> Option<WorkLinkEnrollment> {

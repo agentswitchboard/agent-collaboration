@@ -31,6 +31,7 @@ use switchboard_message_custody::{
     outbox_work::OutboxWork,
     recipient_inbox::RecipientInbox,
     recipient_sessions::RecipientSessionDirectory,
+    session_proof::RequestSessionProofProvider,
     wake_handover::WakeDeliveryPort,
 };
 use tokio::{
@@ -46,6 +47,7 @@ pub(crate) struct UnitBuildInputs {
     pub(crate) clock: Arc<dyn RuntimeClock>,
     pub(crate) recipients: Arc<dyn RecipientSessionDirectory>,
     pub(crate) custody_events: Arc<dyn CustodyEventSink>,
+    pub(crate) session_proofs: Option<Arc<dyn RequestSessionProofProvider>>,
     pub(crate) notice_port: Option<Arc<dyn ManagedNoticePort>>,
     pub(crate) wake_delivery: Option<Arc<dyn WakeDeliveryPort>>,
     pub(crate) schedule_executor: Option<(Arc<dyn ScheduleRunExecutionPort>, CentralWorkPort)>,
@@ -151,6 +153,7 @@ impl MessageUnit {
             clock,
             recipients,
             custody_events,
+            session_proofs,
             notice_port,
             wake_delivery,
             schedule_executor,
@@ -212,14 +215,19 @@ impl MessageUnit {
         let (lane, driver_lane) = link_lane_channel_with_handled_calls(handled);
         let mac_calls = lane.mac_calls();
         let central_calls = lane.central_calls();
+        let outbox = OutboxWork::new(
+            Box::new(MachineLocalOutbox::new(outbox_store)),
+            clock.clone(),
+        );
+        let outbox = match session_proofs {
+            Some(provider) => outbox.with_session_proof(provider),
+            None => outbox,
+        };
         let custody = CustodyLink::new(
             Arc::new(lane),
             clock.clone(),
             Arc::new(MachineFlushJitter::new(&machine_id)),
-            OutboxWork::new(
-                Box::new(MachineLocalOutbox::new(outbox_store)),
-                clock.clone(),
-            ),
+            outbox,
             RecipientInbox::new(
                 InboxStore::new(inbox_store),
                 machine_id.clone(),

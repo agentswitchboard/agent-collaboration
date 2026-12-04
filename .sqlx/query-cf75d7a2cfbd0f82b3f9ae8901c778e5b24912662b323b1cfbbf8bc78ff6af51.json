@@ -1,0 +1,47 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.actor_kind,\n       coalesce(s.machine_id, '') AS \"machine_id!\",\n       coalesce(s.agent_session_id, '') AS \"agent_session_id!\",\n       coalesce(p.person_id, '') AS \"person_id!\"\nFROM actor_identities a\nLEFT JOIN actor_machine_sessions s ON s.central_session_id = a.actor_id\nLEFT JOIN actor_persons p ON p.actor_id = a.actor_id\nWHERE a.actor_id = ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "actor_kind",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_identities",
+            "name": "actor_kind"
+          }
+        }
+      },
+      {
+        "name": "machine_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "agent_session_id!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "person_id!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "cf75d7a2cfbd0f82b3f9ae8901c778e5b24912662b323b1cfbbf8bc78ff6af51"
+}

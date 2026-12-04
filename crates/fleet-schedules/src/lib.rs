@@ -52,4 +52,4 @@ pub use timing::set_automation_refusal;
 pub use s4b_due_entries::{s4b_run_due_key, s4b_schedule_due_key};
 pub use s4b_run_reports::{RunOutcome, RunReportResult};
 pub use s4b_schedule_execution::ScheduleDueResult;
-pub use s4b_schedule_service::ScheduleService;
+pub use s4b_schedule_service::{ScheduleRecipientAdmission, ScheduleService};

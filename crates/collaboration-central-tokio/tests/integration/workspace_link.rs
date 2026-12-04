@@ -95,12 +95,12 @@ async fn ordinary_client_uses_installation_and_receives_correlated_workspace_and
     );
     send(&mut socket, &LinkFrame::Ping).await?;
     assert_eq!(receive(&mut socket).await?, LinkFrame::Pong);
-    let caller = link_support::caller()?;
+    let proof = link_support::register_fixture_caller(&fixture, &mut socket).await?;
     let create = RequestPayload::Workspace(serde_json::from_value(json!({
         "requestId":"019f0000-0000-7000-8000-00000000ce10","workspaceId":null,
         "operation":{"kind":"createWorkspace","name":"Real link workspace"},
     }))?);
-    let request = client.begin_request(caller, create)?;
+    let request = link_support::proved_request(&mut client, create, &proof)?;
     let LinkFrame::Data(DataFrame::Request { request: expected }) = &request else {
         return Err("client request shape".into());
     };
@@ -155,6 +155,7 @@ async fn semantic_requests_recheck_caller_and_original_grant_expiry() -> Result<
     let mut socket = fixture.connect().await?;
     client.receive(&attempt, receive(&mut socket).await?)?;
     client.ready(&attempt)?;
+    let proof = link_support::register_fixture_caller(&fixture, &mut socket).await?;
     let payload = |request_id| -> Result<RequestPayload> {
         Ok(RequestPayload::Workspace(serde_json::from_value(json!({
             "requestId":request_id,"workspaceId":null,"operation":{"kind":"createWorkspace","name":"Must not create"},
@@ -167,7 +168,10 @@ async fn semantic_requests_recheck_caller_and_original_grant_expiry() -> Result<
     let mismatched = Caller::Session(session);
     send(
         &mut socket,
-        &client.begin_request(mismatched, payload("019f0000-0000-7000-8000-00000000ce20")?)?,
+        &link_support::prove_frame(
+            client.begin_request(mismatched, payload("019f0000-0000-7000-8000-00000000ce20")?)?,
+            &proof,
+        )?,
     )
     .await?;
     let reply = receive(&mut socket).await?;
@@ -175,7 +179,7 @@ async fn semantic_requests_recheck_caller_and_original_grant_expiry() -> Result<
         client.receive(&attempt, reply)?,
         ClientEvent::Reply {
             result: ReplyPayload::Workspace(workspace_model::WorkspaceReply {
-                result: WorkspaceResult::Refused(RefusalReason::MachineRevoked),
+                result: WorkspaceResult::Refused(RefusalReason::NoSuchSession),
                 ..
             }),
             ..
@@ -185,10 +189,13 @@ async fn semantic_requests_recheck_caller_and_original_grant_expiry() -> Result<
     fixture.clock.advance(Duration::from_secs(600))?;
     collaboration_central_conformance::machine_link_boundary::expect_transport_pong(&mut socket)
         .await?;
-    let caller = link_support::caller()?;
     send(
         &mut socket,
-        &client.begin_request(caller, payload("019f0000-0000-7000-8000-00000000ce21")?)?,
+        &link_support::proved_request(
+            &mut client,
+            payload("019f0000-0000-7000-8000-00000000ce21")?,
+            &proof,
+        )?,
     )
     .await?;
     let reply = receive(&mut socket).await?;
@@ -211,8 +218,11 @@ async fn semantic_requests_recheck_caller_and_original_grant_expiry() -> Result<
             .runtime()
             .statement_host()
             .read(central_storage::Statement {
-                sql: "SELECT workspace_id FROM directory_workspaces",
-                args: vec![]
+                sql: "SELECT workspace_id FROM directory_workspaces WHERE workspace_id<>?",
+                args: vec![central_storage::SqlValue::Text(
+                    collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE
+                        .into(),
+                )]
             })
             .await?
             .rows
@@ -420,7 +430,7 @@ async fn private_route_boundary(fixture: &Fixture) -> Result<()> {
         .central(&organization.to_owned().try_into()?)
         .await?;
     let rows = || central_storage::Statement {
-        sql: "SELECT (SELECT COUNT(*) FROM directory_workspaces) AS workspaces, (SELECT COUNT(*) FROM runtime_request_log) AS requests, (SELECT COUNT(*) FROM admin_used_requests) AS proofs, (SELECT COUNT(*) FROM access_actor_identities) AS actors",
+        sql: "SELECT (SELECT COUNT(*) FROM directory_workspaces) AS workspaces, (SELECT COUNT(*) FROM runtime_request_log) AS requests, (SELECT COUNT(*) FROM admin_used_requests) AS proofs, (SELECT COUNT(*) FROM actor_identities) AS actors",
         args: vec![],
     };
     let before = runtime.runtime().statement_host().read(rows()).await?;

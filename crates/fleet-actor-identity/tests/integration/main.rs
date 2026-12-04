@@ -15,6 +15,8 @@ mod register_admission;
 #[cfg(test)]
 mod session_list;
 #[cfg(test)]
+mod session_proof_admission;
+#[cfg(test)]
 mod session_requests;
 #[cfg(test)]
 mod settlement_edges;

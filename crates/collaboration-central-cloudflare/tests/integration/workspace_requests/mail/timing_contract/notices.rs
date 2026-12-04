@@ -1,5 +1,9 @@
 //! Session-wide cadence and per-item cancellation through owning requests.
 use super::*;
+use m::workspace_collaboration_wire::{
+    CollaborationCaller, WorkspaceCollaborationAnswer, WorkspaceCollaborationCommand,
+    WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
+};
 
 pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
     // Relocate the signed organization/enrollment precondition with this explicit future epoch.
@@ -14,10 +18,9 @@ pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
     .into_iter()
     .enumerate()
     {
-        let mut caller = f.caller.clone();
-        let mut address = session(&caller);
+        let mut address = session(&f.caller);
         address.session_id = format!("cadence-{index}").try_into().unwrap();
-        caller.caller = m::Caller::Session(address.clone());
+        let (caller, _) = f.bind_fixture_session(address.clone(), &f.workspace).await;
         request(
             f,
             &caller,
@@ -87,6 +90,44 @@ pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
     let m::ItemRef::Area(second_area) = second_area else {
         panic!("second area")
     };
+    let r = f.host.central(&f.caller.organization_id).await;
+    let owner = CollaborationCaller::Person {
+        person_id: collaboration_central_conformance::signin_fixtures::OWNER
+            .parse()
+            .unwrap(),
+    };
+    let proposed = r
+        .execute_workspace_collaboration(WorkspaceCollaborationCommand {
+            caller: owner.clone(),
+            operation: WorkspaceCollaborationOperation::Propose {
+                request_id: id(41006),
+                proposing_workspace_id: f.workspace.clone(),
+                peer_workspace_id: second.workspace_id.clone(),
+            },
+        })
+        .await
+        .unwrap();
+    let WorkspaceCollaborationResult::Done {
+        answer: WorkspaceCollaborationAnswer::Proposed { collaboration, .. },
+    } = proposed
+    else {
+        panic!("the notice fixture needs a proposed collaboration");
+    };
+    assert!(matches!(
+        r.execute_workspace_collaboration(WorkspaceCollaborationCommand {
+            caller: owner.clone(),
+            operation: WorkspaceCollaborationOperation::Accept {
+                request_id: id(41007),
+                collaboration_id: collaboration.collaboration_id().clone(),
+                accepting_workspace_id: second.workspace_id.clone(),
+            },
+        })
+        .await
+        .unwrap(),
+        WorkspaceCollaborationResult::Done {
+            answer: WorkspaceCollaborationAnswer::Accepted { .. },
+        }
+    ));
     let mut threads = Vec::new();
     for index in 0..10_u32 {
         let workspace = if index < 5 {
@@ -117,6 +158,24 @@ pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
         let m::ItemRef::Thread(thread) = thread else {
             panic!("thread")
         };
+        if workspace == second.workspace_id {
+            assert!(matches!(
+                r.execute_workspace_collaboration(WorkspaceCollaborationCommand {
+                    caller: owner.clone(),
+                    operation: WorkspaceCollaborationOperation::InviteWorkspaceToThread {
+                        request_id: id(41050 + index),
+                        host_workspace_id: workspace.clone(),
+                        thread_id: thread.clone(),
+                        invited_workspace_id: f.workspace.clone(),
+                    },
+                })
+                .await
+                .unwrap(),
+                WorkspaceCollaborationResult::Done {
+                    answer: WorkspaceCollaborationAnswer::SharedThreadInvited { .. },
+                }
+            ));
+        }
         for (recipient_index, (caller, _, _, _)) in recipients.iter().enumerate() {
             let reply = call(
                 &f.host,
@@ -157,7 +216,7 @@ pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
         post_ids.push((workspace.clone(), item));
     }
     let r = f.host.central(&f.caller.organization_id).await;
-    let windows=r.statement_host().read(Statement{sql:"SELECT COUNT(*) FROM mail_notification_windows WHERE recipient_actor IN (SELECT actor_identity_id FROM access_actor_identities WHERE identity LIKE '%cadence-%')",args:vec![]}).await.unwrap();
+    let windows=r.statement_host().read(Statement{sql:collaboration_central_conformance::canonical_actor_readback!("SELECT COUNT(*) FROM mail_notification_windows WHERE recipient_actor IN (SELECT actor_identity_id FROM canonical_actors WHERE identity LIKE '%cadence-%')"),args:vec![]}).await.unwrap();
     assert_eq!(
         windows.rows,
         vec![vec![central_storage::SqlValue::Integer(
@@ -287,7 +346,9 @@ pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
         })
     );
     let read_policy = || Statement {
-        sql: "SELECT a.notice_cadence,w.due_at FROM access_actor_identities a JOIN mail_notification_windows w ON w.recipient_actor=a.actor_identity_id WHERE a.identity LIKE '%cadence-0%'",
+        sql: collaboration_central_conformance::canonical_actor_readback!(
+            "SELECT a.notice_cadence,w.due_at FROM canonical_actors a JOIN mail_notification_windows w ON w.recipient_actor=a.actor_identity_id WHERE a.identity LIKE '%cadence-0%'"
+        ),
         args: vec![],
     };
     let r = f.host.central(&f.caller.organization_id).await;

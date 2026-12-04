@@ -107,7 +107,7 @@ async fn last_ledger_statement_failure_rolls_back_create_record_and_actor_then_r
         "the same operation applies after rollback"
     );
     assert_eq!(
-        f.read("SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM signin_change_records),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM access_actor_identities)").await.rows,
+        f.read("SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM signin_change_records),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM actor_identities)").await.rows,
         vec![vec![number(2), number(3), number(1), number(2)]]
     );
     assert_eq!(
@@ -194,6 +194,16 @@ async fn person_create_records_checked_origin_without_machine_rights() -> Result
         ],
     )
     .await;
+    let workspace_model::Caller::Session(address) = caller.caller.clone() else {
+        return Err("the machine allowance control needs a bound session".into());
+    };
+    let (caller, _) = super::super::super::support::bind_fixture_session(
+        &f.host,
+        &caller,
+        address,
+        &operation.parse()?,
+    )
+    .await;
     let allowed = f.host.request(&caller, request).await?;
     assert!(
         matches!(allowed.result, workspace_model::WorkspaceResult::Done(_)),
@@ -220,6 +230,20 @@ async fn generic_create_trims_names_defaults_description_and_shares_name_uniquen
         "019f0000-0000-7000-8000-00000000d763",
     )?;
     super::super::super::support::seed_enrollment(&f.host, &caller, "[]", NOW_SECONDS).await;
+    let workspace_model::Caller::Session(address) = &caller.caller else {
+        return Err("generic workspace create fixture requires a session".into());
+    };
+    let batch = collaboration_central_conformance::workspace_schema_fixture::seed_workspace_session(
+        &operation(0x767).parse()?,
+        &signed::fresh_request_id(NOW_SECONDS)?.parse()?,
+        address,
+        &caller.enrollment_id.clone().try_into()?,
+        chrono::DateTime::from_timestamp(NOW_SECONDS, 0).ok_or("fixture time outside range")?,
+    );
+    assert!(matches!(
+        f.runtime().await.run_batch(batch).await?,
+        central_storage::BatchOutcome::Applied { .. }
+    ));
     let request = |serial, name: &str| -> Result<workspace_model::WorkspaceRequest> {
         Ok(workspace_model::WorkspaceRequest {
             request_id: Some(operation_id(serial)?),
@@ -240,10 +264,13 @@ async fn generic_create_trims_names_defaults_description_and_shares_name_uniquen
         )
     ));
     assert_eq!(
-        f.read("SELECT name,description FROM directory_workspaces")
+        f.read("SELECT name,description FROM directory_workspaces ORDER BY name")
             .await
             .rows,
-        vec![vec![text("Shared name"), text("")]]
+        vec![
+            vec![text("Shared name"), text("")],
+            vec![text("Workspace"), text("")]
+        ]
     );
     let duplicate = f
         .host
@@ -264,7 +291,7 @@ async fn generic_create_trims_names_defaults_description_and_shares_name_uniquen
         f.read("SELECT COUNT(*) FROM directory_workspaces")
             .await
             .rows,
-        vec![vec![number(1)]]
+        vec![vec![number(2)]]
     );
     f.close().await;
     Ok(())

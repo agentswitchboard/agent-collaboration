@@ -92,6 +92,13 @@ async fn wake_store(ids: &Arc<dyn IdSource>) -> (SqliteConnection, WakeId) {
                 now: at(0),
                 ids: &mut engine_ids,
             },
+            |_, _| {
+                Box::pin(async {
+                    Ok(fleet_identity_protocol::SessionRecipientStanding::Live {
+                        session_id: "019bc1c0-0000-7000-8000-000000000001".parse().unwrap(),
+                    })
+                })
+            },
         )
         .await
         .unwrap();

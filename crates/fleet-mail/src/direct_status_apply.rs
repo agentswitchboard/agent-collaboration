@@ -40,6 +40,9 @@ where
         ));
     };
     let row = stored.decode_direct_message()?;
+    if let Some(confirmation) = command.confirmation {
+        fleet_engine::apply_guarded_statements(transaction, vec![confirmation]).await?;
+    }
     let now = Timestamp::from_timestamp_millis(command.clock.now().unix_millis())
         .ok_or_else(|| corrupt("clock"))?;
     let status = row.lifecycle.project_message_status(now >= row.cutoff);

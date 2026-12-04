@@ -10,7 +10,7 @@ use workspace_model::central_mail::{
 
 fn snapshot() -> Statement {
     Statement {
-        sql: "SELECT (SELECT json_group_array(json_array(wake_id,due_at,state,created_at,updated_at)) FROM automation_wakes),(SELECT json_group_array(json_array(request_id,answer,created_at,updated_at)) FROM runtime_request_log),(SELECT COUNT(*) FROM mail_messages),(SELECT COUNT(*) FROM access_actor_identities)",
+        sql: "SELECT (SELECT json_group_array(json_array(wake_id,due_at,state,created_at,updated_at)) FROM automation_wakes),(SELECT json_group_array(json_array(request_id,answer,created_at,updated_at)) FROM runtime_request_log),(SELECT COUNT(*) FROM mail_messages),(SELECT COUNT(*) FROM actor_identities)",
         args: vec![],
     }
 }

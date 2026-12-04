@@ -7,6 +7,8 @@ use central_storage::StoreFailure;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use sqlx::{ColumnIndex, Database, Decode, Encode, IntoArguments, Type};
+use std::{future::Future, pin::Pin};
+use workspace_ids::SessionRef;
 use workspace_model::{operation_content_digest, s4b_schedule_wire as wire};
 
 use crate::s4b_schedule_errors::{failure, finished, not_found, refusal};
@@ -25,6 +27,13 @@ use wire::{
 pub struct ScheduleService<'tx, T> {
     pub(crate) repository: ScheduleRepository<'tx, T>,
 }
+
+pub type ScheduleRecipientAdmission<T> = for<'check> fn(
+    &'check mut T,
+    &'check SessionRef,
+) -> Pin<
+    Box<dyn Future<Output = Result<bool, StoreFailure>> + Send + 'check>,
+>;
 
 impl<'tx, T> ScheduleService<'tx, T> {
     pub fn new(transaction: &'tx mut T) -> Self {
@@ -60,12 +69,14 @@ where
     Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
+    /// Returns no reply when a fresh create fails recipient admission. No receipt is stored.
     pub async fn execute(
         &mut self,
         actor: &ScheduleActor,
         operation: &ScheduleOperation,
         context: &mut Context<'_>,
-    ) -> Result<ScheduleCommandReply, StoreFailure> {
+        admit_recipient: ScheduleRecipientAdmission<T>,
+    ) -> Result<Option<ScheduleCommandReply>, StoreFailure> {
         let subject = operation.subject();
         let result = if let Some(id) = operation.operation_id() {
             let caller_scope = json(actor, "caller_scope")?;
@@ -91,6 +102,11 @@ where
                     wire::ScheduleNextAction::RefreshThenDecide,
                 )?,
                 None => {
+                    if let ScheduleOperation::Create { target, .. } = operation
+                        && !admit_recipient(self.repository.tx, target).await?
+                    {
+                        return Ok(None);
+                    }
                     let result = self.write(actor, operation, context).await?;
                     self.repository
                         .save_receipt(
@@ -117,7 +133,7 @@ where
         if !fits {
             return Err(corrupt("schedule reply"));
         }
-        Ok(ScheduleCommandReply { subject, result })
+        Ok(Some(ScheduleCommandReply { subject, result }))
     }
 
     async fn write(

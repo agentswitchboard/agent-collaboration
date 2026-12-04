@@ -27,32 +27,26 @@ async fn prepare(f: &Fixture) -> TestResult<(m::Timestamp, Value)> {
     if reply.0 != 200 {
         return Err("signed provisioning failed".into());
     }
-    // Existing owning fixture writes establish local machine/credential facts.
-    // No timer is planted: the real admitted APIs create the session and wake.
+    // Seed the workspace that owns the caller's session before using the real Wake API.
     let caller = f
         .enrolled_session_caller("Alarm HTTP fixture", "private-digest-alarm-recovery")
         .await;
     let m::Caller::Session(target) = caller.caller.clone() else {
         return Err("session caller fixture".into());
     };
-    let created = f
-        .host
-        .request(
-            &caller,
-            m::WorkspaceRequest {
-                request_id: Some(signed::fresh_request_id(now.timestamp())?.try_into()?),
-                workspace_id: None,
-                operation: m::WorkspaceOperation::CreateWorkspace {
-                    name: "Digest recovery".to_owned().try_into()?,
-                },
-            },
-        )
-        .await?;
+    let owner = f.host.central(&caller.organization_id).await;
+    let batch = collaboration_central_conformance::workspace_schema_fixture::seed_workspace_session(
+        &signed::fresh_request_id(now.timestamp())?.parse()?,
+        &signed::fresh_request_id(now.timestamp())?.parse()?,
+        &target,
+        &caller.enrollment_id.clone().try_into()?,
+        now,
+    );
     if !matches!(
-        created.result,
-        m::WorkspaceResult::Done(m::WorkspaceAnswer::WorkspaceCreated { .. })
+        owner.run_batch(batch).await?,
+        central_storage::BatchOutcome::Applied { .. }
     ) {
-        return Err("session-registering generic CreateWorkspace failed".into());
+        return Err("digest recovery session fixture was refused".into());
     }
     let due = m::Timestamp::from_timestamp((now.timestamp().div_euclid(300) + 2) * 300, 0)
         .ok_or("future wake grid")?;

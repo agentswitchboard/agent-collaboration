@@ -5,7 +5,7 @@ use std::{future::Future, io, pin::Pin, time::Duration};
 use central_link_protocol::{
     CentralCall, CentralCallReply, CorrelationId, DataFrame, DeliveryMessage, LinkCallRefusal,
     LinkFrame, LinkRequest, LinkRequestBatch, ReceiptBatch, ReceiptResult, ReplyPayload,
-    RequestStatusAnswer, RequestStatusQuery, TimeLeft, TypedCallResult,
+    RequestStatusAnswer, RequestStatusQuery, SessionRequestProof, TimeLeft, TypedCallResult,
     approval_rpc::{ApprovalServiceTarget, RegisterRunReply},
 };
 use router_clock::ClockInstant;
@@ -236,6 +236,7 @@ pub struct RequestStatusCommand {
     pub correlation_id: CorrelationId,
     pub caller: Caller,
     pub query: RequestStatusQuery,
+    pub session_proof: Option<SessionRequestProof>,
 }
 
 /// The request owner prepares an immediate operation for a named connection and supplies its send fence.

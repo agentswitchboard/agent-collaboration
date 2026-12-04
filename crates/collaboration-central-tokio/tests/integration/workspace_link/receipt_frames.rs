@@ -77,9 +77,10 @@ async fn revoke_between_receipts(fixture: &Fixture) -> Result<()> {
     };
     let mut socket = fixture.connect().await?;
     receive(&mut socket).await?;
+    let proof = super::delivery::register_delivery_session(fixture, &mut socket, &target).await?;
     let mut messages = Vec::new();
     for index in [81, 82] {
-        let queued = super::delivery::mail_reply(&mut socket, &target, index, serde_json::json!({
+        let queued = super::delivery::mail_reply(&mut socket, &target, &proof, index, serde_json::json!({
             "kind":"sendMessage", "to":target, "body":"send before revocation", "delivery":"auto", "replyTo":null,
             "sentAt": chrono::DateTime::from_timestamp(signed::NOW_SECONDS, 0).ok_or("fixture time")?,
         })).await?;
@@ -214,9 +215,10 @@ async fn replay_after_lost_answer(fixture: &Fixture) -> Result<()> {
     };
     let mut socket = fixture.connect().await?;
     receive(&mut socket).await?;
+    let proof = super::delivery::register_delivery_session(fixture, &mut socket, &target).await?;
     let mut messages = Vec::new();
     for index in [81, 82] {
-        let queued = super::delivery::mail_reply(&mut socket, &target, index, serde_json::json!({
+        let queued = super::delivery::mail_reply(&mut socket, &target, &proof, index, serde_json::json!({
             "kind":"sendMessage", "to":target, "body":"send before reply loss", "delivery":"auto", "replyTo":null,
             "sentAt": chrono::DateTime::from_timestamp(signed::NOW_SECONDS, 0).ok_or("fixture time")?,
         })).await?;
@@ -453,7 +455,9 @@ async fn receipt_expiry_journey(fixture: &Fixture, enrollment: EnrollmentAtApply
     };
     let mut socket = fixture.connect().await?;
     receive(&mut socket).await?;
-    let send_result = super::delivery::mail_reply(&mut socket, &recipient, 83, serde_json::json!({
+    let proof =
+        super::delivery::register_delivery_session(fixture, &mut socket, &recipient).await?;
+    let send_result = super::delivery::mail_reply(&mut socket, &recipient, &proof, 83, serde_json::json!({
         "kind":"sendMessage","to":recipient,"body":"held receipt","delivery":"auto","replyTo":null,"sentAt":sent_at,
     })).await?;
     let CentralMailResult::Done(CentralMailAnswer::Queued { message_id }) = send_result else {

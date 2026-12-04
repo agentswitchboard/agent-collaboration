@@ -220,8 +220,9 @@ fn write_refusal(reason: &MessageWriteRefusal) -> &'static str {
             },
             CentralMailRefusal::Workspace(reason) => workspace_refusal(reason),
             CentralMailRefusal::UnknownSession { .. } => {
-                "Central could not route to that enrolled machine"
+                "Central could not find the recipient session"
             }
+            CentralMailRefusal::RecipientSessionEnded { .. } => "the recipient session has ended",
             CentralMailRefusal::NoOccurrence => "Central found no occurrence for the schedule",
             CentralMailRefusal::InvalidInput { .. } => "Central rejected invalid mail input",
             CentralMailRefusal::WakeNotFound { .. } => "Central could not find the wake",
@@ -241,6 +242,10 @@ fn workspace_refusal(reason: &RefusalReason) -> &'static str {
     match reason {
         RefusalReason::DependencyNotFound { .. } => "Central could not find the dependency",
         RefusalReason::MachineRevoked => "Central did not admit this Mac's enrollment",
+        RefusalReason::NoSessionSecret => "Central requires current session proof",
+        RefusalReason::NoSuchSession => "Central could not find the caller's session",
+        RefusalReason::SessionEnded => "the caller's session has ended",
+        RefusalReason::WrongSessionSecret => "Central refused the caller's session proof",
         RefusalReason::RequestIdReused => {
             "Central found this request id used by another caller or operation"
         }

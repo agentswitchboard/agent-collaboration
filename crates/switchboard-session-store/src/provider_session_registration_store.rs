@@ -71,6 +71,37 @@ impl ProviderOperationStore {
         &mut self,
         session_id: &workspace_ids::SessionId,
     ) -> Result<Option<ProviderRegistrationRead>, ProviderOperationStoreError> {
+        let Some(registration) = self.read_registered_binding(session_id).await? else {
+            return Ok(None);
+        };
+        let scoped = self
+            .registration_read_scope
+            .as_ref()
+            .is_some_and(|admits| admits(&registration.target, &registration.attachment));
+        Ok(Some(if scoped {
+            ProviderRegistrationRead::Readable(registration)
+        } else {
+            ProviderRegistrationRead::Withheld(registration.attachment)
+        }))
+    }
+
+    /// Read registered membership for a local custody decision. Sealed material
+    /// remains subject to the separate registered read scope.
+    pub async fn lookup_registered_attachment(
+        &mut self,
+        session_id: &workspace_ids::SessionId,
+    ) -> Result<Option<(SessionRef, ProviderRegistrationAttachment)>, ProviderOperationStoreError>
+    {
+        Ok(self
+            .read_registered_binding(session_id)
+            .await?
+            .map(|registration| (registration.target, registration.attachment)))
+    }
+
+    async fn read_registered_binding(
+        &mut self,
+        session_id: &workspace_ids::SessionId,
+    ) -> Result<Option<ReadableProviderRegistration>, ProviderOperationStoreError> {
         let agent_session_id = session_id.as_str();
         let Some(row) = sqlx::query!(
             "SELECT target_service_id,target_endpoint_id,target_session_id,
@@ -109,19 +140,11 @@ impl ProviderOperationStore {
         else {
             return Ok(None);
         };
-        let Some(admits) = self.registration_read_scope.as_ref() else {
-            return Ok(Some(ProviderRegistrationRead::Withheld(attachment)));
-        };
-        let read = if admits(&target, &attachment) {
-            ProviderRegistrationRead::Readable(ReadableProviderRegistration {
-                target,
-                attachment,
-                binding,
-            })
-        } else {
-            ProviderRegistrationRead::Withheld(attachment)
-        };
-        Ok(Some(read))
+        Ok(Some(ReadableProviderRegistration {
+            target,
+            attachment,
+            binding,
+        }))
     }
 
     /// Find durable registrations that may still require work after a restart.

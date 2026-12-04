@@ -146,4 +146,21 @@ async fn resolve_offer_sender_handles_valid_and_corrupt_switchboard_bot_senders(
         resolve_offer_sender(&mut TestTx(&mut conn), &message).await,
         Err(DirectReadFailure::Corrupt { .. })
     ));
+
+    sqlx::query("UPDATE actor_identities SET actor_kind = 'switchboard_bot' WHERE actor_id = ?1")
+        .bind(bot)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM actor_switchboard_bots WHERE bot_id = ?1")
+        .bind(bot)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert!(matches!(
+        resolve_offer_sender(&mut TestTx(&mut conn), &message).await,
+        Err(DirectReadFailure::Corrupt {
+            reason: CorruptReason::BadValue { column },
+        }) if column == "actor_switchboard_bots.bot_id"
+    ));
 }

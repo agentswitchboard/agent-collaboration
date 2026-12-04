@@ -74,8 +74,7 @@ async fn connect_other_at(fixture: &Fixture, now_seconds: i64) -> Result<WebSock
 use super::MACHINE_ID;
 use collaboration_central_conformance::machine_link_boundary::{
     WelcomeInterleaving, assert_empty_welcome, assert_replacement_backlog, assert_welcome,
-    offered_message, queue_direct_mail, read_pong_checkpoint, register_mail_session,
-    send_pong_checkpoint,
+    offered_message, queue_direct_mail, read_pong_checkpoint, send_pong_checkpoint,
 };
 
 #[tokio::test]
@@ -113,12 +112,12 @@ async fn observe_welcome_mail(order: WelcomeInterleaving) -> Result<()> {
         };
         let mut registered = connect_primary(&fixture).await?;
         assert_empty_welcome(&mut registered).await?;
-        register_mail_session(&mut registered, &recipient, 0xc300).await?;
+        register_delivery_session(&fixture, &mut registered, &recipient).await?;
         registered
             .close(reqwest_websocket::CloseCode::Normal, None)
             .await?;
         let mut source = connect_other(&fixture).await?;
-        register_mail_session(&mut source, &sender, 0xc301).await?;
+        let proof = register_delivery_session(&fixture, &mut source, &sender).await?;
         let runtime = fixture.runtime();
         let point = match order {
             WelcomeInterleaving::BeforeWrite => "beforeMachineLinkWelcome",
@@ -133,7 +132,8 @@ async fn observe_welcome_mail(order: WelcomeInterleaving) -> Result<()> {
                     .control::<bool>("until-held-central", &point)
                     .await?
             );
-            let result = queue_direct_mail(&mut source, &sender, &recipient, 0xc302, now).await;
+            let result =
+                queue_direct_mail(&mut source, &sender, &proof, &recipient, 0xc302, now).await;
             assert!(runtime.control::<bool>("release-central", &point).await?);
             result
         });
@@ -146,11 +146,12 @@ async fn observe_welcome_mail(order: WelcomeInterleaving) -> Result<()> {
         if matches!(order, WelcomeInterleaving::AfterWrite) {
             fixture.host.c2_evict(&fixture.organization).await?;
             assert_eq!(
-                queue_direct_mail(&mut source, &sender, &recipient, 0xc302, now).await?,
+                queue_direct_mail(&mut source, &sender, &proof, &recipient, 0xc302, now).await?,
                 message
             );
         }
-        let sentinel = queue_direct_mail(&mut source, &sender, &recipient, 0xc303, now).await?;
+        let sentinel =
+            queue_direct_mail(&mut source, &sender, &proof, &recipient, 0xc303, now).await?;
         assert_eq!(
             offered_message(&mut target).await?,
             sentinel,
@@ -173,7 +174,8 @@ async fn worker_live_mail_recovers_a_transient_read_and_reconnects_after_an_ambi
 -> Result<()> {
     let fixture = Fixture::new().await?;
     let observed = async {
-        let (mut target, mut source, recipient, sender) = open_mail_sockets(&fixture).await?;
+        let (mut target, mut source, recipient, sender, proof) =
+            open_mail_sockets(&fixture).await?;
         let now = chrono::DateTime::from_timestamp(signed::NOW_SECONDS, 0).ok_or("fixture time")?;
         assert!(
             fixture
@@ -182,7 +184,8 @@ async fn worker_live_mail_recovers_a_transient_read_and_reconnects_after_an_ambi
                 .await?
         );
         let read_checkpoint = arm_mail_frame(&fixture, 0xcc01).await?;
-        let first = queue_direct_mail(&mut source, &sender, &recipient, 0xcc01, now).await?;
+        let first =
+            queue_direct_mail(&mut source, &sender, &proof, &recipient, 0xcc01, now).await?;
         wait_handled_frame(&fixture, read_checkpoint).await?;
         send_pong_checkpoint(&mut target).await?;
         assert_eq!(offered_message(&mut target).await?, first);
@@ -194,7 +197,8 @@ async fn worker_live_mail_recovers_a_transient_read_and_reconnects_after_an_ambi
                 .control::<bool>("fail-mail-offer", &false)
                 .await?
         );
-        let unwritten = queue_direct_mail(&mut source, &sender, &recipient, 0xcc02, now).await?;
+        let unwritten =
+            queue_direct_mail(&mut source, &sender, &proof, &recipient, 0xcc02, now).await?;
         expect_close_after_handled_frame(&fixture, &mut target, checkpoint, 1011).await?;
         let mut replacement = connect_primary(&fixture).await?;
         assert_replacement_backlog(&mut replacement, first, unwritten).await
@@ -211,12 +215,12 @@ async fn worker_busy_socket_refills_claims_across_welcome_pages() -> Result<()> 
     };
     let fixture = Fixture::new().await?;
     let observed = async {
-        let (target, mut source, recipient, sender) = open_mail_sockets(&fixture).await?;
+        let (target, mut source, recipient, sender, proof) = open_mail_sockets(&fixture).await?;
         target
             .close(reqwest_websocket::CloseCode::Normal, None)
             .await?;
         let now = chrono::DateTime::from_timestamp(signed::NOW_SECONDS, 0).ok_or("fixture time")?;
-        let queued = queue_backlog(&mut source, &sender, &recipient, now).await?;
+        let queued = queue_backlog(&mut source, &sender, &proof, &recipient, now).await?;
         let mut target = connect_primary(&fixture).await?;
         use collaboration_central_conformance::machine_link_boundary::ReceiptCheckpoint;
         let armed = std::cell::Cell::new(None);
@@ -251,6 +255,22 @@ async fn worker_busy_socket_refills_claims_across_welcome_pages() -> Result<()> 
     observed
 }
 
+pub(super) async fn register_delivery_session(
+    fixture: &Fixture,
+    socket: &mut WebSocket,
+    address: &workspace_ids::SessionRef,
+) -> Result<central_link_protocol::SessionRequestProof> {
+    let store = fixture.runtime();
+    collaboration_central_conformance::machine_link_boundary::register_mail_session(
+        socket,
+        &fixture.organization,
+        address,
+        async |statement| store.read(statement).await,
+        async |batch| store.run_batch(batch).await,
+    )
+    .await
+}
+
 async fn open_mail_sockets(
     fixture: &Fixture,
 ) -> Result<(
@@ -258,6 +278,7 @@ async fn open_mail_sockets(
     WebSocket,
     workspace_ids::SessionRef,
     workspace_ids::SessionRef,
+    central_link_protocol::SessionRequestProof,
 )> {
     let recipient = workspace_ids::SessionRef {
         machine_id: MACHINE_ID.parse()?,
@@ -269,10 +290,10 @@ async fn open_mail_sockets(
     };
     let mut target = connect_primary(fixture).await?;
     assert_empty_welcome(&mut target).await?;
-    register_mail_session(&mut target, &recipient, 0xcc11).await?;
+    register_delivery_session(fixture, &mut target, &recipient).await?;
     let mut source = connect_other(fixture).await?;
-    register_mail_session(&mut source, &sender, 0xcc12).await?;
-    Ok((target, source, recipient, sender))
+    let proof = register_delivery_session(fixture, &mut source, &sender).await?;
+    Ok((target, source, recipient, sender, proof))
 }
 
 async fn arm_mail_frame(fixture: &Fixture, key: u32) -> Result<u64> {
@@ -335,16 +356,16 @@ async fn worker_closes_an_expired_attachment_before_an_outbound_mail_offer() -> 
         };
         let mut target = connect_primary(&fixture).await?;
         assert_empty_welcome(&mut target).await?;
-        register_mail_session(&mut target, &recipient, 0xcc21).await?;
+        register_delivery_session(&fixture, &mut target, &recipient).await?;
         super::renewal::advance(&fixture, 120).await?;
         let mut source = connect_other_at(&fixture, signed::NOW_SECONDS + 120).await?;
-        register_mail_session(&mut source, &sender, 0xcc22).await?;
+        let proof = register_delivery_session(&fixture, &mut source, &sender).await?;
         super::renewal::advance(&fixture, 540).await?;
         let now =
             chrono::DateTime::from_timestamp(signed::NOW_SECONDS + 660, 0).ok_or("fixture time")?;
         expect_pong(&mut target).await?;
         let checkpoint = arm_mail_frame(&fixture, 0xcc23).await?;
-        queue_direct_mail(&mut source, &sender, &recipient, 0xcc23, now).await?;
+        queue_direct_mail(&mut source, &sender, &proof, &recipient, 0xcc23, now).await?;
         expect_close_after_handled_frame(&fixture, &mut target, checkpoint, 4102).await?;
         expect_pong(&mut source).await
     }
@@ -360,15 +381,18 @@ async fn workerd_expiry_alarm_refills_deferred_mail_on_a_heartbeat_only_socket()
     };
     let fixture = Fixture::new().await?;
     let observed = async {
-        let (mut target, mut source, recipient, sender) = open_mail_sockets(&fixture).await?;
+        let (mut target, mut source, recipient, sender, proof) =
+            open_mail_sockets(&fixture).await?;
         let early =
             chrono::DateTime::from_timestamp(signed::NOW_SECONDS, 0).ok_or("fixture time")?;
-        fill_early_mail_claims(&mut target, &mut source, &sender, &recipient, early).await?;
+        fill_early_mail_claims(&mut target, &mut source, &sender, &proof, &recipient, early)
+            .await?;
         super::renewal::advance(&fixture, 500).await?;
         let checkpoint = arm_mail_frame(&fixture, 0x33100).await?;
         let late = queue_direct_mail(
             &mut source,
             &sender,
+            &proof,
             &recipient,
             0x33100,
             early + chrono::TimeDelta::seconds(500),

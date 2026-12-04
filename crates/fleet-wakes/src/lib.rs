@@ -65,7 +65,8 @@ pub use s4a_wake_rules::{
 };
 pub use s4a_wake_service::{
     DeliveryPorts, ExpireWakeOffer, FirstFireObservation, MachineConnected, PlanWakeOffer,
-    S4aDueResult, S4aWakeService, WakeMailOutcome, WakeMailSettlement, WakeRefusalKind,
+    S4aDueResult, S4aWakeService, WakeMailOutcome, WakeMailSettlement, WakeRecipientLookup,
+    WakeRefusalKind,
 };
 pub use s4a_wake_views::proven_caller;
 pub use stored_rows::WakeRow;

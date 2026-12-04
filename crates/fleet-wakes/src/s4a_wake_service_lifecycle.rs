@@ -21,7 +21,7 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
 };
-use workspace_ids::ChangeId;
+use workspace_ids::{CentralSessionId, ChangeId};
 use workspace_model::automation_timing::{DeliveryId, WakeState};
 use workspace_model::s4a_wake_wire::{
     OnExistingWake as WireOnExisting, WakeAnswer, WakeErrorCode, WakeFieldName,
@@ -47,6 +47,7 @@ where
         caller: &WakeCaller,
         operation: &WakeOperation,
         context: &mut Context<'_>,
+        live_recipient: &CentralSessionId,
     ) -> WriteResult {
         let WakeOperation::Send {
             operation_id,
@@ -63,12 +64,9 @@ where
         };
         let failed =
             |refusal: Refusal| -> WriteResult { Ok(WakeResult::Failed(refusal.about(operation)?)) };
-        let Some(live_session) = self.repository.live_session(target).await? else {
-            return failed(Refusal::target_not_found());
-        };
         if generation_guard
             .as_ref()
-            .is_some_and(|guard| guard.as_str() != live_session)
+            .is_some_and(|guard| guard.as_str() != live_recipient.as_str())
         {
             return failed(Refusal::invalid(
                 WakeErrorCode::InvalidField,

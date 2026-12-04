@@ -73,6 +73,8 @@ async fn live_enrollment_sends_through_central_restarts_and_drains_in_order() {
         machine_id: machine_id.clone(),
         session_id: "fixture-recipient".parse().unwrap(),
     };
+    crate::registered_session_fixture::registered_fixture_session(&central, &recipient).await;
+    let proof = crate::registered_session_fixture::fixture_custody_proof(&central, &sender).await;
     let (events, mut observed_events) = mpsc::unbounded_channel();
     let (discovery, mut observed_discovery) = mpsc::unbounded_channel();
     let (driver_controls, mut observed_driver) = mpsc::unbounded_channel();
@@ -86,7 +88,8 @@ async fn live_enrollment_sends_through_central_restarts_and_drains_in_order() {
         store.clone(),
         clock.clone(),
         Arc::new(KnownRecipient(recipient.session_id.clone())),
-        MessageSystemEvents::new(Arc::new(RecordCustody(events))),
+        MessageSystemEvents::new(Arc::new(RecordCustody(events)))
+            .with_request_session_proofs(proof),
         LinkFixture {
             discovery: FixtureDiscovery(discovery),
             refresh: FixtureRefresh {

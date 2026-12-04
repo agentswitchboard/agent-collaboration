@@ -2,8 +2,240 @@
 
 pub const APPLICATION_TABLE_NAMES: &str = "SELECT name FROM sqlite_schema WHERE type='table' AND substr(name,1,7)<>'sqlite_' AND name<>'_sqlx_migrations' ORDER BY name";
 
+/// Compares every owning store ledger row with the approved migration source.
+/// Reopen and rollback witnesses also compare the complete before and after values.
+pub fn check_applied_migrations<'a>(
+    history: &central_storage::ReadOutcome,
+    expected: impl IntoIterator<Item = (i64, &'a str, &'a [u8])>,
+) -> Result<(), String> {
+    use central_storage::SqlValue;
+    if history.columns
+        != [
+            "version",
+            "description",
+            "installed_on",
+            "success",
+            "checksum",
+            "execution_time",
+        ]
+    {
+        return Err(format!(
+            "unexpected migration history columns: {:?}",
+            history.columns
+        ));
+    }
+    let expected: Vec<_> = expected.into_iter().collect();
+    if history.rows.len() != expected.len() {
+        return Err(format!(
+            "expected {} migration history rows, found {}",
+            expected.len(),
+            history.rows.len()
+        ));
+    }
+    for (row, (expected_version, expected_description, expected_checksum)) in
+        history.rows.iter().zip(expected)
+    {
+        let [
+            SqlValue::Integer(version),
+            SqlValue::Text(description),
+            SqlValue::Text(installed_on),
+            SqlValue::Integer(success),
+            checksum,
+            SqlValue::Integer(execution_time),
+        ] = row.as_slice()
+        else {
+            return Err(format!(
+                "migration {expected_version} has unexpected ledger values: {row:?}"
+            ));
+        };
+        let checksum_matches = match checksum {
+            SqlValue::Blob(checksum) => checksum == expected_checksum,
+            SqlValue::Text(checksum) => {
+                let expected_hex: String = expected_checksum
+                    .iter()
+                    .map(|byte| format!("{byte:02X}"))
+                    .collect();
+                checksum == &expected_hex
+            }
+            SqlValue::Null | SqlValue::Integer(_) => false,
+        };
+        if version.get() != expected_version
+            || description != expected_description
+            || chrono::NaiveDateTime::parse_from_str(installed_on, "%Y-%m-%d %H:%M:%S").is_err()
+            || success.get() != 1
+            || execution_time.get() < -1
+            || !checksum_matches
+        {
+            return Err(format!(
+                "migration {expected_version} ledger row did not match: {row:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Project canonical organization actors into the wire identity asserted by
+/// the host fixtures. Every value comes from the owning subtype row.
+#[macro_export]
+macro_rules! canonical_actor_readback {
+    ($query:literal) => {
+        concat!(
+            "WITH canonical_actors AS (
+                SELECT a.actor_id AS actor_identity_id, 'agentSession' AS identity_kind,
+                       json_object('kind','agentSession','session',json_object('machineId',s.machine_id,'sessionId',s.agent_session_id)) AS identity,
+                       a.notice_cadence,a.created_at,a.updated_at
+                  FROM actor_identities a JOIN actor_machine_sessions s ON s.central_session_id=a.actor_id
+                 WHERE a.actor_kind='session'
+                UNION ALL
+                SELECT a.actor_id,'person',json_object('kind','person','personId',p.person_id),a.notice_cadence,a.created_at,a.updated_at
+                  FROM actor_identities a JOIN actor_persons p ON p.actor_id=a.actor_id
+                 WHERE a.actor_kind='person'
+            ) ",
+            $query
+        )
+    };
+}
+
+/// The initial workspace and the canonical actor of an already enrolled
+/// fixture session. Real link admission tests register their own sessions.
+#[cfg(feature = "session-link-test-support")]
+pub fn seed_workspace_session(
+    workspace: &workspace_ids::WorkspaceId,
+    actor: &workspace_ids::CentralSessionId,
+    address: &workspace_ids::SessionRef,
+    enrollment: &fleet_identity_protocol::EnrollmentId,
+    now: workspace_model::Timestamp,
+) -> central_storage::StatementBatch {
+    use central_storage::{
+        AlarmUpdate, GuardedStatement, RowExpectation, SqlValue, Statement, StatementBatch,
+    };
+    let text = |value: &str| SqlValue::Text(value.to_owned());
+    let at = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let add = |sql, args| GuardedStatement {
+        statement: Statement { sql, args },
+        expect: RowExpectation::Exactly(1),
+    };
+    StatementBatch {
+        statements: vec![
+            add(
+                "INSERT INTO directory_workspaces(workspace_id,name,state,created_at,updated_at) VALUES (?,'Workspace','active',?,?)",
+                vec![text(workspace.as_str()), text(&at), text(&at)],
+            ),
+            add(
+                crate::REPLACE_FIXTURE_ALLOWANCES_SQL,
+                vec![
+                    text(&format!(r#"["{workspace}"]"#)),
+                    text(address.machine_id.as_str()),
+                ],
+            ),
+        ].into_iter().chain(registered_session_rows(actor, address, enrollment, workspace, now)).collect(),
+        alarm: AlarmUpdate::Unchanged,
+    }
+}
+
+#[cfg(feature = "session-link-test-support")]
+pub fn registered_session_rows(
+    actor: &workspace_ids::CentralSessionId,
+    address: &workspace_ids::SessionRef,
+    enrollment: &fleet_identity_protocol::EnrollmentId,
+    workspace: &workspace_ids::WorkspaceId,
+    now: workspace_model::Timestamp,
+) -> [central_storage::GuardedStatement; 2] {
+    registered_session_rows_with_hash(
+        actor,
+        address,
+        enrollment,
+        workspace,
+        now,
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    )
+}
+
+#[cfg(feature = "session-link-test-support")]
+pub fn registered_session_rows_with_hash(
+    actor: &workspace_ids::CentralSessionId,
+    address: &workspace_ids::SessionRef,
+    enrollment: &fleet_identity_protocol::EnrollmentId,
+    workspace: &workspace_ids::WorkspaceId,
+    now: workspace_model::Timestamp,
+    hash: &str,
+) -> [central_storage::GuardedStatement; 2] {
+    use central_storage::{GuardedStatement, RowExpectation, SqlValue, Statement};
+    let text = |value: &str| SqlValue::Text(value.to_owned());
+    let at = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let add = |sql, args| GuardedStatement {
+        statement: Statement { sql, args },
+        expect: RowExpectation::Exactly(1),
+    };
+    [
+        add(
+            "INSERT INTO actor_identities(actor_id,actor_kind,created_at,updated_at) VALUES (?,'session',?,?)",
+            vec![text(actor.as_str()), text(&at), text(&at)],
+        ),
+        add(
+            "INSERT INTO actor_machine_sessions(central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?,?,?,?,?,'codex','ordinary','operator',?,'confirmed','active',?,?,?)",
+            vec![
+                text(actor.as_str()),
+                text(address.machine_id.as_str()),
+                text(enrollment.as_str()),
+                text(address.session_id.as_str()),
+                text(workspace.as_str()),
+                text(hash),
+                text(&at),
+                text(&at),
+                text(&at),
+            ],
+        ),
+    ]
+}
+
+/// Derive an isolated fixture proof and stored hash from its freshly minted ID.
+#[cfg(feature = "session-link-test-support")]
+pub fn fixture_session_binding(
+    central_session_id: workspace_ids::CentralSessionId,
+) -> (central_link_protocol::SessionRequestProof, String) {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::{Digest, Sha256};
+    let entropy: [u8; 32] = Sha256::digest(central_session_id.as_str().as_bytes()).into();
+    let hash = URL_SAFE_NO_PAD.encode(Sha256::digest(entropy));
+    let proof = central_link_protocol::SessionRequestProof {
+        central_session_id,
+        secret: fleet_identity_protocol::SessionSecret::from_bytes(&entropy),
+    };
+    (proof, hash)
+}
+
+#[cfg(feature = "session-link-test-support")]
+pub fn fixture_person_actor(
+    actor: &workspace_ids::ActorIdentityId,
+    person: &workspace_ids::PersonId,
+    now: workspace_model::Timestamp,
+) -> central_storage::StatementBatch {
+    use central_storage::{
+        AlarmUpdate, GuardedStatement, RowExpectation, SqlValue, Statement, StatementBatch,
+    };
+    let text = |value: &str| SqlValue::Text(value.to_owned());
+    let at = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let statements = [
+        (
+            "INSERT INTO actor_identities(actor_id,actor_kind,created_at,updated_at) VALUES (?,'person',?,?)",
+            vec![text(actor.as_str()), text(&at), text(&at)],
+        ),
+        (
+            "INSERT INTO actor_persons(actor_id,person_id,created_at,updated_at) VALUES (?,?,?,?)",
+            vec![text(actor.as_str()), text(person.as_str()), text(&at), text(&at)],
+        ),
+    ].into_iter().map(|(sql,args)| GuardedStatement {
+        statement: Statement {sql,args},
+        expect: RowExpectation::Exactly(1),
+    }).collect();
+    StatementBatch {
+        statements,
+        alarm: AlarmUpdate::Unchanged,
+    }
+}
+
 pub const ORGANIZATION_TABLES: &[&str] = &[
-    "access_actor_identities",
     "actor_delegates",
     "actor_identities",
     "actor_machine_sessions",
@@ -149,6 +381,27 @@ pub fn central_business_uniqueness() -> Vec<Vec<central_storage::SqlValue>> {
             SqlValue::Text(columns.to_owned()),
         ]
     })
+    .collect()
+}
+
+pub const SWITCHBOARD_BOT_TABLE_COLUMNS: &str = "
+SELECT tables.name, group_concat(columns.name ORDER BY columns.cid)
+FROM sqlite_schema tables, pragma_table_info(tables.name) columns
+WHERE tables.type = 'table'
+  AND tables.name IN ('actor_switchboard_bots', 'switchboard_bot_approval_requests',
+                      'switchboard_bot_internal_sessions')
+GROUP BY tables.name
+ORDER BY tables.name";
+
+pub fn switchboard_bot_table_columns() -> Vec<Vec<central_storage::SqlValue>> {
+    use central_storage::SqlValue::Text;
+    [
+        ("actor_switchboard_bots", "bot_id,workspace_id,display_name,harness_kind,bot_state,registered_by_person_id,revoked_by_person_id,revoked_at,created_at,updated_at"),
+        ("switchboard_bot_approval_requests", "approval_request_id,bot_id,bot_session_id,origin_kind,workspace_id,machine_id,summary,state,created_at,updated_at"),
+        ("switchboard_bot_internal_sessions", "bot_session_id,bot_id,workspace_id,session_state,started_at,ended_at,created_at,updated_at"),
+    ]
+    .into_iter()
+    .map(|(table, columns)| vec![Text(table.into()), Text(columns.into())])
     .collect()
 }
 

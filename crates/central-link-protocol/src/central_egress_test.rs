@@ -6,6 +6,7 @@ fn oversized_workspace_page_gets_a_small_fault_with_the_same_correlation() {
     let correlation_id = "019f0000-0000-7000-8000-00000000e100".parse().unwrap();
     let actor = ActorView {
         actor_identity_id: "019f0000-0000-7000-8000-00000000e101".parse().unwrap(),
+        session_liveness: Some(workspace_model::SessionActorLiveness::Active),
         identity: Identity::AgentSession {
             session: workspace_ids::SessionRef {
                 machine_id: "019f0000-0000-7000-8000-00000000e102".parse().unwrap(),

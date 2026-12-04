@@ -254,10 +254,15 @@ pub async fn offline_runs_retry_and_overlaps_page_back(
     fixture: &(impl ArmedAlarmFixture + CompetingApprovalFixture),
 ) -> Result<()> {
     let (mut socket, caller) = start_socket(fixture).await?;
-    let (offline_machine, offline_socket) = fixture.connect_competing_machine().await?;
+    let (offline_machine, mut offline_socket) = fixture.connect_competing_machine().await?;
+    let (offline, _) = crate::session_admission_scenarios::bind(
+        &mut offline_socket,
+        &offline_machine.organization_id,
+        &offline_machine.machine_id,
+        "offline-schedule-target",
+    )
+    .await?;
     offline_socket.close(CloseCode::Normal, None).await?;
-    let mut offline = caller.address.clone();
-    offline.machine_id = offline_machine.machine_id;
     if fixture.now_seconds().rem_euclid(300) == 0 {
         fixture.advance(1).await?;
     }

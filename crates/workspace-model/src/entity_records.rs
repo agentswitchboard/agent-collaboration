@@ -117,16 +117,8 @@ records! {
     deny_unknown_fields
 )]
 pub enum Identity {
-    AgentSession {
-        session: SessionRef,
-    },
-    RouterComponent {
-        machine_id: MachineId,
-        component: ResourceName,
-    },
-    Person {
-        person_id: PersonId,
-    },
+    AgentSession { session: SessionRef },
+    Person { person_id: PersonId },
 }
 impl Identity {
     /// The `actor_identities.identity_kind` text stored beside the identity.
@@ -134,7 +126,6 @@ impl Identity {
     pub fn stored_kind(&self) -> &'static str {
         match self {
             Self::AgentSession { .. } => "agentSession",
-            Self::RouterComponent { .. } => "routerComponent",
             Self::Person { .. } => "person",
         }
     }
@@ -225,5 +216,3 @@ pub enum ChangeEvent {
         role: DeliverableRole,
     },
 }
-
-use workspace_ids::MachineId;

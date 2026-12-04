@@ -1,8 +1,8 @@
 use crate::{
     CentralCall, CentralCallReply, CorrelationId, DeliveryMessage, FrameDirection, LinkRequest,
     LinkRequestBatch, MacCall, MacCallReply, MacCapabilities, MachineTokenText, ProtocolError,
-    ReceiptBatch, ReceiptResult, ReplyPayload, RequestStatusAnswer, RequestStatusQuery, TimeLeft,
-    TokenRenewalResult, TypedCallResult,
+    ReceiptBatch, ReceiptResult, ReplyPayload, RequestStatusAnswer, RequestStatusQuery,
+    SessionRequestProof, TimeLeft, TokenRenewalResult, TypedCallResult,
     link_typed_calls::{named_map, unregistered_call},
 };
 use serde::{
@@ -68,6 +68,8 @@ define_data_frame! {
         correlation_id: CorrelationId,
         caller: Caller,
         query: RequestStatusQuery,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_proof: Option<SessionRequestProof>,
     },
     RequestStatusReply {
         correlation_id: CorrelationId,

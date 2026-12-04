@@ -9,7 +9,9 @@ use std::{
 };
 
 use central_link_client::WelcomeClockAnchor;
-use collaboration_central_tokio::test_support::{MachineLinkFixture, start_machine_link_fixture};
+use collaboration_central_tokio::test_support::{
+    MachineLinkFixture, start_production_link_fixture,
+};
 use collaboration_client::{
     CollaborationClient,
     central_tool_port::{
@@ -48,6 +50,10 @@ use switchboard_message_system::{
     },
 };
 use workspace_ids::{AreaId, ProjectId, RequestId, SessionId, SessionRef, ThreadId, WorkspaceId};
+
+#[path = "session_bindings.rs"]
+mod session_bindings;
+use session_bindings::{BoardSessionBindings, seed_home_workspace};
 
 /// The session that writes on the board; its name is also the fixture Mac's.
 pub(super) const AUTHOR: &str = "board-author";
@@ -166,7 +172,9 @@ impl JoinedBoardStack {
         notice_port: impl FnOnce(Arc<ManualClock>) -> Option<Arc<dyn ManagedNoticePort>>,
     ) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
-        let central = start_machine_link_fixture(clock.clone()).await.unwrap();
+        let central = start_production_link_fixture(clock.clone()).await.unwrap();
+        let workspace = request(case, 1).as_str().parse().unwrap();
+        seed_home_workspace(&central, &workspace).await;
         let approval = request(case, 0).to_string();
         let granted = std::sync::OnceLock::new();
         let enrolled = EnrolledFixtureMac::enroll(
@@ -177,9 +185,14 @@ impl JoinedBoardStack {
             |machine_id| {
                 let central = &central;
                 let granted = &granted;
+                let workspace = &workspace;
                 async move {
                     let (enrollment, bearer) = central
                         .grant_machine(machine_id.as_str(), &approval)
+                        .await
+                        .unwrap();
+                    central
+                        .allow_workspaces(machine_id.as_str(), std::slice::from_ref(workspace))
                         .await
                         .unwrap();
                     granted.set(enrollment.clone()).unwrap();
@@ -195,12 +208,19 @@ impl JoinedBoardStack {
         let link = central
             .url(central.organization_id.as_str())
             .replacen("http://", "ws://", 1);
+        let bindings = Arc::new(BoardSessionBindings::default());
         let mac = enrolled
-            .start(
+            .start_with_events(
                 DialAddress::test_loopback(&link).unwrap(),
                 clock.clone(),
                 Arc::new(KnownRecipient(session(AUTHOR))),
-                notice_port(clock.clone()),
+                |events| {
+                    let events = events.with_request_session_proofs(bindings.clone());
+                    match notice_port(clock.clone()) {
+                        Some(port) => events.with_managed_notice(move |_| port.clone()),
+                        None => events,
+                    }
+                },
             )
             .await;
         let mac_root = enrolled.root().to_owned();
@@ -209,6 +229,9 @@ impl JoinedBoardStack {
             observed_at: clock.monotonic_now(),
         };
         let machine = enrolled.address.machine_id.clone();
+        bindings
+            .register(&central, &mac, &machine, &workspace, [AUTHOR, NEIGHBOUR])
+            .await;
         let author = AdmittedLocalSession::admitted_by_local_session_directory(SessionRef {
             machine_id: machine.clone(),
             session_id: session(AUTHOR),
@@ -229,7 +252,7 @@ impl JoinedBoardStack {
         .with_link_tools(link_tools);
         let api = ServedCollaborationApi::start(directory.path(), application.clone()).unwrap();
         let client = api.client("joined-board-stack").await.unwrap();
-        let (workspace, area, project) = seed_board(&central, &mac.front, &author, case).await;
+        let (area, project) = seed_board(&mac.front, &author, &workspace, case).await;
         let created = client
             .thread_create(ThreadCreateArguments {
                 caller_session_id: session(AUTHOR),
@@ -546,33 +569,14 @@ pub(super) fn move_clock(clock: &ManualClock, deadline: ClockInstant) {
 /// A workspace, its allowance for this Mac, an area and a project, through the Central port
 /// where no tool creates them.
 async fn seed_board(
-    central: &MachineLinkFixture,
     front: &MessageFront,
     author: &AdmittedLocalSession,
+    workspace: &WorkspaceId,
     case: u8,
-) -> (WorkspaceId, AreaId, ProjectId) {
+) -> (AreaId, ProjectId) {
     let submit = |request_id, workspace: Option<WorkspaceId>, operation| {
         apply_through_port(front, author, request_id, workspace, operation)
     };
-    let WorkspaceAnswer::WorkspaceCreated { workspace } = submit(
-        request(case, 1),
-        None,
-        WorkspaceOperation::CreateWorkspace {
-            name: "Release board".to_owned().try_into().unwrap(),
-        },
-    )
-    .await
-    else {
-        panic!("Central did not create the workspace");
-    };
-    let workspace = workspace.workspace_id;
-    central
-        .allow_workspaces(
-            &author.address().machine_id.to_string(),
-            std::slice::from_ref(&workspace),
-        )
-        .await
-        .unwrap();
     let WorkspaceAnswer::Created {
         item: ItemRef::Area(area),
         ..
@@ -605,7 +609,7 @@ async fn seed_board(
     else {
         panic!("Central did not create a project");
     };
-    (workspace, area, project)
+    (area, project)
 }
 
 /// One workspace request through this Mac's Central port, answered at once; for setup no tool

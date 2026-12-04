@@ -123,7 +123,11 @@ pub(super) fn machine_view(
 }
 
 pub(super) fn allowance(workspace: &str, state: &str) -> Value {
-    json!({"workspaceId":workspace,"workspaceName":WORKSPACE_NAME,"state":state,
+    allowance_with_name(workspace, WORKSPACE_NAME, state)
+}
+
+pub(super) fn allowance_with_name(workspace: &str, name: &str, state: &str) -> Value {
+    json!({"workspaceId":workspace,"workspaceName":name,"state":state,
         "updatedAtMillis":NOW_MILLIS})
 }
 

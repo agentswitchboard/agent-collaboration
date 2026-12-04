@@ -78,7 +78,8 @@ pub(super) async fn custody_with_store(
     clock: Arc<ManualClock>,
     machine: MachineId,
 ) -> CustodyLink {
-    let outbox = OutboxWork::new(Box::new(open_outbox(database).await), clock.clone());
+    let outbox = OutboxWork::new(Box::new(open_outbox(database).await), clock.clone())
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
     let inbox = RecipientInbox::new(
         InboxStore::new(MachineLocalStore::open(database).await.unwrap()),
         machine,

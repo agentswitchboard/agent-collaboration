@@ -435,7 +435,7 @@ async fn a_corrupt_wake_row_is_refused_while_healthy_wakes_and_the_timer_lane_ca
         .unwrap();
     let mut tx = lent(&mut connection);
     let broken_show = S4aWakeService::in_transaction(&mut tx)
-        .execute(
+        .execute_fixture(
             &creator,
             operation(json!({"kind": "show", "wakeId": broken})),
             &mut Context {

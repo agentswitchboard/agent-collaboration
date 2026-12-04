@@ -12,7 +12,9 @@ use workspace_model::{Identity, Timestamp, central_mail as mail};
 impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
     pub(crate) async fn execute_direct_send(
         &self,
+        organization: &fleet_identity_protocol::OrganizationId,
         identity: Identity,
+        checked: Option<crate::CheckedRequestSession>,
         request: mail::CentralMailRequest,
         now: Timestamp,
         digest: String,
@@ -21,10 +23,15 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             CentralMailAnswer as Answer, CentralMailRefusal as Refusal, CentralMailResult as Reply,
         };
         let cutoff = fleet_runtime::workspace_request_log::strict_cutoff(now);
-        let existing_actor = self
-            .access()
-            .read_existing_identity_actor(&identity)
-            .await?;
+        let (existing_actor, confirmation) = match checked {
+            Some(session) => (Some(session.actor), session.confirmation),
+            None => (
+                self.access()
+                    .read_existing_identity_actor(&identity)
+                    .await?,
+                None,
+            ),
+        };
         let request_key = DirectSendRequestKey {
             request_id: request.request_id.clone(),
             digest,
@@ -49,7 +56,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                     .execution
                     .statement_host()
                     .run_batch(StatementBatch {
-                        statements: vec![],
+                        statements: confirmation.into_iter().collect(),
                         alarm: crate::engine::query_registry::alarm_update(),
                     })
                     .await;
@@ -84,6 +91,9 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         else {
             return Err(corrupt("direct send operation"));
         };
+        if let Some(reason) = self.recipient_refusal_held(organization, &to).await? {
+            return Ok(Reply::Refused(reason));
+        }
         if !crate::workspace_collaboration_checkpoints::admit_direct_send_held(
             self.execution.statement_host(),
             &identity,
@@ -113,6 +123,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 sent_at,
                 accepted_at: now,
                 ids: self.execution.shared_ids(),
+                confirmation,
             })
             .await;
         let answer = match result {
@@ -229,6 +240,15 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 workspace_model::RefusalReason::WorkspaceNotAllowed,
             )));
         };
+        if self
+            .recipient_refusal_held(self.execution.organization(), &to)
+            .await?
+            .is_some()
+        {
+            return Ok(Reply::Refused(Refusal::Workspace(
+                workspace_model::RefusalReason::WorkspaceNotAllowed,
+            )));
+        }
         let caller: ActorIdentityId = admitted_bot
             .bot_id()
             .as_str()
@@ -248,6 +268,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 sent_at,
                 accepted_at: now,
                 ids: self.execution.shared_ids(),
+                confirmation: None,
             })
             .await;
         let answer = match result {
