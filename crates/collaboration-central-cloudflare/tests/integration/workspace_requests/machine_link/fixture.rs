@@ -261,6 +261,7 @@ async fn open_sign_in_runtime(
     let host = if persistent {
         let storage = tempfile::Builder::new()
             .prefix("storage-")
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .tempdir_in(root.path())?;
         let persistence = storage.keep().canonicalize()?;
         WorkerdHost::open_persistent_c2(clock.clone(), &plan, persistence).await?
