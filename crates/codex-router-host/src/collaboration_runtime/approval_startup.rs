@@ -16,16 +16,16 @@ use switchboard_message_system::{ApprovalLinkBridge, WorkLinkEnrollment};
 use switchboard_session_registration::ApprovalSessionRecord;
 
 /// Composed handles handed once at startup to the message system and provider supervisor.
-pub(in crate::collaboration_runtime) struct ComposedApprovalCore {
-    pub(in crate::collaboration_runtime) link_bridge: ApprovalLinkBridge,
-    pub(in crate::collaboration_runtime) acp_attachment: AcpApprovalCustodyAttachment,
-    pub(in crate::collaboration_runtime) session_binding_port:
+pub struct ComposedApprovalCore {
+    pub link_bridge: ApprovalLinkBridge,
+    pub acp_attachment: AcpApprovalCustodyAttachment,
+    pub session_binding_port:
         Arc<dyn SessionBindingCustodyPort<ManagedAssociation = SessionRef> + Send + Sync>,
-    pub(in crate::collaboration_runtime) owner_values: Arc<SessionOwnerApprovalValues>,
+    pub owner_values: Arc<SessionOwnerApprovalValues>,
 }
 
 /// Constructs Mac approval custody, splitting builder tokens exclusively to their owners.
-pub(in crate::collaboration_runtime) fn compose_approval_core(
+pub fn compose_approval_core(
     clock: Arc<dyn RuntimeClock>,
     session_record: ApprovalSessionRecord,
 ) -> ComposedApprovalCore {
@@ -44,7 +44,7 @@ pub(in crate::collaboration_runtime) fn compose_approval_core(
     ));
     let link_callbacks: Arc<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>> =
         custody.clone();
-    link_bridge.attach_callbacks(link_callbacks);
+    link_bridge.attach_callbacks(Arc::downgrade(&link_callbacks));
 
     let custody_port: Arc<dyn ApprovalCustodyPort + Send + Sync> = custody.clone();
     let acp_attachment =

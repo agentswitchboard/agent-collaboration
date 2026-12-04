@@ -7,8 +7,8 @@ use agent_client_protocol::schema::v1::{
     RequestPermissionResponse, SelectedPermissionOutcome,
 };
 use approval_request_protocol::{
-    ApprovalOffer, DESCRIPTION_MAX_CHARACTERS, Description, HolderEnding, LABEL_MAX_CHARACTERS,
-    Label, MAX_OFFERED_OPTIONS, OfferedOption, OfferedOptionId, OfferedOptions, OptionEffect,
+    ApprovalOffer, DESCRIPTION_MAX_CHARACTERS, Description, HolderEnding, Label,
+    MAX_OFFERED_OPTIONS, OfferedOption, OfferedOptionId, OfferedOptions, OptionEffect,
     OptionLifetime, SUBJECT_MAX_CHARACTERS, Subject, TITLE_MAX_CHARACTERS, Title,
 };
 use session_event_model::ApprovalSubject;
@@ -89,8 +89,8 @@ pub fn translate_permission_request(
             .ok()
             .and_then(|value| OfferedOptionId::new(value).ok())
             .ok_or_else(invalid)?;
-        let label =
-            Label::new(clamp_chars(&option.name, LABEL_MAX_CHARACTERS)).map_err(|_| invalid())?;
+        // Option labels are never silently truncated; an overlong label is refused as uncarriable.
+        let label = Label::new(option.name.clone()).map_err(|_| invalid())?;
         let (effect, lasts) = match option.kind {
             PermissionOptionKind::AllowOnce => {
                 (OptionEffect::Allow, OptionLifetime::ThisRequest {})

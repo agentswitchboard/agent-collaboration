@@ -94,6 +94,21 @@ impl AcpApprovalCustodyAttachment {
         &self.harness
     }
 
+    /// Creates an endpoint-scoped view sharing the same custody service and harness while owning
+    /// an independent `provider_session_id -> LocalSessionBindingId` table so two provider
+    /// endpoints issuing the same `provider_session_id` never collide.
+    #[must_use]
+    pub fn for_endpoint(&self) -> Self {
+        Self {
+            custody: Arc::clone(&self.custody),
+            harness: Arc::clone(&self.harness),
+            values: Arc::clone(&self.values),
+            clock: Arc::clone(&self.clock),
+            uuid_context: Arc::clone(&self.uuid_context),
+            session_bindings: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
     #[must_use]
     pub fn for_connection(&self) -> ConnectionApprovalScope {
         ConnectionApprovalScope {
@@ -251,6 +266,26 @@ impl ConnectionApprovalScope {
                     .values
                     .wait_ended(wait_id, MacWaitCause::SessionClosed),
             );
+        }
+    }
+
+    /// Emits `ReplyHandleUnavailable` for every waiting request bound to a retired run generation
+    /// (never projecting generation retirement to `SessionClosed`).
+    pub(crate) fn emit_reply_handle_unavailable_for_run(
+        &self,
+        provider_session_id: &str,
+        incarnation: OwnerIncarnation,
+        generation: SessionGeneration,
+    ) {
+        for wait_id in self.attachment.harness.waits_for_session(
+            self.connection_id,
+            provider_session_id,
+            Some(incarnation),
+            Some(generation),
+        ) {
+            self.attachment
+                .custody
+                .reply_handle_unavailable(self.attachment.values.reply_handle_unavailable(wait_id));
         }
     }
 

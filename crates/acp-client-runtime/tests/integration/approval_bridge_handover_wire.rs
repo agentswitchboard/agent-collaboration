@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use approval_request_protocol::{HolderEnding, ProviderCancellation};
-use provider_session_machines::session_turn_machine::TurnId;
+use provider_session_machines::session_owner::{AuthorizationTarget, DispatchAuthorization};
 use serde_json::json;
 use switchboard_approval_ports::{
     ApprovalHarnessPort, LocalApprovalRefusal, MacWaitCause, ProviderAskEnding, ReplyHandoverKind,
@@ -11,7 +11,9 @@ use switchboard_approval_ports::{
 };
 use switchboard_harness_contracts::TurnMembership;
 
-use crate::approval_bridge_support::{ConnectedWireFixture, SESSION, setup_connected_client};
+use crate::approval_bridge_support::{
+    ConnectedWireFixture, SESSION, deterministic_turn_id, setup_connected_client,
+};
 
 #[tokio::test]
 async fn central_cancel_and_timeout_do_not_stop_turn_while_non_custody_refusal_keeps_policy() {
@@ -171,17 +173,46 @@ async fn form_stays_bound_to_admitted_turn_and_session_close_and_connection_loss
     let waits = custody.wait_admitted(1).await;
     let form_wait = waits[0].clone();
 
-    // End turn_1 and start turn_2 on the same session: turn_1's form MUST receive TurnStopRequested
-    // and is NEVER moved to turn_2!
+    // 1. Ordinary turn completion (TurnMembership::End + dropping lease_1) MUST NOT fabricate
+    // TurnStopRequested! The form keeps its original turn_1 scope and is never moved to turn_2.
+    client.owner_approval_bindings().apply_membership(
+        SESSION,
+        run.incarnation,
+        TurnMembership::End {
+            run: run.generation,
+            turn: turn_1,
+        },
+    );
+    client.owner_wire().apply_membership(
+        run.incarnation,
+        TurnMembership::End {
+            run: run.generation,
+            turn: turn_1,
+        },
+    );
     drop(lease_1);
-    let stopped_form = custody
-        .wait_ended_event(MacWaitCause::TurnStopRequested)
-        .await;
-    assert_eq!(stopped_form, form_wait);
-    harness.revoke_wait_binding(custody_values.revoke_wait_binding(form_wait.clone()));
-    let _ = harness.release_unstarted_wait(custody_values.release_unstarted_wait(form_wait));
+    peer.sync().await;
+    assert!(
+        custody.ended.lock().expect("lock").is_empty(),
+        "ordinary turn completion must NOT project TurnStopRequested"
+    );
 
-    let turn_2 = TurnId(uuid::Uuid::now_v7());
+    // Pre-submit revoke/release blocks subsequent submit_started_reply with SlotGoneBeforeSubmission
+    // and writes ZERO frame to the peer.
+    harness.revoke_wait_binding(custody_values.revoke_wait_binding(form_wait.clone()));
+    let _ =
+        harness.release_unstarted_wait(custody_values.release_unstarted_wait(form_wait.clone()));
+    let blocked = harness.submit_started_reply(custody_values.started_reply_submission(
+        form_wait,
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+    ));
+    assert_eq!(
+        blocked.kind(),
+        ReplySubmissionKind::SlotGoneBeforeSubmission
+    );
+
+    // 2. Explicit turn cancellation (begin_cancel) DOES emit TurnStopRequested.
+    let turn_2 = deterministic_turn_id(2);
     client.owner_wire().apply_membership(
         run.incarnation,
         TurnMembership::ObservedEligible {
@@ -193,8 +224,6 @@ async fn form_stays_bound_to_admitted_turn_and_session_close_and_connection_loss
         .owner_approval_bindings()
         .install(SESSION.to_owned(), run, turn_2, 2)
         .expect("lease 2");
-
-    // Admit a form on turn_2, then call notify_session_closed -> SessionClosed!
     peer.send(json!({
         "jsonrpc": "2.0",
         "id": 302,
@@ -211,23 +240,143 @@ async fn form_stays_bound_to_admitted_turn_and_session_close_and_connection_loss
     }))
     .await;
     let waits = custody.wait_admitted(2).await;
-    let session_wait = waits[1].clone();
+    let cancelled_wait = waits[1].clone();
+    let cancel_auth = DispatchAuthorization {
+        incarnation: run.incarnation,
+        run: run.generation,
+        input_id: session_event_model::InputId::try_from("input-cancel-1".to_owned())
+            .expect("valid input id"),
+        authorization_seq: 1,
+        target: AuthorizationTarget::ExistingTurn { turn: turn_2 },
+    };
+    let _drain = client
+        .owner_approval_bindings()
+        .begin_cancel(SESSION, &cancel_auth)
+        .expect("explicit turn cancel");
+    let stopped = custody
+        .wait_ended_event(MacWaitCause::TurnStopRequested)
+        .await;
+    assert_eq!(stopped, cancelled_wait);
+
+    // Post-submit: once submit_started_reply hands the reply to the real SDK, a second submit
+    // cannot undo or double-write (returns SlotGoneBeforeSubmission; peer observes one reply).
+    let submitted = harness.submit_started_reply(custody_values.started_reply_submission(
+        cancelled_wait.clone(),
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+    ));
+    assert_eq!(
+        submitted.kind(),
+        ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)
+    );
+    assert_eq!(
+        peer.read().await,
+        json!({"jsonrpc":"2.0","id":302,"result":{"action":"cancel"}})
+    );
+    let second_submit = harness.submit_started_reply(custody_values.started_reply_submission(
+        cancelled_wait,
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+    ));
+    assert_eq!(
+        second_submit.kind(),
+        ReplySubmissionKind::SlotGoneBeforeSubmission
+    );
+
+    // 3. Run-generation retirement emits ReplyHandleUnavailable (NEVER SessionClosed!).
+    let turn_3 = deterministic_turn_id(3);
+    client.owner_wire().apply_membership(
+        run.incarnation,
+        TurnMembership::ObservedEligible {
+            run: run.generation,
+            turn: turn_3,
+        },
+    );
+    drop(_lease_2);
+    let _lease_3 = client
+        .owner_approval_bindings()
+        .install(SESSION.to_owned(), run, turn_3, 3)
+        .expect("lease 3");
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 303,
+        "method": "elicitation/create",
+        "params": {
+            "mode": "form",
+            "sessionId": SESSION,
+            "message": "Turn 3 form",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {"note": {"type": "string"}}
+            }
+        }
+    }))
+    .await;
+    let waits = custody.wait_admitted(3).await;
+    let retired_wait = waits[2].clone();
+    // Admit a second form on turn_3 so we can verify queue-accept followed immediately by peer drop.
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 304,
+        "method": "elicitation/create",
+        "params": {
+            "mode": "form",
+            "sessionId": SESSION,
+            "message": "Drop after queue",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {"note": {"type": "string"}}
+            }
+        }
+    }))
+    .await;
+    let waits = custody.wait_admitted(4).await;
+    let drop_wait = waits[3].clone();
+
+    client.owner_approval_bindings().apply_membership(
+        SESSION,
+        run.incarnation,
+        TurnMembership::Retire(run.generation),
+    );
+    client
+        .owner_wire()
+        .apply_membership(run.incarnation, TurnMembership::Retire(run.generation));
+    custody.wait_unavailable_event(&retired_wait).await;
+    assert!(
+        !custody
+            .ended
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|(id, cause)| id == &retired_wait && *cause == MacWaitCause::SessionClosed),
+        "generation retirement must NOT project SessionClosed"
+    );
+
+    // 4. Explicit session close emits SessionClosed; queue-accept followed by immediate transport
+    // drop reports HandedToConnection; post-close submit reports NotHandedOver.
     client
         .owner_approval_bindings()
         .notify_session_closed(SESSION);
     let closed_wait = custody.wait_ended_event(MacWaitCause::SessionClosed).await;
-    assert_eq!(closed_wait, session_wait);
+    assert!(closed_wait == retired_wait || closed_wait == drop_wait);
 
-    // Drop the peer transport while session_wait is still unrevoked -> AgentConnectionLost!
+    let accepted_before_drop =
+        harness.submit_started_reply(custody_values.started_reply_submission(
+            drop_wait,
+            ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+        ));
+    assert_eq!(
+        accepted_before_drop.kind(),
+        ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)
+    );
     drop(peer);
+
+    // Transport loss reports AgentConnectionLost for remaining unrevoked wait, and post-close submit
+    // returns Handover(NotHandedOver) cleanly.
     let lost_wait = custody
         .wait_ended_event(MacWaitCause::AgentConnectionLost)
         .await;
-    assert_eq!(lost_wait, session_wait);
-
-    // Submitting a reply after connection close returns Handover(NotHandedOver) cleanly.
+    assert_eq!(lost_wait, retired_wait);
     let refused = harness.submit_started_reply(custody_values.started_reply_submission(
-        session_wait,
+        retired_wait,
         ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
     ));
     assert_eq!(

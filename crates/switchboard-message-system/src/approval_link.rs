@@ -3,13 +3,16 @@
 //! Connects `switchboard-approval-custody` to the real DEL-13 Central WebSocket link.
 
 use std::{
-    sync::{Arc, Mutex, PoisonError},
+    collections::VecDeque,
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
 
 use central_link_protocol::{
     LinkCallRefusal, MacCall, MacCallReply, MacWorkRpc,
-    approval_rpc::{ApprovalServiceTarget, RaiseApprovalRpc, StopApprovalRpc},
+    approval_rpc::{
+        ApprovalHolderTarget, ApprovalServiceTarget, RaiseApprovalRpc, StopApprovalRpc,
+    },
 };
 use router_clock::RuntimeClock;
 use switchboard_approval_custody::{
@@ -28,13 +31,15 @@ use switchboard_central_link::{
 use tokio::sync::watch;
 
 const APPROVAL_CALL_BUDGET: Duration = Duration::from_secs(30);
+const MAX_KNOWN_CONNECTIONS: usize = 64;
 
-type CustodyCallbacks = Arc<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>>;
+type WeakCustodyCallbacks = Weak<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>>;
+type StrongCustodyCallbacks = Arc<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>>;
 
 struct LiveDispatchTarget {
     work_link: RegisteredWorkLink,
     central_calls: CentralCallHandle,
-    callbacks: CustodyCallbacks,
+    callbacks: WeakCustodyCallbacks,
 }
 
 struct LiveApprovalConnection {
@@ -44,11 +49,50 @@ struct LiveApprovalConnection {
     central_calls: CentralCallHandle,
 }
 
+struct KnownApprovalConnection<Phys = ConnectionAttempt> {
+    physical: Phys,
+    conn_id: u64,
+    enrollment: WorkLinkEnrollment,
+    router_run: RouterRunId,
+}
+
+fn resolve_known_connection<Phys: PartialEq>(
+    known_connections: &VecDeque<KnownApprovalConnection<Phys>>,
+    incoming_physical: &Phys,
+    incoming_run: &RouterRunId,
+    target: &ApprovalHolderTarget,
+) -> Option<(RunAuthority<WorkLinkEnrollment>, LinkAttempt<u64>)> {
+    known_connections
+        .iter()
+        .rev()
+        .find(|known| &known.physical == incoming_physical)
+        .filter(|known| {
+            &known.router_run == incoming_run
+                && known.router_run == target.router_run
+                && known.enrollment.machine_id == target.machine_id
+                && known.enrollment.organization_id == target.organization_id
+                && known.enrollment.enrollment_id == target.enrollment_id
+        })
+        .map(|known| {
+            (
+                RunAuthority {
+                    enrollment: known.enrollment.clone(),
+                    router_run: known.router_run.clone(),
+                },
+                LinkAttempt {
+                    connection: known.conn_id,
+                    dial: DialAttempt::new(known.conn_id),
+                },
+            )
+        })
+}
+
 #[derive(Default)]
 struct ApprovalLinkState {
     next_conn_id: u64,
     current: Option<LiveApprovalConnection>,
-    callbacks: Option<CustodyCallbacks>,
+    known_connections: VecDeque<KnownApprovalConnection>,
+    callbacks: Option<WeakCustodyCallbacks>,
 }
 
 /// Real DEL-13 link adapter implementing `ApprovalLinkPort` for Mac approval custody.
@@ -67,13 +111,27 @@ impl ApprovalLinkBridge {
         }
     }
 
-    /// Connects the custody service's callback surface before starting `MessageSystem`.
-    pub fn attach_callbacks(&self, callbacks: CustodyCallbacks) {
+    /// Connects the custody service's weak callback surface before starting `MessageSystem`.
+    /// Storing a `Weak` reference breaks the `ApprovalCustodyService <-> ApprovalLinkBridge` cycle.
+    pub fn attach_callbacks(&self, callbacks: WeakCustodyCallbacks) {
         self.lock().callbacks = Some(callbacks);
+    }
+
+    /// Returns the currently registered Router run ID when the DEL-13 approval link is live.
+    #[must_use]
+    pub fn current_router_run(&self) -> Option<RouterRunId> {
+        self.lock()
+            .current
+            .as_ref()
+            .map(|live| live.router_run.clone())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ApprovalLinkState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn upgrade_callbacks(state: &ApprovalLinkState) -> Option<StrongCustodyCallbacks> {
+        state.callbacks.as_ref().and_then(Weak::upgrade)
     }
 
     fn lookup_live_and_callbacks(
@@ -89,7 +147,7 @@ impl ApprovalLinkBridge {
         {
             return None;
         }
-        let callbacks = Arc::clone(state.callbacks.as_ref()?);
+        let callbacks = state.callbacks.as_ref()?.clone();
         Some(LiveDispatchTarget {
             work_link: live.work_link.clone(),
             central_calls: live.central_calls.clone(),
@@ -97,8 +155,9 @@ impl ApprovalLinkBridge {
         })
     }
 
-    /// Handles one inbound `MacCall::DeliverEnding` call from Central, recording the claim
-    /// in custody before sending `DeliverEndingReply::Received {}` on the link.
+    /// Handles one inbound `MacCall::DeliverEnding` call from Central, deriving the exact
+    /// custody `LinkAttempt` from `incoming.connection` (never substituting the cached `current`)
+    /// and recording the claim in custody before sending `DeliverEndingReply::Received {}`.
     pub(crate) fn handle_incoming_deliver_ending(&self, incoming: IncomingMacCall) {
         let MacCall::DeliverEnding(envelope) = *incoming.request else {
             let _ = incoming.answer.refuse(LinkCallRefusal::UnknownCall);
@@ -106,29 +165,20 @@ impl ApprovalLinkBridge {
         };
         let target = envelope.target;
         let body = envelope.body;
+        let incoming_physical = incoming.connection.admitted().connection.clone();
+        let incoming_run = incoming.connection.router_run().clone();
         let resolved = {
             let state = self.lock();
-            state
-                .current
-                .as_ref()
-                .filter(|live| {
-                    live.router_run == target.router_run
-                        && live.work_link.enrollment().machine_id == target.machine_id
-                        && live.work_link.enrollment().organization_id == target.organization_id
-                        && live.work_link.enrollment().enrollment_id == target.enrollment_id
-                })
-                .and_then(|live| {
-                    let callbacks = Arc::clone(state.callbacks.as_ref()?);
-                    let authority = RunAuthority {
-                        enrollment: live.work_link.enrollment().clone(),
-                        router_run: live.router_run.clone(),
-                    };
-                    let link = LinkAttempt {
-                        connection: live.conn_id,
-                        dial: DialAttempt::new(live.conn_id),
-                    };
-                    Some((authority, link, callbacks))
-                })
+            resolve_known_connection(
+                &state.known_connections,
+                &incoming_physical,
+                &incoming_run,
+                &target,
+            )
+            .and_then(|(authority, link)| {
+                let callbacks = Self::upgrade_callbacks(&state)?;
+                Some((authority, link, callbacks))
+            })
         };
         let Some((authority, link, callbacks)) = resolved else {
             let _ = incoming.answer.answer(MacCallReply::deliver_ending(
@@ -137,7 +187,7 @@ impl ApprovalLinkBridge {
             ));
             return;
         };
-        let reply_target = target.clone();
+        let reply_target = target;
         let answer = incoming.answer;
         let outcome = callbacks.handle_deliver_ending_boxed(
             authority,
@@ -255,13 +305,22 @@ impl ApprovalLinkBridge {
                     let mut state = self.lock();
                     state.next_conn_id = state.next_conn_id.saturating_add(1);
                     let conn_id = state.next_conn_id;
+                    if state.known_connections.len() >= MAX_KNOWN_CONNECTIONS {
+                        state.known_connections.pop_front();
+                    }
+                    state.known_connections.push_back(KnownApprovalConnection {
+                        physical: physical_conn.clone(),
+                        conn_id,
+                        enrollment: enrollment.clone(),
+                        router_run: router_run.clone(),
+                    });
                     state.current = Some(LiveApprovalConnection {
                         conn_id,
                         work_link,
                         router_run: router_run.clone(),
                         central_calls: central_calls.clone(),
                     });
-                    (conn_id, state.callbacks.clone())
+                    (conn_id, Self::upgrade_callbacks(&state))
                 };
                 *last_enrollment = Some(enrollment.clone());
                 *active = Some((conn_id, enrollment.clone(), physical_conn));
@@ -314,7 +373,7 @@ impl ApprovalLinkBridge {
             {
                 state.current = None;
             }
-            state.callbacks.clone()
+            Self::upgrade_callbacks(&state)
         };
         if let Some(callbacks) = callbacks {
             callbacks.on_run_gate_event_callback(RunGateEvent::ConnectionLost {
@@ -344,9 +403,10 @@ impl ApprovalLinkBridge {
             {
                 state.current = None;
             }
+            state.known_connections.clear();
         }
         if let Some(enrollment) = last_enrollment.take()
-            && let Some(callbacks) = self.lock().callbacks.clone()
+            && let Some(callbacks) = Self::upgrade_callbacks(&self.lock())
         {
             callbacks.on_run_gate_event_callback(RunGateEvent::AuthenticatedEnrollmentEnded {
                 enrollment,
@@ -396,7 +456,9 @@ impl ApprovalLinkPort for ApprovalLinkBridge {
                             LinkAttemptDisposition::AnswerLost
                         }
                     };
-                    callbacks.on_attempt_settled_callback(&waiting_request, call, disposition);
+                    if let Some(callbacks) = callbacks.upgrade() {
+                        callbacks.on_attempt_settled_callback(&waiting_request, call, disposition);
+                    }
                 });
                 LinkDispatch::InFlight
             }
@@ -443,7 +505,9 @@ impl ApprovalLinkPort for ApprovalLinkBridge {
                             LinkAttemptDisposition::AnswerLost
                         }
                     };
-                    callbacks.on_attempt_settled_callback(&waiting_request, call, disposition);
+                    if let Some(callbacks) = callbacks.upgrade() {
+                        callbacks.on_attempt_settled_callback(&waiting_request, call, disposition);
+                    }
                 });
                 LinkDispatch::InFlight
             }
@@ -467,3 +531,7 @@ impl ApprovalLinkPort for ApprovalLinkBridge {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "approval_link_test.rs"]
+mod tests;

@@ -19,7 +19,9 @@ impl ExternalProviderSupervisor {
         ApprovalSessionRecord::new(Arc::downgrade(&self.inner.central_start_admission))
     }
 
-    /// Attaches composed Mac approval custody to every provider binding and session owner registry.
+    /// Attaches composed Mac approval custody to every provider binding and session owner registry,
+    /// isolating each provider endpoint's local session-binding table so identical provider session
+    /// IDs across endpoints never collide.
     pub(crate) fn attach_approval_custody(
         &self,
         attachment: AcpApprovalCustodyAttachment,
@@ -29,16 +31,25 @@ impl ExternalProviderSupervisor {
         owner_values: Arc<SessionOwnerApprovalValues>,
     ) {
         for binding in self.inner.bindings.values() {
-            let hook = crate::session_owner_approval_bindings::ApprovalBindingHook::new(
-                attachment.clone(),
+            let endpoint_attachment = attachment.for_endpoint();
+            let reg_attachment = endpoint_attachment.clone();
+            let ret_attachment = endpoint_attachment.clone();
+            let hook = switchboard_approval_custody::SessionOwnerApprovalBindings::new(
                 Arc::clone(&session_binding_port),
                 Arc::clone(&owner_values),
                 Arc::clone(&self.inner.clock),
+                move |provider_session_id, local_binding| {
+                    reg_attachment
+                        .register_local_session_binding(provider_session_id, local_binding);
+                },
+                move |provider_session_id, local_binding| {
+                    ret_attachment.retire_local_session_binding(provider_session_id, local_binding);
+                },
             );
             binding.owners.install_approval_binding_hook(hook);
             binding
                 .connection
-                .attach_approval_custody(attachment.clone());
+                .attach_approval_custody(endpoint_attachment);
         }
     }
 

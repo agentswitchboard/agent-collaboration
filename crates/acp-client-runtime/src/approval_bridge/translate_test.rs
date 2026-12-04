@@ -388,3 +388,85 @@ fn form_translation_rejects_non_session_number_and_constrained_and_accepts_empty
     .expect("cancel");
     assert_eq!(cancel, json!({"action": "cancel"}));
 }
+
+#[test]
+fn overlong_permission_option_label_is_refused_without_silent_truncation() {
+    let overlong = "a".repeat(201);
+    let request: RequestPermissionRequest = serde_json::from_value(json!({
+        "sessionId": "sess-1",
+        "toolCall": {
+            "toolCallId": "call-overlong",
+            "title": "Run tool",
+            "kind": "execute"
+        },
+        "options": [
+            {"optionId": "opt-1", "name": overlong, "kind": "allow_once"},
+            {"optionId": "opt-2", "name": "Deny", "kind": "reject_once"}
+        ]
+    }))
+    .expect("valid permission request");
+
+    assert_eq!(
+        translate_permission_request(&request),
+        Err(UncarriableAsk::InvalidOffer(
+            UncarriableShape::UnsupportedShape
+        ))
+    );
+}
+
+#[test]
+fn endpoint_scoped_attachments_isolate_duplicate_provider_session_ids() {
+    use router_clock::ManualClock;
+    use std::sync::Arc;
+    use switchboard_approval_ports::{
+        ApprovalAsk, ApprovalCustodyPort, MacWaitEnded, ReplyHandleUnavailable,
+        approval_value_builders,
+    };
+    use workspace_ids::RequestId;
+
+    use crate::approval_bridge::{AcpApprovalCustodyAttachment, AcpApprovalHarness};
+
+    struct NoopCustody;
+    impl ApprovalCustodyPort for NoopCustody {
+        fn admit_ask(&self, _ask: ApprovalAsk) {}
+        fn wait_ended(&self, _event: MacWaitEnded) {}
+        fn reply_handle_unavailable(&self, _observation: ReplyHandleUnavailable) {}
+    }
+
+    let (harness_values, _custody_values, owner_values) = approval_value_builders();
+    let harness_values = Arc::new(harness_values);
+    let harness = Arc::new(AcpApprovalHarness::new(Arc::clone(&harness_values)));
+    let clock = Arc::new(ManualClock::new(
+        "2026-12-03T12:00:00Z".parse().expect("utc"),
+    ));
+    let root =
+        AcpApprovalCustodyAttachment::new(Arc::new(NoopCustody), harness, harness_values, clock);
+    let endpoint_a = root.for_endpoint();
+    let endpoint_b = root.for_endpoint();
+
+    let nonce_a: RequestId = "01900000-0000-7000-8000-00000000a001".parse().expect("id");
+    let nonce_b: RequestId = "01900000-0000-7000-8000-00000000b001".parse().expect("id");
+    let binding_a = owner_values.allocate_session_binding(nonce_a);
+    let binding_b = owner_values.allocate_session_binding(nonce_b);
+
+    endpoint_a.register_local_session_binding("shared-session-id".to_owned(), binding_a.clone());
+    endpoint_b.register_local_session_binding("shared-session-id".to_owned(), binding_b.clone());
+
+    assert_eq!(
+        endpoint_a.local_session_binding("shared-session-id"),
+        Some(binding_a.clone())
+    );
+    assert_eq!(
+        endpoint_b.local_session_binding("shared-session-id"),
+        Some(binding_b.clone())
+    );
+    assert_ne!(binding_a, binding_b);
+
+    // Retiring Endpoint A does not disturb Endpoint B's binding for the same provider session ID.
+    endpoint_a.retire_local_session_binding("shared-session-id", &binding_a);
+    assert_eq!(endpoint_a.local_session_binding("shared-session-id"), None);
+    assert_eq!(
+        endpoint_b.local_session_binding("shared-session-id"),
+        Some(binding_b)
+    );
+}

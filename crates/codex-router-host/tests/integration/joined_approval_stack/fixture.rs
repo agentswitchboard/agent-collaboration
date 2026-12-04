@@ -19,10 +19,7 @@ pub(super) use agent_fixture::{
     NoopSink, PlainBehavior, RefusalPolicy, ScriptedAgent, WirePayloads,
 };
 
-use acp_client_runtime::{
-    AgentSessionClient,
-    approval_bridge::{AcpApprovalCustodyAttachment, AcpApprovalHarness},
-};
+use acp_client_runtime::{AgentSessionClient, approval_bridge::AcpApprovalCustodyAttachment};
 use approval_request_protocol::{
     ApprovalListFilter, ApprovalListReply, ApprovalReadReply, RequestSummary,
 };
@@ -31,6 +28,7 @@ use central_person_link_client::{
     PersonLinkClient,
     test_support::{fixture_authority::FixturePerson, fixture_signin::ApprovalSignIn},
 };
+use codex_router_host::{ComposedApprovalCore, compose_approval_core};
 use codex_router_secret_store::{
     data_key_custody::{KeychainAccess, KeychainAccessError, KeychainDataKeyCustody},
     session_secret_sealer::{SessionSecret, SessionSecretContext, SessionSecretSealer},
@@ -53,17 +51,11 @@ use provider_session_machines::{
 };
 use router_clock::{ManualClock, RuntimeClock};
 use serde_json::{Value, json};
-use switchboard_approval_custody::{
-    ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ClockApprovalIdMint,
-};
-use switchboard_approval_ports::{
-    ApprovalCustodyPort, SessionBindingCustodyPort, SessionOwnerApprovalValues,
-    approval_value_builders,
-};
+use switchboard_approval_custody::SessionOwnerApprovalBindings;
 use switchboard_central_link::DialAddress;
 use switchboard_harness_contracts::{RequestPolicy, TransportRun, TurnMembership};
 use switchboard_message_system::{
-    ApprovalLinkBridge, CentralWorkOutcome, CloseReport, WorkLinkEnrollment,
+    ApprovalLinkBridge, CentralWorkOutcome, CloseReport,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient, RunningFixtureMac},
 };
 use switchboard_session_registration::{
@@ -75,10 +67,18 @@ use switchboard_session_store::{
     StoredSessionKind,
 };
 use tokio::sync::Mutex as AsyncMutex;
-use workspace_ids::{ApprovalRequestId, CentralSessionId, RequestId, WorkspaceId};
+use workspace_ids::{ApprovalRequestId, CentralSessionId, RouterRunId, WorkspaceId};
 
 pub(super) const AGENT_SESSION: &str = "del12-e2e-session";
 pub(super) const UNBOUND_SESSION: &str = "del12-unbound-session";
+
+pub(super) fn deterministic_turn_id(seq: u64) -> TurnId {
+    TurnId(uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+        uuid::NoContext,
+        1_735_689_600 + seq,
+        0,
+    )))
+}
 
 struct FixtureKeychain;
 impl KeychainAccess for FixtureKeychain {
@@ -90,13 +90,6 @@ impl KeychainAccess for FixtureKeychain {
     }
 }
 
-pub(super) type RealCustody = ApprovalCustodyService<
-    AcpApprovalHarness,
-    ApprovalLinkBridge,
-    ApprovalSessionRecord,
-    ClockApprovalIdMint,
->;
-
 pub(super) struct JoinedApprovalStack {
     pub(super) central: MachineLinkFixture,
     pub(super) signin: ApprovalSignIn,
@@ -104,9 +97,8 @@ pub(super) struct JoinedApprovalStack {
     pub(super) mac: RunningFixtureMac,
     pub(super) clock: Arc<ManualClock>,
     pub(super) workspace: WorkspaceId,
-    pub(super) custody: Arc<RealCustody>,
-    pub(super) acp_attachment: AcpApprovalCustodyAttachment,
-    pub(super) owner_values: SessionOwnerApprovalValues,
+    pub(super) core: ComposedApprovalCore,
+    pub(super) owner_bindings: SessionOwnerApprovalBindings<SessionRef>,
     pub(super) registrar: ProviderSessionRegistration,
     pub(super) _registrar_slot: Arc<OnceLock<ProviderSessionRegistration>>,
     pub(super) store: Arc<AsyncMutex<ProviderOperationStore>>,
@@ -176,23 +168,9 @@ impl JoinedApprovalStack {
             .await
             .unwrap();
 
-        let (harness_values, custody_values, owner_values) = approval_value_builders();
-        let harness_values = Arc::new(harness_values);
-        let harness = Arc::new(AcpApprovalHarness::new(Arc::clone(&harness_values)));
-        let link_bridge = ApprovalLinkBridge::new(clock.clone());
         let registrar_slot = Arc::new(OnceLock::<ProviderSessionRegistration>::new());
         let session_record = ApprovalSessionRecord::new(Arc::downgrade(&registrar_slot));
-
-        let custody = Arc::new(ApprovalCustodyService::new_awaiting_authority(
-            custody_values,
-            (*harness).clone(),
-            link_bridge.clone(),
-            session_record,
-            ClockApprovalIdMint::new(clock.clone()),
-        ));
-        let callbacks: Arc<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>> =
-            custody.clone();
-        link_bridge.attach_callbacks(callbacks);
+        let core = compose_approval_core(clock.clone(), session_record);
 
         let dial = DialAddress::test_loopback(
             &central
@@ -200,7 +178,7 @@ impl JoinedApprovalStack {
                 .replacen("http://", "ws://", 1),
         )
         .unwrap();
-        let bridge_for_events = link_bridge.clone();
+        let bridge_for_events = core.link_bridge.clone();
         let mac = enrolled
             .start_with_events(
                 dial,
@@ -210,8 +188,8 @@ impl JoinedApprovalStack {
             )
             .await;
 
-        // Wait until custody's RunGate reaches Ready on the real WebSocket connection.
-        while !custody.is_ready() {
+        // Wait until the DEL-13 approval link bridge reaches a live registered run.
+        while core.link_bridge.current_router_run().is_none() {
             tokio::task::yield_now().await;
         }
 
@@ -235,39 +213,11 @@ impl JoinedApprovalStack {
         );
         let _ = registrar_slot.set(registrar.clone());
 
-        let custody_port: Arc<dyn ApprovalCustodyPort + Send + Sync> = custody.clone();
-        let acp_attachment =
-            AcpApprovalCustodyAttachment::new(custody_port, harness, harness_values, clock.clone());
+        let (owner_bindings, endpoint_attachment) =
+            Self::build_endpoint_bindings(&core, clock.clone());
+        let (client, agent) = Self::connect_acp_client(clock.clone(), endpoint_attachment).await;
 
-        let (client_stream, agent_stream) = tokio::io::duplex(64 * 1024);
-        let mut agent = ScriptedAgent::new(agent_stream);
-        let init = AgentSessionClient::initialize_in_process(
-            client_stream,
-            tokio::spawn(std::future::pending()),
-            Arc::new(RefusalPolicy) as Arc<dyn RequestPolicy<WirePayloads>>,
-            Arc::new(NoopSink),
-            Arc::new(PlainBehavior),
-            clock.clone(),
-        );
-        let (client_res, ()) = tokio::join!(init, async {
-            let init_req = agent.read().await;
-            assert_eq!(init_req["method"], "initialize");
-            agent
-                .send(json!({
-                    "jsonrpc": "2.0",
-                    "id": init_req["id"],
-                    "result": {
-                        "protocolVersion": 1,
-                        "agentCapabilities": {"loadSession": false},
-                        "agentInfo": {"name": "del12-scripted", "version": "1.0.0"}
-                    }
-                }))
-                .await;
-        });
-        let client = client_res.unwrap();
-        client.attach_approval_custody(acp_attachment.clone());
-
-        let turn = TurnId(uuid::Uuid::now_v7());
+        let turn = deterministic_turn_id(1);
         let run = TransportRun {
             incarnation: OwnerIncarnation(uuid::Uuid::from_u128(11)),
             generation: SessionGeneration::from_number(1),
@@ -290,9 +240,8 @@ impl JoinedApprovalStack {
             mac,
             clock,
             workspace,
-            custody,
-            acp_attachment,
-            owner_values,
+            core,
+            owner_bindings,
             registrar,
             _registrar_slot: registrar_slot,
             store,
@@ -304,10 +253,85 @@ impl JoinedApprovalStack {
         }
     }
 
+    pub(super) fn build_endpoint_bindings(
+        core: &ComposedApprovalCore,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> (
+        SessionOwnerApprovalBindings<SessionRef>,
+        AcpApprovalCustodyAttachment,
+    ) {
+        let endpoint_attachment = core.acp_attachment.for_endpoint();
+        let reg = endpoint_attachment.clone();
+        let ret = endpoint_attachment.clone();
+        let bindings = SessionOwnerApprovalBindings::new(
+            Arc::clone(&core.session_binding_port),
+            Arc::clone(&core.owner_values),
+            clock,
+            move |provider_session_id, local_binding| {
+                reg.register_local_session_binding(provider_session_id, local_binding);
+            },
+            move |provider_session_id, local_binding| {
+                ret.retire_local_session_binding(provider_session_id, local_binding);
+            },
+        );
+        (bindings, endpoint_attachment)
+    }
+
+    pub(super) async fn connect_acp_client(
+        clock: Arc<dyn RuntimeClock>,
+        attachment: AcpApprovalCustodyAttachment,
+    ) -> (AgentSessionClient<WirePayloads>, ScriptedAgent) {
+        let (client_stream, agent_stream) = tokio::io::duplex(64 * 1024);
+        let mut agent = ScriptedAgent::new(agent_stream);
+        let init = AgentSessionClient::initialize_in_process(
+            client_stream,
+            tokio::spawn(std::future::pending()),
+            Arc::new(RefusalPolicy) as Arc<dyn RequestPolicy<WirePayloads>>,
+            Arc::new(NoopSink),
+            Arc::new(PlainBehavior),
+            clock,
+        );
+        let (client_res, ()) = tokio::join!(init, async {
+            let init_req = agent.read().await;
+            assert_eq!(init_req["method"], "initialize");
+            agent
+                .send(json!({
+                    "jsonrpc": "2.0",
+                    "id": init_req["id"],
+                    "result": {
+                        "protocolVersion": 1,
+                        "agentCapabilities": {"loadSession": false},
+                        "agentInfo": {"name": "del12-scripted", "version": "1.0.0"}
+                    }
+                }))
+                .await;
+        });
+        let client = client_res.unwrap();
+        client.attach_approval_custody(attachment);
+        (client, agent)
+    }
+
+    pub(super) async fn wait_ready_router_run(bridge: &ApprovalLinkBridge) -> RouterRunId {
+        loop {
+            if let Some(run) = bridge.current_router_run() {
+                return run;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
     pub(super) fn session_ref(&self, agent_session_id: &str) -> SessionRef {
+        self.session_ref_for_endpoint("claude-local", agent_session_id)
+    }
+
+    pub(super) fn session_ref_for_endpoint(
+        &self,
+        endpoint_id: &str,
+        agent_session_id: &str,
+    ) -> SessionRef {
         let machine_id = self.enrolled.address.machine_id.as_str();
         serde_json::from_value(json!({
-            "endpoint": {"serviceId": machine_id, "endpointId": "claude-local"},
+            "endpoint": {"serviceId": machine_id, "endpointId": endpoint_id},
             "sessionId": agent_session_id
         }))
         .unwrap()
@@ -316,11 +340,23 @@ impl JoinedApprovalStack {
     pub(super) async fn register_session_with_central(
         &self,
         agent_session_id: &str,
-        binding_nonce: &str,
+    ) -> CentralSessionId {
+        let target = self.session_ref(agent_session_id);
+        let central_id = self
+            .register_target_with_central(target.clone(), agent_session_id)
+            .await;
+        self.owner_bindings
+            .bind_session(&target, agent_session_id.to_owned());
+        central_id
+    }
+
+    pub(super) async fn register_target_with_central(
+        &self,
+        target: SessionRef,
+        agent_session_id: &str,
     ) -> CentralSessionId {
         let link = self.mac.system.central_calls().registered_link().unwrap();
         let enrollment = link.enrollment();
-        let target = self.session_ref(agent_session_id);
         let record = ProviderSessionRecord {
             target: target.clone(),
             working_directory: "/fixture/del12".to_owned().try_into().unwrap(),
@@ -338,8 +374,14 @@ impl JoinedApprovalStack {
             organization_id: enrollment.organization_id.as_str().parse().unwrap(),
             workspace_id: self.workspace.clone(),
         };
+        let is_cursor = String::from(target.endpoint.endpoint_id.clone()).contains("cursor");
+        let (stored_harness, wire_harness) = if is_cursor {
+            (StoredHarness::Cursor, HarnessKind::Cursor)
+        } else {
+            (StoredHarness::Claude, HarnessKind::Claude)
+        };
         let launch = ProviderRegistrationLaunch {
-            agent_program: StoredHarness::Claude,
+            agent_program: stored_harness,
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,
         };
@@ -360,7 +402,7 @@ impl JoinedApprovalStack {
                 RegisterFleetSession {
                     agent_session_id: agent_session_id.parse().unwrap(),
                     workspace_id: Some(self.workspace.clone()),
-                    agent_program: HarnessKind::Claude,
+                    agent_program: wire_harness,
                     session_kind: SessionKind::Ordinary {},
                     creator: SessionCreator::RouterOperator {},
                     mode: RegisterMode::Initial {},
@@ -413,14 +455,42 @@ impl JoinedApprovalStack {
                 .is_ok(),
             "local approval record cache refresh must succeed"
         );
-
-        let nonce: RequestId = binding_nonce.parse().unwrap();
-        let local_binding = self.owner_values.allocate_session_binding(nonce);
-        self.custody
-            .register_session_binding(local_binding.clone(), target);
-        self.acp_attachment
-            .register_local_session_binding(agent_session_id.to_owned(), local_binding);
         central_session_id
+    }
+
+    /// Asserts that Central recorded `Delivery::ReceivedByHolder` for a delivered ending (Probe 6).
+    pub(super) async fn wait_approval_received_by_holder(
+        person: &mut PersonLinkClient,
+        request_id: &ApprovalRequestId,
+    ) -> Value {
+        let mut last_wire = None;
+        for _ in 0..256 {
+            let reply = person.read_approval(request_id.clone()).await.unwrap();
+            if let ApprovalReadReply::Request { view } = reply {
+                let wire = serde_json::to_value(&view).unwrap();
+                if wire["state"]["kind"] == "ended" {
+                    let delivery = wire["state"]["delivery"]["kind"].as_str();
+                    assert_ne!(
+                        delivery,
+                        Some("closedWithoutReceipt"),
+                        "Central recorded closedWithoutReceipt instead of receivedByHolder: {wire}"
+                    );
+                    if delivery == Some("receivedByHolder") {
+                        return wire;
+                    }
+                }
+                last_wire = Some(wire);
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            last_wire
+                .as_ref()
+                .and_then(|wire| wire["state"]["delivery"]["kind"].as_str()),
+            Some("receivedByHolder"),
+            "Central did not record Delivery::ReceivedByHolder for {request_id}: {last_wire:?}"
+        );
+        last_wire.expect("approval view")
     }
 
     pub(super) async fn wait_pending_approvals(

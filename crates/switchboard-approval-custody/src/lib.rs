@@ -4,6 +4,7 @@
 
 mod executor;
 mod executor_gate;
+mod owner_bindings;
 mod ports;
 mod service;
 mod state;
@@ -12,6 +13,7 @@ pub use approval_request_protocol::{
     DeliverEndingReply, DeliverEndingRequest, Raise, RaiseReply, RegisterRunReply, StopReply,
     StopRequest,
 };
+pub use owner_bindings::SessionOwnerApprovalBindings;
 pub use ports::{
     ApprovalCustodyLinkCallbacks, ApprovalIdMint, ApprovalLinkPort, ApprovalSessionRecordPort,
     ClockApprovalIdMint, CustodyObserver, LinkDispatch, NoopCustodyObserver,

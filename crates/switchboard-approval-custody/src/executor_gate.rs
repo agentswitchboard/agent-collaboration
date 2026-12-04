@@ -168,11 +168,12 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
     }) else {
         return;
     };
-    let Some(current_wait) = state
-        .waits
-        .get(waiting_request)
-        .map(|entry| entry.wait.clone())
-    else {
+    let Some(current_wait) = state.waits.get(waiting_request).and_then(|entry| {
+        if entry.raise_retry_blocked_on.as_ref() == Some(&link) {
+            return None;
+        }
+        Some(entry.wait.clone())
+    }) else {
         return;
     };
     let call = state.next_call_key(link);
@@ -192,6 +193,7 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
     let Some(gate) = state.run.as_ref().map(|active| &active.gate) else {
         return;
     };
+    let mut emitted_raise_call = None;
     for effect in effects {
         if !may_enqueue(gate, &effect) {
             continue;
@@ -201,12 +203,15 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
                 call,
                 authority,
                 request,
-            } => commands.push(PendingWireCommand::Raise {
-                waiting_request: waiting_request.clone(),
-                authority,
-                call,
-                request: Box::new(request),
-            }),
+            } => {
+                emitted_raise_call = Some(call.clone());
+                commands.push(PendingWireCommand::Raise {
+                    waiting_request: waiting_request.clone(),
+                    authority,
+                    call,
+                    request: Box::new(request),
+                });
+            }
             WaitEffect::Stop {
                 call,
                 authority,
@@ -227,6 +232,11 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
             | WaitEffect::WriterResolved { .. } => {}
         }
     }
+    if let Some(raise_call) = emitted_raise_call
+        && let Some(entry) = state.waits.get_mut(waiting_request)
+    {
+        entry.last_raise_call = Some(raise_call);
+    }
 }
 
 fn retire_connection_on_waits_locked<Enrollment, Connection, Association, H>(
@@ -241,6 +251,18 @@ fn retire_connection_on_waits_locked<Enrollment, Connection, Association, H>(
 {
     let ids: Vec<_> = state.wait_order.iter().cloned().collect();
     for waiting_request in ids {
+        if let Some(entry) = state.waits.get_mut(&waiting_request) {
+            if entry.raise_retry_blocked_on.as_ref() == Some(link) {
+                entry.raise_retry_blocked_on = None;
+            }
+            if entry
+                .last_raise_call
+                .as_ref()
+                .is_some_and(|call| &call.link == link)
+            {
+                entry.last_raise_call = None;
+            }
+        }
         apply_wait_event_locked(
             state,
             &waiting_request,

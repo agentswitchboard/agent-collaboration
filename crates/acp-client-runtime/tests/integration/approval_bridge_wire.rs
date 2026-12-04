@@ -320,12 +320,26 @@ async fn real_acp_client_batch_silent_release_ended_events_and_cancel_renumberin
         harness.release_unstarted_wait(custody_values.release_unstarted_wait(withdrawn_id));
     assert_eq!(single_release.kind(), WaitReleaseKind::ReleasedWithoutReply);
 
-    // 3. Dropping the turn lease emits TurnStopRequested for remaining waits of that turn!
-    drop(lease);
+    // 3. Explicit turn cancel (begin_cancel) emits TurnStopRequested for remaining waits of that turn!
+    let cancel_auth = provider_session_machines::session_owner::DispatchAuthorization {
+        incarnation: run.incarnation,
+        run: run.generation,
+        input_id: session_event_model::InputId::try_from("input-batch-cancel-1".to_owned())
+            .expect("valid input id"),
+        authorization_seq: 1,
+        target: provider_session_machines::session_owner::AuthorizationTarget::ExistingTurn {
+            turn,
+        },
+    };
+    let _drain = client
+        .owner_approval_bindings()
+        .begin_cancel(SESSION, &cancel_auth)
+        .expect("explicit turn cancel");
     let stopped_id = custody
         .wait_ended_event(MacWaitCause::TurnStopRequested)
         .await;
     assert_eq!(stopped_id, waits[1]);
+    drop(lease);
 
     // 4. Connection shutdown clears parked batch responders cleanly.
     client.shutdown().await;

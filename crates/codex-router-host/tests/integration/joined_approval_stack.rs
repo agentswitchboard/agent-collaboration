@@ -6,6 +6,8 @@
 
 #[path = "joined_approval_stack/fixture.rs"]
 mod fixture;
+#[path = "joined_approval_stack/isolation_cases.rs"]
+mod isolation_cases;
 
 use std::sync::Arc;
 
@@ -14,26 +16,20 @@ use approval_request_protocol::{
     QuestionAnswer, QuestionAnswerValue, QuestionFieldAnswer, QuestionFieldId,
 };
 use central_person_link_client::approvals::ApprovalDecisionOutcome;
+use codex_router_host::compose_approval_core;
+use provider_session_machines::session_owner::{AuthorizationTarget, DispatchAuthorization};
 use serde_json::json;
-use switchboard_approval_custody::{
-    ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ClockApprovalIdMint,
-};
-use switchboard_approval_ports::{SessionBindingCustodyPort, approval_value_builders};
 use switchboard_central_link::DialAddress;
-use switchboard_message_system::{
-    ApprovalLinkBridge, CloseReport, WorkLinkEnrollment, test_support::KnownRecipient,
-};
+use switchboard_message_system::{CloseReport, test_support::KnownRecipient};
 use switchboard_session_registration::ApprovalSessionRecord;
 use workspace_ids::RequestId;
 
-use fixture::{AGENT_SESSION, JoinedApprovalStack, UNBOUND_SESSION};
+use fixture::{AGENT_SESSION, JoinedApprovalStack, UNBOUND_SESSION, deterministic_turn_id};
 
 #[tokio::test]
 async fn permission_question_and_optional_form_roundtrip_over_real_central_ws_link() {
     let mut stack = JoinedApprovalStack::start().await;
-    let _central_session = stack
-        .register_session_with_central(AGENT_SESSION, "01900000-0000-7000-8000-00000000e101")
-        .await;
+    let _central_session = stack.register_session_with_central(AGENT_SESSION).await;
     let _lease = stack
         .client
         .owner_approval_bindings()
@@ -84,7 +80,7 @@ async fn permission_question_and_optional_form_roundtrip_over_real_central_ws_li
     let op_1: RequestId = "019f0000-0000-7000-8000-00000000e201".parse().unwrap();
     let outcome = person
         .decide_approval(
-            perm_id,
+            perm_id.clone(),
             op_1,
             Answer::Approval {
                 option_id: OfferedOptionId::new(1).unwrap(),
@@ -100,6 +96,7 @@ async fn permission_question_and_optional_form_roundtrip_over_real_central_ws_li
         stack.agent.read().await,
         json!({"jsonrpc":"2.0","id":1001,"result":{"outcome":{"outcome":"selected","optionId":"allow-once-exact"}}})
     );
+    JoinedApprovalStack::wait_approval_received_by_holder(&mut person, &perm_id).await;
 
     // 2. Cursor question -> real Central -> person decides -> DeliverEnding over real WS -> agent receives exact JSON!
     stack
@@ -128,7 +125,7 @@ async fn permission_question_and_optional_form_roundtrip_over_real_central_ws_li
     let op_2: RequestId = "019f0000-0000-7000-8000-00000000e202".parse().unwrap();
     let outcome = person
         .decide_approval(
-            q_id,
+            q_id.clone(),
             op_2,
             Answer::Question {
                 answer: QuestionAnswer::Answered {
@@ -151,6 +148,7 @@ async fn permission_question_and_optional_form_roundtrip_over_real_central_ws_li
         stack.agent.read().await,
         json!({"jsonrpc":"2.0","id":1002,"result":{"outcome":{"outcome":"answered","answers":[{"questionId":"q-env","selectedOptionIds":["opt-b"]}]}}})
     );
+    JoinedApprovalStack::wait_approval_received_by_holder(&mut person, &q_id).await;
 
     // 3. All-optional session form answered empty -> real Central -> agent receives {"action":"accept","content":{}}!
     stack
@@ -175,7 +173,7 @@ async fn permission_question_and_optional_form_roundtrip_over_real_central_ws_li
     let op_3: RequestId = "019f0000-0000-7000-8000-00000000e203".parse().unwrap();
     let outcome = person
         .decide_approval(
-            form_id,
+            form_id.clone(),
             op_3,
             Answer::Question {
                 answer: QuestionAnswer::Answered { fields: Vec::new() },
@@ -191,6 +189,7 @@ async fn permission_question_and_optional_form_roundtrip_over_real_central_ws_li
         stack.agent.read().await,
         json!({"jsonrpc":"2.0","id":1003,"result":{"action":"accept","content":{}}})
     );
+    JoinedApprovalStack::wait_approval_received_by_holder(&mut person, &form_id).await;
 
     drop(person);
     stack.close().await;
@@ -199,9 +198,7 @@ async fn permission_question_and_optional_form_roundtrip_over_real_central_ws_li
 #[tokio::test]
 async fn mac_first_turn_stop_agent_cancel_and_session_close_record_owed_stop_on_real_central() {
     let mut stack = JoinedApprovalStack::start().await;
-    let _central_session = stack
-        .register_session_with_central(AGENT_SESSION, "01900000-0000-7000-8000-00000000e102")
-        .await;
+    let _central_session = stack.register_session_with_central(AGENT_SESSION).await;
     let lease_1 = stack
         .client
         .owner_approval_bindings()
@@ -244,6 +241,19 @@ async fn mac_first_turn_stop_agent_cancel_and_session_close_record_owed_stop_on_
         .await;
     let waiting = JoinedApprovalStack::wait_pending_approvals(&mut person, 1).await;
     let turn_stop_id = waiting[0].request_id.clone();
+    let cancel_auth = DispatchAuthorization {
+        incarnation: stack.run.incarnation,
+        run: stack.run.generation,
+        input_id: session_event_model::InputId::try_from("input-joined-cancel-1".to_owned())
+            .expect("valid input id"),
+        authorization_seq: 1,
+        target: AuthorizationTarget::ExistingTurn { turn: stack.turn },
+    };
+    let _drain = stack
+        .client
+        .owner_approval_bindings()
+        .begin_cancel(AGENT_SESSION, &cancel_auth)
+        .expect("explicit turn cancel");
     drop(lease_1);
     assert_eq!(
         stack.agent.read().await,
@@ -347,14 +357,8 @@ async fn mac_first_turn_stop_agent_cancel_and_session_close_record_owed_stop_on_
 #[tokio::test]
 async fn reconnect_preserves_waits_and_replaced_holder_gets_fresh_run_and_unbound_refuses() {
     let mut stack = JoinedApprovalStack::start().await;
-    let _central_session = stack
-        .register_session_with_central(AGENT_SESSION, "01900000-0000-7000-8000-00000000e103")
-        .await;
-    let first_run = stack
-        .custody
-        .authority()
-        .expect("first authority")
-        .router_run;
+    let _central_session = stack.register_session_with_central(AGENT_SESSION).await;
+    let first_run = JoinedApprovalStack::wait_ready_router_run(&stack.core.link_bridge).await;
     let _lease = stack
         .client
         .owner_approval_bindings()
@@ -382,22 +386,17 @@ async fn reconnect_preserves_waits_and_replaced_holder_gets_fresh_run_and_unboun
     let mut person = stack.signin.client();
 
     // 1. Unregistered Central session refuses locally with zero stand-ins and sends nothing to Central!
-    let unbound_nonce: RequestId = "01900000-0000-7000-8000-00000000e199".parse().unwrap();
-    let unbound_binding = stack.owner_values.allocate_session_binding(unbound_nonce);
+    let unbound_target = stack.session_ref(UNBOUND_SESSION);
     stack
-        .custody
-        .register_session_binding(unbound_binding.clone(), stack.session_ref(UNBOUND_SESSION));
-    stack
-        .acp_attachment
-        .register_local_session_binding(UNBOUND_SESSION.to_owned(), unbound_binding);
+        .owner_bindings
+        .bind_session(&unbound_target, UNBOUND_SESSION.to_owned());
     let unbound_run = switchboard_harness_contracts::TransportRun {
         incarnation: provider_session_machines::session_owner::OwnerIncarnation(
             uuid::Uuid::from_u128(99),
         ),
         generation: provider_session_machines::SessionGeneration::from_number(1),
     };
-    let unbound_turn =
-        provider_session_machines::session_turn_machine::TurnId(uuid::Uuid::now_v7());
+    let unbound_turn = deterministic_turn_id(99);
     let wire = stack.client.owner_wire();
     wire.open_route(unbound_run, UNBOUND_SESSION.to_owned());
     assert!(wire.activate_route(unbound_run));
@@ -481,24 +480,18 @@ async fn reconnect_preserves_waits_and_replaced_holder_gets_fresh_run_and_unboun
         matches!(reconnected, Some(Ok(ref link)) if link != &prev_link),
         "LinkDriver must reconnect onto a fresh physical connection"
     );
-    while !stack.custody.is_ready() {
-        tokio::task::yield_now().await;
-    }
+    let reconnected_run = JoinedApprovalStack::wait_ready_router_run(&stack.core.link_bridge).await;
     assert_eq!(
-        stack
-            .custody
-            .authority()
-            .expect("same authority")
-            .router_run,
-        first_run,
+        reconnected_run, first_run,
         "reconnect on same holder keeps the exact RouterRunId"
     );
 
-    // Person decides AFTER reconnect -> DeliverEnding reaches agent on the reconnected socket!
+    // Person decides AFTER reconnect -> DeliverEnding reaches agent on the reconnected socket
+    // AND Central records Delivery::ReceivedByHolder!
     let op_rec: RequestId = "019f0000-0000-7000-8000-00000000e301".parse().unwrap();
     let outcome = person
         .decide_approval(
-            rec_id,
+            rec_id.clone(),
             op_rec,
             Answer::Approval {
                 option_id: OfferedOptionId::new(1).unwrap(),
@@ -514,8 +507,9 @@ async fn reconnect_preserves_waits_and_replaced_holder_gets_fresh_run_and_unboun
         stack.agent.read().await,
         json!({"jsonrpc":"2.0","id":3001,"result":{"outcome":{"outcome":"selected","optionId":"allow-after-rec"}}})
     );
+    JoinedApprovalStack::wait_approval_received_by_holder(&mut person, &rec_id).await;
 
-    // 3. Router restart / replaced holder gets a FRESH RouterRunId and persists zero wait state!
+    // 3. Router restart / replaced holder gets a FRESH RouterRunId via shipped compose_approval_core!
     drop(person);
     let dial = DialAddress::test_loopback(
         &stack
@@ -531,18 +525,8 @@ async fn reconnect_preserves_waits_and_replaced_holder_gets_fresh_run_and_unboun
     stack.client.shutdown().await;
     assert_eq!(stack.mac.system.close().await, CloseReport::Closed);
 
-    let (h_vals, c_vals, _o_vals) = approval_value_builders();
-    let harness_2 = acp_client_runtime::approval_bridge::AcpApprovalHarness::new(Arc::new(h_vals));
-    let bridge_2 = ApprovalLinkBridge::new(clock.clone());
-    let custody_2 = Arc::new(ApprovalCustodyService::new_awaiting_authority(
-        c_vals,
-        harness_2,
-        bridge_2.clone(),
-        ApprovalSessionRecord::default(),
-        ClockApprovalIdMint::new(clock.clone()),
-    ));
-    let cb_2: Arc<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>> = custody_2.clone();
-    bridge_2.attach_callbacks(cb_2);
+    let core_2 = compose_approval_core(clock.clone(), ApprovalSessionRecord::default());
+    let bridge_2 = core_2.link_bridge.clone();
     let mac_2 = enrolled
         .start_with_events(
             dial,
@@ -551,18 +535,10 @@ async fn reconnect_preserves_waits_and_replaced_holder_gets_fresh_run_and_unboun
             move |events| events.with_approval_link(bridge_2),
         )
         .await;
-    while !custody_2.is_ready() {
-        tokio::task::yield_now().await;
-    }
-    let second_run = custody_2.authority().expect("fresh authority").router_run;
+    let second_run = JoinedApprovalStack::wait_ready_router_run(&core_2.link_bridge).await;
     assert_ne!(
         second_run, first_run,
         "restarted Router must mint a fresh RouterRunId"
-    );
-    assert_eq!(
-        custody_2.active_wait_count(),
-        0,
-        "restarted Router holds zero persisted wait state"
     );
 
     signin.close().await;

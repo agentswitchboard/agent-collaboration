@@ -18,7 +18,7 @@ use std::{collections::BTreeMap, sync::Arc};
 impl SessionOwnerDoor {
     pub(crate) fn install_approval_binding_hook(
         &self,
-        hook: crate::session_owner_approval_bindings::ApprovalBindingHook,
+        hook: switchboard_approval_custody::SessionOwnerApprovalBindings<SessionRef>,
     ) {
         self.registry.install_approval_binding_hook(hook);
     }

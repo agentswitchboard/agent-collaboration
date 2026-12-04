@@ -195,7 +195,7 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
         );
     }
 
-    pub(crate) fn apply_membership(
+    pub fn apply_membership(
         &self,
         session: &str,
         incarnation: provider_session_machines::session_owner::OwnerIncarnation,
@@ -264,12 +264,16 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
         if let Some(custody) = self.approval_custody() {
             match closed.1 {
                 StopRequestsCause::ConnectionLost => custody.emit_connection_lost(),
-                StopRequestsCause::GenerationRetired => custody.emit_session_closed(
-                    session,
-                    Some(closed.0.context.incarnation),
-                    Some(closed.0.context.generation),
-                ),
-                StopRequestsCause::TurnEnded | StopRequestsCause::TurnCancelled => {
+                StopRequestsCause::GenerationRetired => {
+                    // Run-generation retirement does not prove SessionClosed; report only that
+                    // this generation's reply path is retired.
+                    custody.emit_reply_handle_unavailable_for_run(
+                        session,
+                        closed.0.context.incarnation,
+                        closed.0.context.generation,
+                    );
+                }
+                StopRequestsCause::TurnCancelled => {
                     if let Some(turn) = closed.0.context.turn {
                         custody.emit_turn_stopped(
                             session,
@@ -278,6 +282,9 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
                             turn,
                         );
                     }
+                }
+                StopRequestsCause::TurnEnded => {
+                    // Ordinary turn completion does not prove an explicit TurnStopRequested.
                 }
             }
         }

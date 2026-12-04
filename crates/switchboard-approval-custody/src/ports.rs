@@ -132,6 +132,8 @@ pub trait CustodyObserver: Send + Sync {
     ) {
     }
     fn on_unstarted_release(&self, _waiting_request: &WaitingRequestId, _kind: WaitReleaseKind) {}
+    /// Hook invoked between planning an outbound wire call and the locked gate re-check before send.
+    fn before_wire_dispatch(&self) {}
 }
 
 /// Default observer that records nothing.

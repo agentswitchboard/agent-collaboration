@@ -8,7 +8,7 @@ use switchboard_approval_holder::waiting_request::{
 };
 use switchboard_approval_ports::{
     ApprovalAsk, ApprovalHarnessPort, LocalApprovalRefusal, MacWaitCause, MacWaitEnded,
-    ReplyHandleUnavailable, WaitingRequestId,
+    ReplyHandleUnavailable, ReplyableStopCause, WaitingRequestId,
 };
 use switchboard_run_gate::{CallKey, LinkAdmission, LinkAttempt, RunAuthority};
 
@@ -144,14 +144,49 @@ where
         .position(|ask| ask.waiting_request == waiting_request)
     {
         state.awaiting_run.remove(pos);
-        ctx.harness
-            .revoke_wait_binding(ctx.values.revoke_wait_binding(waiting_request.clone()));
-        let release = ctx
-            .harness
-            .release_unstarted_wait(ctx.values.release_unstarted_wait(waiting_request.clone()));
-        ctx.observer
-            .on_unstarted_release(&waiting_request, release.kind());
-        return Vec::new();
+        match cause {
+            MacWaitCause::TurnStopRequested => {
+                let entry = WaitEntry::new(
+                    WaitState::unbound(waiting_request.clone()),
+                    None,
+                    Some(LocalApprovalRefusal::WaitStopped(
+                        ReplyableStopCause::TurnStopped,
+                    )),
+                );
+                state.insert_wait(waiting_request.clone(), entry);
+                submit_claimed_locked(state, &waiting_request, ctx);
+                state.prune_if_forgettable(&waiting_request);
+                return Vec::new();
+            }
+            MacWaitCause::SessionClosed => {
+                let entry = WaitEntry::new(
+                    WaitState::unbound(waiting_request.clone()),
+                    None,
+                    Some(LocalApprovalRefusal::WaitStopped(
+                        ReplyableStopCause::SessionClosed,
+                    )),
+                );
+                state.insert_wait(waiting_request.clone(), entry);
+                submit_claimed_locked(state, &waiting_request, ctx);
+                state.prune_if_forgettable(&waiting_request);
+                return Vec::new();
+            }
+            MacWaitCause::AgentAskWithdrawn | MacWaitCause::AgentConnectionLost => {
+                ctx.harness
+                    .revoke_wait_binding(ctx.values.revoke_wait_binding(waiting_request.clone()));
+                let release = ctx.harness.release_unstarted_wait(
+                    ctx.values.release_unstarted_wait(waiting_request.clone()),
+                );
+                ctx.observer
+                    .on_unstarted_release(&waiting_request, release.kind());
+                return Vec::new();
+            }
+        }
+    }
+    if let Some(entry) = state.waits.get_mut(&waiting_request) {
+        // A locally ended wait may now owe a Stop on the current connection even if an earlier
+        // unanswered Raise was waiting for reconnect.
+        entry.raise_retry_blocked_on = None;
     }
     let wait_event = match cause {
         MacWaitCause::AgentAskWithdrawn => WaitEvent::ProviderWithdrew {
@@ -457,6 +492,20 @@ where
     Connection: Clone + Eq,
     H: ApprovalHarnessPort,
 {
+    if let Some(entry) = state.waits.get_mut(waiting_request)
+        && entry.last_raise_call.as_ref() == Some(&call)
+    {
+        entry.last_raise_call = None;
+        match disposition {
+            LinkAttemptDisposition::NotReached | LinkAttemptDisposition::AnswerLost => {
+                // An unanswered Raise waits for reconnect before retrying with a new call number.
+                entry.raise_retry_blocked_on = Some(call.link.clone());
+            }
+            LinkAttemptDisposition::Answered(_) => {
+                entry.raise_retry_blocked_on = None;
+            }
+        }
+    }
     let mut commands = Vec::new();
     apply_wait_event_locked(
         state,

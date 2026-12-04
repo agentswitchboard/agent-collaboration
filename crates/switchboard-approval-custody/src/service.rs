@@ -3,7 +3,10 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use approval_request_protocol::{DeliverEndingReply, DeliverEndingRequest};
-use switchboard_approval_holder::waiting_request::LinkAttemptDisposition;
+use state_machine_core::StateTag as _;
+use switchboard_approval_holder::waiting_request::{
+    LinkAttemptDisposition, WaitEffect, gate_access::may_enqueue,
+};
 use switchboard_approval_ports::{
     ApprovalAsk, ApprovalCustodyPort, ApprovalHarnessPort, CustodyApprovalValues,
     LocalSessionBindingId, MacWaitEnded, ReplyHandleUnavailable, SessionBindingCustodyPort,
@@ -263,16 +266,40 @@ where
                         call,
                         request,
                     } => {
-                        if let LinkDispatch::Immediate(disposition) = self.link.send_raise(
-                            waiting_request.clone(),
-                            authority,
-                            call.clone(),
-                            *request,
-                        ) {
-                            let follow_up = {
-                                let mut state = self.lock();
-                                let ctx = self.step_context();
-                                // Do not re-publish synchronously on immediate NotReached to avoid spinning.
+                        self.observer.before_wire_dispatch();
+                        let follow_up = {
+                            let mut state = self.lock();
+                            let ctx = self.step_context();
+                            let effect = WaitEffect::<
+                                WaitingRequestId,
+                                L::Connection,
+                                L::Enrollment,
+                            >::Raise {
+                                authority: authority.clone(),
+                                call: call.clone(),
+                                request: (*request).clone(),
+                            };
+                            let permitted = state.waits.contains_key(&waiting_request)
+                                && state.run.as_ref().is_some_and(|active| {
+                                    !active.gate.is_terminal() && may_enqueue(&active.gate, &effect)
+                                });
+                            if !permitted {
+                                attempt_settled_locked(
+                                    &mut state,
+                                    &waiting_request,
+                                    call,
+                                    LinkAttemptDisposition::NotReached,
+                                    false,
+                                    &ctx,
+                                )
+                            } else if let LinkDispatch::Immediate(disposition) =
+                                self.link.send_raise(
+                                    waiting_request.clone(),
+                                    authority,
+                                    call.clone(),
+                                    *request,
+                                )
+                            {
                                 let allow_republish =
                                     !matches!(disposition, LinkAttemptDisposition::NotReached);
                                 attempt_settled_locked(
@@ -283,9 +310,11 @@ where
                                     allow_republish,
                                     &ctx,
                                 )
-                            };
-                            pending.extend(follow_up);
-                        }
+                            } else {
+                                Vec::new()
+                            }
+                        };
+                        pending.extend(follow_up);
                     }
                     PendingWireCommand::Stop {
                         waiting_request,
@@ -293,15 +322,40 @@ where
                         call,
                         request,
                     } => {
-                        if let LinkDispatch::Immediate(disposition) = self.link.send_stop(
-                            waiting_request.clone(),
-                            authority,
-                            call.clone(),
-                            *request,
-                        ) {
-                            let follow_up = {
-                                let mut state = self.lock();
-                                let ctx = self.step_context();
+                        self.observer.before_wire_dispatch();
+                        let follow_up = {
+                            let mut state = self.lock();
+                            let ctx = self.step_context();
+                            let effect = WaitEffect::<
+                                WaitingRequestId,
+                                L::Connection,
+                                L::Enrollment,
+                            >::Stop {
+                                authority: authority.clone(),
+                                call: call.clone(),
+                                request: (*request).clone(),
+                            };
+                            let permitted = state.waits.contains_key(&waiting_request)
+                                && state.run.as_ref().is_some_and(|active| {
+                                    !active.gate.is_terminal() && may_enqueue(&active.gate, &effect)
+                                });
+                            if !permitted {
+                                attempt_settled_locked(
+                                    &mut state,
+                                    &waiting_request,
+                                    call,
+                                    LinkAttemptDisposition::NotReached,
+                                    false,
+                                    &ctx,
+                                )
+                            } else if let LinkDispatch::Immediate(disposition) =
+                                self.link.send_stop(
+                                    waiting_request.clone(),
+                                    authority,
+                                    call.clone(),
+                                    *request,
+                                )
+                            {
                                 let allow_republish =
                                     !matches!(disposition, LinkAttemptDisposition::NotReached);
                                 attempt_settled_locked(
@@ -312,9 +366,11 @@ where
                                     allow_republish,
                                     &ctx,
                                 )
-                            };
-                            pending.extend(follow_up);
-                        }
+                            } else {
+                                Vec::new()
+                            }
+                        };
+                        pending.extend(follow_up);
                     }
                     PendingWireCommand::RetireConnection { link } => {
                         self.link.retire_connection(link);

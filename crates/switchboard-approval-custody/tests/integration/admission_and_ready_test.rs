@@ -7,8 +7,8 @@ use approval_request_protocol::{
 };
 use router_clock::{ManualClock, RuntimeClock as _};
 use switchboard_approval_custody::{
-    ApprovalIdMint as _, ClockApprovalIdMint, LinkAttemptDisposition, LinkCallAnswer,
-    MAX_OUTSTANDING_WAITS, RunGateEvent,
+    ClockApprovalIdMint, LinkAttemptDisposition, LinkCallAnswer, MAX_OUTSTANDING_WAITS,
+    RunGateEvent,
 };
 use switchboard_approval_ports::{
     ApprovalCustodyPort as _, LocalApprovalRefusal, MacWaitCause, ReplyKind,
@@ -138,66 +138,234 @@ fn unregistered_retired_and_unknown_central_session_deliver_distinct_local_refus
 
 #[test]
 fn held_while_not_ready_has_no_local_timeout_and_receipt_is_never_resent() {
-    let rig = TestRig::new(3);
     let clock = std::sync::Arc::new(ManualClock::new(
         "2026-12-03T12:00:00Z".parse().expect("utc"),
     ));
+    let (harness_values, custody_values, owner_values) =
+        switchboard_approval_ports::approval_value_builders();
+    let harness_values = std::sync::Arc::new(harness_values);
+    let harness = crate::harness::ScriptedHarness::new(std::sync::Arc::clone(&harness_values));
+    let link = crate::harness::ScriptedLink::default();
+    let sessions = crate::harness::ScriptedSessionRecord::default();
+    let authority = switchboard_approval_custody::RunAuthority {
+        enrollment: "enr-1".to_owned(),
+        router_run: crate::harness::router_run(3),
+    };
+    let service = switchboard_approval_custody::ApprovalCustodyService::new(
+        authority.clone(),
+        custody_values,
+        harness.clone(),
+        link.clone(),
+        sessions.clone(),
+        ClockApprovalIdMint::new(clock.clone()),
+    );
+    let binding = owner_values.allocate_session_binding(request_nonce(1));
+    sessions.set("session-alpha", Some(crate::harness::central_session(500)));
+    service.register_session_binding(binding.clone(), "session-alpha".to_owned());
+
+    let scope = switchboard_approval_ports::ApprovalScope::from_admitted_turn(
+        binding,
+        std::num::NonZeroU64::new(1).expect("run 1"),
+        crate::harness::turn_id(301),
+    );
+    let ask = harness_values.admitted_ask(
+        scope,
+        request_nonce(50_301),
+        crate::harness::sample_offer("Wait across outage"),
+    );
+    let wait_id = ask.waiting_request().clone();
 
     // Ask arrives while gate is AwaitingDial -> held, zero raises, zero refusals.
-    let (wait_id, ask) = rig.make_ask(rig.binding.clone(), "Wait across outage");
-    rig.service.admit_ask(ask);
-    assert_eq!(rig.service.outstanding_count(), 1);
-    assert!(rig.link.raises().is_empty());
-    assert_eq!(rig.harness.submission_count(), 0);
+    service.admit_ask(ask);
+    assert_eq!(service.outstanding_count(), 1);
+    assert!(link.raises().is_empty());
+    assert_eq!(harness.submission_count(), 0);
 
-    // Advance injected clock past Central's 1-hour window -> Mac NEVER times out locally.
+    // Advance the rig's own injected clock past Central's 1-hour window -> Mac NEVER times out locally.
     clock.advance(Duration::from_secs(7_200)).expect("advance");
-    let mint = ClockApprovalIdMint::new(clock.clone());
-    let id_a = mint.mint_request_id();
-    let id_b = mint.mint_request_id();
-    assert_ne!(id_a, id_b);
     assert!(
         clock.monotonic_now() >= router_clock::ClockInstant::ZERO.after(Duration::from_secs(7_200))
     );
-    assert_eq!(rig.service.outstanding_count(), 1);
-    assert_eq!(rig.harness.submission_count(), 0);
+    assert_eq!(service.outstanding_count(), 1);
+    assert_eq!(harness.submission_count(), 0);
 
-    // Gate becomes Ready -> held ask is published.
-    let link1 = rig.make_ready(1);
-    assert_eq!(rig.link.raises().len(), 1);
-    let first = rig.link.raises()[0].clone();
+    let make_ready = |conn: u64, dial_num: u64| {
+        let link_attempt = switchboard_approval_custody::LinkAttempt {
+            connection: conn,
+            dial: switchboard_approval_custody::DialAttempt::new(dial_num),
+        };
+        let reg_call = switchboard_approval_custody::CallKey {
+            link: link_attempt.clone(),
+            attempt: switchboard_approval_custody::CallAttempt::new(dial_num),
+        };
+        assert!(service.on_run_gate_event(RunGateEvent::DialStarted {
+            link: link_attempt.clone(),
+        }));
+        assert!(service.on_run_gate_event(RunGateEvent::Welcome {
+            authority: authority.clone(),
+            link: link_attempt.clone(),
+        }));
+        assert!(
+            service.on_run_gate_event(RunGateEvent::PublishRegistration {
+                call: reg_call.clone(),
+            })
+        );
+        assert!(service.on_run_gate_event(RunGateEvent::RegistrationReply {
+            call: reg_call,
+            reply: switchboard_approval_custody::RegisterRunReply::Registered {},
+        }));
+        link_attempt
+    };
 
-    // First attempt dropped BEFORE reaching Central (NotReached) -> retried on reconnect.
-    rig.service
-        .on_attempt_settled(&wait_id, first.call, LinkAttemptDisposition::NotReached);
-    rig.service
-        .on_run_gate_event(RunGateEvent::ConnectionLost { link: link1 });
-    let link2 = rig.make_ready(2);
-    assert_eq!(rig.link.raises().len(), 2);
-    let second = rig.link.raises()[1].clone();
+    // Gate becomes Ready -> held ask is published on link1.
+    let link1 = make_ready(1, 1);
+    assert_eq!(link.raises().len(), 1);
+    let first = link.raises()[0].clone();
+    assert_eq!(first.call.link, link1);
 
-    // Central acknowledges receipt -> reconnect after receipt MUST NOT resend Raise!
-    rig.service.on_attempt_settled(
+    // First attempt dropped (NotReached) while link1 is still Ready -> MUST NOT retry on link1!
+    service.on_attempt_settled(
         &wait_id,
-        second.call,
+        first.call.clone(),
+        LinkAttemptDisposition::NotReached,
+    );
+    assert_eq!(
+        link.raises().len(),
+        1,
+        "unanswered Raise must wait for reconnect rather than retrying on the same connection"
+    );
+
+    // Reconnect on link2 -> Raise retries on link2 with a new call number and the exact same body.
+    service.on_run_gate_event(RunGateEvent::ConnectionLost { link: link1 });
+    let link2 = make_ready(2, 2);
+    assert_eq!(link.raises().len(), 2);
+    let second = link.raises()[1].clone();
+    assert_eq!(second.call.link, link2);
+    assert_ne!(second.call.attempt, first.call.attempt);
+    assert_eq!(second.request, first.request);
+
+    // AnswerLost while link2 is still Ready -> also waits for reconnect rather than retrying on link2!
+    service.on_attempt_settled(&wait_id, second.call, LinkAttemptDisposition::AnswerLost);
+    assert_eq!(link.raises().len(), 2);
+
+    // Reconnect on link3 -> retries on link3, receives receipt, and never resends after link4.
+    service.on_run_gate_event(RunGateEvent::ConnectionLost { link: link2 });
+    let link3 = make_ready(3, 3);
+    assert_eq!(link.raises().len(), 3);
+    let third = link.raises()[2].clone();
+    assert_eq!(third.call.link, link3);
+    assert_eq!(third.request, first.request);
+
+    service.on_attempt_settled(
+        &wait_id,
+        third.call,
         LinkAttemptDisposition::Answered(LinkCallAnswer::Raise(RaiseReply::Receipt {
-            receipt: sample_receipt(&second.request),
+            receipt: sample_receipt(&third.request),
         })),
     );
-    rig.service
-        .on_run_gate_event(RunGateEvent::ConnectionLost { link: link2 });
-    let _link3 = rig.make_ready(3);
+    service.on_run_gate_event(RunGateEvent::ConnectionLost { link: link3 });
+    let _link4 = make_ready(4, 4);
     assert_eq!(
-        rig.link.raises().len(),
-        2,
+        link.raises().len(),
+        3,
         "an acknowledged raise must never be sent again"
     );
 }
 
 #[test]
+fn pre_authority_awaiting_run_wait_sends_local_refusal_on_replyable_stop_only() {
+    let (harness_values, custody_values, owner_values) =
+        switchboard_approval_ports::approval_value_builders();
+    let harness_values = std::sync::Arc::new(harness_values);
+    let harness = crate::harness::ScriptedHarness::new(std::sync::Arc::clone(&harness_values));
+    let link = crate::harness::ScriptedLink::default();
+    let sessions = crate::harness::ScriptedSessionRecord::default();
+    let service = switchboard_approval_custody::ApprovalCustodyService::new_awaiting_authority(
+        custody_values,
+        harness.clone(),
+        link.clone(),
+        sessions.clone(),
+        crate::harness::SequentialIdMint::starting_at(8_000),
+    );
+    let binding = owner_values.allocate_session_binding(request_nonce(81));
+    sessions.set(
+        "session-pre-auth",
+        Some(crate::harness::central_session(581)),
+    );
+    service.register_session_binding(binding.clone(), "session-pre-auth".to_owned());
+
+    let make = |n: u64, title: &str| {
+        let scope = switchboard_approval_ports::ApprovalScope::from_admitted_turn(
+            binding.clone(),
+            std::num::NonZeroU64::new(1).expect("run 1"),
+            crate::harness::turn_id(n),
+        );
+        let ask = harness_values.admitted_ask(
+            scope,
+            request_nonce(n + 80_000),
+            crate::harness::sample_offer(title),
+        );
+        (ask.waiting_request().clone(), ask)
+    };
+
+    let (w_turn, ask_turn) = make(1, "Pre-auth turn stop");
+    let (w_close, ask_close) = make(2, "Pre-auth session close");
+    let (w_withdrawn, ask_withdrawn) = make(3, "Pre-auth withdrawn");
+    service.admit_ask(ask_turn);
+    service.admit_ask(ask_close);
+    service.admit_ask(ask_withdrawn);
+    assert_eq!(service.outstanding_count(), 3);
+    assert!(link.raises().is_empty());
+
+    service.wait_ended(harness_values.wait_ended(
+        w_turn.clone(),
+        switchboard_approval_ports::MacWaitCause::TurnStopRequested,
+    ));
+    let subs = harness.take_submissions();
+    assert_eq!(subs.len(), 1);
+    assert_eq!(subs[0].waiting_request, w_turn);
+    assert_eq!(
+        subs[0].reply,
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitStopped(
+            switchboard_approval_ports::ReplyableStopCause::TurnStopped,
+        ))
+    );
+
+    service.wait_ended(harness_values.wait_ended(
+        w_close.clone(),
+        switchboard_approval_ports::MacWaitCause::SessionClosed,
+    ));
+    let subs = harness.take_submissions();
+    assert_eq!(subs.len(), 1);
+    assert_eq!(subs[0].waiting_request, w_close);
+    assert_eq!(
+        subs[0].reply,
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitStopped(
+            switchboard_approval_ports::ReplyableStopCause::SessionClosed,
+        ))
+    );
+
+    service.wait_ended(harness_values.wait_ended(
+        w_withdrawn.clone(),
+        switchboard_approval_ports::MacWaitCause::AgentAskWithdrawn,
+    ));
+    assert_eq!(harness.submission_count(), 0);
+    assert!(
+        harness
+            .releases
+            .lock()
+            .expect("lock")
+            .contains(&w_withdrawn)
+    );
+    assert!(link.raises().is_empty());
+    assert!(link.stops().is_empty());
+    assert_eq!(service.outstanding_count(), 0);
+}
+
+#[test]
 fn capacity_limit_256_delivers_no_room_distinct_from_central_too_many_outstanding() {
     let rig = TestRig::new(4);
-    let _link = rig.make_ready(1);
+    let link1 = rig.make_ready(1);
 
     // Admit 256 waits (fills capacity).
     let mut waits = Vec::with_capacity(MAX_OUTSTANDING_WAITS);
@@ -240,15 +408,28 @@ fn capacity_limit_256_delivers_no_room_distinct_from_central_too_many_outstandin
     );
     assert_eq!(rig.service.outstanding_count(), MAX_OUTSTANDING_WAITS - 1);
 
-    // Wait 1 with an earlier AnswerLost that then gets TooManyOutstanding owes HolderRefusedLocally stop
-    // and keeps its place until Central answers the stop.
+    // Wait 1 with an earlier AnswerLost waits for reconnect, then retries and gets TooManyOutstanding,
+    // owing HolderRefusedLocally stop and keeping its place until Central answers the stop.
     let second_raise = rig.link.raises()[1].clone();
     rig.service.on_attempt_settled(
         &waits[1],
         second_raise.call,
         LinkAttemptDisposition::AnswerLost,
     );
-    let retry_second = rig.link.raises().last().expect("retry raise").clone();
+    assert_eq!(
+        rig.link.raises().len(),
+        MAX_OUTSTANDING_WAITS,
+        "AnswerLost on link1 must wait for reconnect before retrying Raise"
+    );
+    rig.service
+        .on_run_gate_event(RunGateEvent::ConnectionLost { link: link1 });
+    let link2 = rig.make_ready(2);
+    let retry_second = rig
+        .link
+        .raises()
+        .into_iter()
+        .find(|sent| sent.waiting_request == waits[1] && sent.call.link == link2)
+        .expect("retry raise on link2");
     assert_eq!(retry_second.waiting_request, waits[1]);
     rig.service.on_attempt_settled(
         &waits[1],

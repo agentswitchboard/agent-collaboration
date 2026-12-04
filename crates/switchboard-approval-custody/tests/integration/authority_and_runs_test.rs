@@ -189,3 +189,119 @@ fn replaced_holder_gets_fresh_run_and_old_runs_ending_reaches_nothing() {
     assert!(!rig_stop.service.is_ready());
     assert_eq!(rig_stop.service.outstanding_count(), 0);
 }
+
+#[test]
+fn queued_raise_cannot_cross_terminal_authority_fence() {
+    use std::sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    };
+    use switchboard_approval_custody::{
+        ApprovalCustodyService, CallAttempt, CallKey, CustodyObserver, DialAttempt, LinkAttempt,
+        RegisterRunReply, RunAuthority,
+    };
+    use switchboard_approval_ports::{
+        ApprovalScope, SessionBindingCustodyPort as _, approval_value_builders,
+    };
+
+    type Service = ApprovalCustodyService<
+        crate::harness::ScriptedHarness,
+        crate::harness::ScriptedLink,
+        crate::harness::ScriptedSessionRecord,
+        crate::harness::SequentialIdMint,
+    >;
+
+    struct FenceBeforeDispatchObserver {
+        enrollment: String,
+        service: OnceLock<Arc<Service>>,
+        fired: AtomicBool,
+    }
+
+    impl CustodyObserver for FenceBeforeDispatchObserver {
+        fn before_wire_dispatch(&self) {
+            if !self.fired.swap(true, Ordering::SeqCst)
+                && let Some(service) = self.service.get()
+            {
+                let _ = service.on_run_gate_event(RunGateEvent::AuthenticatedEnrollmentEnded {
+                    enrollment: self.enrollment.clone(),
+                });
+            }
+        }
+    }
+
+    let (harness_values, custody_values, owner_values) = approval_value_builders();
+    let harness_values = Arc::new(harness_values);
+    let harness = crate::harness::ScriptedHarness::new(Arc::clone(&harness_values));
+    let link = crate::harness::ScriptedLink::default();
+    let sessions = crate::harness::ScriptedSessionRecord::default();
+    let authority = RunAuthority {
+        enrollment: "enr-fence".to_owned(),
+        router_run: crate::harness::router_run(40),
+    };
+    let observer = Arc::new(FenceBeforeDispatchObserver {
+        enrollment: authority.enrollment.clone(),
+        service: OnceLock::new(),
+        fired: AtomicBool::new(false),
+    });
+    let service = Arc::new(ApprovalCustodyService::with_observer(
+        authority.clone(),
+        custody_values,
+        harness.clone(),
+        link.clone(),
+        sessions.clone(),
+        crate::harness::SequentialIdMint::starting_at(40_000),
+        Arc::clone(&observer) as Arc<dyn CustodyObserver>,
+    ));
+    assert!(observer.service.set(Arc::clone(&service)).is_ok());
+
+    let binding = owner_values.allocate_session_binding(crate::harness::request_nonce(401));
+    sessions.set("session-fence", Some(crate::harness::central_session(540)));
+    service.register_session_binding(binding.clone(), "session-fence".to_owned());
+
+    let link_attempt = LinkAttempt {
+        connection: 1,
+        dial: DialAttempt::new(1),
+    };
+    let reg_call = CallKey {
+        link: link_attempt.clone(),
+        attempt: CallAttempt::new(1),
+    };
+    assert!(service.on_run_gate_event(RunGateEvent::DialStarted {
+        link: link_attempt.clone(),
+    }));
+    assert!(service.on_run_gate_event(RunGateEvent::Welcome {
+        authority,
+        link: link_attempt,
+    }));
+    assert!(
+        service.on_run_gate_event(RunGateEvent::PublishRegistration {
+            call: reg_call.clone(),
+        })
+    );
+    assert!(service.on_run_gate_event(RunGateEvent::RegistrationReply {
+        call: reg_call,
+        reply: RegisterRunReply::Registered {},
+    }));
+
+    let scope = ApprovalScope::from_admitted_turn(
+        binding,
+        std::num::NonZeroU64::new(1).expect("run 1"),
+        crate::harness::turn_id(402),
+    );
+    let ask = harness_values.admitted_ask(
+        scope,
+        crate::harness::request_nonce(40_402),
+        crate::harness::sample_offer("Must not cross terminal fence"),
+    );
+    let wait_id = ask.waiting_request().clone();
+    service.admit_ask(ask);
+
+    assert!(observer.fired.load(Ordering::SeqCst));
+    assert!(
+        link.raises().is_empty(),
+        "planned Raise must be blocked at the locked gate check after a terminal fence"
+    );
+    assert_eq!(harness.submission_count(), 0);
+    assert!(harness.releases.lock().expect("lock").contains(&wait_id));
+    assert_eq!(service.outstanding_count(), 0);
+}

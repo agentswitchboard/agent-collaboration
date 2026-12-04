@@ -131,6 +131,7 @@ impl SessionEventSink for NoopSink {
 pub(crate) struct ScriptedCustody {
     pub(crate) admitted: Mutex<Vec<ApprovalAsk>>,
     pub(crate) ended: Mutex<Vec<(WaitingRequestId, MacWaitCause)>>,
+    pub(crate) unavailable: Mutex<Vec<WaitingRequestId>>,
     notify: Notify,
 }
 
@@ -139,6 +140,7 @@ impl ScriptedCustody {
         Self {
             admitted: Mutex::new(Vec::new()),
             ended: Mutex::new(Vec::new()),
+            unavailable: Mutex::new(Vec::new()),
             notify: Notify::new(),
         }
     }
@@ -171,6 +173,19 @@ impl ScriptedCustody {
             notified.await;
         }
     }
+
+    pub(crate) async fn wait_unavailable_event(&self, expected: &WaitingRequestId) {
+        loop {
+            let notified = self.notify.notified();
+            {
+                let guard = self.unavailable.lock().expect("lock");
+                if guard.iter().any(|id| id == expected) {
+                    return;
+                }
+            }
+            notified.await;
+        }
+    }
 }
 
 impl ApprovalCustodyPort for ScriptedCustody {
@@ -184,7 +199,11 @@ impl ApprovalCustodyPort for ScriptedCustody {
         self.notify.notify_waiters();
     }
 
-    fn reply_handle_unavailable(&self, _observation: ReplyHandleUnavailable) {
+    fn reply_handle_unavailable(&self, observation: ReplyHandleUnavailable) {
+        self.unavailable
+            .lock()
+            .expect("lock")
+            .push(observation.into_waiting_request());
         self.notify.notify_waiters();
     }
 }
@@ -240,6 +259,14 @@ pub(crate) struct ConnectedWireFixture {
     pub(crate) turn: TurnId,
 }
 
+pub(crate) fn deterministic_turn_id(seq: u64) -> TurnId {
+    TurnId(uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+        uuid::NoContext,
+        1_735_689_600 + seq,
+        0,
+    )))
+}
+
 pub(crate) async fn setup_connected_client() -> ConnectedWireFixture {
     let clock = Arc::new(ManualClock::new(
         "2026-12-03T12:00:00Z".parse().expect("utc"),
@@ -291,7 +318,7 @@ pub(crate) async fn setup_connected_client() -> ConnectedWireFixture {
     let client = client_res.expect("connected client");
     client.attach_approval_custody(attachment);
 
-    let turn = TurnId(uuid::Uuid::now_v7());
+    let turn = deterministic_turn_id(1);
     let run = TransportRun {
         incarnation: OwnerIncarnation(uuid::Uuid::from_u128(1)),
         generation: SessionGeneration::from_number(1),

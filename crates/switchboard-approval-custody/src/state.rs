@@ -26,6 +26,8 @@ pub(crate) struct WaitEntry<Connection> {
     pub(crate) request_id: Option<ApprovalRequestId>,
     pub(crate) writer_started: bool,
     pub(crate) local_refusal_override: Option<LocalApprovalRefusal>,
+    pub(crate) last_raise_call: Option<CallKey<Connection>>,
+    pub(crate) raise_retry_blocked_on: Option<LinkAttempt<Connection>>,
 }
 
 impl<Connection> WaitEntry<Connection> {
@@ -39,6 +41,8 @@ impl<Connection> WaitEntry<Connection> {
             request_id,
             writer_started: false,
             local_refusal_override,
+            last_raise_call: None,
+            raise_retry_blocked_on: None,
         }
     }
 }

@@ -38,7 +38,6 @@ mod provider_session_setup;
 pub mod provider_test_support;
 mod provider_work_roots;
 pub mod session_close_evidence;
-mod session_owner_approval_bindings;
 pub mod session_owner_calls;
 mod session_owner_delivery_evidence;
 pub mod session_owner_door;
@@ -226,6 +225,7 @@ mod collaboration_runtime;
 pub(crate) use collaboration_runtime::HostCollaborationInputs;
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 pub use collaboration_runtime::HostMessageSystemFixture;
+pub use collaboration_runtime::approval_startup::{ComposedApprovalCore, compose_approval_core};
 pub use collaboration_runtime::scratch_sweep::{
     LoggedScratchSweepEvents, SCRATCH_RETRY_DELAY, SCRATCH_UNUSED_RETENTION, ScratchSweepClock,
     ScratchSweepEvents, ScratchSweepFailure, ScratchSweepReport, SystemScratchSweepClock,
