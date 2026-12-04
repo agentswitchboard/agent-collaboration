@@ -1,5 +1,6 @@
 //! Supervision and composition for one Router's message system.
 
+pub mod approval_link;
 mod central_tool_port;
 mod central_work_port;
 mod interpreter;
@@ -26,6 +27,7 @@ pub mod wake_tool_port;
 #[cfg(all(feature = "test-support", debug_assertions))]
 pub mod test_support;
 
+pub use approval_link::ApprovalLinkBridge;
 pub use central_work_port::{
     CallEnding, CallNotReached, CentralWorkNextMove, CentralWorkOutcome, CentralWorkPort,
     CentralWorkRefusal, CentralWorkRefusalStatus, RegisteredWorkLink, WorkLinkEnrollment,

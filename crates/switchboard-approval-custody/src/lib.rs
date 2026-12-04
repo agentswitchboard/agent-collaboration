@@ -8,6 +8,10 @@ mod ports;
 mod service;
 mod state;
 
+pub use approval_request_protocol::{
+    DeliverEndingReply, DeliverEndingRequest, Raise, RaiseReply, RegisterRunReply, StopReply,
+    StopRequest,
+};
 pub use ports::{
     ApprovalCustodyLinkCallbacks, ApprovalIdMint, ApprovalLinkPort, ApprovalSessionRecordPort,
     ClockApprovalIdMint, CustodyObserver, LinkDispatch, NoopCustodyObserver,
@@ -19,6 +23,8 @@ pub use state::MAX_OUTSTANDING_WAITS;
 pub use switchboard_approval_holder::waiting_request::{
     LinkAttemptDisposition, LinkCallAnswer, WriterOutcome,
 };
+pub use switchboard_approval_ports::WaitingRequestId;
 pub use switchboard_run_gate::{
     AuthorityEnd, CallAttempt, CallKey, DialAttempt, LinkAttempt, RunAuthority, RunGateEvent,
 };
+pub use workspace_ids::RouterRunId;

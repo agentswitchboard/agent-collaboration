@@ -94,10 +94,11 @@ struct HarnessState {
 }
 
 /// Shared ACP harness hand-over table implementing `ApprovalHarnessPort` across connections.
+#[derive(Clone)]
 pub struct AcpApprovalHarness {
     values: Arc<HarnessApprovalValues>,
-    next_connection_id: AtomicU64,
-    state: Mutex<HarnessState>,
+    next_connection_id: Arc<AtomicU64>,
+    state: Arc<Mutex<HarnessState>>,
 }
 
 impl AcpApprovalHarness {
@@ -105,8 +106,8 @@ impl AcpApprovalHarness {
     pub fn new(values: Arc<HarnessApprovalValues>) -> Self {
         Self {
             values,
-            next_connection_id: AtomicU64::new(1),
-            state: Mutex::new(HarnessState::default()),
+            next_connection_id: Arc::new(AtomicU64::new(1)),
+            state: Arc::new(Mutex::new(HarnessState::default())),
         }
     }
 

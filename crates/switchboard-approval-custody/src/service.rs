@@ -16,7 +16,9 @@ use crate::{
         admit_ask_locked, attempt_settled_locked, claim_deliver_ending_locked,
         reply_handle_unavailable_locked, submit_claimed_locked, wait_ended_locked,
     },
-    executor_gate::{StepContext, publish_all_due_locked, run_gate_event_locked},
+    executor_gate::{
+        StepContext, begin_run_authority_locked, publish_all_due_locked, run_gate_event_locked,
+    },
     ports::{
         ApprovalCustodyLinkCallbacks, ApprovalIdMint, ApprovalLinkPort, ApprovalSessionRecordPort,
         CustodyObserver, LinkDispatch, NoopCustodyObserver, RecordedEndingConflict,
@@ -31,7 +33,6 @@ where
     S: ApprovalSessionRecordPort,
 {
     state: Mutex<CustodyState<L::Enrollment, L::Connection, S::ManagedAssociation>>,
-    authority: RunAuthority<L::Enrollment>,
     values: CustodyApprovalValues,
     harness: H,
     link: L,
@@ -67,6 +68,26 @@ where
         )
     }
 
+    /// Creates a custody service waiting for its first real Router run authority from the link.
+    #[must_use]
+    pub fn new_awaiting_authority(
+        values: CustodyApprovalValues,
+        harness: H,
+        link: L,
+        session_record: S,
+        id_mint: M,
+    ) -> Self {
+        Self {
+            state: Mutex::new(CustodyState::awaiting_authority()),
+            values,
+            harness,
+            link,
+            session_record,
+            id_mint,
+            observer: Arc::new(NoopCustodyObserver),
+        }
+    }
+
     #[must_use]
     pub fn with_observer(
         authority: RunAuthority<L::Enrollment>,
@@ -78,8 +99,7 @@ where
         observer: Arc<dyn CustodyObserver>,
     ) -> Self {
         Self {
-            state: Mutex::new(CustodyState::new(authority.clone())),
-            authority,
+            state: Mutex::new(CustodyState::new(authority)),
             values,
             harness,
             link,
@@ -89,14 +109,30 @@ where
         }
     }
 
+    /// Installs or switches the active run authority, fencing any waits of a prior run first.
+    pub fn begin_run_authority(&self, authority: RunAuthority<L::Enrollment>) {
+        let commands = {
+            let mut state = self.lock();
+            let ctx = self.step_context();
+            begin_run_authority_locked(&mut state, authority, &ctx)
+        };
+        self.dispatch_wire_commands(commands);
+    }
+
     #[must_use]
-    pub const fn authority(&self) -> &RunAuthority<L::Enrollment> {
-        &self.authority
+    pub fn authority(&self) -> Option<RunAuthority<L::Enrollment>> {
+        self.lock()
+            .run
+            .as_ref()
+            .map(|active| active.authority.clone())
     }
 
     #[must_use]
     pub fn is_ready(&self) -> bool {
-        self.lock().gate.ready_link().is_some()
+        self.lock()
+            .run
+            .as_ref()
+            .is_some_and(|active| active.gate.ready_link().is_some())
     }
 
     #[must_use]
@@ -106,7 +142,8 @@ where
 
     #[must_use]
     pub fn active_wait_count(&self) -> usize {
-        self.lock().waits.len()
+        let state = self.lock();
+        state.waits.len() + state.awaiting_run.len()
     }
 
     #[must_use]
@@ -353,6 +390,10 @@ where
     S: ApprovalSessionRecordPort,
     M: ApprovalIdMint,
 {
+    fn begin_run_authority_callback(&self, authority: RunAuthority<L::Enrollment>) {
+        self.begin_run_authority(authority);
+    }
+
     fn handle_deliver_ending_boxed(
         &self,
         authority: RunAuthority<L::Enrollment>,

@@ -355,6 +355,13 @@ pub(super) async fn close(
             Some(target),
         ));
     };
+    if let Some(binding) = supervisor.inner.bindings.get(&target.endpoint) {
+        let provider_session_id = String::from(target.session_id.clone());
+        binding
+            .connection
+            .notify_session_closed(&provider_session_id);
+        binding.owners.retire_approval_binding(&target);
+    }
     let settled = owner
         .settle(
             correlation,

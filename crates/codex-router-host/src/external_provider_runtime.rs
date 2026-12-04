@@ -8,26 +8,24 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::time::Duration;
 
+use acp_client_runtime::AgentSessionClient;
 #[cfg(test)]
 pub(crate) use acp_client_runtime::ProviderPromptDispatchObservation;
-use acp_client_runtime::{AgentSessionClient, ProviderCapabilityReport, ProviderTurnInput};
 #[cfg(test)]
-use collaboration_protocol::SessionRef;
-use collaboration_protocol::{OperationId, ProviderBindingIdentity, ProviderPromptStopReason};
+use collaboration_protocol::{OperationId, SessionRef};
+use collaboration_protocol::{ProviderBindingIdentity, ProviderPromptStopReason};
 use message_board::SessionEndpointRef;
-use provider_session_machines::{ProviderSettingKind, session_owner::RequestFuture};
-use session_event_model::{CapabilityReport, PreparedPrompt};
 use switchboard_session_events::ProviderSessionEventHub;
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
+use crate::HarnessConnection as _;
 #[cfg(any(test, feature = "test-support"))]
 use crate::external_provider_supervisor::{FixtureOwnerDoorSlot, HarnessConnectionTestSupport};
 use crate::{
-    ConnectionShutdown, ExternalProviderBinding, HarnessConnection, PromptRefusal,
-    PromptSelectionRefusal,
+    ExternalProviderBinding,
     host_request_policy::{HostRequestPayloads, HostRequestPolicy},
     session_owner_ingress::SessionOwnerIngress,
-    session_owner_lifecycle_reports::SessionHarnessProvider,
 };
 #[cfg(test)]
 use crate::{ProviderSessionActivity, ProviderSteeringOutcome};
@@ -512,107 +510,10 @@ impl ExternalProviderRuntime {
     }
 }
 
-impl HarnessConnection for ExternalProviderRuntime {
-    fn session_provider(&self, tasks: TaskTracker) -> Arc<SessionHarnessProvider> {
-        Arc::new(
-            acp_client_runtime::owner_acp_binding::OwnerAcpProvider::new(
-                self.client.owner_wire(),
-                self.client.owner_approval_bindings(),
-                self.client.runtime_clock(),
-                tasks,
-                self.retirement(),
-            ),
-        )
-    }
-
-    fn capabilities(
-        &self,
-        observed: Option<CapabilityReport>,
-    ) -> RequestFuture<'_, CapabilityReport> {
-        Box::pin(async move { self.merge_capabilities(observed).await.to_session_model() })
-    }
-
-    fn prepare_prompt(
-        &self,
-        input: ProviderTurnInput,
-        observed: Option<CapabilityReport>,
-    ) -> RequestFuture<'_, Result<PreparedPrompt, PromptRefusal>> {
-        Box::pin(async move {
-            let capabilities = self.merge_capabilities(observed).await;
-            self.client
-                .prepare_owner_prompt(input, &capabilities)
-                .map_err(prompt_refusal)
-        })
-    }
-
-    fn take_permission_refusal(
-        &self,
-        operation: &OperationId,
-    ) -> Option<ExternalProviderApprovalRefusalReason> {
-        self.client.take_permission_refusal(operation)
-    }
-
-    fn reuses_setting_confirmation(&self, kind: ProviderSettingKind) -> bool {
-        self.client.can_reuse_setting_confirmation(kind)
-    }
-
-    fn ended_on_oversized_message(&self) -> bool {
-        self.client.frame_limit_exceeded()
-    }
-
-    fn shutdown(&self) -> RequestFuture<'_, ConnectionShutdown> {
-        Box::pin(async move {
-            self.client.shutdown().await;
-            if self.client.shutdown_failed() {
-                ConnectionShutdown::OwnerFailedToJoin
-            } else {
-                ConnectionShutdown::Stopped
-            }
-        })
-    }
-}
-
-pub(crate) fn prompt_refusal(error: ExternalProviderRuntimeError) -> PromptRefusal {
-    match error {
-        ExternalProviderRuntimeError::Behavior(error) => {
-            let kind = match error {
-                acp_client_runtime::ProviderError::InvalidSelection => {
-                    PromptSelectionRefusal::InvalidSelection
-                }
-                acp_client_runtime::ProviderError::MalformedMetadata => {
-                    PromptSelectionRefusal::MalformedMetadata
-                }
-                acp_client_runtime::ProviderError::Unsupported => {
-                    PromptSelectionRefusal::Unsupported
-                }
-                acp_client_runtime::ProviderError::SourceUnavailable => {
-                    PromptSelectionRefusal::SourceUnavailable
-                }
-            };
-            PromptRefusal::Selection {
-                kind,
-                message: error.to_string(),
-            }
-        }
-        ExternalProviderRuntimeError::UnsupportedContent { content_type } => {
-            PromptRefusal::UnsupportedContent { content_type }
-        }
-        _ => PromptRefusal::Unclassified,
-    }
-}
-
-impl ExternalProviderRuntime {
-    async fn merge_capabilities(
-        &self,
-        observed: Option<CapabilityReport>,
-    ) -> ProviderCapabilityReport {
-        let connection = self.client.connection_capability_report().await;
-        match observed {
-            Some(observed) => connection.with_session_model(&observed),
-            None => connection,
-        }
-    }
-}
+#[path = "external_provider_runtime/harness_connection_impl.rs"]
+mod harness_connection_impl;
+#[cfg(test)]
+pub(crate) use harness_connection_impl::prompt_refusal;
 
 #[cfg(test)]
 fn text_contents(

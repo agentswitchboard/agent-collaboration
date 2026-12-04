@@ -38,6 +38,7 @@ mod provider_session_setup;
 pub mod provider_test_support;
 mod provider_work_roots;
 pub mod session_close_evidence;
+mod session_owner_approval_bindings;
 pub mod session_owner_calls;
 mod session_owner_delivery_evidence;
 pub mod session_owner_door;

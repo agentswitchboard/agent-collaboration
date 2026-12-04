@@ -21,6 +21,7 @@ futures-util.workspace = true
 router-clock.workspace = true
 serde.workspace = true
 state-machine-core.workspace = true
+switchboard-approval-custody.workspace = true
 switchboard-central-link.workspace = true
 switchboard-link-lease.workspace = true
 switchboard-machine-core-store.workspace = true

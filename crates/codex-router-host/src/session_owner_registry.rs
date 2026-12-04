@@ -1,6 +1,7 @@
 //! Adopt provider IDs and replace failed session-owner incarnations.
 
 use crate::binding_dispatch_permit::BindingUncertainty;
+use crate::session_owner_approval_bindings::ApprovalBindingHook;
 use crate::session_store_lane::{
     MarkedInput, SessionStoreLane, SessionStoreLaneTask, SessionStoreOfferError, StoreLaneHandover,
 };
@@ -90,6 +91,7 @@ struct RegistryEntries {
 pub struct SessionOwnerRegistry {
     entries: Mutex<RegistryEntries>,
     binding: Arc<std::sync::OnceLock<Arc<BindingUncertainty>>>,
+    approval_bindings: Arc<std::sync::OnceLock<ApprovalBindingHook>>,
     store: Arc<AsyncMutex<ProviderOperationStore>>,
     clock: Arc<dyn RuntimeClock>,
     mailbox_capacity: NonZeroUsize,
@@ -106,6 +108,7 @@ impl SessionOwnerRegistry {
         Self {
             entries: Mutex::default(),
             binding: Arc::default(),
+            approval_bindings: Arc::default(),
             store,
             clock,
             mailbox_capacity,
@@ -115,6 +118,22 @@ impl SessionOwnerRegistry {
 
     pub(crate) fn install_binding_permit(&self, binding: Arc<BindingUncertainty>) {
         let _already_installed = self.binding.set(binding);
+    }
+
+    pub(crate) fn install_approval_binding_hook(&self, hook: ApprovalBindingHook) {
+        let _already_installed = self.approval_bindings.set(hook);
+        if let Some(installed) = self.approval_bindings.get() {
+            let targets: Vec<_> = self.entries().sessions.keys().cloned().collect();
+            for target in targets {
+                installed.bind_session(&target);
+            }
+        }
+    }
+
+    pub(crate) fn retire_approval_binding(&self, target: &SessionRef) {
+        if let Some(hook) = self.approval_bindings.get() {
+            hook.retire_session(target);
+        }
     }
 
     fn entries(&self) -> MutexGuard<'_, RegistryEntries> {
@@ -144,13 +163,18 @@ impl SessionOwnerRegistry {
             },
             Entry::Vacant(entry) => {
                 let launch = self.launch(connection_epoch);
-                let (lane, lane_task) = self.new_lane(launch.owner.address.incarnation, target);
+                let (lane, lane_task) =
+                    self.new_lane(launch.owner.address.incarnation, target.clone());
                 let saved = SessionEntry {
                     owner: OwnerEntry::from(&launch),
                     lane,
                 };
                 let session = saved.registered();
                 entry.insert(saved);
+                drop(entries);
+                if let Some(hook) = self.approval_bindings.get() {
+                    hook.bind_session(&target);
+                }
                 SessionRegistration {
                     session,
                     launch: Some((launch, lane_task)),
@@ -208,7 +232,11 @@ impl SessionOwnerRegistry {
         let (lane, lane_task) = self.new_lane(incarnation, target.clone());
         let saved = SessionEntry { owner, lane };
         let session = saved.registered();
-        entries.sessions.insert(target, saved);
+        entries.sessions.insert(target.clone(), saved);
+        drop(entries);
+        if let Some(hook) = self.approval_bindings.get() {
+            hook.bind_session(&target);
+        }
         Ok((session, lane_task))
     }
 
@@ -266,6 +294,10 @@ impl SessionOwnerRegistry {
                 .handover(failed, replacement.owner.address.incarnation, cleanups)?;
         current.owner.shutdown.cancel();
         current.owner = OwnerEntry::from(&replacement);
+        drop(entries);
+        if let Some(hook) = self.approval_bindings.get() {
+            hook.bind_session(target);
+        }
         Ok(FailedOwnerSettlement {
             replacement,
             handover,

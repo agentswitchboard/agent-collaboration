@@ -146,6 +146,7 @@ const LAYER_POLICY: [(&str, &[&str]); 58] = [
             "workspace-model",
             "router-clock",
             "switchboard-central-link",
+            "switchboard-approval-custody",
             "switchboard-link-lease",
             "switchboard-machine-core-store",
             "switchboard-machine-enrollment",
@@ -447,9 +448,12 @@ const LAYER_POLICY: [(&str, &[&str]); 58] = [
     (
         "codex-router-host",
         &[
+            "switchboard-approval-custody",
+            "switchboard-approval-ports",
             "switchboard-message-system",
             "switchboard-session-registration",
             "switchboard-coordination-ports",
+            "workspace-ids",
             "acp-client-runtime",
             "acp-provider-adapters",
             "router-clock",

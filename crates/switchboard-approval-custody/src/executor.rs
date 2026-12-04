@@ -19,8 +19,8 @@ use crate::{
     },
     ports::{ApprovalIdMint, ApprovalSessionRecordPort},
     state::{
-        CustodyState, MAX_OUTSTANDING_WAITS, PendingWireCommand, WaitEntry, build_raise,
-        reply_kind_from_provider_reply, submission_to_writer_outcome,
+        AwaitingRunAsk, CustodyState, MAX_OUTSTANDING_WAITS, PendingWireCommand, WaitEntry,
+        build_raise, reply_kind_from_provider_reply, submission_to_writer_outcome,
     },
 };
 
@@ -40,7 +40,11 @@ where
     M: ApprovalIdMint,
 {
     let (scope, waiting_request, offer) = ask.into_parts();
-    if state.gate.is_terminal() {
+    if state
+        .run
+        .as_ref()
+        .is_some_and(|active| active.gate.is_terminal())
+    {
         let entry = WaitEntry::new(WaitState::unbound(waiting_request.clone()), None, None);
         state.insert_wait(waiting_request.clone(), entry);
         let mut commands = Vec::new();
@@ -88,12 +92,20 @@ where
     }
 
     let request_id = id_mint.mint_request_id();
-    let raise = build_raise(
-        request_id.clone(),
-        central_session_id,
-        state.authority.router_run.clone(),
-        offer,
-    );
+    let Some(router_run) = state
+        .run
+        .as_ref()
+        .map(|active| active.authority.router_run.clone())
+    else {
+        state.awaiting_run.push(AwaitingRunAsk {
+            waiting_request,
+            request_id,
+            central_session_id,
+            offer,
+        });
+        return Vec::new();
+    };
+    let raise = build_raise(request_id.clone(), central_session_id, router_run, offer);
     let Ok(wait) = WaitState::bound(raise, waiting_request.clone()) else {
         tracing::error!("failed to compute canonical digest for admitted approval ask");
         ctx.harness
@@ -126,6 +138,21 @@ where
     H: ApprovalHarnessPort,
 {
     let (waiting_request, cause) = event.into_parts();
+    if let Some(pos) = state
+        .awaiting_run
+        .iter()
+        .position(|ask| ask.waiting_request == waiting_request)
+    {
+        state.awaiting_run.remove(pos);
+        ctx.harness
+            .revoke_wait_binding(ctx.values.revoke_wait_binding(waiting_request.clone()));
+        let release = ctx
+            .harness
+            .release_unstarted_wait(ctx.values.release_unstarted_wait(waiting_request.clone()));
+        ctx.observer
+            .on_unstarted_release(&waiting_request, release.kind());
+        return Vec::new();
+    }
     let wait_event = match cause {
         MacWaitCause::AgentAskWithdrawn => WaitEvent::ProviderWithdrew {
             responder: waiting_request.clone(),
@@ -155,6 +182,21 @@ where
     H: ApprovalHarnessPort,
 {
     let waiting_request = observation.into_waiting_request();
+    if let Some(pos) = state
+        .awaiting_run
+        .iter()
+        .position(|ask| ask.waiting_request == waiting_request)
+    {
+        state.awaiting_run.remove(pos);
+        ctx.harness
+            .revoke_wait_binding(ctx.values.revoke_wait_binding(waiting_request.clone()));
+        let release = ctx
+            .harness
+            .release_unstarted_wait(ctx.values.release_unstarted_wait(waiting_request.clone()));
+        ctx.observer
+            .on_unstarted_release(&waiting_request, release.kind());
+        return Vec::new();
+    }
     let mut commands = Vec::new();
     apply_wait_event_locked(
         state,
@@ -187,7 +229,14 @@ where
     Connection: Clone + Eq,
     H: ApprovalHarnessPort,
 {
-    match state.gate.admit_link(&authority, &link) {
+    let Some(gate) = state.run.as_ref().map(|active| &active.gate) else {
+        return ClaimEndingResult {
+            reply: Some(DeliverEndingReply::HolderNotReady {}),
+            claimed_wait: None,
+            commands: Vec::new(),
+        };
+    };
+    match gate.admit_link(&authority, &link) {
         LinkAdmission::Discard => {
             return ClaimEndingResult {
                 reply: None,
@@ -225,10 +274,17 @@ where
         };
     };
 
+    let Some(gate) = state.run.as_ref().map(|active| &active.gate) else {
+        return ClaimEndingResult {
+            reply: Some(DeliverEndingReply::HolderNotReady {}),
+            claimed_wait: None,
+            commands: Vec::new(),
+        };
+    };
     let was_claimed = current_wait.claimed_reply().is_some();
     let Ok((next, effects)) = step_under_gate(
         &current_wait,
-        &state.gate,
+        gate,
         GateWaitEvent::DeliverEnding {
             authority,
             link,
@@ -261,7 +317,11 @@ where
                         link,
                         reply: candidate_reply,
                     };
-                if may_enqueue(&state.gate, &candidate) {
+                if state
+                    .run
+                    .as_ref()
+                    .is_some_and(|active| may_enqueue(&active.gate, &candidate))
+                {
                     reply = Some(candidate_reply);
                 }
             }

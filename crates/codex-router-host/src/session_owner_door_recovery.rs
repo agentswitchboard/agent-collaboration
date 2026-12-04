@@ -16,6 +16,17 @@ use session_event_model::InputId;
 use std::{collections::BTreeMap, sync::Arc};
 
 impl SessionOwnerDoor {
+    pub(crate) fn install_approval_binding_hook(
+        &self,
+        hook: crate::session_owner_approval_bindings::ApprovalBindingHook,
+    ) {
+        self.registry.install_approval_binding_hook(hook);
+    }
+
+    pub(crate) fn retire_approval_binding(&self, target: &SessionRef) {
+        self.registry.retire_approval_binding(target);
+    }
+
     pub(super) fn run_registered(
         self: &Arc<Self>,
         target: SessionRef,

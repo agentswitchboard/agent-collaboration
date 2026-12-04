@@ -8,13 +8,16 @@ use std::{
 };
 
 use central_link_client::{
-    AdmittedConnection, CheckedBatchResults, ConnectionAttempt, CorrelatedReceiptResults,
-    CorrelatedRequestReply, CorrelatedStatusReply, ImmediateRequestCommand, LINK_LANE_FRAME_BYTES,
-    LinkLaneDisposition, LinkLaneEvent, ReadyLinkLane, RegisteredConnection, RequestStatusCommand,
-    SubmitReceiptsCommand, UntouchedCommand, WRITE_BATCH_ENVELOPE_BYTES, WriteBatchCommand,
-    WriteBatchDisposition, WriteBatchMemberDisposition, encoded_request_size,
+    AdmittedConnection, CheckedBatchResults, CorrelatedReceiptResults, CorrelatedRequestReply,
+    CorrelatedStatusReply, ImmediateRequestCommand, LINK_LANE_FRAME_BYTES, LinkLaneDisposition,
+    LinkLaneEvent, RequestStatusCommand, SubmitReceiptsCommand, UntouchedCommand,
+    WRITE_BATCH_ENVELOPE_BYTES, WriteBatchCommand, WriteBatchDisposition,
+    WriteBatchMemberDisposition, encoded_request_size,
 };
-pub use central_link_client::{IncomingMacCall, MacCallAnswer, MacCallAnswerError};
+pub use central_link_client::{
+    ConnectionAttempt, IncomingMacCall, MacCallAnswer, MacCallAnswerError, ReadyLinkLane,
+    RegisteredConnection,
+};
 pub use central_link_protocol::HandledMacCalls;
 use central_link_protocol::{DataFrame, LinkRequestBatch};
 use router_clock::ClockInstant;

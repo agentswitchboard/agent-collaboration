@@ -1,22 +1,80 @@
 //! Run-gate transitions, due-call publication, connection retirement, and wait effect execution.
 
-use state_machine_core::StateMachine as _;
+use state_machine_core::{StateMachine as _, StateTag as _};
 use switchboard_approval_holder::waiting_request::{
-    WaitEffect, WaitEvent, WaitingRequest,
+    WaitEffect, WaitEvent, WaitState, WaitingRequest,
     gate_access::{GateWaitEvent, may_enqueue, step_under_gate},
 };
 use switchboard_approval_ports::{ApprovalHarnessPort, CustodyApprovalValues, WaitingRequestId};
-use switchboard_run_gate::{LinkAttempt, RunGate, RunGateEffect, RunGateEvent};
+use switchboard_run_gate::{
+    LinkAttempt, RunAuthority, RunGate, RunGateEffect, RunGateEvent, RunGateState,
+};
 
 use crate::{
     ports::{CustodyObserver, RecordedEndingConflict},
-    state::{CustodyState, PendingWireCommand},
+    state::{ActiveRun, CustodyState, PendingWireCommand, WaitEntry, build_raise},
 };
 
 pub(crate) struct StepContext<'a, H> {
     pub(crate) harness: &'a H,
     pub(crate) values: &'a CustodyApprovalValues,
     pub(crate) observer: &'a dyn CustodyObserver,
+}
+
+pub(crate) fn begin_run_authority_locked<Enrollment, Connection, Association, H>(
+    state: &mut CustodyState<Enrollment, Connection, Association>,
+    authority: RunAuthority<Enrollment>,
+    ctx: &StepContext<'_, H>,
+) -> Vec<PendingWireCommand<Enrollment, Connection>>
+where
+    Enrollment: Clone + Eq,
+    Connection: Clone + Eq,
+    H: ApprovalHarnessPort,
+{
+    if let Some(current) = &state.run
+        && current.authority == authority
+        && !current.gate.is_terminal()
+    {
+        return Vec::new();
+    }
+    let mut commands = Vec::new();
+    if state.run.is_some() {
+        fence_all_waits_locked(state, ctx, &mut commands);
+    }
+    let router_run = authority.router_run.clone();
+    state.run = Some(ActiveRun {
+        gate: RunGateState::new(authority.clone()),
+        authority,
+    });
+    let pending = std::mem::take(&mut state.awaiting_run);
+    for ask in pending {
+        let raise = build_raise(
+            ask.request_id.clone(),
+            ask.central_session_id,
+            router_run.clone(),
+            ask.offer,
+        );
+        match WaitState::bound(raise, ask.waiting_request.clone()) {
+            Ok(wait) => {
+                state.insert_wait(
+                    ask.waiting_request,
+                    WaitEntry::new(wait, Some(ask.request_id), None),
+                );
+            }
+            Err(_) => {
+                ctx.harness.revoke_wait_binding(
+                    ctx.values.revoke_wait_binding(ask.waiting_request.clone()),
+                );
+                let release = ctx.harness.release_unstarted_wait(
+                    ctx.values
+                        .release_unstarted_wait(ask.waiting_request.clone()),
+                );
+                ctx.observer
+                    .on_unstarted_release(&ask.waiting_request, release.kind());
+            }
+        }
+    }
+    commands
 }
 
 pub(crate) fn run_gate_event_locked<Enrollment, Connection, Association, H>(
@@ -29,6 +87,9 @@ where
     Connection: Clone + Eq,
     H: ApprovalHarnessPort,
 {
+    let Some(active) = state.run.as_mut() else {
+        return (false, Vec::new());
+    };
     let lost_link = match &event {
         RunGateEvent::ConnectionLost { link } => Some(link.clone()),
         RunGateEvent::DialStarted { .. }
@@ -40,10 +101,12 @@ where
         | RunGateEvent::AuthenticatedEnrollmentEnded { .. } => None,
     };
 
-    let Ok((next_gate, effects)) = RunGate::transition(&state.gate, event) else {
+    let Ok((next_gate, effects)) = RunGate::transition(&active.gate, event) else {
         return (false, Vec::new());
     };
-    state.gate = next_gate;
+    active.gate = next_gate;
+    let authority = active.authority.clone();
+    let is_ready = active.gate.ready_link().is_some();
 
     let mut commands = Vec::new();
     if let Some(link) = lost_link {
@@ -54,7 +117,7 @@ where
         match effect {
             RunGateEffect::Register { call, request } => {
                 commands.push(PendingWireCommand::Register {
-                    authority: state.authority.clone(),
+                    authority: authority.clone(),
                     call,
                     request,
                 });
@@ -69,7 +132,7 @@ where
         }
     }
 
-    if state.gate.ready_link().is_some() {
+    if is_ready {
         publish_all_due_locked(state, &mut commands);
     }
     (true, commands)
@@ -96,7 +159,13 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
     Enrollment: Clone + Eq,
     Connection: Clone + Eq,
 {
-    let Some(link) = state.gate.ready_link().cloned() else {
+    let Some((link, authority)) = state.run.as_ref().and_then(|active| {
+        active
+            .gate
+            .ready_link()
+            .cloned()
+            .map(|link| (link, active.authority.clone()))
+    }) else {
         return;
     };
     let Some(current_wait) = state
@@ -107,10 +176,12 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
         return;
     };
     let call = state.next_call_key(link);
-    let authority = state.authority.clone();
+    let Some(gate) = state.run.as_ref().map(|active| &active.gate) else {
+        return;
+    };
     let Ok((next, effects)) = step_under_gate(
         &current_wait,
-        &state.gate,
+        gate,
         GateWaitEvent::Publish { authority, call },
     ) else {
         return;
@@ -118,8 +189,11 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
     if let Some(entry) = state.waits.get_mut(waiting_request) {
         entry.wait = next;
     }
+    let Some(gate) = state.run.as_ref().map(|active| &active.gate) else {
+        return;
+    };
     for effect in effects {
-        if !may_enqueue(&state.gate, &effect) {
+        if !may_enqueue(gate, &effect) {
             continue;
         }
         match effect {

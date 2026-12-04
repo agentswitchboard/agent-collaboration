@@ -34,15 +34,19 @@ pub struct DefaultSessionWorkspace(WorkspaceId);
 
 pub struct InvalidDefaultSessionWorkspace;
 
+mod approval_session_record;
 #[path = "provider_registration_calls.rs"]
 mod calls;
 #[path = "provider_live_save_resolution.rs"]
 mod live_save_resolution;
+mod local_approval_records;
 #[path = "provider_registration_recovery.rs"]
 mod recovery;
 mod registration_state;
 mod wake_session_proof;
 
+pub use approval_session_record::ApprovalSessionRecord;
+use local_approval_records::LocalApprovalRecordCache;
 pub use registration_state::RegistrationFailure;
 use registration_state::{RegistrationAttempt, StartupReadCustody};
 pub use wake_session_proof::WakeSessionProof;
@@ -55,6 +59,7 @@ pub struct ProviderSessionRegistration {
     clock: Arc<dyn RuntimeClock>,
     default_workspace: Result<Option<WorkspaceId>, RegistrationFailure>,
     read_custody: StartupReadCustody,
+    local_records: LocalApprovalRecordCache,
     #[cfg(any(test, feature = "test-support"))]
     before_initial: RegistrationPause,
     #[cfg(any(test, feature = "test-support"))]
@@ -157,6 +162,7 @@ impl ProviderSessionRegistration {
                 .map(|workspace| workspace.map(|workspace| workspace.0))
                 .map_err(|_| RegistrationFailure::RouterDefaultWorkspaceInvalid),
             read_custody: StartupReadCustody::default(),
+            local_records: LocalApprovalRecordCache::default(),
             #[cfg(any(test, feature = "test-support"))]
             before_initial: RegistrationPause::default(),
             #[cfg(any(test, feature = "test-support"))]

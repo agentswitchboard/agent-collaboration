@@ -37,6 +37,14 @@ pub trait HarnessConnection: Send + Sync {
     ) -> Option<ExternalProviderApprovalRefusalReason>;
     fn reuses_setting_confirmation(&self, kind: ProviderSettingKind) -> bool;
     fn ended_on_oversized_message(&self) -> bool;
+    /// Attaches Mac approval custody to this ACP harness connection when both link and store exist.
+    fn attach_approval_custody(
+        &self,
+        _attachment: acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment,
+    ) {
+    }
+    /// Reports local session close to the ACP approval bridge for any open waits of that session.
+    fn notify_session_closed(&self, _provider_session_id: &str) {}
     fn shutdown(&self) -> RequestFuture<'_, ConnectionShutdown>;
 }
 

@@ -1,14 +1,45 @@
 //! Compose the Mac registration owner and connect its retirement callback.
 
 use super::ExternalProviderSupervisor;
+use acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment;
+use collaboration_protocol::SessionRef;
 use std::sync::Arc;
+use switchboard_approval_ports::{SessionBindingCustodyPort, SessionOwnerApprovalValues};
 use switchboard_session_registration::{
-    InvalidDefaultSessionWorkspace, ProviderSessionRegistration, WakeSessionProof,
+    ApprovalSessionRecord, InvalidDefaultSessionWorkspace, ProviderSessionRegistration,
+    WakeSessionProof,
 };
 
 impl ExternalProviderSupervisor {
     pub(crate) fn wake_session_proof(&self) -> WakeSessionProof {
         WakeSessionProof::new(Arc::downgrade(&self.inner.central_start_admission))
+    }
+
+    pub(crate) fn approval_session_record(&self) -> ApprovalSessionRecord {
+        ApprovalSessionRecord::new(Arc::downgrade(&self.inner.central_start_admission))
+    }
+
+    /// Attaches composed Mac approval custody to every provider binding and session owner registry.
+    pub(crate) fn attach_approval_custody(
+        &self,
+        attachment: AcpApprovalCustodyAttachment,
+        session_binding_port: Arc<
+            dyn SessionBindingCustodyPort<ManagedAssociation = SessionRef> + Send + Sync,
+        >,
+        owner_values: Arc<SessionOwnerApprovalValues>,
+    ) {
+        for binding in self.inner.bindings.values() {
+            let hook = crate::session_owner_approval_bindings::ApprovalBindingHook::new(
+                attachment.clone(),
+                Arc::clone(&session_binding_port),
+                Arc::clone(&owner_values),
+                Arc::clone(&self.inner.clock),
+            );
+            binding.owners.install_approval_binding_hook(hook);
+            binding
+                .connection
+                .attach_approval_custody(attachment.clone());
+        }
     }
 
     /// Host composition calls this before serving its provider entry points.
@@ -54,6 +85,11 @@ impl ExternalProviderSupervisor {
                         if let Some(inner) = inner.upgrade()
                             && let Some(binding) = inner.bindings.get(&target.endpoint)
                         {
+                            let provider_session_id = String::from(target.session_id.clone());
+                            binding
+                                .connection
+                                .notify_session_closed(&provider_session_id);
+                            binding.owners.retire_approval_binding(&target);
                             binding.owners.retire_centrally_settled(&target).await;
                         }
                     }

@@ -142,6 +142,9 @@ impl CustodyObserver for NoopCustodyObserver {}
 
 /// Dyn-compatible link-facing callback surface implemented by `ApprovalCustodyService`.
 pub trait ApprovalCustodyLinkCallbacks<Enrollment, Connection>: Send + Sync {
+    /// Installs or switches the active run authority, fencing any waits of a prior run first.
+    fn begin_run_authority_callback(&self, authority: RunAuthority<Enrollment>);
+
     fn handle_deliver_ending_boxed(
         &self,
         authority: RunAuthority<Enrollment>,

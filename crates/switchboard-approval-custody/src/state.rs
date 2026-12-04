@@ -66,9 +66,21 @@ pub(crate) enum PendingWireCommand<Enrollment, Connection> {
     },
 }
 
-pub(crate) struct CustodyState<Enrollment, Connection, Association> {
+pub(crate) struct ActiveRun<Enrollment, Connection> {
     pub(crate) authority: RunAuthority<Enrollment>,
     pub(crate) gate: RunGateState<Enrollment, Connection>,
+}
+
+pub(crate) struct AwaitingRunAsk {
+    pub(crate) waiting_request: WaitingRequestId,
+    pub(crate) request_id: ApprovalRequestId,
+    pub(crate) central_session_id: CentralSessionId,
+    pub(crate) offer: ProviderAskOffer,
+}
+
+pub(crate) struct CustodyState<Enrollment, Connection, Association> {
+    pub(crate) run: Option<ActiveRun<Enrollment, Connection>>,
+    pub(crate) awaiting_run: Vec<AwaitingRunAsk>,
     pub(crate) bindings: HashMap<LocalSessionBindingId, Association>,
     pub(crate) waits: HashMap<WaitingRequestId, WaitEntry<Connection>>,
     pub(crate) wait_order: VecDeque<WaitingRequestId>,
@@ -82,8 +94,24 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
 {
     pub(crate) fn new(authority: RunAuthority<Enrollment>) -> Self {
         Self {
-            gate: RunGateState::new(authority.clone()),
-            authority,
+            run: Some(ActiveRun {
+                gate: RunGateState::new(authority.clone()),
+                authority,
+            }),
+            awaiting_run: Vec::new(),
+            bindings: HashMap::new(),
+            waits: HashMap::new(),
+            wait_order: VecDeque::new(),
+            by_request_id: HashMap::new(),
+            next_call_attempt: 1,
+            conflicts: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn awaiting_authority() -> Self {
+        Self {
+            run: None,
+            awaiting_run: Vec::new(),
             bindings: HashMap::new(),
             waits: HashMap::new(),
             wait_order: VecDeque::new(),
@@ -104,6 +132,7 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
             .values()
             .filter(|entry| entry.wait.holds_place())
             .count()
+            + self.awaiting_run.len()
     }
 
     pub(crate) fn insert_wait(
