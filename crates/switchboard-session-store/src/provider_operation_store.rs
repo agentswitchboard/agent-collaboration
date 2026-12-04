@@ -197,6 +197,7 @@ impl ProviderOperationStore {
         )?;
         let mut connection = SqliteConnection::connect_with(&options).await?;
         prepare_existing_database(&mut connection, path).await?;
+        switchboard_credentials_store::rescue_legacy_provider_secrets_from_path(path).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
         MIGRATOR.run_direct(None, &mut *transaction, false).await?;
         transaction.commit().await?;

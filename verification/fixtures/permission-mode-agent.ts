@@ -81,6 +81,10 @@ if (behaviours.has("hold-close-refusal") || behaviours.has("late-cancel-confirma
 
 const profiles: Record<string, { readonly start: string; readonly modes: readonly string[] }> = {
   claude: { start: "default", modes: ["default", "acceptEdits", "plan", "auto"] },
+  "claude-with-bypass": {
+    start: "default",
+    modes: ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
+  },
   "claude-without-auto": { start: "default", modes: ["default", "acceptEdits", "plan"] },
   "claude-without-auto-or-accept-edits": { start: "default", modes: ["default", "plan"] },
   cursor: { start: "ask", modes: ["agent", "plan", "ask"] },

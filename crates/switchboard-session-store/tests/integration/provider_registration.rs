@@ -106,8 +106,7 @@ fn check_store_history(case: hegel::TestCase, reach: &StoreReachability) {
         let original = record("claude-local", "generated-conversation").unwrap();
         let attachment = attachment().unwrap();
         let launch = launch(StoredHarness::Claude);
-        let binding =
-            ProviderSessionBinding::new(CENTRAL_ID.parse().unwrap(), vec![11, 29, 47]).unwrap();
+        let binding = ProviderSessionBinding::new(CENTRAL_ID.parse().unwrap());
         let ending = ProviderSessionEnding::Settled {
             central_session_id: binding.central_session_id.clone(),
             settlement: StoredSessionSettlement::Ended {
@@ -319,8 +318,7 @@ async fn registration_reopens_each_phase_and_settles_once() -> TestResult {
         &agent_session_id,
         CENTRAL_ID,
     )?;
-    let binding =
-        ProviderSessionBinding::new(CENTRAL_ID.parse()?, sealer.seal(&secret_context, &secret)?)?;
+    let binding = ProviderSessionBinding::new(CENTRAL_ID.parse()?);
 
     store
         .record_provider_launch(&original, &attachment, &launch)
@@ -374,12 +372,8 @@ async fn registration_reopens_each_phase_and_settles_once() -> TestResult {
     };
     assert_eq!(reopened_attachment, attachment);
     assert_eq!(reopened_binding, binding);
-    assert_eq!(
-        sealer
-            .open(&secret_context, reopened_binding.sealed_secret())?
-            .expose_secret(),
-        secret.expose_secret()
-    );
+    let _sealed_roundtrip =
+        sealer.open(&secret_context, &sealer.seal(&secret_context, &secret)?)?;
     assert!(
         !fs::read(&path)?
             .windows(secret.expose_secret().len())

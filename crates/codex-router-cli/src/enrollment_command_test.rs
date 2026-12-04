@@ -152,7 +152,7 @@ async fn enrollment_commands_thread_explicit_router_root_through_cli_dispatch() 
         .create(&custom_root)
         .expect("private custom root");
     let machine_id =
-        switchboard_machine_core_store::load_or_create_machine_id(&custom_root, 1_790_000_000_000)
+        switchboard_credentials_store::load_or_create_machine_id(&custom_root, 1_790_000_000_000)
             .await
             .expect("seed machine identity in custom root");
 

@@ -1,5 +1,5 @@
 use super::{MachineIdentityError, load_or_create_machine_id};
-use crate::{MACHINE_LOCAL_DATABASE, MachineLocalStore};
+use crate::{CREDENTIALS_DATABASE, CredentialsStore};
 use std::os::unix::fs::PermissionsExt as _;
 
 const FIRST_START: i64 = 1_795_000_000_123;
@@ -33,7 +33,7 @@ async fn first_start_mints_and_restart_reuses_the_id_without_touching_old_files(
     assert_ne!(first.as_str(), OLD_PEER_ID);
     let parsed = uuid::Uuid::parse_str(first.as_str()).unwrap();
     assert_eq!(parsed.get_version_num(), 7);
-    let mut store = MachineLocalStore::open(&root.path().join(MACHINE_LOCAL_DATABASE))
+    let mut store = CredentialsStore::open(&root.path().join(CREDENTIALS_DATABASE))
         .await
         .unwrap();
     let stamps: (i64, i64) = sqlx::query_as("SELECT created_at, updated_at FROM machine_identity")
@@ -55,7 +55,7 @@ async fn concurrent_first_starts_share_one_machine_id() {
     assert_eq!(first.unwrap(), second.unwrap());
     assert!(!root.path().join("service-identity.json").exists());
     assert!(!root.path().join("installation-peer.json").exists());
-    let mut store = MachineLocalStore::open(&root.path().join(MACHINE_LOCAL_DATABASE))
+    let mut store = CredentialsStore::open(&root.path().join(CREDENTIALS_DATABASE))
         .await
         .unwrap();
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM machine_identity")
@@ -69,9 +69,9 @@ async fn concurrent_first_starts_share_one_machine_id() {
 async fn a_corrupt_machine_id_fails_reopen_without_reminting() {
     let root = private_root();
     let now = FIRST_START;
-    let path = root.path().join(MACHINE_LOCAL_DATABASE);
+    let path = root.path().join(CREDENTIALS_DATABASE);
     load_or_create_machine_id(root.path(), now).await.unwrap();
-    let mut store = MachineLocalStore::open(&path).await.unwrap();
+    let mut store = CredentialsStore::open(&path).await.unwrap();
     let corrupt = "80000000-0000-4000-8000-000000000014";
     sqlx::query("UPDATE machine_identity SET machine_id = ?")
         .bind(corrupt)
@@ -85,7 +85,7 @@ async fn a_corrupt_machine_id_fails_reopen_without_reminting() {
         result,
         Err(MachineIdentityError::InvalidStoredId(_))
     ));
-    let mut store = MachineLocalStore::open(&path).await.unwrap();
+    let mut store = CredentialsStore::open(&path).await.unwrap();
     let ids: Vec<String> = sqlx::query_scalar("SELECT machine_id FROM machine_identity")
         .fetch_all(&mut store.connection)
         .await
@@ -96,11 +96,11 @@ async fn a_corrupt_machine_id_fails_reopen_without_reminting() {
 #[tokio::test]
 async fn extra_machine_identity_row_fails_reopen_without_selecting_one() {
     let root = private_root();
-    let path = root.path().join(MACHINE_LOCAL_DATABASE);
+    let path = root.path().join(CREDENTIALS_DATABASE);
     let first = load_or_create_machine_id(root.path(), FIRST_START)
         .await
         .unwrap();
-    let mut store = MachineLocalStore::open(&path).await.unwrap();
+    let mut store = CredentialsStore::open(&path).await.unwrap();
     sqlx::query("DROP INDEX machine_identity_singleton")
         .execute(&mut store.connection)
         .await
@@ -119,7 +119,7 @@ async fn extra_machine_identity_row_fails_reopen_without_selecting_one() {
     let result = load_or_create_machine_id(root.path(), FIRST_START + 2).await;
     assert!(matches!(result, Err(MachineIdentityError::MultipleRows)));
 
-    let mut store = MachineLocalStore::open(&path).await.unwrap();
+    let mut store = CredentialsStore::open(&path).await.unwrap();
     let ids: Vec<String> =
         sqlx::query_scalar("SELECT machine_id FROM machine_identity ORDER BY created_at")
             .fetch_all(&mut store.connection)

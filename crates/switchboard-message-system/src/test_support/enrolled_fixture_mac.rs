@@ -15,7 +15,7 @@ use switchboard_central_link::{
     link_driver::{DriverSettings, LinkDriver},
 };
 use switchboard_coordination_ports::message_tools::SessionRef;
-use switchboard_machine_core_store::load_or_create_machine_id;
+use switchboard_credentials_store::load_or_create_machine_id;
 use switchboard_machine_enrollment::{EnrollmentId, MachineId, OrganizationId, SecretValue};
 use switchboard_machine_enrollment_store::test_support::{
     open_fixture_store, write_fixture_enrollment,

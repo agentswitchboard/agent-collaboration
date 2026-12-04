@@ -69,7 +69,9 @@ pub enum KeepWarmPolicy {
 pub fn compiled_keep_warm_default(harness: &HarnessKind) -> KeepWarmPolicy {
     match harness {
         HarnessKind::Claude => KeepWarmPolicy::Enabled(CLAUDE_DEFAULT),
-        HarnessKind::Codex | HarnessKind::Cursor => KeepWarmPolicy::Disabled,
+        HarnessKind::Codex | HarnessKind::Cursor | HarnessKind::Antigravity => {
+            KeepWarmPolicy::Disabled
+        }
     }
 }
 

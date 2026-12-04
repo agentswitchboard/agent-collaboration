@@ -1,7 +1,7 @@
 use std::fs;
 
 use crate::{
-    EnrollmentRowChange, EnrollmentRowWrite, MACHINE_LOCAL_DATABASE, MachineLocalStore,
+    CREDENTIALS_DATABASE, CredentialsStore, EnrollmentRowChange, EnrollmentRowWrite,
     StoredEnrollmentRow, StoredEnrollmentRowMetadata,
 };
 
@@ -12,9 +12,9 @@ use super::{
 #[tokio::test]
 async fn enrollment_snapshot_sees_a_commit_after_read_setup_and_before_sqlite_open() {
     let directory = tempfile::tempdir().expect("fixture root");
-    let database = directory.path().join(MACHINE_LOCAL_DATABASE);
+    let database = directory.path().join(CREDENTIALS_DATABASE);
     let now_ms = 1_790_000_000_000;
-    let mut writer = MachineLocalStore::open(&database)
+    let mut writer = CredentialsStore::open(&database)
         .await
         .expect("fixture writer");
     let machine_id = writer
@@ -26,15 +26,13 @@ async fn enrollment_snapshot_sees_a_commit_after_read_setup_and_before_sqlite_op
     let options = existing_database_read_options(&database)
         .expect("reader setup")
         .expect("database exists");
-    let wal = directory
-        .path()
-        .join(format!("{MACHINE_LOCAL_DATABASE}-wal"));
+    let wal = directory.path().join(format!("{CREDENTIALS_DATABASE}-wal"));
     assert!(fs::metadata(&wal).map_or_else(
         |error| error.kind() == std::io::ErrorKind::NotFound,
         |metadata| metadata.len() == 0
     ));
     let checkpointed = fs::read(&database).expect("checkpointed database");
-    let mut writer = MachineLocalStore::open(&database)
+    let mut writer = CredentialsStore::open(&database)
         .await
         .expect("reopen fixture writer");
     let organization_id = "019a0000-0000-7000-8000-000000000001";
@@ -54,7 +52,10 @@ async fn enrollment_snapshot_sees_a_commit_after_read_setup_and_before_sqlite_op
         .expect("commit after reader setup");
     assert_eq!(applied, EnrollmentRowWrite::Applied);
     assert!(fs::metadata(&wal).expect("live WAL").len() > 0);
-    assert_eq!(fs::read(&database).expect("machine database"), checkpointed);
+    assert_eq!(
+        fs::read(&database).expect("credentials database"),
+        checkpointed
+    );
 
     let snapshot = read_enrollment_snapshot(&options)
         .await

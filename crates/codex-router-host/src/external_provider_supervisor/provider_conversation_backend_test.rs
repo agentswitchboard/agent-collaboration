@@ -89,7 +89,17 @@ impl HostConversationFixture {
             )
             .unwrap(),
         );
-        supervisor.require_central_start_authority(system.central_calls(), custody, root);
+        let credentials = Arc::new(Mutex::new(
+            switchboard_credentials_store::CredentialsStore::open_in_directory(root)
+                .await
+                .unwrap(),
+        ));
+        supervisor.require_central_start_authority(
+            system.central_calls(),
+            custody,
+            credentials,
+            root,
+        );
         let application = ApplicationFixture::new(
             &String::from(binding.endpoint.service_id.clone()),
             &String::from(binding.generation.service_epoch.clone()),

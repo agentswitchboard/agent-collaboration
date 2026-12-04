@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO session_credentials (\n                        central_session_id, machine_id, organization_id, enrollment_id,\n                        workspace_id, agent_program, endpoint_service_id, endpoint_id,\n                        agent_session_id, secret_sealed, attachment_generation, secret_generation,\n                        created_at, updated_at\n                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "1466cfcefe638c5bd057ce5c6b4250a0db4c5eacbe32b4f0aad4952aa286682d"
+}

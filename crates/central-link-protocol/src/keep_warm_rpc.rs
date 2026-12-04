@@ -137,6 +137,7 @@ fn harness_wire_str(harness: &HarnessKind) -> &'static str {
         HarnessKind::Claude => "claude",
         HarnessKind::Codex => "codex",
         HarnessKind::Cursor => "cursor",
+        HarnessKind::Antigravity => "antigravity",
     }
 }
 

@@ -12,6 +12,7 @@ central-link-client.workspace = true
 central-link-protocol.workspace = true
 central-storage.workspace = true
 switchboard-central-link = { workspace = true, features = ["test-support"] }
+switchboard-credentials-store.workspace = true
 switchboard-link-lease.workspace = true
 switchboard-machine-enrollment = { path = "../switchboard-machine-enrollment", version = "0.1.158", features = ["test-support"] }
 switchboard-machine-enrollment-store = { path = "../switchboard-machine-enrollment-store", version = "0.1.158", features = ["test-support"] }

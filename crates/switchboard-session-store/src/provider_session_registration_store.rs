@@ -132,7 +132,7 @@ impl ProviderOperationStore {
         let Some(row) = sqlx::query!(
             "SELECT target_service_id,target_endpoint_id,target_session_id,
                     registration_phase,registration_attachment_json,registration_launch_json,
-                    central_session_id,central_secret_sealed,central_settlement_json
+                    central_session_id,central_settlement_json
              FROM provider_session_records
              WHERE target_session_id=? AND registration_phase IS NOT NULL",
             agent_session_id,
@@ -156,7 +156,6 @@ impl ProviderOperationStore {
             registration_attachment_json: row.registration_attachment_json,
             registration_launch_json: row.registration_launch_json,
             central_session_id: row.central_session_id,
-            central_secret_sealed: row.central_secret_sealed,
             central_settlement_json: row.central_settlement_json,
         };
         let ProviderRegistrationState::Registered {
@@ -180,7 +179,7 @@ impl ProviderOperationStore {
         let rows = sqlx::query!(
             "SELECT target_service_id,target_endpoint_id,target_session_id,
                     registration_phase,registration_attachment_json,registration_launch_json,
-                    central_session_id,central_secret_sealed,central_settlement_json
+                    central_session_id,central_settlement_json
              FROM provider_session_records
              WHERE registration_phase IN ('launched','registered')
              ORDER BY updated_at_ms,target_session_id"
@@ -199,7 +198,6 @@ impl ProviderOperationStore {
                     registration_attachment_json: row.registration_attachment_json,
                     registration_launch_json: row.registration_launch_json,
                     central_session_id: row.central_session_id,
-                    central_secret_sealed: row.central_secret_sealed,
                     central_settlement_json: row.central_settlement_json,
                 }
                 .decode(&target)?;
@@ -335,7 +333,7 @@ async fn read_registration_state(
     sqlx::query_as!(
         StoredProviderRegistration,
         "SELECT registration_phase,registration_attachment_json,registration_launch_json,
-                    central_session_id,central_secret_sealed,central_settlement_json
+                    central_session_id,central_settlement_json
              FROM provider_session_records
              WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
         service_id,
@@ -372,17 +370,15 @@ impl ProviderOperationStore {
         let agent_session_id = String::from(target.session_id.clone());
         let attachment = encode_json(attachment)?;
         let central_id = binding.central_session_id.as_str();
-        let sealed_secret = binding.sealed_secret();
         let updated = sqlx::query!(
             "UPDATE provider_session_records SET
                 registration_phase='registered',registration_launch_json=NULL,
-                central_session_id=?,central_secret_sealed=?,updated_at_ms=MAX(updated_at_ms,?)
+                central_session_id=?,updated_at_ms=MAX(updated_at_ms,?)
              WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
                AND registration_phase='launched' AND registration_attachment_json=?
                AND registration_launch_json IS NOT NULL AND central_session_id IS NULL
-               AND central_secret_sealed IS NULL AND central_settlement_json IS NULL",
+               AND central_settlement_json IS NULL",
             central_id,
-            sealed_secret,
             now_ms,
             service_id,
             endpoint_id,
@@ -437,7 +433,7 @@ impl ProviderOperationStore {
         let updated = sqlx::query!(
             "UPDATE provider_session_records SET
                 registration_phase='ended',registration_launch_json=NULL,
-                central_session_id=?,central_secret_sealed=NULL,central_settlement_json=?,
+                central_session_id=?,central_settlement_json=?,
                 updated_at_ms=MAX(updated_at_ms,?)
              WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
                AND registration_attachment_json=?

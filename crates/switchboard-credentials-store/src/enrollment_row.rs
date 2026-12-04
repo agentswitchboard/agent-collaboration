@@ -1,4 +1,4 @@
-//! Durable enrollment format owned by the machine core store.
+//! Durable enrollment format owned by `credentials.sqlite`.
 
 use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Variant};
@@ -277,7 +277,7 @@ enum EnrollmentMetadata<'row> {
     },
 }
 
-/// Closed set of ending reasons saved by the core store.
+/// Closed set of ending reasons saved by the credentials store.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum StoredEnrollmentEnd {

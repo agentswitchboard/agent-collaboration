@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM session_credentials WHERE central_session_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "3d1e3c0e4814fff669af355b319807c676fd6a0334e997c0f0aac3726ec11886"
+}

@@ -1,11 +1,14 @@
-//! Read-only enrollment metadata from an existing machine database.
+//! Keychain-free, read-only enrollment metadata lookup on `credentials.sqlite`.
 
 use std::{fs, io, path::Path};
 
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use workspace_ids::MachineId;
 
-use crate::{EnrollmentRowCorruption, StoredEnrollmentRowMetadata};
+use crate::{
+    CREDENTIALS_DATABASE, EnrollmentRowCorruption, StoredEnrollmentRowMetadata,
+    credentials_store::LEGACY_MACHINE_LOCAL_DATABASE,
+};
 
 /// A read found no database, no identity, or metadata on the durable identity.
 #[derive(Debug)]
@@ -20,17 +23,17 @@ pub enum MachineEnrollmentMetadataRow {
 
 #[derive(Debug, thiserror::Error)]
 pub enum EnrollmentMetadataReadError {
-    #[error("could not inspect the machine database")]
+    #[error("could not inspect the credentials database")]
     Filesystem(#[from] io::Error),
     #[error(transparent)]
     Query(EnrollmentMetadataQueryError),
-    #[error("the machine database is busy or locked. Try again")]
+    #[error("the credentials database is busy or locked. Try again")]
     Busy(#[source] sqlx::Error),
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum EnrollmentMetadataQueryError {
-    #[error("could not read the machine database")]
+    #[error("could not read the credentials database")]
     Sqlite(#[from] sqlx::Error),
     #[error("stored enrollment metadata is corrupt")]
     Corrupt(#[from] EnrollmentRowCorruption),
@@ -59,9 +62,7 @@ fn is_sqlite_busy_or_locked(error: &sqlx::Error) -> bool {
 }
 
 /// Reads one SQLite snapshot without creating a root, database, or row, running
-/// migrations, changing journal mode, or issuing a write transaction. SQLite
-/// may create or map WAL/SHM sidecars for an existing database and briefly
-/// acquire its internal WAL lock to recover the index.
+/// migrations, changing journal mode, or issuing a write transaction.
 pub async fn read_machine_enrollment_row(
     database: &Path,
 ) -> Result<MachineEnrollmentMetadataRow, EnrollmentMetadataReadError> {
@@ -69,6 +70,48 @@ pub async fn read_machine_enrollment_row(
         return Ok(MachineEnrollmentMetadataRow::DatabaseAbsent);
     };
     read_enrollment_snapshot(&options).await
+}
+
+/// Reads enrollment metadata from `<directory>/credentials.sqlite` without creating
+/// files, falling back read-only to a pre-upgrade sibling `machine_local.sqlite`
+/// only when `credentials.sqlite` does not yet exist.
+pub async fn read_machine_enrollment_row_in_directory(
+    directory: &Path,
+) -> Result<MachineEnrollmentMetadataRow, EnrollmentMetadataReadError> {
+    let credentials = directory.join(CREDENTIALS_DATABASE);
+    match read_machine_enrollment_row(&credentials).await? {
+        MachineEnrollmentMetadataRow::DatabaseAbsent => {
+            let legacy = directory.join(LEGACY_MACHINE_LOCAL_DATABASE);
+            let Some(options) = existing_database_read_options(&legacy)? else {
+                return Ok(MachineEnrollmentMetadataRow::DatabaseAbsent);
+            };
+            let mut connection = SqliteConnection::connect_with(&options)
+                .await
+                .map_err(EnrollmentMetadataQueryError::from)?;
+            let has_table: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'machine_identity' LIMIT 1",
+            )
+            .fetch_optional(&mut connection)
+            .await
+            .map_err(EnrollmentMetadataQueryError::from)?;
+            let result = if has_table.is_some() {
+                fetch_enrollment_metadata(&mut connection, None).await
+            } else {
+                Ok(None)
+            };
+            let closed = connection.close().await;
+            let row = result?;
+            closed.map_err(EnrollmentMetadataQueryError::from)?;
+            Ok(match row {
+                Some((machine_id, enrollment)) => MachineEnrollmentMetadataRow::Found {
+                    machine_id,
+                    enrollment,
+                },
+                None => MachineEnrollmentMetadataRow::MachineAbsent,
+            })
+        }
+        other => Ok(other),
+    }
 }
 
 fn existing_database_read_options(database: &Path) -> io::Result<Option<SqliteConnectOptions>> {

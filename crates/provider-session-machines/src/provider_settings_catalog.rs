@@ -10,6 +10,11 @@ pub fn is_fast_off_select_value(value: &str) -> bool {
     matches!(value, "false" | "off")
 }
 
+/// A boolean fast option's accepted text tokens for turning fast on.
+pub fn is_fast_on_boolean_value(value: &str) -> bool {
+    matches!(value, "true" | "on")
+}
+
 pub use switchboard_harness_contracts::{
     EffectiveProviderSettings, FastObserved, ProviderConfigOption, ProviderConfigValue,
     ProviderModeObservation, ProviderSettingsCatalogRecord, ProviderSettingsUpdate,
@@ -152,12 +157,15 @@ impl ProviderSettingsCatalog {
                 .collect();
         }
         self.config_option(kind)
-            .map(|option| {
-                option
+            .map(|option| match &option.current_value {
+                ProviderConfigValue::Boolean(_) if kind == ProviderSettingKind::Fast => {
+                    vec!["off".to_owned(), "on".to_owned()]
+                }
+                _ => option
                     .choices
                     .iter()
                     .map(|choice| choice.value.clone())
-                    .collect()
+                    .collect(),
             })
             .unwrap_or_default()
     }
@@ -173,10 +181,65 @@ impl ProviderSettingsCatalog {
                 let advertised = self.advertised_values(kind);
                 (!advertised.iter().any(|value| value == requested)).then_some(advertised)
             }
-            ProviderSettingKind::Fast if requested == "off" && !self.offers_fast() => {
-                Some(Vec::new())
+            ProviderSettingKind::Fast => {
+                if requested.trim().is_empty() {
+                    return Some(self.advertised_values(kind));
+                }
+                let Some(option) = self.config_option(ProviderSettingKind::Fast) else {
+                    return (requested != "auto").then(Vec::new);
+                };
+                if requested == "auto" {
+                    return None;
+                }
+                match &option.current_value {
+                    ProviderConfigValue::Boolean(_) => {
+                        let valid = is_fast_off_select_value(requested)
+                            || is_fast_on_boolean_value(requested);
+                        (!valid).then(|| self.advertised_values(kind))
+                    }
+                    ProviderConfigValue::Select(_) => {
+                        let valid = option
+                            .choices
+                            .iter()
+                            .any(|choice| choice.value == requested)
+                            || (requested == "off"
+                                && option
+                                    .choices
+                                    .iter()
+                                    .any(|choice| is_fast_off_select_value(&choice.value)));
+                        (!valid).then(|| self.advertised_values(kind))
+                    }
+                }
             }
-            ProviderSettingKind::Mode | ProviderSettingKind::Fast => None,
+            ProviderSettingKind::Mode => None,
+        }
+    }
+
+    /// Whether the harness explicitly advertises `requested` as a select choice for fast.
+    #[must_use]
+    pub fn fast_is_explicit_choice(&self, requested: &str) -> bool {
+        self.config_option(ProviderSettingKind::Fast)
+            .is_some_and(|option| {
+                matches!(option.current_value, ProviderConfigValue::Select(_))
+                    && option
+                        .choices
+                        .iter()
+                        .any(|choice| choice.value == requested)
+            })
+    }
+
+    /// Whether the current advertised fast option matches the caller's requested text.
+    #[must_use]
+    pub fn fast_value_matches(&self, requested: &str) -> bool {
+        let Some(option) = self.config_option(ProviderSettingKind::Fast) else {
+            return false;
+        };
+        match &option.current_value {
+            ProviderConfigValue::Boolean(false) => is_fast_off_select_value(requested),
+            ProviderConfigValue::Boolean(true) => is_fast_on_boolean_value(requested),
+            ProviderConfigValue::Select(current) => {
+                current == requested || (requested == "off" && is_fast_off_select_value(current))
+            }
         }
     }
 

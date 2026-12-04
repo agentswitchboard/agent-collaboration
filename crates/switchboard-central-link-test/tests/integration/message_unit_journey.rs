@@ -13,7 +13,8 @@ use switchboard_central_link::{
     DialAddress,
     link_driver::{DriverSettings, LinkDriver},
 };
-use switchboard_machine_core_store::{MACHINE_LOCAL_DATABASE, load_or_create_machine_id};
+use switchboard_credentials_store::load_or_create_machine_id;
+use switchboard_machine_core_store::MACHINE_LOCAL_DATABASE;
 use switchboard_machine_enrollment::{
     ConditionalWrite, CredentialStore as _, EnrollmentEnd, EnrollmentMetadata,
 };

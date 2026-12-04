@@ -1,6 +1,6 @@
 //! Configure a newly acquired ACP session under its adopted owner.
 
-use crate::provider_setting_application::{FAST_OFF, fast_off_requested};
+use crate::provider_setting_application::planned_fast_value;
 use crate::{
     ExternalProviderCreatedSession, ExternalProviderRuntimeError, FailedProviderSetting,
     InvalidSettingSessionDisposition, RequestedProviderSettings,
@@ -152,7 +152,12 @@ impl OwnerOpenedSession {
         requested: &RequestedProviderSettings,
         clock: &dyn RuntimeClock,
     ) -> Result<ConfiguredCreate, InvalidRequestedSetting> {
-        let keep_fast_off = fast_off_requested(requested.fast, &self.catalog);
+        let keep_fast_off =
+            planned_fast_value(&requested.fast, &self.catalog).is_some_and(|value| {
+                provider_session_machines::provider_settings_catalog::is_fast_off_select_value(
+                    &value,
+                )
+            });
         let InitialSettingsOutcome {
             applied,
             failure,
@@ -324,8 +329,7 @@ fn untried_settings(
     catalog: &provider_session_machines::ProviderSettingsCatalog,
     failed_kind: provider_session_machines::ProviderSettingKind,
 ) -> Vec<crate::NotAppliedProviderSetting> {
-    let fast_off = FAST_OFF.to_owned();
-    let fast = fast_off_requested(requested.fast, catalog).then_some(&fast_off);
+    let fast = planned_fast_value(&requested.fast, catalog);
     let mut after_failure = false;
     let mut untried = Vec::new();
     for (kind, value) in [
@@ -341,7 +345,10 @@ fn untried_settings(
             provider_session_machines::ProviderSettingKind::Effort,
             requested.effort.as_ref(),
         ),
-        (provider_session_machines::ProviderSettingKind::Fast, fast),
+        (
+            provider_session_machines::ProviderSettingKind::Fast,
+            fast.as_ref(),
+        ),
     ] {
         if after_failure && let Some(value) = value {
             untried.push(crate::NotAppliedProviderSetting {

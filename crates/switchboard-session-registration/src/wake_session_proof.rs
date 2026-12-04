@@ -21,7 +21,8 @@ use switchboard_session_store::{
 use workspace_ids::SessionRef;
 
 use super::{
-    ProviderSessionRegistration, attachment_uses_enrollment, attachment_uses_link, secret_context,
+    ProviderSessionRegistration, attachment_uses_enrollment, attachment_uses_link,
+    credential_matches_binding, secret_context,
 };
 
 /// Uses the Host's registrar slot once startup has installed the read scope.
@@ -143,6 +144,9 @@ impl ProviderSessionRegistration {
             let Some((registered, link)) = self.read_wake_binding(address).await? else {
                 return Ok(None);
             };
+            let Some(credential) = self.read_wake_credential(&registered).await? else {
+                return Ok(None);
+            };
             let Ok(context) = secret_context(
                 &registered.target,
                 &registered.attachment,
@@ -150,7 +154,10 @@ impl ProviderSessionRegistration {
             ) else {
                 return Ok(None);
             };
-            let secret = match self.unseal_binding(&context, &registered.binding).await {
+            let secret = match self
+                .unseal_secret(&context, credential.sealed_secret())
+                .await
+            {
                 Ok(secret) => secret,
                 Err(SecretStoreError::KeyUnavailable | SecretStoreError::Filesystem { .. }) => {
                     return Err(WakeToolRefusal::NoCentralLink);
@@ -158,7 +165,7 @@ impl ProviderSessionRegistration {
                 Err(_) => return Ok(None),
             };
 
-            // Key custody may yield while the session ends or the link is replaced.
+            // Key custody may yield while the session ends, rotates, or the link is replaced.
             let Some((current, current_link)) = self.read_wake_binding(address).await? else {
                 return Ok(None);
             };
@@ -168,6 +175,12 @@ impl ProviderSessionRegistration {
             if current_link != link {
                 return Err(WakeToolRefusal::NoCentralLink);
             }
+            let Some(current_credential) = self.read_wake_credential(&current).await? else {
+                return Ok(None);
+            };
+            if current_credential != credential {
+                return Ok(None);
+            }
 
             Ok(Some(LocalSessionCentralProof {
                 organization_id: link.enrollment().organization_id.clone(),
@@ -175,6 +188,36 @@ impl ProviderSessionRegistration {
                 secret,
             }))
         })
+    }
+
+    async fn read_wake_credential(
+        &self,
+        registered: &ReadableProviderRegistration,
+    ) -> Result<Option<switchboard_credentials_store::StoredSessionCredential>, WakeToolRefusal>
+    {
+        let credential = match self
+            .credentials
+            .lock()
+            .await
+            .lookup_session_credential_by_central_id(&registered.binding.central_session_id)
+            .await
+        {
+            Ok(Some(credential)) => credential,
+            Ok(None)
+            | Err(switchboard_credentials_store::SessionCredentialStoreError::InvalidRecord) => {
+                return Ok(None);
+            }
+            Err(_) => return Err(WakeToolRefusal::TransportUnavailable),
+        };
+        if !credential_matches_binding(
+            &credential,
+            &registered.target,
+            &registered.attachment,
+            &registered.binding,
+        ) {
+            return Ok(None);
+        }
+        Ok(Some(credential))
     }
     async fn read_wake_binding(
         &self,

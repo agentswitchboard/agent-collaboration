@@ -11,8 +11,8 @@ use switchboard_central_link::{
     link_driver::{DriverSettings, LinkDriver},
     link_policy::{LeaseVersion, LinkStatus},
 };
+use switchboard_credentials_store::load_or_create_machine_id;
 use switchboard_link_lease::EnrollmentLeaseSource;
-use switchboard_machine_core_store::load_or_create_machine_id;
 use switchboard_machine_enrollment::EnrollmentKey;
 use switchboard_machine_enrollment_store::test_support::{
     open_fixture_store, write_fixture_enrollment,

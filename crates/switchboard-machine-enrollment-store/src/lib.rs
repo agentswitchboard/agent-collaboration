@@ -13,7 +13,7 @@ use codex_router_secret_store::data_key_custody::KeyDurability;
 pub use codex_router_secret_store::data_key_custody::{DataKeyCustody, KeychainDataKeyCustody};
 use router_clock::RuntimeClock;
 use state_machine_core::StateMachine;
-use switchboard_machine_core_store::{MachineLocalStore, MachineLocalStoreError};
+use switchboard_credentials_store::{CredentialsStore, CredentialsStoreError};
 use switchboard_machine_enrollment::{
     BindingGeneration, ConditionalWrite, CredentialStore, CredentialStoreError, EnrollmentBinding,
     EnrollmentEnd, EnrollmentKey, EnrollmentMetadata, KeyedEnrollment, MachineId, StoreDurability,
@@ -27,7 +27,10 @@ mod enrollment_status_read;
 mod enrollment_worker;
 mod enrollment_worker_machine;
 mod worker_lifecycle;
-pub use enrollment_status_read::{MachineEnrollmentStatus, read_machine_enrollment_status};
+pub use enrollment_status_read::{
+    MachineEnrollmentStatus, read_machine_enrollment_status,
+    read_machine_enrollment_status_in_directory,
+};
 #[cfg(all(feature = "test-support", debug_assertions))]
 pub mod test_support;
 
@@ -52,19 +55,19 @@ pub struct MachineEnrollmentStore {
 }
 
 impl MachineEnrollmentStore {
-    /// Opens a dedicated connection to the machine's core database, sealing
+    /// Opens a dedicated connection to `credentials.sqlite`, sealing
     /// the refresh credential with the key `custody` keeps.
     pub async fn open<Custody: DataKeyCustody>(
         database: &Path,
         custody: Custody,
         machine_id: MachineId,
         clock: Arc<dyn RuntimeClock + Send + Sync>,
-    ) -> Result<Self, MachineLocalStoreError> {
+    ) -> Result<Self, CredentialsStoreError> {
         let durability = match custody.durability() {
             KeyDurability::Persistent => StoreDurability::Durable,
             KeyDurability::MemoryOnly => StoreDurability::MemoryOnly,
         };
-        let database = MachineLocalStore::open(database).await?;
+        let database = CredentialsStore::open(database).await?;
         let worker = EnrollmentWorker::new(database, Arc::new(custody), machine_id, clock);
         Ok(Self::start(worker, durability))
     }

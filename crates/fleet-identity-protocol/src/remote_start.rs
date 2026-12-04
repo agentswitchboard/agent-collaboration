@@ -32,6 +32,7 @@ pub enum HarnessKind {
     Codex,
     Claude,
     Cursor,
+    Antigravity,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

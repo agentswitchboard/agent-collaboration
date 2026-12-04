@@ -594,6 +594,21 @@ impl ExternalProviderSupervisor {
                     None,
                 ));
             }
+            if request
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.fast.as_deref())
+                .is_some_and(|fast| fast.trim().is_empty())
+            {
+                return Err(failure(
+                    ConversationOperationFailureKind::InvalidSetting,
+                    ConversationOperationFailureStage::Validation,
+                    ProviderOperationEffect::None,
+                    "fast setting value must be nonempty",
+                    request.operation_id.clone(),
+                    None,
+                ));
+            }
             if let Some(mode) = request
                 .settings
                 .as_ref()
@@ -705,10 +720,9 @@ impl ExternalProviderSupervisor {
                                 mode: requested_settings.mode,
                                 model: requested_settings.model,
                                 effort: requested_settings.effort,
-                                fast: if requested_settings.fast == Some(collaboration_protocol::FastSetting::Auto) {
-                                    FastRequest::Leave
-                                } else {
-                                    FastRequest::OffIfOffered
+                                fast: match requested_settings.fast {
+                                    None => FastRequest::OffIfOffered,
+                                    Some(value) => FastRequest::Explicit(value),
                                 },
                             },
                             configured_roots,

@@ -523,10 +523,7 @@ fn codex_create_accepts_auto_or_no_mode_and_refuses_other_names() {
 /// included, is refused before anything starts.
 #[test]
 fn codex_create_refuses_fast() {
-    for fast in [
-        collaboration_protocol::FastSetting::Off,
-        collaboration_protocol::FastSetting::Auto,
-    ] {
+    for fast in ["off", "auto", "fast", "true"] {
         match codex_fast_accepted(Some(fast)) {
             Err(ConversationClientError::InvalidInput(message)) => {
                 assert_eq!(message, "fast is a provider setting; Codex has none");

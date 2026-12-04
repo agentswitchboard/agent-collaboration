@@ -1,12 +1,12 @@
 use std::{io, os::unix::fs::PermissionsExt as _, path::Path, process::Stdio};
-use switchboard_machine_core_store::{MACHINE_LOCAL_DATABASE, load_or_create_machine_id};
+use switchboard_credentials_store::{CREDENTIALS_DATABASE, load_or_create_machine_id};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdout, Command},
 };
 use workspace_ids::MachineId;
 
-const CHILD_ROOT: &str = "MACHINE_CORE_IDENTITY_RACE_ROOT";
+const CHILD_ROOT: &str = "CREDENTIALS_IDENTITY_RACE_ROOT";
 const FIRST_START: i64 = 1_795_000_000_123;
 const READY: &str = "machine identity caller ready";
 const ID_PREFIX: &str = "machine identity stored: ";
@@ -36,7 +36,7 @@ async fn two_processes_initialize_one_fresh_machine_identity() -> TestResult<()>
             return Err("unexpected identity caller readiness payload".into());
         }
     }
-    if root.path().join(MACHINE_LOCAL_DATABASE).exists() {
+    if root.path().join(CREDENTIALS_DATABASE).exists() {
         return Err("database exists before the fresh-root race starts".into());
     }
 

@@ -27,6 +27,11 @@ export const sqlitePreparationTargets: readonly SqlitePreparationTarget[] = [
     databaseFilename: "account-schema.sqlite",
   },
   {
+    packageName: "switchboard-credentials-store",
+    migrationSources: ["crates/switchboard-credentials-store/migrations"],
+    databaseFilename: "credentials-schema.sqlite",
+  },
+  {
     packageName: "switchboard-session-store",
     migrationSources: ["crates/switchboard-session-store/migrations"],
     databaseFilename: "provider-operation-schema.sqlite",

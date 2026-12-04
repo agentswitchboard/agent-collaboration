@@ -206,8 +206,8 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
         RemoteControlCondition, RouterCondition, RouterExecutableRelation, SelectedHostPort,
         TerminalClassification, decode_operator_request, encode_operator_frame,
     };
-    use switchboard_machine_core_store::{
-        EnrollmentRowChange, EnrollmentRowWrite, MACHINE_LOCAL_DATABASE, MachineLocalStore,
+    use switchboard_credentials_store::{
+        CREDENTIALS_DATABASE, CredentialsStore, EnrollmentRowChange, EnrollmentRowWrite,
         StoredEnrollmentRow, load_or_create_machine_id,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -249,8 +249,8 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
     let machine_id = load_or_create_machine_id(&router_root, NOW_MS)
         .await
         .expect("seed machine id");
-    let database = router_root.join(MACHINE_LOCAL_DATABASE);
-    let mut store = MachineLocalStore::open(&database)
+    let database = router_root.join(CREDENTIALS_DATABASE);
+    let mut store = CredentialsStore::open(&database)
         .await
         .expect("open fixture store");
     let mut sealed = vec![1];

@@ -1,0 +1,195 @@
+//! Integration tests for `switchboard-credentials-store` legacy upgrades and privacy.
+#![expect(
+    clippy::expect_used,
+    reason = "Integration tests fail loudly on unexpected setup or database errors."
+)]
+
+mod identity_race;
+
+use std::os::unix::fs::PermissionsExt;
+
+use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use switchboard_credentials_store::{
+    CREDENTIALS_DATABASE, CredentialsStore, MachineEnrollmentMetadataRow, StoredCredentialHarness,
+    StoredEnrollmentRow, load_or_create_machine_id, read_machine_enrollment_row_in_directory,
+    rescue_legacy_machine_identity_from_path, rescue_legacy_provider_secrets_from_path,
+};
+use uuid::Uuid;
+use workspace_ids::{CentralSessionId, MachineId};
+
+const NOW_MS: i64 = 1_764_000_000_000;
+
+fn private_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+        .expect("private dir permissions");
+    dir
+}
+
+#[tokio::test]
+async fn rescues_legacy_machine_identity_and_provider_secrets_losslessly() {
+    let dir = private_dir();
+    let legacy_machine_db = dir.path().join("machine_local.sqlite");
+    let legacy_provider_db = dir.path().join("provider-operations.sqlite");
+
+    let machine_id: MachineId = Uuid::now_v7().to_string().parse().expect("machine id");
+    let org_id = Uuid::now_v7().to_string();
+    let enrollment_id = Uuid::now_v7().to_string();
+    let workspace_id = Uuid::now_v7().to_string();
+    let central_id = CentralSessionId::try_from(Uuid::now_v7().to_string()).expect("central id");
+    let service_id = Uuid::now_v7().to_string();
+
+    // Seed legacy machine_local.sqlite with machine_identity + enrollment_sealed.
+    let mut machine_conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&legacy_machine_db)
+            .create_if_missing(true),
+    )
+    .await
+    .expect("create legacy machine db");
+    sqlx::query(
+        "CREATE TABLE machine_identity (
+            machine_id TEXT PRIMARY KEY NOT NULL,
+            enrollment_generation INTEGER NOT NULL DEFAULT 0,
+            enrollment_json TEXT,
+            enrollment_sealed BLOB,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+         )",
+    )
+    .execute(&mut machine_conn)
+    .await
+    .expect("create legacy table");
+    let enrollment_json = serde_json::json!({
+        "state": "active",
+        "organizationId": org_id,
+        "deployment": "https://switchboard.example",
+        "enrollmentId": enrollment_id,
+    })
+    .to_string();
+    let mut sealed_enrollment = vec![1u8];
+    sealed_enrollment.extend_from_slice(&[0xAB; 32]);
+    sqlx::query(
+        "INSERT INTO machine_identity (
+            machine_id, enrollment_generation, enrollment_json, enrollment_sealed, created_at, updated_at
+         ) VALUES (?, 1, ?, ?, ?, ?)",
+    )
+    .bind(machine_id.as_str())
+    .bind(&enrollment_json)
+    .bind(&sealed_enrollment)
+    .bind(NOW_MS)
+    .bind(NOW_MS)
+    .execute(&mut machine_conn)
+    .await
+    .expect("seed legacy machine identity");
+    machine_conn.close().await.expect("close legacy machine db");
+
+    // Read-only fallback before migration sees legacy machine_identity.
+    let pre_upgrade = read_machine_enrollment_row_in_directory(dir.path())
+        .await
+        .expect("pre-upgrade read");
+    assert!(matches!(
+        pre_upgrade,
+        MachineEnrollmentMetadataRow::Found { machine_id: ref found, .. } if found == &machine_id
+    ));
+
+    // Seed legacy provider-operations.sqlite with central_secret_sealed.
+    let mut provider_conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&legacy_provider_db)
+            .create_if_missing(true),
+    )
+    .await
+    .expect("create legacy provider db");
+    sqlx::query(
+        "CREATE TABLE provider_session_records (
+            target_service_id TEXT NOT NULL,
+            target_endpoint_id TEXT NOT NULL,
+            target_session_id TEXT NOT NULL,
+            registration_phase TEXT,
+            registration_attachment_json TEXT,
+            central_session_id TEXT,
+            central_secret_sealed BLOB,
+            updated_at_ms INTEGER NOT NULL
+         )",
+    )
+    .execute(&mut provider_conn)
+    .await
+    .expect("create legacy provider table");
+    let attachment_json = serde_json::json!({
+        "machine_id": machine_id.as_str(),
+        "organization_id": org_id,
+        "enrollment_id": enrollment_id,
+        "workspace_id": workspace_id,
+    })
+    .to_string();
+    let sealed_session = b"legacy-sealed-session-secret".to_vec();
+    sqlx::query(
+        "INSERT INTO provider_session_records (
+            target_service_id, target_endpoint_id, target_session_id,
+            registration_phase, registration_attachment_json,
+            central_session_id, central_secret_sealed, updated_at_ms
+         ) VALUES (?, 'claude-local', 'legacy-claude-1', 'registered', ?, ?, ?, ?)",
+    )
+    .bind(&service_id)
+    .bind(&attachment_json)
+    .bind(central_id.as_str())
+    .bind(&sealed_session)
+    .bind(NOW_MS)
+    .execute(&mut provider_conn)
+    .await
+    .expect("seed legacy provider row");
+    provider_conn
+        .close()
+        .await
+        .expect("close legacy provider db");
+
+    // Rescue both into credentials.sqlite.
+    assert!(
+        rescue_legacy_machine_identity_from_path(&legacy_machine_db)
+            .await
+            .expect("rescue machine identity")
+    );
+    assert_eq!(
+        rescue_legacy_provider_secrets_from_path(&legacy_provider_db)
+            .await
+            .expect("rescue provider secrets"),
+        1
+    );
+
+    // Verify credentials.sqlite permissions and both rescued records.
+    let credentials_path = dir.path().join(CREDENTIALS_DATABASE);
+    let mode = std::fs::symlink_metadata(&credentials_path)
+        .expect("credentials metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+
+    let loaded_id = load_or_create_machine_id(dir.path(), NOW_MS + 100)
+        .await
+        .expect("load rescued machine id");
+    assert_eq!(loaded_id, machine_id);
+
+    let mut store = CredentialsStore::open(&credentials_path)
+        .await
+        .expect("open credentials store");
+    let row = store
+        .read_enrollment_row(&machine_id)
+        .await
+        .expect("read rescued enrollment");
+    assert!(matches!(
+        row,
+        StoredEnrollmentRow::Active { generation: 1, sealed, .. } if sealed == sealed_enrollment
+    ));
+
+    let session_cred = store
+        .lookup_session_credential_by_central_id(&central_id)
+        .await
+        .expect("lookup rescued session credential")
+        .expect("present");
+    assert_eq!(session_cred.agent_program, StoredCredentialHarness::Claude);
+    assert_eq!(session_cred.sealed_secret(), sealed_session.as_slice());
+    assert_eq!(session_cred.agent_session_id.as_str(), "legacy-claude-1");
+    store.close().await.expect("close");
+}

@@ -47,16 +47,16 @@ impl RequestedProviderSettings {
     }
 }
 
-/// What a request asks of the agent's fast option. The Router can turn it off.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// What a request asks of the agent's fast option.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum FastRequest {
     /// Leave the current value alone.
     #[default]
     Leave,
     /// The create default. Turn fast off when the agent offers the option.
     OffIfOffered,
-    /// Explicit fast off. A harness without the option refuses the setting.
-    Off,
+    /// Explicit harness-defined text validated against what the harness advertises.
+    Explicit(String),
 }
 
 /// The folders a Router-started session in auto works in without asking,

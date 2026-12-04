@@ -58,23 +58,24 @@ pub(super) async fn apply(
     intent: session_event_model::SettingApplicationIntent,
     expected_model: Option<String>,
 ) -> Result<ProviderSettingsResult, SettingControlFailure> {
-    let record = authorized_session(supervisor, &request.target, &request.actor).await?;
-    // One check for every caller, before anything reaches the agent (D1 R7).
-    if request.setting == ProviderSettingName::Fast
-        && !matches!(request.value.as_str(), "off" | "auto")
-    {
+    let (record, role) =
+        authorize_session_settings(supervisor, &request.target, &request.actor).await?;
+    if request.value.trim().is_empty() {
         return Err(ProviderSettingsFailure {
             kind: ProviderSettingsFailureKind::InvalidSetting,
             stage: None,
             target: Some(request.target.clone()),
-            message: "fast accepts off or auto".into(),
-            setting: Some(ProviderSettingName::Fast),
+            message: "setting value must be nonempty".into(),
+            setting: Some(request.setting),
             value: Some(request.value.clone()),
-            advertised: vec!["off".into(), "auto".into()],
+            advertised: Vec::new(),
         }
         .into());
     }
+    // D76: Owner may set all settings including full-access modes; Parent and Delegate
+    // sessions may only change model, effort, fast, and safe modes (bypassPermissions is Owner-only).
     if request.setting == ProviderSettingName::Mode
+        && role != SettingsAuthorityRole::Owner
         && supervisor
             .provider_kind_for(&request.target.endpoint)
             .is_some_and(|provider| {
@@ -82,22 +83,14 @@ pub(super) async fn apply(
             })
     {
         return Err(ProviderSettingsFailure {
-            kind: ProviderSettingsFailureKind::InvalidSetting,
+            kind: ProviderSettingsFailureKind::WrongActor,
             stage: None,
             target: Some(request.target.clone()),
-            message: super::provider_full_access_guard::FULL_ACCESS_REFUSAL.into(),
+            message: super::provider_full_access_guard::OWNER_ONLY_FULL_ACCESS_REFUSAL.into(),
             setting: Some(ProviderSettingName::Mode),
             value: Some(request.value.clone()),
             advertised: Vec::new(),
         }
-        .into());
-    }
-    if request.value.trim().is_empty() {
-        return Err(failure(
-            ProviderSettingsFailureKind::InvalidSetting,
-            &request.target,
-            "setting value must be nonempty",
-        )
         .into());
     }
     use provider_session_machines::{
@@ -293,7 +286,8 @@ pub(super) async fn accept(
     supervisor: &ExternalProviderSupervisor,
     request: ProviderSettingsAcceptRequest,
 ) -> Result<ProviderSettingsResult, ProviderSettingsFailure> {
-    let record = authorized_session(supervisor, &request.target, &request.actor).await?;
+    let (record, _role) =
+        authorize_session_settings(supervisor, &request.target, &request.actor).await?;
     use provider_session_machines::{
         session_lifecycle_machine::SessionLifecycle, session_owner::SessionOwnerCommand,
     };
@@ -326,15 +320,25 @@ pub(super) async fn accept(
     Ok(result(request.target, record, observed))
 }
 
+/// Running-session settings authority tier under D76.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SettingsAuthorityRole {
+    /// Human Owner: authorized for every setting including full-access modes.
+    Owner,
+    /// Parent session (creator/approver) or Delegate (target session itself):
+    /// authorized for `model`, `effort`, `fast`, and safe modes; refused on full-access modes.
+    ParentOrDelegate,
+}
+
 #[expect(
     clippy::result_large_err,
     reason = "The typed failure retains the full published operation payload."
 )]
-async fn authorized_session(
+async fn authorize_session_settings(
     supervisor: &ExternalProviderSupervisor,
     target: &SessionRef,
     actor: &ProviderIdentity,
-) -> Result<ProviderSessionRecord, ProviderSettingsFailure> {
+) -> Result<(ProviderSessionRecord, SettingsAuthorityRole), ProviderSettingsFailure> {
     let record = supervisor
         .inner
         .store
@@ -356,14 +360,42 @@ async fn authorized_session(
                 "provider Session is unknown",
             )
         })?;
-    if actor != &record.created_by && actor != &record.approver {
-        return Err(failure(
-            ProviderSettingsFailureKind::WrongActor,
-            target,
-            "only the creator or Approver may change Session settings",
-        ));
+    let role = classify_settings_actor(supervisor.owner_human_id(), target, &record, actor)
+        .ok_or_else(|| {
+            failure(
+                ProviderSettingsFailureKind::WrongActor,
+                target,
+                "only the Owner, Parent, or Delegate Session may change Session settings",
+            )
+        })?;
+    Ok((record, role))
+}
+
+fn classify_settings_actor(
+    owner_human_id: Option<&message_board::HumanId>,
+    target: &SessionRef,
+    record: &ProviderSessionRecord,
+    actor: &ProviderIdentity,
+) -> Option<SettingsAuthorityRole> {
+    match actor {
+        ProviderIdentity::Human { human_id } => {
+            if owner_human_id.is_some_and(|owner| owner == human_id)
+                || actor == &record.created_by
+                || actor == &record.approver
+            {
+                Some(SettingsAuthorityRole::Owner)
+            } else {
+                None
+            }
+        }
+        ProviderIdentity::Session(caller) => {
+            if actor == &record.created_by || actor == &record.approver || caller == target {
+                Some(SettingsAuthorityRole::ParentOrDelegate)
+            } else {
+                None
+            }
+        }
     }
-    Ok(record)
 }
 
 fn result(
@@ -420,6 +452,14 @@ pub(crate) fn failure(
 }
 
 impl ExternalProviderSupervisor {
+    pub(crate) fn set_owner_human_id(&self, owner: message_board::HumanId) {
+        let _ = self.inner.owner_human_id.set(owner);
+    }
+
+    pub(crate) fn owner_human_id(&self) -> Option<&message_board::HumanId> {
+        self.inner.owner_human_id.get()
+    }
+
     pub(crate) async fn apply_setting_command(
         &self,
         request: ProviderSettingsSetRequest,

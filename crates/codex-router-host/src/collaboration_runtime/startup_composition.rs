@@ -371,6 +371,9 @@ impl CollaborationRuntime {
             owner_human_id =
                 crate::owner_identity_resolution::resolve_face_owner_human_id(owner_human_id).await;
         }
+        if let (Some(supervisor), Some(owner)) = (&external_provider_supervisor, &owner_human_id) {
+            supervisor.set_owner_human_id(owner.clone());
+        }
         if let (Some(supervisor), Some(delivery), Some(hub), Some(store)) = (
             &external_provider_supervisor,
             &provider_delivery_route,

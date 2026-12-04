@@ -261,6 +261,7 @@ fn decode_harness(value: &str) -> Result<HarnessKind, StoreFailure> {
         "claude" => Ok(HarnessKind::Claude),
         "codex" => Ok(HarnessKind::Codex),
         "cursor" => Ok(HarnessKind::Cursor),
+        "antigravity" => Ok(HarnessKind::Antigravity),
         _ => Err(corrupt("actor_machine_sessions.agent_program")),
     }
 }

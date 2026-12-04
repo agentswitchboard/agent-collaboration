@@ -1,7 +1,7 @@
 use super::{MACHINE_LOCAL_DATABASE, MachineLocalStore};
 
 #[tokio::test]
-async fn opening_and_reopening_the_core_file_keeps_the_three_store_tables() {
+async fn opening_and_reopening_the_core_file_has_no_machine_identity_table() {
     let root = tempfile::tempdir().unwrap();
     let machine_local = root.path().join(MACHINE_LOCAL_DATABASE);
     MachineLocalStore::open(&machine_local)
@@ -24,7 +24,6 @@ async fn opening_and_reopening_the_core_file_keeps_the_three_store_tables() {
         [
             "_sqlx_migrations",
             "inbox_messages",
-            "machine_identity",
             "outbox_items",
             "schedule_run_attempts"
         ]
@@ -35,20 +34,20 @@ async fn opening_and_reopening_the_core_file_keeps_the_three_store_tables() {
 const ENROLLMENT_MIGRATION: i64 = 20261123000001;
 const IDENTITY_TIME: i64 = 1_795_000_000_123;
 
-async fn assert_no_enrollment_after_all_six_migrations(store: &mut MachineLocalStore) {
+async fn assert_all_seven_migrations_without_secrets(store: &mut MachineLocalStore) {
     let (migration_count, last_migration): (i64, Option<i64>) =
         sqlx::query_as("SELECT count(*), max(version) FROM _sqlx_migrations")
             .fetch_one(&mut store.connection)
             .await
             .unwrap();
-    assert_eq!((migration_count, last_migration), (6, Some(20261203000000)));
-    let stored: (i64, Option<String>, Option<Vec<u8>>, i64, i64) = sqlx::query_as(
-        "SELECT enrollment_generation, enrollment_json, enrollment_sealed, created_at, updated_at FROM machine_identity",
+    assert_eq!((migration_count, last_migration), (7, Some(20261204000001)));
+    let identity_table: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'machine_identity'",
     )
     .fetch_one(&mut store.connection)
     .await
     .unwrap();
-    assert_eq!(stored, (0, None, None, IDENTITY_TIME, IDENTITY_TIME));
+    assert_eq!(identity_table, 0);
     let expiry_column: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pragma_table_info('inbox_messages') WHERE name = 'expires_at'",
     )
@@ -59,24 +58,22 @@ async fn assert_no_enrollment_after_all_six_migrations(store: &mut MachineLocalS
 }
 
 #[tokio::test]
-async fn a_fresh_core_database_applies_all_six_migrations() {
+async fn a_fresh_core_database_applies_all_seven_migrations() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(MACHINE_LOCAL_DATABASE);
     let mut store = MachineLocalStore::open(&path).await.unwrap();
-    store
-        .load_or_create_machine_id(IDENTITY_TIME)
-        .await
-        .unwrap();
 
-    assert_no_enrollment_after_all_six_migrations(&mut store).await;
+    assert_all_seven_migrations_without_secrets(&mut store).await;
 }
 
 #[tokio::test]
-async fn a_core_database_with_four_migrations_retains_its_machine_on_upgrade() {
+async fn a_core_database_with_four_migrations_rescues_its_machine_into_credentials_on_upgrade() {
     use sqlx::{Connection, SqliteConnection, migrate::Migrator, sqlite::SqliteConnectOptions};
     use std::borrow::Cow;
+    use std::os::unix::fs::PermissionsExt as _;
 
     let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = root.path().join(MACHINE_LOCAL_DATABASE);
     let options = SqliteConnectOptions::new()
         .filename(&path)
@@ -107,12 +104,14 @@ async fn a_core_database_with_four_migrations_retains_its_machine_on_upgrade() {
     old_connection.close().await.unwrap();
 
     let mut upgraded = MachineLocalStore::open(&path).await.unwrap();
-    let reopened = upgraded
-        .load_or_create_machine_id(IDENTITY_TIME + 1)
-        .await
-        .unwrap();
+    assert_all_seven_migrations_without_secrets(&mut upgraded).await;
+    upgraded.close().await.unwrap();
+
+    let reopened =
+        switchboard_credentials_store::load_or_create_machine_id(root.path(), IDENTITY_TIME + 1)
+            .await
+            .unwrap();
     assert_eq!(reopened.as_str(), machine);
-    assert_no_enrollment_after_all_six_migrations(&mut upgraded).await;
 }
 
 async fn rollback_journal_database(path: &std::path::Path) -> sqlx::SqliteConnection {
@@ -159,18 +158,8 @@ async fn first_open_retries_wal_promotion_after_another_connection_releases_its_
     reading.rollback().await.unwrap();
 
     let (first, second) = tokio::join!(first, MachineLocalStore::open(&path));
-    let mut first = first.unwrap();
-    let mut second = second.unwrap();
-    let (left, right) = tokio::join!(
-        first.load_or_create_machine_id(IDENTITY_TIME),
-        second.load_or_create_machine_id(IDENTITY_TIME + 1),
-    );
-    assert_eq!(left.unwrap(), right.unwrap());
-    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM machine_identity")
-        .fetch_one(&mut first.connection)
-        .await
-        .unwrap();
-    assert_eq!(rows, 1);
+    first.unwrap().close().await.unwrap();
+    second.unwrap().close().await.unwrap();
 }
 
 #[tokio::test]

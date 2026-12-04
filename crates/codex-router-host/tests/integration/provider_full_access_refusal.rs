@@ -82,49 +82,277 @@ async fn a_start_in_bypass_permissions_is_refused_and_nothing_starts() {
     assert_eq!(session_news, 0, "nothing starts at the agent");
 }
 
-/// Oracle: D1 R19 and V34, "settings set with each full-access mode: refused,
-/// naming session authentication; nothing changes": a running Claude session
-/// asked to change its mode to bypassPermissions is refused, and the agent
-/// is never asked to change its mode.
+/// Oracle: D76 — running-session settings authority:
+/// - Owner may change all settings including Claude's `bypassPermissions` (even on sessions created by a Parent).
+/// - Parent and Delegate (self) may change safe modes (`acceptEdits`, `default`), and are refused with `WrongActor`
+///   on `bypassPermissions` before anything reaches the agent.
+/// - Unrelated humans and unrelated sessions are refused with `WrongActor` on every setting.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_mode_change_to_bypass_permissions_is_refused_and_nothing_changes() {
-    // Arrange
-    let staging = tempfile::tempdir().expect("receipt folder");
-    let receipt = staging.path().join("wire.json");
-    let host = ComposedHost::start(claude_recording(&receipt), "claude-local").await;
-    let owner = ComposedHost::human("full-access-owner");
-    let target = host.create(&owner).await;
-    let mode_changes_before =
-        recorded(&receipt, "session/set_mode") + recorded(&receipt, "session/set_config_option");
+async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() {
+    use codex_router_host::{
+        CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderStartup,
+    };
+    use collaboration_client::CollaborationClient;
+    use collaboration_protocol::{ProviderIdentity, SessionId, SessionRef};
+    use std::os::unix::fs::PermissionsExt as _;
 
-    // Act
-    let refused = host
-        .client
+    let staging = tempfile::tempdir().expect("receipt folder");
+    let receipt = staging.path().join("observed.json");
+    let root = tempfile::tempdir().expect("runtime root");
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
+        .expect("private runtime root");
+
+    let mut binding = ExternalProviderLaunchBinding::claude(
+        node_test_fixture::node_executable().expect("Node"),
+        vec![
+            node_test_fixture::fixture_program("permission-mode-agent.ts")
+                .to_string_lossy()
+                .into_owned(),
+            receipt.display().to_string(),
+            "claude-with-bypass".to_owned(),
+            "no-directories".to_owned(),
+        ],
+    )
+    .expect("Claude binding");
+    codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
+        root.path(),
+        &mut binding.launch.environment,
+    )
+    .expect("declare test-owned global Claude executable");
+
+    let runtime = Box::pin(CollaborationRuntime::start_with_external_providers(
+        CollaborationRuntimeInputs {
+            directory: root.path().to_owned(),
+            codex_home: root.path().to_owned(),
+            backend_socket: root.path().join("backend.sock"),
+            mcp_bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            native_schema: None,
+            peer_registry_directory: None,
+            remote_control_server_name: None,
+            owner_human_id: Some(
+                message_board::HumanId::try_from("d76-owner".to_owned()).expect("owner human id"),
+            ),
+        },
+        vec![ExternalProviderStartup::Launch(binding)],
+    ))
+    .await
+    .expect("collaboration runtime");
+    let client = CollaborationClient::connect(root.path(), "d76-authority", "1")
+        .await
+        .expect("collaboration API client");
+    let endpoint = client
+        .list_endpoints()
+        .await
+        .expect("endpoint inventory")
+        .endpoints
+        .into_iter()
+        .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == "claude-local")
+        .expect("Claude endpoint")
+        .endpoint;
+
+    let parent_actor = ProviderIdentity::Session(SessionRef {
+        endpoint: endpoint.clone(),
+        session_id: SessionId::try_from("parent-session-1".to_owned()).expect("parent session id"),
+    });
+    let stranger_session = ProviderIdentity::Session(SessionRef {
+        endpoint: endpoint.clone(),
+        session_id: SessionId::try_from("stranger-session-9".to_owned())
+            .expect("stranger session id"),
+    });
+    let stranger_human = ComposedHost::human("d76-stranger");
+    let owner_actor = ComposedHost::human("d76-owner");
+
+    // Parent session creates a Delegate session in a safe mode.
+    let operation_id = OperationId::generate();
+    submit_provider_create(
+        &client,
+        ConversationCreateRequest {
+            work_roots: Vec::new(),
+            settings: Some(collaboration_protocol::ProviderRequestedSettings {
+                mode: Some("default".into()),
+                ..collaboration_protocol::ProviderRequestedSettings::default()
+            }),
+            operation_id: operation_id.clone(),
+            endpoint: endpoint.clone(),
+            generation: None,
+            working_directory: ProviderWorkingDirectory::try_from(
+                root.path().display().to_string(),
+            )
+            .expect("working directory"),
+            created_by: parent_actor.clone(),
+            approver: parent_actor.clone(),
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WriteRestricted,
+            },
+        },
+    )
+    .await
+    .expect("create delegate session");
+    let target = loop {
+        let waited = client
+            .wait_for_provider_conversation_operation(
+                collaboration_protocol::ConversationOperationWaitRequest {
+                    operation_id: operation_id.clone(),
+                    timeout_seconds: collaboration_protocol::PositiveSeconds::try_from(10)
+                        .expect("timeout"),
+                },
+            )
+            .await
+            .expect("wait create");
+        if let collaboration_protocol::ConversationOperationWaitOutput::Available {
+            settlement:
+                collaboration_protocol::ConversationOperationSettlement::Created { target, .. },
+        } = waited.output
+        {
+            break target;
+        }
+    };
+    let delegate_actor = ProviderIdentity::Session(target.clone());
+
+    let expect_wrong_actor = |result: Result<
+        collaboration_protocol::ProviderSettingsResult,
+        collaboration_client::ClientError,
+    >,
+                              context: &str| {
+        let failure: collaboration_protocol::ProviderSettingsFailure = match result {
+            Err(collaboration_client::ClientError::Rejected {
+                data: Some(data), ..
+            }) => serde_json::from_value(data).expect("typed settings failure"),
+            other => panic!("{context}: expected WrongActor rejection, got {other:?}"),
+        };
+        assert_eq!(
+            failure.kind,
+            ProviderSettingsFailureKind::WrongActor,
+            "{context}: {failure:?}"
+        );
+        failure
+    };
+
+    // 1. Unrelated Human and unrelated Session are refused with WrongActor (even on safe modes).
+    expect_wrong_actor(
+        client
+            .set_provider_conversation_setting(ProviderSettingsSetRequest {
+                target: target.clone(),
+                actor: stranger_human.clone(),
+                setting: ProviderSettingName::Mode,
+                value: "acceptEdits".to_owned(),
+            })
+            .await,
+        "unrelated human safe mode",
+    );
+    expect_wrong_actor(
+        client
+            .set_provider_conversation_setting(ProviderSettingsSetRequest {
+                target: target.clone(),
+                actor: stranger_session.clone(),
+                setting: ProviderSettingName::Mode,
+                value: "acceptEdits".to_owned(),
+            })
+            .await,
+        "unrelated session safe mode",
+    );
+
+    // 2. Parent may change safe mode (`acceptEdits`), but is refused on `bypassPermissions`.
+    let parent_safe = client
+        .set_provider_conversation_setting(ProviderSettingsSetRequest {
+            target: target.clone(),
+            actor: parent_actor.clone(),
+            setting: ProviderSettingName::Mode,
+            value: "acceptEdits".to_owned(),
+        })
+        .await
+        .expect("Parent safe mode change must succeed");
+    assert_eq!(
+        parent_safe.effective_settings.mode.as_deref(),
+        Some("acceptEdits")
+    );
+    let parent_bypass = expect_wrong_actor(
+        client
+            .set_provider_conversation_setting(ProviderSettingsSetRequest {
+                target: target.clone(),
+                actor: parent_actor,
+                setting: ProviderSettingName::Mode,
+                value: "bypassPermissions".to_owned(),
+            })
+            .await,
+        "parent bypassPermissions",
+    );
+    assert!(
+        parent_bypass.message.contains("Owner-only"),
+        "parent bypass refusal must name Owner-only: {parent_bypass:?}"
+    );
+
+    // 3. Delegate (self) may change safe mode (`plan`), but is refused on `bypassPermissions`.
+    let delegate_safe = client
+        .set_provider_conversation_setting(ProviderSettingsSetRequest {
+            target: target.clone(),
+            actor: delegate_actor.clone(),
+            setting: ProviderSettingName::Mode,
+            value: "plan".to_owned(),
+        })
+        .await
+        .expect("Delegate safe mode change must succeed");
+    assert_eq!(
+        delegate_safe.effective_settings.mode.as_deref(),
+        Some("plan")
+    );
+    let delegate_bypass = expect_wrong_actor(
+        client
+            .set_provider_conversation_setting(ProviderSettingsSetRequest {
+                target: target.clone(),
+                actor: delegate_actor,
+                setting: ProviderSettingName::Mode,
+                value: "bypassPermissions".to_owned(),
+            })
+            .await,
+        "delegate bypassPermissions",
+    );
+    assert!(
+        delegate_bypass.message.contains("Owner-only"),
+        "delegate bypass refusal must name Owner-only: {delegate_bypass:?}"
+    );
+
+    // Verify ZERO bypassPermissions requests reached the agent before Owner asked.
+    let observed_before_owner: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&receipt).expect("receipt")).expect("json");
+    let bypass_before = observed_before_owner["modeRequests"]
+        .as_array()
+        .expect("modeRequests")
+        .iter()
+        .filter(|entry| entry["value"] == "bypassPermissions")
+        .count();
+    assert_eq!(
+        bypass_before, 0,
+        "no non-Owner bypassPermissions request may ever reach the agent"
+    );
+
+    // 4. Resolved Host Owner succeeds on `bypassPermissions` even on a Parent-created session!
+    let owner_bypass = client
         .set_provider_conversation_setting(ProviderSettingsSetRequest {
             target,
-            actor: owner,
+            actor: owner_actor,
             setting: ProviderSettingName::Mode,
             value: "bypassPermissions".to_owned(),
         })
-        .await;
-    let mode_changes_after =
-        recorded(&receipt, "session/set_mode") + recorded(&receipt, "session/set_config_option");
-    host.runtime.shutdown().await.expect("Host shutdown");
-
-    // Assert
-    let failure: collaboration_protocol::ProviderSettingsFailure = match refused {
-        Err(collaboration_client::ClientError::Rejected {
-            data: Some(data), ..
-        }) => serde_json::from_value(data).expect("a typed settings failure"),
-        other => panic!("the mode change is refused: {other:?}"),
-    };
-    assert_eq!(failure.kind, ProviderSettingsFailureKind::InvalidSetting);
-    assert!(
-        failure.message.contains(REFUSAL),
-        "the refusal names session authentication: {failure:?}"
-    );
+        .await
+        .expect("Owner bypassPermissions must succeed on running Claude session");
     assert_eq!(
-        mode_changes_after, mode_changes_before,
-        "the agent is never asked to change its mode"
+        owner_bypass.effective_settings.mode.as_deref(),
+        Some("bypassPermissions")
     );
+
+    let observed_after_owner: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&receipt).expect("receipt")).expect("json");
+    let bypass_after = observed_after_owner["modeRequests"]
+        .as_array()
+        .expect("modeRequests")
+        .iter()
+        .filter(|entry| entry["value"] == "bypassPermissions")
+        .count();
+    assert_eq!(
+        bypass_after, 1,
+        "Owner bypassPermissions must reach the agent exactly once"
+    );
+
+    runtime.shutdown().await.expect("Host shutdown");
 }

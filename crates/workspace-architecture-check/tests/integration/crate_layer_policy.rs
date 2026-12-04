@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 58] = [
+const LAYER_POLICY: [(&str, &[&str]); 59] = [
     ("workspace-ids", &[]),
     (
         "workspace-model",
@@ -128,12 +128,16 @@ const LAYER_POLICY: [(&str, &[&str]); 58] = [
         ],
     ),
     (
+        "switchboard-credentials-store",
+        &["sqlite-storage-maintenance", "workspace-ids"],
+    ),
+    (
         "switchboard-machine-enrollment-store",
         &[
             "codex-router-secret-store",
             "router-clock",
             "state-machine-core",
-            "switchboard-machine-core-store",
+            "switchboard-credentials-store",
             "switchboard-machine-enrollment",
         ],
     ),
@@ -146,6 +150,7 @@ const LAYER_POLICY: [(&str, &[&str]); 58] = [
             "workspace-model",
             "router-clock",
             "switchboard-central-link",
+            "switchboard-credentials-store",
             "switchboard-approval-custody",
             "switchboard-link-lease",
             "switchboard-machine-core-store",
@@ -450,6 +455,7 @@ const LAYER_POLICY: [(&str, &[&str]); 58] = [
         &[
             "switchboard-approval-custody",
             "switchboard-approval-ports",
+            "switchboard-credentials-store",
             "switchboard-message-system",
             "switchboard-session-registration",
             "switchboard-coordination-ports",
@@ -468,7 +474,7 @@ const LAYER_POLICY: [(&str, &[&str]); 58] = [
         "codex-router-cli",
         &[
             // The enroll and enrollment-status commands compose the machine identity and the enrollment store.
-            "switchboard-machine-core-store",
+            "switchboard-credentials-store",
             // The enroll and enrollment-status commands compose the machine identity and the enrollment store.
             "switchboard-machine-enrollment-store",
             // The central serve composition root owns the two listeners and clock.

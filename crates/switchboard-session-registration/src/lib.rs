@@ -12,6 +12,7 @@ use fleet_identity_protocol::{
     EndSessionTarget, PresentedSessionSecret, RouterEndCause, SessionCreator,
 };
 use router_clock::RuntimeClock;
+use switchboard_credentials_store::CredentialsStore;
 use switchboard_message_system::{
     CentralWorkPort, CentralWorkRefusal, RegisteredWorkLink, WorkLinkEnrollment,
 };
@@ -56,6 +57,7 @@ pub struct ProviderSessionRegistration {
     calls: CentralWorkPort,
     custody: KeychainDataKeyCustody,
     store: Arc<Mutex<ProviderOperationStore>>,
+    credentials: Arc<Mutex<CredentialsStore>>,
     clock: Arc<dyn RuntimeClock>,
     default_workspace: Result<Option<WorkspaceId>, RegistrationFailure>,
     read_custody: StartupReadCustody,
@@ -150,6 +152,7 @@ impl ProviderSessionRegistration {
         calls: CentralWorkPort,
         custody: KeychainDataKeyCustody,
         store: Arc<Mutex<ProviderOperationStore>>,
+        credentials: Arc<Mutex<CredentialsStore>>,
         clock: Arc<dyn RuntimeClock>,
         default_workspace: Result<Option<DefaultSessionWorkspace>, InvalidDefaultSessionWorkspace>,
     ) -> Self {
@@ -157,6 +160,7 @@ impl ProviderSessionRegistration {
             calls,
             custody,
             store,
+            credentials,
             clock,
             default_workspace: default_workspace
                 .map(|workspace| workspace.map(|workspace| workspace.0))
@@ -168,6 +172,11 @@ impl ProviderSessionRegistration {
             #[cfg(any(test, feature = "test-support"))]
             before_recovery: RegistrationPause::default(),
         }
+    }
+
+    #[must_use]
+    pub fn credentials_store(&self) -> Arc<Mutex<CredentialsStore>> {
+        Arc::clone(&self.credentials)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -262,7 +271,8 @@ impl ProviderSessionRegistration {
         let agent_program = match ProviderKind::from_canonical_endpoint_id(&provider) {
             Some(ProviderKind::ClaudeCode) => StoredHarness::Claude,
             Some(ProviderKind::Cursor) => StoredHarness::Cursor,
-            Some(ProviderKind::Antigravity) | None => {
+            Some(ProviderKind::Antigravity) => StoredHarness::Antigravity,
+            None => {
                 return Err(RegistrationFailure::UnsupportedProgram);
             }
         };
@@ -392,21 +402,50 @@ impl ProviderSessionRegistration {
         attachment: &ProviderRegistrationAttachment,
         binding: &ProviderSessionBinding,
     ) -> Result<fleet_identity_protocol::SessionSecret, RegistrationFailure> {
+        let credential = self
+            .credentials
+            .lock()
+            .await
+            .lookup_session_credential_by_central_id(&binding.central_session_id)
+            .await
+            .map_err(|_| RegistrationFailure::Authority)?
+            .ok_or(RegistrationFailure::Authority)?;
+        if !credential_matches_binding(&credential, target, attachment, binding) {
+            return Err(RegistrationFailure::Authority);
+        }
         let context = secret_context(target, attachment, &binding.central_session_id)?;
-        self.unseal_binding(&context, binding)
+        self.unseal_secret(&context, credential.sealed_secret())
             .await
             .map_err(|_| RegistrationFailure::Authority)
     }
 
-    async fn unseal_binding(
+    async fn unseal_secret(
         &self,
         context: &SessionSecretContext,
-        binding: &ProviderSessionBinding,
+        sealed_secret: &[u8],
     ) -> Result<fleet_identity_protocol::SessionSecret, SecretStoreError> {
         let sealer = SessionSecretSealer::load(&self.custody).await?;
-        let secret = sealer.open(context, binding.sealed_secret())?;
+        let secret = sealer.open(context, sealed_secret)?;
         fleet_identity_protocol::SessionSecret::try_from(secret.expose_secret().to_owned())
             .map_err(|_| SecretStoreError::InvalidCredentialEncoding)
+    }
+
+    async fn delete_credential_for(
+        &self,
+        target: &SessionRef,
+        central_session_id: Option<&CentralSessionId>,
+    ) {
+        let mut credentials = self.credentials.lock().await;
+        if let Some(central_id) = central_session_id {
+            let _deleted = credentials.delete_session_credential(central_id).await;
+        }
+        if let Ok(agent_session_id) =
+            workspace_ids::SessionId::try_from(String::from(target.session_id.clone()))
+        {
+            let _deleted = credentials
+                .delete_session_credential_by_agent_session_id(&agent_session_id)
+                .await;
+        }
     }
 
     fn now_ms(&self) -> i64 {
@@ -514,6 +553,20 @@ fn replacement_for(
     attachment.machine_id == enrollment.machine_id
         && attachment.organization_id.as_str() == enrollment.organization_id.as_str()
         && attachment.enrollment_id.as_str() != enrollment.enrollment_id.as_str()
+}
+
+fn credential_matches_binding(
+    credential: &switchboard_credentials_store::StoredSessionCredential,
+    target: &SessionRef,
+    attachment: &ProviderRegistrationAttachment,
+    binding: &ProviderSessionBinding,
+) -> bool {
+    credential.central_session_id == binding.central_session_id
+        && credential.machine_id == attachment.machine_id
+        && credential.organization_id == attachment.organization_id.as_str()
+        && credential.enrollment_id == attachment.enrollment_id.as_str()
+        && credential.workspace_id == attachment.workspace_id
+        && credential.agent_session_id.as_str() == String::from(target.session_id.clone())
 }
 
 fn secret_context(

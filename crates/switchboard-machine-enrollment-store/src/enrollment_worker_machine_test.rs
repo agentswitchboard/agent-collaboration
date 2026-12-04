@@ -5,8 +5,8 @@ use state_machine_core::{
 
 use super::*;
 
-fn close_error() -> Arc<MachineLocalStoreError> {
-    Arc::new(MachineLocalStoreError::Database(sqlx::Error::WorkerCrashed))
+fn close_error() -> Arc<CredentialsStoreError> {
+    Arc::new(CredentialsStoreError::Database(sqlx::Error::WorkerCrashed))
 }
 
 fn advance(state: &WorkerState, event: WorkerEvent) -> WorkerState {

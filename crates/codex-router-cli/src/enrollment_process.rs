@@ -5,7 +5,7 @@ use std::{ffi::OsStr, io, path::Path, sync::Arc};
 use router_clock::{RuntimeClock, SystemRuntimeClock};
 use switchboard_machine_enrollment::MachineId;
 use switchboard_machine_enrollment_store::{
-    KeychainDataKeyCustody, MachineEnrollmentStore, read_machine_enrollment_status,
+    KeychainDataKeyCustody, MachineEnrollmentStore, read_machine_enrollment_status_in_directory,
 };
 
 use crate::{
@@ -58,14 +58,14 @@ pub(crate) async fn enrollment_status_from_process(
     output: &mut (impl io::Write + Send),
 ) -> Result<(), EnrollCommandError> {
     let stored_root = ValidatedEnrollmentRoot::from_process(root)?;
-    let database = stored_root.database_path()?;
+    let _database = stored_root.database_path()?;
     match read_message_system_status(root).await {
         Ok(status) => write_router_link_status(output, status),
         Err(OperatorClientError::HostNotRunning) => writeln!(output, "Router not running"),
         Err(error) => return Err(EnrollCommandError::HostStatusRead(error)),
     }
     .map_err(|_| EnrollCommandError::Output)?;
-    let status = read_machine_enrollment_status(&database)
+    let status = read_machine_enrollment_status_in_directory(root)
         .await
         .map_err(EnrollCommandError::StatusRead)?;
     write_enrollment_status(output, &status).map_err(|_| EnrollCommandError::Output)

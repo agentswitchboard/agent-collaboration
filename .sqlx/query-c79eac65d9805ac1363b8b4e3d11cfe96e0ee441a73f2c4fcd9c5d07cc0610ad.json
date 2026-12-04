@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO session_credentials (\n                central_session_id, machine_id, organization_id, enrollment_id,\n                workspace_id, agent_program, endpoint_service_id, endpoint_id,\n                agent_session_id, secret_sealed, attachment_generation, secret_generation,\n                created_at, updated_at\n             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "c79eac65d9805ac1363b8b4e3d11cfe96e0ee441a73f2c4fcd9c5d07cc0610ad"
+}

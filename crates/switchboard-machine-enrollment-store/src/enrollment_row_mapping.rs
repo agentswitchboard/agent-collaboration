@@ -1,7 +1,7 @@
 use codex_router_secret_store::{
     enrollment_row_sealer::EnrollmentRowContext, model::SecretStoreError,
 };
-use switchboard_machine_core_store::{
+use switchboard_credentials_store::{
     EnrollmentRowCorruption, StoredEnrollmentEnd, StoredEnrollmentRow, StoredEnrollmentRowMetadata,
     StoredInvalidEnrollmentReason,
 };

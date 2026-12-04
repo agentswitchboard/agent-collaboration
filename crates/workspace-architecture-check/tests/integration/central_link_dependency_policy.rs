@@ -169,6 +169,7 @@ const REAL_TEST_DEV: &[Edge] = &[
         defaults: false,
     },
     workspace("fleet-runtime", &["test-support"]),
+    workspace("switchboard-credentials-store", &[]),
     workspace(MAC_STORE, &["test-support"]),
     workspace(LEASE, &[]),
     // The scripted loopback sign-in client, so renewal runs the real 30-second sign-in wait.

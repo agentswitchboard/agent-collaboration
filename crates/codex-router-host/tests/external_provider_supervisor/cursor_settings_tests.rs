@@ -50,7 +50,7 @@ async fn cursor_effort_setting_reports_adjusted_catalog_without_public_api_expan
                 settings: Some(collaboration_protocol::ProviderRequestedSettings {
                     mode: Some("auto".into()),
                     // This test is about effort; --fast auto leaves the fixture's fast alone.
-                    fast: Some(collaboration_protocol::FastSetting::Auto),
+                    fast: Some("auto".into()),
                     ..collaboration_protocol::ProviderRequestedSettings::default()
                 }),
                 operation_id: operation_id.clone(),
@@ -191,7 +191,7 @@ impl ReactiveCursor {
 
     async fn create(
         &self,
-        fast: Option<collaboration_protocol::FastSetting>,
+        fast: Option<String>,
     ) -> TestResult<(
         SessionRef,
         collaboration_protocol::EffectiveProviderSettings,
@@ -274,35 +274,58 @@ impl ReactiveCursor {
     }
 }
 
-/// Oracle: D1 V12, spec R7 — any fast value but off or auto is refused at the
-/// Host with "fast accepts off or auto", and nothing reaches the agent.
+/// Oracle: D113 — `fast` accepts harness-advertised text values (and `off`/`auto`),
+/// and refuses empty or unadvertised values with the harness's advertised choices before
+/// anything reaches the agent.
 #[cfg(unix)]
 #[tokio::test]
-async fn fast_values_other_than_off_or_auto_are_refused() -> TestResult {
+async fn fast_accepts_advertised_harness_text_and_refuses_unadvertised_values() -> TestResult {
+    use collaboration_protocol::FastState;
     let cursor = ReactiveCursor::start(&[]).await?;
-    let (target, _) = cursor.create(None).await?;
+    let (target, created) = cursor.create(None).await?;
+    ensure_eq!(created.fast, Some(FastState::Off));
     let before = cursor.setting_requests()?;
-    for value in ["on", "true", "fast", ""] {
+    for value in ["on", "turbo", ""] {
         let refused = cursor
             .set(&target, ProviderSettingName::Fast, value)
             .await
-            .expect_err("only off or auto");
+            .expect_err("unadvertised fast value must be refused");
         ensure_eq!(refused.kind, ProviderSettingsFailureKind::InvalidSetting);
-        ensure_eq!(refused.message, "fast accepts off or auto".to_owned());
         ensure_eq!(refused.setting, Some(ProviderSettingName::Fast));
+        if !value.is_empty() {
+            ensure_eq!(
+                refused.advertised,
+                vec!["false".to_owned(), "true".to_owned()]
+            );
+        }
     }
-    let after = cursor.setting_requests()?;
+    let after_refusals = cursor.setting_requests()?;
+    ensure_eq!(after_refusals, before);
+
+    // Advertised harness value ("true") succeeds and turns fast on.
+    let enabled = cursor
+        .set(&target, ProviderSettingName::Fast, "true")
+        .await
+        .map_err(|error| error.message)?;
+    ensure_eq!(enabled.effective_settings.fast, Some(FastState::On));
+
+    // Explicit advertised off value ("false") turns fast back off.
+    let disabled = cursor
+        .set(&target, ProviderSettingName::Fast, "false")
+        .await
+        .map_err(|error| error.message)?;
+    ensure_eq!(disabled.effective_settings.fast, Some(FastState::Off));
+
     cursor.backend.shutdown().await.map_err(str::to_owned)?;
-    ensure_eq!(after, before);
     Ok(())
 }
 
 /// Oracle: D1 V18, spec R11 — fast is carried on create, on the settings
-/// result and on show: off after the default, the agent's own on with auto.
+/// result and on show: off after the default, the agent's own on with auto or explicit `"true"`.
 #[cfg(unix)]
 #[tokio::test]
 async fn fast_is_reported_on_create_settings_and_show() -> TestResult {
-    use collaboration_protocol::{FastSetting, FastState};
+    use collaboration_protocol::FastState;
     let cursor = ReactiveCursor::start(&[]).await?;
     let (default_target, created) = cursor.create(None).await?;
     let set = cursor
@@ -310,14 +333,18 @@ async fn fast_is_reported_on_create_settings_and_show() -> TestResult {
         .await
         .map_err(|error| error.message)?;
     let shown = cursor.show_fast(&default_target).await?;
-    let (auto_target, created_auto) = cursor.create(Some(FastSetting::Auto)).await?;
+    let (auto_target, created_auto) = cursor.create(Some("auto".into())).await?;
     let shown_auto = cursor.show_fast(&auto_target).await?;
+    let (explicit_target, created_explicit) = cursor.create(Some("true".into())).await?;
+    let shown_explicit = cursor.show_fast(&explicit_target).await?;
     cursor.backend.shutdown().await.map_err(str::to_owned)?;
     ensure_eq!(created.fast, Some(FastState::Off));
     ensure_eq!(set.effective_settings.fast, Some(FastState::Off));
     ensure_eq!(shown, Some(FastState::Off));
     ensure_eq!(created_auto.fast, Some(FastState::On));
     ensure_eq!(shown_auto, Some(FastState::On));
+    ensure_eq!(created_explicit.fast, Some(FastState::On));
+    ensure_eq!(shown_explicit, Some(FastState::On));
     Ok(())
 }
 

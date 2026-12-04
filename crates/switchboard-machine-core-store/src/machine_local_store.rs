@@ -1,8 +1,7 @@
-//! machine_local.sqlite: the Router core's own Mac state (owner, 2026-11-15,
-//! record:210: "no providers database is different from our core database").
-//! It holds the machine identity, outbox and inbox. Provider
-//! operations stay in provider-operations.sqlite. Stock sqlx-sqlite with its
-//! own migrations; every write goes through one signalled transaction.
+//! machine_local.sqlite: the Router core's own Mac state for outbox, inbox,
+//! and schedule attempts. Machine identity and encrypted credentials live in
+//! `credentials.sqlite`, and provider operations stay in `provider-operations.sqlite`.
+//! Stock sqlx-sqlite with its own migrations; every write goes through one signalled transaction.
 use sqlite_storage_maintenance::{
     CommitSignal, SignaledTransaction, TransactionStart, configure_new_database_options,
     prepare_existing_database, sqlite_total_changes,
@@ -32,6 +31,8 @@ pub enum MachineLocalStoreError {
     Migration(#[from] MigrateError),
     #[error("machine-local storage maintenance failed")]
     StorageMaintenance(#[from] sqlite_storage_maintenance::SqliteStorageMaintenanceError),
+    #[error("legacy machine identity rescue into credentials.sqlite failed")]
+    LegacyCredentialMigration(#[from] switchboard_credentials_store::CredentialsStoreError),
 }
 
 pub struct MachineLocalStore {
@@ -62,6 +63,7 @@ impl MachineLocalStore {
         )?;
         let mut connection = connect_machine_database(&options, on_first_busy).await?;
         prepare_existing_database(&mut connection, path).await?;
+        switchboard_credentials_store::rescue_legacy_machine_identity_from_path(path).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
         MIGRATOR.run_direct(None, &mut *transaction, false).await?;
         transaction.commit().await?;

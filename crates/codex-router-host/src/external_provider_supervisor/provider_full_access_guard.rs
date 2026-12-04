@@ -5,8 +5,12 @@
 
 use collaboration_protocol::ProviderKind;
 
-/// Why a full-access mode is refused, as every caller is told.
+/// Why an unauthenticated start in full-access mode is refused before anything reaches the agent.
 pub(super) const FULL_ACCESS_REFUSAL: &str = "full access is refused until the Router can prove the request comes from you (session authentication, Feature 2)";
+
+/// Why a non-Owner (Parent or Delegate) mode change into full access is refused (D76).
+pub(super) const OWNER_ONLY_FULL_ACCESS_REFUSAL: &str =
+    "full access is Owner-only; Parent and Delegate sessions may only change safe settings";
 
 /// Whether `mode` is the provider's mode that switches every check off.
 /// Claude advertises bypassPermissions. Cursor's ACP modes (agent, plan, ask)

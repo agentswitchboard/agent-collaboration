@@ -69,7 +69,15 @@ impl OwnerTransition {
         value: SettingValueId,
     ) -> OwnerResult {
         self.require_live(setting.change.generation)?;
-        if setting.kind == ProviderSettingKind::Fast && value.0 == "auto" {
+        if setting.kind == ProviderSettingKind::Fast
+            && value.0 == "auto"
+            && !self
+                .next
+                .ports
+                .settings_catalogue
+                .as_deref()
+                .is_some_and(|catalog| catalog.fast_is_explicit_choice("auto"))
+        {
             self.cell_move(SessionCellEvent::KeepFastOff(false))?;
             self.release(SessionOwnerEffect::Reply(
                 SessionOwnerReply::SettingFinished {
@@ -97,8 +105,9 @@ impl OwnerTransition {
         if let Some(blocked) = blocked {
             return Err(SessionOwnerRefusal::SettingEffectInProgress(blocked).into());
         }
-        if setting.kind == ProviderSettingKind::Fast && value.0 == "off" {
-            self.cell_move(SessionCellEvent::KeepFastOff(true))?;
+        if setting.kind == ProviderSettingKind::Fast {
+            let keep_off = crate::provider_settings_catalog::is_fast_off_select_value(&value.0);
+            self.cell_move(SessionCellEvent::KeepFastOff(keep_off))?;
         }
         self.apply_setting(
             setting,

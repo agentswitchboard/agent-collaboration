@@ -479,18 +479,20 @@ fn advertised_create_and_settings_inputs_carry_fast_and_the_mode_rule() {
             "endpoint":endpoint,"workingDirectory":"/project","access":"workspace-write",
             "createdBy":human,"mode":"auto","fast":fast})
     };
-    for fast in ["off", "auto"] {
+    for fast in ["off", "auto", "on", "true", "turbo"] {
         assert!(
             validator.is_valid(&create_input(fast)),
-            "fast {fast} is accepted"
+            "harness-defined fast text {fast} is accepted by the schema"
         );
     }
-    for fast in ["on", "true", ""] {
-        assert!(
-            !validator.is_valid(&create_input(fast)),
-            "fast {fast} is refused"
-        );
-    }
+    assert!(
+        !validator.is_valid(
+            &serde_json::json!({"operationId":collaboration_protocol::OperationId::generate(),
+            "endpoint":endpoint,"workingDirectory":"/project","access":"workspace-write",
+            "createdBy":human,"mode":"auto","fast":true})
+        ),
+        "non-string fast is refused by the schema"
+    );
     for name in ["conversation_create", "conversation_create_and_prompt"] {
         let description = tool(name).description.unwrap_or_default();
         assert!(
