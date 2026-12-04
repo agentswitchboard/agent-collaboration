@@ -220,8 +220,9 @@ impl CollaborationRuntime {
         let provider_retirements = startup.retirements;
         let external_provider_supervisor = startup.supervisor;
         let provider_session_hub = startup.hub;
-        let provider_cache_warm = crate::provider_cache_warm::compose_provider_cache_warm(
-            startup.cache_warm,
+        let provider_cache_warms = crate::provider_cache_warm::compose_provider_cache_warms(
+            startup.cache_warm_endpoints,
+            message_roots.is_some(),
             external_provider_supervisor.as_ref(),
             provider_store.as_ref(),
             worker_clock.clone(),
@@ -468,29 +469,37 @@ impl CollaborationRuntime {
                 router_proxy_endpoint,
             },
         )?;
-        let (message_system, message_tools, link_tools, wake_tools, schedule_tools) =
-            start_message_services(
-                message_roots,
-                worker_clock.clone(),
-                HostMessageInventory {
-                    codex_home: inputs.codex_home.clone(),
-                    unmaterialized_threads: unmaterialized_threads.clone(),
-                    native_gate: publication.admission_gate(),
-                    service_id: service_id.clone(),
-                    machine_label: machine_identity.machine_label().clone(),
-                    provider_store: provider_store.clone(),
-                    provider_supervisor: external_provider_supervisor.clone(),
-                    schedule_executor,
-                    claude_code_sessions,
-                    antigravity_conversations_directory,
-                },
-            )
-            .await?;
+        let (
+            message_system,
+            message_tools,
+            link_tools,
+            wake_tools,
+            schedule_tools,
+            keep_warm_tools,
+        ) = start_message_services(
+            message_roots,
+            worker_clock.clone(),
+            HostMessageInventory {
+                codex_home: inputs.codex_home.clone(),
+                unmaterialized_threads: unmaterialized_threads.clone(),
+                native_gate: publication.admission_gate(),
+                service_id: service_id.clone(),
+                machine_label: machine_identity.machine_label().clone(),
+                provider_store: provider_store.clone(),
+                provider_supervisor: external_provider_supervisor.clone(),
+                provider_cache_warms: provider_cache_warms.clone(),
+                schedule_executor,
+                claude_code_sessions,
+                antigravity_conversations_directory,
+            },
+        )
+        .await?;
         let application = application
             .with_messages(message_tools)
             .with_link_tools(link_tools)
             .with_wakes(wake_tools)
-            .with_schedules(schedule_tools);
+            .with_schedules(schedule_tools)
+            .with_keep_warm(keep_warm_tools);
         let shutdown = CancellationToken::new();
         let collaboration_api =
             collaboration_api.serve(&collaboration_mcp::CollaborationApiConfig {
@@ -527,7 +536,7 @@ impl CollaborationRuntime {
             #[cfg(feature = "runtime-test-support")]
             provider_test_hub,
             external_provider_supervisor,
-            provider_cache_warm,
+            provider_cache_warms,
             provider_delivery_route,
             session_delivery_router,
             provider_retention: None,

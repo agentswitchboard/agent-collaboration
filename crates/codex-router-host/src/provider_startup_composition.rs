@@ -54,8 +54,8 @@ pub(crate) struct ProviderStartupComposition {
     pub hub: Option<Arc<ProviderSessionEventHub>>,
     pub endpoints: Vec<EndpointDescription>,
     pub retirements: Vec<(CancellationToken, EndpointDescription)>,
-    /// The started Claude endpoint and the setting its startup carried.
-    pub cache_warm: Option<(EndpointRef, crate::CacheWarmSetting)>,
+    /// Started D99-eligible endpoints (`ClaudeCode`, `Cursor`) and any local fallback setting.
+    pub cache_warm_endpoints: Vec<(ProviderKind, EndpointRef, Option<crate::CacheWarmSetting>)>,
 }
 
 #[expect(
@@ -81,7 +81,7 @@ pub(crate) async fn compose_provider_startup(
     let mut bindings = Vec::new();
     let mut endpoints = Vec::with_capacity(configured.len());
     let mut retirements = Vec::new();
-    let mut cache_warm = None;
+    let mut cache_warm_endpoints = Vec::new();
     let mut work_roots = Vec::new();
     let mut installed_hook = None;
     for provider in configured {
@@ -262,10 +262,15 @@ pub(crate) async fn compose_provider_startup(
                                 auto_realization: Some(auto_realization),
                             }],
                         };
-                        if let (ProviderKind::ClaudeCode, Some(setting)) =
-                            (binding.provider, binding.cache_warm)
-                        {
-                            cache_warm = Some((description.endpoint.clone(), setting));
+                        if matches!(
+                            binding.provider,
+                            ProviderKind::ClaudeCode | ProviderKind::Cursor
+                        ) {
+                            cache_warm_endpoints.push((
+                                binding.provider,
+                                description.endpoint.clone(),
+                                binding.cache_warm,
+                            ));
                         }
                         // Claude's sessions in auto need the work-roots hook,
                         // whatever the roots list holds: their working, scratch
@@ -330,7 +335,7 @@ pub(crate) async fn compose_provider_startup(
         hub,
         endpoints,
         retirements,
-        cache_warm,
+        cache_warm_endpoints,
     })
 }
 

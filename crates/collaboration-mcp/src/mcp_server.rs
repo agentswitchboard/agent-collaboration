@@ -43,6 +43,7 @@ mod catalog_descriptions;
 mod conversation_operation_tools;
 mod conversation_tool_requests;
 mod conversation_tool_results;
+mod coordination_keep_warm_tools;
 mod coordination_schedule_tools;
 mod interaction_tools;
 mod link_tools;
@@ -130,6 +131,7 @@ fn endpoint_tool_router(endpoint: McpEndpoint) -> ToolRouter<CollaborationMcpSer
                 + CollaborationMcpServer::notice_tool_router()
                 + CollaborationMcpServer::wake_tool_router()
                 + CollaborationMcpServer::schedule_tool_router()
+                + CollaborationMcpServer::keep_warm_tool_router()
         }
         McpEndpoint::Workspace => CollaborationMcpServer::link_tool_router(),
     }

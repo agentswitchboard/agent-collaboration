@@ -176,8 +176,8 @@ pub struct CollaborationRuntime {
     #[cfg(feature = "runtime-test-support")]
     provider_test_hub: Option<std::sync::Weak<switchboard_session_events::ProviderSessionEventHub>>,
     external_provider_supervisor: Option<std::sync::Arc<crate::ExternalProviderSupervisor>>,
-    /// Keeps Claude's prompt cache warm; stopped before the supervisor so nothing submits after.
-    provider_cache_warm: Option<std::sync::Arc<crate::provider_cache_warm::ProviderCacheWarm>>,
+    /// Keeps managed provider prompt caches warm (D99); stopped before MessageSystem and supervisor.
+    provider_cache_warms: Vec<std::sync::Arc<crate::provider_cache_warm::ProviderCacheWarm>>,
     provider_delivery_route: Option<std::sync::Arc<crate::ProviderAcpDeliveryRoute>>,
     session_delivery_router: Option<std::sync::Arc<collaboration_runtime::SessionDeliveryRouter>>,
     provider_retention: Option<tokio::task::JoinHandle<()>>,

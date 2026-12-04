@@ -4,8 +4,9 @@ use collaboration_service::collaboration_application::message_operations::{
     MessageCallerAdmission, MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission,
 };
 use collaboration_service::collaboration_application::{
-    link_tool_operations::LinkToolOperations, message_operations::MessageOperations,
-    schedule_operations::ScheduleOperations, wake_operations::WakeOperations,
+    keep_warm_operations::KeepWarmOperations, link_tool_operations::LinkToolOperations,
+    message_operations::MessageOperations, schedule_operations::ScheduleOperations,
+    wake_operations::WakeOperations,
 };
 use router_clock::RuntimeClock;
 use switchboard_coordination_ports::message_tools::{
@@ -18,6 +19,7 @@ use switchboard_message_custody::{
         RecipientSessionDirectory, RecipientSessionSources,
     },
 };
+use switchboard_message_system::keep_warm_tool_port::KeepWarmCoordinator;
 use switchboard_message_system::wake_tool_port::{LocalSessionProofProvider, WakeCoordinator};
 use switchboard_message_system::{MessageFront, MessageRoots, MessageSystem, MessageSystemEvents};
 use switchboard_message_system::{
@@ -34,6 +36,7 @@ pub(super) struct HostMessageInventory {
         Option<Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>>,
     pub(super) schedule_executor: Option<Arc<dyn ScheduleRunExecutionPort>>,
     pub(super) provider_supervisor: Option<Arc<crate::ExternalProviderSupervisor>>,
+    pub(super) provider_cache_warms: Vec<Arc<crate::provider_cache_warm::ProviderCacheWarm>>,
     pub(super) claude_code_sessions: Arc<claude_code_peer_messaging::ClaudeCodeSessionRegistry>,
     pub(super) antigravity_conversations_directory: Option<PathBuf>,
 }
@@ -60,6 +63,7 @@ pub(super) async fn start_message_services(
     LinkToolOperations,
     WakeOperations,
     ScheduleOperations,
+    KeepWarmOperations,
 )> {
     use crate::recipient_session_inventory::{
         AntigravityCliSessionInventory, ClaudeTerminalSessionInventory, CodexSessionInventory,
@@ -72,6 +76,7 @@ pub(super) async fn start_message_services(
             LinkToolOperations::default(),
             WakeOperations::default(),
             ScheduleOperations::default(),
+            KeepWarmOperations::default(),
         ));
     };
     let antigravity_directory = inventories
@@ -81,6 +86,7 @@ pub(super) async fn start_message_services(
             Ok,
         )?;
     let events = Arc::new(HostCustodyEvents);
+    let provider_store_for_warm = inventories.provider_store.clone();
     let directory = Arc::new(CombinedRecipientSessionDirectory::new(
         RecipientSessionSources {
             codex: Arc::new(CodexSessionInventory::new(
@@ -156,12 +162,31 @@ pub(super) async fn start_message_services(
         clock.clone(),
     );
     let schedule = ScheduleCoordinator::new(system.central_calls(), proof_provider, clock.clone());
+    let warm_hooks = inventories.provider_cache_warms.clone();
+    let keep_warm = KeepWarmCoordinator::new(system.central_calls(), clock.clone())
+        .with_change_hook(Arc::new(move || {
+            for warm in &warm_hooks {
+                warm.notify_policy_changed();
+            }
+        }));
+    if let Some(store) = provider_store_for_warm {
+        let resolver = Arc::new(
+            crate::provider_cache_warm::CentralKeepWarmPolicyResolver::new(
+                keep_warm.clone(),
+                store,
+            ),
+        );
+        for warm in &inventories.provider_cache_warms {
+            warm.install_policy_resolver(resolver.clone());
+        }
+    }
     Ok((
         Some(system),
         MessageOperations::new(admission.clone(), Arc::new(front.clone()), clock.clone()),
         LinkToolOperations::new(admission.clone(), Arc::new(front), clock.clone()),
         WakeOperations::new(admission.clone(), Arc::new(wake), clock.clone()),
         ScheduleOperations::new(admission, Arc::new(schedule), clock),
+        KeepWarmOperations::new(Arc::new(keep_warm)),
     ))
 }
 

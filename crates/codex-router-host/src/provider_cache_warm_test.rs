@@ -340,3 +340,235 @@ async fn shutdown_stops_every_timer_before_anything_can_submit() {
 
     assert_eq!(harness.attempts(), 0);
 }
+
+struct ScriptedPolicyResolver {
+    policy: StdMutex<Option<KeepWarmPolicyWire>>,
+    observed_harnesses: StdMutex<Vec<HarnessKind>>,
+}
+
+impl ScriptedPolicyResolver {
+    fn new(initial: Option<KeepWarmPolicyWire>) -> Arc<Self> {
+        Arc::new(Self {
+            policy: StdMutex::new(initial),
+            observed_harnesses: StdMutex::new(Vec::new()),
+        })
+    }
+
+    fn set(&self, policy: Option<KeepWarmPolicyWire>) {
+        *lock(&self.policy) = policy;
+    }
+
+    fn harnesses(&self) -> Vec<HarnessKind> {
+        lock(&self.observed_harnesses).clone()
+    }
+}
+
+impl KeepWarmPolicyResolver for ScriptedPolicyResolver {
+    fn resolve_policy<'a>(
+        &'a self,
+        _target: SessionRef,
+        harness: HarnessKind,
+    ) -> central_policy_resolver::PolicyResolveFuture<'a> {
+        lock(&self.observed_harnesses).push(harness);
+        let current = lock(&self.policy).clone();
+        Box::pin(async move { current })
+    }
+}
+
+fn managed_harness(
+    provider: ProviderKind,
+    fallback: Option<CacheWarmSetting>,
+    resolver: Arc<ScriptedPolicyResolver>,
+) -> Harness {
+    let clock = Arc::new(ManualClock::new(
+        "2026-11-15T00:00:00Z".parse().expect("start time"),
+    ));
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let submitter = Arc::new(RecordingSubmitter {
+        attempts: AtomicUsize::new(0),
+        refusals_left: AtomicUsize::new(0),
+        sent: sender,
+    });
+    let warm = ProviderCacheWarm::for_managed_provider(
+        provider,
+        fallback,
+        endpoint(),
+        clock.clone(),
+        submitter.clone(),
+    )
+    .expect("managed D99 provider gets a warm owner");
+    warm.install_policy_resolver(resolver);
+    Harness {
+        clock,
+        submitter,
+        sent: receiver,
+        warm,
+    }
+}
+
+#[tokio::test]
+async fn central_override_changes_claude_cadence() {
+    let resolver = ScriptedPolicyResolver::new(Some(KeepWarmPolicyWire::Enabled {
+        every_minutes: 15,
+        for_hours: 1,
+    }));
+    let mut harness = managed_harness(ProviderKind::ClaudeCode, None, resolver.clone());
+    harness.real_turn("session-claude", "turn-1");
+    harness.settle().await;
+
+    harness.advance(Duration::from_secs(14 * 60)).await;
+    assert!(harness.next_sent().is_none(), "14m is before 15m override");
+
+    harness.advance(Duration::from_secs(60)).await;
+    let (_, input_id) = harness
+        .next_sent()
+        .expect("15m Central override fires warm prompt");
+    harness.warm_turn("session-claude", "warm-1", &input_id);
+    harness.settle().await;
+
+    assert!(
+        resolver
+            .harnesses()
+            .iter()
+            .all(|h| *h == HarnessKind::Claude)
+    );
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn central_override_disables_claude() {
+    let resolver = ScriptedPolicyResolver::new(Some(KeepWarmPolicyWire::Disabled {}));
+    let mut harness = managed_harness(ProviderKind::ClaudeCode, Some(on(55, 8)), resolver);
+    harness.real_turn("session-claude", "turn-1");
+    harness.settle().await;
+
+    harness.advance(MINUTES_55 * 2).await;
+    assert!(harness.next_sent().is_none());
+    assert_eq!(harness.attempts(), 0);
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn central_override_enables_cursor() {
+    let resolver = ScriptedPolicyResolver::new(Some(KeepWarmPolicyWire::Enabled {
+        every_minutes: 20,
+        for_hours: 2,
+    }));
+    let mut harness = managed_harness(ProviderKind::Cursor, None, resolver.clone());
+    harness.real_turn("session-cursor", "turn-1");
+    harness.settle().await;
+
+    harness.advance(Duration::from_secs(20 * 60)).await;
+    assert!(
+        harness.next_sent().is_some(),
+        "Central override enables Cursor keep-warm"
+    );
+    assert!(
+        resolver
+            .harnesses()
+            .iter()
+            .all(|h| *h == HarnessKind::Cursor)
+    );
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn mid_idle_central_disable_suppresses_prompt_at_fire_time() {
+    let resolver = ScriptedPolicyResolver::new(Some(KeepWarmPolicyWire::Enabled {
+        every_minutes: 15,
+        for_hours: 2,
+    }));
+    let mut harness = managed_harness(ProviderKind::ClaudeCode, None, resolver.clone());
+    harness.real_turn("session-claude", "turn-1");
+    harness.settle().await;
+
+    harness.advance(Duration::from_secs(10 * 60)).await;
+    resolver.set(Some(KeepWarmPolicyWire::Disabled {}));
+    harness.advance(Duration::from_secs(5 * 60)).await;
+
+    assert!(
+        harness.next_sent().is_none(),
+        "mid-idle disable suppresses submission on re-verify"
+    );
+    assert_eq!(harness.attempts(), 0);
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn mid_idle_cadence_increase_rearms_instead_of_firing_early() {
+    let resolver = ScriptedPolicyResolver::new(Some(KeepWarmPolicyWire::Enabled {
+        every_minutes: 15,
+        for_hours: 2,
+    }));
+    let mut harness = managed_harness(ProviderKind::ClaudeCode, None, resolver.clone());
+    harness.real_turn("session-claude", "turn-1");
+    harness.settle().await;
+
+    harness.advance(Duration::from_secs(10 * 60)).await;
+    resolver.set(Some(KeepWarmPolicyWire::Enabled {
+        every_minutes: 45,
+        for_hours: 2,
+    }));
+    harness.advance(Duration::from_secs(5 * 60)).await;
+    assert!(
+        harness.next_sent().is_none(),
+        "increased cadence re-arms instead of firing at 15m"
+    );
+
+    harness.advance(Duration::from_secs(30 * 60)).await;
+    assert!(
+        harness.next_sent().is_some(),
+        "re-armed timer fires at 45m from turn end"
+    );
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn notify_policy_changed_rearms_idle_session_when_newly_enabled() {
+    let resolver = ScriptedPolicyResolver::new(Some(KeepWarmPolicyWire::Disabled {}));
+    let mut harness = managed_harness(ProviderKind::Cursor, None, resolver.clone());
+    harness.real_turn("session-cursor", "turn-1");
+    harness.settle().await;
+
+    harness.advance(Duration::from_secs(10 * 60)).await;
+    assert!(harness.next_sent().is_none());
+
+    resolver.set(Some(KeepWarmPolicyWire::Enabled {
+        every_minutes: 20,
+        for_hours: 2,
+    }));
+    harness.warm.notify_policy_changed();
+    harness.settle().await;
+
+    harness.advance(Duration::from_secs(10 * 60)).await;
+    assert!(
+        harness.next_sent().is_some(),
+        "notify_policy_changed arms already-idle session at 20m from turn end"
+    );
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn offline_resolver_falls_back_to_compiled_defaults() {
+    let claude_resolver = ScriptedPolicyResolver::new(None);
+    let mut claude = managed_harness(ProviderKind::ClaudeCode, None, claude_resolver);
+    claude.real_turn("session-claude", "turn-1");
+    claude.settle().await;
+    claude.advance(MINUTES_55).await;
+    assert!(
+        claude.next_sent().is_some(),
+        "offline Central falls back to Claude compiled 55m/8h default"
+    );
+    claude.warm.shutdown().await;
+
+    let cursor_resolver = ScriptedPolicyResolver::new(None);
+    let mut cursor = managed_harness(ProviderKind::Cursor, None, cursor_resolver);
+    cursor.real_turn("session-cursor", "turn-1");
+    cursor.settle().await;
+    cursor.advance(MINUTES_55 * 2).await;
+    assert!(
+        cursor.next_sent().is_none(),
+        "offline Central keeps Cursor disabled by default"
+    );
+    cursor.warm.shutdown().await;
+}

@@ -28,6 +28,7 @@ mod provider_source_actions;
 mod served_board_commands;
 mod served_board_write_commands;
 mod served_command_groups;
+mod served_keep_warm_commands;
 mod served_link_commands;
 mod served_message_commands;
 mod served_notice_commands;
