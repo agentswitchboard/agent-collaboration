@@ -60,7 +60,7 @@ pub(super) enum Bind<'value> {
     Null,
 }
 
-/// One `approval_requests` row.
+/// One `approval_lifecycle_requests` row.
 pub(super) struct SeededRequest {
     pub row: u16,
     pub request: u16,
@@ -263,7 +263,7 @@ impl SeededApprovalDatabase {
 
     pub async fn insert_request(&self, request: SeededRequest) {
         sqlx::query(
-            "INSERT INTO approval_requests (approval_row_id, organization_id, machine_id,
+            "INSERT INTO approval_lifecycle_requests (approval_row_id, organization_id, machine_id,
                  enrollment_id, router_run_id, request_id, contents_digest, record_state,
                  holder_session_id, deadline_ms, ended_at, delivery_state, waiting_status,
                  ending_json, erase_after_ms, created_at, updated_at)

@@ -4,6 +4,7 @@ use central_storage::SqlValue;
 use serde::Deserialize;
 use serde_json::json;
 
+use super::super::approval_rows::{APPROVAL_FIXTURE_WORKSPACE, seed_provider_provenance, text};
 use super::{
     AnswerClass, InitialApproval, NOW_SECONDS, ORGANIZATION, Person, PersonApprovalHarness,
     assert_no_proof_rows, decide, expect, id, publish_person_floor, saved, seed,
@@ -34,7 +35,7 @@ impl BaseDecisionRows {
 
     async fn restore(&self, host: &impl PersonApprovalHarness) -> ConformanceResult<()> {
         host.write(
-            "INSERT INTO approval_requests
+            "INSERT INTO approval_lifecycle_requests
              (approval_row_id,organization_id,machine_id,enrollment_id,router_run_id,request_id,contents_digest,
               record_state,request_kind,holder_session_id,offer_json,invocation_digest,waiting_status,first_saved_at,
               deadline_ms,stop_family,stop_cause,ended_at,ending_json,decided_operation_id,delivery_state,
@@ -42,6 +43,10 @@ impl BaseDecisionRows {
              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             self.approval_requests.clone(),
         ).await?;
+        let [approval_row_id, ..] = self.approval_requests.as_slice() else {
+            return Err("base fixture lacks the approval row ID".into());
+        };
+        seed_provider_provenance(host, approval_row_id.clone()).await?;
         host.write(
             "INSERT INTO approval_request_destinations
              (approval_destination_id,approval_row_id,organization_id,destination_kind,session_machine_id,
@@ -68,12 +73,18 @@ impl BaseDecisionRows {
 
     async fn assert_preserved(&self, host: &impl PersonApprovalHarness) -> ConformanceResult<()> {
         for (query, expected) in [
-            ("SELECT * FROM approval_requests", &self.approval_requests),
+            (
+                "SELECT * FROM approval_lifecycle_requests",
+                &self.approval_requests,
+            ),
             (
                 "SELECT * FROM approval_request_destinations",
                 &self.approval_request_destinations,
             ),
-            ("SELECT * FROM actor_identities", &self.actor_identities),
+            (
+                "SELECT * FROM actor_identities WHERE actor_kind='person'",
+                &self.actor_identities,
+            ),
             ("SELECT * FROM actor_persons", &self.actor_persons),
             (
                 "SELECT request_id,caller,content_digest,answer,created_at,updated_at,approval_row_id FROM runtime_request_log",
@@ -86,6 +97,22 @@ impl BaseDecisionRows {
                 "{query}"
             );
         }
+        let [row, _, machine, enrollment, _, _, _, _, _, holder, ..] =
+            self.approval_requests.as_slice()
+        else {
+            return Err("base fixture lacks the provider scope".into());
+        };
+        assert_eq!(
+            host.read(
+                "SELECT provenance.approval_row_id, provenance.workspace_id, provenance.origin_kind,
+                        provenance.machine_id, session.enrollment_id, identity.actor_id, identity.actor_kind
+                 FROM approval_requests AS provenance CROSS JOIN actor_identities AS identity
+                 LEFT JOIN actor_machine_sessions AS session ON session.central_session_id=identity.actor_id
+                 WHERE identity.actor_kind <> 'person'",
+            ).await?,
+            [vec![row.clone(), text(APPROVAL_FIXTURE_WORKSPACE), text("machine_session"),
+                machine.clone(), enrollment.clone(), holder.clone(), text("session")]],
+        );
         Ok(())
     }
 }

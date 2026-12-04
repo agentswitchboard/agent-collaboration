@@ -17,6 +17,7 @@ const ENROLLMENT: &str = "019f0000-0000-7000-8000-00000000c302";
 const ROUTER_RUN: &str = "019f0000-0000-7000-8000-00000000c303";
 const HOLDER: &str = "019f0000-0000-7000-8000-00000000c304";
 const PARENT: &str = "019f0000-0000-7000-8000-00000000c305";
+pub(super) const APPROVAL_FIXTURE_WORKSPACE: &str = "019f0000-0000-7000-8000-00000000c306";
 
 pub(super) fn id(serial: u32) -> String {
     format!("019f0000-0000-7000-8000-{serial:012x}")
@@ -214,7 +215,7 @@ pub(super) async fn seed_in_organization(
         Raise::ProviderApproval { .. } | Raise::ProviderQuestion { .. } => SqlValue::Null,
     };
     host.write(
-        "INSERT INTO approval_requests
+        "INSERT INTO approval_lifecycle_requests
          (approval_row_id,organization_id,machine_id,enrollment_id,router_run_id,request_id,contents_digest,
           record_state,request_kind,holder_session_id,offer_json,invocation_digest,waiting_status,
           first_saved_at,deadline_ms,ended_at,ending_json,delivery_state,created_at,updated_at,erase_after_ms,compact_ending_json)
@@ -226,6 +227,9 @@ pub(super) async fn seed_in_organization(
             text(stored_time(raised)), SqlValue::Integer(window.deadline().timestamp_millis().try_into()?),
             ended_at, ending, delivery, erase_after, compact],
     ).await?;
+    if raise.requesting_session().is_some() {
+        seed_provider_provenance(host, text(&row_id)).await?;
+    }
     if matches!(initial, InitialApproval::Hidden) {
         host.write(
             "INSERT INTO approval_request_destinations
@@ -244,4 +248,60 @@ pub(super) async fn seed_in_organization(
         ).await?;
     }
     Ok(request_id)
+}
+
+pub(super) async fn seed_provider_provenance(
+    host: &impl PersonApprovalHarness,
+    row_id: SqlValue,
+) -> ConformanceResult<()> {
+    let at = text(stored_time(time(-3600)?));
+    // Every fixture write expects one row. When approvals share their holder,
+    // confirm the existing binding with a guarded update to the same values.
+    host.write(
+        "INSERT INTO directory_workspaces (workspace_id, name, state, created_at, updated_at)
+         VALUES (?1, 'Person approval fixture workspace', 'active', ?2, ?2)
+         ON CONFLICT (workspace_id) DO UPDATE SET name=excluded.name
+         WHERE directory_workspaces.name=excluded.name AND directory_workspaces.state=excluded.state",
+        vec![text(APPROVAL_FIXTURE_WORKSPACE), at.clone()],
+    )
+    .await?;
+    host.write(
+        "INSERT INTO actor_identities (actor_id, actor_kind, created_at, updated_at)
+         VALUES (?1, 'session', ?2, ?2)
+         ON CONFLICT (actor_id) DO UPDATE SET actor_kind=excluded.actor_kind
+         WHERE actor_identities.actor_kind=excluded.actor_kind",
+        vec![text(HOLDER), at.clone()],
+    )
+    .await?;
+    host.write(
+        "INSERT INTO actor_machine_sessions (central_session_id, machine_id, enrollment_id,
+             agent_session_id, workspace_id, agent_program, session_kind, creator_kind,
+             secret_hash, secret_binding_state, session_state, registered_at, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?1, ?4, 'codex', 'ordinary', 'operator',
+             'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 'unconfirmed', 'active', ?5, ?5, ?5)
+         ON CONFLICT (central_session_id) DO UPDATE SET workspace_id=excluded.workspace_id
+         WHERE actor_machine_sessions.machine_id=excluded.machine_id
+           AND actor_machine_sessions.enrollment_id=excluded.enrollment_id
+           AND actor_machine_sessions.agent_session_id=excluded.agent_session_id
+           AND actor_machine_sessions.workspace_id=excluded.workspace_id",
+        vec![
+            text(HOLDER),
+            text(MACHINE),
+            text(ENROLLMENT),
+            text(APPROVAL_FIXTURE_WORKSPACE),
+            at,
+        ],
+    )
+    .await?;
+    host.write(
+        "INSERT INTO approval_requests (approval_row_id,workspace_id,origin_kind,machine_id,created_at,updated_at)
+         SELECT lifecycle.approval_row_id, holder.workspace_id, 'machine_session', holder.machine_id,
+                lifecycle.created_at, lifecycle.updated_at
+         FROM approval_lifecycle_requests AS lifecycle
+         JOIN actor_machine_sessions AS holder ON holder.central_session_id=lifecycle.holder_session_id
+             AND holder.machine_id=lifecycle.machine_id AND holder.enrollment_id=lifecycle.enrollment_id
+         WHERE lifecycle.approval_row_id=?1",
+        vec![row_id],
+    )
+    .await
 }

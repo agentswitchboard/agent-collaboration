@@ -82,7 +82,7 @@ pub async fn destination_replays_and_unpaid_ending_at_cutoff(
     );
     require_receipt(raise(&mut setup.socket, &organization, next).await?)?;
     fixture.fixture_write(Statement {
-        sql: "UPDATE approval_requests SET ending_json='corrupt expired evidence' WHERE request_id=?",
+        sql: "UPDATE approval_lifecycle_requests SET ending_json='corrupt expired evidence' WHERE request_id=?",
         args: vec![SqlValue::Text(id.to_string())],
     }).await?;
     fixture.hold_delivery_answer().await?;
@@ -105,7 +105,7 @@ pub async fn destination_replays_and_unpaid_ending_at_cutoff(
 
     fixture
         .fixture_write(Statement {
-            sql: "UPDATE approval_requests SET ending_json=?1 WHERE request_id=?2",
+            sql: "UPDATE approval_lifecycle_requests SET ending_json=?1 WHERE request_id=?2",
             args: vec![
                 SqlValue::Text(serde_json::to_string(&owed)?),
                 SqlValue::Text(id.to_string()),
@@ -114,7 +114,7 @@ pub async fn destination_replays_and_unpaid_ending_at_cutoff(
         .await?;
 
     let ledger = Statement {
-        sql: "SELECT count(*) FROM runtime_request_log WHERE approval_row_id=(SELECT approval_row_id FROM approval_requests WHERE request_id=?)",
+        sql: "SELECT count(*) FROM runtime_request_log WHERE approval_row_id=(SELECT approval_row_id FROM approval_lifecycle_requests WHERE request_id=?)",
         args: vec![SqlValue::Text(id.to_string())],
     };
     assert_eq!(
@@ -125,7 +125,7 @@ pub async fn destination_replays_and_unpaid_ending_at_cutoff(
     fixture.advance(u64::try_from(later)?).await?;
     fixture.observe_due_alarm().await?;
     let data = fixture.read(Statement {
-        sql: "SELECT (SELECT count(*) FROM approval_requests WHERE request_id=?), (SELECT count(*) FROM runtime_request_log WHERE approval_row_id IS NOT NULL), (SELECT count(*) FROM approval_request_destinations WHERE request_id=?), (SELECT count(*) FROM approval_erased_requests WHERE request_id=?)",
+        sql: "SELECT (SELECT count(*) FROM approval_lifecycle_requests WHERE request_id=?), (SELECT count(*) FROM runtime_request_log WHERE approval_row_id IS NOT NULL), (SELECT count(*) FROM approval_request_destinations WHERE request_id=?), (SELECT count(*) FROM approval_erased_requests WHERE request_id=?)",
         args: vec![SqlValue::Text(id.to_string()); 3],
     }).await?;
     let expected = [0, 0, 0, 1]

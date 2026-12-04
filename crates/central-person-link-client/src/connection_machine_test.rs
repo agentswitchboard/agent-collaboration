@@ -4,6 +4,7 @@ use approval_request_protocol::{
 };
 use central_link_protocol::{
     CentralCallReply, LinkCallRefusal,
+    owner_decision_rpc::{OwnerDecisionReply, OwnerDecisionRequest, RecordOwnerDecisionRpc},
     person_link_rpc::{
         CreateOrganizationWorkspace, CreateOrganizationWorkspaceRefusal,
         CreateOrganizationWorkspaceResult, CreateOrganizationWorkspaceRpc, MachineAllowanceState,
@@ -43,7 +44,7 @@ fn correlation(serial: u16) -> CorrelationId {
         .unwrap()
 }
 
-fn person_calls() -> [PersonCall; 9] {
+fn person_calls() -> [PersonCall; 10] {
     let request_id: ApprovalRequestId = "019f0000-0000-7000-8000-00000000c813".parse().unwrap();
     [
         PersonCall::ListWorkspaces(ListOrganizationWorkspaces {
@@ -88,6 +89,9 @@ fn person_calls() -> [PersonCall; 9] {
             state: None,
             limit: Default::default(),
             after_collaboration_id: None,
+        }),
+        PersonCall::OwnerDecision(OwnerDecisionRequest::Record {
+            entry_id: "019f0000-0000-7000-8000-00000000c81a".parse().unwrap(),
         }),
         PersonCall::SwitchboardBot(SwitchboardBotOperation::ListBots {
             workspace_id: None,
@@ -153,6 +157,12 @@ fn reply(call: &PersonCall, serial: u16, target: OrganizationId) -> Event {
         PersonCall::WorkspaceCollaboration(_) => WorkspaceCollaborationRpc::reply(Envelope {
             target,
             body: Box::new(WorkspaceCollaborationResult::Conflict {}),
+        }),
+        PersonCall::OwnerDecision(request) => RecordOwnerDecisionRpc::reply(Envelope {
+            target,
+            body: OwnerDecisionReply::Recorded {
+                entry_id: request.entry_id().clone(),
+            },
         }),
         PersonCall::SwitchboardBot(_) => SwitchboardBotRpc::reply(Envelope {
             target,
@@ -312,6 +322,7 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         machine_list,
         machine_allowance,
         workspace_collaboration,
+        owner_decision,
         switchboard_bot,
     ] = person_calls();
     let state = State::Connected(Some(CallAttempt {
@@ -327,6 +338,7 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         machine_list,
         machine_allowance,
         workspace_collaboration,
+        owner_decision,
         switchboard_bot,
     ] {
         let (next, effects) = Machine::transition(&state, reply(&call, 1, organization())).unwrap();

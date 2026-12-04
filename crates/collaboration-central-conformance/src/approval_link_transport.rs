@@ -326,7 +326,7 @@ pub async fn read_request(
 ) -> Result<Vec<SqlValue>> {
     let records = fixture
         .read(Statement {
-            sql: "SELECT record_state,delivery_state FROM approval_requests WHERE request_id=?",
+            sql: "SELECT record_state,delivery_state FROM approval_lifecycle_requests WHERE request_id=?",
             args: vec![text(request.request_id().as_str())],
         })
         .await?;
@@ -339,7 +339,7 @@ pub async fn read_request(
 pub(crate) async fn snapshot(fixture: &impl ApprovalLinkFixture) -> Result<Vec<Vec<SqlValue>>> {
     Ok(fixture
         .read(Statement {
-            sql: "SELECT * FROM approval_requests ORDER BY request_id",
+            sql: "SELECT * FROM approval_lifecycle_requests ORDER BY request_id",
             args: vec![],
         })
         .await?

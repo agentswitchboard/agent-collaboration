@@ -88,7 +88,7 @@ async fn saved_decision_missing_ending(
     assert_no_proof_rows(host).await?;
     assert_count(
         host,
-        "SELECT COUNT(*) FROM approval_requests WHERE record_state = 'waiting'",
+        "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE record_state = 'waiting'",
         1,
     )
     .await
@@ -136,7 +136,7 @@ async fn corrupted_winner(
     assert_no_proof_rows(host).await?;
     assert_count(
         host,
-        "SELECT COUNT(*) FROM approval_requests WHERE record_state = 'ended'",
+        "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE record_state = 'ended'",
         1,
     )
     .await

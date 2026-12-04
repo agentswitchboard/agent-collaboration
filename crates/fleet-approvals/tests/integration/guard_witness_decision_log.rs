@@ -18,18 +18,18 @@ use super::{
 const DECIDED_BY_ANOTHER_GIVER: &str = "
 UPDATE runtime_request_log
 SET answer = replace(answer, '019ac19f-aa00-7000-8000-00000000000b', '019ac19f-aa00-7000-8000-00000000000c');
-UPDATE approval_requests
+UPDATE approval_lifecycle_requests
 SET ending_json = replace(ending_json, '019ac19f-aa00-7000-8000-00000000000b', '019ac19f-aa00-7000-8000-00000000000c');";
 
 /// Both the retained answer and the ending chose another option than the replay asks for.
 const DECIDED_FOR_ANOTHER_ANSWER: &str = r#"
 UPDATE runtime_request_log SET answer = replace(answer, '"optionId":1', '"optionId":2');
-UPDATE approval_requests
+UPDATE approval_lifecycle_requests
 SET ending_json = replace(ending_json, '"kind":"decided","answer":1,', '"kind":"decided","answer":2,');"#;
 
 /// Only the ending names another person as the decider.
 const ENDING_BY_ANOTHER_GIVER: &str = "
-UPDATE approval_requests
+UPDATE approval_lifecycle_requests
 SET ending_json = replace(ending_json, '019ac19f-aa00-7000-8000-00000000000b', '019ac19f-aa00-7000-8000-00000000000c');";
 
 /// Person 11 decides the fixture's request with option 1 under operation 101.
@@ -69,7 +69,7 @@ async fn replay_after(
     fixture.alter_fixture(tamper).await;
     let stored = fixture
         .inspect_rows(
-            "SELECT answer FROM runtime_request_log UNION ALL SELECT ending_json FROM approval_requests",
+            "SELECT answer FROM runtime_request_log UNION ALL SELECT ending_json FROM approval_lifecycle_requests",
         )
         .await;
     (

@@ -3,7 +3,11 @@
 mod corrupt_attempt;
 #[path = "approval_dispatch_holder_offer.rs"]
 mod holder_offer;
+#[path = "approval_dispatch_snapshot.rs"]
+mod stored_snapshot;
 use std::{future::Future, num::NonZeroUsize};
+pub use stored_snapshot::approval_snapshot;
+use stored_snapshot::assert_write_order;
 
 use approval_request_protocol::{
     ApprovalDecideReply, ApprovalSessionCall, Raise, ReadApprovalForSessionReply,
@@ -190,7 +194,7 @@ async fn prepare(
                     SELECT '019f0000-0000-7000-8000-0000000058a1', 'approval_request',
                         approval_row_id, 'failing', 1, first_saved_at, 'fixture_unknown_failure',
                         first_saved_at, first_saved_at, first_saved_at, first_saved_at
-                    FROM approval_requests WHERE request_id=?1",
+                    FROM approval_lifecycle_requests WHERE request_id=?1",
                 args: vec![text(request.request_id().as_str())],
             })
             .await?;
@@ -428,59 +432,6 @@ async fn check_machine_call<Rpc: CentralLinkRpc<Target = ApprovalServiceTarget>>
     Ok(())
 }
 
-fn assert_write_order(case: ApprovalDispatchCase, writes: &ApprovalWriteTrace) {
-    let mut expected = Vec::new();
-    let timeout = [
-        "UPDATE approval_requests",
-        "DELETE FROM engine_work_attempts",
-        "INSERT INTO engine_due_entries",
-    ];
-    let first_person = [
-        "INSERT INTO actor_identities",
-        "INSERT INTO actor_persons",
-        "INSERT INTO runtime_request_log",
-        "DELETE FROM runtime_request_log",
-        "UPDATE runtime_request_log",
-    ];
-    let floor = "INSERT INTO approval_applying_time";
-    match case {
-        ApprovalDispatchCase::CorruptAttempt => expected.extend([
-            floor,
-            "INSERT INTO engine_work_attempts",
-            "UPDATE engine_due_entries",
-        ]),
-        ApprovalDispatchCase::DeadlineFloor => {
-            expected.push(floor);
-            expected.extend(timeout);
-        }
-        ApprovalDispatchCase::FirstPersonSaved | ApprovalDispatchCase::FirstPersonLate => {
-            expected.extend(timeout);
-            expected.extend(first_person);
-            expected.push(floor);
-        }
-        ApprovalDispatchCase::FirstPersonInvalid => expected.extend(first_person),
-        ApprovalDispatchCase::HolderFloor => {
-            expected.extend([floor, "INSERT INTO approval_router_runs"])
-        }
-        ApprovalDispatchCase::SessionReadFloor => {
-            expected.extend(["UPDATE approval_request_destinations", floor])
-        }
-        ApprovalDispatchCase::NoticeRecoveryFloor => {
-            expected.extend(timeout);
-            expected.push(floor);
-        }
-    }
-    assert_eq!(writes.len(), expected.len(), "{case:?} successful trace");
-    for ((ordinal, label), (index, expected)) in writes.iter().zip(expected.into_iter().enumerate())
-    {
-        assert_eq!(*ordinal, index + 1);
-        assert!(
-            label.starts_with(expected),
-            "statement {ordinal}: expected {expected}, got {label}"
-        );
-    }
-}
-
 async fn require_committed(
     host: &impl ApprovalDispatchRollbackHost,
     prepared: &Prepared,
@@ -513,7 +464,7 @@ async fn require_committed(
             assert_eq!(rows("SELECT person.person_id FROM actor_persons person
                              JOIN actor_identities identity ON identity.actor_id=person.actor_id
                              JOIN runtime_request_log log ON log.caller=identity.actor_id
-                             JOIN approval_requests request ON request.approval_row_id=log.approval_row_id
+                             JOIN approval_lifecycle_requests request ON request.approval_row_id=log.approval_row_id
                              WHERE identity.actor_kind='person'").await?,
                 [vec![text(signed::OWNER)]]);
             let status = if prepared.case == ApprovalDispatchCase::FirstPersonInvalid {
@@ -522,7 +473,7 @@ async fn require_committed(
                 "ended"
             };
             assert_eq!(
-                rows("SELECT record_state FROM approval_requests").await?,
+                rows("SELECT record_state FROM approval_lifecycle_requests").await?,
                 [vec![text(status)]]
             );
         }
@@ -538,7 +489,8 @@ async fn require_committed(
         }
         ApprovalDispatchCase::NoticeRecoveryFloor | ApprovalDispatchCase::DeadlineFloor => {
             assert_eq!(
-                rows("SELECT record_state, delivery_state FROM approval_requests").await?,
+                rows("SELECT record_state, delivery_state FROM approval_lifecycle_requests")
+                    .await?,
                 [vec![text("ended"), text("owed")]]
             );
             assert!(effective_due(host).await? > prepared.at);
@@ -581,26 +533,6 @@ async fn verify_no_write_control(
         _ => {}
     }
     Ok(())
-}
-
-pub async fn approval_snapshot(
-    read: impl AsyncFn(Statement) -> Result<ReadOutcome>,
-) -> Result<ApprovalSnapshot> {
-    let mut snapshot = Vec::new();
-    for sql in [
-        "SELECT * FROM approval_requests ORDER BY approval_row_id",
-        "SELECT * FROM approval_request_destinations ORDER BY approval_destination_id",
-        "SELECT * FROM approval_router_runs ORDER BY router_run_id",
-        "SELECT * FROM approval_applying_time ORDER BY organization_id",
-        "SELECT * FROM engine_work_attempts ORDER BY attempt_id",
-        "SELECT * FROM engine_due_entries ORDER BY due_entry_id",
-        "SELECT * FROM runtime_request_log ORDER BY request_id",
-        "SELECT * FROM actor_identities ORDER BY actor_id",
-        "SELECT * FROM actor_persons ORDER BY actor_id",
-    ] {
-        snapshot.push(read(query(sql)).await?.rows);
-    }
-    Ok(snapshot)
 }
 
 fn text(value: &str) -> SqlValue {

@@ -84,7 +84,7 @@ async fn a_first_ending_planned_from_another_waiting_status_changes_no_row() {
     // Arrange: the stored request reads as passed on; its read still reports it pending.
     let (fixture, holder, _, raise, _) = waiting_approval("Stale waiting status").await;
     fixture
-        .alter_fixture("UPDATE approval_requests SET waiting_status = 'passed_on'")
+        .alter_fixture("UPDATE approval_lifecycle_requests SET waiting_status = 'passed_on'")
         .await;
     let fault = ReadCellFault::text(DUE_SUBJECT, 0, "waiting_status", "pending");
 
@@ -139,7 +139,7 @@ async fn a_pass_on_planned_from_another_waiting_status_changes_no_row() {
         .await;
     assert!(raised.is_ok());
     fixture
-        .alter_fixture("UPDATE approval_requests SET waiting_status = 'passed_on'")
+        .alter_fixture("UPDATE approval_lifecycle_requests SET waiting_status = 'passed_on'")
         .await;
     let fault = ReadCellFault::text(DUE_SUBJECT, 0, "waiting_status", "pending");
 
@@ -177,7 +177,9 @@ async fn a_delivery_planned_from_another_delivery_state_changes_no_row() {
         .await;
     let [offer] = ending.unwrap().ending_offers.try_into().unwrap();
     fixture
-        .alter_fixture("UPDATE approval_requests SET delivery_state = 'closed_without_receipt'")
+        .alter_fixture(
+            "UPDATE approval_lifecycle_requests SET delivery_state = 'closed_without_receipt'",
+        )
         .await;
     let fault = ReadCellFault::text(DUE_SUBJECT, 0, "delivery_state", "owed");
 
@@ -241,7 +243,7 @@ async fn erasing_a_request_whose_stored_cutoff_differs_changes_no_row() {
     // Arrange: the stored cutoff is a millisecond later; the read reports the due cutoff.
     let (fixture, due) = ended_request_due().await;
     fixture
-        .alter_fixture("UPDATE approval_requests SET erase_after_ms = erase_after_ms + 1")
+        .alter_fixture("UPDATE approval_lifecycle_requests SET erase_after_ms = erase_after_ms + 1")
         .await;
     let fault = ReadCellFault {
         statement: DUE_SUBJECT,

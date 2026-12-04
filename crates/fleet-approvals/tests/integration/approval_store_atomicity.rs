@@ -30,7 +30,7 @@ async fn first_raise_forward_decide_delivery_and_run_replacement_roll_back_at_ev
         .await;
     let request = key(&holder.run, 1);
     let raise = provider(&request, &requester, "Rollback");
-    assert_rollback_each_write(&fixture, 3, async |store| {
+    assert_rollback_each_write(&fixture, 4, async |store| {
         store
             .apply_holder_command(
                 &fleet_approvals::ApprovalHolderAdmission::for_fixture_scope(&holder),
@@ -181,7 +181,7 @@ async fn retirement_at_capacity_commits_the_fence_endings_and_retention_due_work
         MAX_OUTSTANDING_PER_RUN
     );
     assert_eq!(
-        fixture.inspect_rows("SELECT CAST(COUNT(*) AS TEXT) FROM approval_requests WHERE record_state='ended' AND delivery_state='closed_without_receipt'").await,
+        fixture.inspect_rows("SELECT CAST(COUNT(*) AS TEXT) FROM approval_lifecycle_requests WHERE record_state='ended' AND delivery_state='closed_without_receipt'").await,
         ["256"],
     );
     assert!(fixture.due_rows(time(HOUR), 300).await.is_empty());
@@ -281,7 +281,7 @@ async fn the_real_engine_lookup_has_constant_sqlite_work_with_twenty_and_ten_tho
         raise_and_commit(&fixture, &holder, &due).await;
         fixture.seed_due_population(waiting).await;
         assert_eq!(
-            fixture.inspect_rows("SELECT CAST(COUNT(*) AS TEXT) FROM approval_requests WHERE record_state='waiting'").await,
+            fixture.inspect_rows("SELECT CAST(COUNT(*) AS TEXT) FROM approval_lifecycle_requests WHERE record_state='waiting'").await,
             [waiting.to_string()],
         );
         let (rows, steps) = fixture.due_rows_with_progress(time(HOUR)).await;

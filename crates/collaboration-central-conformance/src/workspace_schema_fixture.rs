@@ -244,6 +244,8 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "admin_used_requests",
     "approval_applying_time",
     "approval_erased_requests",
+    "approval_lifecycle_requests",
+    "approval_owner_decision_proposals",
     "approval_request_destinations",
     "approval_requests",
     "approval_router_runs",
@@ -388,7 +390,7 @@ pub const SWITCHBOARD_BOT_TABLE_COLUMNS: &str = "
 SELECT tables.name, group_concat(columns.name ORDER BY columns.cid)
 FROM sqlite_schema tables, pragma_table_info(tables.name) columns
 WHERE tables.type = 'table'
-  AND tables.name IN ('actor_switchboard_bots', 'switchboard_bot_approval_requests',
+  AND tables.name IN ('actor_switchboard_bots', 'approval_requests', 'switchboard_bot_approval_requests',
                       'switchboard_bot_internal_sessions')
 GROUP BY tables.name
 ORDER BY tables.name";
@@ -397,7 +399,8 @@ pub fn switchboard_bot_table_columns() -> Vec<Vec<central_storage::SqlValue>> {
     use central_storage::SqlValue::Text;
     [
         ("actor_switchboard_bots", "bot_id,workspace_id,display_name,harness_kind,bot_state,registered_by_person_id,revoked_by_person_id,revoked_at,created_at,updated_at"),
-        ("switchboard_bot_approval_requests", "approval_request_id,bot_id,bot_session_id,origin_kind,workspace_id,machine_id,summary,state,created_at,updated_at"),
+        ("approval_requests", "approval_row_id,workspace_id,origin_kind,machine_id,created_at,updated_at"),
+        ("switchboard_bot_approval_requests", "approval_request_id,bot_id,bot_session_id,summary,state"),
         ("switchboard_bot_internal_sessions", "bot_session_id,bot_id,workspace_id,session_state,started_at,ended_at,created_at,updated_at"),
     ]
     .into_iter()

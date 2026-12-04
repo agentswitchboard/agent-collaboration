@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM approval_lifecycle_requests\nWHERE organization_id = ?1 AND approval_row_id = ?2\n  AND record_state = 'ended' AND erase_after_ms = ?3\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "0eba52c2f6e75bdebe4f738e8ae730c74f7f2eead37a2fc1a327ceb7bf8f2f17"
+}

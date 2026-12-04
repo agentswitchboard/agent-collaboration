@@ -17,13 +17,6 @@ INSERT INTO login_machine_approvals (
     '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z'
 );
 
--- The workspace the fixture machine's sessions register in.
-INSERT INTO directory_workspaces (workspace_id, name, state, created_at, updated_at)
-VALUES (
-    '019ac19f-aa00-7000-8000-00000000a1f0', 'Approval fixture workspace', 'active',
-    '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z'
-);
-
 INSERT INTO login_machine_allowances (
     allowance_id, machine_id, workspace_id, state, change_request_id, change_origin,
     created_at, updated_at

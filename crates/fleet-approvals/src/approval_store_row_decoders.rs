@@ -8,6 +8,7 @@ use central_engine_model::supported_time;
 use central_storage::{ReadOutcome, SqlValue, StoreFailure};
 use fleet_identity_protocol::EnrollmentId;
 use fleet_runtime_ports::{stored_values::json, workspace_decode_error::corrupt};
+use workspace_ids::{MachineId, WorkspaceId};
 
 use crate::{
     ApprovalActor, ApprovalDestinations, ApprovalEnrollment, ApprovalRequestKey, ApprovalRun,
@@ -23,83 +24,8 @@ use crate::{
 };
 
 use super::{
-    ApprovalReadRecord, ApprovalRunRecord, ApprovalSessionDestination, StoredApprovalRow,
-    StoredDestinationRow, StoredRunRow,
+    ApprovalReadRecord, ApprovalSessionDestination, StoredApprovalRow, StoredDestinationRow,
 };
-
-pub(super) fn decode_run_row(stored: StoredRunRow) -> Result<ApprovalRunRecord, StoreFailure> {
-    let scope = decode_holder_scope(
-        stored.organization_id.stored_text()?,
-        stored.machine_id.stored_text()?,
-        stored.enrollment_id.stored_text()?,
-        stored.router_run_id.stored_text()?,
-    )?;
-    let SqlValue::Integer(order) = stored.registration_order.raw() else {
-        return Err(corrupt("approval_router_runs.registration_order"));
-    };
-    if order.get() < 1 {
-        return Err(corrupt("approval_router_runs.registration_order"));
-    }
-    let registered_at = parse_stored_time(stored.registered_at.stored_text()?, "registered_at")?;
-    let created_at = parse_stored_time(stored.created_at.stored_text()?, "created_at")?;
-    let updated_at = parse_stored_time(stored.updated_at.stored_text()?, "updated_at")?;
-    let retired_at = stored
-        .retired_at
-        .stored_optional_text()?
-        .map(|value| parse_stored_time(value, "retired_at"))
-        .transpose()?;
-    if created_at != registered_at
-        || updated_at != retired_at.unwrap_or(registered_at)
-        || retired_at.is_some_and(|time| time < registered_at)
-    {
-        return Err(corrupt("approval_router_runs.chronology"));
-    }
-    let enrollment_cleanup_at = match stored.enrollment_cleanup_ms.raw() {
-        SqlValue::Null => None,
-        SqlValue::Integer(value) => {
-            let at = CentralTime::from_timestamp_millis(value.get())
-                .filter(|at| supported_time(*at))
-                .filter(|at| retired_at.is_some_and(|retired| retired <= *at))
-                .ok_or_else(|| corrupt("approval_router_runs.enrollment_cleanup_ms"))?;
-            Some(at)
-        }
-        SqlValue::Text(_) | SqlValue::Blob(_) => {
-            return Err(corrupt("approval_router_runs.enrollment_cleanup_ms"));
-        }
-    };
-    validate_cleanup_mark(
-        stored.enrollment_cleanup_due_ms.raw(),
-        enrollment_cleanup_at,
-    )?;
-    validate_cleanup_mark(stored.marker_cleanup_due_ms.raw(), retired_at)?;
-    Ok(ApprovalRunRecord {
-        scope,
-        registration_order: order.get(),
-        retired_at,
-        enrollment_cleanup_at,
-    })
-}
-
-fn validate_cleanup_mark(
-    raw: &SqlValue,
-    occurrence: Option<CentralTime>,
-) -> Result<(), StoreFailure> {
-    match raw {
-        SqlValue::Null => Ok(()),
-        SqlValue::Integer(value)
-            if CentralTime::from_timestamp_millis(value.get()).is_some_and(|mark| {
-                supported_time(mark)
-                    && central_engine_model::on_five_minute_grid(mark)
-                    && occurrence.is_some_and(|at| at <= mark)
-            }) =>
-        {
-            Ok(())
-        }
-        SqlValue::Integer(_) | SqlValue::Text(_) | SqlValue::Blob(_) => {
-            Err(corrupt("approval_router_runs.cleanup_due_ms"))
-        }
-    }
-}
 
 pub(super) fn decode_request_scope(
     stored: &StoredApprovalRow,
@@ -136,6 +62,7 @@ pub(super) fn decode_request_row(
 
     let (state, session_destinations) = match stored.record_state.stored_text()? {
         "stopped_before_raise" => {
+            require_no_runtime_provenance(&stored)?;
             require_null(
                 &[
                     stored.request_kind.raw(),
@@ -260,6 +187,7 @@ fn decode_retained_approval(
             offer,
         },
         OfferView::UnprovenCall { offer } => {
+            require_no_runtime_provenance(stored)?;
             require_null(
                 &[stored.holder_session_id.raw()],
                 "approval_requests.holder_session_id",
@@ -324,6 +252,7 @@ fn decode_provider_holder(
     stored: &StoredApprovalRow,
     run: &ApprovalRun,
 ) -> Result<ProviderHolder, StoreFailure> {
+    validate_machine_provenance(stored, &run.enrollment.machine_id)?;
     require_null(
         &[stored.invocation_digest.raw()],
         "approval_requests.invocation_digest",
@@ -335,6 +264,45 @@ fn decode_provider_holder(
         )?,
         router_run: run.router_run.clone(),
     })
+}
+
+fn validate_machine_provenance(
+    stored: &StoredApprovalRow,
+    holder_machine_id: &MachineId,
+) -> Result<(), StoreFailure> {
+    if stored.provenance_origin_kind.stored_optional_text()? != Some("machine_session") {
+        return Err(corrupt("approval_requests.origin_kind"));
+    }
+    let machine_id: MachineId = parse_identifier(
+        stored.provenance_machine_id.stored_text()?,
+        "approval_requests.machine_id",
+    )?;
+    if &machine_id != holder_machine_id {
+        return Err(corrupt("approval_requests.machine_id"));
+    }
+    let workspace_id: WorkspaceId = parse_identifier(
+        stored.provenance_workspace_id.stored_text()?,
+        "approval_requests.workspace_id",
+    )?;
+    let holder_workspace_id: WorkspaceId = parse_identifier(
+        stored.holder_workspace_id.stored_text()?,
+        "actor_machine_sessions.workspace_id",
+    )?;
+    if workspace_id != holder_workspace_id {
+        return Err(corrupt("approval_requests.workspace_id"));
+    }
+    Ok(())
+}
+
+fn require_no_runtime_provenance(stored: &StoredApprovalRow) -> Result<(), StoreFailure> {
+    require_null(
+        &[
+            stored.provenance_origin_kind.raw(),
+            stored.provenance_machine_id.raw(),
+            stored.provenance_workspace_id.raw(),
+        ],
+        "approval_requests.session_free_provenance",
+    )
 }
 
 fn decode_route(

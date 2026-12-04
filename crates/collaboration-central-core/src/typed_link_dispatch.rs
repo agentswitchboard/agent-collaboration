@@ -313,7 +313,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         };
         if matches!(
             request,
-            Some(CentralCall::WorkspaceCollaboration(_) | CentralCall::SwitchboardBot(_))
+            Some(
+                CentralCall::WorkspaceCollaboration(_)
+                    | CentralCall::SwitchboardBot(_)
+                    | CentralCall::RecordOwnerDecision(_)
+            )
         ) {
             return Ok(TypedCentralCallDispatch::Reply(
                 DispatchedCentralCall::refused(LinkCallRefusal::NotPermitted),

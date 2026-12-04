@@ -21,7 +21,7 @@ const ENDING_JSON: &str = r#"{"kind":"timed_out"}"#;
 const ERASE_AFTER_MS: i64 = 1_797_000_000_000;
 const WRITTEN_AT: &str = "2026-11-22T00:00:00.000Z";
 
-/// One shipped write on `approval_requests` that compares the row it names before changing it.
+/// One shipped write on `approval_lifecycle_requests` that compares the row it names before changing it.
 #[derive(Clone, Copy)]
 enum RequestWrite {
     FirstEnding,

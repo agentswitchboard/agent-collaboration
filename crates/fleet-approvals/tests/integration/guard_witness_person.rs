@@ -32,20 +32,20 @@ INSERT INTO actor_persons VALUES
 const DECIDED_BY_ANOTHER_PERSON: &str = "
 UPDATE runtime_request_log
 SET answer = replace(answer, '019ac19f-aa00-7000-8000-00000000000b', '019ac19f-aa00-7000-8000-00000000000c');
-UPDATE approval_requests
+UPDATE approval_lifecycle_requests
 SET ending_json = replace(ending_json, '019ac19f-aa00-7000-8000-00000000000b', '019ac19f-aa00-7000-8000-00000000000c');";
 
 /// Rewrites only the stored ending to say another person decided; the retained answer still
 /// names the asker.
 const ENDING_BY_ANOTHER_PERSON: &str = "
-UPDATE approval_requests
+UPDATE approval_lifecycle_requests
 SET ending_json = replace(ending_json, '019ac19f-aa00-7000-8000-00000000000b', '019ac19f-aa00-7000-8000-00000000000c');";
 
 /// Rewrites the chosen option in both the retained answer and the ending, so they agree with
 /// each other but not with the asker's request.
 const DECIDED_FOR_ANOTHER_ANSWER: &str = r#"
 UPDATE runtime_request_log SET answer = replace(answer, '"optionId":1', '"optionId":2');
-UPDATE approval_requests
+UPDATE approval_lifecycle_requests
 SET ending_json = replace(ending_json, '"kind":"decided","answer":1,', '"kind":"decided","answer":2,');"#;
 
 /// Files the retained decision under another actor than the asking person's.
@@ -59,7 +59,7 @@ WHERE caller = '019ac19f-aa00-7000-8000-00000000a183';";
 
 /// Points the stored ending at another decision operation.
 const DECIDED_BY_ANOTHER_OPERATION: &str = "
-UPDATE approval_requests SET decided_operation_id = '019ac19f-aa00-7000-8000-00000000a1ff'";
+UPDATE approval_lifecycle_requests SET decided_operation_id = '019ac19f-aa00-7000-8000-00000000a1ff'";
 
 type Applied = Result<(ApprovalCommitProof, PersonApprovalStoreOutput), ApprovalApplyFailure>;
 
@@ -221,7 +221,7 @@ async fn a_retained_decision_for_another_answer_is_corrupt() {
         .inspect_rows("SELECT answer FROM runtime_request_log")
         .await;
     let ending = fixture
-        .inspect_rows("SELECT ending_json FROM approval_requests")
+        .inspect_rows("SELECT ending_json FROM approval_lifecycle_requests")
         .await;
     assert!(
         retained

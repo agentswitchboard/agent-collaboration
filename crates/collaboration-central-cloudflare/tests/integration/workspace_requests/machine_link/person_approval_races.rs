@@ -5,8 +5,9 @@ use collaboration_central_conformance::{
         Person,
         approval_socket::{PersonApprovalEndpoint, PersonApprovalSocket},
         person_approval_races::{
-            DecisionCompetitor, DecisionRaceOrder, PersonApprovalPause, PersonApprovalRaceFixture,
-            RacePauseStep, check_decision_race, check_person_session_race,
+            DecisionCompetitor, DecisionRaceOrder, OwnerDecisionRaceStep, PersonApprovalPause,
+            PersonApprovalRaceFixture, RacePauseStep, check_decision_race,
+            check_person_session_race, check_record_owner_decision,
         },
     },
 };
@@ -127,6 +128,45 @@ async fn check_person_session(order: DecisionRaceOrder) -> Result<()> {
     let result = check_person_session_race(&fixture, order).await;
     fixture.close().await?;
     result
+}
+
+#[tokio::test]
+async fn record_owner_decision_rolls_back_and_replays_through_workerd_links() -> Result<()> {
+    let fixture = Fixture::with_persistent_production_dispatcher().await?;
+    let runtime = fixture.runtime();
+    let observed = check_record_owner_decision(
+        &fixture,
+        async |workspace, statement| runtime.inspect_workspace(workspace, statement).await,
+        async |workspace, batch| runtime.workspace_batch(workspace, batch).await,
+        async |entry| {
+            let request: workspace_ids::RequestId = entry.as_str().parse()?;
+            if !runtime.control::<bool>("lose-reply", &request).await? {
+                return Err("Workerd refused the lost-reply control".into());
+            }
+            Ok(())
+        },
+        async |workspace, step| {
+            let pause = || serde_json::json!({"workspace":workspace,"point":"afterReads"});
+            let (control, input) = match step {
+                OwnerDecisionRaceStep::ArmAfterReads => ("hold", pause()),
+                OwnerDecisionRaceStep::UntilHeld => ("until-held", pause()),
+                OwnerDecisionRaceStep::UntilBothWaiting => (
+                    "until-waiting",
+                    serde_json::json!({"workspace":workspace,"count":2}),
+                ),
+                OwnerDecisionRaceStep::Release => ("release", pause()),
+            };
+            if !runtime.control::<bool>(control, &input).await? {
+                return Err(
+                    format!("Workerd refused {control} for the owner-decision race").into(),
+                );
+            }
+            Ok(())
+        },
+    )
+    .await;
+    fixture.close().await?;
+    observed
 }
 
 #[tokio::test]

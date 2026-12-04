@@ -3,6 +3,7 @@ use std::future::Future;
 
 use central_storage::StoreFailure;
 use fleet_lent_transaction::OrganizationTransaction;
+use workspace_ids::WorkspaceId;
 
 use crate::{ApprovalRouting, ApprovalSession};
 
@@ -30,4 +31,11 @@ pub trait ApprovalSessionFacts<Transaction: OrganizationTransaction + Send>: Syn
         transaction: &mut Transaction,
         session: &ApprovalSession,
     ) -> impl Future<Output = Result<bool, StoreFailure>> + Send;
+
+    /// Resolve the workspace of the exact live, admitted Session inside the applying loan.
+    fn live_session_workspace(
+        &self,
+        transaction: &mut Transaction,
+        session: &ApprovalSession,
+    ) -> impl Future<Output = Result<Option<WorkspaceId>, StoreFailure>> + Send;
 }

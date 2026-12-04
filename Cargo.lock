@@ -1252,6 +1252,7 @@ dependencies = [
  "base64 0.22.1",
  "central-link-protocol",
  "central-person-link-client",
+ "central-storage",
  "chrono",
  "clap",
  "codex-native-integration",

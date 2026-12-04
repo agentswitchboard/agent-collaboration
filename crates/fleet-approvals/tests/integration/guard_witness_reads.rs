@@ -103,7 +103,7 @@ async fn a_lookup_whose_row_reports_another_scope_is_corrupt() {
 /// than any run can reach through the store.
 const OVERFULL_RUN: &str = "
 WITH RECURSIVE copies(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM copies WHERE n < 256)
-INSERT INTO approval_requests (
+INSERT INTO approval_lifecycle_requests (
     approval_row_id, organization_id, machine_id, enrollment_id, router_run_id,
     request_id, contents_digest, record_state, request_kind, holder_session_id,
     offer_json, waiting_status, first_saved_at, deadline_ms, created_at, updated_at
@@ -113,7 +113,14 @@ SELECT
     router_run_id, printf('019d1000-0000-7000-8000-%012d', n), contents_digest, record_state,
     request_kind, holder_session_id, offer_json, waiting_status, first_saved_at, deadline_ms,
     created_at, updated_at
-FROM copies CROSS JOIN (SELECT * FROM approval_requests WHERE record_state = 'waiting') AS source";
+FROM copies CROSS JOIN (SELECT * FROM approval_lifecycle_requests WHERE record_state = 'waiting') AS source;
+INSERT INTO approval_requests (approval_row_id,workspace_id,origin_kind,machine_id,created_at,updated_at)
+SELECT request.approval_row_id, holder.workspace_id, 'machine_session', request.machine_id,
+       request.created_at, request.updated_at
+FROM approval_lifecycle_requests AS request
+JOIN actor_machine_sessions AS holder ON holder.central_session_id=request.holder_session_id
+    AND holder.machine_id=request.machine_id AND holder.enrollment_id=request.enrollment_id
+WHERE request.approval_row_id LIKE '019b1000-0000-7000-8000-%'";
 
 #[tokio::test]
 async fn more_outstanding_requests_than_a_run_can_hold_are_corrupt() {

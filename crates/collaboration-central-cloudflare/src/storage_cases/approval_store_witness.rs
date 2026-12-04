@@ -39,6 +39,8 @@ const SNAPSHOT: &str =
     include_str!("../../../fleet-approvals/tests/fixtures/approval_store_snapshot.sql");
 const NOISE_REQUESTS: &str =
     include_str!("../../../fleet-approvals/tests/fixtures/approval_noise_requests.sql");
+const NOISE_PROVENANCE: &str =
+    include_str!("../../../fleet-approvals/tests/fixtures/approval_noise_provenance.sql");
 const NOISE_DUE_ENTRIES: &str =
     include_str!("../../../fleet-approvals/tests/fixtures/approval_noise_due_entries.sql");
 const INDEXED_DUE_QUERY: &str =
@@ -390,6 +392,7 @@ async fn apply_fixture_sql(
             parent,
             live,
         } => {
+            transaction.seed_session_workspace(&session).await?;
             sqlx::query("INSERT INTO fixture_sessions VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
                 ON CONFLICT (organization_id,machine_id,enrollment_id,session_id)
                 DO UPDATE SET live=excluded.live, parent_machine=excluded.parent_machine,
@@ -414,33 +417,33 @@ async fn apply_fixture_sql(
         ApprovalWitnessCommand::Corrupt { request_id, field } => {
             let sql = match field {
                 StoredCorruption::RequestKind => {
-                    "UPDATE approval_requests SET request_kind='future_kind' WHERE request_id=?1"
+                    "UPDATE approval_lifecycle_requests SET request_kind='future_kind' WHERE request_id=?1"
                 }
                 StoredCorruption::RecordState => {
-                    "UPDATE approval_requests SET record_state='future_state' WHERE request_id=?1"
+                    "UPDATE approval_lifecycle_requests SET record_state='future_state' WHERE request_id=?1"
                 }
                 StoredCorruption::Ending => {
-                    "UPDATE approval_requests SET ending_json=json_set(ending_json,'$.ending.kind','future_ending') WHERE request_id=?1"
+                    "UPDATE approval_lifecycle_requests SET ending_json=json_set(ending_json,'$.ending.kind','future_ending') WHERE request_id=?1"
                 }
                 StoredCorruption::DeliveryState => {
-                    "UPDATE approval_requests SET delivery_state='future_report' WHERE request_id=?1"
+                    "UPDATE approval_lifecycle_requests SET delivery_state='future_report' WHERE request_id=?1"
                 }
                 StoredCorruption::RequestKindMismatch => {
-                    "UPDATE approval_requests SET request_kind='provider_question' WHERE request_id=?1"
+                    "UPDATE approval_lifecycle_requests SET request_kind='provider_question' WHERE request_id=?1"
                 }
                 StoredCorruption::EndingBinding => {
                     // Both decision families project to the same compact ending.
-                    "UPDATE approval_requests SET ending_json=json_set(ending_json,'$.ending',
+                    "UPDATE approval_lifecycle_requests SET ending_json=json_set(ending_json,'$.ending',
                        json_object('kind','unprovenCall','ending',
                          json_object('kind','decided','decision','allow',
                                    'personId',json_extract(ending_json,'$.ending.ending.by.personId'))))
                      WHERE request_id=?1"
                 }
                 StoredCorruption::ProviderMarkerWithCallCause => {
-                    "UPDATE approval_requests SET stop_cause='call_withdrawn' WHERE request_id=?1 AND stop_family='provider'"
+                    "UPDATE approval_lifecycle_requests SET stop_cause='call_withdrawn' WHERE request_id=?1 AND stop_family='provider'"
                 }
                 StoredCorruption::CallMarkerWithProviderCause => {
-                    "UPDATE approval_requests SET stop_cause='ask_replaced' WHERE request_id=?1 AND stop_family='unproven_call'"
+                    "UPDATE approval_lifecycle_requests SET stop_cause='ask_replaced' WHERE request_id=?1 AND stop_family='unproven_call'"
                 }
             };
             sqlx::query(sql)
@@ -454,11 +457,14 @@ async fn apply_fixture_sql(
                 .bind(i64::from(waiting))
                 .execute(&transaction.transaction)
                 .await?;
+            sqlx::query(NOISE_PROVENANCE)
+                .execute(&transaction.transaction)
+                .await?;
             sqlx::query(NOISE_DUE_ENTRIES)
                 .execute(&transaction.transaction)
                 .await?;
             let rows: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM approval_requests WHERE record_state = 'waiting'",
+                "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE record_state = 'waiting'",
             )
             .fetch_one(&transaction.transaction)
             .await?;

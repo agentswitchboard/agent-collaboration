@@ -141,7 +141,7 @@ pub(super) async fn queued_decide_and_pass(
     assert!(saw_decision && saw_pass && saw_ending);
     let stored = fixture
         .read(Statement {
-            sql: "SELECT decided_operation_id FROM approval_requests WHERE request_id=?",
+            sql: "SELECT decided_operation_id FROM approval_lifecycle_requests WHERE request_id=?",
             args: vec![SqlValue::Text(id.as_str().to_owned())],
         })
         .await?;
@@ -444,7 +444,7 @@ pub async fn decide_against<F: std::future::Future<Output = Result<()>>>(
         receive_only_ending(fixture, &holder, &mut holder_socket, &request, &winner).await?;
     }
     let stored = fixture.read(Statement {
-        sql: "SELECT record_state,ending_json,decided_operation_id,deadline_ms,delivery_state FROM approval_requests WHERE request_id=?",
+        sql: "SELECT record_state,ending_json,decided_operation_id,deadline_ms,delivery_state FROM approval_lifecycle_requests WHERE request_id=?",
         args: vec![text(id.as_str())],
     }).await?;
     let [row] = stored.rows.as_slice() else {

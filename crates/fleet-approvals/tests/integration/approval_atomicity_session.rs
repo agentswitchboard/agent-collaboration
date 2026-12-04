@@ -115,7 +115,7 @@ async fn a_session_decision_rolls_back_its_ending_and_retained_result() {
     assert_eq!(
         fixture.store.inspect_rows(
             "SELECT request.request_id FROM runtime_request_log AS retained
-             JOIN approval_requests AS request ON request.approval_row_id = retained.approval_row_id",
+             JOIN approval_lifecycle_requests AS request ON request.approval_row_id = retained.approval_row_id",
         ).await,
         [request.as_str()],
     );
@@ -328,7 +328,9 @@ async fn notice_recovery_rolls_back_a_timeout_without_delivering_the_old_notice(
     assert_eq!(
         fixture
             .store
-            .inspect_rows("SELECT request_id FROM approval_requests WHERE delivery_state = 'owed'")
+            .inspect_rows(
+                "SELECT request_id FROM approval_lifecycle_requests WHERE delivery_state = 'owed'"
+            )
             .await,
         [request.as_str()],
     );

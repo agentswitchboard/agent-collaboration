@@ -17,7 +17,7 @@ use super::{
 
 /// An owner insert that changes no row, leaving `changes()` at zero for the publication.
 const INSERT_THAT_CHANGED_NOTHING: Statement = Statement {
-    sql: "UPDATE approval_requests SET updated_at = updated_at WHERE 0",
+    sql: "UPDATE approval_lifecycle_requests SET updated_at = updated_at WHERE 0",
     args: Vec::new(),
 };
 

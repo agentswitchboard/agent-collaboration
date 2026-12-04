@@ -210,7 +210,7 @@ async fn raised_row_id(refused_first: bool) -> Vec<String> {
         RaiseReply::Receipt { .. }
     ));
     fixture
-        .inspect_rows("SELECT approval_row_id FROM approval_requests")
+        .inspect_rows("SELECT approval_row_id FROM approval_lifecycle_requests")
         .await
 }
 

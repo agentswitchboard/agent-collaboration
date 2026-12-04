@@ -338,7 +338,7 @@ async fn first_read(
     approval: &ApprovalRequestId,
 ) -> Result<Vec<Vec<SqlValue>>> {
     Ok(fixture.read(Statement {
-        sql: "SELECT d.first_read_at FROM approval_request_destinations d JOIN approval_requests r ON r.approval_row_id=d.approval_row_id WHERE r.request_id=? AND d.session_id=?",
+        sql: "SELECT d.first_read_at FROM approval_request_destinations d JOIN approval_lifecycle_requests r ON r.approval_row_id=d.approval_row_id WHERE r.request_id=? AND d.session_id=?",
         args: vec![text(approval.as_str()), text(parent.as_str())],
     }).await?.rows)
 }

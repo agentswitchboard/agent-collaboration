@@ -244,6 +244,41 @@ async fn cli_work_trail_add_sends_the_category_tags_supersede_and_deliverable() 
 }
 
 #[tokio::test]
+async fn cli_proposes_an_owner_decision_without_asking_for_a_direct_write() {
+    use collaboration_client::switchboard_workspace_ports::work_trail_write_tools::OwnerDecisionDraft;
+    assert_command_contract(
+        &[
+            "work-trail",
+            "propose-owner-decision",
+            "--workspace-id",
+            WORKSPACE,
+            AREA,
+            "--body",
+            "Publish the scoped decision",
+            "--tag",
+            "decision",
+            "--supersedes",
+            ITEM,
+            "--request-id",
+            REQUEST,
+        ],
+        &json!({"kind":"done","answer":{"kind":"ownerDecisionProposed","entryId":ITEM}}),
+        &format!("Proposed owner decision {ITEM}. A signed-in person can review and record it."),
+        write(WorkspaceOperation::ProposeOwnerDecision {
+            draft: OwnerDecisionDraft {
+                project_id: AREA.parse().unwrap(),
+                body: "Publish the scoped decision".to_owned().try_into().unwrap(),
+                tags: vec!["decision".to_owned().try_into().unwrap()],
+                supersedes: Some(ITEM.parse().unwrap()),
+                deliverable_id: None,
+            },
+        }),
+        &[("--acting-for", RemovedField::ActingFor)],
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn cli_inbox_fetch_and_acknowledge_send_the_workspace_inbox_read_and_mark() {
     use collaboration_client::switchboard_workspace_ports::inbox_tools::{
         ChangePosition, PageLimit, ReadScope,

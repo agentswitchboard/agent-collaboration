@@ -98,7 +98,7 @@ async fn typed_refusal_keeps_the_waiting_request_and_operation_log_unchanged() {
     )
     .await;
     let operation_id = operation(&fixture);
-    let statement = "SELECT record_state, ended_at, ending_json, delivery_state FROM approval_requests WHERE request_id = ?1";
+    let statement = "SELECT record_state, ended_at, ending_json, delivery_state FROM approval_lifecycle_requests WHERE request_id = ?1";
     let args = vec![SqlValue::Text(request.request_id().to_string())];
     let before = fixture.rows(statement, args.clone()).await;
     assert_eq!(
@@ -179,7 +179,7 @@ async fn expiry_before_apply_reconnects_before_the_first_commit() {
         assert_eq!(
             fixture
                 .rows(
-                    "SELECT record_state FROM approval_requests WHERE request_id = ?1",
+                    "SELECT record_state FROM approval_lifecycle_requests WHERE request_id = ?1",
                     vec![SqlValue::Text(request.request_id().to_string())]
                 )
                 .await,
@@ -303,7 +303,7 @@ async fn a_real_request_in_another_organization_is_not_visible() {
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT record_state FROM approval_requests WHERE request_id = ?1",
+            sql: "SELECT record_state FROM approval_lifecycle_requests WHERE request_id = ?1",
             args: vec![key],
         })
         .await

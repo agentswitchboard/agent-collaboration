@@ -1,4 +1,4 @@
-UPDATE approval_requests
+UPDATE approval_lifecycle_requests
 SET record_state = 'ended', ended_at = ?1, erase_after_ms = ?2,
     ending_json = ?3, compact_ending_json = ?4, decided_operation_id = ?5, delivery_state = ?6,
     updated_at = MAX(updated_at, ?1)

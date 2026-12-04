@@ -49,7 +49,8 @@ use switchboard_workspace_ports::work_item_write_tools::{
     IssueSetStatusArguments, IssueUpdateArguments,
 };
 use switchboard_workspace_ports::work_trail_write_tools::{
-    WORK_TRAIL_ADD_DESCRIPTION, WorkTrailAddArguments,
+    PROPOSE_OWNER_DECISION_DESCRIPTION, ProposeOwnerDecisionArguments, WORK_TRAIL_ADD_DESCRIPTION,
+    WorkTrailAddArguments,
 };
 use switchboard_workspace_ports::workspace_list_tools::{
     AREA_LIST_DESCRIPTION, AreaListArguments, POST_LIST_DESCRIPTION, POST_SEARCH_DESCRIPTION,
@@ -199,6 +200,15 @@ impl CollaborationMcpServer {
     ) -> CallToolResult {
         let tools = self.application.link_tools();
         answer(input, |input| tools.add_work_trail_entry(input)).await
+    }
+
+    #[tool(name = "work_trail_propose_owner_decision", description = PROPOSE_OWNER_DECISION_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]
+    async fn work_trail_propose_owner_decision(
+        &self,
+        Parameters(input): Parameters<DecodedLinkInput<ProposeOwnerDecisionArguments>>,
+    ) -> CallToolResult {
+        let tools = self.application.link_tools();
+        answer(input, |input| tools.propose_owner_decision(input)).await
     }
 
     #[tool(name = "inbox_fetch", description = INBOX_FETCH_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<LinkToolOutput>>())]

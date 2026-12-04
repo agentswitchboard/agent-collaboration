@@ -86,6 +86,46 @@ fn approval_decide_accepts_exactly_one_typed_answer() {
 }
 
 #[test]
+fn owner_decision_cli_binds_read_and_record_to_the_proposal_key() {
+    let entry_id: WorkLogEntryId = REQUEST_ID.parse().unwrap();
+    for (verb, request) in [
+        (
+            "read-owner-decision",
+            OwnerDecisionRequest::Read {
+                entry_id: entry_id.clone(),
+            },
+        ),
+        (
+            "record-owner-decision",
+            OwnerDecisionRequest::Record { entry_id },
+        ),
+    ] {
+        assert_eq!(
+            parse(&[
+                "approvals",
+                verb,
+                "--target",
+                "fleet.json",
+                REQUEST_ID,
+                "--json"
+            ])
+            .unwrap(),
+            CentralCommand::Approvals(ApprovalCommand::OwnerDecision {
+                output: ApprovalOutput {
+                    fleet: FleetTargetArguments {
+                        target: Some("fleet.json".into()),
+                        router_root: None
+                    },
+                    json: true,
+                },
+                request,
+            }),
+        );
+        assert!(parse(&["approvals", verb, "not-an-entry-id"]).is_err());
+    }
+}
+
+#[test]
 fn workspace_create_parses_target_name_optional_description_and_json_while_keeping_workspaces() {
     let fleet = || FleetTargetArguments {
         target: Some("fleet.json".into()),

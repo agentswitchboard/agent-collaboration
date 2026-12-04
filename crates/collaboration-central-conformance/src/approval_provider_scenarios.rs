@@ -2,8 +2,9 @@
 use crate::{
     ConformanceResult as Result,
     approval_link_scenarios::{
-        ApprovalLinkFixture, answer_ending, heartbeat, next_ending, observe_received, raise,
-        read_request, register_run, renew, require_owed, require_receipt, stop, stop_request,
+        ApprovalLinkFixture, answer_ending, central_call, heartbeat, next_ending, observe_received,
+        raise, read_request, register_run, renew, require_owed, require_receipt, stop,
+        stop_request,
     },
     session_link_scenarios::{SESSION_WORKSPACE, answer, call, end},
 };
@@ -14,8 +15,8 @@ use approval_request_protocol::{
     StopReceiptEnding, StopReply, Title,
 };
 use central_link_protocol::{
-    TypedCallResult,
-    approval_rpc::ApprovalHolderTarget,
+    LinkCallRefusal, TypedCallResult,
+    approval_rpc::{ApprovalHolderTarget, RaiseApprovalRpc},
     session_lifecycle_rpc::{EndFleetSessionRpc, RegisterFleetSessionRpc},
 };
 use central_storage::{SqlValue, Statement};
@@ -65,6 +66,7 @@ pub async fn provider_session_end_and_refusals(fixture: &impl ApprovalLinkFixtur
             read_request(fixture, request).await?,
             [text("waiting"), SqlValue::Null]
         );
+        assert_provider_provenance(fixture, &target, request).await?;
     }
 
     for request in &stopped {
@@ -86,7 +88,7 @@ pub async fn provider_session_end_and_refusals(fixture: &impl ApprovalLinkFixtur
 
     for request in [&question, &waiting] {
         let routes = fixture.read(Statement {
-            sql: "SELECT d.destination_kind,d.session_machine_id,d.session_enrollment_id,d.session_id FROM approval_request_destinations d JOIN approval_requests r ON r.approval_row_id=d.approval_row_id WHERE r.request_id=? ORDER BY d.destination_kind",
+            sql: "SELECT d.destination_kind,d.session_machine_id,d.session_enrollment_id,d.session_id FROM approval_request_destinations d JOIN approval_lifecycle_requests r ON r.approval_row_id=d.approval_row_id WHERE r.request_id=? ORDER BY d.destination_kind",
             args: vec![text(request.request_id().as_str())],
         }).await?;
         assert_eq!(
@@ -138,11 +140,103 @@ pub async fn provider_session_end_and_refusals(fixture: &impl ApprovalLinkFixtur
     );
     let row = fixture
         .read(Statement {
-            sql: "SELECT request_id FROM approval_requests WHERE request_id=?",
+            sql: "SELECT request_id FROM approval_lifecycle_requests WHERE request_id=?",
             args: vec![text(after_end.request_id().as_str())],
         })
         .await?;
     assert!(row.rows.is_empty());
+
+    check_corrupt_provider_provenance(fixture, &target, &mut socket, &stopped[0]).await?;
+    Ok(())
+}
+
+async fn check_corrupt_provider_provenance(
+    fixture: &impl ApprovalLinkFixture,
+    target: &ApprovalHolderTarget,
+    socket: &mut WebSocket,
+    request: &Raise,
+) -> Result<()> {
+    // A valid directory ID from another workspace is still corrupt provenance.
+    const WRONG_WORKSPACE: &str = "019f0000-0000-7000-8000-00000000c5f1";
+    fixture
+        .fixture_write(Statement {
+            sql: "INSERT INTO directory_workspaces (workspace_id,name,state,created_at,updated_at) VALUES (?1,'Wrong provenance workspace','active',?2,?2)",
+            args: vec![text(WRONG_WORKSPACE), text("2030-03-17T17:46:40.000Z")],
+        })
+        .await?;
+    let request_id = text(request.request_id().as_str());
+    for (workspace, origin, machine) in [
+        (
+            WRONG_WORKSPACE,
+            "machine_session",
+            text(target.machine_id.as_str()),
+        ),
+        (
+            SESSION_WORKSPACE,
+            "switchboard_bot",
+            text(target.machine_id.as_str()),
+        ),
+        (SESSION_WORKSPACE, "machine_session", SqlValue::Null),
+        (
+            SESSION_WORKSPACE,
+            "machine_session",
+            text("invalid-machine-id"),
+        ),
+    ] {
+        fixture
+            .fixture_write(Statement {
+                sql: "UPDATE approval_requests SET workspace_id=?1, origin_kind=?2, machine_id=?3 WHERE approval_row_id=(SELECT approval_row_id FROM approval_lifecycle_requests WHERE request_id=?4)",
+                args: vec![text(workspace), text(origin), machine, request_id.clone()],
+            })
+            .await?;
+        assert_corrupt_provider_replay(fixture, target, socket, request).await?;
+    }
+    fixture.fixture_write(Statement {
+        sql: "DELETE FROM approval_requests WHERE approval_row_id=(SELECT approval_row_id FROM approval_lifecycle_requests WHERE request_id=?1)",
+        args: vec![request_id],
+    }).await?;
+    assert_corrupt_provider_replay(fixture, target, socket, request).await?;
+    Ok(())
+}
+
+async fn assert_corrupt_provider_replay(
+    fixture: &impl ApprovalLinkFixture,
+    target: &ApprovalHolderTarget,
+    socket: &mut WebSocket,
+    request: &Raise,
+) -> Result<()> {
+    assert_eq!(
+        central_call::<RaiseApprovalRpc>(socket, &target.organization_id, request.clone()).await?,
+        TypedCallResult::Refused {
+            reason: LinkCallRefusal::CentralFault
+        }
+    );
+    assert_eq!(
+        read_request(fixture, request).await?,
+        [text("ended"), text("closed_without_receipt")]
+    );
+    Ok(())
+}
+
+async fn assert_provider_provenance(
+    fixture: &impl ApprovalLinkFixture,
+    target: &ApprovalHolderTarget,
+    request: &Raise,
+) -> Result<()> {
+    let provenance = fixture
+        .read(Statement {
+            sql: "SELECT provenance.workspace_id, provenance.origin_kind, provenance.machine_id FROM approval_requests provenance JOIN approval_lifecycle_requests lifecycle USING (approval_row_id) WHERE lifecycle.request_id=?1",
+            args: vec![text(request.request_id().as_str())],
+        })
+        .await?;
+    assert_eq!(
+        provenance.rows,
+        [vec![
+            text(SESSION_WORKSPACE),
+            text("machine_session"),
+            text(target.machine_id.as_str())
+        ]]
+    );
     Ok(())
 }
 

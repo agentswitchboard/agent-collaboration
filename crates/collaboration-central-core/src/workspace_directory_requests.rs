@@ -2,7 +2,7 @@
 //! create, rename, archive, show and list. The directory is central's own
 //! `workspaces` table, not a workspace store.
 use crate::WorkspaceRuntime;
-use crate::workspace_request_gate::{reply, store_result};
+use crate::workspace_request_reply::{reply, store_result};
 use crate::{ApplyingRequestFailure, WorkspaceCaller, applying_request_failure::applying_refusal};
 use central_storage::{AlarmUpdate, StatementBatch, StoreFailure};
 use fleet_contracts::WorkspaceDirectory;

@@ -1,7 +1,7 @@
 use central_person_link_client::{
     approvals::{
-        Answer, ApprovalListFilter, ApprovalRequestId, OfferedOptionId, RequestId,
-        SessionCallDecision,
+        Answer, ApprovalListFilter, ApprovalRequestId, OfferedOptionId, OwnerDecisionRequest,
+        RequestId, SessionCallDecision, WorkLogEntryId,
     },
     machines::{MachineAllowanceState, MachineId, OrganizationMachineStateFilter, WorkspaceId},
     workspaces::{WorkspaceCreateDescription, WorkspaceCreateName},
@@ -298,12 +298,18 @@ pub(crate) enum ApprovalCommand {
         request_id: ApprovalRequestId,
     },
     Decide(ApprovalDecisionArguments),
+    OwnerDecision {
+        output: ApprovalOutput,
+        request: OwnerDecisionRequest,
+    },
 }
 
 impl ApprovalCommand {
     pub(super) fn fleet(&self) -> &FleetTargetArguments {
         let output = match self {
-            Self::List { output, .. } | Self::Read { output, .. } => output,
+            Self::List { output, .. }
+            | Self::Read { output, .. }
+            | Self::OwnerDecision { output, .. } => output,
             Self::Decide(arguments) => &arguments.output,
         };
         &output.fleet
@@ -366,6 +372,18 @@ enum ApprovalAction {
         output: ApprovalOutput,
         request_id: ApprovalRequestId,
     },
+    /// Read a Session's proposed owner decision.
+    ReadOwnerDecision {
+        #[command(flatten)]
+        output: ApprovalOutput,
+        entry_id: WorkLogEntryId,
+    },
+    /// Approve the immutable proposal and record its owner decision.
+    RecordOwnerDecision {
+        #[command(flatten)]
+        output: ApprovalOutput,
+        entry_id: WorkLogEntryId,
+    },
     /// Answer a provider approval or an unproven call.
     Decide {
         #[command(flatten)]
@@ -391,6 +409,14 @@ impl ApprovalAction {
                 },
             },
             Self::Read { output, request_id } => ApprovalCommand::Read { output, request_id },
+            Self::ReadOwnerDecision { output, entry_id } => ApprovalCommand::OwnerDecision {
+                output,
+                request: OwnerDecisionRequest::Read { entry_id },
+            },
+            Self::RecordOwnerDecision { output, entry_id } => ApprovalCommand::OwnerDecision {
+                output,
+                request: OwnerDecisionRequest::Record { entry_id },
+            },
             Self::Decide {
                 output,
                 request_id,

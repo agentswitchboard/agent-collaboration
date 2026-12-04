@@ -525,7 +525,7 @@ async fn observe_ended_parent_timeout(
     );
 
     let destinations = fixture.read(Statement {
-        sql: "SELECT d.session_id FROM approval_request_destinations d JOIN approval_requests r ON r.approval_row_id=d.approval_row_id WHERE r.request_id=? ORDER BY d.position",
+        sql: "SELECT d.session_id FROM approval_request_destinations d JOIN approval_lifecycle_requests r ON r.approval_row_id=d.approval_row_id WHERE r.request_id=? ORDER BY d.position",
         args: vec![SqlValue::Text(id.as_str().to_owned())],
     }).await?;
     assert_eq!(

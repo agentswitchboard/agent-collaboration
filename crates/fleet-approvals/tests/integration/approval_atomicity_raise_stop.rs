@@ -30,7 +30,7 @@ async fn people_raise_rolls_back_the_request_destination_and_deadline() {
     let raise = provider(&key(&holder.run, 1), &requester, "Routed to People");
     let admission = ApprovalHolderAdmission::for_fixture_scope(&holder);
 
-    let committed = assert_rollback_each_write(&fixture, 3, async |store| {
+    let committed = assert_rollback_each_write(&fixture, 4, async |store| {
         store
             .raise_from_holder(&admission, Box::new(raise.clone()))
             .await
@@ -43,6 +43,14 @@ async fn people_raise_rolls_back_the_request_destination_and_deadline() {
             .inspect_rows("SELECT destination_kind FROM approval_request_destinations")
             .await,
         ["people"]
+    );
+    assert_eq!(
+        fixture
+            .inspect_rows(
+                "SELECT workspace_id FROM approval_requests WHERE origin_kind = 'machine_session'",
+            )
+            .await,
+        [super::native_approval_store::FIXTURE_WORKSPACE],
     );
 }
 
@@ -63,7 +71,7 @@ async fn a_due_raise_replay_rolls_back_the_timeout_until_its_receipt_commits() {
     assert_eq!(committed.ending_offers.len(), 1);
     assert_eq!(
         fixture
-            .inspect_rows("SELECT delivery_state FROM approval_requests")
+            .inspect_rows("SELECT delivery_state FROM approval_lifecycle_requests")
             .await,
         ["owed"]
     );
@@ -90,7 +98,7 @@ async fn a_late_stop_rolls_back_the_timeout_and_its_new_retention_due_work() {
     assert!(committed.ending_offers.is_empty());
     assert_eq!(
         fixture
-            .inspect_rows("SELECT delivery_state FROM approval_requests")
+            .inspect_rows("SELECT delivery_state FROM approval_lifecycle_requests")
             .await,
         ["closed_without_receipt"]
     );
@@ -108,11 +116,11 @@ async fn a_timeout_restores_the_existing_attempt_when_the_transaction_rolls_back
                 'failing', 1, '1970-01-01T01:00:00.000Z', 'statement_rejected',
                 '1970-01-01T00:55:00.000Z', '1970-01-01T00:55:00.000Z',
                 '1970-01-01T00:55:00.000Z', '1970-01-01T00:55:00.000Z'
-         FROM approval_requests",
+         FROM approval_lifecycle_requests",
         )
         .await;
     let attempt_ids = "SELECT attempt_id FROM engine_work_attempts AS attempt
-         JOIN approval_requests AS request ON request.approval_row_id = attempt.subject_key
+         JOIN approval_lifecycle_requests AS request ON request.approval_row_id = attempt.subject_key
          WHERE attempt.machine_kind = 'approval_request'";
     assert_eq!(
         fixture.inspect_rows(attempt_ids).await,
@@ -143,7 +151,7 @@ async fn a_stop_rolls_back_closing_an_owed_ending() {
     let _ = raise_and_commit(&fixture, &holder, &raise).await;
     assert_eq!(
         fixture
-            .inspect_rows("SELECT delivery_state FROM approval_requests")
+            .inspect_rows("SELECT delivery_state FROM approval_lifecycle_requests")
             .await,
         ["owed"]
     );
@@ -163,7 +171,7 @@ async fn a_stop_rolls_back_closing_an_owed_ending() {
     );
     assert_eq!(
         fixture
-            .inspect_rows("SELECT delivery_state FROM approval_requests")
+            .inspect_rows("SELECT delivery_state FROM approval_lifecycle_requests")
             .await,
         ["closed_without_receipt"]
     );

@@ -27,7 +27,9 @@ use switchboard_workspace_ports::thread_write_tools::{
 use switchboard_workspace_ports::work_item_write_tools::{
     DeliverableCreateArguments, IssueCreateArguments, IssueSetStatusArguments, IssueUpdateArguments,
 };
-use switchboard_workspace_ports::work_trail_write_tools::WorkTrailAddArguments;
+use switchboard_workspace_ports::work_trail_write_tools::{
+    ProposeOwnerDecisionArguments, WorkTrailAddArguments,
+};
 use switchboard_workspace_ports::workspace_list_tools::{
     AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
     WorkTrailShowArguments, WorkspaceListArguments,
@@ -149,6 +151,14 @@ impl CollaborationClient {
         arguments: WorkTrailAddArguments,
     ) -> Result<LinkToolOutput, ClientError> {
         self.link_call("work_trail_add", &arguments).await
+    }
+
+    pub async fn work_trail_propose_owner_decision(
+        &self,
+        arguments: ProposeOwnerDecisionArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("work_trail_propose_owner_decision", &arguments)
+            .await
     }
 
     /// Reads one page of the caller's unread board changes; a refusal arrives as the same
