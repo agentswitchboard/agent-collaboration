@@ -4,19 +4,36 @@
 //! starves the board-notice pass: each pass has its own budget and they take turns going
 //! first. An empty board notice is refused.
 
-use std::{path::Path, process::Command, time::Duration};
-
-use router_clock::RuntimeClock;
-use switchboard_machine_core_store::{BoardNoticeHandoff, InboxStore, MachineLocalStore};
-use switchboard_message_custody::{
-    custody_operator::CustodyOperatorEvent, custody_task::CustodyTaskEvent,
-    recipient_inbox::InboxCustodyError,
+use std::{
+    path::Path,
+    process::Command,
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
-use super::board_notice_fixtures::{
-    MINUTE, OfferedNotice, ScriptedNoticePort, ScriptedSession, Steps, TO_FIRST_MARK,
-    before_first_mark, board_offer, board_text, custody_over, direct_offer, inbox, keep,
-    notice_offer, start, step, stop, until_board_steps, written,
+use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use switchboard_machine_core_store::{BoardNoticeHandoff, InboxStore, MachineLocalStore};
+use switchboard_message_custody::{
+    custody_link::CustodyLink,
+    custody_operator::CustodyOperatorEvent,
+    custody_task::CustodyTaskEvent,
+    handover::NoticeWriteOutcome,
+    handover_notice::{
+        ClaimedNotice, ManagedNoticePort, ManagedNoticeRun, NoticeDeferred, NoticeFuture,
+    },
+    recipient_inbox::InboxCustodyError,
+};
+use workspace_ids::SessionRef;
+
+use super::{
+    batch_limits::custody_with_store,
+    batch_replay::{ScriptedBatchLane, new_admission},
+    board_notice_fixtures::{
+        MINUTE, OfferedNotice, ScriptedNoticePort, ScriptedSession, Steps, TO_FIRST_MARK,
+        before_first_mark, board_offer, board_text, custody_over, direct_offer, inbox, keep,
+        notice_offer, start, step, stop, until_board_steps, written,
+    },
+    inbox_custody::recipient_session,
 };
 
 const ALPHA_BOARD: &str = "019f0000-0000-7000-8000-0000000000b1";
@@ -27,6 +44,7 @@ const ALPHA_DIRECT: &str = "019f0000-0000-7000-8000-0000000000b5";
 const ALPHA_WRITER_STALL: &str = "019f0000-0000-7000-8000-0000000000b6";
 const CHARLIE_BOARD: &str = "019f0000-0000-7000-8000-0000000000b7";
 const CORRUPT_BOARD: &str = "019f0000-0000-7000-8000-0000000000b8";
+const BRAVO_DIRECT: &str = "019f0000-0000-7000-8000-0000000000b9";
 /// Half a mark: with two sessions waiting, each lookup and readiness check gets this long.
 const HALF_MARK: Duration = Duration::from_secs(30);
 
@@ -428,6 +446,214 @@ async fn faulted_multi_session_pass_matches_healthy_only_same_mark_baseline() {
     assert!(
         operator_corrupt_reported,
         "corrupt inbox row must surface on the operator diagnostic path"
+    );
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// Port where `alpha`'s `ready()` consumes `ready_delay` before returning a writer that records
+/// `ClaimedNotice::not_after()` and stalls forever, while `bravo` accepts immediately.
+struct SlowReadyStalledOfferPort {
+    clock: Arc<ManualClock>,
+    ready_delay: Duration,
+    alpha_not_after: Arc<Mutex<Option<ClockInstant>>>,
+    bravo_offered: Arc<Mutex<Vec<OfferedNotice>>>,
+    alpha_ready_entered: tokio::sync::watch::Sender<bool>,
+    alpha_offer_entered: tokio::sync::watch::Sender<bool>,
+}
+
+struct RecordingRun {
+    stall: bool,
+    clock: Arc<ManualClock>,
+    not_after: Arc<Mutex<Option<ClockInstant>>>,
+    bravo_offered: Arc<Mutex<Vec<OfferedNotice>>>,
+    offer_entered: tokio::sync::watch::Sender<bool>,
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "Recording test port fails loudly on mutex poison."
+)]
+impl ManagedNoticeRun for RecordingRun {
+    fn offer(self: Box<Self>, notice: ClaimedNotice) -> NoticeFuture<'static, NoticeWriteOutcome> {
+        if self.stall {
+            *self.not_after.lock().unwrap() = Some(notice.not_after());
+            let _ = self.offer_entered.send(true);
+            return Box::pin(std::future::pending());
+        }
+        let taken_at = self.clock.utc_now();
+        notice.while_live(|| {
+            self.bravo_offered.lock().unwrap().push(OfferedNotice {
+                session: notice.target().session_id.as_str().to_owned(),
+                text: notice.text(),
+                board_notices: notice.board_notices().to_vec(),
+            });
+        });
+        Box::pin(async move { NoticeWriteOutcome::Written { taken_at } })
+    }
+}
+
+impl ManagedNoticePort for SlowReadyStalledOfferPort {
+    fn ready<'a>(
+        &'a self,
+        target: &'a SessionRef,
+    ) -> NoticeFuture<'a, Result<Box<dyn ManagedNoticeRun>, NoticeDeferred>> {
+        let session = target.session_id.as_str().to_owned();
+        let clock = self.clock.clone();
+        let delay = self.ready_delay;
+        let not_after = self.alpha_not_after.clone();
+        let bravo_offered = self.bravo_offered.clone();
+        let ready_entered = self.alpha_ready_entered.clone();
+        let offer_entered = self.alpha_offer_entered.clone();
+        Box::pin(async move {
+            if session == "alpha" {
+                let wake_at = clock.monotonic_now().after(delay);
+                let _ = ready_entered.send(true);
+                clock.sleep_until(wake_at).await;
+                return Ok(Box::new(RecordingRun {
+                    stall: true,
+                    clock,
+                    not_after,
+                    bravo_offered,
+                    offer_entered,
+                }) as Box<dyn ManagedNoticeRun>);
+            }
+            Ok(Box::new(RecordingRun {
+                stall: false,
+                clock,
+                not_after,
+                bravo_offered,
+                offer_entered,
+            }) as Box<dyn ManagedNoticeRun>)
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_slow_ready_plus_stalled_offer_shares_one_visit_deadline_and_fences_claimed_notice() {
+    // Regression guard: a slow ready() (20s) followed by a stalled offer() MUST share the
+    // single equal-share visit_deadline (30s total from mark, NOT 20s + 20s = 40s), AND
+    // ClaimedNotice.not_after() MUST equal that exact 30s visit_deadline (not the 60s pass end).
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("machine_local.sqlite");
+    let clock = before_first_mark();
+    keep(
+        &database,
+        &clock,
+        vec![
+            board_offer(ALPHA_BOARD, "alpha", &clock),
+            board_offer(BRAVO_BOARD, "bravo", &clock),
+        ],
+    )
+    .await;
+    let alpha_not_after = Arc::new(Mutex::new(None));
+    let bravo_offered = Arc::new(Mutex::new(Vec::new()));
+    let (ready_tx, mut ready_rx) = tokio::sync::watch::channel(false);
+    let (offer_tx, mut offer_rx) = tokio::sync::watch::channel(false);
+    let port = Arc::new(SlowReadyStalledOfferPort {
+        clock: clock.clone(),
+        ready_delay: Duration::from_secs(20),
+        alpha_not_after: alpha_not_after.clone(),
+        bravo_offered: bravo_offered.clone(),
+        alpha_ready_entered: ready_tx,
+        alpha_offer_entered: offer_tx,
+    });
+    let machine = recipient_session().machine_id;
+    let lane = Arc::new(ScriptedBatchLane::new(
+        new_admission(machine.clone(), clock.clone()),
+        clock.clone(),
+        Default::default(),
+    ));
+    let custody: CustodyLink =
+        custody_with_store(&database, lane, clock.clone(), clock.clone(), machine)
+            .await
+            .with_notice_port(port);
+    let running = start(custody);
+
+    // Act: enter the first mark. Alpha spends 20s in ready(), then enters offer().
+    clock.advance(TO_FIRST_MARK).unwrap();
+    let mark = clock.monotonic_now();
+    ready_rx.wait_for(|&entered| entered).await.unwrap();
+    clock.advance(Duration::from_secs(20)).unwrap();
+    offer_rx.wait_for(|&entered| entered).await.unwrap();
+
+    // Advancing only 10s more reaches the exact 30s shared visit_deadline -> alpha times out to
+    // NotKnown and bravo is served immediately at mark + 30s!
+    clock.advance(Duration::from_secs(10)).unwrap();
+    let steps = until_board_steps(&database, |steps| {
+        step(steps, BRAVO_BOARD).is_none()
+            && step(steps, ALPHA_BOARD) == Some(BoardNoticeHandoff::NotKnown)
+    })
+    .await;
+    let served_at = clock.monotonic_now();
+    let failures = stop(running).await;
+
+    assert_eq!(
+        *alpha_not_after.lock().unwrap(),
+        Some(mark.after(HALF_MARK)),
+        "ClaimedNotice.not_after() must carry the exact shared 30s visit_deadline, not pass end"
+    );
+    assert_eq!(
+        served_at.saturating_duration_since(mark),
+        HALF_MARK,
+        "bravo must be served at exact mark + 30s without inflating alpha's offer budget"
+    );
+    assert_eq!(
+        step(&steps, ALPHA_BOARD),
+        Some(BoardNoticeHandoff::NotKnown)
+    );
+    assert_eq!(
+        *bravo_offered.lock().unwrap(),
+        vec![OfferedNotice {
+            session: "bravo".to_owned(),
+            text: board_text(1),
+            board_notices: vec![BRAVO_BOARD.parse().unwrap()],
+        }]
+    );
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[tokio::test]
+async fn a_stalled_direct_writer_takes_only_its_share_and_the_next_direct_session_is_served_in_the_mark()
+ {
+    // Regression guard for the direct handover path (`handover_task.rs`): alpha's direct offer
+    // writer stalls forever after ready() returns; bravo's direct message is still served inside
+    // the exact same first mark.
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("machine_local.sqlite");
+    let clock = before_first_mark();
+    keep(
+        &database,
+        &clock,
+        vec![
+            direct_offer(ALPHA_DIRECT, "alpha"),
+            direct_offer(BRAVO_DIRECT, "bravo"),
+        ],
+    )
+    .await;
+    let port = ScriptedNoticePort::new([
+        ("alpha", vec![ScriptedSession::NeverAnswers]),
+        ("bravo", vec![written(&clock)]),
+    ]);
+    let running = start(custody_over(&database, &clock, port.clone()).await);
+
+    clock.advance(TO_FIRST_MARK).unwrap();
+    let mark = clock.monotonic_now();
+    port.wait_for_offers(1).await;
+    clock.advance(HALF_MARK).unwrap();
+    let offered = port.wait_for_offers(2).await;
+    let served_at = clock.monotonic_now();
+    let failures = stop(running).await;
+
+    assert!(
+        served_at.saturating_duration_since(mark) < MINUTE,
+        "bravo's direct notice must be served in the same mark despite alpha's stalled direct writer"
+    );
+    assert_eq!(
+        offered
+            .iter()
+            .map(|notice| notice.session.as_str())
+            .collect::<Vec<_>>(),
+        vec!["alpha", "bravo"]
     );
     assert!(failures.is_empty(), "{failures:?}");
 }

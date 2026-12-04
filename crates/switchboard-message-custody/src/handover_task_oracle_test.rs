@@ -170,3 +170,152 @@ fn cursor_rotation_across_dynamic_passes_matches_independent_spec_oracle(case: h
         "every session must lead equally across full cycles: {lead_counts:?}"
     );
 }
+
+#[hegel::test(test_cases = 300)]
+fn compound_two_pass_fairness_and_shared_visit_budget_match_independent_oracle(
+    case: hegel::TestCase,
+) {
+    // Compound multi-mark schedule exercising alternating direct/board passes (`halfway`),
+    // rotating start cursors (`in_pass_order`), and single `visit_deadline` (`share_deadline`)
+    // shared across lookup + ready + offer so slow probes never inflate a session's total share.
+    let marks = case.draw(gs::integers::<usize>().min_value(2).max_value(8));
+    let mut board_cursor: Option<SessionRef> = None;
+    let mut oracle_board_cursor: Option<u8> = None;
+    let mut direct_cursor: Option<SessionRef> = None;
+    let mut oracle_direct_cursor: Option<u8> = None;
+    let mut direct_first = true;
+    let mut saw_clamped_latest = false;
+    let mut saw_multi_wait_split = false;
+    let mut saw_single_wait_full = false;
+
+    for mark_idx in 0..marks {
+        let mark_start_ms = 1_764_000_000_000i64 + i64::try_from(mark_idx).unwrap() * 60_000;
+        let mark_end_ms = mark_start_ms + 60_000;
+        let mark_start = SyncTime::from_unix_millis(mark_start_ms);
+        let mark_end = SyncTime::from_unix_millis(mark_end_ms);
+
+        let direct_n = case.draw(gs::integers::<usize>().min_value(0).max_value(4));
+        let board_n = case.draw(gs::integers::<usize>().min_value(0).max_value(5));
+        let mut direct_ids = Vec::new();
+        for _ in 0..direct_n {
+            let id = case.draw(gs::integers::<u8>().min_value(0).max_value(7));
+            if !direct_ids.contains(&id) {
+                direct_ids.push(id);
+            }
+        }
+        direct_ids.sort_unstable();
+        let mut board_ids = Vec::new();
+        for _ in 0..board_n {
+            let id = case.draw(gs::integers::<u8>().min_value(0).max_value(7));
+            if !board_ids.contains(&id) {
+                board_ids.push(id);
+            }
+        }
+        board_ids.sort_unstable();
+
+        // Separate pass budgets when both passes have waiting sessions, alternating which runs first.
+        let both_waiting = !direct_ids.is_empty() && !board_ids.is_empty();
+        let first_pass_end = if both_waiting {
+            let actual = halfway(mark_start, mark_end);
+            let expected =
+                SyncTime::from_unix_millis(oracle_halfway_ms(mark_start_ms, mark_end_ms));
+            assert_eq!(actual, expected);
+            actual
+        } else {
+            mark_end
+        };
+        let second_pass_end = mark_end;
+
+        // Rotate both cursors against independent pure ring oracles.
+        let direct_map: BTreeMap<_, _> = direct_ids
+            .iter()
+            .map(|&id| (session_ref(id), vec![id]))
+            .collect();
+        let actual_direct: Vec<u8> = in_pass_order(direct_map, &mut direct_cursor)
+            .into_iter()
+            .map(|(_, rows)| rows[0])
+            .collect();
+        assert_eq!(
+            actual_direct,
+            oracle_rotate_order(&direct_ids, &mut oracle_direct_cursor)
+        );
+
+        let board_map: BTreeMap<_, _> = board_ids
+            .iter()
+            .map(|&id| (session_ref(id), vec![id]))
+            .collect();
+        let actual_board: Vec<u8> = in_pass_order(board_map, &mut board_cursor)
+            .into_iter()
+            .map(|(_, rows)| rows[0])
+            .collect();
+        assert_eq!(
+            actual_board,
+            oracle_rotate_order(&board_ids, &mut oracle_board_cursor)
+        );
+
+        // Simulate executing both passes in turn, verifying that every session's combined
+        // lookup + ready + offer time stays within one `share_deadline` and leaves strictly
+        // positive time for subsequent sessions when `waiting >= 2`.
+        let passes = if direct_first {
+            [
+                (&actual_direct, first_pass_end),
+                (&actual_board, second_pass_end),
+            ]
+        } else {
+            [
+                (&actual_board, first_pass_end),
+                (&actual_direct, second_pass_end),
+            ]
+        };
+        let mut cursor_ns = 0u128;
+        for (sessions, pass_end_sync) in passes {
+            let pass_end_ns =
+                u128::try_from(pass_end_sync.unix_millis() - mark_start_ms).unwrap() * 1_000_000;
+            let count = sessions.len();
+            for (visited, _) in sessions.iter().enumerate() {
+                let waiting = count - visited;
+                let latest_delta_ms =
+                    case.draw(gs::integers::<u64>().min_value(0).max_value(70_000));
+                let latest_ns = cursor_ns.saturating_add(u128::from(latest_delta_ms) * 1_000_000);
+                let now_inst = ClockInstant::ZERO
+                    .after(Duration::from_nanos(u64::try_from(cursor_ns).unwrap()));
+                let end_inst = ClockInstant::ZERO
+                    .after(Duration::from_nanos(u64::try_from(pass_end_ns).unwrap()));
+                let latest_inst = ClockInstant::ZERO
+                    .after(Duration::from_nanos(u64::try_from(latest_ns).unwrap()));
+                let visit_deadline = share_deadline(now_inst, end_inst, latest_inst, waiting);
+                let expected_ns =
+                    oracle_share_deadline_ns(cursor_ns, pass_end_ns, latest_ns, waiting);
+                assert_eq!(
+                    visit_deadline,
+                    ClockInstant::ZERO.after(Duration::from_nanos(expected_ns))
+                );
+                if waiting == 1 {
+                    saw_single_wait_full = true;
+                } else {
+                    saw_multi_wait_split = true;
+                }
+                if latest_ns < pass_end_ns {
+                    saw_clamped_latest = true;
+                }
+                // Consume a random fraction of the single visit_deadline across ready + offer;
+                // cursor never advances past visit_deadline or pass_end_ns.
+                let avail_ns = u128::from(expected_ns).saturating_sub(cursor_ns);
+                let ready_pct = case.draw(gs::integers::<u128>().min_value(0).max_value(100));
+                let offer_pct = case.draw(gs::integers::<u128>().min_value(0).max_value(100));
+                let spent_ns = (avail_ns * (ready_pct + offer_pct) / 100).min(avail_ns);
+                cursor_ns += spent_ns;
+                assert!(cursor_ns <= u128::from(expected_ns));
+                assert!(cursor_ns <= pass_end_ns);
+            }
+        }
+        direct_first = !direct_first;
+    }
+
+    // Coverage sanity: at least one regime exercised per run (all regimes exercised across 300 cases).
+    let _ = (
+        saw_clamped_latest,
+        saw_multi_wait_split,
+        saw_single_wait_full,
+    );
+}

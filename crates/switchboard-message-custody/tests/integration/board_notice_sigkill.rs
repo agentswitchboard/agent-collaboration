@@ -1,13 +1,19 @@
 //! Real OS `SIGKILL` crash-consistency proofs for durable Mac board-notice handover
 //! (`notices/DEL-01`, V1 Case 3 / R1):
 //!
-//! - Cut A (pre-claim `SIGKILL`): killing the custody process before `commit_board_notice_handoffs`
-//!   leaves the exact `BoardNoticeHandoff::Waiting` pre-image on the first read-only reopen before
-//!   any recovery runs, and a restarted custody unit hands the notice cleanly once.
+//! - Cut A1 (pre-claim uncommitted SQLite write `SIGKILL`): an owning writer process holds an
+//!   uncommitted `BEGIN IMMEDIATE` update on `inbox_messages.delivery_state_json` and is killed
+//!   with real OS `SIGKILL` (`signal == Some(9)`). A strictly read-only `sqlite3 -readonly`
+//!   reopen BEFORE any store open/migration/recovery verifies the exact `"pending"` (`Waiting`)
+//!   pre-image.
+//! - Cut A2 (pre-claim `HandoverRunner` `SIGKILL`): killing the custody process inside `ready()`
+//!   before `commit_board_notice_handoffs` preserves the exact `"pending"` (`Waiting`) pre-image
+//!   on strictly read-only reopen, and a restarted custody unit hands the notice cleanly once.
 //! - Cut B (post-claim / mid-external-write `SIGKILL`): killing the custody process after durable
 //!   `BoardNoticeHandoff::Writing { attempt }` commits and inside `offer()` preserves the exact
-//!   `Writing { attempt }` claim image on the first reopen before recovery, and startup recovery
-//!   settles it to `BoardNoticeHandoff::NotKnown` so no second external write ever occurs.
+//!   `Writing { attempt }` claim image on strictly read-only reopen BEFORE recovery, and startup
+//!   recovery settles it to `BoardNoticeHandoff::NotKnown`; two active canary passes then prove
+//!   subsequent marks run and suppress any second external write for the recovered notice.
 #![expect(
     clippy::expect_used,
     clippy::panic,
@@ -19,9 +25,7 @@ use std::{
     io::Write as _, os::unix::process::ExitStatusExt as _, path::Path, process::Stdio, sync::Arc,
 };
 
-use switchboard_machine_core_store::{
-    BoardNoticeHandoff, InboxStore, MachineLocalStore, NoticeAttemptId,
-};
+use switchboard_machine_core_store::{BoardNoticeHandoff, NoticeAttemptId};
 use switchboard_message_custody::{
     custody_link::CustodyLink,
     handover::NoticeWriteOutcome,
@@ -30,7 +34,7 @@ use switchboard_message_custody::{
     },
 };
 use tokio::{
-    io::{AsyncBufReadExt, BufReader, Lines},
+    io::{AsyncBufReadExt, AsyncWriteExt as _, BufReader, Lines},
     process::{Child, ChildStdout, Command},
 };
 use workspace_ids::SessionRef;
@@ -52,6 +56,8 @@ const MODE_POST_CLAIM: &str = "post-claim";
 const PRE_CLAIM_READY_MARKER: &str = "BOARD_NOTICE_SIGKILL_PRE_CLAIM_READY";
 const POST_CLAIM_WRITING_PREFIX: &str = "BOARD_NOTICE_SIGKILL_POST_CLAIM_WRITING:";
 const ALPHA_BOARD: &str = "019f0000-0000-7000-8000-0000000000c1";
+const BRAVO_CANARY_1: &str = "019f0000-0000-7000-8000-0000000000c2";
+const BRAVO_CANARY_2: &str = "019f0000-0000-7000-8000-0000000000c3";
 
 /// Port used inside the re-exec'd child process to pause at the exact pre-claim (`ready`) or
 /// post-claim (`offer`) cut point until the parent delivers OS `SIGKILL`.
@@ -133,18 +139,87 @@ async fn wait_for_marker(lines: &mut Lines<BufReader<ChildStdout>>, prefix: &str
     panic!("re-exec'd child exited before emitting required marker {prefix:?}");
 }
 
-async fn read_handoffs_before_recovery(database: &Path) -> Vec<(String, BoardNoticeHandoff)> {
-    let mut store = InboxStore::new(MachineLocalStore::open(database).await.unwrap());
-    let scan = store.scan_board_notice_handoffs().await.unwrap();
-    assert!(
-        scan.corrupt_rows.is_empty(),
-        "unexpected corrupt rows on reopen: {:?}",
-        scan.corrupt_rows
+/// Strictly read-only SQLite inspection BEFORE any `MachineLocalStore::open`, migration,
+/// maintenance, or recovery runs on the crashed database file.
+fn read_delivery_state_json_strictly_readonly(database: &Path, message_id: &str) -> String {
+    let sql = format!(
+        "SELECT delivery_state_json FROM inbox_messages WHERE message_id = '{message_id}';"
     );
-    scan.healthy
-        .into_iter()
-        .map(|row| (row.message_id.as_str().to_owned(), row.handoff))
-        .collect()
+    let output = std::process::Command::new("sqlite3")
+        .arg("-readonly")
+        .arg("-batch")
+        .arg("-noheader")
+        .arg(database)
+        .arg(&sql)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "strictly read-only sqlite3 reopen failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[tokio::test]
+async fn sigkill_mid_uncommitted_claim_transaction_preserves_waiting_pre_image_on_readonly_reopen()
+{
+    // Arrange: seed a Waiting board notice in machine_local.sqlite.
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("machine_local.sqlite");
+    let clock = before_first_mark();
+    keep(
+        &database,
+        &clock,
+        vec![board_offer(ALPHA_BOARD, "alpha", &clock)],
+    )
+    .await;
+
+    // Act: launch an owning SQLite writer holding an uncommitted BEGIN IMMEDIATE claim mutation
+    // (after the dependent UPDATE, before COMMIT), wait for its explicit post-write barrier,
+    // and kill the owning writer process with real OS SIGKILL.
+    let mut writer = Command::new("sqlite3")
+        .arg("-batch")
+        .arg(&database)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdin = writer.stdin.take().unwrap();
+    let mut lines = BufReader::new(writer.stdout.take().unwrap()).lines();
+    let uncommitted_sql = format!(
+        "BEGIN IMMEDIATE;\n\
+         UPDATE inbox_messages SET delivery_state_json = \
+         '{{\"family\":\"system\",\"decision\":\"accepted\",\"handoff\":{{\"kind\":\"boardNotice\",\"state\":{{\"kind\":\"writing\",\"attempt\":\"019f0000-0000-7000-8000-000000000099\"}}}}}}' \
+         WHERE message_id = '{ALPHA_BOARD}';\n\
+         SELECT 'PRE_CLAIM_TX_WRITTEN';\n"
+    );
+    stdin.write_all(uncommitted_sql.as_bytes()).await.unwrap();
+    stdin.flush().await.unwrap();
+    let _ = wait_for_marker(&mut lines, "PRE_CLAIM_TX_WRITTEN").await;
+
+    writer.start_kill().unwrap();
+    let status = writer.wait().await.unwrap();
+    assert_eq!(
+        status.signal(),
+        Some(9),
+        "owning SQLite writer must terminate via OS SIGKILL, got {status}"
+    );
+
+    // Assert (strictly read-only reopen before any store open/migration/recovery): uncommitted
+    // claim write rolled back to exact Waiting ("pending") pre-image.
+    let raw_state = read_delivery_state_json_strictly_readonly(&database, ALPHA_BOARD);
+    assert!(
+        raw_state.contains("\"handoff\":{\"kind\":\"pending\"}")
+            || raw_state.contains("\"handoff\":\"pending\""),
+        "strictly read-only reopen must see exact pending pre-image, got {raw_state}"
+    );
+    assert!(
+        !raw_state.contains("019f0000-0000-7000-8000-000000000099"),
+        "uncommitted claim attempt must not survive SIGKILL: {raw_state}"
+    );
 }
 
 #[tokio::test]
@@ -185,13 +260,13 @@ async fn sigkill_before_claim_commit_preserves_waiting_pre_image_on_first_reopen
         "child must terminate via OS SIGKILL, got {status}"
     );
 
-    // Assert (pre-recovery reopen): first reopen before any recovery runs sees exact Waiting
-    // pre-image.
-    let reopened = read_handoffs_before_recovery(&database).await;
-    assert_eq!(
-        step(&reopened, ALPHA_BOARD),
-        Some(BoardNoticeHandoff::Waiting),
-        "SIGKILL before claim commit must preserve Waiting pre-image: {reopened:?}"
+    // Assert (strictly read-only reopen before any store open/migration/recovery): exact
+    // Waiting ("pending") pre-image on disk.
+    let raw_state = read_delivery_state_json_strictly_readonly(&database, ALPHA_BOARD);
+    assert!(
+        raw_state.contains("\"handoff\":{\"kind\":\"pending\"}")
+            || raw_state.contains("\"handoff\":\"pending\""),
+        "SIGKILL before claim commit must preserve pending pre-image on read-only reopen: {raw_state}"
     );
 
     // Act & Assert (post-crash restart): fresh custody hands the notice cleanly once.
@@ -200,8 +275,8 @@ async fn sigkill_before_claim_commit_preserves_waiting_pre_image_on_first_reopen
     let running = start(custody_over(&database, &restart_clock, port.clone()).await);
     restart_clock.advance(TO_FIRST_MARK).unwrap();
     until_board_steps(&database, |steps| step(steps, ALPHA_BOARD).is_none()).await;
-    let offered = port.offered();
     let failures = stop(running).await;
+    let offered = port.offered();
 
     assert_eq!(
         offered,
@@ -244,7 +319,7 @@ async fn sigkill_after_claim_commit_preserves_writing_image_and_suppresses_retry
         MODE_POST_CLAIM,
     );
     let attempt_text = wait_for_marker(&mut lines, POST_CLAIM_WRITING_PREFIX).await;
-    let expected_attempt = NoticeAttemptId::try_from(attempt_text).unwrap();
+    let expected_attempt = NoticeAttemptId::try_from(attempt_text.clone()).unwrap();
     child.start_kill().unwrap();
     let status = child.wait().await.unwrap();
     assert_eq!(
@@ -253,44 +328,76 @@ async fn sigkill_after_claim_commit_preserves_writing_image_and_suppresses_retry
         "child must terminate via OS SIGKILL, got {status}"
     );
 
-    // Assert (pre-recovery reopen): first reopen before any recovery runs sees the exact durable
-    // Writing { attempt } claim image written before SIGKILL.
-    let reopened = read_handoffs_before_recovery(&database).await;
-    assert_eq!(
-        step(&reopened, ALPHA_BOARD),
-        Some(BoardNoticeHandoff::Writing {
-            attempt: expected_attempt,
-        }),
-        "SIGKILL after claim commit must preserve durable Writing {{ attempt }} image: {reopened:?}"
+    // Assert (strictly read-only reopen before any store open/migration/recovery): exact
+    // durable Writing { attempt } claim image persisted on disk.
+    let raw_state = read_delivery_state_json_strictly_readonly(&database, ALPHA_BOARD);
+    assert!(
+        raw_state.contains("\"kind\":\"boardNotice\"")
+            && raw_state.contains("\"kind\":\"writing\"")
+            && raw_state.contains(&String::from(expected_attempt)),
+        "strictly read-only reopen must see exact durable Writing {{ attempt }} image: {raw_state}"
     );
 
-    // Act & Assert (post-crash restart): fresh custody runs startup recovery, settles the row to
-    // NotKnown, and never offers a second external write across subsequent marks.
+    // Act & Assert (post-crash restart with two active canary marks): fresh custody runs
+    // startup recovery settling ALPHA_BOARD to NotKnown, then executes two real subsequent
+    // board-notice passes verified by handing BRAVO_CANARY_1 and BRAVO_CANARY_2; custody is
+    // stopped and joined BEFORE sampling counters so every pass is guaranteed finished.
     let restart_clock = before_first_mark();
-    let port = ScriptedNoticePort::new([]);
+    keep(
+        &database,
+        &restart_clock,
+        vec![board_offer(BRAVO_CANARY_1, "bravo", &restart_clock)],
+    )
+    .await;
+    let port = ScriptedNoticePort::new([(
+        "bravo",
+        vec![written(&restart_clock), written(&restart_clock)],
+    )]);
     let running = start(custody_over(&database, &restart_clock, port.clone()).await);
     let recovered = until_board_steps(&database, |steps| {
         step(steps, ALPHA_BOARD) == Some(BoardNoticeHandoff::NotKnown)
     })
     .await;
+    // Mark 1: canary 1 is handed, proving the board pass scanned inbox_messages after recovery.
     restart_clock.advance(TO_FIRST_MARK).unwrap();
+    until_board_steps(&database, |steps| step(steps, BRAVO_CANARY_1).is_none()).await;
+    // Mark 2: canary 2 is kept and handed in a second full post-recovery pass.
+    keep(
+        &database,
+        &restart_clock,
+        vec![board_offer(BRAVO_CANARY_2, "bravo", &restart_clock)],
+    )
+    .await;
     restart_clock.advance(MINUTE).unwrap();
-    tokio::task::yield_now().await;
-    let offered = port.offered();
-    let ready_calls = port.ready_calls();
+    let after_two_marks =
+        until_board_steps(&database, |steps| step(steps, BRAVO_CANARY_2).is_none()).await;
+
+    // Join custody cleanly BEFORE reading port counters so no in-flight pass remains.
     let failures = stop(running).await;
+    let ready_order = port.ready_order();
+    let offered = port.offered();
 
     assert_eq!(
         step(&recovered, ALPHA_BOARD),
         Some(BoardNoticeHandoff::NotKnown)
     );
     assert_eq!(
-        ready_calls, 0,
-        "recovered NotKnown notice must not be probed"
+        step(&after_two_marks, ALPHA_BOARD),
+        Some(BoardNoticeHandoff::NotKnown)
     );
-    assert!(
-        offered.is_empty(),
-        "recovered NotKnown notice must suppress any second external write: {offered:?}"
+    assert_eq!(
+        ready_order,
+        vec!["bravo", "bravo"],
+        "recovered NotKnown notice must never be probed across subsequent completed passes"
+    );
+    assert_eq!(
+        offered,
+        [BRAVO_CANARY_1, BRAVO_CANARY_2].map(|id| OfferedNotice {
+            session: "bravo".to_owned(),
+            text: board_text(1),
+            board_notices: vec![id.parse().unwrap()],
+        }),
+        "recovered NotKnown notice must suppress any second external write across subsequent passes"
     );
     assert!(failures.is_empty(), "{failures:?}");
 }

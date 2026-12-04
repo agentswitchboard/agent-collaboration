@@ -33,7 +33,7 @@ pub(super) const ACTORS: &str = collaboration_central_conformance::canonical_act
     "SELECT actor_identity_id, identity FROM canonical_actors"
 );
 /// Minute marks past the chosen due time before the journey has stalled.
-pub(super) const MARKS_PAST_DUE: i64 = 5;
+const MARKS_PAST_DUE: i64 = 5;
 
 /// One notice the ready session was handed: its session, its text and when it took it.
 #[derive(Clone, Debug)]

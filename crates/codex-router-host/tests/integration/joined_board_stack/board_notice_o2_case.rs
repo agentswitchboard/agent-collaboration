@@ -40,8 +40,8 @@ use workspace_model::{
 
 use super::{
     board_notice_case::{
-        ACTORS, CentralNotice, HandedNotice, MARKS_PAST_DUE, MAX_ROUNDS, NOTHING_DUE_ROUNDS,
-        ReadyRun, YIELDS_PER_ROUND, central_notices, delivered, due_after, text,
+        ACTORS, CentralNotice, HandedNotice, MAX_ROUNDS, NOTHING_DUE_ROUNDS, ReadyRun,
+        YIELDS_PER_ROUND, central_notices, delivered, due_after, text,
     },
     stack_fixture::{AUTHOR, JoinedBoardStack, NEIGHBOUR, move_clock, request, session},
 };
@@ -59,6 +59,10 @@ struct O2NoticePort {
     clock: Arc<ManualClock>,
     handed: Arc<Mutex<Vec<HandedNotice>>>,
     probed: Arc<Mutex<Vec<String>>>,
+    /// While `clock.utc_now() <= defer_neighbour_at`, `NEIGHBOUR` is busy (`WaitingForSession`)
+    /// so its newly delivered Central notice stays durably `Waiting` into the fixed next mark
+    /// where `AUTHOR` sorts ahead of `NEIGHBOUR` and stalls.
+    defer_neighbour_until: Arc<Mutex<Option<Timestamp>>>,
 }
 
 impl ManagedNoticePort for O2NoticePort {
@@ -73,13 +77,19 @@ impl ManagedNoticePort for O2NoticePort {
         if target.session_id.as_str() == STALLED_MAC_SESSION {
             return Box::pin(std::future::pending());
         }
-        let ready = (target.session_id.as_str() == NEIGHBOUR).then(|| {
-            Box::new(ReadyRun {
+        if target.session_id.as_str() == NEIGHBOUR {
+            if let Some(until) = *self.defer_neighbour_until.lock().unwrap()
+                && self.clock.utc_now() <= until
+            {
+                return Box::pin(async { Err(NoticeDeferred::WaitingForSession) });
+            }
+            let run = Box::new(ReadyRun {
                 clock: self.clock.clone(),
                 handed: self.handed.clone(),
-            }) as Box<dyn ManagedNoticeRun>
-        });
-        Box::pin(async move { ready.ok_or(NoticeDeferred::NotOpen) })
+            }) as Box<dyn ManagedNoticeRun>;
+            return Box::pin(async move { Ok(run) });
+        }
+        Box::pin(async { Err(NoticeDeferred::NotOpen) })
     }
 }
 
@@ -134,6 +144,8 @@ fn corrupt_mac_inbox_row(database: &Path, message_id: &str) {
 async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_notice_delivery() {
     let mut handed_store = None;
     let mut probed_store = None;
+    let defer_neighbour_until = Arc::new(Mutex::new(None));
+    let defer_port = defer_neighbour_until.clone();
     let mut stack = JoinedBoardStack::start_with_notice_port(O2_CASE, |clock| {
         let handed = Arc::new(Mutex::new(Vec::new()));
         let probed = Arc::new(Mutex::new(Vec::new()));
@@ -143,6 +155,7 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
             clock,
             handed,
             probed,
+            defer_neighbour_until: defer_port,
         }) as Arc<dyn ManagedNoticePort>)
     })
     .await;
@@ -230,54 +243,21 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
     let landed_at = stack.clock.utc_now();
     let machine_id = stack.author.address().machine_id.clone();
 
-    // Act: step the shared clock minute-by-minute past m15 (default) and through m55 (chosen).
-    // Right after Central delivers NEIGHBOUR's notice at m55 (before the first Mac handover mark),
-    // seed Fault 2 (a stalled Mac session sorting ahead of NEIGHBOUR with a fresh rotation cursor)
-    // and Fault 3 (a corrupt Mac inbox row) so the very first handover mark proves worst-case O2
-    // isolation on the Mac too.
+    // Act: step minute-by-minute past m15 (default) up to exact m55 (chosen).
+    // NEIGHBOUR is held busy during `chosen` so its real Central notice stays durably Waiting
+    // in machine_local.sqlite at the end of `chosen`; we then seed Fault 2 (stalled AUTHOR) and
+    // Fault 3 (corrupt inbox row), clear `probed`, and fix `first_eligible_mark = chosen + 60s`
+    // ONCE (never overwritten) so a one-mark delay can never pass.
     let chosen = due_after(landed_at, NoticeCadence::M55);
     let default = due_after(landed_at, NoticeCadence::M15);
     assert!(default < chosen, "the case needs distinct due times");
+    *defer_neighbour_until.lock().unwrap() = Some(chosen);
 
     let mut mark = (landed_at.timestamp() / 60 + 1) * 60;
     let mut at_default = None;
-    let mut mac_faults_seeded = false;
-    let mut handover_mark_start = None;
     let mut events = Vec::new();
-    while mark <= chosen.timestamp() + MARKS_PAST_DUE * 60 {
-        // Right before the chosen due mark (so the Mac board-pass rotation cursor is still
-        // untouched), seed Fault 2 (a stalled Mac session sorting ahead of NEIGHBOUR) and
-        // Fault 3 (a corrupt Mac inbox row).
-        if mark == chosen.timestamp() && !mac_faults_seeded {
-            let mut mac_inbox = stack.mac_inbox().await;
-            for (msg_id, target_session) in [
-                (STALLED_MAC_NOTICE, STALLED_MAC_SESSION),
-                (CORRUPT_MAC_NOTICE, "board-corrupt"),
-            ] {
-                let record = seed_local_board_notice(
-                    msg_id,
-                    machine_id.clone(),
-                    target_session,
-                    stack.workspace.clone(),
-                    chosen,
-                );
-                mac_inbox
-                    .record_delivery(
-                        &record,
-                        InboxDecision::Accepted,
-                        chosen.timestamp_millis(),
-                        InboxOfferExpiry::SystemWithoutExpiry,
-                    )
-                    .await
-                    .unwrap();
-            }
-            corrupt_mac_inbox_row(&stack.mac_database_path(), CORRUPT_MAC_NOTICE);
-            mac_faults_seeded = true;
-        }
+    while mark <= chosen.timestamp() {
         stack.renew_mac_credential().await;
-        if mark >= chosen.timestamp() && handed.lock().unwrap().is_empty() {
-            handover_mark_start = Some(Timestamp::from_timestamp(mark, 0).unwrap());
-        }
         move_clock(
             &stack.clock,
             stack
@@ -293,59 +273,19 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
             for _ in 0..YIELDS_PER_ROUND {
                 tokio::task::yield_now().await;
             }
-            if mark == chosen.timestamp() && delivered(&stack).await {
-                break;
-            }
-            if mark > chosen.timestamp() {
-                if !handed.lock().unwrap().is_empty() {
-                    let scan = stack
-                        .mac_inbox()
-                        .await
-                        .scan_board_notice_handoffs()
-                        .await
-                        .unwrap();
-                    if !scan
-                        .healthy
-                        .iter()
-                        .any(|row| row.target.session_id.as_str() == NEIGHBOUR)
-                    {
-                        break;
-                    }
-                } else {
+            if mark == chosen.timestamp() {
+                let scan = stack
+                    .mac_inbox()
+                    .await
+                    .scan_board_notice_handoffs()
+                    .await
+                    .unwrap();
+                if scan
+                    .healthy
+                    .iter()
+                    .any(|row| row.target.session_id.as_str() == NEIGHBOUR)
+                {
                     break;
-                }
-            }
-        }
-        // Advance half a mark (30s) inside the mark so STALLED_MAC_SESSION's equal share
-        // times out and NEIGHBOUR is served inside the exact same mark if it was queued behind it.
-        if mark >= chosen.timestamp()
-            && handed.lock().unwrap().is_empty()
-            && delivered(&stack).await
-        {
-            move_clock(
-                &stack.clock,
-                stack
-                    .clock
-                    .wall_deadline(SyncTime::from_unix_millis((mark + 30) * 1_000)),
-            );
-            for _ in 0..NOTHING_DUE_ROUNDS {
-                for _ in 0..YIELDS_PER_ROUND {
-                    tokio::task::yield_now().await;
-                }
-                if !handed.lock().unwrap().is_empty() {
-                    let scan = stack
-                        .mac_inbox()
-                        .await
-                        .scan_board_notice_handoffs()
-                        .await
-                        .unwrap();
-                    if !scan
-                        .healthy
-                        .iter()
-                        .any(|row| row.target.session_id.as_str() == NEIGHBOUR)
-                    {
-                        break;
-                    }
                 }
             }
         }
@@ -355,16 +295,134 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
         if mark == default.timestamp() + 60 {
             at_default = Some(central_notices(&stack).await);
         }
-        if delivered(&stack).await && !handed.lock().unwrap().is_empty() {
+        mark += 60;
+    }
+
+    let kept_at_chosen = stack
+        .mac_inbox()
+        .await
+        .scan_board_notice_handoffs()
+        .await
+        .unwrap();
+    assert!(
+        kept_at_chosen
+            .healthy
+            .iter()
+            .any(|row| row.target.session_id.as_str() == NEIGHBOUR
+                && row.handoff == BoardNoticeHandoff::Waiting),
+        "Mac must durably keep NEIGHBOUR's board notice from Central at chosen {chosen}: {kept_at_chosen:?}"
+    );
+    assert!(
+        handed.lock().unwrap().is_empty(),
+        "NEIGHBOUR was deferred at chosen so it enters first_eligible_mark durably Waiting"
+    );
+
+    // Seed Fault 2 (stalled AUTHOR sorting ahead of NEIGHBOUR) and Fault 3 (corrupt inbox row),
+    // clear `probed` for exact single-pass probe verification, and fix `first_eligible_mark`.
+    {
+        let mut mac_inbox = stack.mac_inbox().await;
+        for (msg_id, target_session) in [
+            (STALLED_MAC_NOTICE, STALLED_MAC_SESSION),
+            (CORRUPT_MAC_NOTICE, "board-corrupt"),
+        ] {
+            let record = seed_local_board_notice(
+                msg_id,
+                machine_id.clone(),
+                target_session,
+                stack.workspace.clone(),
+                chosen,
+            );
+            mac_inbox
+                .record_delivery(
+                    &record,
+                    InboxDecision::Accepted,
+                    chosen.timestamp_millis(),
+                    InboxOfferExpiry::SystemWithoutExpiry,
+                )
+                .await
+                .unwrap();
+            mac_inbox
+                .mark_receipt_confirmed(&record.message_id, chosen.timestamp_millis())
+                .await
+                .unwrap();
+        }
+        corrupt_mac_inbox_row(&stack.mac_database_path(), CORRUPT_MAC_NOTICE);
+    }
+    probed.lock().unwrap().clear();
+
+    // Fixed single-mark deadline: NEVER overwritten across marks.
+    let first_eligible_mark_secs = chosen.timestamp() + 60;
+    let first_eligible_mark = Timestamp::from_timestamp(first_eligible_mark_secs, 0).unwrap();
+    stack.renew_mac_credential().await;
+    move_clock(
+        &stack.clock,
+        stack
+            .clock
+            .wall_deadline(SyncTime::from_unix_millis(first_eligible_mark_secs * 1_000)),
+    );
+    for _ in 0..MAX_ROUNDS {
+        for _ in 0..YIELDS_PER_ROUND {
+            tokio::task::yield_now().await;
+        }
+        if !probed.lock().unwrap().is_empty() {
             break;
         }
-        mark += 60;
+    }
+    // Advance exactly half a mark (+30s) inside `first_eligible_mark` so STALLED_MAC_SESSION's
+    // equal share expires and NEIGHBOUR is served inside `[first_eligible_mark, +60s)`.
+    move_clock(
+        &stack.clock,
+        stack.clock.wall_deadline(SyncTime::from_unix_millis(
+            (first_eligible_mark_secs + 30) * 1_000,
+        )),
+    );
+    for _ in 0..MAX_ROUNDS {
+        for _ in 0..YIELDS_PER_ROUND {
+            tokio::task::yield_now().await;
+        }
+        if !handed.lock().unwrap().is_empty() {
+            let scan = stack
+                .mac_inbox()
+                .await
+                .scan_board_notice_handoffs()
+                .await
+                .unwrap();
+            if !scan
+                .healthy
+                .iter()
+                .any(|row| row.target.session_id.as_str() == NEIGHBOUR)
+            {
+                break;
+            }
+        }
+    }
+    // Now that NEIGHBOUR's handover is already settled inside `first_eligible_mark`, advance
+    // to the end of that minute so this Mac's jittered receipt flush lands `Delivered` on Central.
+    if !delivered(&stack).await {
+        stack.renew_mac_credential().await;
+        move_clock(
+            &stack.clock,
+            stack.clock.wall_deadline(SyncTime::from_unix_millis(
+                (first_eligible_mark_secs + 60) * 1_000,
+            )),
+        );
+        for _ in 0..MAX_ROUNDS {
+            for _ in 0..YIELDS_PER_ROUND {
+                tokio::task::yield_now().await;
+            }
+            if delivered(&stack).await {
+                break;
+            }
+        }
+    }
+    while let Ok(event) = stack.mac.events.try_recv() {
+        events.push(event);
     }
 
     let notices = central_notices(&stack).await;
     let failed_attempts = stack.read_central(FAILED_NOTICE_ATTEMPTS).await;
     let handed_notices = handed.lock().unwrap().clone();
-    let probed_sessions = probed.lock().unwrap().clone();
+    let probed_in_mark = probed.lock().unwrap().clone();
     let mac_scan = stack
         .mac_inbox()
         .await
@@ -397,22 +455,21 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
         "only NEIGHBOUR's healthy m55 notice should be written and delivered"
     );
 
-    // Assert 4: Mac probed STALLED_MAC_SESSION first AND still handed NEIGHBOUR's notice in
-    // its first eligible mark despite STALLED_MAC_SESSION stalling and the corrupt Mac inbox row.
-    assert!(
-        probed_sessions.first().map(String::as_str) == Some(STALLED_MAC_SESSION)
-            && probed_sessions.iter().any(|s| s == NEIGHBOUR),
-        "STALLED_MAC_SESSION must be probed first before NEIGHBOUR is served: {probed_sessions:?}"
+    // Assert 4: Inside `first_eligible_mark`, Mac probed STALLED_MAC_SESSION first and still
+    // handed NEIGHBOUR's notice strictly within `[first_eligible_mark, first_eligible_mark + 60s)`.
+    assert_eq!(
+        probed_in_mark,
+        vec![STALLED_MAC_SESSION.to_owned(), NEIGHBOUR.to_owned()],
+        "STALLED_MAC_SESSION must be probed first and NEIGHBOUR second inside first_eligible_mark"
     );
     let [handed_notice] = handed_notices.as_slice() else {
         panic!("NEIGHBOUR was not handed exactly one notice: {handed_notices:?}; {events:?}");
     };
     assert_eq!(handed_notice.session, NEIGHBOUR);
-    let mark_start = handover_mark_start.expect("handover mark start recorded");
     assert!(
-        handed_notice.taken_at >= mark_start
-            && handed_notice.taken_at < mark_start + chrono::TimeDelta::seconds(60),
-        "NEIGHBOUR must be served inside the exact same first eligible mark: mark={mark_start}, taken={}",
+        handed_notice.taken_at >= first_eligible_mark
+            && handed_notice.taken_at < first_eligible_mark + chrono::TimeDelta::seconds(60),
+        "NEIGHBOUR must be served strictly inside fixed first_eligible_mark={first_eligible_mark}, taken={}",
         handed_notice.taken_at
     );
     assert_eq!(
