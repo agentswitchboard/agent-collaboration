@@ -184,19 +184,22 @@ fn setup_case(
     })
 }
 
-async fn assert_already_withdrawn(is_batch: bool) -> Result<(), String> {
-    let session = if is_batch {
-        "session-already-withdrawn-batch"
-    } else {
-        "session-already-withdrawn-single"
+async fn assert_already_withdrawn(
+    is_batch: bool,
+    retire_scope_before_admit: bool,
+) -> Result<(), String> {
+    let session = match (is_batch, retire_scope_before_admit) {
+        (true, _) => "session-already-withdrawn-batch",
+        (false, true) => "session-withdrawn-and-retired",
+        (false, false) => "session-already-withdrawn-single",
     };
     let custody = Arc::new(RecordingCustody::default());
     let setup = setup_case(
         session,
-        if is_batch {
-            "01900000-0000-7000-8000-00000000c022"
-        } else {
-            "01900000-0000-7000-8000-00000000c021"
+        match (is_batch, retire_scope_before_admit) {
+            (true, _) => "01900000-0000-7000-8000-00000000c022",
+            (false, true) => "01900000-0000-7000-8000-00000000c023",
+            (false, false) => "01900000-0000-7000-8000-00000000c021",
         },
         Arc::clone(&custody),
     )?;
@@ -328,6 +331,12 @@ async fn assert_already_withdrawn(is_batch: bool) -> Result<(), String> {
                                 if !cancel_token.is_cancelled() {
                                     return Err("cancellation token not cancelled".to_owned());
                                 }
+                                if retire_scope_before_admit && response_guard.scope_is_active() {
+                                    return Err(
+                                        "expected owner scope already retired before admit"
+                                            .to_owned(),
+                                    );
+                                }
                                 let (offer, table) = translate_permission_request(&request)
                                     .map_err(|err| format!("translate offer: {err}"))?;
                                 let sdk_id = responder.id().clone();
@@ -401,6 +410,17 @@ async fn assert_already_withdrawn(is_batch: bool) -> Result<(), String> {
     guard_acquired_rx
         .await
         .map_err(|err| format!("wait guard: {err}"))?;
+
+    if retire_scope_before_admit {
+        // Retire the owner scope BEFORE sending `$/cancel_request` so BOTH
+        // `!response_guard.scope_is_active()` AND `request_cancellation.is_cancelled()` are
+        // simultaneously true when `admit_translated_ask` runs.
+        setup.bindings.apply_membership(
+            session,
+            run.incarnation,
+            TurnMembership::Retire(run.generation),
+        );
+    }
 
     let cancel_frame = json!({
         "jsonrpc": "2.0",
@@ -481,14 +501,21 @@ async fn assert_already_withdrawn(is_batch: bool) -> Result<(), String> {
 
 #[tokio::test]
 async fn already_cancelled_single_request_is_not_admitted_and_retires_claim_silently() {
-    assert_already_withdrawn(false)
+    assert_already_withdrawn(false, false)
         .await
         .expect("single pre-cancelled ask fence");
 }
 
 #[tokio::test]
 async fn already_cancelled_batch_request_is_not_admitted_and_suppresses_batch_member() {
-    assert_already_withdrawn(true)
+    assert_already_withdrawn(true, false)
         .await
         .expect("batch pre-cancelled ask fence");
+}
+
+#[tokio::test]
+async fn peer_withdrawal_beats_owner_scope_cancellation_before_admission() {
+    assert_already_withdrawn(false, true)
+        .await
+        .expect("peer withdrawal must beat owner-scope cancellation");
 }

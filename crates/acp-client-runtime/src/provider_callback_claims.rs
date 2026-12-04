@@ -94,6 +94,16 @@ impl ProviderCallbackClaims {
         }
     }
 
+    /// Silently retires a non-batch claim or suppresses a batch member for an already-withdrawn
+    /// peer callback so no ACP cancellation/refusal reply is emitted.
+    pub(crate) fn retire_or_suppress_withdrawn(&self, sdk_id: &RequestId) {
+        if self.is_batch_request(sdk_id) {
+            self.suppress_batch_member(sdk_id);
+        } else {
+            self.retire_silent(sdk_id);
+        }
+    }
+
     pub(crate) fn incoming(&self, frame: String) -> Option<String> {
         let Ok(mut value) = serde_json::from_str::<Value>(&frame) else {
             return Some(frame);

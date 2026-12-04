@@ -174,6 +174,12 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
             turn,
         }) = self.tool_registry.resolve_session(&cursor.tool_call_id)
         else {
+            if responder.cancellation().is_cancelled() {
+                self.callback_claims
+                    .retire_or_suppress_withdrawn(responder.id());
+                drop(responder);
+                return Ok(Handled::Yes);
+            }
             tracing::warn!("unresolved Cursor question request");
             responder.respond(json!({"outcome":{"outcome":"cancelled"}}))?;
             return Ok(Handled::Yes);
@@ -193,6 +199,12 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
                     })
                     .cloned()
             });
+        if responder.cancellation().is_cancelled() {
+            self.callback_claims
+                .retire_or_suppress_withdrawn(responder.id());
+            drop(responder);
+            return Ok(Handled::Yes);
+        }
         let Some(context) = context else {
             tracing::warn!("Cursor question has no active Turn context");
             responder.respond(json!({"outcome":{"outcome":"cancelled"}}))?;
@@ -203,6 +215,12 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
             responder.id(),
             responder.cancellation(),
         ) else {
+            if responder.cancellation().is_cancelled() {
+                self.callback_claims
+                    .retire_or_suppress_withdrawn(responder.id());
+                drop(responder);
+                return Ok(Handled::Yes);
+            }
             responder.respond(json!({"outcome":{"outcome":"cancelled"}}))?;
             return Ok(Handled::Yes);
         };

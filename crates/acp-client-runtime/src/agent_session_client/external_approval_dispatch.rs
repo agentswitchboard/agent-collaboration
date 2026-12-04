@@ -180,6 +180,13 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
 ) -> Result<(), Error> {
     let request_id = serde_json::to_string(&(request.session_id.0.as_ref(), responder.id()))
         .map_err(|_| Error::internal_error())?;
+    if responder.cancellation().is_cancelled() {
+        state
+            .callback_claims
+            .retire_or_suppress_withdrawn(responder.id());
+        drop(responder);
+        return Ok(());
+    }
     let Some((context, response_guard)) = context.and_then(|context| {
         let guard = context.track_response(
             "session/request_permission",
@@ -188,6 +195,13 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         )?;
         Some((context, guard))
     }) else {
+        if responder.cancellation().is_cancelled() {
+            state
+                .callback_claims
+                .retire_or_suppress_withdrawn(responder.id());
+            drop(responder);
+            return Ok(());
+        }
         #[cfg(any(test, feature = "test-observation"))]
         state
             .permission_outcome

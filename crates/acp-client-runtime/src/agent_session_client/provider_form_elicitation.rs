@@ -271,6 +271,12 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
             .lock()
             .ok()
             .and_then(|contexts| contexts.get(&session_id).cloned());
+        if responder.cancellation().is_cancelled() {
+            self.callback_claims
+                .retire_or_suppress_withdrawn(responder.id());
+            drop(responder);
+            return Ok(Handled::Yes);
+        }
         let Some(context) = context else {
             tracing::warn!("ACP elicitation has no active Turn context");
             responder.respond(json!({"action":"cancel"}))?;
@@ -281,6 +287,12 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
             responder.id(),
             responder.cancellation(),
         ) else {
+            if responder.cancellation().is_cancelled() {
+                self.callback_claims
+                    .retire_or_suppress_withdrawn(responder.id());
+                drop(responder);
+                return Ok(Handled::Yes);
+            }
             responder.respond(json!({"action":"cancel"}))?;
             return Ok(Handled::Yes);
         };

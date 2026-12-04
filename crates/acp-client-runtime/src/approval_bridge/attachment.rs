@@ -203,6 +203,14 @@ impl ConnectionApprovalScope {
         request_cancellation: RequestCancellation,
         connection: &ConnectionTo<Agent>,
     ) -> Result<WaitingRequestId, Box<AdmitTranslatedAskError>> {
+        let claim = WaitClaimHandle {
+            sdk_id: admitted.sdk_id,
+            claims: admitted.callback_claims,
+            is_batch: admitted.is_batch,
+        };
+        if request_cancellation.is_cancelled() {
+            return Err(retire_withdrawn_ask(claim, responder, response_guard));
+        }
         let Some(session_binding) = self
             .attachment
             .local_session_binding(&admitted.provider_session_id)
@@ -232,37 +240,27 @@ impl ConnectionApprovalScope {
             turn: admitted.turn,
         };
 
-        // Hold outermost `admission_order` across live-scope fence + peer-withdrawal fence +
+        // Hold outermost `admission_order` across peer-withdrawal fence + live-scope fence +
         // `harness.register_wait` + `custody.admit_ask` so turn cancel, generation retirement,
         // session close, peer withdrawal, and connection loss can NEVER interleave with admission.
+        // Peer withdrawal ALWAYS wins over owner-scope cancellation so an already-withdrawn
+        // callback is silently retired/suppressed with zero ACP replies.
         let _order = self.attachment.lock_admission();
+        if request_cancellation.is_cancelled() {
+            return Err(retire_withdrawn_ask(claim, responder, response_guard));
+        }
         if !response_guard.scope_is_active() {
             return Err(Box::new(AdmitTranslatedAskError::TurnCancelled {
                 responder,
                 response_guard,
             }));
         }
-        if request_cancellation.is_cancelled() {
-            drop(response_guard);
-            let claim = WaitClaimHandle {
-                sdk_id: admitted.sdk_id,
-                claims: admitted.callback_claims,
-                is_batch: admitted.is_batch,
-            };
-            claim.retire_or_suppress();
-            drop(responder);
-            return Err(Box::new(AdmitTranslatedAskError::AlreadyWithdrawn));
-        }
         let watcher_cancel = self.attachment.harness.register_wait(
             waiting_request.clone(),
             turn_key,
             responder,
             Some(response_guard),
-            WaitClaimHandle {
-                sdk_id: admitted.sdk_id,
-                claims: admitted.callback_claims,
-                is_batch: admitted.is_batch,
-            },
+            claim,
         );
 
         // If peer already sent $/cancel_request before admission, withdraw strictly after admit_ask
@@ -374,4 +372,15 @@ impl ConnectionApprovalScope {
             );
         }
     }
+}
+
+fn retire_withdrawn_ask(
+    claim: WaitClaimHandle,
+    responder: PendingAgentResponder,
+    response_guard: PermissionResponseGuard,
+) -> Box<AdmitTranslatedAskError> {
+    drop(response_guard);
+    claim.retire_or_suppress();
+    drop(responder);
+    Box::new(AdmitTranslatedAskError::AlreadyWithdrawn)
 }
