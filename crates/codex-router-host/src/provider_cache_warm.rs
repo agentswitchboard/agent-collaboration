@@ -1,14 +1,10 @@
-//! Keeps provider prompt caches warm while a session sits idle (D1 R16, initiative/D99).
+//! Host adapter keeping managed provider prompt caches warm while sessions sit idle.
 //!
-//! One owner per managed ACP endpoint (`ClaudeCode` or `Cursor`), fed every live event
-//! the ordered Host publication owner publishes. Each session has its own warm cell on the
-//! cache-warm machine (D1 state machines, design note §3.7, §11.7): cold, busy with a real
-//! or a warm turn, armed, or warming.
-//!
-//! When Central is wired (`install_policy_resolver`), effective D99 policy
-//! (`session -> machine -> workspace -> org -> compiled default`) is resolved from Central
-//! asynchronously on turn end and re-verified right before submitting a warm prompt, so
-//! overrides at any scope take effect without blocking synchronous snapshot publication.
+//! Pure policy, epoch, fallback, coalescing, and remote-poll scheduling live in
+//! `provider_session_machines::cache_warm_policy::CacheWarmPolicyCell` (and standalone
+//! local behavior uses `cache_warm_machine::CacheWarmMachine`). This module only adapts
+//! Host snapshot observation, timers on the injected `RuntimeClock`, bounded Central
+//! policy lookups, and fenced prompt submission.
 
 mod cache_warm_machine;
 mod central_policy_resolver;
@@ -22,7 +18,13 @@ use cache_warm_machine::{
     CacheWarm, CacheWarmEffect, CacheWarmEvent, CacheWarmMachine, WarmCadence,
 };
 use collaboration_protocol::{EndpointRef, ProviderKind, SessionId, SessionRef};
-use provider_session_machines::MonotonicInstant;
+use provider_session_machines::{
+    MonotonicInstant,
+    cache_warm_policy::{
+        CacheWarmPolicyCell, PolicyWarmCadence, WarmFireDecision, WarmScheduleDecision,
+        WarmTimerKind,
+    },
+};
 use router_clock::{ClockInstant, RuntimeClock};
 use session_event_model::{InputId, SessionEvent, SessionState};
 use state_machine_core::StateMachine;
@@ -37,32 +39,37 @@ use std::{
     time::Duration,
 };
 use switchboard_coordination_ports::keep_warm_tools::{HarnessKind, KeepWarmPolicyWire};
-use tokio::task::JoinHandle;
+use switchboard_message_system::keep_warm_tool_port::KeepWarmChangeNotice;
+use tokio::{sync::Semaphore, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 /// The text of every warm prompt.
 pub(crate) const WARM_PROMPT_TEXT: &str = "Cache warm: reply ok";
 
-const CLAUDE_DEFAULT_CADENCE: WarmCadence = WarmCadence {
+/// Caps concurrent Central keep-warm lookups per warm owner so refresh bursts
+/// cannot saturate the shared 8-slot machine-link Central call lane.
+const MAX_CONCURRENT_POLICY_RESOLVES: usize = 2;
+
+const CLAUDE_DEFAULT_POLICY_CADENCE: PolicyWarmCadence = PolicyWarmCadence {
     every: Duration::from_secs(55 * 60),
     keep_warm_for: Duration::from_secs(8 * 3600),
 };
 
-/// The warm prompt was not sent: the session is busy, held, uncertain or gone.
+/// The warm prompt was not sent: the session is busy, held, uncertain, fenced, or gone.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WarmPromptRefused;
 
 pub(crate) type WarmPromptFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(), WarmPromptRefused>> + Send + 'a>>;
 
-/// Sends the warm prompt to an idle session. It must refuse a busy session
-/// and never steer, queue or cancel.
+/// Sends the warm prompt to an idle session. Must refuse busy sessions and honour `fence`.
 pub(crate) trait WarmPromptSubmitter: Send + Sync + 'static {
     fn submit_warm_prompt(
         &self,
         target: SessionRef,
         run: WarmRun,
         input_id: InputId,
+        fence: CancellationToken,
     ) -> WarmPromptFuture<'_>;
 }
 
@@ -73,43 +80,61 @@ pub(crate) struct ProviderCacheWarm {
 struct WarmInner {
     endpoint: EndpointRef,
     harness: HarnessKind,
-    fallback_cadence: Option<WarmCadence>,
+    standalone_cadence: Option<WarmCadence>,
+    managed_fallback: Option<PolicyWarmCadence>,
     policy_resolver: OnceLock<Arc<dyn KeepWarmPolicyResolver>>,
+    resolve_permits: Arc<Semaphore>,
     clock: Arc<dyn RuntimeClock>,
     submitter: Arc<dyn WarmPromptSubmitter>,
     shutdown: CancellationToken,
     stopped: AtomicBool,
-    /// Each session's warm cell; the index lock covers lookup and insert.
     sessions: StdMutex<HashMap<String, Arc<StdMutex<SessionWarmCell>>>>,
     tasks: StdMutex<Vec<JoinHandle<()>>>,
 }
 
-/// One session's warm state, its resolved cadence, and its armed timer.
+/// Per-session adapter state pairing either standalone `CacheWarm` or managed `CacheWarmPolicyCell`
+/// with its live timer and in-flight submission fence token.
 struct SessionWarmCell {
     run: WarmRun,
-    state: CacheWarm,
-    cadence: Option<WarmCadence>,
-    last_turn_ended_at: Option<MonotonicInstant>,
-    policy_epoch: u64,
+    standalone: CacheWarm,
+    managed: CacheWarmPolicyCell,
     timer: Option<CancellationToken>,
+    submit_fence: Option<CancellationToken>,
 }
 
 impl SessionWarmCell {
+    fn new(run: WarmRun, fallback: Option<PolicyWarmCadence>) -> Self {
+        Self {
+            run,
+            standalone: CacheWarm::Cold {
+                last_real_end: None,
+            },
+            managed: CacheWarmPolicyCell::new(fallback),
+            timer: None,
+            submit_fence: None,
+        }
+    }
+
     fn disarm(&mut self) {
         if let Some(timer) = self.timer.take() {
             timer.cancel();
         }
     }
 
+    fn cancel_submit_fence(&mut self) {
+        if let Some(fence) = self.submit_fence.take() {
+            fence.cancel();
+        }
+    }
+
     fn reset(&mut self, run: WarmRun) {
         self.disarm();
+        self.cancel_submit_fence();
         self.run = run;
-        self.state = CacheWarm::Cold {
+        self.standalone = CacheWarm::Cold {
             last_real_end: None,
         };
-        self.cadence = None;
-        self.last_turn_ended_at = None;
-        self.policy_epoch = self.policy_epoch.wrapping_add(1);
+        self.managed.reset();
     }
 }
 
@@ -121,20 +146,27 @@ fn harness_for_provider(provider: ProviderKind) -> Option<HarnessKind> {
     }
 }
 
-fn cadence_from_setting(setting: CacheWarmSetting) -> Option<WarmCadence> {
+fn standalone_cadence_from_setting(setting: CacheWarmSetting) -> Option<WarmCadence> {
     setting.enabled.then(|| WarmCadence {
         every: Duration::from_secs(u64::from(setting.every_minutes) * 60),
         keep_warm_for: Duration::from_secs(u64::from(setting.for_hours) * 3600),
     })
 }
 
-fn cadence_from_wire(policy: KeepWarmPolicyWire) -> Option<WarmCadence> {
+fn policy_cadence_from_setting(setting: CacheWarmSetting) -> Option<PolicyWarmCadence> {
+    setting.enabled.then(|| PolicyWarmCadence {
+        every: Duration::from_secs(u64::from(setting.every_minutes) * 60),
+        keep_warm_for: Duration::from_secs(u64::from(setting.for_hours) * 3600),
+    })
+}
+
+fn policy_cadence_from_wire(policy: KeepWarmPolicyWire) -> Option<PolicyWarmCadence> {
     match policy {
         KeepWarmPolicyWire::Disabled {} => None,
         KeepWarmPolicyWire::Enabled {
             every_minutes,
             for_hours,
-        } => Some(WarmCadence {
+        } => Some(PolicyWarmCadence {
             every: Duration::from_secs(u64::from(every_minutes) * 60),
             keep_warm_for: Duration::from_secs(u64::from(for_hours) * 3600),
         }),
@@ -142,8 +174,7 @@ fn cadence_from_wire(policy: KeepWarmPolicyWire) -> Option<WarmCadence> {
 }
 
 impl ProviderCacheWarm {
-    /// Standalone module for a Claude endpoint whose local setting is on; Cursor
-    /// sessions and disabled settings get none unless Central D99 is active.
+    /// Standalone module for a Claude endpoint whose local setting is on.
     pub(crate) fn for_provider(
         provider: ProviderKind,
         setting: Option<CacheWarmSetting>,
@@ -151,20 +182,24 @@ impl ProviderCacheWarm {
         clock: Arc<dyn RuntimeClock>,
         submitter: Arc<dyn WarmPromptSubmitter>,
     ) -> Option<Arc<Self>> {
-        let cadence = setting.and_then(cadence_from_setting)?;
+        let cadence = setting.and_then(standalone_cadence_from_setting)?;
         if provider != ProviderKind::ClaudeCode {
             return None;
         }
         Some(Self::construct(
             HarnessKind::Claude,
             Some(cadence),
+            Some(PolicyWarmCadence {
+                every: cadence.every,
+                keep_warm_for: cadence.keep_warm_for,
+            }),
             endpoint,
             clock,
             submitter,
         ))
     }
 
-    /// Central-managed module for any provider with a D99 harness (`ClaudeCode` or `Cursor`).
+    /// Central-managed module for any provider with a keep-warm harness (`ClaudeCode` or `Cursor`).
     pub(crate) fn for_managed_provider(
         provider: ProviderKind,
         fallback_setting: Option<CacheWarmSetting>,
@@ -173,14 +208,16 @@ impl ProviderCacheWarm {
         submitter: Arc<dyn WarmPromptSubmitter>,
     ) -> Option<Arc<Self>> {
         let harness = harness_for_provider(provider)?;
-        let fallback_cadence = match fallback_setting {
-            Some(setting) => cadence_from_setting(setting),
-            None if harness == HarnessKind::Claude => Some(CLAUDE_DEFAULT_CADENCE),
+        let standalone_cadence = fallback_setting.and_then(standalone_cadence_from_setting);
+        let managed_fallback = match fallback_setting {
+            Some(setting) => policy_cadence_from_setting(setting),
+            None if harness == HarnessKind::Claude => Some(CLAUDE_DEFAULT_POLICY_CADENCE),
             None => None,
         };
         Some(Self::construct(
             harness,
-            fallback_cadence,
+            standalone_cadence,
+            managed_fallback,
             endpoint,
             clock,
             submitter,
@@ -189,7 +226,8 @@ impl ProviderCacheWarm {
 
     fn construct(
         harness: HarnessKind,
-        fallback_cadence: Option<WarmCadence>,
+        standalone_cadence: Option<WarmCadence>,
+        managed_fallback: Option<PolicyWarmCadence>,
         endpoint: EndpointRef,
         clock: Arc<dyn RuntimeClock>,
         submitter: Arc<dyn WarmPromptSubmitter>,
@@ -198,8 +236,10 @@ impl ProviderCacheWarm {
             inner: Arc::new(WarmInner {
                 endpoint,
                 harness,
-                fallback_cadence,
+                standalone_cadence,
+                managed_fallback,
                 policy_resolver: OnceLock::new(),
+                resolve_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_POLICY_RESOLVES)),
                 clock,
                 submitter,
                 shutdown: CancellationToken::new(),
@@ -210,15 +250,19 @@ impl ProviderCacheWarm {
         })
     }
 
-    /// Installs the Central D99 policy resolver once `MessageSystem` starts.
+    /// Installs the Central policy resolver once `MessageSystem` starts.
     pub(crate) fn install_policy_resolver(&self, resolver: Arc<dyn KeepWarmPolicyResolver>) {
         let _ = self.inner.policy_resolver.set(resolver);
     }
 
-    /// Re-evaluates all currently idle sessions after a local D99 override change commits.
-    pub(crate) fn notify_policy_changed(&self) {
+    /// Coalesced refresh after a local override change commits on this Mac.
+    /// Skips observers whose harness does not match the mutated override.
+    pub(crate) fn notify_policy_changed(&self, notice: &KeepWarmChangeNotice) {
         let inner = &self.inner;
-        if inner.stopped.load(Ordering::SeqCst) || inner.policy_resolver.get().is_none() {
+        if inner.stopped.load(Ordering::SeqCst)
+            || inner.policy_resolver.get().is_none()
+            || notice.harness != inner.harness
+        {
             return;
         }
         let entries: Vec<(String, Arc<StdMutex<SessionWarmCell>>)> = lock(&inner.sessions)
@@ -226,35 +270,28 @@ impl ProviderCacheWarm {
             .map(|(id, cell)| (id.clone(), Arc::clone(cell)))
             .collect();
         for (session_id, cell_ref) in entries {
-            let pending = {
-                let mut cell = lock(&cell_ref);
-                let (last_real_end, ended_at) = match (&cell.state, cell.last_turn_ended_at) {
-                    (
-                        CacheWarm::Cold {
-                            last_real_end: Some(last_real_end),
-                        }
-                        | CacheWarm::Armed { last_real_end, .. },
-                        Some(ended_at),
-                    ) => (*last_real_end, ended_at),
-                    _ => continue,
-                };
+            let mut cell = lock(&cell_ref);
+            let outcome = cell.managed.request_policy_refresh();
+            if outcome.cancel_submit_fence {
+                cell.cancel_submit_fence();
+            }
+            if let Some(epoch) = outcome.spawn_resolve_epoch {
                 cell.disarm();
-                cell.state = CacheWarm::Cold {
-                    last_real_end: Some(last_real_end),
-                };
-                cell.policy_epoch = cell.policy_epoch.wrapping_add(1);
-                (cell.run, cell.policy_epoch, ended_at, last_real_end)
-            };
-            inner.spawn_policy_resolve(session_id, pending.0, pending.1, pending.2, pending.3);
+                let run = cell.run;
+                drop(cell);
+                inner.spawn_policy_resolve(session_id, run, epoch);
+            }
         }
     }
 
-    /// Cancels every timer and waits for its task, so nothing can submit afterwards.
+    /// Cancels every timer, submit fence, and task, so nothing can submit afterwards.
     pub(crate) async fn shutdown(&self) {
         self.inner.shutdown.cancel();
         self.inner.stopped.store(true, Ordering::SeqCst);
         for cell in std::mem::take(&mut *lock(&self.inner.sessions)).into_values() {
-            lock(&cell).disarm();
+            let mut cell = lock(&cell);
+            cell.disarm();
+            cell.cancel_submit_fence();
         }
         let tasks = std::mem::take(&mut *lock(&self.inner.tasks));
         for task in tasks {
@@ -264,8 +301,6 @@ impl ProviderCacheWarm {
 }
 
 /// Composes cache-warm observers for started managed endpoints (`ClaudeCode` and `Cursor`).
-/// When `has_central` is true, attaches to every D99-eligible endpoint so Central overrides
-/// can enable Cursor or adjust/disable Claude dynamically. Otherwise preserves standalone behavior.
 pub(crate) fn compose_provider_cache_warms(
     endpoints: Vec<(ProviderKind, EndpointRef, Option<CacheWarmSetting>)>,
     has_central: bool,
@@ -314,32 +349,40 @@ impl ProviderCacheWarm {
         if inner.stopped.load(Ordering::SeqCst) {
             return;
         }
+        let managed_mode = inner.policy_resolver.get().is_some();
         match event {
             SessionEvent::InputAccepted { input_id, .. } => {
                 let cell = inner.cell(session_id, run);
                 let mut cell = lock(&cell);
                 if cell.run == run {
-                    let _ = inner.apply(
-                        &mut cell,
-                        session_id,
-                        CacheWarmEvent::InputJoined {
-                            input: input_id.clone(),
-                        },
-                    );
+                    cell.managed.input_joined(input_id);
+                    if !managed_mode {
+                        let _ = inner.apply_standalone(
+                            &mut cell,
+                            session_id,
+                            CacheWarmEvent::InputJoined {
+                                input: input_id.clone(),
+                            },
+                        );
+                    }
                 }
             }
             SessionEvent::TurnStarted { input_id, .. } => {
                 let cell = inner.cell(session_id, run);
                 let mut cell = lock(&cell);
                 if cell.run == run {
-                    cell.policy_epoch = cell.policy_epoch.wrapping_add(1);
-                    let _ = inner.apply(
-                        &mut cell,
-                        session_id,
-                        CacheWarmEvent::TurnStarted {
-                            input: Some(input_id.clone()),
-                        },
-                    );
+                    cell.disarm();
+                    cell.cancel_submit_fence();
+                    cell.managed.turn_started(Some(input_id.clone()));
+                    if !managed_mode {
+                        let _ = inner.apply_standalone(
+                            &mut cell,
+                            session_id,
+                            CacheWarmEvent::TurnStarted {
+                                input: Some(input_id.clone()),
+                            },
+                        );
+                    }
                 }
             }
             SessionEvent::TurnEnded { .. } => {
@@ -349,58 +392,19 @@ impl ProviderCacheWarm {
                 if cell.run != run {
                     return;
                 }
-                if inner.policy_resolver.get().is_some() {
-                    let last_real_end = match &cell.state {
-                        CacheWarm::Busy {
-                            real,
-                            last_real_end,
-                            ..
-                        } => {
-                            if *real {
-                                Some(at)
-                            } else {
-                                *last_real_end
-                            }
-                        }
-                        CacheWarm::Cold { .. }
-                        | CacheWarm::Armed { .. }
-                        | CacheWarm::Warming { .. } => return,
-                    };
+                if managed_mode {
                     cell.disarm();
-                    cell.state = CacheWarm::Cold { last_real_end };
-                    cell.last_turn_ended_at = Some(at);
-                    cell.policy_epoch = cell.policy_epoch.wrapping_add(1);
-                    let epoch = cell.policy_epoch;
-                    drop(cell);
-                    if let Some(last_real_end) = last_real_end {
-                        inner.spawn_policy_resolve(
-                            session_id.to_owned(),
-                            run,
-                            epoch,
-                            at,
-                            last_real_end,
-                        );
+                    if let Some(epoch) = cell.managed.turn_ended(at) {
+                        drop(cell);
+                        inner.spawn_policy_resolve(session_id.to_owned(), run, epoch);
                     }
-                } else if let Some(cadence) = cell.cadence.or(inner.fallback_cadence) {
-                    cell.last_turn_ended_at = Some(at);
-                    let _ = inner.apply(
+                } else if let Some(cadence) = inner.standalone_cadence {
+                    let _ = cell.managed.turn_ended(at);
+                    let _ = inner.apply_standalone(
                         &mut cell,
                         session_id,
                         CacheWarmEvent::TurnEnded { at, cadence },
                     );
-                } else {
-                    cell.last_turn_ended_at = Some(at);
-                    if let CacheWarm::Busy {
-                        real,
-                        last_real_end,
-                        ..
-                    } = &cell.state
-                    {
-                        let last = if *real { Some(at) } else { *last_real_end };
-                        cell.state = CacheWarm::Cold {
-                            last_real_end: last,
-                        };
-                    }
                 }
             }
             SessionEvent::StateChanged {
@@ -413,8 +417,11 @@ impl ProviderCacheWarm {
                     && let Some(cell) = sessions.remove(session_id)
                 {
                     let mut cell = lock(&cell);
-                    cell.policy_epoch = cell.policy_epoch.wrapping_add(1);
-                    let _gone = inner.apply(&mut cell, session_id, CacheWarmEvent::SessionGone);
+                    cell.disarm();
+                    cell.cancel_submit_fence();
+                    cell.managed.session_gone();
+                    let _ =
+                        inner.apply_standalone(&mut cell, session_id, CacheWarmEvent::SessionGone);
                 }
             }
             _ => {}
@@ -507,16 +514,10 @@ impl WarmInner {
     fn cell(&self, session_id: &str, run: WarmRun) -> Arc<StdMutex<SessionWarmCell>> {
         let mut sessions = lock(&self.sessions);
         let cell = sessions.entry(session_id.to_owned()).or_insert_with(|| {
-            Arc::new(StdMutex::new(SessionWarmCell {
+            Arc::new(StdMutex::new(SessionWarmCell::new(
                 run,
-                state: CacheWarm::Cold {
-                    last_real_end: None,
-                },
-                cadence: None,
-                last_turn_ended_at: None,
-                policy_epoch: 0,
-                timer: None,
-            }))
+                self.managed_fallback,
+            )))
         });
         let mut current = lock(cell);
         if current.run != run {
@@ -531,34 +532,18 @@ impl WarmInner {
         tasks.push(task);
     }
 
-    fn spawn_policy_resolve(
-        self: &Arc<Self>,
-        session_id: String,
-        run: WarmRun,
-        epoch: u64,
-        ended_at: MonotonicInstant,
-        last_real_end: MonotonicInstant,
-    ) {
-        let task = tokio::spawn(Arc::clone(self).resolve_and_arm(
-            session_id,
-            run,
-            epoch,
-            ended_at,
-            last_real_end,
-        ));
+    fn spawn_policy_resolve(self: &Arc<Self>, session_id: String, run: WarmRun, epoch: u64) {
+        let task = tokio::spawn(Arc::clone(self).run_policy_resolve(session_id, run, epoch));
         self.record_task(task);
     }
 
-    async fn resolve_effective_cadence(
-        &self,
-        session_id: &str,
-        fallback: Option<WarmCadence>,
-    ) -> Option<WarmCadence> {
-        let Some(resolver) = self.policy_resolver.get() else {
-            return fallback;
-        };
-        let Ok(session_id_value) = SessionId::try_from(session_id.to_owned()) else {
-            return fallback;
+    async fn fetch_central_policy(&self, session_id: &str) -> Option<Option<PolicyWarmCadence>> {
+        let resolver = self.policy_resolver.get()?;
+        let session_id_value = SessionId::try_from(session_id.to_owned()).ok()?;
+        let _permit = tokio::select! {
+            biased;
+            () = self.shutdown.cancelled() => return None,
+            acquired = self.resolve_permits.acquire() => acquired.ok()?,
         };
         let target = SessionRef {
             endpoint: self.endpoint.clone(),
@@ -569,119 +554,74 @@ impl WarmInner {
             () = self.shutdown.cancelled() => return None,
             resolved = resolver.resolve_policy(target, self.harness.clone()) => resolved,
         };
-        match resolved {
-            Some(policy) => cadence_from_wire(policy),
-            None => fallback,
-        }
+        resolved.map(policy_cadence_from_wire)
     }
 
-    async fn resolve_and_arm(
-        self: Arc<Self>,
-        session_id: String,
-        run: WarmRun,
-        epoch: u64,
-        ended_at: MonotonicInstant,
-        last_real_end: MonotonicInstant,
-    ) {
-        let prior_fallback = {
-            let Some(cell_ref) = lock(&self.sessions).get(&session_id).map(Arc::clone) else {
-                return;
-            };
-            let cell = lock(&cell_ref);
-            if self.stopped.load(Ordering::SeqCst) || cell.run != run || cell.policy_epoch != epoch
-            {
-                return;
-            }
-            cell.cadence.or(self.fallback_cadence)
-        };
-        let effective_cadence = self
-            .resolve_effective_cadence(&session_id, prior_fallback)
-            .await;
-        let Some(cell_ref) = lock(&self.sessions).get(&session_id).map(Arc::clone) else {
-            return;
-        };
-        let mut cell = lock(&cell_ref);
-        if self.stopped.load(Ordering::SeqCst)
-            || cell.run != run
-            || cell.policy_epoch != epoch
-            || !matches!(cell.state, CacheWarm::Cold { .. })
-        {
-            return;
-        }
-        cell.cadence = effective_cadence;
-        let Some(cadence) = effective_cadence else {
-            cell.disarm();
-            return;
-        };
-        let now = machine_instant(self.clock.as_ref());
-        if now.saturating_duration_since(last_real_end) >= cadence.keep_warm_for {
-            cell.disarm();
-            return;
-        }
-        let target_fire = ended_at.after(cadence.every);
-        let fires_at = if target_fire.elapsed() < now.elapsed() {
-            now
-        } else {
-            target_fire
-        };
-        cell.state = CacheWarm::Armed {
-            last_real_end,
-            fires_at,
-        };
-        self.arm_timer(
-            &mut cell,
-            &session_id,
-            ClockInstant::ZERO.after(fires_at.elapsed()),
-        );
-    }
-
-    fn apply(
-        self: &Arc<Self>,
-        cell: &mut SessionWarmCell,
-        session_id: &str,
-        event: CacheWarmEvent,
-    ) -> Option<InputId> {
-        let Ok((next, effects)) = CacheWarmMachine::transition(&cell.state, event) else {
-            return None;
-        };
-        cell.state = next;
-        let mut submit = None;
-        for effect in effects {
-            match effect {
-                CacheWarmEffect::ArmTimer { at } => {
-                    self.arm_timer(cell, session_id, ClockInstant::ZERO.after(at.elapsed()));
+    async fn run_policy_resolve(self: Arc<Self>, session_id: String, run: WarmRun, mut epoch: u64) {
+        loop {
+            let resolved = self.fetch_central_policy(&session_id).await;
+            let follow_up = {
+                let Some(cell_ref) = lock(&self.sessions).get(&session_id).map(Arc::clone) else {
+                    return;
+                };
+                let mut cell = lock(&cell_ref);
+                if self.stopped.load(Ordering::SeqCst) || cell.run != run {
+                    return;
                 }
-                CacheWarmEffect::Disarm => cell.disarm(),
-                CacheWarmEffect::SubmitWarm { input } => submit = Some(input),
+                let now = machine_instant(self.clock.as_ref());
+                let (decision, follow_up) = cell
+                    .managed
+                    .apply_resolved_policy(epoch, now, resolved, true);
+                match decision {
+                    WarmScheduleDecision::IgnoreStale => {}
+                    WarmScheduleDecision::Disarm => cell.disarm(),
+                    WarmScheduleDecision::Arm { at, kind, epoch } => {
+                        self.arm_managed_timer(
+                            &mut cell,
+                            &session_id,
+                            epoch,
+                            kind,
+                            ClockInstant::ZERO.after(at.elapsed()),
+                        );
+                    }
+                }
+                follow_up
+            };
+            match follow_up {
+                Some(next_epoch) => epoch = next_epoch,
+                None => return,
             }
         }
-        submit
     }
 
-    fn arm_timer(
+    fn arm_managed_timer(
         self: &Arc<Self>,
         cell: &mut SessionWarmCell,
         session_id: &str,
+        epoch: u64,
+        kind: WarmTimerKind,
         deadline: ClockInstant,
     ) {
         cell.disarm();
         let timer = CancellationToken::new();
         cell.timer = Some(timer.clone());
-        let task = tokio::spawn(Arc::clone(self).run_timer(
+        let task = tokio::spawn(Arc::clone(self).run_managed_timer(
             session_id.to_owned(),
             cell.run,
-            cell.policy_epoch,
+            epoch,
+            kind,
             timer,
             deadline,
         ));
         self.record_task(task);
     }
 
-    async fn run_timer(
+    async fn run_managed_timer(
         self: Arc<Self>,
         session_id: String,
         run: WarmRun,
         epoch: u64,
+        kind: WarmTimerKind,
         timer: CancellationToken,
         deadline: ClockInstant,
     ) {
@@ -691,94 +631,164 @@ impl WarmInner {
             () = timer.cancelled() => return,
             () = self.clock.sleep_until(deadline) => {}
         }
-        // Re-verify Central D99 policy right before submitting so mid-idle disable
-        // or cadence changes take effect before any warm prompt is sent.
-        let refreshed_cadence = if self.policy_resolver.get().is_some() {
-            let fallback = {
-                let Some(cell_ref) = lock(&self.sessions).get(&session_id).map(Arc::clone) else {
-                    return;
-                };
-                let cell = lock(&cell_ref);
-                if self.stopped.load(Ordering::SeqCst)
-                    || timer.is_cancelled()
-                    || cell.run != run
-                    || cell.policy_epoch != epoch
-                {
-                    return;
-                }
-                cell.cadence.or(self.fallback_cadence)
-            };
-            Some(self.resolve_effective_cadence(&session_id, fallback).await)
-        } else {
-            None
-        };
-
-        let input_id = {
-            let Some(cell) = lock(&self.sessions).get(&session_id).map(Arc::clone) else {
+        let resolved = self.fetch_central_policy(&session_id).await;
+        let submission = {
+            let Some(cell_ref) = lock(&self.sessions).get(&session_id).map(Arc::clone) else {
                 return;
             };
-            let mut cell = lock(&cell);
-            if self.stopped.load(Ordering::SeqCst)
-                || timer.is_cancelled()
-                || cell.run != run
-                || cell.policy_epoch != epoch
-            {
+            let mut cell = lock(&cell_ref);
+            if self.stopped.load(Ordering::SeqCst) || timer.is_cancelled() || cell.run != run {
                 return;
             }
             cell.timer = None;
-            let active_cadence = match refreshed_cadence {
-                Some(Some(cadence)) => {
-                    cell.cadence = Some(cadence);
-                    cadence
-                }
-                Some(None) => {
-                    cell.cadence = None;
-                    if let CacheWarm::Armed { last_real_end, .. } = cell.state {
-                        cell.state = CacheWarm::Cold {
-                            last_real_end: Some(last_real_end),
-                        };
-                    }
-                    return;
-                }
-                None => match cell.cadence.or(self.fallback_cadence) {
-                    Some(cadence) => cadence,
-                    None => return,
-                },
-            };
             let now = machine_instant(self.clock.as_ref());
-            // If a mid-idle cadence increase pushed the next warm prompt further out,
-            // re-arm instead of firing early.
-            if let (CacheWarm::Armed { last_real_end, .. }, Some(ended_at)) =
-                (&cell.state, cell.last_turn_ended_at)
-            {
-                let next_allowed = ended_at.after(active_cadence.every);
-                if now.saturating_duration_since(*last_real_end) < active_cadence.keep_warm_for
-                    && now.elapsed() < next_allowed.elapsed()
-                {
-                    let last_real_end = *last_real_end;
-                    cell.state = CacheWarm::Armed {
-                        last_real_end,
-                        fires_at: next_allowed,
-                    };
-                    self.arm_timer(
-                        &mut cell,
-                        &session_id,
-                        ClockInstant::ZERO.after(next_allowed.elapsed()),
-                    );
-                    return;
+            match kind {
+                WarmTimerKind::PollPolicy => {
+                    match cell.managed.evaluate_poll_timer(epoch, now, resolved, true) {
+                        WarmScheduleDecision::IgnoreStale => {}
+                        WarmScheduleDecision::Disarm => cell.disarm(),
+                        WarmScheduleDecision::Arm { at, kind, epoch } => {
+                            self.arm_managed_timer(
+                                &mut cell,
+                                &session_id,
+                                epoch,
+                                kind,
+                                ClockInstant::ZERO.after(at.elapsed()),
+                            );
+                        }
+                    }
+                    None
                 }
-            }
-            let event = CacheWarmEvent::TimerFired {
-                input: InputId::generate(),
-                at: now,
-                cadence: active_cadence,
-            };
-            match self.apply(&mut cell, &session_id, event) {
-                Some(input_id) => input_id,
-                None => return,
+                WarmTimerKind::FireWarm => match cell.managed.evaluate_fire_timer(
+                    epoch,
+                    now,
+                    resolved,
+                    InputId::generate(),
+                    true,
+                ) {
+                    WarmFireDecision::IgnoreStale => None,
+                    WarmFireDecision::Suppressed { next_poll } => {
+                        if let Some((poll_at, poll_epoch)) = next_poll {
+                            self.arm_managed_timer(
+                                &mut cell,
+                                &session_id,
+                                poll_epoch,
+                                WarmTimerKind::PollPolicy,
+                                ClockInstant::ZERO.after(poll_at.elapsed()),
+                            );
+                        }
+                        None
+                    }
+                    WarmFireDecision::Rearm { at, kind, epoch } => {
+                        self.arm_managed_timer(
+                            &mut cell,
+                            &session_id,
+                            epoch,
+                            kind,
+                            ClockInstant::ZERO.after(at.elapsed()),
+                        );
+                        None
+                    }
+                    WarmFireDecision::SubmitWarm { input } => {
+                        let fence = self.shutdown.child_token();
+                        cell.submit_fence = Some(fence.clone());
+                        Some((input, fence))
+                    }
+                },
             }
         };
-        let Ok(session_id_value) = SessionId::try_from(session_id.clone()) else {
+        let Some((input_id, fence)) = submission else {
+            return;
+        };
+        self.submit_warm(&session_id, run, input_id, fence, true)
+            .await;
+    }
+
+    fn apply_standalone(
+        self: &Arc<Self>,
+        cell: &mut SessionWarmCell,
+        session_id: &str,
+        event: CacheWarmEvent,
+    ) -> Option<InputId> {
+        let Ok((next, effects)) = CacheWarmMachine::transition(&cell.standalone, event) else {
+            return None;
+        };
+        cell.standalone = next;
+        let mut submit = None;
+        for effect in effects {
+            match effect {
+                CacheWarmEffect::ArmTimer { at } => {
+                    cell.disarm();
+                    let timer = CancellationToken::new();
+                    cell.timer = Some(timer.clone());
+                    let task = tokio::spawn(Arc::clone(self).run_standalone_timer(
+                        session_id.to_owned(),
+                        cell.run,
+                        timer,
+                        ClockInstant::ZERO.after(at.elapsed()),
+                    ));
+                    self.record_task(task);
+                }
+                CacheWarmEffect::Disarm => cell.disarm(),
+                CacheWarmEffect::SubmitWarm { input } => submit = Some(input),
+            }
+        }
+        submit
+    }
+
+    async fn run_standalone_timer(
+        self: Arc<Self>,
+        session_id: String,
+        run: WarmRun,
+        timer: CancellationToken,
+        deadline: ClockInstant,
+    ) {
+        tokio::select! {
+            biased;
+            () = self.shutdown.cancelled() => return,
+            () = timer.cancelled() => return,
+            () = self.clock.sleep_until(deadline) => {}
+        }
+        let Some(cadence) = self.standalone_cadence else {
+            return;
+        };
+        let submission = {
+            let Some(cell_ref) = lock(&self.sessions).get(&session_id).map(Arc::clone) else {
+                return;
+            };
+            let mut cell = lock(&cell_ref);
+            if self.stopped.load(Ordering::SeqCst) || timer.is_cancelled() || cell.run != run {
+                return;
+            }
+            cell.timer = None;
+            let event = CacheWarmEvent::TimerFired {
+                input: InputId::generate(),
+                at: machine_instant(self.clock.as_ref()),
+                cadence,
+            };
+            self.apply_standalone(&mut cell, &session_id, event)
+                .map(|input| {
+                    let fence = self.shutdown.child_token();
+                    cell.submit_fence = Some(fence.clone());
+                    (input, fence)
+                })
+        };
+        let Some((input_id, fence)) = submission else {
+            return;
+        };
+        self.submit_warm(&session_id, run, input_id, fence, false)
+            .await;
+    }
+
+    async fn submit_warm(
+        self: &Arc<Self>,
+        session_id: &str,
+        run: WarmRun,
+        input_id: InputId,
+        fence: CancellationToken,
+        managed: bool,
+    ) {
+        let Ok(session_id_value) = SessionId::try_from(session_id.to_owned()) else {
             return;
         };
         let target = SessionRef {
@@ -788,13 +798,23 @@ impl WarmInner {
         let submitted = tokio::select! {
             biased;
             () = self.shutdown.cancelled() => return,
-            submitted = self.submitter.submit_warm_prompt(target, run, input_id) => submitted,
+            () = fence.cancelled() => Err(WarmPromptRefused),
+            submitted = self.submitter.submit_warm_prompt(target, run, input_id, fence.clone()) => submitted,
         };
-        if submitted.is_err() {
-            if let Some(cell) = lock(&self.sessions).get(&session_id).map(Arc::clone) {
-                let mut cell = lock(&cell);
-                if cell.run == run {
-                    let _refused = self.apply(&mut cell, &session_id, CacheWarmEvent::WarmRefused);
+        if let Some(cell_ref) = lock(&self.sessions).get(session_id).map(Arc::clone) {
+            let mut cell = lock(&cell_ref);
+            if cell.run == run {
+                cell.submit_fence = None;
+                if submitted.is_err() {
+                    if managed {
+                        cell.managed.warm_refused();
+                    } else {
+                        let _ = self.apply_standalone(
+                            &mut cell,
+                            session_id,
+                            CacheWarmEvent::WarmRefused,
+                        );
+                    }
                 }
             }
         }

@@ -19,7 +19,9 @@ use switchboard_message_custody::{
         RecipientSessionDirectory, RecipientSessionSources,
     },
 };
-use switchboard_message_system::keep_warm_tool_port::KeepWarmCoordinator;
+use switchboard_message_system::keep_warm_tool_port::{
+    KeepWarmCoordinator, KeepWarmRuntimePolicyClient,
+};
 use switchboard_message_system::wake_tool_port::{LocalSessionProofProvider, WakeCoordinator};
 use switchboard_message_system::{MessageFront, MessageRoots, MessageSystem, MessageSystemEvents};
 use switchboard_message_system::{
@@ -161,19 +163,32 @@ pub(super) async fn start_message_services(
         proof_provider.clone(),
         clock.clone(),
     );
-    let schedule = ScheduleCoordinator::new(system.central_calls(), proof_provider, clock.clone());
-    let warm_hooks = inventories.provider_cache_warms.clone();
-    let keep_warm = KeepWarmCoordinator::new(system.central_calls(), clock.clone())
-        .with_change_hook(Arc::new(move || {
-            for warm in &warm_hooks {
-                warm.notify_policy_changed();
+    let schedule = ScheduleCoordinator::new(
+        system.central_calls(),
+        proof_provider.clone(),
+        clock.clone(),
+    );
+    let warm_hooks: Vec<std::sync::Weak<crate::provider_cache_warm::ProviderCacheWarm>> =
+        inventories
+            .provider_cache_warms
+            .iter()
+            .map(Arc::downgrade)
+            .collect();
+    let keep_warm = KeepWarmCoordinator::new(system.central_calls(), proof_provider, clock.clone())
+        .with_change_hook(Arc::new(move |notice| {
+            for weak in &warm_hooks {
+                if let Some(warm) = weak.upgrade() {
+                    warm.notify_policy_changed(notice);
+                }
             }
         }));
     if let Some(store) = provider_store_for_warm {
+        let runtime_client =
+            KeepWarmRuntimePolicyClient::new(system.central_calls(), clock.clone());
         let resolver = Arc::new(
             crate::provider_cache_warm::CentralKeepWarmPolicyResolver::new(
-                keep_warm.clone(),
-                store,
+                runtime_client,
+                Arc::downgrade(&store),
             ),
         );
         for warm in &inventories.provider_cache_warms {
@@ -185,8 +200,8 @@ pub(super) async fn start_message_services(
         MessageOperations::new(admission.clone(), Arc::new(front.clone()), clock.clone()),
         LinkToolOperations::new(admission.clone(), Arc::new(front), clock.clone()),
         WakeOperations::new(admission.clone(), Arc::new(wake), clock.clone()),
-        ScheduleOperations::new(admission, Arc::new(schedule), clock),
-        KeepWarmOperations::new(Arc::new(keep_warm)),
+        ScheduleOperations::new(admission.clone(), Arc::new(schedule), clock),
+        KeepWarmOperations::new(admission, Arc::new(keep_warm)),
     ))
 }
 

@@ -38,12 +38,7 @@ recorded). Each is bounded by the runner
 (`.config/nextest.toml`), never by a clock in test code.
 
 `joined_board_stack` (debug builds) runs the board tools over the real stack on
-one `ManualClock`. `joined_keep_warm_stack` (debug builds) runs the D99
-keep-warm tools (`keep_warm_set`, `keep_warm_clear`, `keep_warm_list`,
-`keep_warm_effective`) over real `CollaborationClient`, served
-`/mcp/coordination`, `KeepWarmCoordinator`, machine WebSocket link, and Tokio
-Central SQLite, verifying scope precedence, pagination, clear reversion, change
-hooks, and cross-organization refusals. Its pieces are a native Tokio Central (`MachineLinkFixture`), one
+one `ManualClock`. Its pieces are a native Tokio Central (`MachineLinkFixture`), one
 enrolled Mac's real `MessageSystem` and SQLite outbox, and the served
 collaboration API. It calls them through `CollaborationClient`, the CLI's
 library, on `/mcp/workspace`, and once as raw MCP. Its journeys:
@@ -155,3 +150,11 @@ The files under `fixtures/predecessor-mail/` came from opening a fresh
 interaction store with Router revision `a2bae5ef8`. The fixture preserves the
 database and its WAL from that open. The Host test copies these files as bytes
 and compares them after startup and shutdown.
+
+`joined_keep_warm_stack` (debug builds) exercises the prompt-cache keep-warm
+tools (`keep_warm_set`, `keep_warm_clear`, `keep_warm_list`,
+`keep_warm_effective`) through `CollaborationClient`, served
+`/mcp/coordination`, caller admission, `KeepWarmCoordinator`, the machine
+WebSocket link, and Tokio Central SQLite, verifying caller proof enforcement,
+scope membership checks, precedence, keyset pagination, clear reversion,
+harness-scoped change hooks, and cross-organization refusals.

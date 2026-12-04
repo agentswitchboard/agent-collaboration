@@ -23,6 +23,10 @@ use super::{
 mod persisted_wake_startup;
 
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+#[path = "shipping_keep_warm_startup_test.rs"]
+mod shipping_keep_warm_startup;
+
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 #[path = "wake_caller_refusal_test.rs"]
 mod wake_caller_refusal;
 

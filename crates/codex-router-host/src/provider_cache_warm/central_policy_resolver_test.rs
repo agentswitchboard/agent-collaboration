@@ -1,13 +1,9 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-#![expect(
-    clippy::unwrap_used,
-    clippy::panic,
-    reason = "Fail immediately if Central D99 policy resolution diverges."
-)]
 //! Exercises the real `CentralKeepWarmPolicyResolver` against a real `ProviderOperationStore`,
-//! real `KeepWarmCoordinator`, real WebSocket link, real Tokio Central, and `ProviderCacheWarm`
-//! on one injected `ManualClock` with zero wall-clock sleeps.
+//! real `KeepWarmCoordinator` + `KeepWarmRuntimePolicyClient`, real WebSocket link, real Tokio
+//! Central, and `ProviderCacheWarm` on one injected `ManualClock` with zero wall-clock sleeps
+//! and verifies zero reference-cycle leaks after shutdown.
 
 use std::{
     sync::{
@@ -31,6 +27,7 @@ use collaboration_protocol::{
 use fleet_identity_protocol::{RegisterFleetSession, RegisterFleetSessionReply};
 use provider_session_machines::{
     SessionGeneration,
+    cache_warm_policy::REMOTE_POLICY_POLL_INTERVAL,
     session_owner::{ConnectionEpoch, OwnerAddress, OwnerIncarnation},
 };
 use router_clock::{ManualClock, RuntimeClock};
@@ -38,12 +35,14 @@ use serde_json::json;
 use session_event_model::{InputId, SessionEvent, StopReason, TurnOutcome};
 use switchboard_central_link::DialAddress;
 use switchboard_coordination_ports::keep_warm_tools::{
-    HarnessKind, KeepWarmCoordinationPort, KeepWarmPolicyWire, KeepWarmRequest, KeepWarmScopeTarget,
+    AdmittedLocalSession, HarnessKind, KeepWarmCoordinationPort, KeepWarmPolicyWire,
+    KeepWarmRequest, KeepWarmScopeInput,
 };
 use switchboard_message_system::{
     CentralWorkOutcome, CloseReport,
-    keep_warm_tool_port::KeepWarmCoordinator,
+    keep_warm_tool_port::{KeepWarmCoordinator, KeepWarmRuntimePolicyClient},
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
+    wake_tool_port::{LocalSessionCentralProof, LocalSessionProofProvider, WakeOperationFuture},
 };
 use switchboard_session_store::{
     ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
@@ -51,11 +50,14 @@ use switchboard_session_store::{
     StoredSessionKind,
 };
 use tokio::sync::{Mutex, mpsc};
+use tokio_util::sync::CancellationToken;
 
 use super::{CentralKeepWarmPolicyResolver, KeepWarmPolicyResolver, PolicyResolveFuture};
 use crate::{
     external_provider_supervisor::WarmRun,
-    provider_cache_warm::{ProviderCacheWarm, WarmPromptFuture, WarmPromptSubmitter},
+    provider_cache_warm::{
+        ProviderCacheWarm, WarmPromptFuture, WarmPromptRefused, WarmPromptSubmitter,
+    },
 };
 
 const LOCAL_SESSION: &str = "central-d99-claude-session";
@@ -72,15 +74,19 @@ impl WarmPromptSubmitter for RecordingSubmitter {
         target: SessionRef,
         _run: WarmRun,
         input_id: InputId,
+        fence: CancellationToken,
     ) -> WarmPromptFuture<'_> {
         self.attempts.fetch_add(1, Ordering::SeqCst);
-        let _ = self.sent.send((target, input_id));
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            if fence.is_cancelled() {
+                return Err(WarmPromptRefused);
+            }
+            let _ = self.sent.send((target, input_id));
+            Ok(())
+        })
     }
 }
 
-/// Observes every completed resolution from the real `CentralKeepWarmPolicyResolver`
-/// without altering its behavior, so the test synchronizes deterministically without sleeps.
 struct ObservedResolver {
     inner: Arc<CentralKeepWarmPolicyResolver>,
     resolved: mpsc::UnboundedSender<Option<KeepWarmPolicyWire>>,
@@ -97,6 +103,26 @@ impl KeepWarmPolicyResolver for ObservedResolver {
             let _ = self.resolved.send(outcome);
             outcome
         })
+    }
+}
+
+struct FixedProofProvider {
+    organization_id: switchboard_coordination_ports::keep_warm_tools::OrganizationId,
+    central_session_id: switchboard_coordination_ports::keep_warm_tools::CentralSessionId,
+    secret: fleet_identity_protocol::SessionSecret,
+}
+
+impl LocalSessionProofProvider for FixedProofProvider {
+    fn proof_for<'call>(
+        &'call self,
+        _caller: &'call AdmittedLocalSession,
+    ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>> {
+        let proof = LocalSessionCentralProof {
+            organization_id: self.organization_id.clone(),
+            central_session_id: self.central_session_id.clone(),
+            secret: self.secret.clone(),
+        };
+        Box::pin(async move { Ok(Some(proof)) })
     }
 }
 
@@ -161,7 +187,6 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         )
         .await;
 
-    // Register a real Claude session with Central and persist its binding into ProviderOperationStore.
     let link = mac.system.central_calls().registered_link().unwrap();
     let enrollment = link.enrollment();
     let register_req: RegisterFleetSession = serde_json::from_value(json!({
@@ -251,7 +276,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     });
     let store = Arc::new(Mutex::new(store));
 
-    // Wire real ProviderCacheWarm + real CentralKeepWarmPolicyResolver + real KeepWarmCoordinator.
+    // Wire real ProviderCacheWarm + Weak-referenced CentralKeepWarmPolicyResolver + Weak change hook.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let submitter = Arc::new(RecordingSubmitter {
         attempts: AtomicUsize::new(0),
@@ -265,22 +290,37 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         submitter.clone(),
     )
     .unwrap();
-    let warm_for_hook = Arc::clone(&warm);
-    let coordinator = KeepWarmCoordinator::new(mac.system.central_calls(), clock.clone())
-        .with_change_hook(Arc::new(move || {
-            warm_for_hook.notify_policy_changed();
-        }));
+    let warm_weak = Arc::downgrade(&warm);
+    let proof_provider = Arc::new(FixedProofProvider {
+        organization_id: enrollment.organization_id.clone(),
+        central_session_id: central_session_id.clone(),
+        secret,
+    });
+    let coordinator =
+        KeepWarmCoordinator::new(mac.system.central_calls(), proof_provider, clock.clone())
+            .with_change_hook(Arc::new(move |notice| {
+                if let Some(warm) = warm_weak.upgrade() {
+                    warm.notify_policy_changed(notice);
+                }
+            }));
+    let runtime_client =
+        KeepWarmRuntimePolicyClient::new(mac.system.central_calls(), clock.clone());
     let real_resolver = Arc::new(CentralKeepWarmPolicyResolver::new(
-        coordinator.clone(),
-        store.clone(),
+        runtime_client,
+        Arc::downgrade(&store),
     ));
     let (resolved_tx, mut resolved_rx) = mpsc::unbounded_channel();
     warm.install_policy_resolver(Arc::new(ObservedResolver {
         inner: Arc::clone(&real_resolver),
         resolved: resolved_tx,
     }));
+    let caller =
+        AdmittedLocalSession::admitted_by_local_session_directory(workspace_ids::SessionRef {
+            machine_id: enrollment.machine_id.clone(),
+            session_id: LOCAL_SESSION.parse().unwrap(),
+        });
 
-    // 1. Unregistered session resolves None (graceful fallback).
+    // 1. Unregistered session resolves None.
     let unregistered = SessionRef {
         endpoint: endpoint.clone(),
         session_id: UNREGISTERED_SESSION.to_owned().try_into().unwrap(),
@@ -303,7 +343,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         })
     );
 
-    // 3. End a real turn -> arms at 55m default.
+    // 3. End a real turn -> arms 5m remote policy poll (since 55m > 5m poll interval).
     let run = fixture_run();
     warm.observe_live_event(
         LOCAL_SESSION,
@@ -331,23 +371,27 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
             for_hours: 8,
         })
     );
-    let default_deadline = clock
+    let initial_poll = clock
         .monotonic_now()
-        .checked_add(Duration::from_secs(55 * 60))
+        .checked_add(REMOTE_POLICY_POLL_INTERVAL)
         .unwrap();
-    clock.not_due_check_now(default_deadline).await;
+    clock.not_due_check_now(initial_poll).await;
 
-    // 4. Override cadence on Central to 4m/2h (inside the fixture link's 10m token window)
-    //    -> change hook immediately re-arms the idle session to 4m!
+    // 4. Override cadence on Central to 4m/2h -> change hook immediately arms FireWarm at 4m!
     coordinator
-        .run(KeepWarmRequest::Set {
-            scope: KeepWarmScopeTarget::Session(central_session_id.clone()),
-            harness: HarnessKind::Claude,
-            policy: KeepWarmPolicyWire::Enabled {
-                every_minutes: 4,
-                for_hours: 2,
+        .run(
+            &caller,
+            KeepWarmRequest::Set {
+                scope: KeepWarmScopeInput::Session {
+                    id: central_session_id.clone(),
+                },
+                harness: HarnessKind::Claude,
+                policy: KeepWarmPolicyWire::Enabled {
+                    every_minutes: 4,
+                    for_hours: 2,
+                },
             },
-        })
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -375,7 +419,8 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     let (sent_target, warm_input) = rx.recv().await.unwrap();
     assert_eq!(sent_target, target);
 
-    // 5. Warm turn runs and ends; disable keep-warm on Central -> suppresses future warm prompts!
+    // 5. Warm turn runs and ends; disable on Central -> deterministically switches to 5m PollPolicy
+    //    (NOT 4m FireWarm) and submits zero further warm prompts!
     warm.observe_live_event(
         LOCAL_SESSION,
         run,
@@ -402,36 +447,55 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
             for_hours: 2,
         })
     );
-    let second_deadline = clock
+    let second_fire = clock
         .monotonic_now()
         .checked_add(Duration::from_secs(4 * 60))
         .unwrap();
-    clock.not_due_check_now(second_deadline).await;
+    clock.not_due_check_now(second_fire).await;
 
     coordinator
-        .run(KeepWarmRequest::Set {
-            scope: KeepWarmScopeTarget::Session(central_session_id),
-            harness: HarnessKind::Claude,
-            policy: KeepWarmPolicyWire::Disabled {},
-        })
+        .run(
+            &caller,
+            KeepWarmRequest::Set {
+                scope: KeepWarmScopeInput::Session {
+                    id: central_session_id,
+                },
+                harness: HarnessKind::Claude,
+                policy: KeepWarmPolicyWire::Disabled {},
+            },
+        )
         .await
         .unwrap();
     assert_eq!(
         resolved_rx.recv().await.unwrap(),
         Some(KeepWarmPolicyWire::Disabled {})
     );
+    // Deterministically observe that Disabled armed the 5m PollPolicy timer (not a 4m FireWarm!).
+    let poll_after_disable = clock
+        .monotonic_now()
+        .checked_add(REMOTE_POLICY_POLL_INTERVAL)
+        .unwrap();
+    clock.not_due_check_now(poll_after_disable).await;
 
-    clock.advance(Duration::from_secs(4 * 60)).unwrap();
-    for _ in 0..32 {
-        tokio::task::yield_now().await;
-    }
-    assert!(
-        rx.try_recv().is_err(),
-        "Central Disabled override must suppress further warm prompts"
+    // Advance past 4m to 5m -> PollPolicy wakes, re-confirms Disabled, zero warm prompts sent!
+    clock.advance(REMOTE_POLICY_POLL_INTERVAL).unwrap();
+    assert_eq!(
+        resolved_rx.recv().await.unwrap(),
+        Some(KeepWarmPolicyWire::Disabled {})
     );
+    assert!(rx.try_recv().is_err());
     assert_eq!(submitter.attempts.load(Ordering::SeqCst), 1);
 
+    // 6. Shutdown and verify ZERO reference-cycle retention on `store`!
     warm.shutdown().await;
+    drop(real_resolver);
+    drop(warm);
+    drop(coordinator);
+    assert_eq!(
+        Arc::strong_count(&store),
+        1,
+        "warm observer + resolver + coordinator must not retain ProviderOperationStore after shutdown"
+    );
     assert_eq!(mac.system.close().await, CloseReport::Closed);
     central.close().await.unwrap();
 }

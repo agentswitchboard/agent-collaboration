@@ -1,13 +1,15 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-//! Prompt-cache keep-warm RPC on the authenticated organization machine link (initiative/D99).
+//! Prompt-cache keep-warm RPC on the authenticated organization machine link.
 //!
 //! Central owns the compiled provider defaults and sparse `keep_warm_overrides` rows.
-//! Enrolled Macs resolve effective keep-warm policy (`session -> machine -> workspace -> org ->
-//! compiled default`) and manage overrides through this correlated RPC.
-pub use fleet_identity_protocol::{HarnessKind, OrganizationId};
+//! External callers prove their live session identity (`KeepWarmCallRequest::Session`),
+//! while enrolled Mac runtimes perform read-only effective lookups for sessions registered
+//! on their own machine (`KeepWarmCallRequest::ResolveForRegisteredSession`).
+pub use fleet_identity_protocol::{HarnessKind, OrganizationId, SessionSecret};
 use fleet_rpc::{CorrelatedRpc, Rpc};
 use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt::{self, Debug};
 pub use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
 pub use workspace_model::Timestamp;
 
@@ -28,6 +30,17 @@ pub enum KeepWarmScopeWire {
     Workspace { id: WorkspaceId },
     Machine { id: MachineId },
     Session { id: CentralSessionId },
+}
+
+impl KeepWarmScopeWire {
+    fn sort_key(&self) -> (&'static str, &str) {
+        match self {
+            Self::Org { id } => ("org", id.as_str()),
+            Self::Workspace { id } => ("workspace", id.as_str()),
+            Self::Machine { id } => ("machine", id.as_str()),
+            Self::Session { id } => ("session", id.as_str()),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for KeepWarmScopeWire {
@@ -104,45 +117,27 @@ impl<'de> Deserialize<'de> for KeepWarmPolicyWire {
     }
 }
 
-/// Subject for effective keep-warm policy resolution.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct KeepWarmSubjectWire {
-    pub organization: OrganizationId,
-    pub workspace: WorkspaceId,
-    pub machine: MachineId,
-    pub session: CentralSessionId,
-    pub harness: HarnessKind,
-}
-
-impl<'de> Deserialize<'de> for KeepWarmSubjectWire {
-    fn deserialize<Input: Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct NamedSubject {
-            organization: OrganizationId,
-            workspace: WorkspaceId,
-            machine: MachineId,
-            session: CentralSessionId,
-            harness: HarnessKind,
-        }
-        let fields: NamedSubject = crate::link_typed_calls::named_map(input)?;
-        Ok(Self {
-            organization: fields.organization,
-            workspace: fields.workspace,
-            machine: fields.machine,
-            session: fields.session,
-            harness: fields.harness,
-        })
-    }
-}
-
-/// Keyset cursor for listing keep-warm overrides.
+/// Keyset cursor for deterministic `List` pagination.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KeepWarmOverrideKeyWire {
     pub scope: KeepWarmScopeWire,
     pub harness: HarnessKind,
+}
+
+impl KeepWarmOverrideKeyWire {
+    fn sort_key(&self) -> (&'static str, &str, &'static str) {
+        let (kind, scope_id) = self.scope.sort_key();
+        (kind, scope_id, harness_wire_str(&self.harness))
+    }
+}
+
+fn harness_wire_str(harness: &HarnessKind) -> &'static str {
+    match harness {
+        HarnessKind::Claude => "claude",
+        HarnessKind::Codex => "codex",
+        HarnessKind::Cursor => "cursor",
+    }
 }
 
 impl<'de> Deserialize<'de> for KeepWarmOverrideKeyWire {
@@ -171,6 +166,16 @@ pub struct KeepWarmOverrideView {
     pub policy: KeepWarmPolicyWire,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl KeepWarmOverrideView {
+    #[must_use]
+    pub fn key(&self) -> KeepWarmOverrideKeyWire {
+        KeepWarmOverrideKeyWire {
+            scope: self.scope.clone(),
+            harness: self.harness.clone(),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for KeepWarmOverrideView {
@@ -236,7 +241,7 @@ impl<'de> Deserialize<'de> for KeepWarmSourceWire {
     }
 }
 
-/// Resolved effective policy for one session subject.
+/// Resolved effective policy for one registered session.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EffectiveKeepWarmView {
@@ -260,7 +265,7 @@ impl<'de> Deserialize<'de> for EffectiveKeepWarmView {
     }
 }
 
-/// One D99 keep-warm command submitted to Central over the machine link.
+/// One keep-warm operation requested by an authenticated live session.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(
     tag = "operation",
@@ -285,7 +290,7 @@ pub enum KeepWarmOperation {
         limit: Option<u16>,
     },
     ResolveEffective {
-        subject: KeepWarmSubjectWire,
+        session_id: CentralSessionId,
     },
 }
 
@@ -315,7 +320,7 @@ impl<'de> Deserialize<'de> for KeepWarmOperation {
                 limit: Option<u16>,
             },
             ResolveEffective {
-                subject: KeepWarmSubjectWire,
+                session_id: CentralSessionId,
             },
         }
         Ok(match crate::link_typed_calls::named_map(input)? {
@@ -330,12 +335,90 @@ impl<'de> Deserialize<'de> for KeepWarmOperation {
             },
             NamedOperation::Clear { scope, harness } => Self::Clear { scope, harness },
             NamedOperation::List { after, limit } => Self::List { after, limit },
-            NamedOperation::ResolveEffective { subject } => Self::ResolveEffective { subject },
+            NamedOperation::ResolveEffective { session_id } => {
+                Self::ResolveEffective { session_id }
+            }
         })
     }
 }
 
-/// Answered payload for one D99 keep-warm command.
+/// Authenticated keep-warm RPC request carried on the machine link.
+#[derive(Clone, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(
+    tag = "caller",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum KeepWarmCallRequest {
+    /// External caller proving its live Central session secret.
+    Session {
+        session_id: CentralSessionId,
+        secret: SessionSecret,
+        operation: KeepWarmOperation,
+    },
+    /// Read-only effective lookup issued by the Router runtime for a session registered on
+    /// this enrolled machine. Never authorizes mutations or list queries.
+    ResolveForRegisteredSession { session_id: CentralSessionId },
+}
+
+impl Debug for KeepWarmCallRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Session {
+                session_id,
+                operation,
+                ..
+            } => formatter
+                .debug_struct("KeepWarmCallRequest::Session")
+                .field("session_id", session_id)
+                .field("operation", operation)
+                .finish_non_exhaustive(),
+            Self::ResolveForRegisteredSession { session_id } => formatter
+                .debug_struct("KeepWarmCallRequest::ResolveForRegisteredSession")
+                .field("session_id", session_id)
+                .finish(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for KeepWarmCallRequest {
+    fn deserialize<Input: Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
+        #[derive(Deserialize)]
+        #[serde(
+            tag = "caller",
+            rename_all = "camelCase",
+            rename_all_fields = "camelCase",
+            deny_unknown_fields
+        )]
+        enum NamedCall {
+            Session {
+                session_id: CentralSessionId,
+                secret: SessionSecret,
+                operation: KeepWarmOperation,
+            },
+            ResolveForRegisteredSession {
+                session_id: CentralSessionId,
+            },
+        }
+        Ok(match crate::link_typed_calls::named_map(input)? {
+            NamedCall::Session {
+                session_id,
+                secret,
+                operation,
+            } => Self::Session {
+                session_id,
+                secret,
+                operation,
+            },
+            NamedCall::ResolveForRegisteredSession { session_id } => {
+                Self::ResolveForRegisteredSession { session_id }
+            }
+        })
+    }
+}
+
+/// Answered payload for one keep-warm command.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(
     tag = "kind",
@@ -396,18 +479,19 @@ impl<'de> Deserialize<'de> for KeepWarmAnswer {
     }
 }
 
-/// Closed refusal codes for Central keep-warm operations.
+/// Stable refusal codes for keep-warm command rejections.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum KeepWarmRefusalCode {
     WrongOrganization,
+    ScopeNotFound,
     InvalidCadence,
     InvalidPageSize,
     InvalidIdentifier,
     TimeOutOfRange,
 }
 
-/// Result of one D99 keep-warm command.
+/// Result of one keep-warm command.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(
     tag = "kind",
@@ -471,71 +555,75 @@ impl<'de> Deserialize<'de> for KeepWarmCommandReply {
     }
 }
 
-/// Correlated RPC marker for D99 prompt-cache keep-warm commands.
+/// Request facts remembered so the reply is accepted only when it correlates strictly.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KeepWarmReplyContext {
+    Set {
+        scope: KeepWarmScopeWire,
+        harness: HarnessKind,
+        policy: KeepWarmPolicyWire,
+    },
+    Clear,
+    List {
+        after: Option<KeepWarmOverrideKeyWire>,
+        limit: usize,
+    },
+    ResolveEffective {
+        session_id: CentralSessionId,
+    },
+}
+
+/// A keep-warm reply did not match the correlated request it claimed to answer.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("keep-warm reply did not match the correlated request")]
+pub struct KeepWarmReplyMismatch;
+
+fn is_canonical_uuid_v7(value: &str) -> bool {
+    uuid::Uuid::parse_str(value)
+        .is_ok_and(|id| id.get_version_num() == 7 && id.hyphenated().to_string() == value)
+}
+
+/// Correlated RPC for prompt-cache keep-warm commands on the machine link.
 pub struct KeepWarmCommandRpc;
 
 impl Rpc for KeepWarmCommandRpc {
     type Target = OrganizationId;
-    type Request = KeepWarmOperation;
+    type Request = KeepWarmCallRequest;
     type Reply = KeepWarmCommandReply;
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum KeepWarmReplyExpectation {
-    Set {
-        scope: KeepWarmScopeWire,
-        harness: HarnessKind,
-    },
-    Clear,
-    List {
-        max_items: usize,
-    },
-    ResolveEffective,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum KeepWarmReplyMismatch {
-    #[error("keep-warm answer kind did not match the requested operation")]
-    WrongAnswerKind,
-    #[error("keep-warm set answer did not echo the requested scope and harness")]
-    MismatchedOverrideTarget,
-    #[error("keep-warm list answer exceeded the requested page limit")]
-    PageTooLarge,
-    #[error("keep-warm answer carried an out-of-range cadence")]
-    InvalidCadence,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CheckedKeepWarmReply(KeepWarmCommandReply);
-
-impl CheckedKeepWarmReply {
-    #[must_use]
-    pub fn into_wire(self) -> KeepWarmCommandReply {
-        self.0
-    }
-}
-
 impl CorrelatedRpc for KeepWarmCommandRpc {
-    type ReplyContext = KeepWarmReplyExpectation;
-    type CheckedReply = CheckedKeepWarmReply;
+    type ReplyContext = KeepWarmReplyContext;
+    type CheckedReply = KeepWarmCommandReply;
     type InvalidReply = KeepWarmReplyMismatch;
 
     fn reply_context(request: &Self::Request) -> Self::ReplyContext {
         match request {
-            KeepWarmOperation::Set { scope, harness, .. } => KeepWarmReplyExpectation::Set {
-                scope: scope.clone(),
-                harness: harness.clone(),
+            KeepWarmCallRequest::Session { operation, .. } => match operation {
+                KeepWarmOperation::Set {
+                    scope,
+                    harness,
+                    policy,
+                } => KeepWarmReplyContext::Set {
+                    scope: scope.clone(),
+                    harness: harness.clone(),
+                    policy: *policy,
+                },
+                KeepWarmOperation::Clear { .. } => KeepWarmReplyContext::Clear,
+                KeepWarmOperation::List { after, limit } => KeepWarmReplyContext::List {
+                    after: after.clone(),
+                    limit: usize::from(limit.unwrap_or(KEEP_WARM_DEFAULT_PAGE_SIZE)),
+                },
+                KeepWarmOperation::ResolveEffective { session_id } => {
+                    KeepWarmReplyContext::ResolveEffective {
+                        session_id: session_id.clone(),
+                    }
+                }
             },
-            KeepWarmOperation::Clear { .. } => KeepWarmReplyExpectation::Clear,
-            KeepWarmOperation::List { limit, .. } => KeepWarmReplyExpectation::List {
-                max_items: usize::from(
-                    limit
-                        .unwrap_or(KEEP_WARM_DEFAULT_PAGE_SIZE)
-                        .min(KEEP_WARM_PAGE_MAX),
-                ),
-            },
-            KeepWarmOperation::ResolveEffective { .. } => {
-                KeepWarmReplyExpectation::ResolveEffective
+            KeepWarmCallRequest::ResolveForRegisteredSession { session_id } => {
+                KeepWarmReplyContext::ResolveEffective {
+                    session_id: session_id.clone(),
+                }
             }
         }
     }
@@ -544,65 +632,88 @@ impl CorrelatedRpc for KeepWarmCommandRpc {
         context: Self::ReplyContext,
         reply: Self::Reply,
     ) -> Result<Self::CheckedReply, Self::InvalidReply> {
-        match (&context, &reply.result) {
-            (_, KeepWarmResult::Refused { .. }) => Ok(CheckedKeepWarmReply(reply)),
+        let KeepWarmResult::Answered { ref answer } = reply.result else {
+            return Ok(reply);
+        };
+        let matched = match (context, answer) {
             (
-                KeepWarmReplyExpectation::Set { scope, harness },
-                KeepWarmResult::Answered {
-                    answer: KeepWarmAnswer::Set { override_row },
+                KeepWarmReplyContext::Set {
+                    scope,
+                    harness,
+                    policy,
                 },
+                KeepWarmAnswer::Set { override_row },
             ) => {
-                if &override_row.scope != scope || &override_row.harness != harness {
-                    return Err(KeepWarmReplyMismatch::MismatchedOverrideTarget);
-                }
-                if !override_row.policy.cadence_valid() {
-                    return Err(KeepWarmReplyMismatch::InvalidCadence);
-                }
-                Ok(CheckedKeepWarmReply(reply))
+                is_canonical_uuid_v7(&override_row.override_id)
+                    && override_row.scope == scope
+                    && override_row.harness == harness
+                    && override_row.policy == policy
+                    && override_row.policy.cadence_valid()
+            }
+            (KeepWarmReplyContext::Clear, KeepWarmAnswer::Cleared { .. }) => true,
+            (
+                KeepWarmReplyContext::List { after, limit },
+                KeepWarmAnswer::Listed { overrides, next },
+            ) => {
+                let within_limit =
+                    overrides.len() <= limit && limit <= usize::from(KEEP_WARM_PAGE_MAX);
+                let mut previous = after.as_ref().map(KeepWarmOverrideKeyWire::sort_key);
+                let rows_valid = overrides.iter().all(|row| {
+                    let (kind, scope_id) = row.scope.sort_key();
+                    let current = (kind, scope_id, harness_wire_str(&row.harness));
+                    let strictly_after = previous.is_none_or(|prev| current > prev);
+                    previous = Some(current);
+                    strictly_after
+                        && is_canonical_uuid_v7(&row.override_id)
+                        && row.policy.cadence_valid()
+                });
+                let cursor_valid = match next {
+                    None => true,
+                    Some(cursor) => {
+                        overrides.len() == limit
+                            && overrides.last().is_some_and(|last| last.key() == *cursor)
+                    }
+                };
+                within_limit && rows_valid && cursor_valid
             }
             (
-                KeepWarmReplyExpectation::Clear,
-                KeepWarmResult::Answered {
-                    answer: KeepWarmAnswer::Cleared { .. },
-                },
-            ) => Ok(CheckedKeepWarmReply(reply)),
-            (
-                KeepWarmReplyExpectation::List { max_items },
-                KeepWarmResult::Answered {
-                    answer: KeepWarmAnswer::Listed { overrides, .. },
-                },
+                KeepWarmReplyContext::ResolveEffective { session_id },
+                KeepWarmAnswer::Effective { effective },
             ) => {
-                if overrides.len() > *max_items {
-                    return Err(KeepWarmReplyMismatch::PageTooLarge);
-                }
-                if overrides.iter().any(|item| !item.policy.cadence_valid()) {
-                    return Err(KeepWarmReplyMismatch::InvalidCadence);
-                }
-                Ok(CheckedKeepWarmReply(reply))
+                let source_valid = match &effective.source {
+                    KeepWarmSourceWire::CompiledDefault {} => true,
+                    KeepWarmSourceWire::Override { scope, override_id } => {
+                        let scope_matches = match scope {
+                            KeepWarmScopeWire::Session { id } => *id == session_id,
+                            KeepWarmScopeWire::Org { .. }
+                            | KeepWarmScopeWire::Workspace { .. }
+                            | KeepWarmScopeWire::Machine { .. } => true,
+                        };
+                        scope_matches && is_canonical_uuid_v7(override_id)
+                    }
+                };
+                source_valid && effective.policy.cadence_valid()
             }
             (
-                KeepWarmReplyExpectation::ResolveEffective,
-                KeepWarmResult::Answered {
-                    answer: KeepWarmAnswer::Effective { effective },
-                },
-            ) => {
-                if !effective.policy.cadence_valid() {
-                    return Err(KeepWarmReplyMismatch::InvalidCadence);
-                }
-                Ok(CheckedKeepWarmReply(reply))
-            }
-            (
-                KeepWarmReplyExpectation::Set { .. }
-                | KeepWarmReplyExpectation::Clear
-                | KeepWarmReplyExpectation::List { .. }
-                | KeepWarmReplyExpectation::ResolveEffective,
-                KeepWarmResult::Answered { .. },
-            ) => Err(KeepWarmReplyMismatch::WrongAnswerKind),
+                KeepWarmReplyContext::Set { .. }
+                | KeepWarmReplyContext::Clear
+                | KeepWarmReplyContext::List { .. }
+                | KeepWarmReplyContext::ResolveEffective { .. },
+                KeepWarmAnswer::Set { .. }
+                | KeepWarmAnswer::Cleared { .. }
+                | KeepWarmAnswer::Listed { .. }
+                | KeepWarmAnswer::Effective { .. },
+            ) => false,
+        };
+        if matched {
+            Ok(reply)
+        } else {
+            Err(KeepWarmReplyMismatch)
         }
     }
 
     fn into_wire(checked: Self::CheckedReply) -> Self::Reply {
-        checked.into_wire()
+        checked
     }
 }
 

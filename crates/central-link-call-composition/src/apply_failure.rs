@@ -13,6 +13,7 @@ pub enum SessionApplyFailure {
     EntropyUnavailable,
     Wiring(SessionWiringFault),
     Terminal(SessionApplyFault),
+    SessionProofNotAccepted,
 }
 
 #[derive(Debug, thiserror::Error)]

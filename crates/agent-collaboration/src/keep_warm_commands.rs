@@ -1,12 +1,20 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-//! Runs one D99 keep-warm tool on the Router's coordination socket.
-use crate::endpoint_commands::resolve_directory;
-use clap::Parser;
-use collaboration_client::switchboard_coordination_ports::keep_warm_tools::{
-    KeepWarmAnswer, KeepWarmToolRefusal, KeepWarmToolResult, keep_warm_answer_text,
+//! Runs one prompt-cache keep-warm tool on the Router's coordination socket.
+use crate::{
+    current_session_identity::{CurrentSessionIdentityError, read_caller_session_identity},
+    endpoint_commands::resolve_directory,
 };
-use collaboration_client::{ClientError, CollaborationClient};
+use clap::Parser;
+use collaboration_client::{
+    ClientError, CollaborationClient,
+    switchboard_coordination_ports::keep_warm_tools::{
+        KeepWarmSetOutput, KeepWarmToolRefusal, KeepWarmToolResult, MessageCallerRefusal,
+        SessionId, keep_warm_clear_text, keep_warm_effective_text, keep_warm_list_text,
+        keep_warm_set_text,
+    },
+};
+use serde::Serialize;
 use std::{ffi::OsString, io::Write};
 
 #[path = "keep_warm_command_arguments.rs"]
@@ -38,7 +46,7 @@ pub fn run_keep_warm_command(arguments: Vec<OsString>) -> i32 {
             );
         }
     };
-    let call = match args.operation.prepare() {
+    let call = match caller().and_then(|caller| args.operation.prepare(Some(caller))) {
         Ok(call) => call,
         Err(refusal) => return report_refusal(refusal, args.json, 2),
     };
@@ -57,46 +65,96 @@ pub fn run_keep_warm_command(arguments: Vec<OsString>) -> i32 {
     else {
         return report_refusal(KeepWarmToolRefusal::TransportUnavailable {}, args.json, 3);
     };
-    let result = runtime.block_on(async {
-        let client = CollaborationClient::connect(
+    let is_write = call.is_write();
+    runtime.block_on(async {
+        let client = match CollaborationClient::connect(
             &directory,
             "agent-collaboration",
             env!("CARGO_PKG_VERSION"),
         )
-        .await?;
-        call.execute(&client).await
-    });
-    match result {
-        Ok(result) => report(&result, args.json, 3),
-        Err(_) => report_refusal(KeepWarmToolRefusal::TransportUnavailable {}, args.json, 3),
-    }
-}
-
-impl KeepWarmCall {
-    async fn execute(
-        self,
-        client: &CollaborationClient,
-    ) -> Result<KeepWarmToolResult<KeepWarmAnswer>, ClientError> {
-        match self {
-            Self::Set(args) => client.keep_warm_set(args).await,
-            Self::Clear(args) => client.keep_warm_clear(args).await,
-            Self::List(args) => client.keep_warm_list(args).await,
-            Self::Effective(args) => client.keep_warm_effective(args).await,
+        .await
+        {
+            Ok(client) => client,
+            Err(_) => {
+                return report_refusal(KeepWarmToolRefusal::TransportUnavailable {}, args.json, 3);
+            }
+        };
+        match call {
+            KeepWarmCall::Set(input) => match client.keep_warm_set(input).await {
+                Ok(result) => report(&result, keep_warm_set_text(&result), args.json, 3),
+                Err(error) => report_client_error(&error, is_write, args.json),
+            },
+            KeepWarmCall::Clear(input) => match client.keep_warm_clear(input).await {
+                Ok(result) => report(&result, keep_warm_clear_text(&result), args.json, 3),
+                Err(error) => report_client_error(&error, is_write, args.json),
+            },
+            KeepWarmCall::List(input) => match client.keep_warm_list(input).await {
+                Ok(result) => report(&result, keep_warm_list_text(&result), args.json, 3),
+                Err(error) => report_client_error(&error, is_write, args.json),
+            },
+            KeepWarmCall::Effective(input) => match client.keep_warm_effective(input).await {
+                Ok(result) => report(&result, keep_warm_effective_text(&result), args.json, 3),
+                Err(error) => report_client_error(&error, is_write, args.json),
+            },
         }
-    }
+    })
 }
 
-fn report_refusal(refusal: KeepWarmToolRefusal, json: bool, exit_code: i32) -> i32 {
-    let result: KeepWarmToolResult<KeepWarmAnswer> = KeepWarmToolResult::Refused(refusal);
-    report(&result, json, exit_code)
+fn caller() -> Result<SessionId, KeepWarmToolRefusal> {
+    let identity = read_caller_session_identity().map_err(|error| match error {
+        CurrentSessionIdentityError::Missing => KeepWarmToolRefusal::Caller {
+            reason: MessageCallerRefusal::CallerRequired,
+        },
+        CurrentSessionIdentityError::Ambiguous { .. }
+        | CurrentSessionIdentityError::NotUnicode { .. } => KeepWarmToolRefusal::InvalidArguments {
+            detail: "caller session identity environment variable is ambiguous or invalid"
+                .to_owned(),
+        },
+    })?;
+    identity
+        .session_id
+        .parse()
+        .map_err(|_| KeepWarmToolRefusal::InvalidArguments {
+            detail: "caller session identity is not a valid session id".to_owned(),
+        })
 }
 
-fn report(result: &KeepWarmToolResult<KeepWarmAnswer>, json: bool, failure_exit: i32) -> i32 {
+fn report_client_error(error: &ClientError, is_write: bool, json: bool) -> i32 {
+    let refusal = match error {
+        ClientError::Timeout | ClientError::Transport(_) | ClientError::Protocol(_) if is_write => {
+            KeepWarmToolRefusal::AnswerLost {
+                operation_may_have_committed: true,
+            }
+        }
+        ClientError::Timeout
+        | ClientError::Transport(_)
+        | ClientError::Protocol(_)
+        | ClientError::InvalidRequest(_)
+        | ClientError::UnsupportedCapability(_)
+        | ClientError::Discovery { .. }
+        | ClientError::Rejected { .. }
+        | ClientError::Overloaded { .. } => KeepWarmToolRefusal::TransportUnavailable {},
+    };
+    report_refusal(refusal, json, 3)
+}
+
+fn report_refusal(refusal: KeepWarmToolRefusal, json: bool, exit: i32) -> i32 {
+    let result: KeepWarmToolResult<KeepWarmSetOutput> = KeepWarmToolResult::Refused(refusal);
+    let text = keep_warm_set_text(&result);
+    report(&result, text, json, exit)
+}
+
+fn report<T: Serialize>(
+    result: &KeepWarmToolResult<T>,
+    text: String,
+    json: bool,
+    failure_exit: i32,
+) -> i32 {
     let mut stdout = std::io::stdout().lock();
     let printed = if json {
         serde_json::to_writer(&mut stdout, result).is_ok() && writeln!(stdout).is_ok()
     } else {
-        writeln!(stdout, "{}", keep_warm_answer_text(result)).is_ok()
+        writeln!(stdout, "{text}").is_ok()
     };
     if !printed {
         return 5;

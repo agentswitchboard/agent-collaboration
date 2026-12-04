@@ -1,79 +1,83 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-
 use super::*;
 
 #[test]
-fn set_arguments_enforce_cadence_and_scope_rules() {
-    let valid_org_default = KeepWarmSetArguments {
-        scope: KeepWarmScopeKindArg::Org,
-        scope_id: None,
+fn set_arguments_validate_cadence_bounds() {
+    let valid = KeepWarmSetArguments {
+        caller_session_id: None,
+        scope: KeepWarmScopeInput::Org { id: None },
         harness: HarnessKind::Claude,
-        enabled: true,
-        every_minutes: Some(30),
-        for_hours: Some(6),
+        policy: KeepWarmPolicyInput::Enabled {
+            every_minutes: 30,
+            for_hours: 4,
+        },
     };
-    assert!(valid_org_default.into_request().is_ok());
-
-    let missing_workspace_id = KeepWarmSetArguments {
-        scope: KeepWarmScopeKindArg::Workspace,
-        scope_id: None,
-        harness: HarnessKind::Claude,
-        enabled: false,
-        every_minutes: None,
-        for_hours: None,
-    };
-    assert!(matches!(
-        missing_workspace_id.into_request(),
-        Err(KeepWarmToolRefusal::InvalidArguments { .. })
-    ));
-
-    let disabled_with_cadence = KeepWarmSetArguments {
-        scope: KeepWarmScopeKindArg::Machine,
-        scope_id: None,
-        harness: HarnessKind::Cursor,
-        enabled: false,
-        every_minutes: Some(25),
-        for_hours: None,
-    };
-    assert!(matches!(
-        disabled_with_cadence.into_request(),
-        Err(KeepWarmToolRefusal::InvalidArguments { .. })
-    ));
+    assert!(valid.into_request().is_ok());
 
     let out_of_range = KeepWarmSetArguments {
-        scope: KeepWarmScopeKindArg::Machine,
-        scope_id: None,
+        caller_session_id: None,
+        scope: KeepWarmScopeInput::Org { id: None },
         harness: HarnessKind::Claude,
-        enabled: true,
-        every_minutes: Some(1_441),
-        for_hours: Some(8),
+        policy: KeepWarmPolicyInput::Enabled {
+            every_minutes: 0,
+            for_hours: 4,
+        },
     };
     assert!(matches!(
         out_of_range.into_request(),
         Err(KeepWarmToolRefusal::InvalidArguments { .. })
     ));
+
+    let disabled = KeepWarmSetArguments {
+        caller_session_id: None,
+        scope: KeepWarmScopeInput::Machine { id: None },
+        harness: HarnessKind::Cursor,
+        policy: KeepWarmPolicyInput::Disabled {},
+    };
+    assert!(matches!(
+        disabled.into_request(),
+        Ok(KeepWarmRequest::Set {
+            policy: KeepWarmPolicyWire::Disabled {},
+            ..
+        })
+    ));
 }
 
 #[test]
-fn list_arguments_require_complete_cursor_and_bounded_limit() {
-    let partial = KeepWarmListArguments {
-        after_scope: Some(KeepWarmScopeKindArg::Org),
-        after_scope_id: None,
-        after_harness: Some(HarnessKind::Claude),
-        limit: Some(10),
+fn list_arguments_reject_out_of_range_limit() {
+    let zero = KeepWarmListArguments {
+        caller_session_id: None,
+        after: None,
+        limit: Some(0),
     };
     assert!(matches!(
-        partial.into_request(),
+        zero.into_request(),
         Err(KeepWarmToolRefusal::InvalidArguments { .. })
     ));
 
-    let too_large = KeepWarmListArguments {
-        limit: Some(KEEP_WARM_PAGE_MAX + 1),
-        ..Default::default()
+    let over_max = KeepWarmListArguments {
+        caller_session_id: None,
+        after: None,
+        limit: Some(101),
     };
     assert!(matches!(
-        too_large.into_request(),
+        over_max.into_request(),
         Err(KeepWarmToolRefusal::InvalidArguments { .. })
     ));
+
+    let ok = KeepWarmListArguments {
+        caller_session_id: None,
+        after: None,
+        limit: Some(25),
+    };
+    assert!(ok.into_request().is_ok());
+}
+
+#[test]
+fn public_help_and_descriptions_omit_internal_decision_ids() {
+    assert!(!KEEP_WARM_CLI_HELP.contains("D99"));
+    for (_, description) in KEEP_WARM_TOOLS {
+        assert!(!description.contains("D99"));
+    }
 }

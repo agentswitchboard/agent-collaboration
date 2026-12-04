@@ -408,12 +408,55 @@ where
                     .apply::<KeepWarmCommandRpc>(
                         machine,
                         request,
-                        |request, loan, _machine, inputs, time| {
+                        |request, loan, machine, inputs, time| {
                             Box::pin(async move {
                                 dispatch_fallible_correlated_central_call(request, |body| async {
-                                    apply_keep_warm_command(loan, body, time, inputs.ids.as_ref())
+                                    match body {
+                                        central_link_protocol::keep_warm_rpc::KeepWarmCallRequest::Session {
+                                            session_id,
+                                            secret,
+                                            operation,
+                                        } => {
+                                            let proof = fleet_identity_protocol::PresentedSessionSecret::Secret {
+                                                secret,
+                                            };
+                                            let mut session_ids = ApplyingIds(inputs.ids.as_ref());
+                                            let mut context = Context {
+                                                now: time,
+                                                ids: &mut session_ids,
+                                            };
+                                            let admitted = SessionService::in_transaction(loan)
+                                                .authenticate_live_session(
+                                                    &machine,
+                                                    &session_id,
+                                                    &proof,
+                                                    &mut context,
+                                                )
+                                                .await?;
+                                            if admitted.is_none() {
+                                                return Err(
+                                                    SessionApplyFailure::SessionProofNotAccepted,
+                                                );
+                                            }
+                                            apply_keep_warm_command(
+                                                loan,
+                                                operation,
+                                                time,
+                                                inputs.ids.as_ref(),
+                                            )
+                                            .await
+                                            .map_err(SessionApplyFailure::Store)
+                                        }
+                                        central_link_protocol::keep_warm_rpc::KeepWarmCallRequest::ResolveForRegisteredSession {
+                                            session_id,
+                                        } => collaboration_central_core::apply_keep_warm_for_registered_session(
+                                            loan,
+                                            machine.machine_id(),
+                                            session_id,
+                                        )
                                         .await
-                                        .map_err(SessionApplyFailure::Store)
+                                        .map_err(SessionApplyFailure::Store),
+                                    }
                                 })
                                 .await
                                 .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
@@ -551,6 +594,9 @@ fn report_application(result: SessionApplyResult) -> CentralCallDispatch {
         Ok(SessionApplySuccess::Answered(reply)) => Ok(TypedCallResult::Answered { reply: *reply }),
         Ok(SessionApplySuccess::AuthorityLapsed(cause)) => Ok(TypedCallResult::Refused {
             reason: LinkCallRefusal::AuthorityLapsed { cause },
+        }),
+        Err(SessionApplyFailure::SessionProofNotAccepted) => Ok(TypedCallResult::Refused {
+            reason: LinkCallRefusal::SessionProofNotAccepted,
         }),
         Err(SessionApplyFailure::Store(failure)) => Err(failure),
         Err(failure @ SessionApplyFailure::EntropyUnavailable) => {

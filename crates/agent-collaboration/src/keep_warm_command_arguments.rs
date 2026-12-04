@@ -3,16 +3,17 @@
 //! Argument definitions for `agent-collaboration keep-warm ...`.
 use clap::{Parser, Subcommand, ValueEnum};
 use collaboration_client::switchboard_coordination_ports::keep_warm_tools::{
-    CentralSessionId, HarnessKind, KeepWarmClearArguments, KeepWarmEffectiveArguments,
-    KeepWarmListArguments, KeepWarmScopeKindArg, KeepWarmSetArguments, KeepWarmToolRefusal,
-    MachineId, OrganizationId, WorkspaceId,
+    CentralSessionId, HarnessKind, KEEP_WARM_PAGE_MAX, KeepWarmClearArguments,
+    KeepWarmEffectiveArguments, KeepWarmListArguments, KeepWarmOverrideKeyWire,
+    KeepWarmPolicyInput, KeepWarmScopeInput, KeepWarmScopeWire, KeepWarmSetArguments,
+    KeepWarmToolRefusal, MachineId, OrganizationId, SessionId, WorkspaceId,
 };
 use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
     name = "keep-warm",
-    about = "Manage Central D99 prompt-cache keep-warm overrides"
+    about = "Manage Central prompt-cache keep-warm overrides"
 )]
 pub(crate) struct KeepWarmArguments {
     #[command(subcommand)]
@@ -29,17 +30,6 @@ pub(crate) enum ScopeArg {
     Workspace,
     Machine,
     Session,
-}
-
-impl From<ScopeArg> for KeepWarmScopeKindArg {
-    fn from(value: ScopeArg) -> Self {
-        match value {
-            ScopeArg::Org => Self::Org,
-            ScopeArg::Workspace => Self::Workspace,
-            ScopeArg::Machine => Self::Machine,
-            ScopeArg::Session => Self::Session,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -96,18 +86,10 @@ pub(crate) enum KeepWarmSubcommand {
         #[arg(long)]
         limit: Option<u16>,
     },
-    /// Resolve the effective keep-warm policy for a session.
+    /// Resolve the effective keep-warm policy for a registered session.
     Effective {
         #[arg(long)]
-        organization_id: Option<String>,
-        #[arg(long)]
-        workspace_id: String,
-        #[arg(long)]
-        machine_id: Option<String>,
-        #[arg(long)]
         session_id: String,
-        #[arg(long)]
-        harness: HarnessArg,
     },
 }
 
@@ -118,8 +100,17 @@ pub(crate) enum KeepWarmCall {
     Effective(KeepWarmEffectiveArguments),
 }
 
+impl KeepWarmCall {
+    pub(crate) const fn is_write(&self) -> bool {
+        matches!(self, Self::Set(_) | Self::Clear(_))
+    }
+}
+
 impl KeepWarmSubcommand {
-    pub(crate) fn prepare(self) -> Result<KeepWarmCall, KeepWarmToolRefusal> {
+    pub(crate) fn prepare(
+        self,
+        caller_session_id: Option<SessionId>,
+    ) -> Result<KeepWarmCall, KeepWarmToolRefusal> {
         match self {
             Self::Set {
                 scope,
@@ -129,13 +120,32 @@ impl KeepWarmSubcommand {
                 every_minutes,
                 for_hours,
             } => {
+                let scope = parse_scope_input(scope, scope_id)?;
+                let policy = match (disabled, every_minutes, for_hours) {
+                    (true, None, None) => KeepWarmPolicyInput::Disabled {},
+                    (true, _, _) => {
+                        return Err(KeepWarmToolRefusal::InvalidArguments {
+                            detail:
+                                "--disabled cannot be combined with --every-minutes or --for-hours"
+                                    .to_owned(),
+                        });
+                    }
+                    (false, Some(every_minutes), Some(for_hours)) => KeepWarmPolicyInput::Enabled {
+                        every_minutes,
+                        for_hours,
+                    },
+                    (false, _, _) => {
+                        return Err(KeepWarmToolRefusal::InvalidArguments {
+                            detail: "enabled override requires both --every-minutes and --for-hours (or pass --disabled)"
+                                .to_owned(),
+                        });
+                    }
+                };
                 let args = KeepWarmSetArguments {
-                    scope: scope.into(),
-                    scope_id,
+                    caller_session_id,
+                    scope,
                     harness: harness.into(),
-                    enabled: !disabled,
-                    every_minutes,
-                    for_hours,
+                    policy,
                 };
                 args.clone().into_request()?;
                 Ok(KeepWarmCall::Set(args))
@@ -146,11 +156,10 @@ impl KeepWarmSubcommand {
                 harness,
             } => {
                 let args = KeepWarmClearArguments {
-                    scope: scope.into(),
-                    scope_id,
+                    caller_session_id,
+                    scope: parse_scope_input(scope, scope_id)?,
                     harness: harness.into(),
                 };
-                args.clone().into_request()?;
                 Ok(KeepWarmCall::Clear(args))
             }
             Self::List {
@@ -159,53 +168,115 @@ impl KeepWarmSubcommand {
                 after_harness,
                 limit,
             } => {
+                if let Some(limit) = limit
+                    && !(1..=KEEP_WARM_PAGE_MAX).contains(&limit)
+                {
+                    return Err(KeepWarmToolRefusal::InvalidArguments {
+                        detail: format!("--limit must be between 1 and {KEEP_WARM_PAGE_MAX}"),
+                    });
+                }
+                let after = match (after_scope, after_scope_id, after_harness) {
+                    (None, None, None) => None,
+                    (Some(scope), Some(id), Some(harness)) => Some(KeepWarmOverrideKeyWire {
+                        scope: parse_scope_wire(scope, id)?,
+                        harness: harness.into(),
+                    }),
+                    _ => {
+                        return Err(KeepWarmToolRefusal::InvalidArguments {
+                            detail: "--after-scope, --after-scope-id, and --after-harness must all be set together"
+                                .to_owned(),
+                        });
+                    }
+                };
                 let args = KeepWarmListArguments {
-                    after_scope: after_scope.map(Into::into),
-                    after_scope_id,
-                    after_harness: after_harness.map(Into::into),
+                    caller_session_id,
+                    after,
                     limit,
                 };
                 args.clone().into_request()?;
                 Ok(KeepWarmCall::List(args))
             }
-            Self::Effective {
-                organization_id,
-                workspace_id,
-                machine_id,
-                session_id,
-                harness,
-            } => {
-                let organization_id = organization_id
-                    .map(OrganizationId::try_from)
-                    .transpose()
-                    .map_err(|_| KeepWarmToolRefusal::InvalidArguments {
-                        detail: "invalid --organization-id".to_owned(),
-                    })?;
-                let workspace_id: WorkspaceId =
-                    workspace_id
-                        .parse()
-                        .map_err(|_| KeepWarmToolRefusal::InvalidArguments {
-                            detail: "invalid --workspace-id".to_owned(),
-                        })?;
-                let machine_id = machine_id
-                    .map(|id| id.parse::<MachineId>())
-                    .transpose()
-                    .map_err(|_| KeepWarmToolRefusal::InvalidArguments {
-                        detail: "invalid --machine-id".to_owned(),
-                    })?;
-                let session_id = CentralSessionId::try_from(session_id).map_err(|_| {
-                    KeepWarmToolRefusal::InvalidArguments {
-                        detail: "invalid --session-id".to_owned(),
-                    }
-                })?;
+            Self::Effective { session_id } => {
+                let session_id = parse_session_id(session_id)?;
                 Ok(KeepWarmCall::Effective(KeepWarmEffectiveArguments {
-                    organization_id,
-                    workspace_id,
-                    machine_id,
+                    caller_session_id,
                     session_id,
-                    harness: harness.into(),
                 }))
             }
         }
     }
+}
+
+fn parse_scope_input(
+    kind: ScopeArg,
+    id: Option<String>,
+) -> Result<KeepWarmScopeInput, KeepWarmToolRefusal> {
+    match kind {
+        ScopeArg::Org => Ok(KeepWarmScopeInput::Org {
+            id: id.map(parse_org_id).transpose()?,
+        }),
+        ScopeArg::Workspace => {
+            let raw = id.ok_or_else(|| KeepWarmToolRefusal::InvalidArguments {
+                detail: "--scope workspace requires --scope-id <WORKSPACE_ID>".to_owned(),
+            })?;
+            Ok(KeepWarmScopeInput::Workspace {
+                id: parse_workspace_id(raw)?,
+            })
+        }
+        ScopeArg::Machine => Ok(KeepWarmScopeInput::Machine {
+            id: id.map(parse_machine_id).transpose()?,
+        }),
+        ScopeArg::Session => {
+            let raw = id.ok_or_else(|| KeepWarmToolRefusal::InvalidArguments {
+                detail: "--scope session requires --scope-id <CENTRAL_SESSION_ID>".to_owned(),
+            })?;
+            Ok(KeepWarmScopeInput::Session {
+                id: parse_session_id(raw)?,
+            })
+        }
+    }
+}
+
+fn parse_scope_wire(kind: ScopeArg, raw: String) -> Result<KeepWarmScopeWire, KeepWarmToolRefusal> {
+    match kind {
+        ScopeArg::Org => Ok(KeepWarmScopeWire::Org {
+            id: parse_org_id(raw)?,
+        }),
+        ScopeArg::Workspace => Ok(KeepWarmScopeWire::Workspace {
+            id: parse_workspace_id(raw)?,
+        }),
+        ScopeArg::Machine => Ok(KeepWarmScopeWire::Machine {
+            id: parse_machine_id(raw)?,
+        }),
+        ScopeArg::Session => Ok(KeepWarmScopeWire::Session {
+            id: parse_session_id(raw)?,
+        }),
+    }
+}
+
+fn parse_org_id(raw: String) -> Result<OrganizationId, KeepWarmToolRefusal> {
+    OrganizationId::try_from(raw).map_err(|_| KeepWarmToolRefusal::InvalidArguments {
+        detail: "organization id must be a canonical UUIDv7".to_owned(),
+    })
+}
+
+fn parse_workspace_id(raw: String) -> Result<WorkspaceId, KeepWarmToolRefusal> {
+    raw.parse()
+        .map_err(|_| KeepWarmToolRefusal::InvalidArguments {
+            detail: "workspace id must be a canonical UUIDv7".to_owned(),
+        })
+}
+
+fn parse_machine_id(raw: String) -> Result<MachineId, KeepWarmToolRefusal> {
+    raw.parse()
+        .map_err(|_| KeepWarmToolRefusal::InvalidArguments {
+            detail: "machine id must be a canonical UUIDv7".to_owned(),
+        })
+}
+
+fn parse_session_id(raw: String) -> Result<CentralSessionId, KeepWarmToolRefusal> {
+    raw.parse()
+        .map_err(|_| KeepWarmToolRefusal::InvalidArguments {
+            detail: "session id must be a canonical UUIDv7".to_owned(),
+        })
 }

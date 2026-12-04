@@ -1,17 +1,22 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-//! Applies D99 prompt-cache keep-warm commands inside the organization's lent transaction.
+//! Applies prompt-cache keep-warm commands inside the organization's lent transaction.
+//!
+//! Every `Set` / `Clear` verifies that the referenced workspace, machine, or session
+//! belongs to this organization's authoritative tables, and every `ResolveEffective`
+//! derives `(organization, workspace, machine, harness)` directly from
+//! `actor_machine_sessions` instead of trusting caller-supplied tuple fields.
 use crate::s4a_wake_composition::EngineIds;
 use central_engine_model::{Context, EngineTime};
 use central_link_protocol::keep_warm_rpc::{
-    EffectiveKeepWarmView, KEEP_WARM_DEFAULT_PAGE_SIZE, KeepWarmAnswer, KeepWarmCommandReply,
-    KeepWarmOperation, KeepWarmOverrideKeyWire, KeepWarmOverrideView, KeepWarmPolicyWire,
-    KeepWarmRefusalCode, KeepWarmResult, KeepWarmScopeWire, KeepWarmSourceWire,
-    KeepWarmSubjectWire,
+    CentralSessionId, EffectiveKeepWarmView, HarnessKind, KEEP_WARM_DEFAULT_PAGE_SIZE,
+    KeepWarmAnswer, KeepWarmCommandReply, KeepWarmOperation, KeepWarmOverrideKeyWire,
+    KeepWarmOverrideView, KeepWarmPolicyWire, KeepWarmRefusalCode, KeepWarmResult,
+    KeepWarmScopeWire, KeepWarmSourceWire, MachineId,
 };
 use central_storage::StoreFailure;
 use fleet_lent_transaction::OrganizationTransaction;
-use fleet_runtime_ports::IdSource;
+use fleet_runtime_ports::{IdSource, workspace_decode_error::corrupt};
 use fleet_wakes::{
     EffectiveKeepWarm, KeepWarmCadence, KeepWarmCadenceRefusal, KeepWarmChange, KeepWarmCleared,
     KeepWarmOverride, KeepWarmOverrideKey, KeepWarmPageSize, KeepWarmPolicy, KeepWarmScope,
@@ -19,11 +24,10 @@ use fleet_wakes::{
 };
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
-    encode::Encode, types::Type,
+    encode::Encode, query::query, row::Row, types::Type,
 };
 
-/// Executes one keep-warm command on the organization's lent transaction.
-/// A `StoreFailure` means the host must roll back and refuse the link call as a fault.
+/// Executes one keep-warm operation authorized by a verified live session caller.
 pub async fn apply_keep_warm_command<T: OrganizationTransaction>(
     tx: &mut T,
     operation: KeepWarmOperation,
@@ -39,8 +43,7 @@ where
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
-    let mut service = KeepWarmService::in_transaction(tx);
-    let outcome = match operation {
+    match operation {
         KeepWarmOperation::Set {
             scope,
             harness,
@@ -50,31 +53,46 @@ where
                 Ok(policy) => policy,
                 Err(refusal) => return Ok(cadence_refusal(refusal)),
             };
+            let domain = domain_scope(scope);
+            if let Some(refusal) = verify_scope_membership(tx, &domain).await? {
+                return Ok(refusal);
+            }
+            let mut service = KeepWarmService::in_transaction(tx);
             let mut engine_ids = EngineIds(ids);
             let mut context = Context {
                 now,
                 ids: &mut engine_ids,
             };
-            service
+            match service
                 .set_override(
                     KeepWarmChange {
-                        scope: domain_scope(scope),
+                        scope: domain,
                         harness,
                         policy,
                     },
                     &mut context,
                 )
                 .await
-                .map(|row| KeepWarmAnswer::Set {
+            {
+                Ok(row) => Ok(answered(KeepWarmAnswer::Set {
                     override_row: wire_override(row),
-                })
+                })),
+                Err(error) => map_service_error(error),
+            }
         }
-        KeepWarmOperation::Clear { scope, harness } => service
-            .clear_override(&domain_scope(scope), &harness)
-            .await
-            .map(|cleared| KeepWarmAnswer::Cleared {
-                cleared: matches!(cleared, KeepWarmCleared::Cleared),
-            }),
+        KeepWarmOperation::Clear { scope, harness } => {
+            let domain = domain_scope(scope);
+            if let Some(refusal) = verify_scope_membership(tx, &domain).await? {
+                return Ok(refusal);
+            }
+            let mut service = KeepWarmService::in_transaction(tx);
+            match service.clear_override(&domain, &harness).await {
+                Ok(cleared) => Ok(answered(KeepWarmAnswer::Cleared {
+                    cleared: matches!(cleared, KeepWarmCleared::Cleared),
+                })),
+                Err(error) => map_service_error(error),
+            }
+        }
         KeepWarmOperation::List { after, limit } => {
             let size =
                 match KeepWarmPageSize::try_from(limit.unwrap_or(KEEP_WARM_DEFAULT_PAGE_SIZE)) {
@@ -85,30 +103,185 @@ where
                 scope: domain_scope(key.scope),
                 harness: key.harness,
             });
-            service
-                .list_overrides(after.as_ref(), size)
-                .await
-                .map(|page| KeepWarmAnswer::Listed {
+            let mut service = KeepWarmService::in_transaction(tx);
+            match service.list_overrides(after.as_ref(), size).await {
+                Ok(page) => Ok(answered(KeepWarmAnswer::Listed {
                     overrides: page.overrides.into_iter().map(wire_override).collect(),
                     next: page.next.map(|key| KeepWarmOverrideKeyWire {
                         scope: wire_scope(key.scope),
                         harness: key.harness,
                     }),
-                })
+                })),
+                Err(error) => map_service_error(error),
+            }
         }
-        KeepWarmOperation::ResolveEffective { subject } => service
-            .resolve_effective(&domain_subject(subject))
-            .await
-            .map(|effective| KeepWarmAnswer::Effective {
-                effective: wire_effective(effective),
-            }),
+        KeepWarmOperation::ResolveEffective { session_id } => {
+            resolve_effective_for_session(tx, session_id, None).await
+        }
+    }
+}
+
+/// Executes a read-only keep-warm effective lookup for a session registered on `machine_id`.
+pub async fn apply_keep_warm_for_registered_session<T: OrganizationTransaction>(
+    tx: &mut T,
+    machine_id: &MachineId,
+    session_id: CentralSessionId,
+) -> Result<KeepWarmCommandReply, StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>: Type<T::Database> + for<'q> Encode<'q, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    resolve_effective_for_session(tx, session_id, Some(machine_id)).await
+}
+
+async fn resolve_effective_for_session<T: OrganizationTransaction>(
+    tx: &mut T,
+    session_id: CentralSessionId,
+    required_active_machine: Option<&MachineId>,
+) -> Result<KeepWarmCommandReply, StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>: Type<T::Database> + for<'q> Encode<'q, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    let row = query(
+        "SELECT workspace_id, machine_id, agent_program, session_state \
+         FROM actor_machine_sessions WHERE central_session_id = ?",
+    )
+    .bind(session_id.as_str().to_owned())
+    .fetch_optional(tx.executor())
+    .await
+    .map_err(|_| StoreFailure::Unavailable)?;
+    let Some(row) = row else {
+        return Ok(scope_not_found(
+            "keep-warm session does not exist in this organization",
+        ));
     };
-    match outcome {
-        Ok(answer) => Ok(KeepWarmCommandReply {
-            result: KeepWarmResult::Answered { answer },
-        }),
+    let workspace_text: String = row
+        .try_get("workspace_id")
+        .map_err(|_| corrupt("actor_machine_sessions.workspace_id"))?;
+    let machine_text: String = row
+        .try_get("machine_id")
+        .map_err(|_| corrupt("actor_machine_sessions.machine_id"))?;
+    let harness_text: String = row
+        .try_get("agent_program")
+        .map_err(|_| corrupt("actor_machine_sessions.agent_program"))?;
+    let state_text: String = row
+        .try_get("session_state")
+        .map_err(|_| corrupt("actor_machine_sessions.session_state"))?;
+    let workspace = workspace_text
+        .parse()
+        .map_err(|_| corrupt("actor_machine_sessions.workspace_id"))?;
+    let machine: MachineId = machine_text
+        .parse()
+        .map_err(|_| corrupt("actor_machine_sessions.machine_id"))?;
+    let harness = decode_harness(&harness_text)?;
+    if let Some(expected_machine) = required_active_machine
+        && (machine != *expected_machine || state_text != "active")
+    {
+        return Ok(scope_not_found(
+            "keep-warm session is not active on this machine",
+        ));
+    }
+    let subject = KeepWarmSubject {
+        organization: tx.organization_id().clone(),
+        workspace,
+        machine,
+        session: session_id,
+        harness,
+    };
+    let mut service = KeepWarmService::in_transaction(tx);
+    match service.resolve_effective(&subject).await {
+        Ok(effective) => Ok(answered(KeepWarmAnswer::Effective {
+            effective: wire_effective(effective),
+        })),
         Err(error) => map_service_error(error),
     }
+}
+
+async fn verify_scope_membership<T: OrganizationTransaction>(
+    tx: &mut T,
+    scope: &KeepWarmScope,
+) -> Result<Option<KeepWarmCommandReply>, StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    i64: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    let (sql, id, missing_message) = match scope {
+        KeepWarmScope::Organization(organization) => {
+            if organization != tx.organization_id() {
+                return Ok(Some(refused(
+                    KeepWarmRefusalCode::WrongOrganization,
+                    "keep-warm scope belongs to a different organization",
+                )));
+            }
+            return Ok(None);
+        }
+        KeepWarmScope::Workspace(workspace) => (
+            "SELECT 1 FROM directory_workspaces WHERE workspace_id = ?",
+            workspace.as_str().to_owned(),
+            "keep-warm workspace does not exist in this organization",
+        ),
+        KeepWarmScope::Machine(machine) => (
+            "SELECT 1 FROM login_machines WHERE machine_id = ?",
+            machine.as_str().to_owned(),
+            "keep-warm machine does not exist in this organization",
+        ),
+        KeepWarmScope::Session(session) => (
+            "SELECT 1 FROM actor_machine_sessions WHERE central_session_id = ?",
+            session.as_str().to_owned(),
+            "keep-warm session does not exist in this organization",
+        ),
+    };
+    let present = query(sql)
+        .bind(id)
+        .fetch_optional(tx.executor())
+        .await
+        .map_err(|_| StoreFailure::Unavailable)?;
+    Ok(if present.is_some() {
+        None
+    } else {
+        Some(scope_not_found(missing_message))
+    })
+}
+
+fn decode_harness(value: &str) -> Result<HarnessKind, StoreFailure> {
+    match value {
+        "claude" => Ok(HarnessKind::Claude),
+        "codex" => Ok(HarnessKind::Codex),
+        "cursor" => Ok(HarnessKind::Cursor),
+        _ => Err(corrupt("actor_machine_sessions.agent_program")),
+    }
+}
+
+fn answered(answer: KeepWarmAnswer) -> KeepWarmCommandReply {
+    KeepWarmCommandReply {
+        result: KeepWarmResult::Answered { answer },
+    }
+}
+
+fn refused(code: KeepWarmRefusalCode, message: &str) -> KeepWarmCommandReply {
+    KeepWarmCommandReply {
+        result: KeepWarmResult::Refused {
+            code,
+            message: message.to_owned(),
+        },
+    }
+}
+
+fn scope_not_found(message: &str) -> KeepWarmCommandReply {
+    refused(KeepWarmRefusalCode::ScopeNotFound, message)
 }
 
 fn map_service_error(error: KeepWarmServiceError) -> Result<KeepWarmCommandReply, StoreFailure> {
@@ -131,12 +304,7 @@ fn map_service_error(error: KeepWarmServiceError) -> Result<KeepWarmCommandReply
             "Central clock time is outside the supported storage range",
         ),
     };
-    Ok(KeepWarmCommandReply {
-        result: KeepWarmResult::Refused {
-            code,
-            message: message.to_owned(),
-        },
-    })
+    Ok(refused(code, message))
 }
 
 fn cadence_refusal(refusal: KeepWarmCadenceRefusal) -> KeepWarmCommandReply {
@@ -148,12 +316,7 @@ fn cadence_refusal(refusal: KeepWarmCadenceRefusal) -> KeepWarmCommandReply {
             "keep-warm for_hours must be between 1 and 168"
         }
     };
-    KeepWarmCommandReply {
-        result: KeepWarmResult::Refused {
-            code: KeepWarmRefusalCode::InvalidCadence,
-            message: message.to_owned(),
-        },
-    }
+    refused(KeepWarmRefusalCode::InvalidCadence, message)
 }
 
 fn domain_scope(scope: KeepWarmScopeWire) -> KeepWarmScope {
@@ -191,16 +354,6 @@ fn wire_policy(policy: KeepWarmPolicy) -> KeepWarmPolicyWire {
             every_minutes: cadence.every_minutes(),
             for_hours: cadence.for_hours(),
         },
-    }
-}
-
-fn domain_subject(subject: KeepWarmSubjectWire) -> KeepWarmSubject {
-    KeepWarmSubject {
-        organization: subject.organization,
-        workspace: subject.workspace,
-        machine: subject.machine,
-        session: subject.session,
-        harness: subject.harness,
     }
 }
 

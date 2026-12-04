@@ -1,22 +1,30 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-//! The real `agent-collaboration keep-warm` CLI reaches `/mcp/coordination` without needing a session caller.
+#![expect(
+    clippy::unwrap_used,
+    reason = "Fail immediately at the served CLI fixture boundary."
+)]
+//! The real `agent-collaboration keep-warm` CLI carries the harness caller to `/mcp/coordination`.
 
 use std::{future::ready, os::unix::fs::PermissionsExt, sync::Arc};
 
+use super::served_link_commands::{MACHINE, OneKnownSession, READER, run_cli};
 use collaboration_client::switchboard_coordination_ports::keep_warm_tools::{
-    CentralSessionId, EffectiveKeepWarmView, HarnessKind, KeepWarmAnswer, KeepWarmCoordinationPort,
+    AdmittedLocalSession, CentralSessionId, EffectiveKeepWarmView, HarnessKind, KeepWarmAnswer,
+    KeepWarmClearOutput, KeepWarmCoordinationPort, KeepWarmEffectiveOutput, KeepWarmListOutput,
     KeepWarmOperationFuture, KeepWarmOverrideView, KeepWarmPolicyWire, KeepWarmRequest,
-    KeepWarmScopeTarget, KeepWarmScopeWire, KeepWarmSourceWire, KeepWarmToolResult, OrganizationId,
-    Timestamp, WorkspaceId,
+    KeepWarmScopeInput, KeepWarmScopeWire, KeepWarmSetOutput, KeepWarmSourceWire,
+    KeepWarmToolResult, OrganizationId, Timestamp,
 };
 use collaboration_mcp::test_support::ServedCollaborationApi;
 use collaboration_service::{
-    ApplicationFixture, collaboration_application::keep_warm_operations::KeepWarmOperations,
+    ApplicationFixture,
+    collaboration_application::{
+        keep_warm_operations::KeepWarmOperations, message_operations::V0MessageAdmission,
+    },
 };
 
 const ORG_ID: &str = "019a0000-0000-7000-8000-00000000060f";
-const WORKSPACE_ID: &str = "019a0000-0000-7000-8000-000000000610";
 const SESSION_ID: &str = "019a0000-0000-7000-8000-000000000611";
 const OVERRIDE_ID: &str = "019a0000-0000-7000-8000-000000000612";
 
@@ -25,8 +33,11 @@ struct KeepWarmFixture;
 impl KeepWarmCoordinationPort for KeepWarmFixture {
     fn run<'call>(
         &'call self,
+        caller: &'call AdmittedLocalSession,
         request: KeepWarmRequest,
     ) -> KeepWarmOperationFuture<'call, KeepWarmAnswer> {
+        assert_eq!(caller.address().session_id.as_str(), READER);
+        assert_eq!(caller.address().machine_id.as_str(), MACHINE);
         let now: Timestamp = "2026-12-03T12:00:00Z".parse().unwrap();
         let org = OrganizationId::try_from(ORG_ID.to_owned()).unwrap();
         let answer = match request {
@@ -36,16 +47,16 @@ impl KeepWarmCoordinationPort for KeepWarmFixture {
                 policy,
             } => {
                 let wire_scope = match scope {
-                    KeepWarmScopeTarget::Org(id) => KeepWarmScopeWire::Org {
+                    KeepWarmScopeInput::Org { id } => KeepWarmScopeWire::Org {
                         id: id.unwrap_or(org),
                     },
-                    KeepWarmScopeTarget::Workspace(id) => KeepWarmScopeWire::Workspace { id },
-                    KeepWarmScopeTarget::Machine(id) => KeepWarmScopeWire::Machine {
+                    KeepWarmScopeInput::Workspace { id } => KeepWarmScopeWire::Workspace { id },
+                    KeepWarmScopeInput::Machine { id } => KeepWarmScopeWire::Machine {
                         id: id.unwrap_or_else(|| {
                             "019a0000-0000-7000-8000-000000000613".parse().unwrap()
                         }),
                     },
-                    KeepWarmScopeTarget::Session(id) => KeepWarmScopeWire::Session { id },
+                    KeepWarmScopeInput::Session { id } => KeepWarmScopeWire::Session { id },
                 };
                 Ok(KeepWarmAnswer::Set {
                     override_row: KeepWarmOverrideView {
@@ -73,14 +84,11 @@ impl KeepWarmCoordinationPort for KeepWarmFixture {
                 }],
                 next: None,
             }),
-            KeepWarmRequest::ResolveEffective { harness, .. } => Ok(KeepWarmAnswer::Effective {
+            KeepWarmRequest::ResolveEffective { .. } => Ok(KeepWarmAnswer::Effective {
                 effective: EffectiveKeepWarmView {
-                    policy: match harness {
-                        HarnessKind::Claude => KeepWarmPolicyWire::Enabled {
-                            every_minutes: 25,
-                            for_hours: 4,
-                        },
-                        HarnessKind::Codex | HarnessKind::Cursor => KeepWarmPolicyWire::Disabled {},
+                    policy: KeepWarmPolicyWire::Enabled {
+                        every_minutes: 25,
+                        for_hours: 4,
                     },
                     source: KeepWarmSourceWire::Override {
                         scope: KeepWarmScopeWire::Org { id: org },
@@ -93,27 +101,8 @@ impl KeepWarmCoordinationPort for KeepWarmFixture {
     }
 }
 
-async fn run_keep_warm_cli(
-    directory: &std::path::Path,
-    arguments: &[&str],
-) -> (Option<i32>, Vec<u8>) {
-    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
-        .args(arguments)
-        .arg("--service-directory")
-        .arg(directory)
-        .env_remove("CODEX_THREAD_ID")
-        .env_remove("CURSOR_CONVERSATION_ID")
-        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
-        .env_remove("SWITCHBOARD_SESSION_ID")
-        .env_remove("CLAUDE_CODE_SESSION_ID")
-        .output()
-        .await
-        .unwrap();
-    (output.status.code(), output.stdout)
-}
-
 #[tokio::test]
-async fn keep_warm_cli_subcommands_round_trip_through_coordination_endpoint() {
+async fn keep_warm_cli_subcommands_require_caller_and_round_trip_through_coordination() {
     let directory = tempfile::tempdir_in("/tmp").unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let application = ApplicationFixture::new(
@@ -122,12 +111,19 @@ async fn keep_warm_cli_subcommands_round_trip_through_coordination_endpoint() {
     )
     .unwrap()
     .build()
-    .with_keep_warm(KeepWarmOperations::new(Arc::new(KeepWarmFixture)));
+    .with_keep_warm(KeepWarmOperations::new(
+        Arc::new(V0MessageAdmission::new(
+            MACHINE.parse().unwrap(),
+            Arc::new(OneKnownSession),
+        )),
+        Arc::new(KeepWarmFixture),
+    ));
     let api = ServedCollaborationApi::start(directory.path(), application).unwrap();
 
     // 1. set
-    let (exit, output) = run_keep_warm_cli(
+    let (exit, output) = run_cli(
         directory.path(),
+        READER,
         &[
             "keep-warm",
             "set",
@@ -149,10 +145,11 @@ async fn keep_warm_cli_subcommands_round_trip_through_coordination_endpoint() {
         "set output: {}",
         String::from_utf8_lossy(&output)
     );
-    let set_result: KeepWarmToolResult<KeepWarmAnswer> = serde_json::from_slice(&output).unwrap();
+    let set_result: KeepWarmToolResult<KeepWarmSetOutput> =
+        serde_json::from_slice(&output).unwrap();
     assert!(matches!(
         set_result,
-        KeepWarmToolResult::Returned(KeepWarmAnswer::Set {
+        KeepWarmToolResult::Returned(KeepWarmSetOutput {
             override_row: KeepWarmOverrideView {
                 harness: HarnessKind::Claude,
                 policy: KeepWarmPolicyWire::Enabled {
@@ -165,8 +162,9 @@ async fn keep_warm_cli_subcommands_round_trip_through_coordination_endpoint() {
     ));
 
     // 2. list
-    let (exit, output) = run_keep_warm_cli(
+    let (exit, output) = run_cli(
         directory.path(),
+        READER,
         &["keep-warm", "list", "--limit", "10", "--json"],
     )
     .await;
@@ -176,27 +174,24 @@ async fn keep_warm_cli_subcommands_round_trip_through_coordination_endpoint() {
         "list output: {}",
         String::from_utf8_lossy(&output)
     );
-    let list_result: KeepWarmToolResult<KeepWarmAnswer> = serde_json::from_slice(&output).unwrap();
+    let list_result: KeepWarmToolResult<KeepWarmListOutput> =
+        serde_json::from_slice(&output).unwrap();
     assert!(matches!(
         list_result,
-        KeepWarmToolResult::Returned(KeepWarmAnswer::Listed { ref overrides, next: None })
+        KeepWarmToolResult::Returned(KeepWarmListOutput { ref overrides, next: None })
             if overrides.len() == 1
     ));
 
     // 3. effective
-    let _workspace_valid: WorkspaceId = WORKSPACE_ID.parse().unwrap();
     let _session_valid: CentralSessionId = SESSION_ID.parse().unwrap();
-    let (exit, output) = run_keep_warm_cli(
+    let (exit, output) = run_cli(
         directory.path(),
+        READER,
         &[
             "keep-warm",
             "effective",
-            "--workspace-id",
-            WORKSPACE_ID,
             "--session-id",
             SESSION_ID,
-            "--harness",
-            "claude",
             "--json",
         ],
     )
@@ -207,10 +202,11 @@ async fn keep_warm_cli_subcommands_round_trip_through_coordination_endpoint() {
         "effective output: {}",
         String::from_utf8_lossy(&output)
     );
-    let eff_result: KeepWarmToolResult<KeepWarmAnswer> = serde_json::from_slice(&output).unwrap();
+    let eff_result: KeepWarmToolResult<KeepWarmEffectiveOutput> =
+        serde_json::from_slice(&output).unwrap();
     assert!(matches!(
         eff_result,
-        KeepWarmToolResult::Returned(KeepWarmAnswer::Effective {
+        KeepWarmToolResult::Returned(KeepWarmEffectiveOutput {
             effective: EffectiveKeepWarmView {
                 policy: KeepWarmPolicyWire::Enabled {
                     every_minutes: 25,
@@ -222,8 +218,9 @@ async fn keep_warm_cli_subcommands_round_trip_through_coordination_endpoint() {
     ));
 
     // 4. clear
-    let (exit, output) = run_keep_warm_cli(
+    let (exit, output) = run_cli(
         directory.path(),
+        READER,
         &[
             "keep-warm",
             "clear",
@@ -241,11 +238,31 @@ async fn keep_warm_cli_subcommands_round_trip_through_coordination_endpoint() {
         "clear output: {}",
         String::from_utf8_lossy(&output)
     );
-    let clear_result: KeepWarmToolResult<KeepWarmAnswer> = serde_json::from_slice(&output).unwrap();
+    let clear_result: KeepWarmToolResult<KeepWarmClearOutput> =
+        serde_json::from_slice(&output).unwrap();
     assert!(matches!(
         clear_result,
-        KeepWarmToolResult::Returned(KeepWarmAnswer::Cleared { cleared: true })
+        KeepWarmToolResult::Returned(KeepWarmClearOutput { cleared: true })
     ));
+
+    // 5. Unknown caller is refused at caller admission (exit code 3).
+    let (exit, output) = run_cli(
+        directory.path(),
+        "unknown-caller",
+        &["keep-warm", "list", "--json"],
+    )
+    .await;
+    assert_eq!(
+        exit,
+        Some(3),
+        "unknown caller output: {}",
+        String::from_utf8_lossy(&output)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"kind":"refused","value":{"kind":"caller","reason":"unknownSession"}})
+    );
 
     api.stop().await.unwrap();
 }

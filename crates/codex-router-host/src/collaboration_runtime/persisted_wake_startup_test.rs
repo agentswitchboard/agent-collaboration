@@ -54,6 +54,10 @@ use wake_clock::{MarkClock, advance_to_flush_mark, fire_after_mac_due_pass};
 #[path = "wake_proof_keychain_test_support.rs"]
 mod wake_keychain;
 use wake_keychain::{KeyMode, SessionKeychain};
+
+pub(super) fn test_session_key_custody(secrets_root: std::path::PathBuf) -> KeychainDataKeyCustody {
+    KeychainDataKeyCustody::with_keychain(secrets_root, Arc::new(SessionKeychain::default()))
+}
 #[path = "persisted_wake_proof_guard_test.rs"]
 mod proof_guard;
 
