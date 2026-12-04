@@ -98,6 +98,32 @@ impl ProviderOperationStore {
             .map(|registration| (registration.target, registration.attachment)))
     }
 
+    /// Read non-secret registration scope metadata (target, attachment, and Central session ID)
+    /// for local policy-scope matching when the live Central work link is unavailable.
+    /// Sealed session secret material remains strictly behind `lookup_provider_registration`.
+    pub async fn lookup_registered_scope(
+        &mut self,
+        session_id: &workspace_ids::SessionId,
+    ) -> Result<
+        Option<(
+            SessionRef,
+            ProviderRegistrationAttachment,
+            workspace_ids::CentralSessionId,
+        )>,
+        ProviderOperationStoreError,
+    > {
+        Ok(self
+            .read_registered_binding(session_id)
+            .await?
+            .map(|registration| {
+                (
+                    registration.target,
+                    registration.attachment,
+                    registration.binding.central_session_id,
+                )
+            }))
+    }
+
     async fn read_registered_binding(
         &mut self,
         session_id: &workspace_ids::SessionId,

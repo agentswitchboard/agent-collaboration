@@ -105,6 +105,12 @@ impl KeepWarmRuntimePolicyClient {
         self.link.registered_link().ok()
     }
 
+    /// Reads the persisted active local enrollment backing this message unit, even while the
+    /// live Central work link is disconnected.
+    pub async fn current_local_enrollment(&self) -> Option<WorkLinkEnrollment> {
+        self.link.current_local_enrollment().await
+    }
+
     pub async fn resolve_for_session_on(
         &self,
         registered: &RegisteredWorkLink,

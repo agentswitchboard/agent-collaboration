@@ -150,71 +150,98 @@ async fn central_override_disables_claude_and_survives_subsequent_outage() {
 
 #[tokio::test]
 async fn disable_acknowledged_before_first_session_turn_suppresses_compiled_fallback() {
-    // Exercise BOTH serial pre-cell disable AND concurrent cell creation racing
-    // `notify_policy_changed` across OS threads behind a barrier. Under a Central outage,
-    // neither ordering may leak Claude's compiled 55m fallback for matching sessions.
-    let resolver = ScriptedPolicyResolver::new(None);
-    resolver.register_scope(
-        "brand-new-claude-session",
-        scope("019f0000-0000-7000-8000-00000000f002", "mac-1"),
-    );
-    let mut harness = managed_harness(
-        WarmHarness::Claude,
-        Some(CLAUDE_DEFAULT_POLICY_CADENCE),
-        resolver.clone(),
-    );
-
-    harness.warm.notify_policy_changed(&WarmChangeNotice {
-        scope: WarmChangeScope::Session("019f0000-0000-7000-8000-00000000f002".to_owned()),
-        harness: WarmHarness::Claude,
-    });
-    harness.real_turn("brand-new-claude-session", "turn-1");
-
-    // Concurrent race: for 16 fresh sessions, race first-turn `TurnStarted` (cell creation)
-    // against `notify_policy_changed` across two threads synchronized by a barrier.
-    let run = fixture_run();
-    for idx in 0..16 {
-        let local_id = format!("raced-session-{idx}");
-        let central_id = format!("019f0000-0000-7000-8000-00000000r{idx:03}");
-        resolver.register_scope(&local_id, scope(&central_id, "mac-1"));
-        let barrier = std::sync::Barrier::new(2);
+    // 1. Fresh observer: deterministic forced interleaving reproducing the original pre-lock
+    //    race. Thread A enters `cell()` on a brand-new observer (ZERO prior invalidations) and
+    //    pauses right before locking `self.sessions`; Thread B then runs `notify_policy_changed`
+    //    while the session map is still empty; Thread A resumes, locks `self.sessions`, inserts
+    //    the cell, and finishes its turn during a Central outage.
+    {
+        let resolver = ScriptedPolicyResolver::new(None);
+        resolver.register_scope(
+            "raced-claude-session",
+            scope("019f0000-0000-7000-8000-00000000r001", "mac-1"),
+        );
+        let mut harness = managed_harness(
+            WarmHarness::Claude,
+            Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+            resolver,
+        );
+        let entered_cell = Arc::new(std::sync::Barrier::new(2));
+        let notice_completed = Arc::new(std::sync::Barrier::new(2));
+        let entered_hook = Arc::clone(&entered_cell);
+        let release_hook = Arc::clone(&notice_completed);
+        *lock(&harness.warm.inner.before_cell_map_lock) = Some(Arc::new(move || {
+            entered_hook.wait();
+            release_hook.wait();
+        }));
         let warm_a = Arc::clone(&harness.warm);
         let warm_b = Arc::clone(&harness.warm);
-        let local_for_thread = local_id.clone();
-        let notice = WarmChangeNotice {
-            scope: WarmChangeScope::Session(central_id),
-            harness: WarmHarness::Claude,
-        };
+        let run = fixture_run();
         std::thread::scope(|s| {
             s.spawn(|| {
-                barrier.wait();
                 warm_a.observe_live_event(
-                    &local_for_thread,
+                    "raced-claude-session",
                     run,
                     &SessionEvent::TurnStarted {
-                        turn_id: "turn-1".to_owned(),
+                        turn_id: "turn-race".to_owned(),
                         input_id: InputId::new("real-race").expect("id"),
                     },
                 );
             });
             s.spawn(|| {
-                barrier.wait();
-                warm_b.notify_policy_changed(&notice);
+                // Wait until Thread A is inside `cell()` right before locking `self.sessions`.
+                entered_cell.wait();
+                warm_b.notify_policy_changed(&WarmChangeNotice {
+                    scope: WarmChangeScope::Session(
+                        "019f0000-0000-7000-8000-00000000r001".to_owned(),
+                    ),
+                    harness: WarmHarness::Claude,
+                });
+                // Now allow Thread A to acquire `self.sessions` and insert the new cell.
+                notice_completed.wait();
             });
         });
-        harness.end_turn(&local_id, "turn-1");
+        harness.end_turn("raced-claude-session", "turn-race");
+        harness.settle().await;
+        for _ in 0..12 {
+            harness.advance(Duration::from_secs(5 * 60)).await;
+        }
+        assert!(
+            harness.next_sent().is_none(),
+            "first disable racing before session-map lock must suppress compiled 55m fallback"
+        );
+        assert_eq!(harness.attempts(), 0);
+        harness.warm.shutdown().await;
     }
-    harness.settle().await;
 
-    for _ in 0..12 {
-        harness.advance(Duration::from_secs(5 * 60)).await;
+    // 2. Separate fresh observer: serial disable acknowledged before any turn starts.
+    {
+        let resolver = ScriptedPolicyResolver::new(None);
+        resolver.register_scope(
+            "brand-new-claude-session",
+            scope("019f0000-0000-7000-8000-00000000f002", "mac-1"),
+        );
+        let mut harness = managed_harness(
+            WarmHarness::Claude,
+            Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+            resolver,
+        );
+        harness.warm.notify_policy_changed(&WarmChangeNotice {
+            scope: WarmChangeScope::Session("019f0000-0000-7000-8000-00000000f002".to_owned()),
+            harness: WarmHarness::Claude,
+        });
+        harness.real_turn("brand-new-claude-session", "turn-1");
+        harness.settle().await;
+        for _ in 0..12 {
+            harness.advance(Duration::from_secs(5 * 60)).await;
+        }
+        assert!(
+            harness.next_sent().is_none(),
+            "serial disable acknowledged before first cell creation must suppress compiled 55m fallback"
+        );
+        assert_eq!(harness.attempts(), 0);
+        harness.warm.shutdown().await;
     }
-    assert!(
-        harness.next_sent().is_none(),
-        "disable acknowledged before or racing first session cell creation must suppress compiled 55m fallback"
-    );
-    assert_eq!(harness.attempts(), 0);
-    harness.warm.shutdown().await;
 }
 
 #[tokio::test]

@@ -206,6 +206,8 @@ struct WarmInner {
     resolve_permits: Arc<Semaphore>,
     #[cfg(test)]
     permit_wait_entered: tokio::sync::Notify,
+    #[cfg(test)]
+    before_cell_map_lock: StdMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     clock: Arc<dyn RuntimeClock>,
     submitter: Arc<dyn WarmPromptSubmitter>,
     shutdown: CancellationToken,
@@ -355,6 +357,8 @@ impl ProviderCacheWarmRuntime {
                 resolve_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_POLICY_RESOLVES)),
                 #[cfg(test)]
                 permit_wait_entered: tokio::sync::Notify::new(),
+                #[cfg(test)]
+                before_cell_map_lock: StdMutex::new(None),
                 clock,
                 submitter,
                 shutdown: CancellationToken::new(),
@@ -528,6 +532,10 @@ impl ProviderCacheWarmRuntime {
 
 impl WarmInner {
     fn cell(&self, session_id: &str, run: WarmRun) -> Arc<StdMutex<SessionWarmCell>> {
+        #[cfg(test)]
+        if let Some(hook) = lock(&self.before_cell_map_lock).take() {
+            hook();
+        }
         let mut state = lock(&self.sessions);
         let cell = state
             .sessions

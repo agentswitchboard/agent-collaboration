@@ -72,6 +72,39 @@ impl WarmPolicyResolver for CentralKeepWarmPolicyResolver {
             else {
                 return WarmPolicyLookup::Unavailable { scope: None };
             };
+            let Some(link) = self.client.registered_link() else {
+                // Live work link is down: keep sealed bindings behind the live-link gate and
+                // read only non-secret registration scope verified against persisted enrollment.
+                let Some(enrollment) = self.client.current_local_enrollment().await else {
+                    return WarmPolicyLookup::Unavailable { scope: None };
+                };
+                let scope_row = {
+                    let mut store = store_arc.lock().await;
+                    store
+                        .lookup_registered_scope(&local_session_id)
+                        .await
+                        .ok()
+                        .flatten()
+                };
+                let Some((stored_target, attachment, central_session_id)) = scope_row else {
+                    return WarmPolicyLookup::Unavailable { scope: None };
+                };
+                if stored_target != target
+                    || attachment.enrollment_id.as_str() != enrollment.enrollment_id.as_str()
+                    || attachment.organization_id.as_str() != enrollment.organization_id.as_str()
+                    || attachment.machine_id != enrollment.machine_id
+                {
+                    return WarmPolicyLookup::Unavailable { scope: None };
+                }
+                return WarmPolicyLookup::Unavailable {
+                    scope: Some(WarmSessionScope {
+                        organization_id: attachment.organization_id.as_str().to_owned(),
+                        workspace_id: attachment.workspace_id.as_str().to_owned(),
+                        machine_id: attachment.machine_id.as_str().to_owned(),
+                        central_session_id: central_session_id.as_str().to_owned(),
+                    }),
+                };
+            };
             let registration = {
                 let mut store = store_arc.lock().await;
                 store
@@ -83,7 +116,10 @@ impl WarmPolicyResolver for CentralKeepWarmPolicyResolver {
             let Some(ProviderRegistrationRead::Readable(registered)) = registration else {
                 return WarmPolicyLookup::Unavailable { scope: None };
             };
-            if registered.target != target {
+            if registered.target != target
+                || registered.attachment.enrollment_id.as_str()
+                    != link.enrollment().enrollment_id.as_str()
+            {
                 return WarmPolicyLookup::Unavailable { scope: None };
             }
             let local_scope = WarmSessionScope {
@@ -92,16 +128,6 @@ impl WarmPolicyResolver for CentralKeepWarmPolicyResolver {
                 machine_id: registered.attachment.machine_id.as_str().to_owned(),
                 central_session_id: registered.binding.central_session_id.as_str().to_owned(),
             };
-            let Some(link) = self.client.registered_link() else {
-                return WarmPolicyLookup::Unavailable {
-                    scope: Some(local_scope),
-                };
-            };
-            if registered.attachment.enrollment_id.as_str()
-                != link.enrollment().enrollment_id.as_str()
-            {
-                return WarmPolicyLookup::Unavailable { scope: None };
-            }
             let Ok(effective) = self
                 .client
                 .resolve_for_session_on(

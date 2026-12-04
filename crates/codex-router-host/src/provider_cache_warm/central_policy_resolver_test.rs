@@ -46,8 +46,8 @@ use switchboard_message_system::{
 };
 use switchboard_session_store::{
     ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderSessionBinding, ProviderSessionRecord, StoredHarness,
-    StoredSessionKind,
+    ProviderRegistrationLaunch, ProviderRegistrationRead, ProviderSessionBinding,
+    ProviderSessionRecord, StoredHarness, StoredSessionKind,
 };
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -58,6 +58,7 @@ use crate::provider_cache_warm::{
 };
 use collaboration_runtime::provider_cache_warm::{
     WarmHarness, WarmPolicyLookup, WarmPolicyResolveFuture, WarmPromptFuture, WarmPromptRefused,
+    WarmSessionScope,
 };
 use provider_session_machines::cache_warm_policy::PolicyWarmCadence;
 
@@ -340,14 +341,22 @@ impl LiveKeepWarmFixture {
             )
             .await
             .unwrap();
-        let expected_enrollment = attachment.enrollment_id.clone();
-        let expected_enrollment_wrong_ws = attachment.enrollment_id.clone();
+        let calls_for_wrong_ws = mac.system.central_calls();
         wrong_ws_store.restrict_registered_reads(move |_, row_attachment| {
-            row_attachment.enrollment_id == expected_enrollment_wrong_ws
+            calls_for_wrong_ws.registered_link().is_ok_and(|live_link| {
+                row_attachment.enrollment_id.as_str()
+                    == live_link.enrollment().enrollment_id.as_str()
+            })
         });
         let wrong_ws_store = Arc::new(Mutex::new(wrong_ws_store));
+        // Mirror the production live-link read gate (`provider_registration_recovery.rs`):
+        // sealed bindings become `Withheld` whenever the Central work link is down.
+        let calls_for_store = mac.system.central_calls();
         store.restrict_registered_reads(move |_, row_attachment| {
-            row_attachment.enrollment_id == expected_enrollment
+            calls_for_store.registered_link().is_ok_and(|live_link| {
+                row_attachment.enrollment_id.as_str()
+                    == live_link.enrollment().enrollment_id.as_str()
+            })
         });
         let store = Arc::new(Mutex::new(store));
 
@@ -697,12 +706,15 @@ async fn dropped_keep_warm_disable_write_disarms_armed_fire_timer_over_real_cent
         .checked_add(Duration::from_secs(4 * 60))
         .unwrap();
     clock.not_due_check_now(armed_4m_deadline).await;
+    let armed_4m_wait_id = clock
+        .wait_registrations_since(enable_checkpoint)
+        .into_iter()
+        .find(|reg| reg.deadline == armed_4m_deadline)
+        .expect("4m FireWarm timer must be registered before the dropped Disabled write")
+        .id;
     assert!(
-        clock
-            .wait_registrations_since(enable_checkpoint)
-            .iter()
-            .any(|reg| reg.deadline == armed_4m_deadline),
-        "4m FireWarm timer must be registered before the dropped Disabled write"
+        !clock.wait_registrations_since(0)[armed_4m_wait_id].dropped,
+        "4m FireWarm timer must still be active before the dropped Disabled write"
     );
 
     // 2. Advance 1s so post-drop timestamps are strictly distinct, dispatch a Disabled write
@@ -757,7 +769,9 @@ async fn dropped_keep_warm_disable_write_disarms_armed_fire_timer_over_real_cent
         "dropping a committed in-flight keep-warm write future must fire local invalidation"
     );
 
-    // 3. Observe the real warm cell refresh to Disabled and register a FRESH post-drop 5m PollPolicy.
+    // 3. Observe the real warm cell refresh to Disabled, confirm the old 4m FireWarm wait
+    //    was cancelled and dropped BEFORE advancing the clock, and confirm a FRESH post-drop
+    //    5m PollPolicy wait was registered.
     assert_eq!(resolved_rx.recv().await.unwrap(), Some(None));
     let poll_after_drop = clock
         .monotonic_now()
@@ -771,13 +785,28 @@ async fn dropped_keep_warm_disable_write_disarms_armed_fire_timer_over_real_cent
             .any(|reg| reg.deadline == poll_after_drop),
         "post-drop refresh must register a fresh 5m PollPolicy timer"
     );
+    for _ in 0..16 {
+        if clock.wait_registrations_since(0)[armed_4m_wait_id].dropped {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        clock.wait_registrations_since(0)[armed_4m_wait_id].dropped,
+        "original 4m FireWarm wait registration must be dropped before advancing the clock"
+    );
 
-    // 4. Advance PAST the former 4m FireWarm deadline (to 4m30s): ZERO warm prompt submitted!
+    // 4. Advance PAST the former 4m FireWarm deadline (to 4m30s): ZERO resolver check and
+    //    ZERO warm prompt submitted!
     clock.advance(Duration::from_secs(4 * 60 + 30)).unwrap();
     assert!(clock.monotonic_now() > armed_4m_deadline);
     for _ in 0..8 {
         tokio::task::yield_now().await;
     }
+    assert!(
+        resolved_rx.try_recv().is_err(),
+        "cancelled 4m FireWarm timer must not fire any resolver lookup at 4m"
+    );
     assert!(
         rx.try_recv().is_err(),
         "former 4m FireWarm deadline must remain suppressed after dropped Disabled write"
@@ -798,4 +827,142 @@ async fn dropped_keep_warm_disable_write_disarms_armed_fire_timer_over_real_cent
     assert_eq!(Arc::strong_count(&store), 1);
     assert_eq!(mac.system.close().await, CloseReport::Closed);
     central.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resolver_preserves_verified_scope_when_live_work_link_is_down() {
+    let LiveKeepWarmFixture {
+        clock,
+        central,
+        mac,
+        _enrolled,
+        central_session_id,
+        endpoint,
+        target,
+        wrong_ws_target: _,
+        store,
+        wrong_ws_store,
+        submitter: _,
+        rx: _,
+        warm,
+        proof_provider: _,
+        coordinator,
+        real_resolver,
+        wrong_ws_resolver,
+        resolved_rx: _,
+        caller: _,
+    } = LiveKeepWarmFixture::start().await;
+    drop(wrong_ws_resolver);
+    drop(wrong_ws_store);
+
+    let live_enrollment = mac
+        .system
+        .central_calls()
+        .registered_link()
+        .expect("live link at startup")
+        .enrollment()
+        .clone();
+    let expected_scope = WarmSessionScope {
+        organization_id: live_enrollment.organization_id.as_str().to_owned(),
+        workspace_id: SESSION_WORKSPACE.to_owned(),
+        machine_id: live_enrollment.machine_id.as_str().to_owned(),
+        central_session_id: central_session_id.as_str().to_owned(),
+    };
+
+    // Persist a foreign-enrollment session row to prove offline scope reads still reject
+    // registrations belonging to another enrollment.
+    let foreign_target = SessionRef {
+        endpoint,
+        session_id: "foreign-enrollment-local".to_owned().try_into().unwrap(),
+    };
+    {
+        let mut locked = store.lock().await;
+        let foreign_attachment = ProviderRegistrationAttachment {
+            machine_id: live_enrollment.machine_id.clone(),
+            enrollment_id: "019f0000-0000-7000-8000-00000000e999".parse().unwrap(),
+            organization_id: live_enrollment.organization_id.as_str().parse().unwrap(),
+            workspace_id: SESSION_WORKSPACE.parse().unwrap(),
+        };
+        let foreign_record = ProviderSessionRecord {
+            working_directory: _enrolled.root().display().to_string().try_into().unwrap(),
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WriteRestricted,
+            },
+            created_by: foreign_target.clone().into(),
+            approver: foreign_target.clone().into(),
+            target: foreign_target.clone(),
+            updated_at_ms: clock.utc_now().timestamp_millis(),
+            resume: Default::default(),
+        };
+        let launch = ProviderRegistrationLaunch {
+            agent_program: StoredHarness::Claude,
+            session_kind: StoredSessionKind::Ordinary {},
+            creator: ProviderRegistrationCreator::RouterOperator,
+        };
+        let foreign_binding = ProviderSessionBinding::new(
+            "019f0000-0000-7000-8000-00000000f999".parse().unwrap(),
+            vec![1, 2, 3, 4],
+        )
+        .unwrap();
+        locked
+            .record_provider_launch(&foreign_record, &foreign_attachment, &launch)
+            .await
+            .unwrap();
+        locked
+            .save_provider_registration(
+                &foreign_target,
+                &foreign_attachment,
+                &foreign_binding,
+                foreign_record.updated_at_ms,
+            )
+            .await
+            .unwrap();
+    }
+
+    // Bring Central down and wait until the live work link drops so the production read gate
+    // withholds sealed bindings (`ProviderRegistrationRead::Withheld`).
+    central.close().await.unwrap();
+    loop {
+        if mac.system.central_calls().registered_link().is_err() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let local_id: workspace_ids::SessionId = LOCAL_SESSION.parse().unwrap();
+    let gated_read = store
+        .lock()
+        .await
+        .lookup_provider_registration(&local_id)
+        .await
+        .unwrap();
+    assert!(
+        matches!(gated_read, Some(ProviderRegistrationRead::Withheld(_))),
+        "sealed registration binding must remain Withheld when the live Central work link is down"
+    );
+
+    // Offline resolver still returns verified non-secret scope for this persisted enrollment,
+    // while rejecting foreign-enrollment rows.
+    assert_eq!(
+        real_resolver
+            .resolve_policy(target, WarmHarness::Claude)
+            .await,
+        WarmPolicyLookup::Unavailable {
+            scope: Some(expected_scope),
+        },
+        "offline resolver must preserve verified local enrollment scope when work link is down"
+    );
+    assert_eq!(
+        real_resolver
+            .resolve_policy(foreign_target, WarmHarness::Claude)
+            .await,
+        WarmPolicyLookup::Unavailable { scope: None },
+        "offline resolver must reject foreign-enrollment scope rows"
+    );
+
+    warm.shutdown().await;
+    drop(real_resolver);
+    drop(warm);
+    drop(coordinator);
+    assert_eq!(Arc::strong_count(&store), 1);
+    assert_eq!(mac.system.close().await, CloseReport::Closed);
 }
