@@ -1,11 +1,13 @@
 //! Joined automatic-resume witness for REV-03:
 //! Wires real 8-slot `CentralCallHandle` + real `ApprovalLinkBridge::run_generation` +
 //! real `ApprovalCustodyService` on ONE continuously ready link and proves that:
-//! 1. Filling all 8 lane slots causes a 9th `Raise` and an owed `Stop` to hit `LaneFull`,
-//!    rolling back atomically with ZERO phantom call attempts even across repeated capacity hits.
-//! 2. Freeing 2 lane slots on that same link automatically publishes BOTH the owed `Stop` and
-//!    the 9th `Raise` through `ApprovalLinkBridge::run_generation` WITHOUT ever calling
-//!    `pump_due_calls()` directly!
+//! 1. Filling all 8 lane slots with NON-approval `RegisterFleetSessionRpc` calls causes a blocked
+//!    approval `Raise` and an owed `Stop` to hit `LaneFull`, rolling back atomically with ZERO
+//!    phantom call attempts even across repeated capacity hits.
+//! 2. Freeing 2 non-approval lane slots on that same link (so ZERO approval
+//!    `on_attempt_settled_callback` ever runs) automatically publishes BOTH the owed `Stop` and
+//!    the blocked `Raise` via `ApprovalLinkBridge::run_generation`'s `subscribe_capacity_freed()`
+//!    watcher WITHOUT ever calling `pump_due_calls()` directly!
 
 use std::{num::NonZeroU64, sync::Arc};
 
@@ -20,8 +22,9 @@ use central_link_client::{
     RunRegistrationDecision, WelcomeClockAnchor,
 };
 use central_link_protocol::{
-    CentralCall, CentralCallReply, CorrelationId, DataFrame, LinkFrame, TypedCallResult,
-    approval_rpc::ApprovalServiceTarget,
+    CentralCall, CentralCallReply, CorrelationId, DataFrame, LinkFrame, MacWorkRpc as _,
+    TypedCallResult, approval_rpc::ApprovalServiceTarget,
+    session_lifecycle_rpc::RegisterFleetSessionRpc,
 };
 use router_clock::{ManualClock, RuntimeClock as _};
 use serde_json::json;
@@ -37,7 +40,8 @@ use switchboard_approval_ports::{
     approval_value_builders,
 };
 use switchboard_central_link::{
-    central_call_lane::CentralCallHandle, lease_source::WorkLinkEnrollment,
+    central_call_lane::{CentralCallHandle, CentralCallSubmission},
+    lease_source::WorkLinkEnrollment,
     mac_call_lane::MacCallHandle,
 };
 use switchboard_message_system::ApprovalLinkBridge;
@@ -313,27 +317,56 @@ async fn joined_bridge_auto_resumes_ninth_raise_and_owed_stop_without_manual_pum
         tokio::task::yield_now().await;
     }
 
-    // 2. Fill ALL 8 slots of CentralCallHandle with waits #1..#8.
+    // 2. Fill ALL 8 slots of CentralCallHandle with 8 NON-approval `RegisterFleetSessionRpc`
+    // calls submitted directly on the lane so freeing slots NEVER triggers approval
+    // `on_attempt_settled_callback`; waking custody proves `subscribe_capacity_freed()` alone.
+    let work_link = central_calls
+        .registered_work_link()
+        .expect("registered work link");
+    let non_approval_deadline = clock
+        .monotonic_now()
+        .after(std::time::Duration::from_secs(30));
+    let mut non_approval_calls = Vec::with_capacity(8);
     for slot in 1u16..=8u16 {
-        let (_wait_id, ask) = make_ask(slot, &format!("Lane slot {slot}"));
-        custody.admit_ask(ask);
+        let non_approval_call = RegisterFleetSessionRpc::work_request(
+            enrollment.organization_id.clone(),
+            serde_json::from_value(json!({
+                "agentSessionId": format!("non-approval-session-{slot}"),
+                "workspaceId": "019f0000-0000-7000-8000-00000000b020",
+                "agentProgram": "claude",
+                "sessionKind": {"kind": "ordinary"},
+                "creator": {"kind": "routerOperator"},
+                "mode": {"kind": "initial"},
+            }))
+            .expect("valid RegisterFleetSession payload"),
+        );
+        let accepted =
+            match central_calls.submit_on(&work_link, non_approval_call, non_approval_deadline) {
+                CentralCallSubmission::Accepted(accepted) => Some(accepted),
+                CentralCallSubmission::RefusedByLink(_) | CentralCallSubmission::NotReached(_) => {
+                    None
+                }
+            }
+            .expect("non-approval call must occupy lane slot");
+        non_approval_calls.push(accepted);
     }
     assert_eq!(
         central_calls.in_flight_count_for_test(),
         8,
-        "all 8 DEL-13 lane slots must be occupied"
+        "all 8 DEL-13 lane slots must be occupied by non-approval calls"
     );
     let attempt_while_full = custody.next_call_attempt();
 
-    // 3. Submit BOTH a 9th Raise AND an owed Stop for wait #0 while all 8 slots are occupied.
-    // Both hit real CallNotReached::LaneFull -> rolled back with ZERO phantom attempts!
+    // 3. Submit BOTH a blocked Raise AND an owed Stop for wait #0 while all 8 slots are occupied
+    // by non-approval calls. Both hit real CallNotReached::LaneFull -> rolled back with ZERO
+    // phantom attempts!
     let (_wait9, ask9) = make_ask(9, "Wait 9 blocked by full lane");
     custody.admit_ask(ask9);
     custody.wait_ended(harness_values.wait_ended(wait0, MacWaitCause::TurnStopRequested));
     assert_eq!(
         custody.next_call_attempt(),
         attempt_while_full,
-        "LaneFull on 9th Raise and owed Stop must roll back with ZERO phantom call attempts"
+        "LaneFull on blocked Raise and owed Stop must roll back with ZERO phantom call attempts"
     );
     // Repeated capacity probes while still full must not accumulate any phantom attempts.
     for _ in 0..8 {
@@ -341,19 +374,12 @@ async fn joined_bridge_auto_resumes_ninth_raise_and_owed_stop_without_manual_pum
         assert_eq!(custody.next_call_attempt(), attempt_while_full);
     }
 
-    // 4. Free 2 slots on the SAME continuously ready link WITHOUT ever calling `pump_due_calls()`.
-    // `ApprovalLinkBridge::run_generation` must receive `capacity_freed_rx` and automatically
-    // publish BOTH wait #0's owed Stop AND wait #9's 9th Raise!
-    assert!(
-        central_calls
-            .take_and_answer_next_for_test(&attempt, clock.clone(), answer_call)
-            .is_some()
-    );
-    assert!(
-        central_calls
-            .take_and_answer_next_for_test(&attempt, clock.clone(), answer_call)
-            .is_some()
-    );
+    // 4. Free 2 NON-approval slots on the SAME continuously ready link (ZERO approval
+    // `on_attempt_settled_callback`, ZERO manual `pump_due_calls()` calls!).
+    // `ApprovalLinkBridge::run_generation` MUST wake exclusively from `subscribe_capacity_freed()`
+    // and automatically publish BOTH wait #0's owed Stop AND wait #9's blocked Raise!
+    drop(non_approval_calls.remove(0));
+    drop(non_approval_calls.remove(0));
 
     for _ in 0..128 {
         if custody.next_call_attempt() == attempt_while_full + 2
@@ -366,10 +392,17 @@ async fn joined_bridge_auto_resumes_ninth_raise_and_owed_stop_without_manual_pum
     assert_eq!(
         custody.next_call_attempt(),
         attempt_while_full + 2,
-        "ApprovalLinkBridge::run_generation must automatically resume BOTH owed Stop and 9th Raise with exact contiguous attempts"
+        "ApprovalLinkBridge::run_generation must wake solely from subscribe_capacity_freed() and resume BOTH owed Stop and blocked Raise with exact contiguous attempts"
     );
 
-    // Drain the 8 in-flight calls and verify BOTH wait #0's Stop AND wait #9's Raise arrived!
+    // Drop the remaining 6 non-approval slots so only the 2 automatically-published approval calls
+    // remain queued on CentralCallHandle, then verify BOTH wait #0's Stop AND wait #9's Raise!
+    non_approval_calls.clear();
+    assert_eq!(
+        central_calls.in_flight_count_for_test(),
+        2,
+        "exactly the 2 automatically-resumed approval calls must remain in the lane"
+    );
     let mut saw_wait0_stop = false;
     let mut saw_wait9_raise = false;
     while let Some(call) =
