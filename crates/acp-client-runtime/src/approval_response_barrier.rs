@@ -112,6 +112,17 @@ pub(crate) struct PermissionResponseGuard {
     cancelling: CancellationToken,
 }
 
+/// Result of checking peer withdrawal and owner-scope closure under the response barrier lock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ResponseCommitDisposition {
+    /// Owner scope is open and the peer has not withdrawn the request.
+    Open,
+    /// Owner scope closed while the request was still unwithdrawn; emit cancellation reply.
+    ScopeClosed,
+    /// Peer already withdrew the request via `$/cancel_request`; retire/suppress with zero reply.
+    PeerWithdrawn,
+}
+
 impl PermissionResponseGuard {
     /// Returns whether this request's exact owner scope is still open and not cancelling.
     /// Checked inside `admission_order` so turn cancel, generation retirement, session close,
@@ -121,12 +132,19 @@ impl PermissionResponseGuard {
     }
 
     /// The response enqueue and scope closure are serialized for this request.
-    pub(crate) fn commit<T>(&self, reply: impl FnOnce(bool) -> T) -> T {
+    pub(crate) fn commit<T>(&self, reply: impl FnOnce(ResponseCommitDisposition) -> T) -> T {
         let scope = self.barrier.scope();
         // Keep the SDK's non-blocking enqueue under this lock so scope closure
-        // cannot interleave. A peer cancel observed here wins; a later cancel
-        // can cross the committed reply. No policy code runs in this call.
-        reply(!scope.closed && !self.peer.is_cancelled())
+        // cannot interleave. Peer withdrawal ALWAYS wins over scope closure so
+        // an already-withdrawn callback is retired/suppressed without replying.
+        let disposition = if self.peer.is_cancelled() {
+            ResponseCommitDisposition::PeerWithdrawn
+        } else if scope.closed {
+            ResponseCommitDisposition::ScopeClosed
+        } else {
+            ResponseCommitDisposition::Open
+        };
+        reply(disposition)
     }
 }
 

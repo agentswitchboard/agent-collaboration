@@ -35,6 +35,7 @@ pub(super) struct ProviderCursorCreatePlanHandler<P: AcpRequestPayloads> {
     event_sink: Arc<dyn SessionEventSink>,
     approval_bindings: OwnerApprovalBindings<P>,
     request_policy: Arc<AcpRequestPolicy<P>>,
+    callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
     shutdown: CancellationToken,
     sink_closed: CancellationToken,
 }
@@ -46,8 +47,8 @@ impl<P: AcpRequestPayloads> ProviderCursorCreatePlanHandler<P> {
         event_sink: Arc<dyn SessionEventSink>,
         approval_bindings: OwnerApprovalBindings<P>,
         request_policy: Arc<AcpRequestPolicy<P>>,
-        shutdown: CancellationToken,
-        sink_closed: CancellationToken,
+        callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
+        (shutdown, sink_closed): (CancellationToken, CancellationToken),
     ) -> Self {
         Self {
             tool_registry,
@@ -55,6 +56,7 @@ impl<P: AcpRequestPayloads> ProviderCursorCreatePlanHandler<P> {
             event_sink,
             approval_bindings,
             request_policy,
+            callback_claims,
             shutdown,
             sink_closed,
         }
@@ -135,6 +137,12 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorCreatePl
                 retry: false,
             });
         }
+        if responder.cancellation().is_cancelled() {
+            self.callback_claims
+                .retire_or_suppress_withdrawn(responder.id());
+            drop(responder);
+            return Ok(Handled::Yes);
+        }
         let plan = match serde_json::from_value::<CursorCreatePlan>(request.params().clone()) {
             Ok(plan) => plan,
             Err(_) => {
@@ -200,6 +208,12 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorCreatePl
             self.shutdown.cancel();
         }
         if !matches!(publication, Ok(crate::GenerationPublication::Published)) {
+            if responder.cancellation().is_cancelled() {
+                self.callback_claims
+                    .retire_or_suppress_withdrawn(responder.id());
+                drop(responder);
+                return Ok(Handled::Yes);
+            }
             responder.respond(json!({"outcome":"cancelled"}))?;
             return Ok(Handled::Yes);
         }
@@ -210,19 +224,33 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorCreatePl
             responder.id(),
             responder.cancellation(),
         ) else {
+            if responder.cancellation().is_cancelled() {
+                self.callback_claims
+                    .retire_or_suppress_withdrawn(responder.id());
+                drop(responder);
+                return Ok(Handled::Yes);
+            }
             responder.respond(json!({"outcome":"cancelled"}))?;
             return Ok(Handled::Yes);
         };
+        let claims = Arc::clone(&self.callback_claims);
         self.approval_bindings
             .spawn_callback(&connection, async move {
                 if let Some(refusal) = context.managed_refusal(port.as_ref()) {
                     let declined = json!({"outcome":"cancelled"});
                     let response = refusal.acp_cursor_plan();
-                    let (open, queued) = response_guard.commit(|open| {
-                        (
-                            open,
-                            responder.respond(if open { response } else { declined }),
-                        )
+                    let (open, queued) = response_guard.commit(|disposition| match disposition {
+                        crate::approval_response_barrier::ResponseCommitDisposition::Open => {
+                            (true, responder.respond(response))
+                        }
+                        crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
+                            (false, responder.respond(declined))
+                        }
+                        crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
+                            claims.retire_or_suppress_withdrawn(responder.id());
+                            drop(responder);
+                            (false, Ok(()))
+                        }
                     });
                     drop(response_guard);
                     if open && queued.is_ok() && !request_cancellation.is_cancelled() {
@@ -235,8 +263,19 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorCreatePl
                     .await;
                 let response = cursor_plan_decision(outcome);
                 let declined = cursor_plan_decision(ApprovalPortOutcome::Cancelled);
-                response_guard
-                    .commit(|open| responder.respond(if open { response } else { declined }))
+                response_guard.commit(|disposition| match disposition {
+                    crate::approval_response_barrier::ResponseCommitDisposition::Open => {
+                        responder.respond(response)
+                    }
+                    crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
+                        responder.respond(declined)
+                    }
+                    crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
+                        claims.retire_or_suppress_withdrawn(responder.id());
+                        drop(responder);
+                        Ok(())
+                    }
+                })
             })?;
         Ok(Handled::Yes)
     }

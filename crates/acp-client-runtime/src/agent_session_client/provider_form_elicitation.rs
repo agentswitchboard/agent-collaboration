@@ -248,6 +248,12 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
         crate::provider_transport_diagnostics::record_callback_entered(
             crate::provider_transport_diagnostics::ProviderFrameKind::Elicitation,
         );
+        if responder.cancellation().is_cancelled() {
+            self.callback_claims
+                .retire_or_suppress_withdrawn(responder.id());
+            drop(responder);
+            return Ok(Handled::Yes);
+        }
         let request =
             match serde_json::from_value::<CreateElicitationRequest>(request.params().clone()) {
                 Ok(request) => request,
@@ -349,15 +355,23 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
             (responder, response_guard)
         };
         if let Some(refusal) = context.managed_refusal(port.as_ref()) {
+            let claims = Arc::clone(&self.callback_claims);
             self.approval_bindings
                 .spawn_callback(&connection, async move {
                     let declined = json!({"action":"cancel"});
                     let response = refusal.acp_form();
-                    let (open, queued) = response_guard.commit(|open| {
-                        (
-                            open,
-                            responder.respond(if open { response } else { declined }),
-                        )
+                    let (open, queued) = response_guard.commit(|disposition| match disposition {
+                        crate::approval_response_barrier::ResponseCommitDisposition::Open => {
+                            (true, responder.respond(response))
+                        }
+                        crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
+                            (false, responder.respond(declined))
+                        }
+                        crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
+                            claims.retire_or_suppress_withdrawn(responder.id());
+                            drop(responder);
+                            (false, Ok(()))
+                        }
                     });
                     drop(response_guard);
                     if open && queued.is_ok() && !request_cancellation.is_cancelled() {
@@ -371,17 +385,25 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
             Ok(question) => question,
             Err(error) => {
                 let declined = json!({"action":"cancel"});
-                response_guard.commit(|open| {
-                    if open {
+                response_guard.commit(|disposition| match disposition {
+                    crate::approval_response_barrier::ResponseCommitDisposition::Open => {
                         responder.respond_with_error(error)
-                    } else {
+                    }
+                    crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
                         responder.respond(declined)
+                    }
+                    crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
+                        self.callback_claims
+                            .retire_or_suppress_withdrawn(responder.id());
+                        drop(responder);
+                        Ok(())
                     }
                 })?;
                 return Ok(Handled::Yes);
             }
         };
         let fields = canonical.fields.clone();
+        let claims = Arc::clone(&self.callback_claims);
         self.approval_bindings
             .spawn_callback(&connection, async move {
                 let response = context
@@ -389,8 +411,19 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
                     .await;
                 let response = elicitation_answer(response, &fields);
                 let declined = elicitation_answer(QuestionResponse::Cancelled, &fields);
-                response_guard
-                    .commit(|open| responder.respond(if open { response } else { declined }))
+                response_guard.commit(|disposition| match disposition {
+                    crate::approval_response_barrier::ResponseCommitDisposition::Open => {
+                        responder.respond(response)
+                    }
+                    crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
+                        responder.respond(declined)
+                    }
+                    crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
+                        claims.retire_or_suppress_withdrawn(responder.id());
+                        drop(responder);
+                        Ok(())
+                    }
+                })
             })?;
         Ok(Handled::Yes)
     }

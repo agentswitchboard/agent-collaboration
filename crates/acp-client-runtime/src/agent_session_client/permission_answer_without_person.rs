@@ -45,22 +45,45 @@ pub(super) fn option_without_a_person(
 }
 
 /// Answers with `option` while the turn's response is still open; otherwise,
-/// or once the turn has moved on, the request is answered cancelled.
+/// or once the turn has moved on, the request is answered cancelled unless the peer withdrew it.
 pub(super) fn answer_without_a_person<P: crate::AcpRequestPayloads>(
     context: &ActiveApprovalContext<P>,
     responder: Responder<RequestPermissionResponse>,
     option: PermissionOptionId,
+    callback_claims: &crate::provider_callback_claims::ProviderCallbackClaims,
 ) -> Result<(), Error> {
+    if responder.cancellation().is_cancelled() {
+        callback_claims.retire_or_suppress_withdrawn(responder.id());
+        drop(responder);
+        return Ok(());
+    }
     let declined = RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled);
     let Some(guard) = context.track_response(
         "session/request_permission",
         responder.id(),
         responder.cancellation(),
     ) else {
+        if responder.cancellation().is_cancelled() {
+            callback_claims.retire_or_suppress_withdrawn(responder.id());
+            drop(responder);
+            return Ok(());
+        }
         return responder.respond(declined);
     };
     let selected = RequestPermissionResponse::new(RequestPermissionOutcome::Selected(
         SelectedPermissionOutcome::new(option),
     ));
-    guard.commit(|open| responder.respond(if open { selected } else { declined }))
+    guard.commit(|disposition| match disposition {
+        crate::approval_response_barrier::ResponseCommitDisposition::Open => {
+            responder.respond(selected)
+        }
+        crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
+            responder.respond(declined)
+        }
+        crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
+            callback_claims.retire_or_suppress_withdrawn(responder.id());
+            drop(responder);
+            Ok(())
+        }
+    })
 }

@@ -9,6 +9,7 @@ mod acp_wire_capture;
 mod approval_bridge_handover_wire;
 mod approval_bridge_support;
 mod approval_bridge_wire;
+mod approval_bridge_withdrawal_wire;
 mod approval_dispatch_node_tap;
 mod approval_offer_cutover;
 #[cfg(feature = "test-observation")]

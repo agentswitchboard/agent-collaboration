@@ -5,11 +5,18 @@ use std::sync::Arc;
 
 pub(super) struct ProviderRequestSessionGuard {
     wire: Arc<crate::owner_wire::OwnerAcpWire>,
+    callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
 }
 
 impl ProviderRequestSessionGuard {
-    pub(super) fn new(wire: Arc<crate::owner_wire::OwnerAcpWire>) -> Self {
-        Self { wire }
+    pub(super) fn new(
+        wire: Arc<crate::owner_wire::OwnerAcpWire>,
+        callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
+    ) -> Self {
+        Self {
+            wire,
+            callback_claims,
+        }
     }
 }
 
@@ -27,6 +34,12 @@ impl HandleDispatchFrom<Agent> for ProviderRequestSessionGuard {
             if let Some(session_id) = session_id
                 && self.wire.route_for_session(session_id).is_none()
             {
+                if responder.cancellation().is_cancelled() {
+                    self.callback_claims
+                        .retire_or_suppress_withdrawn(responder.id());
+                    drop(responder);
+                    return Ok(Handled::Yes);
+                }
                 let refusal = if request.method() == "session/request_permission"
                     && self.wire.provisional_permissions.is_provisional(session_id)
                 {
@@ -55,7 +68,17 @@ impl HandleDispatchFrom<Agent> for ProviderRequestSessionGuard {
     }
 }
 
-pub(super) struct ProviderRequestFallback;
+pub(super) struct ProviderRequestFallback {
+    callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
+}
+
+impl ProviderRequestFallback {
+    pub(super) fn new(
+        callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
+    ) -> Self {
+        Self { callback_claims }
+    }
+}
 
 impl HandleDispatchFrom<Agent> for ProviderRequestFallback {
     async fn handle_dispatch_from(
@@ -65,6 +88,12 @@ impl HandleDispatchFrom<Agent> for ProviderRequestFallback {
     ) -> Result<Handled<Dispatch>, Error> {
         match message {
             Dispatch::Request(_, responder) => {
+                if responder.cancellation().is_cancelled() {
+                    self.callback_claims
+                        .retire_or_suppress_withdrawn(responder.id());
+                    drop(responder);
+                    return Ok(Handled::Yes);
+                }
                 responder.respond_with_error(Error::method_not_found())?;
                 Ok(Handled::Yes)
             }

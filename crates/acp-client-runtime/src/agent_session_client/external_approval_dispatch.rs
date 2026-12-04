@@ -163,7 +163,10 @@ pub(super) async fn handle_incoming_permission_request<P: AcpRequestPayloads>(
         )
     {
         return super::permission_answer_without_person::answer_without_a_person(
-            context, responder, option,
+            context,
+            responder,
+            option,
+            &dispatch_state.callback_claims,
         );
     }
     if context.is_none() {
@@ -293,11 +296,20 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
                 // queued. Keep the reader fenced through the record write,
                 // with hashing outside the scope lock.
                 let mut reasons = state.refusal_reasons.lock().ok();
-                let (open, queued) = response_guard.commit(|open| {
-                    (
-                        open,
-                        responder.respond(if open { response } else { declined }),
-                    )
+                let (open, queued) = response_guard.commit(|disposition| match disposition {
+                    crate::approval_response_barrier::ResponseCommitDisposition::Open => {
+                        (true, responder.respond(response))
+                    }
+                    crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
+                        (false, responder.respond(declined))
+                    }
+                    crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
+                        state
+                            .callback_claims
+                            .retire_or_suppress_withdrawn(responder.id());
+                        drop(responder);
+                        (false, Ok(()))
+                    }
                 });
                 let committed = open && queued.is_ok();
                 if committed && let Some(reasons) = reasons.as_mut() {
@@ -342,11 +354,20 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         let selected = matches!(outcome, RequestPermissionOutcome::Selected(_));
         let response = RequestPermissionResponse::new(outcome);
         let declined = RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled);
-        let (open, queued) = response_guard.commit(|open| {
-            (
-                open,
-                responder.respond(if open { response } else { declined }),
-            )
+        let (open, queued) = response_guard.commit(|disposition| match disposition {
+            crate::approval_response_barrier::ResponseCommitDisposition::Open => {
+                (true, responder.respond(response))
+            }
+            crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
+                (false, responder.respond(declined))
+            }
+            crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
+                state
+                    .callback_claims
+                    .retire_or_suppress_withdrawn(responder.id());
+                drop(responder);
+                (false, Ok(()))
+            }
         });
         #[cfg(any(test, feature = "test-observation"))]
         state.permission_outcome.store(

@@ -267,13 +267,19 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                 }
             });
 
+            let guard_claims = Arc::clone(&callback_claims);
             let permission_claims = Arc::clone(&callback_claims);
             let question_claims = Arc::clone(&callback_claims);
+            let plan_claims = Arc::clone(&callback_claims);
             let elicitation_claims = Arc::clone(&callback_claims);
+            let fallback_claims = Arc::clone(&callback_claims);
             let builder = Client
                 .builder()
                 .name("codex-router-host")
-                .with_handler(ProviderRequestSessionGuard::new(request_routes))
+                .with_handler(ProviderRequestSessionGuard::new(
+                    request_routes,
+                    guard_claims,
+                ))
                 .with_handler(crate::owner_callback_routing::OwnerToolCallHandler::new(
                     Arc::clone(&callbacks),
                 ))
@@ -336,8 +342,8 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     Arc::clone(&task_event_sink),
                     callback_plan_bindings,
                     callback_plan_port,
-                    task_shutdown.clone(),
-                    sink_closed.clone(),
+                    plan_claims,
+                    (task_shutdown.clone(), sink_closed.clone()),
                 ))
                 .with_handler(ProviderFormElicitationHandler::new(
                     callback_elicitation_bindings,
@@ -351,7 +357,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     task_shutdown.clone(),
                     sink_closed.clone(),
                 ))
-                .with_handler(ProviderRequestFallback);
+                .with_handler(ProviderRequestFallback::new(fallback_claims));
             #[cfg(feature = "test-observation")]
             let builder = {
                 let fatal_callback_bindings = connection_approval_bindings.clone();
