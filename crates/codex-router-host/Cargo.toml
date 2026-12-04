@@ -37,11 +37,14 @@ nix = { workspace = true, features = ["event"] }
 sha2.workspace = true
 codex-acp-adapter = { path = "../codex-acp-adapter", version = "0.1.14" }
 collaboration-runtime = { version = "0.1.105", path = "../collaboration-runtime" }
+switchboard-approval-custody.workspace = true
+switchboard-approval-ports.workspace = true
 switchboard-session-events.workspace = true
 switchboard-session-store.workspace = true
 switchboard-message-custody.workspace = true
 switchboard-message-system.workspace = true
 switchboard-session-registration.workspace = true
+workspace-ids.workspace = true
 collaboration-contracts = { version = "0.1.105", path = "../collaboration-contracts" }
 sqlx = { workspace = true, features = ["sqlite"] }
 runtime-primitives = { workspace = true, features = ["tokio"] }
@@ -76,7 +79,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+approval-request-protocol.workspace = true
+switchboard-approval-custody = { workspace = true, features = ["test-support"] }
 central-link-protocol.workspace = true
+switchboard-harness-contracts.workspace = true
 fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }
 workspace-ids.workspace = true
 switchboard-session-registration = { workspace = true, features = ["test-support"] }
@@ -104,7 +110,7 @@ codex-router-host = { path = ".", features = ["runtime-test-support", "test-supp
 collaboration-mail-protocol = { path = "../collaboration-mail-protocol", version = "0.1.96" }
 axum = { workspace = true, features = ["ws"] }
 collaboration-mcp = { path = "../collaboration-mcp", version = "0.1.30", features = ["test-support"] }
-acp-client-runtime = { path = "../acp-client-runtime", version = "0.1.40", features = ["test-observation"] }
+acp-client-runtime = { path = "../acp-client-runtime", version = "0.1.40", features = ["test-observation", "test-support"] }
 codex-router-secret-store = { path = "../codex-router-secret-store", version = "0.1.4", features = ["keychain-test-guard", "test-support"] }
 agent-client-protocol.workspace = true
 tempfile = "3.27.0"

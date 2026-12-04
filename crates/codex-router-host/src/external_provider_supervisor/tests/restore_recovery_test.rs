@@ -36,6 +36,9 @@ mod refusal_answers_tests;
 #[path = "restore_recovery/cursor_lost_session_test.rs"]
 mod cursor_lost_session_tests;
 
+#[path = "restore_recovery/approval_close_test.rs"]
+mod approval_close_tests;
+
 #[path = "restore_recovery/fixture.rs"]
 pub(crate) mod restore_recovery_fixture;
 

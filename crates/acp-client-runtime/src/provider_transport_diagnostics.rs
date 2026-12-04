@@ -204,6 +204,10 @@ impl<Inner: Sink<String, Error = io::Error> + Unpin> Sink<String> for ObservedPr
     fn start_send(self: Pin<&mut Self>, frame: String) -> Result<(), Self::Error> {
         let this = self.get_mut();
         let (frame, replies) = this.callback_claims.outgoing(frame);
+        let Some(frame) = frame else {
+            this.callback_claims.flushed(replies);
+            return Ok(());
+        };
         let observed = enabled();
         let kind = if observed {
             classify_frame(&frame)

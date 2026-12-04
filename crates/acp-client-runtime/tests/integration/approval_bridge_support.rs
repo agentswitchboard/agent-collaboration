@@ -1,0 +1,346 @@
+//! Shared in-process real `agent-client-protocol` fixture for V11 rows 5, 7, 8 wire proofs.
+
+#![expect(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "integration test fixtures fail directly on unexpected frames or missing test state"
+)]
+
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use acp_client_runtime::{
+    AgentSessionClient, ApprovalPortOutcome, EventSinkClosed, HistoryReplayFuture,
+    SessionEventSink,
+    approval_bridge::{AcpApprovalCustodyAttachment, AcpApprovalHarness},
+};
+use provider_session_machines::{
+    SessionGeneration, session_owner::OwnerIncarnation, session_turn_machine::TurnId,
+};
+use router_clock::ManualClock;
+use serde_json::{Value, json};
+use session_event_model::{
+    ApprovalRequest, QuestionRequest, QuestionResponse, SessionEvent, SkillView,
+    managed_interaction_refusal::ManagedInteractionRefusal,
+};
+use switchboard_approval_ports::{
+    ApprovalAsk, ApprovalCustodyPort, CustodyApprovalValues, MacWaitCause, MacWaitEnded,
+    ReplyHandleUnavailable, WaitingRequestId, approval_value_builders,
+};
+use switchboard_harness_contracts::{
+    ApprovalContext, Decision, ExactTurn, RequestCancellation, RequestCancellationSignal,
+    RequestFuture, RequestPolicy, StopRequestsCause, TransportRun, TurnMembership,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf},
+    sync::Notify,
+};
+use workspace_ids::RequestId;
+
+use crate::test_behavior::TestProviderBehavior;
+
+pub(crate) const SESSION: &str = "wire-session-1";
+
+pub(crate) struct WirePayloads;
+impl switchboard_harness_contracts::RequestPolicyPayloads for WirePayloads {
+    type Context = u64;
+    type OperationId = u64;
+    type ApprovalRequest = ApprovalRequest;
+    type QuestionRequest = QuestionRequest;
+    type QuestionResponse = QuestionResponse;
+    type ManagedRefusal = ManagedInteractionRefusal;
+}
+
+struct LiveSignal;
+impl RequestCancellationSignal for LiveSignal {
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+    fn cancelled(&self) -> RequestFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+struct ManagedRefusalPolicy {
+    managed_cancel_calls: Arc<AtomicUsize>,
+}
+
+impl RequestPolicy<WirePayloads> for ManagedRefusalPolicy {
+    fn decide_approval(
+        &self,
+        _context: ApprovalContext<u64>,
+        _request: ApprovalRequest,
+        _cancellation: RequestCancellation,
+    ) -> RequestFuture<'_, Decision<ApprovalPortOutcome>> {
+        Box::pin(async { Decision::Answer(ApprovalPortOutcome::Cancelled) })
+    }
+    fn decide_question(
+        &self,
+        _context: ApprovalContext<u64>,
+        _request: QuestionRequest,
+        _cancellation: RequestCancellation,
+    ) -> RequestFuture<'_, Decision<QuestionResponse>> {
+        Box::pin(async { Decision::Answer(QuestionResponse::Cancelled) })
+    }
+    fn operation_id(&self, context: &u64) -> u64 {
+        *context
+    }
+    fn binding_retirement(&self, _context: &u64) -> Arc<dyn RequestCancellationSignal> {
+        Arc::new(LiveSignal)
+    }
+    fn bind_owner_scope(&self, _context: &mut u64, _turn: ExactTurn) {}
+    fn managed_refusal(&self) -> Option<ManagedInteractionRefusal> {
+        Some(ManagedInteractionRefusal::ApprovalsUnavailableOnBuild)
+    }
+    fn cancel_after_managed_refusal(
+        &self,
+        _context: ApprovalContext<u64>,
+    ) -> RequestFuture<'_, ()> {
+        self.managed_cancel_calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
+    }
+    fn stop_all(
+        &self,
+        _context: u64,
+        _turn: ExactTurn,
+        _cause: StopRequestsCause,
+    ) -> RequestFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+struct NoopSink;
+impl SessionEventSink for NoopSink {
+    fn publish_skill_view(
+        &self,
+        _session_id: &str,
+        _view: SkillView,
+    ) -> Result<(), EventSinkClosed> {
+        Ok(())
+    }
+    fn begin_history_replay(&self, _session_id: &str) -> HistoryReplayFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+    fn publish(&self, _session_id: &str, _event: SessionEvent) -> Result<(), EventSinkClosed> {
+        Ok(())
+    }
+}
+
+pub(crate) struct ScriptedCustody {
+    pub(crate) admitted: Mutex<Vec<ApprovalAsk>>,
+    pub(crate) ended: Mutex<Vec<(WaitingRequestId, MacWaitCause)>>,
+    pub(crate) unavailable: Mutex<Vec<WaitingRequestId>>,
+    notify: Notify,
+}
+
+impl ScriptedCustody {
+    fn new() -> Self {
+        Self {
+            admitted: Mutex::new(Vec::new()),
+            ended: Mutex::new(Vec::new()),
+            unavailable: Mutex::new(Vec::new()),
+            notify: Notify::new(),
+        }
+    }
+
+    pub(crate) async fn wait_admitted(&self, count: usize) -> Vec<WaitingRequestId> {
+        loop {
+            let notified = self.notify.notified();
+            {
+                let guard = self.admitted.lock().expect("lock");
+                if guard.len() >= count {
+                    return guard
+                        .iter()
+                        .map(|ask| ask.waiting_request().clone())
+                        .collect();
+                }
+            }
+            notified.await;
+        }
+    }
+
+    pub(crate) async fn wait_ended_event(&self, expected_cause: MacWaitCause) -> WaitingRequestId {
+        loop {
+            let notified = self.notify.notified();
+            {
+                let guard = self.ended.lock().expect("lock");
+                if let Some((id, _)) = guard.iter().find(|(_, cause)| *cause == expected_cause) {
+                    return id.clone();
+                }
+            }
+            notified.await;
+        }
+    }
+
+    pub(crate) async fn wait_unavailable_event(&self, expected: &WaitingRequestId) {
+        loop {
+            let notified = self.notify.notified();
+            {
+                let guard = self.unavailable.lock().expect("lock");
+                if guard.iter().any(|id| id == expected) {
+                    return;
+                }
+            }
+            notified.await;
+        }
+    }
+}
+
+impl ApprovalCustodyPort for ScriptedCustody {
+    fn admit_ask(&self, ask: ApprovalAsk) {
+        self.admitted.lock().expect("lock").push(ask);
+        self.notify.notify_waiters();
+    }
+
+    fn wait_ended(&self, event: MacWaitEnded) {
+        self.ended.lock().expect("lock").push(event.into_parts());
+        self.notify.notify_waiters();
+    }
+
+    fn reply_handle_unavailable(&self, observation: ReplyHandleUnavailable) {
+        self.unavailable
+            .lock()
+            .expect("lock")
+            .push(observation.into_waiting_request());
+        self.notify.notify_waiters();
+    }
+}
+
+pub(crate) struct ScriptedPeer {
+    lines: tokio::io::Lines<BufReader<ReadHalf<DuplexStream>>>,
+    writer: WriteHalf<DuplexStream>,
+}
+
+impl ScriptedPeer {
+    fn new(stream: DuplexStream) -> Self {
+        let (read, writer) = tokio::io::split(stream);
+        Self {
+            lines: BufReader::new(read).lines(),
+            writer,
+        }
+    }
+
+    pub(crate) async fn read(&mut self) -> Value {
+        let line = self
+            .lines
+            .next_line()
+            .await
+            .expect("read line")
+            .expect("pipe open");
+        serde_json::from_str(&line).expect("json frame")
+    }
+
+    pub(crate) async fn send(&mut self, msg: Value) {
+        self.writer
+            .write_all(format!("{msg}\n").as_bytes())
+            .await
+            .expect("write");
+        self.writer.flush().await.expect("flush");
+    }
+
+    pub(crate) async fn sync(&mut self) {
+        self.send(json!({"jsonrpc":"2.0","id":"sync-check","method":"unknown/sync","params":{}}))
+            .await;
+        let reply = self.read().await;
+        assert_eq!(reply["id"], "sync-check");
+    }
+}
+
+pub(crate) struct ConnectedWireFixture {
+    pub(crate) client: AgentSessionClient<WirePayloads>,
+    pub(crate) peer: ScriptedPeer,
+    pub(crate) custody: Arc<ScriptedCustody>,
+    pub(crate) harness: Arc<AcpApprovalHarness>,
+    pub(crate) custody_values: CustodyApprovalValues,
+    pub(crate) managed_cancel_calls: Arc<AtomicUsize>,
+    pub(crate) run: TransportRun,
+    pub(crate) turn: TurnId,
+}
+
+pub(crate) fn deterministic_turn_id(seq: u64) -> TurnId {
+    TurnId(uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+        uuid::NoContext,
+        1_735_689_600 + seq,
+        0,
+    )))
+}
+
+pub(crate) async fn setup_connected_client() -> ConnectedWireFixture {
+    let clock = Arc::new(ManualClock::new(
+        "2026-12-03T12:00:00Z".parse().expect("utc"),
+    ));
+    let (client_stream, agent_stream) = tokio::io::duplex(64 * 1024);
+    let mut peer = ScriptedPeer::new(agent_stream);
+    let (harness_values, custody_values, owner_values) = approval_value_builders();
+    let harness_values = Arc::new(harness_values);
+    let harness = Arc::new(AcpApprovalHarness::new(Arc::clone(&harness_values)));
+    let custody = Arc::new(ScriptedCustody::new());
+    let attachment = AcpApprovalCustodyAttachment::new(
+        Arc::clone(&custody) as Arc<dyn ApprovalCustodyPort + Send + Sync>,
+        Arc::clone(&harness),
+        harness_values,
+        clock.clone(),
+    );
+    let binding_nonce: RequestId = "01900000-0000-7000-8000-000000000777"
+        .parse()
+        .expect("nonce");
+    let binding = owner_values.allocate_session_binding(binding_nonce);
+    attachment.register_local_session_binding(SESSION.to_owned(), binding);
+
+    let managed_cancel_calls = Arc::new(AtomicUsize::new(0));
+    let policy: Arc<dyn RequestPolicy<WirePayloads>> = Arc::new(ManagedRefusalPolicy {
+        managed_cancel_calls: Arc::clone(&managed_cancel_calls),
+    });
+    let init_fut = AgentSessionClient::initialize_in_process(
+        client_stream,
+        tokio::spawn(std::future::pending()),
+        policy,
+        Arc::new(NoopSink),
+        Arc::new(TestProviderBehavior),
+        clock,
+    );
+    let (client_res, ()) = tokio::join!(init_fut, async {
+        let init_req = peer.read().await;
+        assert_eq!(init_req["method"], "initialize");
+        peer.send(json!({
+            "jsonrpc": "2.0",
+            "id": init_req["id"],
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": false},
+                "agentInfo": {"name": "scripted", "version": "1.0.0"}
+            }
+        }))
+        .await;
+    });
+    let client = client_res.expect("connected client");
+    client.attach_approval_custody(attachment);
+
+    let turn = deterministic_turn_id(1);
+    let run = TransportRun {
+        incarnation: OwnerIncarnation(uuid::Uuid::from_u128(1)),
+        generation: SessionGeneration::from_number(1),
+    };
+    let wire = client.owner_wire();
+    wire.open_route(run, SESSION.to_owned());
+    assert!(wire.activate_route(run));
+    wire.apply_membership(
+        run.incarnation,
+        TurnMembership::ObservedEligible {
+            run: run.generation,
+            turn,
+        },
+    );
+    ConnectedWireFixture {
+        client,
+        peer,
+        custody,
+        harness,
+        custody_values,
+        managed_cancel_calls,
+        run,
+        turn,
+    }
+}

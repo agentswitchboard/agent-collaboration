@@ -3,12 +3,18 @@
 use provider_session_machines::session_owner::PendingTurnResponse;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::AtomicBool},
 };
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
-pub(super) struct PermissionResponseBarrier {
+pub(crate) struct PolicyStop {
+    pub(crate) started: AtomicBool,
+    pub(crate) finished: CancellationToken,
+}
+
+#[derive(Default)]
+pub(crate) struct PermissionResponseBarrier {
     scope: Mutex<ResponseScope>,
     ended: CancellationToken,
     drained: tokio::sync::Notify,
@@ -25,11 +31,12 @@ impl PermissionResponseBarrier {
         self.scope.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn track(
+    pub(crate) fn track(
         self: &Arc<Self>,
         method: &'static str,
         id: &impl serde::Serialize,
         peer: agent_client_protocol::RequestCancellation,
+        cancelling: CancellationToken,
     ) -> Option<PermissionResponseGuard> {
         let key = PendingTurnResponse {
             method,
@@ -44,29 +51,30 @@ impl PermissionResponseBarrier {
             barrier: Arc::clone(self),
             key,
             peer,
+            cancelling,
         })
     }
 
     /// Close admission and answer commitment before signaling pending requests.
-    pub(super) fn close(&self) -> bool {
+    pub(crate) fn close(&self) -> bool {
         let mut scope = self.scope();
         scope.closed = true;
         !scope.pending.is_empty()
     }
 
-    pub(super) fn signal_end(&self) {
+    pub(crate) fn signal_end(&self) {
         self.ended.cancel();
     }
 
-    pub(super) async fn ended(&self) {
+    pub(crate) async fn ended(&self) {
         self.ended.cancelled().await;
     }
 
-    pub(super) fn is_open(&self) -> bool {
+    pub(crate) fn is_open(&self) -> bool {
         !self.scope().closed
     }
 
-    pub(super) fn reserve_stop<T>(
+    pub(crate) fn reserve_stop<T>(
         &self,
         had_pending_at_close: bool,
         reserve: impl FnOnce() -> T,
@@ -76,15 +84,15 @@ impl PermissionResponseBarrier {
     }
 
     #[cfg(feature = "test-observation")]
-    pub(super) fn lock_available_for_test(&self) -> bool {
+    pub(crate) fn lock_available_for_test(&self) -> bool {
         self.scope.try_lock().is_ok()
     }
 
-    pub(super) fn pending_responses(&self) -> Vec<PendingTurnResponse> {
+    pub(crate) fn pending_responses(&self) -> Vec<PendingTurnResponse> {
         self.scope().pending.keys().cloned().collect()
     }
 
-    pub(super) async fn wait_drained(&self) {
+    pub(crate) async fn wait_drained(&self) {
         loop {
             let notified = self.drained.notified();
             tokio::pin!(notified);
@@ -101,16 +109,42 @@ pub(crate) struct PermissionResponseGuard {
     barrier: Arc<PermissionResponseBarrier>,
     key: PendingTurnResponse,
     peer: agent_client_protocol::RequestCancellation,
+    cancelling: CancellationToken,
+}
+
+/// Result of checking peer withdrawal and owner-scope closure under the response barrier lock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ResponseCommitDisposition {
+    /// Owner scope is open and the peer has not withdrawn the request.
+    Open,
+    /// Owner scope closed while the request was still unwithdrawn; emit cancellation reply.
+    ScopeClosed,
+    /// Peer already withdrew the request via `$/cancel_request`; retire/suppress with zero reply.
+    PeerWithdrawn,
 }
 
 impl PermissionResponseGuard {
+    /// Returns whether this request's exact owner scope is still open and not cancelling.
+    /// Checked inside `admission_order` so turn cancel, generation retirement, session close,
+    /// and connection loss fence late admissions without retaining per-turn tombstones.
+    pub(crate) fn scope_is_active(&self) -> bool {
+        !self.cancelling.is_cancelled() && self.barrier.is_open()
+    }
+
     /// The response enqueue and scope closure are serialized for this request.
-    pub(crate) fn commit<T>(&self, reply: impl FnOnce(bool) -> T) -> T {
+    pub(crate) fn commit<T>(&self, reply: impl FnOnce(ResponseCommitDisposition) -> T) -> T {
         let scope = self.barrier.scope();
         // Keep the SDK's non-blocking enqueue under this lock so scope closure
-        // cannot interleave. A peer cancel observed here wins; a later cancel
-        // can cross the committed reply. No policy code runs in this call.
-        reply(!scope.closed && !self.peer.is_cancelled())
+        // cannot interleave. Peer withdrawal ALWAYS wins over scope closure so
+        // an already-withdrawn callback is retired/suppressed without replying.
+        let disposition = if self.peer.is_cancelled() {
+            ResponseCommitDisposition::PeerWithdrawn
+        } else if scope.closed {
+            ResponseCommitDisposition::ScopeClosed
+        } else {
+            ResponseCommitDisposition::Open
+        };
+        reply(disposition)
     }
 }
 

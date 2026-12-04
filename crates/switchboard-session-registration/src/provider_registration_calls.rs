@@ -167,11 +167,20 @@ impl ProviderSessionRegistration {
             .await
             .is_ok()
         {
+            self.local_records
+                .record_registered(target, attachment, &binding.central_session_id);
             return Ok(());
         }
         match store.reopen_registration_state(target).await {
             Ok(state) => match save_disposition(state, attachment, &binding) {
-                SaveDisposition::Committed => return Ok(()),
+                SaveDisposition::Committed => {
+                    self.local_records.record_registered(
+                        target,
+                        attachment,
+                        &binding.central_session_id,
+                    );
+                    return Ok(());
+                }
                 SaveDisposition::Other => {}
                 SaveDisposition::Launched if initial => {
                     return Err(RegisterFailure::EndPending(
@@ -334,6 +343,7 @@ impl ProviderSessionRegistration {
             .settle_provider_registration(target, attachment, &ending, self.now_ms())
             .await
             .map_err(|_| RegistrationFailure::Store)?;
+        self.local_records.remove(target);
         Ok(())
     }
 
@@ -353,6 +363,7 @@ impl ProviderSessionRegistration {
             )
             .await
             .map_err(|_| RegistrationFailure::Store)?;
+        self.local_records.remove(target);
         Ok(())
     }
 }

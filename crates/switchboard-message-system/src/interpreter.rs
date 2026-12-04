@@ -477,6 +477,7 @@ impl Interpreter {
                         ),
                     )
                 }),
+            approval_link: self.inputs.events.approval_link.clone(),
             link_status: self.link_publication.clone(),
         })
     }

@@ -155,10 +155,14 @@ impl ProviderSessionRegistration {
         if self.exact_enrollment_ended(attachment)
             || current.is_some_and(|link| replacement_for(attachment, link))
         {
-            return store
+            let ok = store
                 .settle_provider_registration(target, attachment, enrollment_ending, self.now_ms())
                 .await
                 .is_ok();
+            if ok {
+                self.local_records.remove(target);
+            }
+            return ok;
         }
         drop(store);
         if let Some(link) = current.filter(|link| attachment_uses_link(attachment, link)) {

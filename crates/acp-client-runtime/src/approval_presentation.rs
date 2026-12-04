@@ -20,26 +20,41 @@ pub(crate) struct ReviewedApprovalFields {
 }
 
 pub(crate) fn reviewed_approval_fields(tool_call: &ToolCallUpdate) -> ReviewedApprovalFields {
+    build_reviewed_approval_fields(tool_call, true)
+}
+
+/// Extracts reviewed, secret-redacted permission fields WITHOUT truncating any text or dropping
+/// entries, so strict approval-protocol validation refuses oversized offers instead of clipping.
+pub(crate) fn reviewed_approval_fields_untruncated(
+    tool_call: &ToolCallUpdate,
+) -> ReviewedApprovalFields {
+    build_reviewed_approval_fields(tool_call, false)
+}
+
+fn build_reviewed_approval_fields(
+    tool_call: &ToolCallUpdate,
+    truncate: bool,
+) -> ReviewedApprovalFields {
     let fields = &tool_call.fields;
     let title = fields
         .title
         .as_deref()
-        .map(|value| sanitize_text(value, MAX_TITLE_CHARS))
+        .map(|value| sanitize_text(value, truncate.then_some(MAX_TITLE_CHARS)))
         .or_else(|| {
             fields
                 .name
                 .as_deref()
-                .map(|value| bounded_text(value, MAX_TOOL_NAME_CHARS))
+                .map(|value| maybe_bound_text(value, truncate.then_some(MAX_TOOL_NAME_CHARS)))
         })
         .unwrap_or_else(|| "Agent permission request".to_owned());
     let kind = fields
         .kind
-        .map(|kind| bounded_text(&format!("{kind:?}"), MAX_KIND_CHARS))
+        .map(|kind| maybe_bound_text(&format!("{kind:?}"), truncate.then_some(MAX_KIND_CHARS)))
         .unwrap_or_else(|| "Other".to_owned());
     let arguments = fields
         .raw_input
         .as_ref()
-        .map(safe_arguments)
+        .map(|raw| safe_arguments(raw, truncate))
         .unwrap_or_default();
     let mut details = arguments
         .into_iter()
@@ -49,7 +64,7 @@ pub(crate) fn reviewed_approval_fields(tool_call: &ToolCallUpdate) -> ReviewedAp
         fields
             .content
             .as_deref()
-            .map(permission_text)
+            .map(|content| permission_text(content, truncate))
             .unwrap_or_default(),
     );
     ReviewedApprovalFields {
@@ -65,50 +80,58 @@ pub(crate) fn reviewed_approval_fields(tool_call: &ToolCallUpdate) -> ReviewedAp
     }
 }
 
-fn safe_arguments(raw_input: &Value) -> Vec<(String, String)> {
+fn safe_arguments(raw_input: &Value, truncate: bool) -> Vec<(String, String)> {
     let Some(arguments) = raw_input.as_object() else {
         return Vec::new();
     };
-    arguments
-        .iter()
-        .filter_map(|(name, value)| {
-            if is_sensitive_name(name) || !is_reviewed_argument_name(name) {
-                return None;
+    let iter = arguments.iter().filter_map(|(name, value)| {
+        if is_sensitive_name(name) || !is_reviewed_argument_name(name) {
+            return None;
+        }
+        let value = match value {
+            Value::String(value) => {
+                sanitize_text(value, truncate.then_some(MAX_ARGUMENT_VALUE_CHARS))
             }
-            let value = match value {
-                Value::String(value) => sanitize_text(value, MAX_ARGUMENT_VALUE_CHARS),
-                Value::Number(value) => value.to_string(),
-                Value::Bool(value) => value.to_string(),
-                Value::Null | Value::Array(_) | Value::Object(_) => return None,
-            };
-            Some((bounded_text(name, MAX_ARGUMENT_NAME_CHARS), value))
-        })
-        .take(MAX_ARGUMENTS)
-        .collect()
+            Value::Number(value) => value.to_string(),
+            Value::Bool(value) => value.to_string(),
+            Value::Null | Value::Array(_) | Value::Object(_) => return None,
+        };
+        Some((
+            maybe_bound_text(name, truncate.then_some(MAX_ARGUMENT_NAME_CHARS)),
+            value,
+        ))
+    });
+    if truncate {
+        iter.take(MAX_ARGUMENTS).collect()
+    } else {
+        iter.collect()
+    }
 }
 
-fn permission_text(content: &[ToolCallContent]) -> Vec<String> {
-    content
-        .iter()
-        .filter_map(|item| match item {
-            ToolCallContent::Content(content) => match &content.content {
-                ContentBlock::Text(text) => {
-                    Some(sanitize_text(&text.text, MAX_PERMISSION_DETAIL_CHARS))
-                }
-                ContentBlock::Image(_)
-                | ContentBlock::Audio(_)
-                | ContentBlock::ResourceLink(_)
-                | ContentBlock::Resource(_) => None,
-                _ => None,
-            },
-            ToolCallContent::Diff(_) | ToolCallContent::Terminal(_) => None,
+fn permission_text(content: &[ToolCallContent], truncate: bool) -> Vec<String> {
+    let iter = content.iter().filter_map(|item| match item {
+        ToolCallContent::Content(content) => match &content.content {
+            ContentBlock::Text(text) => Some(sanitize_text(
+                &text.text,
+                truncate.then_some(MAX_PERMISSION_DETAIL_CHARS),
+            )),
+            ContentBlock::Image(_)
+            | ContentBlock::Audio(_)
+            | ContentBlock::ResourceLink(_)
+            | ContentBlock::Resource(_) => None,
             _ => None,
-        })
-        .take(MAX_PERMISSION_DETAILS)
-        .collect()
+        },
+        ToolCallContent::Diff(_) | ToolCallContent::Terminal(_) => None,
+        _ => None,
+    });
+    if truncate {
+        iter.take(MAX_PERMISSION_DETAILS).collect()
+    } else {
+        iter.collect()
+    }
 }
 
-fn sanitize_text(value: &str, maximum_chars: usize) -> String {
+fn sanitize_text(value: &str, maximum_chars: Option<usize>) -> String {
     let mut output = Vec::new();
     let mut redact_next = false;
     for token in value.split_whitespace() {
@@ -137,7 +160,7 @@ fn sanitize_text(value: &str, maximum_chars: usize) -> String {
         }
         output.push(token.to_owned());
     }
-    bounded_text(&output.join(" "), maximum_chars)
+    maybe_bound_text(&output.join(" "), maximum_chars)
 }
 
 fn is_sensitive_name(name: &str) -> bool {
@@ -175,48 +198,13 @@ fn is_reviewed_argument_name(name: &str) -> bool {
     )
 }
 
-fn bounded_text(value: &str, maximum_chars: usize) -> String {
-    value.chars().take(maximum_chars).collect()
+fn maybe_bound_text(value: &str, maximum_chars: Option<usize>) -> String {
+    match maximum_chars {
+        Some(limit) => value.chars().take(limit).collect(),
+        None => value.to_owned(),
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use agent_client_protocol::schema::v1::{
-        Content, TextContent, ToolCallId, ToolCallUpdateFields, ToolKind,
-    };
-    use serde_json::json;
-
-    #[test]
-    fn canonical_description_is_bounded_and_redacts_named_secrets() {
-        let tool_call = ToolCallUpdate::new(
-            ToolCallId::new("tool-1"),
-            ToolCallUpdateFields::new()
-                .name("Bash")
-                .title("echo approved")
-                .kind(ToolKind::Execute)
-                .raw_input(json!({
-                    "command":"echo safe TOKEN=do-not-store --password hunter2",
-                    "description":"Not in allowlist: echo safe",
-                    "api_key":"secret-value",
-                    "nested":{"private":"value"}
-                }))
-                .content(vec![ToolCallContent::Content(Content::new(
-                    ContentBlock::Text(TextContent::new("Not in allowlist: echo safe")),
-                ))]),
-        );
-
-        let reviewed = reviewed_approval_fields(&tool_call);
-        assert_eq!(reviewed.title, "echo approved");
-        let description = reviewed.description.expect("reviewed description");
-        assert!(description.contains("TOKEN=[redacted]"));
-        assert!(description.contains("--password [redacted]"));
-        assert!(!description.contains("do-not-store"));
-        assert!(!description.contains("hunter2"));
-        assert!(description.contains("Not in allowlist: echo safe"));
-        assert!(matches!(
-            reviewed.subject,
-            Some(ApprovalSubject::ToolCall { .. })
-        ));
-    }
-}
+#[path = "approval_presentation_test.rs"]
+mod tests;

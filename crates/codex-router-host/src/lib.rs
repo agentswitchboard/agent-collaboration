@@ -225,6 +225,8 @@ mod collaboration_runtime;
 pub(crate) use collaboration_runtime::HostCollaborationInputs;
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 pub use collaboration_runtime::HostMessageSystemFixture;
+#[cfg(any(test, feature = "test-support"))]
+pub use collaboration_runtime::approval_startup::{ComposedApprovalCore, compose_approval_core};
 pub use collaboration_runtime::scratch_sweep::{
     LoggedScratchSweepEvents, SCRATCH_RETRY_DELAY, SCRATCH_UNUSED_RETENTION, ScratchSweepClock,
     ScratchSweepEvents, ScratchSweepFailure, ScratchSweepReport, SystemScratchSweepClock,

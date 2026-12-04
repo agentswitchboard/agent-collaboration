@@ -262,6 +262,7 @@ impl CollaborationRuntime {
     }
 }
 
+pub(crate) mod approval_startup;
 #[path = "collaboration_runtime/collaboration_api_serving.rs"]
 mod collaboration_api_serving;
 use collaboration_api_serving::{BoundCollaborationApi, ServedCollaborationApi};

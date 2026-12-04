@@ -40,6 +40,7 @@ pub(crate) type MalformedApprovalObserver<P> = Arc<
 pub(super) struct PermissionDispatchState<P: AcpRequestPayloads> {
     pub(super) request_policy: Arc<AcpRequestPolicy<P>>,
     pub(super) approval_bindings: OwnerApprovalBindings<P>,
+    pub(super) callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
     #[cfg(feature = "test-observation")]
     pub(super) frame_observation: Arc<crate::provider_frame_observation::ProviderFrameObservation>,
     #[cfg(any(test, feature = "test-support"))]
@@ -97,6 +98,95 @@ async fn report_permission_refusal<P: AcpRequestPayloads>(
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReplyWriteOutcome {
+    Enqueued,
+    SilentlyRetired,
+}
+
+pub(super) async fn handle_incoming_permission_request<P: AcpRequestPayloads>(
+    request: RequestPermissionRequest,
+    responder: Responder<RequestPermissionResponse>,
+    connection: ConnectionTo<Agent>,
+    permission_callbacks: &crate::owner_callback_routing::OwnerCallbackRouting,
+    permission_behavior: &dyn crate::ProviderBehavior,
+    injected_mcp_names: &[crate::mcp_http_server::RouterMcpTool],
+    dispatch_state: PermissionDispatchState<P>,
+) -> Result<(), Error> {
+    crate::provider_transport_diagnostics::record_callback_entered(
+        crate::provider_transport_diagnostics::ProviderFrameKind::Permission,
+    );
+    if responder.cancellation().is_cancelled() {
+        dispatch_state
+            .callback_claims
+            .retire_or_suppress_withdrawn(responder.id());
+        drop(responder);
+        return Ok(());
+    }
+    if !permission_callbacks.allows_session_permission(
+        request.session_id.0.as_ref(),
+        request.tool_call.tool_call_id.0.as_ref(),
+    ) {
+        let result = responder.respond(RequestPermissionResponse::new(
+            RequestPermissionOutcome::Cancelled,
+        ));
+        #[cfg(any(test, feature = "test-observation"))]
+        if result.is_ok() {
+            dispatch_state
+                .permission_outcome
+                .store(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        return result;
+    }
+    let scope = permission_callbacks.current_scope(request.session_id.0.as_ref());
+    let context = dispatch_state
+        .approval_bindings
+        .active
+        .lock()
+        .ok()
+        .and_then(|contexts| {
+            contexts
+                .get(request.session_id.0.as_ref())
+                .filter(|context| {
+                    scope.is_some_and(|(run, turn)| {
+                        context.incarnation == run.incarnation
+                            && context.generation == run.generation
+                            && context.turn == Some(turn)
+                    })
+                })
+                .cloned()
+        });
+    // The Router's own MCP tools (D84) and a scoped grant (D1 R18)
+    // answer without sending the request to a person.
+    if let Some(context) = context.as_ref()
+        && let Some(scope) = scope
+        && let Some(option) = super::permission_answer_without_person::option_without_a_person(
+            &request,
+            scope,
+            permission_callbacks,
+            permission_behavior,
+            injected_mcp_names,
+        )
+    {
+        return super::permission_answer_without_person::answer_without_a_person(
+            context,
+            responder,
+            option,
+            &dispatch_state.callback_claims,
+        );
+    }
+    if context.is_none() {
+        record_permission_refusal(
+            &dispatch_state,
+            request.session_id.0.as_ref(),
+            None,
+            ExternalProviderApprovalRefusalReason::MissingPromptContext,
+        )
+        .await;
+    }
+    spawn_external_approval_dispatch(request, responder, connection, context, dispatch_state)
+}
+
 pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
     request: RequestPermissionRequest,
     responder: Responder<RequestPermissionResponse>,
@@ -106,6 +196,13 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
 ) -> Result<(), Error> {
     let request_id = serde_json::to_string(&(request.session_id.0.as_ref(), responder.id()))
         .map_err(|_| Error::internal_error())?;
+    if responder.cancellation().is_cancelled() {
+        state
+            .callback_claims
+            .retire_or_suppress_withdrawn(responder.id());
+        drop(responder);
+        return Ok(());
+    }
     let Some((context, response_guard)) = context.and_then(|context| {
         let guard = context.track_response(
             "session/request_permission",
@@ -114,6 +211,13 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         )?;
         Some((context, guard))
     }) else {
+        if responder.cancellation().is_cancelled() {
+            state
+                .callback_claims
+                .retire_or_suppress_withdrawn(responder.id());
+            drop(responder);
+            return Ok(());
+        }
         #[cfg(any(test, feature = "test-observation"))]
         state
             .permission_outcome
@@ -123,6 +227,54 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         ));
     };
     let request_cancellation = responder.cancellation();
+    let (responder, response_guard) = if let Some(custody_scope) =
+        state.approval_bindings.approval_custody()
+        && let Some(turn) = context.turn
+        && let Ok((offer, table)) = crate::approval_bridge::translate_permission_request(&request)
+    {
+        let sdk_id = responder.id().clone();
+        let is_batch = state.callback_claims.is_batch_request(&sdk_id);
+        match custody_scope.admit_translated_ask(
+            crate::approval_bridge::AdmittedAskScope {
+                provider_session_id: request.session_id.0.to_string(),
+                incarnation: context.incarnation,
+                generation: context.generation,
+                turn,
+                sdk_id,
+                callback_claims: Arc::clone(&state.callback_claims),
+                is_batch,
+            },
+            offer,
+            crate::approval_bridge::PendingAgentResponder::Permission { responder, table },
+            response_guard,
+            request_cancellation.clone(),
+            &connection,
+        ) {
+            Ok(_wait_id) => return Ok(()),
+            Err(returned) => match *returned {
+                crate::approval_bridge::AdmitTranslatedAskError::TurnCancelled {
+                    responder:
+                        crate::approval_bridge::PendingAgentResponder::Permission { responder, .. },
+                    response_guard,
+                } => {
+                    let result = responder.respond(RequestPermissionResponse::new(
+                        RequestPermissionOutcome::Cancelled,
+                    ));
+                    drop(response_guard);
+                    return result;
+                }
+                crate::approval_bridge::AdmitTranslatedAskError::AlreadyWithdrawn => return Ok(()),
+                crate::approval_bridge::AdmitTranslatedAskError::Unbound {
+                    responder:
+                        crate::approval_bridge::PendingAgentResponder::Permission { responder, .. },
+                    response_guard,
+                } => (responder, response_guard),
+                _ => return Ok(()),
+            },
+        }
+    } else {
+        (responder, response_guard)
+    };
     let bindings = state.approval_bindings.clone();
     bindings.spawn_callback(&connection, async move {
         if let Some(refusal) = context.managed_refusal(state.request_policy.as_ref()) {
@@ -144,31 +296,50 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
                 .before_permission_reply(responder.id(), request_cancellation.clone())
                 .await;
             let declined = RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled);
-            let (committed, queued) = {
+            let (committed, write_outcome, queued) = {
                 // Lock order is refusal reasons, then the response scope.
                 // The peer can finish the prompt as soon as its reply is
                 // queued. Keep the reader fenced through the record write,
                 // with hashing outside the scope lock.
                 let mut reasons = state.refusal_reasons.lock().ok();
-                let (open, queued) = response_guard.commit(|open| {
-                    (
-                        open,
-                        responder.respond(if open { response } else { declined }),
-                    )
-                });
+                let (open, write_outcome, queued) =
+                    response_guard.commit(|disposition| match disposition {
+                        crate::approval_response_barrier::ResponseCommitDisposition::Open => (
+                            true,
+                            ReplyWriteOutcome::Enqueued,
+                            responder.respond(response),
+                        ),
+                        crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
+                            (
+                                false,
+                                ReplyWriteOutcome::Enqueued,
+                                responder.respond(declined),
+                            )
+                        }
+                        crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
+                            state
+                                .callback_claims
+                                .retire_or_suppress_withdrawn(responder.id());
+                            drop(responder);
+                            (false, ReplyWriteOutcome::SilentlyRetired, Ok(()))
+                        }
+                    });
                 let committed = open && queued.is_ok();
                 if committed && let Some(reasons) = reasons.as_mut() {
                     reasons.insert(operation_id, reason);
                 }
-                (committed, queued)
+                (committed, write_outcome, queued)
             };
             drop(response_guard);
             #[cfg(feature = "test-observation")]
-            if queued.is_ok()
+            if write_outcome == ReplyWriteOutcome::Enqueued
+                && queued.is_ok()
                 && let Some(witness) = queue_witness
             {
                 let _fixture = witness.send(());
             }
+            #[cfg(not(feature = "test-observation"))]
+            let _write_outcome = write_outcome;
             if committed {
                 report_permission_refusal(&state, &provider_session_id, reason).await;
                 #[cfg(feature = "test-observation")]
@@ -199,12 +370,27 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         let selected = matches!(outcome, RequestPermissionOutcome::Selected(_));
         let response = RequestPermissionResponse::new(outcome);
         let declined = RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled);
-        let (open, queued) = response_guard.commit(|open| {
-            (
-                open,
-                responder.respond(if open { response } else { declined }),
-            )
-        });
+        let (open, write_outcome, queued) =
+            response_guard.commit(|disposition| match disposition {
+                crate::approval_response_barrier::ResponseCommitDisposition::Open => (
+                    true,
+                    ReplyWriteOutcome::Enqueued,
+                    responder.respond(response),
+                ),
+                crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => (
+                    false,
+                    ReplyWriteOutcome::Enqueued,
+                    responder.respond(declined),
+                ),
+                crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
+                    state
+                        .callback_claims
+                        .retire_or_suppress_withdrawn(responder.id());
+                    drop(responder);
+                    (false, ReplyWriteOutcome::SilentlyRetired, Ok(()))
+                }
+            });
+        drop(response_guard);
         #[cfg(any(test, feature = "test-observation"))]
         state.permission_outcome.store(
             if open && selected { 2 } else { 1 },
@@ -213,11 +399,14 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         #[cfg(not(any(test, feature = "test-observation")))]
         let _observation = (open, selected);
         #[cfg(feature = "test-observation")]
-        if queued.is_ok()
+        if write_outcome == ReplyWriteOutcome::Enqueued
+            && queued.is_ok()
             && let Some(witness) = queue_witness
         {
             let _fixture = witness.send(());
         }
+        #[cfg(not(feature = "test-observation"))]
+        let _write_outcome = write_outcome;
         queued
     })
 }

@@ -49,6 +49,17 @@ pub enum SessionLifecycle {
     },
 }
 
+impl SessionLifecycle {
+    /// Returns the active approval-binding run generation when this owner is loading or live.
+    #[must_use]
+    pub const fn approval_run_generation(&self) -> Option<SessionGeneration> {
+        match self {
+            Self::Loading { generation, .. } | Self::Live { generation } => Some(*generation),
+            Self::Closing { .. } | Self::NotLoaded { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionLifecycleEvent {
     CreateAdmitted,

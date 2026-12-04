@@ -28,6 +28,7 @@ pub(super) const SESSION_REGISTRATION: (&str, &[&str]) = (
         "codex-router-secret-store",
         "fleet-identity-protocol",
         "router-clock",
+        "switchboard-approval-custody",
         "switchboard-message-system",
         "switchboard-session-store",
         "workspace-ids",

@@ -2,7 +2,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Host-supplied delivery ports for a message system.
 
-use crate::schedule_run_port::ScheduleRunExecutionPort;
+use crate::{approval_link::ApprovalLinkBridge, schedule_run_port::ScheduleRunExecutionPort};
 use std::sync::Arc;
 use switchboard_machine_enrollment::MachineId;
 use switchboard_message_custody::{
@@ -20,6 +20,7 @@ pub struct MessageSystemEvents {
     pub(crate) wake_delivery: Option<Box<WakeDeliveryForMachine>>,
     pub(crate) session_proofs: Option<Arc<dyn RequestSessionProofProvider>>,
     pub(crate) schedule_executor: Option<Arc<dyn ScheduleRunExecutionPort>>,
+    pub(crate) approval_link: Option<ApprovalLinkBridge>,
     #[cfg(all(feature = "test-support", debug_assertions))]
     pub(crate) status_publication_hold: Option<crate::status::StatusPublicationHold>,
 }
@@ -33,6 +34,7 @@ impl MessageSystemEvents {
             wake_delivery: None,
             session_proofs: None,
             schedule_executor: None,
+            approval_link: None,
             #[cfg(all(feature = "test-support", debug_assertions))]
             status_publication_hold: None,
         }
@@ -76,6 +78,13 @@ impl MessageSystemEvents {
         executor: Arc<dyn ScheduleRunExecutionPort>,
     ) -> Self {
         self.schedule_executor = Some(executor);
+        self
+    }
+
+    /// Connect Mac approval custody to each generation's live DEL-13 Central link.
+    #[must_use]
+    pub fn with_approval_link(mut self, bridge: ApprovalLinkBridge) -> Self {
+        self.approval_link = Some(bridge);
         self
     }
 }

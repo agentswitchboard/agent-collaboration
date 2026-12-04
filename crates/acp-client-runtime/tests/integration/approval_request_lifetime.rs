@@ -273,6 +273,8 @@ async fn peer_request_cancellation_does_not_stop_the_turn_or_its_pending_sibling
     let (client, mut peer) = connect(policy.clone()).await;
     peer.create_session(&client, SESSION).await;
     let (prompt, joined) = peer.start_prompt(&client, SESSION, 1).await;
+    let (at_edge, release, queued) = client
+        .hold_permission_reply_for_test(agent_client_protocol::schema::v1::RequestId::Number(91));
     peer.send(Callback::Permission.frame(SESSION, 91)).await;
     peer.send(Callback::Permission.frame(SESSION, 92)).await;
     assert_eq!(
@@ -281,7 +283,15 @@ async fn peer_request_cancellation_does_not_stop_the_turn_or_its_pending_sibling
     );
     peer.send(json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":91}}))
         .await;
-    assert_reply(&peer.read().await, 91, Callback::Permission.cancelled());
+    let marker = at_edge
+        .await
+        .expect("cancelled permission reached commit edge");
+    assert!(marker.is_cancelled());
+    release.send(()).expect("release withdrawn permission");
+    assert!(
+        queued.await.is_err(),
+        "peer-withdrawn permission 91 must retire silently without queueing a reply"
+    );
     assert!(policy.events().contains(&PolicyEvent::RequestCancelled(91)));
     let (pending, drained) = client
         .observe_approval_scope_drain_for_test(SESSION)
@@ -291,6 +301,8 @@ async fn peer_request_cancellation_does_not_stop_the_turn_or_its_pending_sibling
         pending.first().expect("the sibling responder").request_id,
         "92"
     );
+    // Sync proves zero cancelled reply frame was written for withdrawn request 91.
+    peer.sync().await;
     sibling
         .send(())
         .expect("sibling remains independently pending");

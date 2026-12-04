@@ -4,14 +4,13 @@ use super::{AtomicU64, ExternalProviderApprovalRefusalWarning};
 
 use super::{
     AcpRequestPayloads, AcpRequestPolicy, ActiveApprovalContext, AgentSessionClient, Arc,
-    CancellationToken, Client, Duration, ExternalProviderApprovalRefusalReason,
-    ExternalProviderLaunch, ExternalProviderRuntimeError, HashMap, Lines, MAX_ACP_FRAME_BYTES,
-    Ordering, OwnerApprovalBindings, PermissionDispatchState, ProviderAuthStatusHandler,
-    ProviderCommand, ProviderCursorCreatePlanHandler, ProviderCursorQuestionHandler,
-    ProviderCursorTodoHandler, ProviderFormElicitationHandler, ProviderFrameObservation,
-    ProviderRequestFallback, ProviderRequestSessionGuard, RequestPermissionRequest,
-    SessionEventSink, initialize_provider_connection, provider_lifecycle_requests,
-    record_permission_refusal, spawn_external_approval_dispatch,
+    CancellationToken, Client, Duration, ExternalProviderLaunch, ExternalProviderRuntimeError,
+    HashMap, Lines, MAX_ACP_FRAME_BYTES, Ordering, OwnerApprovalBindings, PermissionDispatchState,
+    ProviderAuthStatusHandler, ProviderCommand, ProviderCursorCreatePlanHandler,
+    ProviderCursorQuestionHandler, ProviderCursorTodoHandler, ProviderFormElicitationHandler,
+    ProviderFrameObservation, ProviderRequestFallback, ProviderRequestSessionGuard,
+    RequestPermissionRequest, SessionEventSink, handle_incoming_permission_request,
+    initialize_provider_connection, provider_lifecycle_requests,
 };
 impl<P: AcpRequestPayloads> AgentSessionClient<P> {
     #[expect(
@@ -187,8 +186,9 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             let stderr_task = stderr.map(|stderr| {
                 tokio::spawn(crate::provider_transport_diagnostics::drain_provider_stderr(stderr))
             });
-            let callback_claims =
-                Arc::new(crate::provider_callback_claims::ProviderCallbackClaims::default());
+            let callback_claims = Arc::new(
+                crate::provider_callback_claims::ProviderCallbackClaims::new(Arc::clone(&clock)),
+            );
             let transport_ending = CancellationToken::new();
             let outgoing = crate::provider_transport_diagnostics::ObservedProviderSink::new(
                 futures_util::SinkExt::<String>::sink_map_err(
@@ -209,6 +209,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             let read_error_observer = transport_end_observer.clone();
             let error_approvals = connection_approval_bindings.clone();
             let eof_approvals = connection_approval_bindings.clone();
+            let incoming_claims = Arc::clone(&callback_claims);
             let incoming =
                 FramedRead::new(reader, LinesCodec::new_with_max_length(MAX_ACP_FRAME_BYTES))
                     .map(move |line| {
@@ -232,7 +233,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     })
                     .filter_map(move |line| {
                         std::future::ready(match line {
-                            Ok(frame) => callback_claims.incoming(frame).map(Ok),
+                            Ok(frame) => incoming_claims.incoming(frame).map(Ok),
                             Err(error) => Some(Err(error)),
                         })
                     })
@@ -266,61 +267,41 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                 }
             });
 
-            let builder = Client.builder().name("codex-router-host")
-                .with_handler(ProviderRequestSessionGuard::new(request_routes))
-                .with_handler(crate::owner_callback_routing::OwnerToolCallHandler::new(Arc::clone(&callbacks)))
-                .with_handler(crate::owner_wire::owner_restore_update_router::OwnerRestoreUpdateRouter(restore_routes))
+            let guard_claims = Arc::clone(&callback_claims);
+            let permission_claims = Arc::clone(&callback_claims);
+            let question_claims = Arc::clone(&callback_claims);
+            let plan_claims = Arc::clone(&callback_claims);
+            let elicitation_claims = Arc::clone(&callback_claims);
+            let fallback_claims = Arc::clone(&callback_claims);
+            let builder = Client
+                .builder()
+                .name("codex-router-host")
+                .with_handler(ProviderRequestSessionGuard::new(
+                    request_routes,
+                    guard_claims,
+                ))
+                .with_handler(crate::owner_callback_routing::OwnerToolCallHandler::new(
+                    Arc::clone(&callbacks),
+                ))
+                .with_handler(
+                    crate::owner_wire::owner_restore_update_router::OwnerRestoreUpdateRouter(
+                        restore_routes,
+                    ),
+                )
                 .on_receive_request(
                     async move |request: RequestPermissionRequest, responder, connection| {
-                        crate::provider_transport_diagnostics::record_callback_entered(crate::provider_transport_diagnostics::ProviderFrameKind::Permission);
                         #[cfg(any(test, feature = "test-observation"))]
                         callback_permission_request_count.fetch_add(1, Ordering::Relaxed);
-                        if !permission_callbacks.allows_session_permission(
-                            request.session_id.0.as_ref(),
-                            request.tool_call.tool_call_id.0.as_ref(),
-                        ) {
-                            let result = responder.respond(
-                                agent_client_protocol::schema::v1::RequestPermissionResponse::new(
-                                    agent_client_protocol::schema::v1::RequestPermissionOutcome::Cancelled,
-                                ),
-                            );
-                            #[cfg(any(test, feature = "test-observation"))]
-                            if result.is_ok() {
-                                callback_permission_outcome.store(1, Ordering::Relaxed);
-                            }
-                            return result;
-                        }
-                        let scope = permission_callbacks.current_scope(request.session_id.0.as_ref());
-                        let context = callback_approval_bindings.active.lock().ok().and_then(|contexts| {
-                            contexts.get(request.session_id.0.as_ref()).filter(|context| {
-                                scope.is_some_and(|(run, turn)| {
-                                    context.incarnation == run.incarnation
-                                        && context.generation == run.generation
-                                        && context.turn == Some(turn)
-                                })
-                            }).cloned()
-                        });
-                        // The Router's own MCP tools (D84) and a scoped grant (D1 R18)
-                        // answer without sending the request to a person.
-                        if let Some(context) = context.as_ref()
-                            && let Some(scope) = scope
-                            && let Some(option) = super::permission_answer_without_person::option_without_a_person(
-                                &request,
-                                scope,
-                                &permission_callbacks,
-                                permission_behavior.as_ref(),
-                                callback_injected_mcp_names.get().map_or(&[][..], Vec::as_slice),
-                            )
-                        {
-                            return super::permission_answer_without_person::answer_without_a_person(context, responder, option);
-                        }
                         let dispatch_state = PermissionDispatchState {
                             request_policy: Arc::clone(&callback_interaction_port),
                             approval_bindings: callback_approval_bindings.clone(),
+                            callback_claims: Arc::clone(&permission_claims),
                             #[cfg(feature = "test-observation")]
                             frame_observation: Arc::clone(&callback_frame_observation),
                             #[cfg(any(test, feature = "test-support"))]
-                            malformed_approval_observer: Arc::clone(&callback_malformed_approval_observer),
+                            malformed_approval_observer: Arc::clone(
+                                &callback_malformed_approval_observer,
+                            ),
                             refusal_reasons: Arc::clone(&callback_permission_refusal_reasons),
                             endpoint_id: Arc::clone(&callback_endpoint_id),
                             persistence_target,
@@ -329,22 +310,18 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                             #[cfg(any(test, feature = "test-observation"))]
                             permission_outcome: Arc::clone(&callback_permission_outcome),
                         };
-                        if context.is_none() {
-                            record_permission_refusal(
-                                &dispatch_state,
-                                request.session_id.0.as_ref(),
-                                None,
-                                ExternalProviderApprovalRefusalReason::MissingPromptContext,
-                            )
-                            .await;
-                        }
-                        spawn_external_approval_dispatch(
+                        handle_incoming_permission_request(
                             request,
                             responder,
                             connection,
-                            context,
+                            &permission_callbacks,
+                            permission_behavior.as_ref(),
+                            callback_injected_mcp_names
+                                .get()
+                                .map_or(&[][..], Vec::as_slice),
                             dispatch_state,
                         )
+                        .await
                     },
                     agent_client_protocol::on_receive_request!(),
                 )
@@ -357,6 +334,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     Arc::clone(&callbacks),
                     callback_question_bindings,
                     callback_question_port,
+                    question_claims,
                 ))
                 .with_handler(ProviderCursorCreatePlanHandler::new(
                     Arc::clone(&callbacks),
@@ -364,12 +342,13 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     Arc::clone(&task_event_sink),
                     callback_plan_bindings,
                     callback_plan_port,
-                    task_shutdown.clone(),
-                    sink_closed.clone(),
+                    plan_claims,
+                    (task_shutdown.clone(), sink_closed.clone()),
                 ))
                 .with_handler(ProviderFormElicitationHandler::new(
                     callback_elicitation_bindings,
                     callback_elicitation_port,
+                    elicitation_claims,
                 ))
                 .with_handler(ProviderCursorTodoHandler::new(
                     callbacks,
@@ -378,7 +357,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     task_shutdown.clone(),
                     sink_closed.clone(),
                 ))
-                .with_handler(ProviderRequestFallback);
+                .with_handler(ProviderRequestFallback::new(fallback_claims));
             #[cfg(feature = "test-observation")]
             let builder = {
                 let fatal_callback_bindings = connection_approval_bindings.clone();

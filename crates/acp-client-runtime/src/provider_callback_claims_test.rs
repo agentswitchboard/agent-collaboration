@@ -1,8 +1,12 @@
 use super::ProviderCallbackClaims;
 use agent_client_protocol::schema::v1::RequestId;
 use hegel::generators as gs;
+use router_clock::ManualClock;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Callback {
@@ -10,11 +14,26 @@ struct Callback {
     method: &'static str,
 }
 
-#[derive(Default)]
+fn test_claims() -> ProviderCallbackClaims {
+    ProviderCallbackClaims::new(Arc::new(ManualClock::new(
+        "2026-12-03T12:00:00Z".parse().expect("utc"),
+    )))
+}
+
 struct ClaimScenario {
     claims: ProviderCallbackClaims,
     in_flight: BTreeMap<Callback, RequestId>,
     written: Vec<RequestId>,
+}
+
+impl Default for ClaimScenario {
+    fn default() -> Self {
+        Self {
+            claims: test_claims(),
+            in_flight: BTreeMap::new(),
+            written: Vec::new(),
+        }
+    }
 }
 
 impl ClaimScenario {
@@ -102,7 +121,9 @@ impl ClaimScenario {
             batch,
         );
         let (wire_replies, tokens) = self.claims.outgoing(sdk_replies.to_string());
-        let wire_replies: Value = serde_json::from_str(&wire_replies).expect("valid wire replies");
+        let wire_replies: Value =
+            serde_json::from_str(&wire_replies.expect("unsuppressed replies must remain on wire"))
+                .expect("valid wire replies");
         assert_eq!(
             wire_replies, expected,
             "one reply with the original ID for each SDK request"
@@ -180,4 +201,279 @@ fn generated_requests_and_flushes_claim_each_in_flight_callback_once(case: hegel
     scenario.write_replies(usize::MAX, true);
     scenario.flush();
     assert!(scenario.in_flight.is_empty());
+}
+
+#[test]
+fn cancel_request_refuses_reused_ids_and_renumbers_unique_clock_backed_ids() {
+    let clock = Arc::new(ManualClock::new(
+        "2026-12-03T12:00:00Z".parse().expect("utc"),
+    ));
+    let claims = ProviderCallbackClaims::new(clock);
+
+    // 0 open requests -> cancel dropped (selects none).
+    let unmatched = json!({
+        "jsonrpc": "2.0",
+        "method": "$/cancel_request",
+        "params": {"requestId": 7}
+    });
+    assert_eq!(claims.incoming(unmatched.to_string()), None);
+
+    // First request with peer_id = 7 keeps sdk_id = 7 (single request -> is_batch == false).
+    let req1 = json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "session/request_permission",
+        "params": {}
+    });
+    let out1: Value =
+        serde_json::from_str(&claims.incoming(req1.to_string()).expect("req1 admitted"))
+            .expect("json");
+    assert_eq!(out1["id"], json!(7));
+    assert!(!claims.is_batch_request(&RequestId::Number(7)));
+
+    // Unique never-reused match -> forwarded unchanged.
+    let cancel7 = json!({
+        "jsonrpc": "2.0",
+        "method": "$/cancel_request",
+        "params": {"requestId": 7}
+    });
+    let forwarded: Value =
+        serde_json::from_str(&claims.incoming(cancel7.to_string()).expect("unique cancel"))
+            .expect("json");
+    assert_eq!(forwarded["params"]["requestId"], json!(7));
+
+    // Finish req1 cleanly, then reuse bare peer_id = 7 for a successor request.
+    let (_, tokens) = claims.outgoing(json!({"jsonrpc": "2.0", "id": 7, "result": {}}).to_string());
+    claims.flushed(tokens);
+    let req2 = json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "cursor/ask_question",
+        "params": {}
+    });
+    assert!(claims.incoming(req2.to_string()).is_some());
+
+    // A late bare $/cancel_request for a sequentially REUSED peer_id = 7 MUST be dropped (never hit successor!).
+    assert_eq!(claims.incoming(cancel7.to_string()), None);
+
+    // Unique peer_id = null is renumbered via injected clock (deterministic UUIDv7 timestamp prefix)
+    // and $/cancel_request(requestId: null) rewrites to that exact sdk_id.
+    let null_req = json!({
+        "jsonrpc": "2.0",
+        "id": null,
+        "method": "session/request_permission",
+        "params": {}
+    });
+    let out_null: Value = serde_json::from_str(
+        &claims
+            .incoming(null_req.to_string())
+            .expect("null req admitted"),
+    )
+    .expect("json");
+    let sdk_null: RequestId = serde_json::from_value(out_null["id"].clone()).expect("sdk null");
+    assert_ne!(sdk_null, RequestId::Null);
+    if let RequestId::Str(ref raw) = sdk_null {
+        let parsed = uuid::Uuid::parse_str(raw).expect("valid uuid");
+        let (ts_secs, _) = parsed.get_timestamp().expect("uuidv7 timestamp").to_unix();
+        let expected_secs = u64::try_from(
+            "2026-12-03T12:00:00Z"
+                .parse::<chrono::DateTime<chrono::Utc>>()
+                .expect("utc")
+                .timestamp(),
+        )
+        .expect("u64");
+        assert_eq!(
+            ts_secs, expected_secs,
+            "renumbered ID must use injected clock"
+        );
+    } else {
+        panic!("expected string renumbered SDK ID");
+    }
+    let cancel_null = json!({
+        "jsonrpc": "2.0",
+        "method": "$/cancel_request",
+        "params": {"requestId": null}
+    });
+    let renumbered: Value = serde_json::from_str(
+        &claims
+            .incoming(cancel_null.to_string())
+            .expect("unique renumbered cancel forwarded"),
+    )
+    .expect("json");
+    assert_eq!(
+        renumbered["params"]["requestId"],
+        serde_json::to_value(&sdk_null).expect("sdk_null json")
+    );
+}
+
+#[test]
+fn silent_release_clears_single_claim_and_strips_suppressed_batch_members() {
+    let claims = test_claims();
+
+    // 1. Single request silently released clears (peer_id, method) so a later request is admitted.
+    let single = json!({
+        "jsonrpc": "2.0",
+        "id": 90,
+        "method": "session/request_permission",
+        "params": {}
+    });
+    assert!(claims.incoming(single.to_string()).is_some());
+    assert_eq!(
+        claims.incoming(single.to_string()),
+        None,
+        "in-flight duplicate must still be suppressed"
+    );
+    claims.retire_silent(&RequestId::Number(90));
+    assert!(
+        claims.incoming(single.to_string()).is_some(),
+        "silent release must free (peer_id, method) for a later request"
+    );
+    // And because 90 was reused, a late bare cancel for 90 is still refused!
+    assert_eq!(
+        claims.incoming(
+            json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":90}})
+                .to_string()
+        ),
+        None
+    );
+
+    // 2. Batch [41, 42]: suppressing 41 strips ONLY 41's SDK error and preserves 42's reply intact!
+    let batch = json!([
+        {"jsonrpc": "2.0", "id": 41, "method": "session/request_permission", "params": {}},
+        {"jsonrpc": "2.0", "id": 42, "method": "session/request_permission", "params": {}}
+    ]);
+    assert!(claims.incoming(batch.to_string()).is_some());
+    assert!(claims.is_batch_request(&RequestId::Number(41)));
+    assert!(claims.is_batch_request(&RequestId::Number(42)));
+    claims.suppress_batch_member(&RequestId::Number(41));
+
+    let sdk_batch_reply = json!([
+        {"jsonrpc": "2.0", "id": 41, "error": {"code": -32603, "message": "dropped"}},
+        {"jsonrpc": "2.0", "id": 42, "result": {"outcome": {"outcome": "selected", "optionId": "allow"}}}
+    ]);
+    let (wire, replies) = claims.outgoing(sdk_batch_reply.to_string());
+    let wire_val: Value = serde_json::from_str(&wire.expect("sibling reply kept")).expect("json");
+    assert_eq!(
+        wire_val,
+        json!([
+            {"jsonrpc": "2.0", "id": 42, "result": {"outcome": {"outcome": "selected", "optionId": "allow"}}}
+        ])
+    );
+    assert_eq!(replies, vec![RequestId::Number(41), RequestId::Number(42)]);
+    claims.flushed(replies);
+
+    // 3. Batch [43] where ALL members are suppressed returns (None, [43]) -> zero wire frame!
+    let single_member_batch = json!([
+        {"jsonrpc": "2.0", "id": 43, "method": "session/request_permission", "params": {}}
+    ]);
+    assert!(claims.incoming(single_member_batch.to_string()).is_some());
+    claims.suppress_batch_member(&RequestId::Number(43));
+    let (wire_none, replies_43) = claims.outgoing(
+        json!([{"jsonrpc": "2.0", "id": 43, "error": {"code": -32603, "message": "dropped"}}])
+            .to_string(),
+    );
+    assert_eq!(wire_none, None);
+    assert_eq!(replies_43, vec![RequestId::Number(43)]);
+    claims.flushed(replies_43);
+}
+
+#[test]
+fn tracked_unique_id_cancel_still_matches_after_seen_history_overflow() {
+    let claims = test_claims();
+
+    // Keep early tracked unique id = 1 and renumbered id = null open across history overflow.
+    assert!(
+        claims
+            .incoming(
+                json!({"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{}})
+                    .to_string()
+            )
+            .is_some()
+    );
+    let out_null: Value = serde_json::from_str(
+        &claims
+            .incoming(
+                json!({"jsonrpc":"2.0","id":null,"method":"cursor/ask_question","params":{}})
+                    .to_string(),
+            )
+            .expect("null req admitted"),
+    )
+    .expect("json");
+    let sdk_null: RequestId = serde_json::from_value(out_null["id"].clone()).expect("sdk null");
+
+    // Fill seen_peer_ids to its 16,384 cap (2 already tracked: 1 and null; add 16,382 more).
+    for id in 2..=16_383_i64 {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/request_permission",
+            "params": {}
+        });
+        assert!(claims.incoming(req.to_string()).is_some());
+        claims.retire_silent(&RequestId::Number(id));
+    }
+
+    // Overflow seen_peer_ids with a fresh post-overflow id = 99_999.
+    assert!(
+        claims
+            .incoming(
+                json!({"jsonrpc":"2.0","id":99_999,"method":"session/request_permission","params":{}})
+                    .to_string()
+            )
+            .is_some()
+    );
+
+    // 1. Bare cancel for untracked post-overflow id = 99_999 MUST be refused (None).
+    assert_eq!(
+        claims.incoming(
+            json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":99_999}})
+                .to_string()
+        ),
+        None
+    );
+
+    // 2. Bare cancel for still-open tracked unique id = 1 STILL MATCHES!
+    let cancel_1: Value = serde_json::from_str(
+        &claims
+            .incoming(
+                json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":1}})
+                    .to_string(),
+            )
+            .expect("tracked unique id = 1 must still match after overflow"),
+    )
+    .expect("json");
+    assert_eq!(cancel_1["params"]["requestId"], json!(1));
+
+    // And tracked unique renumbered id = null STILL MATCHES and renumbers to exact sdk_null!
+    let cancel_null: Value = serde_json::from_str(
+        &claims
+            .incoming(
+                json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":null}})
+                    .to_string(),
+            )
+            .expect("tracked unique id = null must still match after overflow"),
+    )
+    .expect("json");
+    assert_eq!(
+        cancel_null["params"]["requestId"],
+        serde_json::to_value(&sdk_null).expect("sdk_null json")
+    );
+
+    // 3. Reusing tracked id = 1 post-overflow marks it reused -> bare cancel is now refused!
+    claims.retire_silent(&RequestId::Number(1));
+    assert!(
+        claims
+            .incoming(
+                json!({"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{}})
+                    .to_string()
+            )
+            .is_some()
+    );
+    assert_eq!(
+        claims.incoming(
+            json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":1}})
+                .to_string()
+        ),
+        None
+    );
 }

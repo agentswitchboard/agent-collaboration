@@ -36,6 +36,15 @@ impl MacCallHandle {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn idle_for_test() -> Self {
+        Self {
+            handled_calls: HandledMacCalls::default(),
+            intake: Arc::new(MacCallIntake::default()),
+        }
+    }
+
     /// The fixed call kinds this lane announces on every connection.
     #[must_use]
     pub fn handled_calls(&self) -> &HandledMacCalls {
@@ -52,6 +61,46 @@ impl MacCallHandle {
     #[must_use]
     pub fn try_next_call(&self) -> Option<IncomingMacCall> {
         self.intake.try_next_call()
+    }
+}
+
+/// Sender half for forwarding partitioned `IncomingMacCall`s to a dedicated `MacCallHandle`.
+pub struct MacCallFeeder(Arc<MacCallIntake>);
+
+/// Creates a paired feeder and handle for routing subsets of Central-to-Mac calls cleanly.
+#[must_use]
+pub fn mac_call_channel(handled_calls: HandledMacCalls) -> (MacCallFeeder, MacCallHandle) {
+    let intake = Arc::new(MacCallIntake::default());
+    (
+        MacCallFeeder(Arc::clone(&intake)),
+        MacCallHandle::new(handled_calls, intake),
+    )
+}
+
+impl MacCallFeeder {
+    /// Forwards an admitted call onto the handle, opening or switching its connection slot as needed.
+    pub fn forward(&self, call: IncomingMacCall) -> bool {
+        let connection = call.connection.admitted().connection.clone();
+        if self.0.enqueue(&connection, call) {
+            return true;
+        }
+        false
+    }
+
+    /// Opens or switches the active connection slot for forwarded calls.
+    pub fn open_connection(&self, connection: ConnectionAttempt) {
+        self.0.open(connection);
+    }
+
+    /// Drops any untaken forwarded calls for a closed connection.
+    pub fn close_connection(&self, connection: &ConnectionAttempt) {
+        self.0.close_connection(connection);
+    }
+}
+
+impl Drop for MacCallFeeder {
+    fn drop(&mut self) {
+        self.0.close_permanently();
     }
 }
 

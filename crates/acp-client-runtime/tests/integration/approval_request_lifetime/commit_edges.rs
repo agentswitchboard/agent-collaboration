@@ -144,9 +144,11 @@ async fn cancel_before_enqueue(policy: Arc<Policy>, managed: bool) {
     marker.cancelled().await;
     release
         .send(())
-        .expect("allow enqueue only after the SDK observes peer cancel");
-    queued.await.expect("reply was enqueued");
-    assert_reply(&peer.read().await, 91, Callback::Permission.cancelled());
+        .expect("allow commit only after the SDK observes peer cancel");
+    assert!(
+        queued.await.is_err(),
+        "peer-withdrawn request 91 must silently retire without enqueueing a reply"
+    );
     sibling
         .send(())
         .expect("the unrelated request remains pending");

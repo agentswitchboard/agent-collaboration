@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, future::Future, path::PathBuf, sync::Arc};
 
 use crate::{
-    CentralWorkPort, schedule_attempt_book::BoundedAttemptStore,
+    CentralWorkPort, approval_link::ApprovalLinkBridge, schedule_attempt_book::BoundedAttemptStore,
     schedule_run_driver::run_schedule_calls, schedule_run_port::ScheduleRunExecutionPort,
 };
 use central_link_protocol::{HandledMacCalls, MacCallKind, schedule_rpc::ScheduleRunTarget};
@@ -12,8 +12,11 @@ use futures_util::{
 };
 use router_clock::RuntimeClock;
 use switchboard_central_link::{
-    central_call_lane::CentralCallHandle, link_driver::LinkDriver,
-    link_lane::link_lane_channel_with_handled_calls, link_policy::LinkStatus,
+    central_call_lane::CentralCallHandle,
+    link_driver::LinkDriver,
+    link_lane::{ReadyLinkLane as _, link_lane_channel_with_handled_calls},
+    link_policy::LinkStatus,
+    mac_call_lane::mac_call_channel,
 };
 use switchboard_link_lease::{DiscoverySource, EnrollmentLeaseSource, LinkSettingsSource};
 use switchboard_machine_core_store::{
@@ -51,6 +54,7 @@ pub(crate) struct UnitBuildInputs {
     pub(crate) notice_port: Option<Arc<dyn ManagedNoticePort>>,
     pub(crate) wake_delivery: Option<Arc<dyn WakeDeliveryPort>>,
     pub(crate) schedule_executor: Option<(Arc<dyn ScheduleRunExecutionPort>, CentralWorkPort)>,
+    pub(crate) approval_link: Option<ApprovalLinkBridge>,
     pub(crate) link_status: watch::Sender<LinkStatus>,
 }
 
@@ -157,6 +161,7 @@ impl MessageUnit {
             notice_port,
             wake_delivery,
             schedule_executor,
+            approval_link,
             link_status,
         } = inputs;
         let UnitLinkInputs {
@@ -207,14 +212,18 @@ impl MessageUnit {
         } else {
             None
         };
-        let handled = if schedule_executor.is_some() {
-            HandledMacCalls::try_from(vec![MacCallKind::StartScheduleRun]).unwrap_or_default()
-        } else {
-            HandledMacCalls::default()
-        };
+        let mut handled_kinds = Vec::new();
+        if schedule_executor.is_some() {
+            handled_kinds.push(MacCallKind::StartScheduleRun);
+        }
+        if approval_link.is_some() {
+            handled_kinds.push(MacCallKind::DeliverEnding);
+        }
+        let handled = HandledMacCalls::try_from(handled_kinds).unwrap_or_default();
         let (lane, driver_lane) = link_lane_channel_with_handled_calls(handled);
         let mac_calls = lane.mac_calls();
         let central_calls = lane.central_calls();
+        let registered_watch = lane.watch_registered();
         let outbox = OutboxWork::new(
             Box::new(MachineLocalOutbox::new(outbox_store)),
             clock.clone(),
@@ -265,6 +274,8 @@ impl MessageUnit {
         );
         let driver_lease = lease.clone();
         let schedule_shutdown = driver_shutdown.clone();
+        let approval_shutdown = driver_shutdown.clone();
+        let approval_central_calls = central_calls.clone();
         let link_run = run_driver(LinkDriver {
             machine_id,
             clock: clock.clone(),
@@ -274,21 +285,68 @@ impl MessageUnit {
             status: link_status,
             lane: driver_lane,
         });
+        let (schedule_calls, approval_task) = match approval_link {
+            Some(bridge) => {
+                let (schedule_feeder, schedule_handle) = if schedule_executor.is_some() {
+                    let (feeder, handle) = mac_call_channel(
+                        HandledMacCalls::try_from(vec![MacCallKind::StartScheduleRun])
+                            .unwrap_or_default(),
+                    );
+                    (Some(feeder), Some(handle))
+                } else {
+                    (None, None)
+                };
+                let task = async move {
+                    bridge
+                        .run_generation(
+                            registered_watch,
+                            approval_central_calls,
+                            mac_calls,
+                            schedule_feeder,
+                            approval_shutdown,
+                        )
+                        .await;
+                };
+                (schedule_handle, Some(task))
+            }
+            None => (schedule_executor.as_ref().map(|_| mac_calls), None),
+        };
+        let schedule_task =
+            schedule_executor
+                .zip(schedule_calls)
+                .map(|((executor, central, store), calls)| {
+                    run_schedule_calls(
+                        calls,
+                        target,
+                        executor,
+                        central,
+                        clock,
+                        store,
+                        schedule_shutdown,
+                    )
+                });
+        let aux_task = if schedule_task.is_some() || approval_task.is_some() {
+            Some(async move {
+                let schedule = async move {
+                    if let Some(task) = schedule_task {
+                        task.await;
+                    }
+                };
+                let approvals = async move {
+                    if let Some(task) = approval_task {
+                        task.await;
+                    }
+                };
+                tokio::join!(schedule, approvals);
+            })
+        } else {
+            None
+        };
         let driver = spawn_driver_task(
             driver_stop,
             move || driver_lease.seal_ending_reports(),
             link_run,
-            schedule_executor.map(|(executor, central, store)| {
-                run_schedule_calls(
-                    mac_calls,
-                    target,
-                    executor,
-                    central,
-                    clock,
-                    store,
-                    schedule_shutdown,
-                )
-            }),
+            aux_task,
         );
         let (front, custody) = custody_task(custody, custody_events);
         Ok(Self {

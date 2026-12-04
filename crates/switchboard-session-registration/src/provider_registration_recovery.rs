@@ -69,6 +69,7 @@ impl ProviderSessionRegistration {
             .await
             .map_err(|_| RegistrationFailure::Store)?;
         self.read_custody.install(&rows);
+        self.local_records.seed_from_rows(&rows);
         Ok(rows)
     }
 
@@ -176,6 +177,7 @@ impl ProviderSessionRegistration {
             }
             self.read_custody.checked(target);
             if matches!(retired, Ok(true)) {
+                self.local_records.remove(target);
                 close_local(target.clone()).await;
             }
             return None;
@@ -397,6 +399,7 @@ impl ProviderSessionRegistration {
                         .settle_provider_registration(target, attachment, &ending, self.now_ms())
                         .await;
                     if matches!(settled, Ok(true)) {
+                        self.local_records.remove(target);
                         close_local(target.clone()).await;
                     }
                     candidates.remove(&session.central_session_id);
@@ -460,6 +463,7 @@ impl ProviderSessionRegistration {
                 .settle_provider_registration(&target, &attachment, &ending, self.now_ms())
                 .await;
             if matches!(settled, Ok(true)) {
+                self.local_records.remove(&target);
                 close_local(target).await;
             }
         }

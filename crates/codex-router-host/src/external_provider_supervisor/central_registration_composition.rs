@@ -1,14 +1,70 @@
 //! Compose the Mac registration owner and connect its retirement callback.
 
 use super::ExternalProviderSupervisor;
+use acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment;
+use collaboration_protocol::SessionRef;
 use std::sync::Arc;
+use switchboard_approval_ports::{SessionBindingCustodyPort, SessionOwnerApprovalValues};
 use switchboard_session_registration::{
-    InvalidDefaultSessionWorkspace, ProviderSessionRegistration, WakeSessionProof,
+    ApprovalSessionRecord, InvalidDefaultSessionWorkspace, ProviderSessionRegistration,
+    WakeSessionProof,
 };
 
 impl ExternalProviderSupervisor {
     pub(crate) fn wake_session_proof(&self) -> WakeSessionProof {
         WakeSessionProof::new(Arc::downgrade(&self.inner.central_start_admission))
+    }
+
+    pub(crate) fn approval_session_record(&self) -> ApprovalSessionRecord {
+        ApprovalSessionRecord::new(Arc::downgrade(&self.inner.central_start_admission))
+    }
+
+    /// Attaches composed Mac approval custody to every provider binding and session owner registry,
+    /// isolating each provider endpoint's local session-binding table so identical provider session
+    /// IDs across endpoints never collide.
+    pub(crate) fn attach_approval_custody(
+        &self,
+        attachment: AcpApprovalCustodyAttachment,
+        session_binding_port: Arc<
+            dyn SessionBindingCustodyPort<ManagedAssociation = SessionRef> + Send + Sync,
+        >,
+        owner_values: Arc<SessionOwnerApprovalValues>,
+    ) {
+        for binding in self.inner.bindings.values() {
+            let endpoint_attachment = attachment.for_endpoint();
+            let reg_attachment = endpoint_attachment.clone();
+            let ret_attachment = endpoint_attachment.clone();
+            // Hold a `Weak` back-reference to break the `owners <-> connection` ownership cycle
+            // so `SessionOwnerRegistry` and provider storage drop cleanly on runtime shutdown.
+            let close_connection = Arc::downgrade(&binding.connection);
+            let hook =
+                switchboard_approval_custody::SessionOwnerApprovalBindings::with_close_notifier(
+                    Arc::clone(&session_binding_port),
+                    Arc::clone(&owner_values),
+                    Arc::clone(&self.inner.clock),
+                    move |provider_session_id, local_binding| {
+                        reg_attachment
+                            .register_local_session_binding(provider_session_id, local_binding);
+                    },
+                    move |provider_session_id, local_binding| {
+                        ret_attachment
+                            .retire_local_session_binding(provider_session_id, local_binding);
+                    },
+                    move |provider_session_id, &(incarnation, generation)| {
+                        if let Some(connection) = close_connection.upgrade() {
+                            connection.notify_session_closed_for_run(
+                                provider_session_id,
+                                incarnation,
+                                generation,
+                            );
+                        }
+                    },
+                );
+            binding.owners.install_approval_binding_hook(hook);
+            binding
+                .connection
+                .attach_approval_custody(endpoint_attachment);
+        }
     }
 
     /// Host composition calls this before serving its provider entry points.
@@ -54,6 +110,11 @@ impl ExternalProviderSupervisor {
                         if let Some(inner) = inner.upgrade()
                             && let Some(binding) = inner.bindings.get(&target.endpoint)
                         {
+                            let provider_session_id = String::from(target.session_id.clone());
+                            binding
+                                .connection
+                                .notify_session_closed(&provider_session_id);
+                            binding.owners.retire_approval_binding(&target);
                             binding.owners.retire_centrally_settled(&target).await;
                         }
                     }

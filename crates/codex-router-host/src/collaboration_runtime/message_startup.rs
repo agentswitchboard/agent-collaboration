@@ -116,10 +116,19 @@ pub(super) async fn start_message_services(
         Default::default,
         crate::ExternalProviderSupervisor::wake_session_proof,
     ));
+    let composed_approvals = inventories.provider_supervisor.as_ref().map(|supervisor| {
+        super::approval_startup::compose_approval_core(
+            clock.clone(),
+            supervisor.approval_session_record(),
+        )
+    });
     let mut events =
         MessageSystemEvents::new(events).with_request_session_proofs(proof_provider.clone());
     if let Some(executor) = inventories.schedule_executor {
         events = events.with_schedule_run_executor(executor);
+    }
+    if let Some(approvals) = &composed_approvals {
+        events = events.with_approval_link(approvals.link_bridge.clone());
     }
     if let Some(supervisor) = &inventories.provider_supervisor {
         let notice_supervisor = supervisor.clone();
@@ -152,6 +161,13 @@ pub(super) async fn start_message_services(
             key_custody,
             &router_root,
         );
+        if let Some(approvals) = composed_approvals {
+            supervisor.attach_approval_custody(
+                approvals.acp_attachment,
+                approvals.session_binding_port,
+                approvals.owner_values,
+            );
+        }
         supervisor
             .start_central_registration_reconciliation(system.status())
             .await;
