@@ -255,16 +255,21 @@ pub(super) async fn seed_provider_provenance(
     row_id: SqlValue,
 ) -> ConformanceResult<()> {
     let at = text(stored_time(time(-3600)?));
+    // Every fixture write expects one row. When approvals share their holder,
+    // confirm the existing binding with a guarded update to the same values.
     host.write(
         "INSERT INTO directory_workspaces (workspace_id, name, state, created_at, updated_at)
          VALUES (?1, 'Person approval fixture workspace', 'active', ?2, ?2)
-         ON CONFLICT (workspace_id) DO NOTHING",
+         ON CONFLICT (workspace_id) DO UPDATE SET name=excluded.name
+         WHERE directory_workspaces.name=excluded.name AND directory_workspaces.state=excluded.state",
         vec![text(APPROVAL_FIXTURE_WORKSPACE), at.clone()],
     )
     .await?;
     host.write(
         "INSERT INTO actor_identities (actor_id, actor_kind, created_at, updated_at)
-         VALUES (?1, 'session', ?2, ?2) ON CONFLICT (actor_id) DO NOTHING",
+         VALUES (?1, 'session', ?2, ?2)
+         ON CONFLICT (actor_id) DO UPDATE SET actor_kind=excluded.actor_kind
+         WHERE actor_identities.actor_kind=excluded.actor_kind",
         vec![text(HOLDER), at.clone()],
     )
     .await?;
@@ -274,7 +279,11 @@ pub(super) async fn seed_provider_provenance(
              secret_hash, secret_binding_state, session_state, registered_at, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?1, ?4, 'codex', 'ordinary', 'operator',
              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 'unconfirmed', 'active', ?5, ?5, ?5)
-         ON CONFLICT (central_session_id) DO NOTHING",
+         ON CONFLICT (central_session_id) DO UPDATE SET workspace_id=excluded.workspace_id
+         WHERE actor_machine_sessions.machine_id=excluded.machine_id
+           AND actor_machine_sessions.enrollment_id=excluded.enrollment_id
+           AND actor_machine_sessions.agent_session_id=excluded.agent_session_id
+           AND actor_machine_sessions.workspace_id=excluded.workspace_id",
         vec![
             text(HOLDER),
             text(MACHINE),
