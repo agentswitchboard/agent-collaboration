@@ -275,13 +275,14 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
             for _ in 0..YIELDS_PER_ROUND {
                 tokio::task::yield_now().await;
             }
+            let mark_ts = Timestamp::from_timestamp(mark, 0).unwrap();
             if mark >= chosen.timestamp()
                 && delivered(&stack).await
                 && probed
                     .lock()
                     .unwrap()
                     .iter()
-                    .any(|(_, session_id)| session_id == NEIGHBOUR)
+                    .any(|(at, session_id)| *at == mark_ts && session_id == NEIGHBOUR)
             {
                 let scan = stack
                     .mac_inbox()
@@ -289,11 +290,10 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
                     .scan_board_notice_handoffs()
                     .await
                     .unwrap();
-                if scan
-                    .healthy
-                    .iter()
-                    .any(|row| row.target.session_id.as_str() == NEIGHBOUR)
-                {
+                if scan.healthy.iter().any(|row| {
+                    row.target.session_id.as_str() == NEIGHBOUR
+                        && row.handoff == BoardNoticeHandoff::Waiting
+                }) {
                     settled_delivery_mark = Some(mark);
                     break;
                 }

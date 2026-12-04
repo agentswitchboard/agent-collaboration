@@ -1,19 +1,17 @@
 //! Real OS `SIGKILL` crash-consistency proofs for durable Mac board-notice handover
 //! (`notices/DEL-01`, V1 Case 3 / R1):
 //!
-//! - Cut A1 (pre-claim uncommitted SQLite write `SIGKILL`): an owning writer process holds an
-//!   uncommitted `BEGIN IMMEDIATE` update on `inbox_messages.delivery_state_json` and is killed
-//!   with real OS `SIGKILL` (`signal == Some(9)`). A strictly read-only `sqlite3 -readonly`
-//!   reopen BEFORE any store open/migration/recovery verifies the exact `"pending"` (`Waiting`)
-//!   pre-image.
-//! - Cut A2 (pre-claim `HandoverRunner` `SIGKILL`): killing the custody process inside `ready()`
-//!   before `commit_board_notice_handoffs` preserves the exact `"pending"` (`Waiting`) pre-image
-//!   on strictly read-only reopen, and a restarted custody unit hands the notice cleanly once.
+//! - Cut A (pre-claim `ready()` `SIGKILL`): killing the custody process inside `ready()` before
+//!   claiming preserves the exact `Waiting` pre-image on strictly read-only (`PRAGMA query_only = ON`)
+//!   reopen BEFORE any store open/migration/recovery, and restarted custody hands the notice cleanly
+//!   once. (The production mid-claim-transaction pre-commit `SIGKILL` cut using
+//!   `InboxStore::hold_next_board_claim_commit` lives in `switchboard-central-link-test`, which owns
+//!   the `test-support` commit-pause feature per `BD1`.)
 //! - Cut B (post-claim / mid-external-write `SIGKILL`): killing the custody process after durable
 //!   `BoardNoticeHandoff::Writing { attempt }` commits and inside `offer()` preserves the exact
-//!   `Writing { attempt }` claim image on strictly read-only reopen BEFORE recovery, and startup
-//!   recovery settles it to `BoardNoticeHandoff::NotKnown`; two active canary passes then prove
-//!   subsequent marks run and suppress any second external write for the recovered notice.
+//!   canonical `Writing { attempt }` JSON image on strictly read-only reopen BEFORE recovery, and
+//!   startup recovery settles it to `BoardNoticeHandoff::NotKnown`; two active canary passes then
+//!   prove subsequent marks run and suppress any second external write for the recovered notice.
 #![expect(
     clippy::expect_used,
     clippy::panic,
@@ -34,7 +32,7 @@ use switchboard_message_custody::{
     },
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt as _, BufReader, Lines},
+    io::{AsyncBufReadExt, BufReader, Lines},
     process::{Child, ChildStdout, Command},
 };
 use workspace_ids::SessionRef;
@@ -58,6 +56,7 @@ const POST_CLAIM_WRITING_PREFIX: &str = "BOARD_NOTICE_SIGKILL_POST_CLAIM_WRITING
 const ALPHA_BOARD: &str = "019f0000-0000-7000-8000-0000000000c1";
 const BRAVO_CANARY_1: &str = "019f0000-0000-7000-8000-0000000000c2";
 const BRAVO_CANARY_2: &str = "019f0000-0000-7000-8000-0000000000c3";
+const EXPECTED_WAITING_JSON: &str = r#"{"decision":{"kind":"accepted"},"receipt":{"kind":"pending"},"handoff":{"kind":"pending"},"family":"system"}"#;
 
 /// Port used inside the re-exec'd child process to pause at the exact pre-claim (`ready`) or
 /// post-claim (`offer`) cut point until the parent delivers OS `SIGKILL`.
@@ -163,75 +162,6 @@ fn read_delivery_state_json_strictly_readonly(database: &Path, message_id: &str)
 }
 
 #[tokio::test]
-async fn sigkill_mid_uncommitted_claim_transaction_preserves_waiting_pre_image_on_readonly_reopen()
-{
-    // Arrange: seed a Waiting board notice in machine_local.sqlite.
-    let root = tempfile::tempdir().unwrap();
-    let database = root.path().join("machine_local.sqlite");
-    let clock = before_first_mark();
-    keep(
-        &database,
-        &clock,
-        vec![board_offer(ALPHA_BOARD, "alpha", &clock)],
-    )
-    .await;
-
-    // Capture exact byte-for-byte pre-image before launching the writer.
-    let expected_pre_image = read_delivery_state_json_strictly_readonly(&database, ALPHA_BOARD);
-    assert_eq!(
-        expected_pre_image,
-        r#"{"decision":{"kind":"accepted"},"receipt":{"kind":"pending"},"handoff":{"kind":"pending"},"family":"system"}"#
-    );
-
-    // Act: launch an owning SQLite writer holding an uncommitted BEGIN IMMEDIATE claim mutation
-    // (after the dependent UPDATE, before COMMIT). `.bail on` + `changes()` proves the UPDATE
-    // succeeded and modified exactly 1 row before the barrier emits.
-    let mut writer = Command::new("sqlite3")
-        .arg("-batch")
-        .arg("-noheader")
-        .arg(&database)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut stdin = writer.stdin.take().unwrap();
-    let mut lines = BufReader::new(writer.stdout.take().unwrap()).lines();
-    let uncommitted_sql = format!(
-        ".bail on\n\
-         BEGIN IMMEDIATE;\n\
-         UPDATE inbox_messages SET delivery_state_json = \
-         '{{\"family\":\"system\",\"decision\":\"accepted\",\"handoff\":{{\"kind\":\"boardNotice\",\"state\":{{\"kind\":\"writing\",\"attempt\":\"019f0000-0000-7000-8000-000000000099\"}}}}}}' \
-         WHERE message_id = '{ALPHA_BOARD}';\n\
-         SELECT 'PRE_CLAIM_TX_WRITTEN:' || changes();\n"
-    );
-    stdin.write_all(uncommitted_sql.as_bytes()).await.unwrap();
-    stdin.flush().await.unwrap();
-    let updated_rows = wait_for_marker(&mut lines, "PRE_CLAIM_TX_WRITTEN:").await;
-    assert_eq!(
-        updated_rows, "1",
-        "uncommitted claim UPDATE must modify exactly 1 inbox row before SIGKILL"
-    );
-
-    writer.start_kill().unwrap();
-    let status = writer.wait().await.unwrap();
-    assert_eq!(
-        status.signal(),
-        Some(9),
-        "owning SQLite writer must terminate via OS SIGKILL, got {status}"
-    );
-
-    // Assert (strictly read-only reopen before any store open/migration/recovery): uncommitted
-    // claim write rolled back byte-for-byte to the captured Waiting pre-image.
-    let raw_state = read_delivery_state_json_strictly_readonly(&database, ALPHA_BOARD);
-    assert_eq!(
-        raw_state, expected_pre_image,
-        "strictly read-only reopen must match exact captured pre-image"
-    );
-}
-
-#[tokio::test]
 async fn sigkill_before_claim_commit_preserves_waiting_pre_image_on_first_reopen() {
     if let (Some(database), Some(mode)) = (
         std::env::var_os(CHILD_DB_ENV),
@@ -252,12 +182,8 @@ async fn sigkill_before_claim_commit_preserves_waiting_pre_image_on_first_reopen
         vec![board_offer(ALPHA_BOARD, "alpha", &clock)],
     )
     .await;
-
     let expected_pre_image = read_delivery_state_json_strictly_readonly(&database, ALPHA_BOARD);
-    assert_eq!(
-        expected_pre_image,
-        r#"{"decision":{"kind":"accepted"},"receipt":{"kind":"pending"},"handoff":{"kind":"pending"},"family":"system"}"#
-    );
+    assert_eq!(expected_pre_image, EXPECTED_WAITING_JSON);
 
     // Act: launch real child custody process, wait until it enters the pass right before
     // committing the durable claim, and kill it with real OS SIGKILL.

@@ -167,6 +167,10 @@ impl InboxStore {
         for delivery in deliveries {
             update_delivery(&mut transaction, &delivery, now.timestamp_millis()).await?;
         }
+        #[cfg(all(feature = "test-support", debug_assertions))]
+        if let Some(pause) = self.held_board_claim_commit.take() {
+            pause.wait_for_release().await;
+        }
         transaction.commit().await?;
         Ok(HandoffCommit::Committed)
     }
