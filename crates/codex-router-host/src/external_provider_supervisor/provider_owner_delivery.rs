@@ -487,7 +487,14 @@ impl ExternalProviderSupervisor {
                     },
                 );
                 owner
-                    .start_delivery_with_evidence(input, content, command, writer, cold_restore)
+                    .start_delivery_with_evidence(
+                        input,
+                        content,
+                        command,
+                        writer,
+                        cold_restore,
+                        warm_fence,
+                    )
                     .await
             };
             match receipt {

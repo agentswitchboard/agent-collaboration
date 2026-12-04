@@ -214,15 +214,12 @@ impl SessionWarmCell {
         (attempt_id, fence)
     }
 
-    fn matches_notice(&self, local_session_id: &str, scope: &WarmChangeScope) -> bool {
+    fn matches_notice(&self, scope: &WarmChangeScope) -> bool {
         match &self.scope {
             Some(known) => known.matches_scope(scope),
-            None => match scope {
-                WarmChangeScope::Session(id) => local_session_id == id,
-                WarmChangeScope::Org(_)
-                | WarmChangeScope::Workspace(_)
-                | WarmChangeScope::Machine(_) => true,
-            },
+            // Scope has not yet been confirmed by Central: invalidate conservatively so a
+            // session-scoped disable during the first turn cannot be bypassed by compiled fallback.
+            None => true,
         }
     }
 
@@ -330,7 +327,7 @@ impl ProviderCacheWarmRuntime {
             .collect();
         for (session_id, cell_ref) in entries {
             let mut cell = lock(&cell_ref);
-            if !cell.matches_notice(&session_id, &notice.scope) {
+            if !cell.matches_notice(&notice.scope) {
                 continue;
             }
             // Disarm any armed timer immediately so a stale pre-mutation deadline cannot fire.
@@ -801,8 +798,7 @@ impl WarmInner {
         let submitted = tokio::select! {
             biased;
             () = self.shutdown.cancelled() => return,
-            () = fence.cancelled() => Err(WarmPromptRefused),
-            submitted = self.submitter.submit_warm_prompt(target, run, input_id, fence.clone()) => submitted,
+            submitted = self.submitter.submit_warm_prompt(target, run, input_id, fence) => submitted,
         };
         if let Some(cell_ref) = lock(&self.sessions).get(session_id).map(Arc::clone) {
             let mut cell = lock(&cell_ref);

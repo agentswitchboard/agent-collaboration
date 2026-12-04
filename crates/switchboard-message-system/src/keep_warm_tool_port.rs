@@ -196,6 +196,14 @@ impl KeepWarmCoordinationPort for KeepWarmCoordinator {
             };
             let operation = resolve_operation(request, enrollment);
             let deadline = self.clock.monotonic_now().after(KEEP_WARM_COMMAND_BUDGET);
+            // RAII drop guard: if the caller's future is dropped mid-await (for example
+            // when an MCP client disconnects after the write was dispatched to Central),
+            // Drop still invalidates affected local warm cells so stale policy cannot persist.
+            let mut drop_guard = WriteInvalidationGuard {
+                hook: self.on_policy_changed.as_ref(),
+                notice: change_notice,
+                armed: is_write,
+            };
             let outcome = self
                 .link
                 .call_on::<KeepWarmCommandRpc>(
@@ -209,24 +217,32 @@ impl KeepWarmCoordinationPort for KeepWarmCoordinator {
                     deadline,
                 )
                 .await;
+            let not_reached = matches!(
+                outcome,
+                CentralWorkOutcome::NotReached(_)
+                    | CentralWorkOutcome::RefusedByLink(_)
+                    | CentralWorkOutcome::RefusedByCentral(_)
+            );
             match keep_warm_reply(outcome, is_write) {
                 Ok(KeepWarmResult::Answered { answer }) => {
                     if let KeepWarmAnswer::Effective { ref effective } = answer
                         && effective.subject.organization_id != enrollment.organization_id
                     {
+                        drop_guard.disarm();
                         return Err(KeepWarmToolRefusal::UnexpectedReply {});
                     }
                     if matches!(
                         answer,
                         KeepWarmAnswer::Set { .. } | KeepWarmAnswer::Cleared { cleared: true }
-                    ) && let (Some(hook), Some(notice)) =
-                        (&self.on_policy_changed, change_notice)
-                    {
-                        hook(&notice);
+                    ) {
+                        drop_guard.fire_now();
+                    } else {
+                        drop_guard.disarm();
                     }
                     Ok(answer)
                 }
                 Ok(KeepWarmResult::Refused { code, message }) => {
+                    drop_guard.disarm();
                     Err(KeepWarmToolRefusal::CentralRefused { code, message })
                 }
                 Err(
@@ -234,15 +250,44 @@ impl KeepWarmCoordinationPort for KeepWarmCoordinator {
                         operation_may_have_committed: true,
                     },
                 ) => {
-                    // Fail closed locally when a mutation may have committed on Central.
-                    if let (Some(hook), Some(notice)) = (&self.on_policy_changed, change_notice) {
-                        hook(&notice);
+                    drop_guard.fire_now();
+                    Err(refusal)
+                }
+                Err(refusal) => {
+                    if not_reached {
+                        drop_guard.disarm();
                     }
                     Err(refusal)
                 }
-                Err(refusal) => Err(refusal),
             }
         })
+    }
+}
+
+struct WriteInvalidationGuard<'a> {
+    hook: Option<&'a KeepWarmChangeHook>,
+    notice: Option<KeepWarmChangeNotice>,
+    armed: bool,
+}
+
+impl WriteInvalidationGuard<'_> {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    fn fire_now(&mut self) {
+        if self.armed {
+            self.armed = false;
+            if let (Some(hook), Some(notice)) = (self.hook, self.notice.as_ref()) {
+                hook(notice);
+            }
+        }
+    }
+}
+
+impl Drop for WriteInvalidationGuard<'_> {
+    fn drop(&mut self) {
+        self.fire_now();
     }
 }
 

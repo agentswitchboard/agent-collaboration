@@ -174,6 +174,39 @@ async fn acknowledged_disable_suppresses_warming_even_if_central_disconnects_bef
 }
 
 #[tokio::test]
+async fn session_disable_during_first_turn_before_scope_cached_suppresses_compiled_fallback() {
+    // Session starts its first real turn with NO prior Central lookup (scope is None).
+    // A session-scoped disable carrying a Central session ID (different from local ID)
+    // arrives during the first turn, and Central disconnects before the turn ends.
+    let resolver = ScriptedPolicyResolver::new(None);
+    let mut harness = managed_harness(
+        WarmHarness::Claude,
+        Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+        resolver,
+    );
+    let input = InputId::new("real-first").expect("id");
+    harness.start_turn("local-claude-1", "turn-1", &input);
+
+    harness.warm.notify_policy_changed(&WarmChangeNotice {
+        scope: WarmChangeScope::Session("019f0000-0000-7000-8000-00000000f001".to_owned()),
+        harness: WarmHarness::Claude,
+    });
+
+    harness.end_turn("local-claude-1", "turn-1");
+    harness.settle().await;
+
+    for _ in 0..12 {
+        harness.advance(Duration::from_secs(5 * 60)).await;
+    }
+    assert!(
+        harness.next_sent().is_none(),
+        "session-scoped disable before first lookup must suppress compiled 55m fallback"
+    );
+    assert_eq!(harness.attempts(), 0);
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
 async fn session_and_machine_scoped_notices_leave_unrelated_same_harness_sessions_untouched() {
     let resolver = ScriptedPolicyResolver::new(Some(Some(cadence(4, 2))));
     resolver.register_scope("session-a", scope("central-a", "mac-1"));
@@ -302,6 +335,7 @@ async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() 
     struct GatedSubmitter {
         call_num: AtomicUsize,
         first_entered: Notify,
+        first_finished: AtomicBool,
         first_release: StdMutex<Option<oneshot::Receiver<()>>>,
         second_fence: StdMutex<Option<CancellationToken>>,
         second_entered: Notify,
@@ -324,6 +358,7 @@ async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() 
                     if let Some(rx) = rx {
                         let _ = rx.await;
                     }
+                    self.first_finished.store(true, Ordering::SeqCst);
                     Err(WarmPromptRefused)
                 } else {
                     *lock(&self.second_fence) = Some(fence);
@@ -343,6 +378,7 @@ async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() 
     let submitter = Arc::new(GatedSubmitter {
         call_num: AtomicUsize::new(0),
         first_entered: Notify::new(),
+        first_finished: AtomicBool::new(false),
         first_release: StdMutex::new(Some(rx1)),
         second_fence: StdMutex::new(None),
         second_entered: Notify::new(),
@@ -399,11 +435,18 @@ async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() 
     });
     submitter.second_entered.notified().await;
 
+    // Attempt #1 must STILL be in flight while attempt #2 has already entered Warming!
+    assert!(
+        !submitter.first_finished.load(Ordering::SeqCst),
+        "attempt #1 must settle AFTER attempt #2 enters Warming so the attempt_id guard is exercised"
+    );
+
     // Now release stale attempt #1: it must NOT clear attempt #2's active submission or fence!
     let _ = tx1.send(());
     for _ in 0..16 {
         tokio::task::yield_now().await;
     }
+    assert!(submitter.first_finished.load(Ordering::SeqCst));
     {
         let cell_ref = lock(&warm.inner.sessions)
             .get("session-a")
@@ -527,9 +570,18 @@ async fn cancelled_timer_drops_out_before_consuming_a_lookup_permit() {
             input_id: InputId::new("in-2").expect("id"),
         },
     );
-    for _ in 0..8 {
+    for _ in 0..16 {
         tokio::task::yield_now().await;
     }
+    // WHILE BOTH PERMITS ARE STILL HELD, the cancelled timer task must have already exited
+    // its permit-acquisition select! (If the cancel branch were removed from acquire(), the
+    // task would remain blocked here until permits were dropped.)
+    assert!(
+        lock(&warm.inner.tasks)
+            .iter()
+            .all(tokio::task::JoinHandle::is_finished),
+        "cancelled timer task must finish immediately while both permits are still held"
+    );
     drop((permit1, permit2));
     for _ in 0..16 {
         tokio::task::yield_now().await;
@@ -538,7 +590,7 @@ async fn cancelled_timer_drops_out_before_consuming_a_lookup_permit() {
     assert_eq!(
         lock(&resolver.calls).len(),
         calls_before,
-        "cancelled timer must exit before calling resolver once permits free"
+        "cancelled timer must exit before calling resolver"
     );
     warm.shutdown().await;
 }

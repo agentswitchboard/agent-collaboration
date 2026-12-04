@@ -14,7 +14,8 @@ use collaboration_runtime::provider_cache_warm::{
 };
 use provider_session_machines::cache_warm_policy::PolicyWarmCadence;
 use switchboard_coordination_ports::{
-    keep_warm_tools::KeepWarmPolicyWire, wake_tools::SessionId as LocalSessionId,
+    keep_warm_tools::{HarnessKind, KeepWarmPolicyWire},
+    wake_tools::SessionId as LocalSessionId,
 };
 use switchboard_message_system::keep_warm_tool_port::KeepWarmRuntimePolicyClient;
 use switchboard_session_store::{ProviderOperationStore, ProviderRegistrationRead};
@@ -55,8 +56,13 @@ impl WarmPolicyResolver for CentralKeepWarmPolicyResolver {
     fn resolve_policy<'a>(
         &'a self,
         target: SessionRef,
-        _harness: WarmHarness,
+        harness: WarmHarness,
     ) -> WarmPolicyResolveFuture<'a> {
+        let expected_harness = match harness {
+            WarmHarness::Claude => HarnessKind::Claude,
+            WarmHarness::Codex => HarnessKind::Codex,
+            WarmHarness::Cursor => HarnessKind::Cursor,
+        };
         Box::pin(async move {
             let link = self.client.registered_link()?;
             let store_arc = self.store.upgrade()?;
@@ -78,23 +84,30 @@ impl WarmPolicyResolver for CentralKeepWarmPolicyResolver {
             {
                 return None;
             }
-            self.client
+            let effective = self
+                .client
                 .resolve_for_session_on(
                     &link,
                     registered.binding.central_session_id,
                     CENTRAL_KEEP_WARM_RESOLVE_BUDGET,
                 )
                 .await
-                .ok()
-                .map(|effective| ResolvedSessionWarmPolicy {
-                    cadence: cadence_from_wire(effective.policy),
-                    scope: Some(WarmSessionScope {
-                        organization_id: effective.subject.organization_id.as_str().to_owned(),
-                        workspace_id: effective.subject.workspace_id.as_str().to_owned(),
-                        machine_id: effective.subject.machine_id.as_str().to_owned(),
-                        central_session_id: effective.subject.session_id.as_str().to_owned(),
-                    }),
-                })
+                .ok()?;
+            if effective.subject.harness != expected_harness
+                || effective.subject.workspace_id.as_str()
+                    != registered.attachment.workspace_id.as_str()
+            {
+                return None;
+            }
+            Some(ResolvedSessionWarmPolicy {
+                cadence: cadence_from_wire(effective.policy),
+                scope: Some(WarmSessionScope {
+                    organization_id: effective.subject.organization_id.as_str().to_owned(),
+                    workspace_id: effective.subject.workspace_id.as_str().to_owned(),
+                    machine_id: effective.subject.machine_id.as_str().to_owned(),
+                    central_session_id: effective.subject.session_id.as_str().to_owned(),
+                }),
+            })
         })
     }
 }

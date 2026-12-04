@@ -299,18 +299,21 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     )
     .unwrap();
     let warm_weak = Arc::downgrade(&warm);
-    let proof_provider = Arc::new(FixedProofProvider {
+    let proof_provider: Arc<dyn LocalSessionProofProvider> = Arc::new(FixedProofProvider {
         organization_id: enrollment.organization_id.clone(),
         central_session_id: central_session_id.clone(),
         secret,
     });
-    let coordinator =
-        KeepWarmCoordinator::new(mac.system.central_calls(), proof_provider, clock.clone())
-            .with_change_hook(Arc::new(move |notice| {
-                if let Some(warm) = warm_weak.upgrade() {
-                    warm.notify_policy_changed(notice);
-                }
-            }));
+    let coordinator = KeepWarmCoordinator::new(
+        mac.system.central_calls(),
+        Arc::clone(&proof_provider),
+        clock.clone(),
+    )
+    .with_change_hook(Arc::new(move |notice| {
+        if let Some(warm) = warm_weak.upgrade() {
+            warm.notify_policy_changed(notice);
+        }
+    }));
     let runtime_client =
         KeepWarmRuntimePolicyClient::new(mac.system.central_calls(), clock.clone());
     let real_resolver = Arc::new(CentralKeepWarmPolicyResolver::new(
@@ -340,7 +343,15 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         None
     );
 
-    // 2. Registered Claude session resolves compiled 55m/8h default from Central (plus scope).
+    // 2. Registered Claude session resolves compiled 55m/8h default from Central (plus scope),
+    //    and rejects a mismatched harness query (Cursor != Claude).
+    assert_eq!(
+        real_resolver
+            .resolve_policy(target.clone(), WarmHarness::Cursor)
+            .await,
+        None,
+        "resolver must reject a reply whose harness conflicts with the observer's harness"
+    );
     let resolved_default = real_resolver
         .resolve_policy(target.clone(), WarmHarness::Claude)
         .await
@@ -448,7 +459,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
             &caller,
             KeepWarmRequest::Set {
                 scope: KeepWarmScopeInput::Session {
-                    id: central_session_id,
+                    id: central_session_id.clone(),
                 },
                 harness: HarnessKind::Claude,
                 policy: KeepWarmPolicyWire::Disabled {},
@@ -469,6 +480,43 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     assert_eq!(resolved_rx.recv().await.unwrap(), Some(None));
     assert!(rx.try_recv().is_err());
     assert_eq!(submitter.attempts.load(Ordering::SeqCst), 1);
+
+    // 5b. Dropping an in-flight write future (simulating MCP client disconnect mid-write)
+    //     still fires the local invalidation hook via WriteInvalidationGuard::drop!
+    {
+        let drop_hits = Arc::new(AtomicUsize::new(0));
+        let drop_hits_hook = Arc::clone(&drop_hits);
+        let dropping_coordinator = KeepWarmCoordinator::new(
+            mac.system.central_calls(),
+            Arc::clone(&proof_provider),
+            clock.clone(),
+        )
+        .with_change_hook(Arc::new(move |_| {
+            drop_hits_hook.fetch_add(1, Ordering::SeqCst);
+        }));
+        let mut fut = dropping_coordinator.run(
+            &caller,
+            KeepWarmRequest::Set {
+                scope: KeepWarmScopeInput::Session {
+                    id: central_session_id,
+                },
+                harness: HarnessKind::Claude,
+                policy: KeepWarmPolicyWire::Disabled {},
+            },
+        );
+        // Poll once to advance past proof lookup into the Central call, then drop immediately!
+        let _ = futures_util::future::poll_fn(|cx| {
+            let _ = fut.as_mut().poll(cx);
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(fut);
+        assert_eq!(
+            drop_hits.load(Ordering::SeqCst),
+            1,
+            "dropping an in-flight keep-warm write future must still fire local invalidation"
+        );
+    }
 
     // 6. Shutdown and verify ZERO reference-cycle retention on `store`!
     warm.shutdown().await;
