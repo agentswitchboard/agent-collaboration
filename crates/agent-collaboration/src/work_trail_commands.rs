@@ -3,7 +3,8 @@ use std::ffi::OsString;
 
 use clap::{Args, Parser, Subcommand};
 use collaboration_client::switchboard_workspace_ports::work_trail_write_tools::{
-    DeliverableId, RequestId, TrailText, WorkLogCategory, WorkLogEntryId, WorkTrailAddArguments,
+    DeliverableId, OwnerDecisionDraft, ProposeOwnerDecisionArguments, RequestId, TrailText,
+    WorkLogCategory, WorkLogEntryId, WorkTrailAddArguments,
 };
 use collaboration_client::switchboard_workspace_ports::workspace_list_tools::{
     TrailTag, WorkTrailShowArguments,
@@ -27,6 +28,10 @@ pub(crate) const WORK_TRAIL_COMMANDS: &[LinkCommand] = &[
         verb: "add",
         removed_inputs: WorkTrailAddArguments::REMOVED_INPUTS,
     },
+    LinkCommand {
+        verb: "propose-owner-decision",
+        removed_inputs: ProposeOwnerDecisionArguments::REMOVED_INPUTS,
+    },
 ];
 
 #[derive(Parser)]
@@ -48,16 +53,24 @@ enum WorkTrailCommand {
     Show(ShowArguments),
     /// Add one entry to a project's work log; it applies at once and is never edited.
     Add(AddArguments),
+    /// Give a signed-in person one immutable owner-decision proposal to review.
+    ProposeOwnerDecision(OwnerDecisionArguments),
 }
 
 #[derive(Args)]
 struct AddArguments {
-    #[arg(long)]
-    workspace_id: WorkspaceId,
-    project_id: ProjectId,
+    #[command(flatten)]
+    entry: OwnerDecisionArguments,
     /// decision-agent (a decision you made), log, or decision-owner (a signed-in person only).
     #[arg(long, value_parser = parse_category)]
     category: WorkLogCategory,
+}
+
+#[derive(Args)]
+struct OwnerDecisionArguments {
+    #[arg(long)]
+    workspace_id: WorkspaceId,
+    project_id: ProjectId,
     #[arg(long, value_parser = parse_trail_text)]
     body: TrailText,
     /// A tag for the entry; repeat for more.
@@ -69,7 +82,7 @@ struct AddArguments {
     /// A deliverable of the same project this entry is about.
     #[arg(long)]
     deliverable_id: Option<DeliverableId>,
-    /// Your own write ID, for a safe resend within 24 hours.
+    /// Reuse your own write ID to retry the same content.
     #[arg(long)]
     request_id: Option<RequestId>,
 }
@@ -113,16 +126,32 @@ pub(crate) fn run_work_trail_command(arguments: Vec<OsString>) -> i32 {
             args.options,
             |caller_session_id| WorkTrailAddArguments {
                 caller_session_id,
-                workspace_id: add.workspace_id,
-                project_id: add.project_id,
-                body: add.body,
+                workspace_id: add.entry.workspace_id,
+                project_id: add.entry.project_id,
+                body: add.entry.body,
                 category: add.category,
-                tags: add.tags,
-                supersedes: add.supersedes,
-                deliverable_id: add.deliverable_id,
-                request_id: add.request_id,
+                tags: add.entry.tags,
+                supersedes: add.entry.supersedes,
+                deliverable_id: add.entry.deliverable_id,
+                request_id: add.entry.request_id,
             },
             |client, input| async move { client.work_trail_add(input).await },
+        ),
+        WorkTrailCommand::ProposeOwnerDecision(entry) => run_link_call(
+            args.options,
+            |caller_session_id| ProposeOwnerDecisionArguments {
+                caller_session_id,
+                workspace_id: entry.workspace_id,
+                request_id: entry.request_id,
+                draft: OwnerDecisionDraft {
+                    project_id: entry.project_id,
+                    body: entry.body,
+                    tags: entry.tags,
+                    supersedes: entry.supersedes,
+                    deliverable_id: entry.deliverable_id,
+                },
+            },
+            |client, input| async move { client.work_trail_propose_owner_decision(input).await },
         ),
     }
 }

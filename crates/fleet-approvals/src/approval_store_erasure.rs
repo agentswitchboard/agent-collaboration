@@ -73,6 +73,7 @@ struct EraseApproval {
     scope: ApprovalHolderScope,
     request_id: ApprovalRequestId,
     ending: StopReceiptEnding,
+    has_machine_provenance: bool,
     cutoff: CentralTime,
 }
 
@@ -94,6 +95,7 @@ impl EraseApproval {
             scope: record.scope,
             request_id: saved.key.request_id,
             ending: standing(&closed.ending.into_ending()),
+            has_machine_provenance: saved.raise.requesting_session().is_some(),
             cutoff,
         }))
     }
@@ -242,6 +244,16 @@ where
         );
         self.execute_guarded_write(guarded(request, RowExpectation::Exactly(1)))
             .await?;
+        if command.has_machine_provenance {
+            let provenance = checked_engine_statement!(
+                query_file,
+                [],
+                "src/queries/delete_machine_approval_provenance.sql",
+                row_id = row.to_owned(),
+            );
+            self.execute_guarded_write(guarded(provenance, RowExpectation::Exactly(1)))
+                .await?;
+        }
         self.remove_approval_due(approval_due_key(&command.row_id), at)
             .await
     }

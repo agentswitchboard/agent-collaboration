@@ -13,7 +13,7 @@ pub(super) async fn run_outstanding(
     run: &RouterRunId,
 ) -> Result<[i64; 2]> {
     let observed = fixture.read(Statement {
-        sql: "SELECT count(CASE WHEN record_state='waiting' THEN 1 END), count(CASE WHEN delivery_state='owed' THEN 1 END) FROM approval_requests WHERE router_run_id=?",
+        sql: "SELECT count(CASE WHEN record_state='waiting' THEN 1 END), count(CASE WHEN delivery_state='owed' THEN 1 END) FROM approval_lifecycle_requests WHERE router_run_id=?",
         args: vec![text(run.as_str())],
     }).await?;
     match observed.rows.as_slice() {
@@ -32,7 +32,7 @@ pub(super) async fn retirement_requests(
     run: &RouterRunId,
 ) -> Result<Vec<Vec<SqlValue>>> {
     Ok(fixture.read(Statement {
-        sql: "SELECT request_id, record_state, delivery_state, ending_json, compact_ending_json, ended_at FROM approval_requests WHERE router_run_id=? ORDER BY request_id",
+        sql: "SELECT request_id, record_state, delivery_state, ending_json, compact_ending_json, ended_at FROM approval_lifecycle_requests WHERE router_run_id=? ORDER BY request_id",
         args: vec![text(run.as_str())],
     }).await?.rows)
 }
@@ -42,7 +42,7 @@ pub(super) async fn retirement_destinations(
     run: &RouterRunId,
 ) -> Result<Vec<Vec<SqlValue>>> {
     Ok(fixture.read(Statement {
-        sql: "SELECT r.request_id, d.* FROM approval_request_destinations d JOIN approval_requests r ON r.approval_row_id=d.approval_row_id WHERE r.router_run_id=? ORDER BY d.approval_destination_id",
+        sql: "SELECT r.request_id, d.* FROM approval_request_destinations d JOIN approval_lifecycle_requests r ON r.approval_row_id=d.approval_row_id WHERE r.router_run_id=? ORDER BY d.approval_destination_id",
         args: vec![text(run.as_str())],
     }).await?.rows)
 }

@@ -156,7 +156,7 @@ impl ApprovalFixture {
         let mut observed = Vec::new();
         for _ in 0..128 {
             observed = self.rows(
-                "SELECT record_state,delivery_state FROM approval_requests WHERE request_id = ?1",
+                "SELECT record_state,delivery_state FROM approval_lifecycle_requests WHERE request_id = ?1",
                 vec![SqlValue::Text(request.request_id().to_string())],
             ).await;
             if observed == received {

@@ -1,23 +1,17 @@
 use std::{
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicI64, AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicI64, AtomicU64, Ordering},
 };
 
-use central_engine_model::{
-    AlarmInputs, DueBatchPolicy, DueListKind, DueRow, EngineTime, IdSource, due_list_query,
-};
+use central_engine_model::IdSource;
 use central_storage::{ReadOutcome, SafeInteger, SqlValue, Statement, StoreFailure};
 use fleet_approvals::{
     ApprovalActor, ApprovalApplyFailure, ApprovalApplyingStore, ApprovalCommitOwner,
-    ApprovalCommitProof, ApprovalCommitScope, ApprovalEnrollment, ApprovalEnrollmentScope,
-    ApprovalEnrollmentStanding, ApprovalHolderAdmission, ApprovalHolderScope, ApprovalRouting,
-    ApprovalSession, ApprovalSessionFacts, ApprovalStoreTransaction, PendingApprovalEffects,
-    PendingApprovalReply, complete_approval_commit,
+    ApprovalCommitProof, ApprovalCommitScope, ApprovalEnrollmentScope, ApprovalEnrollmentStanding,
+    ApprovalHolderAdmission, ApprovalHolderScope, ApprovalSession, ApprovalStoreTransaction,
+    PendingApprovalEffects, PendingApprovalReply, complete_approval_commit,
 };
-use fleet_identity_protocol::{EnrollmentId, OrganizationId};
+use fleet_identity_protocol::OrganizationId;
 use fleet_lent_transaction::{CentralTransaction, OrganizationTransaction};
 use fleet_runtime_ports::{Clock, SyncTime, workspace_decode_error::corrupt};
 use sqlx::{
@@ -30,7 +24,13 @@ use workspace_ids::ActorIdentityId;
 #[path = "native_approval_store_commit.rs"]
 mod native_approval_store_commit;
 use native_approval_store_commit::NativeApprovalCommit;
+#[path = "native_approval_due_evidence.rs"]
+mod due_evidence;
+#[path = "native_approval_session_facts.rs"]
+mod session_facts;
 pub use native_approval_store_commit::{FixtureCommittedApply, FixtureHolderOffer};
+pub(super) use session_facts::FIXTURE_WORKSPACE;
+pub use session_facts::StoredSessionFacts;
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(1);
 
@@ -226,99 +226,6 @@ impl ApprovalStoreTransaction for NativeApprovalTransaction {
     }
 }
 
-pub struct StoredSessionFacts;
-
-#[derive(sqlx::FromRow)]
-struct StoredSessionRoute {
-    parent_machine: Option<String>,
-    parent_enrollment: Option<String>,
-    parent_session: Option<String>,
-}
-
-impl ApprovalSessionFacts<NativeApprovalTransaction> for StoredSessionFacts {
-    async fn session_initial_route(
-        &self,
-        transaction: &mut NativeApprovalTransaction,
-        requester: &ApprovalSession,
-    ) -> Result<Option<ApprovalRouting>, StoreFailure> {
-        transaction
-            .evidence
-            .session_route_reads
-            .push(requester.clone());
-        let row = sqlx::query_as::<_, StoredSessionRoute>(
-            "SELECT parent_machine, parent_enrollment, parent_session FROM fixture_sessions
-             WHERE organization_id=?1 AND machine_id=?2 AND enrollment_id=?3 AND session_id=?4",
-        )
-        .bind(transaction.organization_id().as_str().to_owned())
-        .bind(requester.enrollment.machine_id.as_str())
-        .bind(requester.enrollment.enrollment_id.as_str())
-        .bind(requester.session_id.as_str())
-        .fetch_optional(&mut *transaction.transaction)
-        .await
-        .map_err(sql_failure)?;
-        row.map(|route| {
-            match (
-                route.parent_machine,
-                route.parent_enrollment,
-                route.parent_session,
-            ) {
-                (None, None, None) => Ok(ApprovalRouting::Owner),
-                (Some(machine), Some(enrollment), Some(session)) => Ok(ApprovalRouting::Delegate {
-                    admitted_parent: ApprovalSession {
-                        enrollment: ApprovalEnrollment {
-                            machine_id: machine
-                                .parse()
-                                .map_err(|_| corrupt("fixture_sessions.parent_machine"))?,
-                            enrollment_id: EnrollmentId::try_from(enrollment)
-                                .map_err(|_| corrupt("fixture_sessions.parent_enrollment"))?,
-                        },
-                        session_id: session
-                            .parse()
-                            .map_err(|_| corrupt("fixture_sessions.parent_session"))?,
-                    },
-                }),
-                _ => Err(corrupt("fixture_sessions.parent_route")),
-            }
-        })
-        .transpose()
-    }
-
-    async fn next_approval_parent(
-        &self,
-        transaction: &mut NativeApprovalTransaction,
-        session: &ApprovalSession,
-    ) -> Result<Option<ApprovalSession>, StoreFailure> {
-        match self.session_initial_route(transaction, session).await? {
-            Some(ApprovalRouting::Owner) => Ok(None),
-            Some(ApprovalRouting::Delegate { admitted_parent }) => Ok(Some(admitted_parent)),
-            None => Err(corrupt("fixture_sessions.parent_route")),
-        }
-    }
-
-    async fn session_is_live(
-        &self,
-        transaction: &mut NativeApprovalTransaction,
-        session: &ApprovalSession,
-    ) -> Result<bool, StoreFailure> {
-        transaction
-            .evidence
-            .session_liveness_reads
-            .push(session.clone());
-        sqlx::query_scalar::<_, i64>(
-            "SELECT EXISTS(SELECT 1 FROM fixture_sessions
-             WHERE organization_id=?1 AND machine_id=?2 AND enrollment_id=?3 AND session_id=?4 AND live=1)",
-        )
-        .bind(transaction.organization_id().as_str().to_owned())
-        .bind(session.enrollment.machine_id.as_str())
-        .bind(session.enrollment.enrollment_id.as_str())
-        .bind(session.session_id.as_str())
-        .fetch_one(&mut *transaction.transaction)
-        .await
-        .map(|live| live == 1)
-        .map_err(sql_failure)
-    }
-}
-
 pub struct NativeApprovalStoreFixture {
     workspace: PathBuf,
     pub clock: StoreClock,
@@ -347,6 +254,15 @@ impl NativeApprovalStoreFixture {
             .execute(&pool)
             .await
             .unwrap();
+        sqlx::query(
+            "INSERT INTO directory_workspaces (workspace_id, name, state, created_at, updated_at)
+             VALUES (?1, 'Approval fixture workspace', 'active', ?2, ?2)",
+        )
+        .bind(FIXTURE_WORKSPACE)
+        .bind("1970-01-01T00:00:00.000Z")
+        .execute(&pool)
+        .await
+        .unwrap();
         pool.close().await;
         fixture
     }
@@ -553,163 +469,6 @@ impl NativeApprovalStoreFixture {
         .bind(standing)
         .execute(&pool).await.unwrap();
         pool.close().await;
-    }
-
-    pub async fn store_session(
-        &self,
-        organization: &OrganizationId,
-        session: &ApprovalSession,
-        parent: Option<&ApprovalSession>,
-        live: bool,
-    ) {
-        let pool = self.reopen_pool().await;
-        sqlx::query(
-            "INSERT INTO fixture_sessions VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
-             ON CONFLICT (organization_id,machine_id,enrollment_id,session_id)
-             DO UPDATE SET live=excluded.live, parent_machine=excluded.parent_machine,
-                 parent_enrollment=excluded.parent_enrollment, parent_session=excluded.parent_session",
-        )
-        .bind(organization.as_str())
-        .bind(session.enrollment.machine_id.as_str())
-        .bind(session.enrollment.enrollment_id.as_str())
-        .bind(session.session_id.as_str())
-        .bind(live)
-        .bind(parent.map(|value| value.enrollment.machine_id.as_str()))
-        .bind(parent.map(|value| value.enrollment.enrollment_id.as_str()))
-        .bind(parent.map(|value| value.session_id.as_str()))
-        .execute(&pool).await.unwrap();
-        pool.close().await;
-    }
-
-    pub async fn due_rows(&self, cutoff: EngineTime, cap: usize) -> Vec<DueRow> {
-        let pool = self.reopen_pool().await;
-        let mut transaction = NativeApprovalTransaction {
-            organization_id: fixture_organization(),
-            sampled: self.clock.now(),
-            transaction: pool.begin().await.unwrap(),
-            fail_after_write: None,
-            read_fault: None,
-            evidence: ApprovalTransactionEvidence::default(),
-        };
-        let bounds = due_list_query(DueListKind::ApprovalExpiries, cutoff, cap).unwrap();
-        let result = fleet_engine::read_timed_due_rows(&mut transaction, bounds)
-            .await
-            .unwrap();
-        transaction.transaction.rollback().await.unwrap();
-        pool.close().await;
-        result
-    }
-
-    pub async fn read_alarm_times(&self) -> central_storage::EngineAlarmTimes {
-        self.alter_fixture(include_str!("../fixtures/approval_alarm_provisioned.sql"))
-            .await;
-        let pool = self.reopen_pool().await;
-        let mut transaction = NativeApprovalTransaction {
-            organization_id: fixture_organization(),
-            transaction: pool.begin().await.unwrap(),
-            sampled: self.clock.now(),
-            fail_after_write: None,
-            read_fault: None,
-            evidence: ApprovalTransactionEvidence::default(),
-        };
-        let times = fleet_engine::read_alarm_inputs(&mut transaction)
-            .await
-            .unwrap();
-        transaction.transaction.rollback().await.unwrap();
-        pool.close().await;
-        times
-    }
-
-    pub async fn compare_due_table(
-        &self,
-        now: EngineTime,
-        cutoff: EngineTime,
-    ) -> Vec<fleet_engine::DueTableDifference> {
-        let pool = self.reopen_pool().await;
-        let mut transaction = NativeApprovalTransaction {
-            organization_id: fixture_organization(),
-            sampled: self.clock.now(),
-            transaction: pool.begin().await.unwrap(),
-            fail_after_write: None,
-            read_fault: None,
-            evidence: ApprovalTransactionEvidence::default(),
-        };
-        let inputs = AlarmInputs {
-            now,
-            last_batch_start: None,
-            leftovers_beyond_cap: false,
-            earliest_on_grid_due: None,
-            earliest_legacy_due: None,
-        };
-        let policy = DueBatchPolicy::DEFAULT;
-        let differences = fleet_engine::compare_due_table(
-            &mut transaction,
-            cutoff,
-            policy.per_kind_cap,
-            inputs,
-            &policy,
-        )
-        .await
-        .unwrap();
-        transaction.transaction.rollback().await.unwrap();
-        pool.close().await;
-        differences
-    }
-
-    pub async fn seed_due_population(&self, waiting: i64) {
-        let pool = self.reopen_pool().await;
-        let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        sqlx::query(include_str!("../fixtures/approval_noise_requests.sql"))
-            .bind(waiting)
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        sqlx::query(include_str!("../fixtures/approval_noise_due_entries.sql"))
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        transaction.commit().await.unwrap();
-        pool.close().await;
-    }
-
-    pub async fn due_rows_with_progress(&self, cutoff: EngineTime) -> (Vec<DueRow>, u64) {
-        let pool = self.reopen_pool().await;
-        let mut transaction = NativeApprovalTransaction {
-            organization_id: fixture_organization(),
-            sampled: self.clock.now(),
-            transaction: pool.begin().await.unwrap(),
-            fail_after_write: None,
-            read_fault: None,
-            evidence: ApprovalTransactionEvidence::default(),
-        };
-        let bounds = due_list_query(DueListKind::ApprovalExpiries, cutoff, 1).unwrap();
-        let warmed = fleet_engine::read_timed_due_rows(&mut transaction, bounds)
-            .await
-            .unwrap();
-        let steps = Arc::new(AtomicU64::new(0));
-        let observed = Arc::clone(&steps);
-        transaction
-            .transaction
-            .lock_handle()
-            .await
-            .unwrap()
-            .set_progress_handler(1, move || {
-                observed.fetch_add(1, Ordering::Relaxed);
-                true
-            });
-        let result = fleet_engine::read_timed_due_rows(&mut transaction, bounds)
-            .await
-            .unwrap();
-        assert_eq!(result, warmed);
-        transaction
-            .transaction
-            .lock_handle()
-            .await
-            .unwrap()
-            .remove_progress_handler();
-        transaction.transaction.rollback().await.unwrap();
-        pool.close().await;
-        (result, steps.load(Ordering::Relaxed))
     }
 
     pub async fn inspect_rows(&self, query: &'static str) -> Vec<String> {

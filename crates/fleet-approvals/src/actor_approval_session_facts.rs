@@ -7,6 +7,7 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
 };
+use workspace_ids::WorkspaceId;
 
 use fleet_actor_identity::{
     ApprovalChainFailure, ApprovalChainSession, ScopedSession, SessionLookupScope, SessionService,
@@ -87,6 +88,16 @@ where
         let caller = session_caller(session);
         SessionService::in_transaction(transaction)
             .session_is_live(&caller, &session.session_id)
+            .await
+    }
+
+    async fn live_session_workspace(
+        &self,
+        transaction: &mut Transaction,
+        session: &ApprovalSession,
+    ) -> Result<Option<WorkspaceId>, StoreFailure> {
+        SessionService::in_transaction(transaction)
+            .live_session_workspace(&session_caller(session), &session.session_id)
             .await
     }
 }

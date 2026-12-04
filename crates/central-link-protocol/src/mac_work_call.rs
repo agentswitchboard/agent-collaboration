@@ -204,6 +204,7 @@ impl MacReplyExpectation {
             | CentralCall::ListPersonApprovals(_)
             | CentralCall::ReadPersonApproval(_)
             | CentralCall::DecidePersonApproval(_)
+            | CentralCall::RecordOwnerDecision(_)
             | CentralCall::RevokeOrganizationMachineEnrollment(_)
             | CentralCall::ListOrganizationMachines(_)
             | CentralCall::SetMachineWorkspaceAllowance(_)

@@ -223,7 +223,7 @@ async fn apply_mark(fixture: &impl ApprovalLinkFixture, mark: i64) -> Result<()>
 async fn require_end(fixture: &impl ApprovalLinkFixture, request: &Raise) -> Result<()> {
     let rows = fixture
         .read(Statement {
-            sql: "SELECT record_state FROM approval_requests WHERE request_id=?",
+            sql: "SELECT record_state FROM approval_lifecycle_requests WHERE request_id=?",
             args: vec![SqlValue::Text(request.request_id().to_string())],
         })
         .await?

@@ -245,7 +245,7 @@ async fn missing_healthy_and_malformed_hidden_targets_are_indistinguishable() {
         }
         if phase == 2 {
             fixture
-                .alter_fixture("UPDATE approval_requests SET record_state='future_state'")
+                .alter_fixture("UPDATE approval_lifecycle_requests SET record_state='future_state'")
                 .await;
         }
         let (seen, evidence) = fixture

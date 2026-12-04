@@ -3,6 +3,7 @@
 use approval_request_protocol::{ApprovalDecideReply, ApprovalListReply, ApprovalReadReply};
 use central_link_protocol::{
     CentralCall, CentralCallReply, CentralLinkRpc, CorrelationId, TypedCallResult,
+    owner_decision_rpc::{OwnerDecisionReply, OwnerDecisionRequest, RecordOwnerDecisionRpc},
     person_link_rpc::{
         CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult,
         CreateOrganizationWorkspaceRpc, DecidePersonApproval, DecidePersonApprovalRpc,
@@ -36,6 +37,7 @@ pub(crate) enum PersonCall {
     SetMachineWorkspaceAllowance(SetMachineWorkspaceAllowance),
     WorkspaceCollaboration(WorkspaceCollaborationOperation),
     SwitchboardBot(SwitchboardBotOperation),
+    OwnerDecision(OwnerDecisionRequest),
 }
 
 #[derive(Debug)]
@@ -49,6 +51,7 @@ pub(crate) enum PersonReply {
     MachineAllowance(SetMachineWorkspaceAllowanceResult),
     WorkspaceCollaboration(Box<WorkspaceCollaborationResult>),
     SwitchboardBot(Box<SwitchboardBotResult>),
+    OwnerDecision(OwnerDecisionReply),
 }
 
 impl PersonCall {
@@ -75,6 +78,7 @@ impl PersonCall {
                 WorkspaceCollaborationRpc::request(Envelope { target, body })
             }
             Self::SwitchboardBot(body) => SwitchboardBotRpc::request(Envelope { target, body }),
+            Self::OwnerDecision(body) => RecordOwnerDecisionRpc::request(Envelope { target, body }),
         }
     }
 
@@ -118,6 +122,30 @@ impl PersonCall {
             }
             Self::SwitchboardBot(_) => take_organization_reply::<SwitchboardBotRpc>(target, reply)
                 .map(PersonReply::SwitchboardBot),
+            Self::OwnerDecision(request) => {
+                let answer = take_organization_reply::<RecordOwnerDecisionRpc>(target, reply)?;
+                match &answer {
+                    OwnerDecisionReply::Pending { proposal }
+                        if proposal.entry_id != *request.entry_id() =>
+                    {
+                        return Err(PersonLinkError::Protocol);
+                    }
+                    OwnerDecisionReply::Pending { .. }
+                        if matches!(request, OwnerDecisionRequest::Record { .. }) =>
+                    {
+                        return Err(PersonLinkError::Protocol);
+                    }
+                    OwnerDecisionReply::Recorded { entry_id } if entry_id != request.entry_id() => {
+                        return Err(PersonLinkError::Protocol);
+                    }
+                    OwnerDecisionReply::Pending { .. }
+                    | OwnerDecisionReply::Recorded { .. }
+                    | OwnerDecisionReply::NotFound {}
+                    | OwnerDecisionReply::Conflict {}
+                    | OwnerDecisionReply::Refused { .. } => {}
+                }
+                Ok(PersonReply::OwnerDecision(answer))
+            }
         }
     }
 }

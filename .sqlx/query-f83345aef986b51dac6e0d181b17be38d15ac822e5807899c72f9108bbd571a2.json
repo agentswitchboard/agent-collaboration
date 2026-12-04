@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO approval_lifecycle_requests (\n    approval_row_id, organization_id, machine_id, enrollment_id, router_run_id,\n    request_id, contents_digest, record_state, request_kind, holder_session_id,\n    offer_json, invocation_digest, waiting_status, first_saved_at, deadline_ms, created_at, updated_at\n) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'waiting', ?8, ?9, ?10, ?11, 'pending', ?12, ?13, ?12, ?12)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "f83345aef986b51dac6e0d181b17be38d15ac822e5807899c72f9108bbd571a2"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT compact_ending_json FROM approval_lifecycle_requests WHERE approval_row_id = ?1\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "compact_ending_json",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_lifecycle_requests",
+            "name": "compact_ending_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "e3c985fc461d21c45f78917c96b0315600c4e388684c695019ffb91eeaac6539"
+}

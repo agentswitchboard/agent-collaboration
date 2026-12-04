@@ -118,7 +118,7 @@ pub async fn enrollment_and_approval_rollback(fixture: &impl ApprovalLinkFixture
     );
     let serialized = fixture
         .read(Statement {
-            sql: "SELECT ending_json FROM approval_requests WHERE request_id=?",
+            sql: "SELECT ending_json FROM approval_lifecycle_requests WHERE request_id=?",
             args: vec![text(setup.approval.request_id().as_str())],
         })
         .await?;

@@ -135,7 +135,7 @@ pub async fn check(host: &impl PersonApprovalHarness, case: Case) -> Conformance
             require(view.to_string().contains("\"kind\":\"timedOut\""), &view)?;
             assert_count(
                 host,
-                "SELECT COUNT(*) FROM approval_requests WHERE record_state='ended'",
+                "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE record_state='ended'",
                 1,
             )
             .await?;
@@ -216,7 +216,7 @@ pub async fn check(host: &impl PersonApprovalHarness, case: Case) -> Conformance
                 Some("savedDecision")
             );
             host.write(
-                "UPDATE approval_requests SET ending_json='expired and corrupt' WHERE request_id=?",
+                "UPDATE approval_lifecycle_requests SET ending_json='expired and corrupt' WHERE request_id=?",
                 vec![text(&request)],
             )
             .await?;
@@ -252,14 +252,19 @@ pub async fn check(host: &impl PersonApprovalHarness, case: Case) -> Conformance
                 .await?;
             assert_eq!(collision, never);
             expect(collision, json!({"kind":"notVisible"}))?;
-            host.write("DELETE FROM runtime_request_log WHERE approval_row_id=(SELECT approval_row_id FROM approval_requests WHERE request_id=?)", vec![text(&request)]).await?;
+            host.write("DELETE FROM runtime_request_log WHERE approval_row_id=(SELECT approval_row_id FROM approval_lifecycle_requests WHERE request_id=?)", vec![text(&request)]).await?;
             host.write(
                 "DELETE FROM approval_request_destinations WHERE request_id=?",
                 vec![text(&request)],
             )
             .await?;
             host.write(
-                "DELETE FROM approval_requests WHERE request_id=?",
+                "DELETE FROM approval_requests WHERE approval_row_id=(SELECT approval_row_id FROM approval_lifecycle_requests WHERE request_id=?)",
+                vec![text(&request)],
+            )
+            .await?;
+            host.write(
+                "DELETE FROM approval_lifecycle_requests WHERE request_id=?",
                 vec![text(&request)],
             )
             .await?;
@@ -298,7 +303,7 @@ pub async fn check(host: &impl PersonApprovalHarness, case: Case) -> Conformance
             )?;
             assert_count(
                 host,
-                "SELECT COUNT(*) FROM approval_requests WHERE decided_operation_id IS NOT NULL",
+                "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE decided_operation_id IS NOT NULL",
                 0,
             )
             .await?;
@@ -320,7 +325,9 @@ pub async fn check(host: &impl PersonApprovalHarness, case: Case) -> Conformance
                     .await?,
                 json!({"kind":"tooLate"}),
             )?;
-            let ended = host.read("SELECT ended_at FROM approval_requests").await?;
+            let ended = host
+                .read("SELECT ended_at FROM approval_lifecycle_requests")
+                .await?;
             require(
                 ended == vec![vec![text(stored_at)]],
                 &json!({"expected":"ending at the retained approval floor"}),
@@ -364,7 +371,7 @@ pub async fn check(host: &impl PersonApprovalHarness, case: Case) -> Conformance
             require(invalid == replay, &invalid_value)?;
             assert_count(
                 host,
-                "SELECT COUNT(*) FROM approval_requests WHERE record_state='waiting'",
+                "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE record_state='waiting'",
                 1,
             )
             .await?;
@@ -409,7 +416,7 @@ async fn check_replay(
             assert_lost_reply(first)?;
             assert_count(
                 host,
-                "SELECT COUNT(*) FROM approval_requests WHERE record_state='ended'",
+                "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE record_state='ended'",
                 1,
             )
             .await?;

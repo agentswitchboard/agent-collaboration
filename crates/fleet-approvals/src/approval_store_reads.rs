@@ -9,33 +9,15 @@ use fleet_engine::{checked_engine_statement, checked_subject_projection};
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use fleet_signin::approval_person_commands::ApprovalListFilter;
-use workspace_ids::{ApprovalRequestId, RouterRunId};
+use workspace_ids::ApprovalRequestId;
 
 use crate::{
     ApprovalSession, ApprovalState, MAX_OUTSTANDING_PER_RUN,
     approval_retention::{cutoff_at, expired_ending_bound},
-    approval_store_scope::{
-        ApprovalDestinationRowId, ApprovalEnrollmentScope, ApprovalHolderScope,
-        ApprovalRequestRowId,
-    },
+    approval_store_scope::{ApprovalDestinationRowId, ApprovalHolderScope, ApprovalRequestRowId},
     approval_store_transaction::ApprovalStoreTransaction,
     approval_stored_tags::parse_stored_time,
 };
-
-checked_subject_projection!(StoredRunRow {
-    router_run_id: String,
-    organization_id: String,
-    machine_id: String,
-    enrollment_id: String,
-    registration_order: i64,
-    registered_at: String,
-    retired_at: Option<String>,
-    enrollment_cleanup_ms: Option<i64>,
-    enrollment_cleanup_due_ms: Option<i64>,
-    marker_cleanup_due_ms: Option<i64>,
-    created_at: String,
-    updated_at: String,
-});
 
 checked_subject_projection!(StoredApprovalRow {
     approval_row_id: String,
@@ -63,6 +45,10 @@ checked_subject_projection!(StoredApprovalRow {
     delivery_state: Option<String>,
     created_at: String,
     updated_at: String,
+    provenance_origin_kind: Option<String>,
+    provenance_machine_id: Option<String>,
+    provenance_workspace_id: Option<String>,
+    holder_workspace_id: Option<String>,
 });
 
 checked_subject_projection!(StoredDestinationRow {
@@ -84,8 +70,6 @@ checked_subject_projection!(StoredDestinationRow {
 checked_subject_projection!(OutstandingApprovalCount { outstanding: i64 });
 
 #[cfg(test)]
-type CheckedRunRow = StoredRunRow<CheckedStorage>;
-#[cfg(test)]
 type CheckedApprovalRow = StoredApprovalRow<CheckedStorage>;
 #[cfg(test)]
 type CheckedDestinationRow = StoredDestinationRow<CheckedStorage>;
@@ -99,14 +83,11 @@ use crate::approval_lookup::{
     ApprovalLookup, ApprovalVisibility, BeforeApprovalCutoff, PastApprovalCutoff,
     observe_owed_cutoff,
 };
-use row_decoders::{decode_request_row, decode_run_row};
+use row_decoders::decode_request_row;
 
-pub(crate) struct ApprovalRunRecord {
-    pub scope: ApprovalHolderScope,
-    pub registration_order: i64,
-    pub retired_at: Option<EngineTime>,
-    pub enrollment_cleanup_at: Option<EngineTime>,
-}
+#[path = "approval_store_run_reads.rs"]
+mod run_reads;
+pub(crate) use run_reads::{ApprovalRunRecord, read_approval_run, read_last_approval_run};
 
 pub(crate) struct ApprovalReadRecord {
     pub row_id: ApprovalRequestRowId,
@@ -126,44 +107,6 @@ pub(crate) enum ScopedHolderRequest {
     OtherHolder,
     Retained(Box<ApprovalReadRecord>),
     PastCutoff(PastApprovalCutoff),
-}
-
-pub(crate) async fn read_approval_run(
-    transaction: &mut impl ApprovalStoreTransaction,
-    run: &RouterRunId,
-) -> Result<Option<ApprovalRunRecord>, StoreFailure> {
-    let statement = checked_engine_statement!(
-        query_file_as,
-        [CheckedRunRow],
-        "src/queries/read_approval_run.sql",
-        run_id = run.as_str().to_owned(),
-    );
-    read_run_record(transaction, statement).await
-}
-
-pub(crate) async fn read_last_approval_run(
-    transaction: &mut impl ApprovalStoreTransaction,
-    scope: &ApprovalEnrollmentScope,
-) -> Result<Option<ApprovalRunRecord>, StoreFailure> {
-    let statement = checked_engine_statement!(
-        query_file_as,
-        [CheckedRunRow],
-        "src/queries/read_last_approval_run.sql",
-        organization_id = scope.organization_id.as_str().to_owned(),
-        machine_id = scope.enrollment.machine_id.as_str().to_owned(),
-        enrollment_id = scope.enrollment.enrollment_id.as_str().to_owned(),
-    );
-    read_run_record(transaction, statement).await
-}
-
-async fn read_run_record(
-    transaction: &mut impl ApprovalStoreTransaction,
-    statement: Statement,
-) -> Result<Option<ApprovalRunRecord>, StoreFailure> {
-    let outcome = transaction.read_approval_statement(statement).await?;
-    only_row(&outcome)?
-        .map(|row| decode_run_row(StoredRunRow::read_named(&outcome, row)?))
-        .transpose()
 }
 
 fn approval_request_statement(

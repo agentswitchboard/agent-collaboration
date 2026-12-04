@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { z } from "zod";
+import { verifyRunReplacement } from "./workerd-approval-run-replacement.ts";
 import {
   ApprovalWorkerdHost,
   appliedSchema,
@@ -43,9 +44,9 @@ test("Workerd approvals reopen with exact receipts, real parent routing and one 
       central,
       database,
       command: { kind: "raise", holder, request },
-      writes: 3,
+      writes: 4,
     });
-    assert.equal(first.rowsChanged, 3);
+    assert.equal(first.rowsChanged, 4);
     const firstReceipt = typedResult(first);
     assert.equal(z.object({ kind: z.string() }).parse(firstReceipt).kind, "receipt");
     await central.reopen();
@@ -135,7 +136,7 @@ test("Workerd approvals time out only selected rows and seek the deadline index 
         atMs,
         command: { kind: "raise", holder, request: raiseRequest(ordinal, "Page") },
       });
-      assert.equal(reply.writes, 3);
+      assert.equal(reply.writes, 4);
     }
 
     const dueBefore = dueSchema.parse(
@@ -228,7 +229,7 @@ test("Workerd touches approval after its deadline and before its projected alarm
       atMs: raisedAt,
       command: { kind: "raise", holder, request: raiseRequest(1, "Off mark") },
     });
-    assert.ok(added.writes >= 3);
+    assert.ok(added.writes >= 4);
     const listDue = async (cutoffMs: number) =>
       dueSchema.parse(
         await central.dispatchJson(commandPath(database), {
@@ -281,7 +282,7 @@ test("Workerd approvals bound retirement and refuse unknown stored kinds, states
         database,
         command: { kind: "raise", holder, request: raiseRequest(ordinal, "Outstanding") },
       });
-      assert.equal(added.writes, 3);
+      assert.equal(added.writes, 4);
     }
     const limitRefusal = await invokeApprovalWitness({
       central,
@@ -369,7 +370,7 @@ test("Workerd approvals reject an unknown report, mismatched request kind and fo
         database,
         command: { kind: "raise", holder, request },
       });
-      assert.equal(raised.writes, 3);
+      assert.equal(raised.writes, 4);
       await central.reopen();
       if (field !== "requestKindMismatch") {
         const decided = await invokeApprovalWitness({
@@ -425,7 +426,7 @@ test("Workerd approval endings and a run replacement roll back after every guard
             command: { kind: "raise", holder, request },
           })
         ).writes,
-        3,
+        4,
       );
     }
 
@@ -574,64 +575,4 @@ async function verifyDeadlineSeek(central: ApprovalWorkerdHost): Promise<void> {
     readings.push(results.rowsRead);
   }
   assert.deepEqual(readings, [[1], [1]]);
-}
-
-async function verifyRunReplacement(
-  central: ApprovalWorkerdHost,
-  database: string,
-  priorStop: ReturnType<typeof stopRequest>,
-): Promise<void> {
-  const replacement = { ...holder, runId: uuid(5503) };
-  await assertRollbackAtEachWrite({
-    central,
-    database,
-    writes: 6,
-    command: { kind: "register", holder: replacement },
-  });
-  const retired = await invokeApprovalWitness({
-    central,
-    database,
-    command: { kind: "stop", holder, request: priorStop },
-  });
-  assert.deepEqual(typedResult(retired), {
-    kind: "authorityRefused",
-    refusal: { kind: "runRetired" },
-  });
-  assert.equal(retired.writes, 0);
-
-  const last = {
-    ...raiseRequest(5, "Enrollment", unrelatedSession.sessionId),
-    holder: { routerRun: replacement.runId, sessionId: unrelatedSession.sessionId },
-  } satisfies ReturnType<typeof raiseRequest>;
-  assert.equal(
-    (
-      await invokeApprovalWitness({
-        central,
-        database,
-        command: { kind: "raise", holder: replacement, request: last },
-      })
-    ).writes,
-    3,
-  );
-  committedResult(
-    await invokeApprovalWitness({
-      central,
-      database,
-      command: { kind: "storeEnrollment", holder: replacement, live: false },
-    }),
-  );
-  await assertRollbackAtEachWrite({
-    central,
-    database,
-    writes: 7,
-    command: { kind: "endEnrollment", holder: replacement },
-  });
-  const due = dueSchema.parse(
-    await central.dispatchJson(commandPath(database), {
-      atMs: hourMs,
-      command: { kind: "dueRows", cutoffMs: hourMs, limit: 10 },
-    }),
-  );
-  assert.equal(due.rows.length, 1);
-  assert.equal(due.rows[0]?.subject, `ended-enrollment:${replacement.runId}`);
 }

@@ -278,7 +278,7 @@ async fn read_approval_states(link: &SimulatedLink, request_id: &str) -> Vec<Sql
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT record_state,delivery_state FROM approval_requests WHERE request_id=?",
+            sql: "SELECT record_state,delivery_state FROM approval_lifecycle_requests WHERE request_id=?",
             args: vec![SqlValue::Text(request_id.to_owned())],
         })
         .await

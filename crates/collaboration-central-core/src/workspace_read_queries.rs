@@ -151,6 +151,7 @@ pub(crate) fn read_statement(
                     .to_string(),
             ),
         ),
+        Op::ProposeOwnerDecision { .. } => return Err(corrupt("owner decision draft route")),
         Op::MarkRead { .. } => (
             include_str!("workspace_sql/read_marks.sql"),
             SqlValue::Null,

@@ -80,7 +80,7 @@ async fn check_sparse_page(
         json!({"kind":"page","items":[summary(1)],"next":null}),
     )?;
     let ended = host
-        .read("SELECT request_id FROM approval_requests WHERE record_state='ended' ORDER BY request_id")
+        .read("SELECT request_id FROM approval_lifecycle_requests WHERE record_state='ended' ORDER BY request_id")
         .await?;
     require(
         ended == vec![vec![SqlValue::Text(id(2))], vec![SqlValue::Text(id(101))]],
@@ -155,7 +155,7 @@ async fn check_applying_deadline(
     expect(reply, json!({"kind":"tooLate"}))?;
     assert_count(
         host,
-        "SELECT COUNT(*) FROM approval_requests WHERE record_state='ended' AND decided_operation_id IS NULL AND delivery_state='owed'",
+        "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE record_state='ended' AND decided_operation_id IS NULL AND delivery_state='owed'",
         1,
     )
     .await?;
@@ -189,7 +189,7 @@ async fn check_signed_in_decisions(
     }
     assert_count(
         host,
-        "SELECT COUNT(*) FROM approval_requests WHERE record_state = 'ended'",
+        "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE record_state = 'ended'",
         6,
     )
     .await?;
@@ -225,7 +225,7 @@ async fn check_stored_milliseconds(
         .await?;
     expect(first, saved(&answer))?;
     let stored = host
-        .read("SELECT first_saved_at, deadline_ms, ended_at FROM approval_requests")
+        .read("SELECT first_saved_at, deadline_ms, ended_at FROM approval_lifecycle_requests")
         .await?;
     require(
         stored

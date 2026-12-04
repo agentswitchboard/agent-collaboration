@@ -60,6 +60,18 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     if request.operation.is_write() && request.request_id.is_none() {
         return refuse_invalid(runtime, caller, "requestId").await;
     }
+    if let m::WorkspaceOperation::ProposeOwnerDecision { draft } = &request.operation {
+        let Some(workspace) = request.workspace_id.as_ref() else {
+            return refuse_invalid(runtime, caller, "workspaceId").await;
+        };
+        let request_id = request
+            .request_id
+            .as_ref()
+            .ok_or_else(|| corrupt("request_id"))?;
+        return runtime
+            .propose_owner_decision(caller, workspace, request_id, draft)
+            .await;
+    }
     if let m::WorkspaceOperation::List {
         query: m::ListQuery::MessageStatus { message_id },
         ..
@@ -133,6 +145,15 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
             .request_id
             .as_ref()
             .ok_or_else(|| corrupt("request_id"))?;
+        if runtime
+            .owner_decision_for_workspace_request(workspace, request_id)
+            .await?
+            .is_some()
+        {
+            return Ok(reply(m::WorkspaceResult::Refused(
+                m::RefusalReason::RequestIdReused,
+            )));
+        }
         let logged = runtime
             .execution
             .read_workspace(

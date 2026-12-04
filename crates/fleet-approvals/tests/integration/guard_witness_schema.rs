@@ -18,9 +18,9 @@ use super::{
 const TAG_OPERATION: &str = include_str!("../../src/queries/tag_approval_operation_result.sql");
 
 const DUPLICATE_REQUEST: &str = "
-CREATE TEMP TABLE copied AS SELECT * FROM approval_requests;
+CREATE TEMP TABLE copied AS SELECT * FROM approval_lifecycle_requests;
 UPDATE copied SET approval_row_id = '019b3000-0000-7000-8000-000000000001';
-INSERT INTO approval_requests SELECT * FROM copied;";
+INSERT INTO approval_lifecycle_requests SELECT * FROM copied;";
 
 const DUPLICATE_POSITION: &str = "
 CREATE TEMP TABLE copied AS SELECT * FROM approval_request_destinations;
@@ -183,7 +183,7 @@ async fn an_operation_already_tagged_with_its_request_is_not_tagged_again() {
     );
     assert!(matches!(
         fixture
-            .inspect_rows("SELECT record_state FROM approval_requests")
+            .inspect_rows("SELECT record_state FROM approval_lifecycle_requests")
             .await
             .as_slice(),
         [state] if state == "ended"

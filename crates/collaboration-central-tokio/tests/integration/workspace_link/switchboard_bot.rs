@@ -8,11 +8,13 @@ use central_link_protocol::{
     CentralCall, CentralCallReply, CorrelationId, DataFrame, FrameDirection, LinkCallRefusal,
     LinkFrame, TypedCallResult, decode_text, encode_text,
     person_link_rpc::{
-        BotHarnessSubmission, CollaborationPageLimit, CreateOrganizationWorkspace,
-        CreateOrganizationWorkspaceResult, SwitchboardBotAnswer, SwitchboardBotOperation,
-        SwitchboardBotResult, WorkspaceCreateDescription, WorkspaceCreateName,
+        ApprovalOriginKind, BotApprovalState, BotHarnessSubmission, CollaborationPageLimit,
+        CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult, SwitchboardBotAnswer,
+        SwitchboardBotOperation, SwitchboardBotResult, WorkspaceCreateDescription,
+        WorkspaceCreateName,
     },
 };
+use central_storage::{SqlValue, Statement};
 use collaboration_central_conformance::{
     ConformanceResult as Result,
     fixture_link_reader::read_fixture_frame,
@@ -219,9 +221,6 @@ async fn machine_link_refuses_switchboard_bot_as_not_permitted_and_person_link_e
         ) {
             return Err(format!("expected NotPermitted without 2FA, got {write_refused:?}").into());
         }
-        no_2fa_socket
-            .close(reqwest_websocket::CloseCode::Normal, None)
-            .await?;
 
         // Fresh 2FA person creates workspace and registers bot end-to-end.
         let mut full_person = signed::Person::owner(signed::ORGANIZATION, signed::NOW_SECONDS)?;
@@ -302,12 +301,91 @@ async fn machine_link_refuses_switchboard_bot_as_not_permitted_and_person_link_e
         let SwitchboardBotResult::Done { answer: SwitchboardBotAnswer::InternalSessionStarted { session, .. } } = *started.body else {
             return Err(format!("expected InternalSessionStarted, got {:?}", started.body).into());
         };
+
+        let store = runtime.runtime().statement_host();
+        let read_runtime_approvals = || store.read(Statement {
+            sql: "SELECT approval.approval_row_id, approval.workspace_id, approval.origin_kind, approval.machine_id, details.bot_id, details.bot_session_id, details.summary, details.state
+                  FROM approval_requests AS approval
+                  LEFT JOIN switchboard_bot_approval_requests AS details ON details.approval_request_id = approval.approval_row_id
+                  ORDER BY approval.approval_row_id",
+            args: vec![],
+        });
+        let summary = "Approve bot deployment";
+        let request_id: workspace_ids::RequestId = "019f0000-0000-7000-8000-00000000f228".parse()?;
+        let raise_approval = SwitchboardBotOperation::RaiseBotApproval {
+            request_id: request_id.clone(),
+            bot_id: bot.bot_id().clone(),
+            bot_session_id: Some(session.bot_session_id().clone()),
+            summary: summary.to_owned().try_into()?,
+        };
+
+        let refused = send_person_call(
+            &mut no_2fa_socket,
+            "019f0000-0000-7000-8000-00000000f226",
+            CentralCall::SwitchboardBot(Envelope {
+                target: org.clone(),
+                body: raise_approval.clone(),
+            }),
+        ).await?;
+        if refused != (TypedCallResult::Refused { reason: LinkCallRefusal::NotPermitted }) {
+            return Err(format!("expected NotPermitted for a bot raise without 2FA, got {refused:?}").into());
+        }
+        if !read_runtime_approvals().await?.rows.is_empty() {
+            return Err("the refused bot raise wrote runtime approval provenance".into());
+        }
+        no_2fa_socket
+            .close(reqwest_websocket::CloseCode::Normal, None)
+            .await?;
+
+        let approval_reply = send_person_call(
+            &mut full_socket,
+            "019f0000-0000-7000-8000-00000000f227",
+            CentralCall::SwitchboardBot(Envelope {
+                target: org.clone(),
+                body: raise_approval,
+            }),
+        ).await?;
+        let TypedCallResult::Answered {
+            reply: CentralCallReply::SwitchboardBot(raised),
+        } = approval_reply else {
+            return Err(format!("expected RaiseBotApproval reply, got {approval_reply:?}").into());
+        };
+        let SwitchboardBotResult::Done {
+            answer: SwitchboardBotAnswer::ApprovalRaised { request_id: echoed_request_id, approval },
+        } = *raised.body else {
+            return Err(format!("expected ApprovalRaised, got {:?}", raised.body).into());
+        };
+        if echoed_request_id != request_id
+            || approval.origin_kind() != ApprovalOriginKind::SwitchboardBot
+            || approval.workspace_id() != &workspace.workspace_id
+            || approval.machine_id().is_some()
+            || approval.bot_id() != bot.bot_id()
+            || approval.bot_session_id() != Some(session.bot_session_id())
+            || approval.summary().as_str() != summary
+            || approval.state() != BotApprovalState::Waiting
+        {
+            return Err(format!("unexpected bot approval provenance: {approval:?}").into());
+        }
+
+        let rows = read_runtime_approvals().await?.rows;
+        let expected = vec![vec![
+            SqlValue::Text(approval.approval_request_id().to_string()),
+            SqlValue::Text(workspace.workspace_id.to_string()),
+            SqlValue::Text("switchboard_bot".to_owned()),
+            SqlValue::Null,
+            SqlValue::Text(bot.bot_id().to_string()),
+            SqlValue::Text(session.bot_session_id().to_string()),
+            SqlValue::Text(summary.to_owned()),
+            SqlValue::Text("waiting".to_owned()),
+        ]];
+        if rows != expected {
+            return Err(format!("expected one owning runtime approval with bot details, got {rows:?}").into());
+        }
         full_socket
             .close(reqwest_websocket::CloseCode::Normal, None)
             .await?;
         let mut machine_socket = fixture.connect().await?;
         let _welcome = receive(&mut machine_socket).await?;
-        let store = runtime.runtime().statement_host();
         collaboration_central_conformance::switchboard_bot_session_scenario::check_bot_ids_on_machine_link(
             &mut machine_socket, (&org, super::INSTALLATION.parse()?, workspace.workspace_id),
             (bot.bot_id(), session.bot_session_id()),

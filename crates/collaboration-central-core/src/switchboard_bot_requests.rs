@@ -507,9 +507,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             Ok(view) => view,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let statement = bot_store::plan_insert_bot_approval_request(&approval);
         Ok(Ok((
-            vec![statement],
+            bot_store::plan_insert_bot_approval_request(&approval).to_vec(),
             SwitchboardBotAnswer::ApprovalRaised {
                 request_id,
                 approval: Box::new(approval),

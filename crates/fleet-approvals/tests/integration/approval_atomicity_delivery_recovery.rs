@@ -58,7 +58,7 @@ async fn not_held_rolls_back_closing_delivery_until_the_answer_commits() {
     .await;
     assert_eq!(
         fixture
-            .inspect_rows("SELECT delivery_state FROM approval_requests")
+            .inspect_rows("SELECT delivery_state FROM approval_lifecycle_requests")
             .await,
         ["closed_without_receipt"],
     );

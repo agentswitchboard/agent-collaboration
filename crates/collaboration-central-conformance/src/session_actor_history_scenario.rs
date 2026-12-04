@@ -264,7 +264,7 @@ fn created(
     Ok((item, position))
 }
 
-async fn workspace_call(
+pub(crate) async fn workspace_call(
     socket: &mut WebSocket,
     key: u32,
     session: &(SessionRef, SessionRequestProof),

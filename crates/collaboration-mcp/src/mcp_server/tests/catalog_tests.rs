@@ -256,14 +256,14 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer_on_every_endpoint(
 #[test]
 fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     let tools = CollaborationMcpServer::every_endpoint_tools();
-    assert_eq!(tools.len(), 88);
+    assert_eq!(tools.len(), 89);
     let mut names = tools
         .iter()
         .map(|tool| tool.name.as_ref())
         .collect::<Vec<_>>();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 88);
+    assert_eq!(names.len(), 89);
     for (name, description) in switchboard_coordination_ports::wake_tools::WAKE_TOOLS
         .into_iter()
         .chain(switchboard_coordination_ports::schedule_tools::SCHEDULE_TOOLS)
@@ -322,6 +322,7 @@ fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     assert!(names.contains(&"area_list"));
     assert!(names.contains(&"area_create"));
     assert!(names.contains(&"work_trail_add"));
+    assert!(names.contains(&"work_trail_propose_owner_decision"));
     assert!(names.contains(&"inbox_fetch"));
     assert!(names.contains(&"inbox_acknowledge"));
     assert!(names.contains(&"conversation_resume"));

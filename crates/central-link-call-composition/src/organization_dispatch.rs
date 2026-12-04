@@ -336,12 +336,12 @@ where
     ) -> Pin<Box<dyn Future<Output = Result<CentralCallWork, StoreFailure>> + Send + 'call>> {
         Box::pin(async move {
             match request {
-                CentralCall::WorkspaceCollaboration(_) | CentralCall::SwitchboardBot(_) => {
-                    Ok(TypedCallResult::Refused {
-                        reason: LinkCallRefusal::NotPermitted,
-                    }
-                    .into())
+                CentralCall::WorkspaceCollaboration(_)
+                | CentralCall::SwitchboardBot(_)
+                | CentralCall::RecordOwnerDecision(_) => Ok(TypedCallResult::Refused {
+                    reason: LinkCallRefusal::NotPermitted,
                 }
+                .into()),
                 CentralCall::ListOrganizationWorkspaces(_)
                 | CentralCall::CreateOrganizationWorkspace(_)
                 | CentralCall::LookupOrganizationWorkspace(_)

@@ -210,7 +210,7 @@ async fn an_invalid_person_answer_rolls_back_its_result_without_ending_the_reque
     assert_eq!(offers, 0);
     assert_eq!(
         fixture
-            .inspect_rows("SELECT record_state FROM approval_requests")
+            .inspect_rows("SELECT record_state FROM approval_lifecycle_requests")
             .await,
         ["waiting"]
     );

@@ -158,6 +158,18 @@ where
         Ok(self.live_session(caller, session_id).await?.is_some())
     }
 
+    /// The immutable workspace of an active Session in this current enrollment.
+    pub async fn live_session_workspace(
+        &mut self,
+        caller: &SessionLookupScope,
+        session_id: &CentralSessionId,
+    ) -> Result<Option<workspace_ids::WorkspaceId>, StoreFailure> {
+        Ok(self
+            .live_session(caller, session_id)
+            .await?
+            .map(|session| session.launch.workspace_id))
+    }
+
     /// One stored fact from the organization loan, without the creation-path depth rule.
     pub async fn approval_chain_fact(
         &mut self,

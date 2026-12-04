@@ -56,7 +56,7 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
     // Assert
     assert_eq!(session.len(), 21, "{session:?}");
     assert_eq!(coordination.len(), 25, "{coordination:?}");
-    assert_eq!(workspace.len(), 42, "{workspace:?}");
+    assert_eq!(workspace.len(), 43, "{workspace:?}");
     assert_eq!(
         coordination,
         [
@@ -102,6 +102,7 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
         "request_status",
         "thread_post",
         "work_trail_add",
+        "work_trail_propose_owner_decision",
         "inbox_fetch",
     ] {
         assert!(workspace.contains(name), "workspace lists {name}");

@@ -171,7 +171,7 @@ fn each_endpoint_s_success_schema_branches_match_its_golden_snapshot() {
         }
     }
     if std::env::var_os("UPDATE_MAIN_SUCCESS_SCHEMA_SNAPSHOT").is_none() {
-        assert_eq!(total, 88);
+        assert_eq!(total, 89);
     }
 }
 

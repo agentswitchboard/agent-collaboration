@@ -96,7 +96,7 @@ pub(super) async fn assert_command_contract(
     removed_flags: &[(&str, RemovedField)],
 ) {
     // Arrange
-    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let directory = tempfile::tempdir().unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let refused = json!({"kind":"refused","answer":{"kind":"workspaceNotAllowed"}});
     let port = Arc::new(FakeCentralToolPort::answering([

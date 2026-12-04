@@ -16,7 +16,7 @@ pub(super) async fn read_due_subject(
     let due = host
         .read(Statement {
             sql: "SELECT due.subject_key, due.occurrence_ms
-                  FROM approval_requests AS request
+                  FROM approval_lifecycle_requests AS request
                   JOIN engine_due_entries AS due ON due.subject_key = request.approval_row_id
                   WHERE request.request_id=?1 AND due.work_kind='approval_request'
                     AND due.entry_role='item'",
@@ -53,7 +53,7 @@ pub(super) async fn require_repaired(
             sql: "SELECT request.record_state, attempt.subject_key, due.subject_key,
                          due.occurrence_ms, attempt.last_failure, attempt.last_failure_detail,
                          attempt.failure_count, attempt.next_try_at, due.effective_due_ms
-                  FROM approval_requests AS request
+                  FROM approval_lifecycle_requests AS request
                   JOIN engine_work_attempts AS attempt ON attempt.subject_key = request.approval_row_id
                   JOIN engine_due_entries AS due ON due.subject_key = request.approval_row_id
                   WHERE request.request_id=?1 AND attempt.machine_kind='approval_request'

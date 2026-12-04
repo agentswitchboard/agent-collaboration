@@ -233,6 +233,9 @@ pub enum WorkspaceOperation {
         #[serde(default)]
         deliverable_id: Option<crate::DeliverableId>,
     },
+    ProposeOwnerDecision {
+        draft: crate::owner_decision::OwnerDecisionDraft,
+    },
     Show {
         item: ItemRef,
     },
@@ -272,6 +275,9 @@ impl WorkspaceOperation {
     deny_unknown_fields
 )]
 pub enum WorkspaceAnswer {
+    OwnerDecisionProposed {
+        entry_id: WorkLogEntryId,
+    },
     MessageStatus {
         status: crate::central_mail::MessageStatus,
     },

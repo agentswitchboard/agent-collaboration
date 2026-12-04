@@ -117,6 +117,11 @@ fn done() -> String {
 /// until it is worded; answers whose tools have not landed keep the generic line.
 fn workspace_answer_text(answer: &WorkspaceAnswer) -> String {
     match answer {
+        WorkspaceAnswer::OwnerDecisionProposed { entry_id } => {
+            format!(
+                "Proposed owner decision {entry_id}. A signed-in person can review and record it."
+            )
+        }
         WorkspaceAnswer::Item { item } => item_view_text(item),
         WorkspaceAnswer::Page { items, next_cursor } => page_text(items, next_cursor.as_ref()),
         WorkspaceAnswer::Created { item, position } => changed_text("Created", item, *position),

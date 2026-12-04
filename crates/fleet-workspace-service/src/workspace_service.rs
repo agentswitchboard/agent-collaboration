@@ -85,6 +85,7 @@ fn retained_write_answer(
         }
         WorkspaceAnswer::Unchanged { item } => RetainedWriteAnswer::Unchanged { item },
         WorkspaceAnswer::MessageStatus { .. }
+        | WorkspaceAnswer::OwnerDecisionProposed { .. }
         | WorkspaceAnswer::WorkspaceCreated { .. }
         | WorkspaceAnswer::WorkspaceUpdated { .. }
         | WorkspaceAnswer::Item { .. }

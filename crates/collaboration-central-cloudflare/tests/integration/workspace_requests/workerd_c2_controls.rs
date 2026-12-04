@@ -4,6 +4,7 @@ use central_storage::SafeInteger;
 use fleet_contracts::ClientId;
 
 use fleet_identity_protocol::{EnrollmentId, UnixSeconds};
+use std::path::PathBuf;
 use workspace_ids::MachineId;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -196,6 +197,13 @@ pub(in crate::workspace_requests) enum DiagnosticDisposition {
 impl WorkerdHost {
     pub async fn open_c2(clock: Arc<dyn Clock>, plan: &Path) -> Result<Self, StoreFailure> {
         Self::open_configured(clock, Some(plan.to_owned()), true, true, None).await
+    }
+    pub async fn open_persistent_c2(
+        clock: Arc<dyn Clock>,
+        plan: &Path,
+        persistence: PathBuf,
+    ) -> Result<Self, StoreFailure> {
+        Self::open_configured(clock, Some(plan.to_owned()), true, true, Some(persistence)).await
     }
     async fn c2_control(&self, request: impl Serialize) -> Result<BridgeReply, StoreFailure> {
         let bytes = serde_json::to_vec(&request).map_err(|_| StoreFailure::Unavailable)?;

@@ -7,8 +7,9 @@ use collaboration_central_conformance::{
         Person,
         approval_socket::{PersonApprovalEndpoint, PersonApprovalSocket},
         person_approval_races::{
-            DecisionCompetitor, DecisionRaceOrder, PersonApprovalPause, PersonApprovalRaceFixture,
-            RacePauseStep, check_decision_race, check_person_session_race,
+            DecisionCompetitor, DecisionRaceOrder, OwnerDecisionRaceStep, PersonApprovalPause,
+            PersonApprovalRaceFixture, RacePauseStep, check_decision_race,
+            check_person_session_race, check_record_owner_decision,
         },
     },
 };
@@ -138,6 +139,71 @@ async fn check_person_session(order: DecisionRaceOrder) -> Result<()> {
             pause: RefCell::default(),
         };
         check_person_session_race(&fixture, order).await
+    }
+    .await;
+    link.link.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn record_owner_decision_rolls_back_and_replays_through_tokio_links() -> Result<()> {
+    let link = NativeApprovalFixture {
+        link: start_session_link_fixture(signed_clock()?).await?,
+        before_alarm: Cell::new(0),
+        delivery_answer: RefCell::default(),
+        before_write: RefCell::default(),
+        notice_recovery: RefCell::default(),
+    };
+    let observed = async {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .unix_socket(link.link.signin_socket.clone())
+            .build()?;
+        let fixture = RaceFixture {
+            link: &link,
+            client,
+            pause: RefCell::default(),
+        };
+        let owner = link.link.host.central(&link.link.organization_id).await?;
+        let runtime = owner.runtime();
+        check_record_owner_decision(
+            &fixture,
+            async |workspace, statement| runtime.inspect_workspace(workspace, statement).await,
+            async |workspace, batch| runtime.batch_workspace(workspace, batch).await,
+            async |entry| {
+                runtime.lose_reply_after_apply(entry.as_str().parse()?);
+                Ok(())
+            },
+            async |workspace, step| {
+                match step {
+                    OwnerDecisionRaceStep::ArmAfterReads => {
+                        fixture.pause.replace(Some(
+                            runtime
+                                .pause_points()
+                                .hold(workspace, PausePoint::AfterReads),
+                        ));
+                    }
+                    OwnerDecisionRaceStep::UntilHeld => {
+                        let mut held = fixture
+                            .pause
+                            .take()
+                            .ok_or("Workspace read pause was never armed")?;
+                        held.until_held().await;
+                        fixture.pause.replace(Some(held));
+                    }
+                    OwnerDecisionRaceStep::UntilBothWaiting => {
+                        runtime.workspace_turns().until_waiting(workspace, 2).await;
+                    }
+                    OwnerDecisionRaceStep::Release => {
+                        if let Some(held) = fixture.pause.take() {
+                            held.release();
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )
+        .await
     }
     .await;
     link.link.close().await?;

@@ -123,7 +123,8 @@ async fn holder_admission_refuses_wrong_or_ended_scope_before_request_and_sessio
         evidence
             .sql_reads
             .iter()
-            .all(|sql| !sql.contains("approval_requests"))
+            .all(|sql| !sql.contains("approval_requests")
+                && !sql.contains("approval_lifecycle_requests"))
     );
 
     register(&fixture, &holder).await;

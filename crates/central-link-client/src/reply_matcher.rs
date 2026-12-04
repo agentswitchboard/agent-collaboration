@@ -129,6 +129,7 @@ enum WorkspaceSuccess {
     MessageStatusRead,
     InboxRead,
     ScopeMarked(ReadScope),
+    OwnerDecisionProposed,
 }
 
 impl WorkspaceSuccess {
@@ -150,6 +151,7 @@ impl WorkspaceSuccess {
             Op::AddReference { .. } => Self::ItemCreated(ItemKind::Reference),
             Op::AddLink { .. } => Self::ItemCreated(ItemKind::Link),
             Op::WorkLogAdd { .. } => Self::ItemCreated(ItemKind::WorkLogEntry),
+            Op::ProposeOwnerDecision { .. } => Self::OwnerDecisionProposed,
             Op::ArchiveArea { area_id } | Op::UpdateArea { area_id, .. } => {
                 Self::ItemUpdated(ItemRef::Area(area_id.clone()))
             }
@@ -214,6 +216,7 @@ impl WorkspaceSuccess {
             | (Self::PageRead, Answer::Page { .. })
             | (Self::MessageStatusRead, Answer::MessageStatus { .. })
             | (Self::InboxRead, Answer::Inbox { .. }) => true,
+            (Self::OwnerDecisionProposed, Answer::OwnerDecisionProposed { .. }) => true,
             (Self::WorkspaceUpdated(expected), Answer::WorkspaceUpdated { workspace }) => {
                 expected.as_ref() == Some(&workspace.workspace_id)
             }

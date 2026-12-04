@@ -92,3 +92,4 @@ pub enum ProtocolError {
     #[error("unregistered typed link call")]
     UnknownTypedCall { correlation_id: CorrelationId },
 }
+pub mod owner_decision_rpc;

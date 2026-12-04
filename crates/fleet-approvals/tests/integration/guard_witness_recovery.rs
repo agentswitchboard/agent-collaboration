@@ -86,13 +86,18 @@ pub(super) const SETTLED_ENDINGS: &str = "
 CREATE TEMP TABLE settled AS
 WITH RECURSIVE copies(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM copies WHERE n < 256)
 SELECT request.*, copies.n AS copy
-FROM approval_requests AS request CROSS JOIN copies
+FROM approval_lifecycle_requests AS request CROSS JOIN copies
 WHERE request.record_state = 'ended';
 UPDATE settled SET
     approval_row_id = printf('019b2000-0000-7000-8000-%012d', copy),
     request_id = printf('019d2000-0000-7000-8000-%012d', copy);
 ALTER TABLE settled DROP COLUMN copy;
-INSERT INTO approval_requests SELECT * FROM settled;
+INSERT INTO approval_lifecycle_requests SELECT * FROM settled;
+INSERT INTO approval_requests (approval_row_id,workspace_id,origin_kind,machine_id,created_at,updated_at)
+SELECT settled.approval_row_id, holder.workspace_id, 'machine_session', settled.machine_id,
+       settled.created_at, settled.updated_at
+FROM settled JOIN actor_machine_sessions AS holder ON holder.central_session_id=settled.holder_session_id
+    AND holder.machine_id=settled.machine_id AND holder.enrollment_id=settled.enrollment_id;
 DROP TABLE settled;";
 
 #[tokio::test]

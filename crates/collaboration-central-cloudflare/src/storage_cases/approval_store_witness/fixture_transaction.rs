@@ -8,9 +8,12 @@ use fleet_lent_transaction::{CentralTransaction, OrganizationTransaction};
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use sqlx_durable_object::{Do, DoTransaction};
 use std::sync::{Arc, Mutex, PoisonError};
-use workspace_ids::ActorIdentityId;
+use workspace_ids::{ActorIdentityId, WorkspaceId};
 
 use crate::{statement_store, store_wire::OwnedStatement};
+
+const FIXTURE_WORKSPACE: &str = "019ac1c0-0000-7000-8000-0000000008f0";
+const FIXTURE_CREATED_AT: &str = "2026-11-23T00:00:00.000Z";
 
 #[derive(Default)]
 pub(super) struct FixtureEvidence {
@@ -23,6 +26,33 @@ pub(super) struct WorkerApprovalTransaction {
     pub transaction: DoTransaction,
     pub fail_after_write: Option<usize>,
     pub evidence: Arc<Mutex<FixtureEvidence>>,
+}
+
+impl WorkerApprovalTransaction {
+    pub(super) async fn seed_session_workspace(
+        &self,
+        session: &super::fixture_commands::WitnessSession,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("INSERT INTO directory_workspaces (workspace_id,name,state,created_at,updated_at) VALUES (?1,'Approval fixture','active',?2,?2) ON CONFLICT (workspace_id) DO NOTHING")
+            .bind(FIXTURE_WORKSPACE)
+            .bind(FIXTURE_CREATED_AT)
+            .execute(&self.transaction)
+            .await?;
+        sqlx::query("INSERT INTO actor_identities (actor_id,actor_kind,created_at,updated_at) VALUES (?1,'session',?2,?2) ON CONFLICT (actor_id) DO NOTHING")
+            .bind(session.session_id.as_str())
+            .bind(FIXTURE_CREATED_AT)
+            .execute(&self.transaction)
+            .await?;
+        sqlx::query("INSERT INTO actor_machine_sessions (central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?1,?2,?3,?1,?4,'claude','ordinary','external','fixture','confirmed','active',?5,?5,?5) ON CONFLICT (central_session_id) DO NOTHING")
+            .bind(session.session_id.as_str())
+            .bind(session.machine.as_str())
+            .bind(session.enrollment.as_str())
+            .bind(FIXTURE_WORKSPACE)
+            .bind(FIXTURE_CREATED_AT)
+            .execute(&self.transaction)
+            .await?;
+        Ok(())
+    }
 }
 
 impl OrganizationTransaction for WorkerApprovalTransaction {
@@ -191,6 +221,20 @@ impl ApprovalSessionFacts<WorkerApprovalTransaction> for FixtureSessionFacts {
         .bind(session.session_id.as_str())
         .fetch_one(&transaction.transaction).await
         .map(|live| live == 1).map_err(sql_failure)
+    }
+
+    async fn live_session_workspace(
+        &self,
+        transaction: &mut WorkerApprovalTransaction,
+        session: &ApprovalSession,
+    ) -> Result<Option<WorkspaceId>, StoreFailure> {
+        if !self.session_is_live(transaction, session).await? {
+            return Ok(None);
+        }
+        FIXTURE_WORKSPACE
+            .parse()
+            .map(Some)
+            .map_err(|_| corrupt("fixture_sessions.workspace_id"))
     }
 }
 
