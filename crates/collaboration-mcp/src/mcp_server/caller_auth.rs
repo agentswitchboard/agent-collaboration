@@ -1,7 +1,8 @@
 //! Hop 1 MCP caller extraction and `callerSessionId` anti-spoof enforcement.
 
-use collaboration_contracts::McpAuthenticatedCaller;
-use collaboration_protocol::McpEndpoint;
+use collaboration_client::ConversationActor;
+use collaboration_contracts::{AuthenticatedSessionCreator, McpAuthenticatedCaller};
+use collaboration_protocol::{McpEndpoint, OperationId, ProviderIdentity};
 use rmcp::model::CallToolResult;
 use serde_json::{Map, Value};
 
@@ -56,4 +57,39 @@ fn caller_mismatch_error() -> CallToolResult {
         "effect": "none",
         "message": "callerSessionId does not match the authenticated Hop 1 MCP session",
     }))
+}
+
+/// Resolves whether a `conversation_create` / `conversation_create_and_prompt`
+/// call carries a verified Hop 1 live session creator whose claimed `createdBy`
+/// matches the authenticated session.
+///
+/// - Unproven callers return `Ok(None)` so they hit the unauthenticated create
+///   path (which fails closed with `AuthenticationRequired` whenever Central
+///   start admission is active, including on the owner local Unix socket).
+/// - Authenticated sessions whose `createdBy` is not an exact match for the
+///   bound `SessionRef` are hard-refused with `AuthenticationRequired`.
+pub(super) fn resolve_authenticated_create_caller(
+    caller: &McpAuthenticatedCaller,
+    created_by: &ConversationActor,
+    operation_id: OperationId,
+) -> Result<Option<AuthenticatedSessionCreator>, Box<CallToolResult>> {
+    let Some(creator) = AuthenticatedSessionCreator::from_authenticated_caller(caller) else {
+        return Ok(None);
+    };
+    let claimed_session = match created_by {
+        ConversationActor::Session(session) => Some(session.clone()),
+        ConversationActor::Typed(identity) => ProviderIdentity::from_board_identity(identity)
+            .ok()
+            .and_then(|provider| provider.session().cloned()),
+    };
+    if claimed_session.as_ref() == Some(creator.session()) {
+        return Ok(Some(creator));
+    }
+    Err(Box::new(structured_tool_error(serde_json::json!({
+        "kind": "authenticationRequired",
+        "stage": "validation",
+        "effect": "none",
+        "message": "createdBy does not match the authenticated Hop 1 MCP session",
+        "operationId": operation_id,
+    }))))
 }

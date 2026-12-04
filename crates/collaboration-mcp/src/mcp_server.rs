@@ -175,6 +175,7 @@ const fn server_name(endpoint: McpEndpoint) -> &'static str {
 pub(crate) struct CollaborationMcpServer {
     surface: Arc<ToolSurface>,
     application: CollaborationApplication,
+    service_directory: std::path::PathBuf,
     /// How the carrier tools reach the Router: in process, with carrier sockets in this
     /// service directory.
     carrier_access: collaboration_client::CollaborationAccess,
@@ -195,10 +196,33 @@ impl CollaborationMcpServer {
         Self {
             surface,
             application: config.application.clone(),
+            service_directory: config.service_directory.clone(),
             carrier_access: carrier_access(&config.application, &config.service_directory),
             router_executable_check: Arc::clone(&config.router_executable_check),
             tool_calls,
             owner_socket,
+        }
+    }
+
+    pub(super) fn create_carrier_access(
+        &self,
+        authenticated: Option<(
+            collaboration_contracts::AuthenticatedSessionCreator,
+            Option<collaboration_protocol::WorkspaceId>,
+        )>,
+    ) -> collaboration_client::CollaborationAccess {
+        match authenticated {
+            Some((creator, workspace)) => collaboration_client::CollaborationAccess::local(
+                &self.service_directory,
+                Arc::new(
+                    crate::local_collaboration::ApplicationCollaboration::for_authenticated_session_create(
+                        self.application.clone(),
+                        creator,
+                        workspace,
+                    ),
+                ),
+            ),
+            None => self.carrier_access.clone(),
         }
     }
 
@@ -210,6 +234,7 @@ impl CollaborationMcpServer {
         Self {
             surface: Arc::new(ToolSurface::new(McpEndpoint::Session, None)),
             carrier_access: carrier_access(&application, &service_directory),
+            service_directory,
             application,
             router_executable_check: Arc::new(crate::FixedRouterExecutableRelation(
                 collaboration_protocol::RouterExecutableRelation::Match,

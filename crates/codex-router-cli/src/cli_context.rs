@@ -4,8 +4,6 @@ use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
-use crate::cli_command_errors::CliError;
-
 pub(crate) const DEFAULT_ROUTER_ROOT_DIR: &str = ".codex-router";
 #[cfg(all(debug_assertions, not(test)))]
 const DEBUG_ROUTER_ROOT_ENV: &str = "CODEX_ROUTER_DEBUG_ROUTER_ROOT";
@@ -14,28 +12,12 @@ pub(crate) const DEBUG_APP_SERVER_SOCKET_ENV: &str = "CODEX_ROUTER_DEBUG_APP_SER
 const USE_HOME_DEFAULT_ENV: &str = "CODEX_ROUTER_USE_HOME_DEFAULT";
 pub(crate) const DEFAULT_DEBUG_ROUTER_ROOT_DIR: &str = ".codex-router-debug";
 
-pub(crate) fn router_root_or_default(router_root: Option<PathBuf>) -> Result<PathBuf, CliError> {
-    match router_root {
-        Some(router_root) => Ok(router_root),
-        None => default_router_root(),
-    }
-}
-
-pub(crate) fn router_secret_root_or_default(
-    router_root: Option<PathBuf>,
-) -> Result<PathBuf, CliError> {
-    match router_root {
-        Some(router_root) => Ok(router_root),
-        None => Ok(default_router_root()?.join("secrets")),
-    }
-}
-
-pub(crate) fn default_router_root() -> Result<PathBuf, CliError> {
+pub(crate) fn default_router_root_option() -> Option<PathBuf> {
     let home = std::env::var_os("HOME");
 
     #[cfg(all(debug_assertions, not(test)))]
     {
-        default_router_root_from_environment(
+        default_router_root_from_environment_option(
             home,
             std::env::var_os(DEBUG_ROUTER_ROOT_ENV),
             std::env::var_os(USE_HOME_DEFAULT_ENV),
@@ -45,34 +27,31 @@ pub(crate) fn default_router_root() -> Result<PathBuf, CliError> {
 
     #[cfg(not(all(debug_assertions, not(test))))]
     {
-        default_router_root_from_environment(home, None, None, false)
+        default_router_root_from_environment_option(home, None, None, false)
     }
 }
 
-pub(crate) fn default_router_root_from_environment(
+pub(crate) fn default_router_root_from_environment_option(
     home: Option<OsString>,
     debug_router_root: Option<OsString>,
     use_home_default: Option<OsString>,
     use_debug_defaults: bool,
-) -> Result<PathBuf, CliError> {
+) -> Option<PathBuf> {
     let should_use_debug_defaults = use_debug_defaults && use_home_default.is_none();
     if should_use_debug_defaults
         && let Some(debug_root) = debug_router_root
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     {
-        return Ok(debug_root);
+        return Some(debug_root);
     }
 
-    let home = home
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .ok_or(CliError::HomeDirectoryUnavailable)?;
+    let home = home.filter(|value| !value.is_empty()).map(PathBuf::from)?;
     if should_use_debug_defaults {
-        return Ok(debug_default_router_root_for_home(&home));
+        return Some(debug_default_router_root_for_home(&home));
     }
 
-    Ok(home.join(DEFAULT_ROUTER_ROOT_DIR))
+    Some(home.join(DEFAULT_ROUTER_ROOT_DIR))
 }
 
 pub(crate) fn debug_default_router_root_for_home(home: &Path) -> PathBuf {

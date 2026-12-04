@@ -3,10 +3,11 @@
 
 use std::{path::PathBuf, sync::Arc};
 
+use collaboration_contracts::AuthenticatedSessionCreator;
 use collaboration_protocol::{
     ConversationCreateRequest, ConversationOperationFailureKind, ConversationOperationFailureStage,
     ConversationOperationSettlement, ConversationOperationSubmission, ProviderOperationEffect,
-    ProviderOperationKind, SessionId, SessionRef,
+    ProviderOperationKind, SessionId, SessionRef, WorkspaceId,
 };
 use collaboration_service::PendingMcpTokenGuard;
 use provider_session_machines::{
@@ -25,12 +26,100 @@ use super::{
 use crate::session_owner_door::OwnerCreateFailure;
 
 impl ExternalProviderSupervisor {
+    /// Authenticated intake for a verified live parent session on this Mac.
+    ///
+    /// Enforces creator identity matching and full-access refusal before
+    /// admitting the start through Central registration.
+    pub(super) fn create_from_authenticated_session(
+        &self,
+        request: ConversationCreateRequest,
+        creator: AuthenticatedSessionCreator,
+        workspace: Option<WorkspaceId>,
+    ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
+        if request.created_by.session() != Some(creator.session()) {
+            return Box::pin(async move {
+                Err(failure(
+                    ConversationOperationFailureKind::AuthenticationRequired,
+                    ConversationOperationFailureStage::Validation,
+                    ProviderOperationEffect::None,
+                    "createdBy does not match the authenticated Hop 1 MCP session",
+                    request.operation_id,
+                    None,
+                ))
+            });
+        }
+        if let Ok((binding, _)) =
+            self.runtime_binding(&request.endpoint, &request.operation_id, None)
+            && let Some(mode) = request
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.mode.as_deref())
+            && super::provider_full_access_guard::is_full_access_mode(
+                binding.runtime.provider,
+                mode,
+            )
+        {
+            return Box::pin(async move {
+                Err(failure(
+                    ConversationOperationFailureKind::AuthenticationRequired,
+                    ConversationOperationFailureStage::Validation,
+                    ProviderOperationEffect::None,
+                    super::provider_full_access_guard::FULL_ACCESS_REFUSAL,
+                    request.operation_id,
+                    None,
+                ))
+            });
+        }
+        if let Some(central) = self.inner.central_start_admission.get() {
+            use switchboard_message_system::{CentralWorkNextMove, CentralWorkRefusalStatus};
+
+            if let Err(refusal) = central.registered_link() {
+                let message = if refusal.valid_move() == CentralWorkNextMove::EnrollThisMac {
+                    "enroll this Mac before starting a session"
+                } else if refusal.status == CentralWorkRefusalStatus::EnrollmentEnded {
+                    "this Mac's enrollment ended; enroll again before starting a session"
+                } else {
+                    "Central's enrolled link is not ready; try again when it is connected"
+                };
+                return Box::pin(async move {
+                    Err(failure(
+                        ConversationOperationFailureKind::Unavailable,
+                        ConversationOperationFailureStage::Validation,
+                        ProviderOperationEffect::None,
+                        message,
+                        request.operation_id,
+                        None,
+                    ))
+                });
+            }
+            let operation_id = request.operation_id.clone();
+            let admitted = match central.admit_session_start(
+                request,
+                creator.session().clone(),
+                workspace,
+                true,
+            ) {
+                Ok(admitted) => admitted,
+                Err(error) => {
+                    return Box::pin(async move {
+                        Err(failure(
+                            ConversationOperationFailureKind::AuthenticationRequired,
+                            ConversationOperationFailureStage::Validation,
+                            ProviderOperationEffect::None,
+                            error.message(),
+                            operation_id,
+                            None,
+                        ))
+                    });
+                }
+            };
+            return self.create_admitted(admitted);
+        }
+        self.create_provider(request, None)
+    }
+
     /// Internal admission yields the exact immutable create request. The
     /// public conversation DTO cannot supply this capability.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Authenticated intake wires this in Commit 2.")
-    )]
     pub(crate) fn create_admitted(
         &self,
         admitted: AdmittedProviderStart,

@@ -4,22 +4,38 @@
 //! the Host those clients discover carriers and run provider operations here, in process,
 //! instead of calling the API over its socket.
 use collaboration_client::{ClientError, LocalCollaboration, LocalFuture};
+use collaboration_contracts::AuthenticatedSessionCreator;
 use collaboration_protocol::{
     BoundedObservationRequest, BoundedObservationResult, ConversationCancelRequest,
     ConversationCreateRequest, ConversationLoadRequest, ConversationOperationSubmission,
     ConversationOperationWaitRequest, ConversationOperationWaitResult, ConversationPromptRequest,
-    EndpointInventory, UuidIdentity,
+    EndpointInventory, UuidIdentity, WorkspaceId,
 };
 use collaboration_service::CollaborationApplication;
 use collaboration_service::collaboration_rejection::CollaborationRejection;
 
 pub(crate) struct ApplicationCollaboration {
     application: CollaborationApplication,
+    authenticated_create: Option<(AuthenticatedSessionCreator, Option<WorkspaceId>)>,
 }
 
 impl ApplicationCollaboration {
     pub(crate) fn new(application: CollaborationApplication) -> Self {
-        Self { application }
+        Self {
+            application,
+            authenticated_create: None,
+        }
+    }
+
+    pub(crate) fn for_authenticated_session_create(
+        application: CollaborationApplication,
+        creator: AuthenticatedSessionCreator,
+        workspace: Option<WorkspaceId>,
+    ) -> Self {
+        Self {
+            application,
+            authenticated_create: Some((creator, workspace)),
+        }
     }
 }
 
@@ -49,11 +65,24 @@ impl LocalCollaboration for ApplicationCollaboration {
         request: ConversationCreateRequest,
     ) -> LocalFuture<'_, ConversationOperationSubmission> {
         Box::pin(async move {
-            self.application
-                .conversations()
-                .conversation_create(request)
-                .await
-                .map_err(|failure| rejected(&failure))
+            match &self.authenticated_create {
+                Some((creator, workspace)) => self
+                    .application
+                    .conversations()
+                    .conversation_create_from_authenticated_session(
+                        request,
+                        creator.clone(),
+                        workspace.clone(),
+                    )
+                    .await
+                    .map_err(|failure| rejected(&failure)),
+                None => self
+                    .application
+                    .conversations()
+                    .conversation_create(request)
+                    .await
+                    .map_err(|failure| rejected(&failure)),
+            }
         })
     }
 

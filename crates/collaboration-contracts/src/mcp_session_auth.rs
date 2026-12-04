@@ -11,6 +11,33 @@ pub enum McpAuthenticatedCaller {
     Unproven,
 }
 
+/// Verified live parent session allowed to invoke authenticated same-Mac
+/// provider session creation.
+///
+/// Constructible only from a verified [`McpAuthenticatedCaller::Session`];
+/// never deserializable from untrusted JSON DTOs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuthenticatedSessionCreator {
+    session: SessionRef,
+}
+
+impl AuthenticatedSessionCreator {
+    #[must_use]
+    pub fn from_authenticated_caller(caller: &McpAuthenticatedCaller) -> Option<Self> {
+        match caller {
+            McpAuthenticatedCaller::Session(session) => Some(Self {
+                session: session.clone(),
+            }),
+            McpAuthenticatedCaller::Unproven => None,
+        }
+    }
+
+    #[must_use]
+    pub fn session(&self) -> &SessionRef {
+        &self.session
+    }
+}
+
 /// Result of authenticating one Hop 1 MCP bearer token.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum McpTokenAuthOutcome {

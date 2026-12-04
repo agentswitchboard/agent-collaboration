@@ -3,7 +3,8 @@ mod machine_identity;
 pub use machine_identity::MachineIdentity;
 mod mcp_session_auth;
 pub use mcp_session_auth::{
-    McpAuthenticatedCaller, McpTokenAuthOutcome, SessionMcpTokenAuthenticator,
+    AuthenticatedSessionCreator, McpAuthenticatedCaller, McpTokenAuthOutcome,
+    SessionMcpTokenAuthenticator,
 };
 mod native_delivery_result;
 mod provider_conversation_backend;

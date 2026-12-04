@@ -194,13 +194,6 @@ impl ProviderSessionRegistration {
         self.calls.registered_link()
     }
 
-    #[cfg_attr(
-        not(any(test, feature = "test-support")),
-        expect(
-            dead_code,
-            reason = "Approvals A5 owns the future public proof intake."
-        )
-    )]
     fn admit_exact_start(
         &self,
         request: ConversationCreateRequest,
@@ -235,6 +228,25 @@ impl ProviderSessionRegistration {
             authority,
             link,
         })
+    }
+
+    /// Admits one provider session start requested by a verified live parent
+    /// session on this Mac.
+    pub fn admit_session_start(
+        &self,
+        request: ConversationCreateRequest,
+        creator: SessionRef,
+        workspace: Option<WorkspaceId>,
+        delegate: bool,
+    ) -> Result<AdmittedProviderStart, RegistrationFailure> {
+        self.admit_exact_start(
+            request,
+            ProviderStartAuthority::Session {
+                creator,
+                workspace,
+                delegate,
+            },
+        )
     }
 
     #[cfg(any(test, feature = "test-support"))]

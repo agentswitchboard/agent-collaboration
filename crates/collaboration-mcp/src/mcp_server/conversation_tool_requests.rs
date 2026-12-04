@@ -3,7 +3,7 @@ use collaboration_client::{
     ConversationCreateInput, ConversationCreatePromptInput, ConversationLoadInput,
     ConversationPromptInput,
 };
-use collaboration_protocol::PositiveSeconds;
+use collaboration_protocol::{PositiveSeconds, WorkspaceId};
 use serde::Deserialize;
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -11,6 +11,8 @@ use serde::Deserialize;
 pub(super) struct ConversationCreateToolRequest {
     #[serde(flatten)]
     pub(super) create: ConversationCreateInput,
+    #[serde(default)]
+    pub(super) workspace_id: Option<WorkspaceId>,
     #[serde(default)]
     pub(super) timeout_seconds: Option<PositiveSeconds>,
 }
@@ -38,6 +40,8 @@ pub(super) struct ConversationPromptToolRequest {
 pub(super) struct ConversationCreatePromptToolRequest {
     #[serde(flatten)]
     pub(super) input: ConversationCreatePromptInput,
+    #[serde(default)]
+    pub(super) workspace_id: Option<WorkspaceId>,
     #[serde(default)]
     pub(super) timeout_seconds: Option<PositiveSeconds>,
 }

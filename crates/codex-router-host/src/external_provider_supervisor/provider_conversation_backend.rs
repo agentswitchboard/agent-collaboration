@@ -113,6 +113,17 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
         self.create_provider(request, None)
     }
 
+    fn create_from_authenticated_session(
+        &self,
+        request: ConversationCreateRequest,
+        creator: collaboration_contracts::AuthenticatedSessionCreator,
+        workspace: Option<collaboration_protocol::WorkspaceId>,
+    ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
+        ExternalProviderSupervisor::create_from_authenticated_session(
+            self, request, creator, workspace,
+        )
+    }
+
     fn load(
         &self,
         request: ConversationLoadRequest,
@@ -543,3 +554,11 @@ mod managed_secret_tests;
 #[cfg(test)]
 #[path = "session_token_at_creation_test.rs"]
 mod session_token_tests;
+
+#[cfg(test)]
+#[path = "authenticated_create_intake_fixture.rs"]
+mod authenticated_create_intake_fixture;
+
+#[cfg(test)]
+#[path = "authenticated_create_intake_test.rs"]
+mod authenticated_create_intake_tests;

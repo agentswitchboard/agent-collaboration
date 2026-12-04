@@ -2,21 +2,22 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use codex_native_integration::DEFAULT_ROUTER_PORT;
 use codex_router_auth::live_quota::DEFAULT_CHATGPT_BACKEND_BASE_URL;
 use codex_router_core::local_auth::LocalRouterTokenRecord;
-use codex_router_proxy::server::LoopbackBindAddress;
-use codex_router_proxy::server::LoopbackRouterRuntime;
-use codex_router_proxy::server::LoopbackRouterRuntimeConfig;
+use codex_router_proxy::server::{
+    LoopbackBindAddress, LoopbackRouterRuntime, LoopbackRouterRuntimeConfig,
+};
 use codex_router_proxy::session_account_affinity_cache::DEFAULT_SESSION_PIN_IDLE_TTL;
 #[cfg(debug_assertions)]
 use codex_router_proxy::upstream::ClaudeUpstreamEndpoint;
 use codex_router_proxy::upstream::UpstreamEndpoint;
-use codex_router_secret_store::file_backend::FileSecretStore;
-use codex_router_secret_store::runtime_credential_store::RuntimeCredentialStore;
+use codex_router_secret_store::{
+    file_backend::FileSecretStore, runtime_credential_store::RuntimeCredentialStore,
+};
 
 pub mod account;
 #[cfg(unix)]
@@ -46,14 +47,9 @@ pub mod token;
 use account::AccountCommand;
 use host_command::HostCommand;
 use live::LiveCommand;
-use profile::CodexRouterProfile;
-use profile::CodexRouterProfileWriter;
-use quota::QuotaCommand;
-use quota::QuotaCommandError;
-use token::LocalRouterTokenService;
-use token::Shell;
-use token::TokenCommandError;
-use token::export_token_assignment;
+use profile::{CodexRouterProfile, CodexRouterProfileWriter};
+use quota::{QuotaCommand, QuotaCommandError};
+use token::{LocalRouterTokenService, Shell, TokenCommandError, export_token_assignment};
 
 mod profile_preview;
 mod token_reload_watcher;
@@ -70,12 +66,39 @@ mod cli_command_errors;
 pub use cli_command_errors::CliError;
 mod cli_context;
 pub use cli_context::CliContext;
-pub(crate) use cli_context::{
-    DEFAULT_ROUTER_ROOT_DIR, HELP_TEXT, app_server_socket_or_default, default_router_root,
-    router_root_or_default, router_secret_root_or_default,
-};
 #[cfg(test)]
-use cli_context::{default_router_root_from_environment, validate_debug_app_server_socket};
+use cli_context::validate_debug_app_server_socket;
+pub(crate) use cli_context::{DEFAULT_ROUTER_ROOT_DIR, HELP_TEXT, app_server_socket_or_default};
+
+pub(crate) fn router_root_or_default(router_root: Option<PathBuf>) -> Result<PathBuf, CliError> {
+    router_root.map_or_else(default_router_root, Ok)
+}
+
+pub(crate) fn router_secret_root_or_default(
+    router_root: Option<PathBuf>,
+) -> Result<PathBuf, CliError> {
+    router_root.map_or_else(|| Ok(default_router_root()?.join("secrets")), Ok)
+}
+
+pub(crate) fn default_router_root() -> Result<PathBuf, CliError> {
+    cli_context::default_router_root_option().ok_or(CliError::HomeDirectoryUnavailable)
+}
+
+#[cfg(test)]
+fn default_router_root_from_environment(
+    home: Option<OsString>,
+    debug_router_root: Option<OsString>,
+    use_home_default: Option<OsString>,
+    use_debug_defaults: bool,
+) -> Result<PathBuf, CliError> {
+    cli_context::default_router_root_from_environment_option(
+        home,
+        debug_router_root,
+        use_home_default,
+        use_debug_defaults,
+    )
+    .ok_or(CliError::HomeDirectoryUnavailable)
+}
 mod cli_argument_parsing;
 pub(crate) use cli_argument_parsing::ArgumentParser;
 use cli_argument_parsing::{CliCommand, ProfileCommand, TokenCommand};
@@ -155,34 +178,23 @@ pub async fn run_async() -> i32 {
     .await
     {
         #[cfg(unix)]
-        if let CliError::Central(central_command::CentralCommandError::ApprovalOutcome(status)) =
-            error
-        {
-            return status.code();
-        }
-        #[cfg(unix)]
-        if let CliError::Central(central_command::CentralCommandError::WorkspaceOutcome(status)) =
-            error
-        {
-            return status.code();
-        }
-        #[cfg(unix)]
-        if let CliError::Central(central_command::CentralCommandError::MachineAllowanceOutcome(
-            status,
-        )) = error
-        {
-            return status.code();
-        }
-        #[cfg(unix)]
-        if let CliError::Central(central_command::CentralCommandError::CollaborationOutcome(
-            status,
-        )) = error
-        {
-            return status.code();
-        }
-        #[cfg(unix)]
-        if let CliError::Central(central_command::CentralCommandError::BotOutcome(status)) = error {
-            return status.code();
+        match error {
+            CliError::Central(central_command::CentralCommandError::ApprovalOutcome(s)) => {
+                return s.code();
+            }
+            CliError::Central(central_command::CentralCommandError::WorkspaceOutcome(s)) => {
+                return s.code();
+            }
+            CliError::Central(central_command::CentralCommandError::MachineAllowanceOutcome(s)) => {
+                return s.code();
+            }
+            CliError::Central(central_command::CentralCommandError::CollaborationOutcome(s)) => {
+                return s.code();
+            }
+            CliError::Central(central_command::CentralCommandError::BotOutcome(s)) => {
+                return s.code();
+            }
+            _ => {}
         }
         let _ = writeln!(stderr, "{error}");
         return 2;

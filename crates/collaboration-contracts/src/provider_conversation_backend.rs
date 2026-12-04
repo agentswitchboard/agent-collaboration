@@ -63,6 +63,33 @@ pub trait ProviderConversationBackend: Send + Sync {
         &self,
         request: ConversationCreateRequest,
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission>;
+    fn create_from_authenticated_session(
+        &self,
+        request: ConversationCreateRequest,
+        _creator: crate::AuthenticatedSessionCreator,
+        _workspace: Option<collaboration_protocol::WorkspaceId>,
+    ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
+        Box::pin(async move {
+            let Ok(message) = collaboration_protocol::NonEmptyText::try_from(
+                "authenticated session creation is unavailable on this backend".to_owned(),
+            ) else {
+                return self.create(request).await;
+            };
+            Err(ConversationOperationFailure {
+                kind:
+                    collaboration_protocol::ConversationOperationFailureKind::AuthenticationRequired,
+                stage: collaboration_protocol::ConversationOperationFailureStage::Validation,
+                effect: collaboration_protocol::ProviderOperationEffect::None,
+                message,
+                operation_id: Some(request.operation_id),
+                invalid_setting: None,
+                provider_code: None,
+                target: None,
+                endpoint: Some(request.endpoint),
+                availability: None,
+            })
+        })
+    }
     fn load(
         &self,
         request: ConversationLoadRequest,

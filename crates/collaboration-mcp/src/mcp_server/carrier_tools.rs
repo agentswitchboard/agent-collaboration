@@ -34,11 +34,22 @@ impl CollaborationMcpServer {
         ) {
             return conversation_create_tool_result(Err(error), operation_id);
         }
+        let authenticated = super::caller_auth::authenticated_caller(&context);
+        let creator = match super::caller_auth::resolve_authenticated_create_caller(
+            &authenticated,
+            &request.create.created_by,
+            operation_id.clone(),
+        ) {
+            Ok(creator) => creator,
+            Err(refused) => return *refused,
+        };
+        let access =
+            self.create_carrier_access(creator.map(|creator| (creator, request.workspace_id)));
         let connected = tokio::select! {
             _ = context.ct.cancelled() => {
                 return conversation_call_cancelled(OperationEffect::None, Some(&operation_id));
             }
-            connected = ConversationClient::connect(&self.carrier_access, &endpoint) => connected,
+            connected = ConversationClient::connect(&access, &endpoint) => connected,
         };
         let result = match connected {
             Ok(client) => {
@@ -191,15 +202,22 @@ impl CollaborationMcpServer {
     ) -> CallToolResult {
         request.input.create.default_approver();
         let operation_id = request.input.create.operation_id.clone();
+        let authenticated = super::caller_auth::authenticated_caller(&context);
+        let creator = match super::caller_auth::resolve_authenticated_create_caller(
+            &authenticated,
+            &request.input.create.created_by,
+            operation_id.clone(),
+        ) {
+            Ok(creator) => creator,
+            Err(refused) => return *refused,
+        };
+        let access =
+            self.create_carrier_access(creator.map(|creator| (creator, request.workspace_id)));
         let timeout =
             Duration::from_secs(u64::from(request.timeout_seconds.map_or(300, u32::from)));
-        let result = ConversationClient::create_and_prompt(
-            &self.carrier_access,
-            request.input,
-            timeout,
-            context.ct,
-        )
-        .await;
+        let result =
+            ConversationClient::create_and_prompt(&access, request.input, timeout, context.ct)
+                .await;
         conversation_tool_result(result, Some(operation_id))
     }
 
