@@ -15,7 +15,10 @@
 use std::{
     path::Path,
     process::Command,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use central_storage::SqlValue;
@@ -58,11 +61,11 @@ const FAILED_NOTICE_ATTEMPTS: &str = "SELECT subject_key, state, last_failure FR
 struct O2NoticePort {
     clock: Arc<ManualClock>,
     handed: Arc<Mutex<Vec<HandedNotice>>>,
-    probed: Arc<Mutex<Vec<String>>>,
-    /// While `clock.utc_now() <= defer_neighbour_at`, `NEIGHBOUR` is busy (`WaitingForSession`)
-    /// so its newly delivered Central notice stays durably `Waiting` into the fixed next mark
-    /// where `AUTHOR` sorts ahead of `NEIGHBOUR` and stalls.
-    defer_neighbour_until: Arc<Mutex<Option<Timestamp>>>,
+    probed: Arc<Mutex<Vec<(Timestamp, String)>>>,
+    /// Held `false` while waiting for Central to write `NEIGHBOUR`'s notice AND record this Mac's
+    /// `Delivered` receipt, so `NEIGHBOUR`'s notice stays durably `Waiting` into the fixed
+    /// `first_eligible_mark` where `AUTHOR` sorts ahead of `NEIGHBOUR` and stalls.
+    neighbour_ready: Arc<AtomicBool>,
 }
 
 impl ManagedNoticePort for O2NoticePort {
@@ -70,17 +73,16 @@ impl ManagedNoticePort for O2NoticePort {
         &'a self,
         target: &'a SessionRef,
     ) -> NoticeFuture<'a, Result<Box<dyn ManagedNoticeRun>, NoticeDeferred>> {
+        let now = self.clock.utc_now();
         self.probed
             .lock()
             .unwrap()
-            .push(target.session_id.as_str().to_owned());
+            .push((now, target.session_id.as_str().to_owned()));
         if target.session_id.as_str() == STALLED_MAC_SESSION {
             return Box::pin(std::future::pending());
         }
         if target.session_id.as_str() == NEIGHBOUR {
-            if let Some(until) = *self.defer_neighbour_until.lock().unwrap()
-                && self.clock.utc_now() <= until
-            {
+            if !self.neighbour_ready.load(Ordering::SeqCst) {
                 return Box::pin(async { Err(NoticeDeferred::WaitingForSession) });
             }
             let run = Box::new(ReadyRun {
@@ -144,8 +146,8 @@ fn corrupt_mac_inbox_row(database: &Path, message_id: &str) {
 async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_notice_delivery() {
     let mut handed_store = None;
     let mut probed_store = None;
-    let defer_neighbour_until = Arc::new(Mutex::new(None));
-    let defer_port = defer_neighbour_until.clone();
+    let neighbour_ready = Arc::new(AtomicBool::new(false));
+    let port_ready = neighbour_ready.clone();
     let mut stack = JoinedBoardStack::start_with_notice_port(O2_CASE, |clock| {
         let handed = Arc::new(Mutex::new(Vec::new()));
         let probed = Arc::new(Mutex::new(Vec::new()));
@@ -155,7 +157,7 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
             clock,
             handed,
             probed,
-            defer_neighbour_until: defer_port,
+            neighbour_ready: port_ready,
         }) as Arc<dyn ManagedNoticePort>)
     })
     .await;
@@ -243,20 +245,20 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
     let landed_at = stack.clock.utc_now();
     let machine_id = stack.author.address().machine_id.clone();
 
-    // Act: step minute-by-minute past m15 (default) up to exact m55 (chosen).
-    // NEIGHBOUR is held busy during `chosen` so its real Central notice stays durably Waiting
-    // in machine_local.sqlite at the end of `chosen`; we then seed Fault 2 (stalled AUTHOR) and
-    // Fault 3 (corrupt inbox row), clear `probed`, and fix `first_eligible_mark = chosen + 60s`
-    // ONCE (never overwritten) so a one-mark delay can never pass.
+    // Act 1: step minute-by-minute past m15 (default) through m55 (chosen) until BOTH:
+    // (a) Central records this Mac's `Delivered` receipt for NEIGHBOUR's m55 notice, AND
+    // (b) this Mac durably holds NEIGHBOUR's notice in `Waiting` state while `neighbour_ready`
+    //     is false (so NEIGHBOUR has been probed and deferred on the preceding mark, guaranteeing
+    //     `board_pass_start = Some(NEIGHBOUR)` before we seed `AUTHOR`).
     let chosen = due_after(landed_at, NoticeCadence::M55);
     let default = due_after(landed_at, NoticeCadence::M15);
     assert!(default < chosen, "the case needs distinct due times");
-    *defer_neighbour_until.lock().unwrap() = Some(chosen);
 
     let mut mark = (landed_at.timestamp() / 60 + 1) * 60;
     let mut at_default = None;
+    let mut settled_delivery_mark = None;
     let mut events = Vec::new();
-    while mark <= chosen.timestamp() {
+    while mark <= chosen.timestamp() + 5 * 60 {
         stack.renew_mac_credential().await;
         move_clock(
             &stack.clock,
@@ -273,7 +275,14 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
             for _ in 0..YIELDS_PER_ROUND {
                 tokio::task::yield_now().await;
             }
-            if mark == chosen.timestamp() {
+            if mark >= chosen.timestamp()
+                && delivered(&stack).await
+                && probed
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, session_id)| session_id == NEIGHBOUR)
+            {
                 let scan = stack
                     .mac_inbox()
                     .await
@@ -285,6 +294,7 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
                     .iter()
                     .any(|row| row.target.session_id.as_str() == NEIGHBOUR)
                 {
+                    settled_delivery_mark = Some(mark);
                     break;
                 }
             }
@@ -295,30 +305,28 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
         if mark == default.timestamp() + 60 {
             at_default = Some(central_notices(&stack).await);
         }
+        if settled_delivery_mark.is_some() {
+            break;
+        }
         mark += 60;
     }
 
-    let kept_at_chosen = stack
-        .mac_inbox()
-        .await
-        .scan_board_notice_handoffs()
-        .await
-        .unwrap();
-    assert!(
-        kept_at_chosen
-            .healthy
-            .iter()
-            .any(|row| row.target.session_id.as_str() == NEIGHBOUR
-                && row.handoff == BoardNoticeHandoff::Waiting),
-        "Mac must durably keep NEIGHBOUR's board notice from Central at chosen {chosen}: {kept_at_chosen:?}"
-    );
+    let delivery_mark_secs =
+        settled_delivery_mark.expect("Central must record Delivered and Mac must defer NEIGHBOUR");
+    // Let any remaining in-flight yields on `delivery_mark_secs` finish before seeding faults.
+    for _ in 0..NOTHING_DUE_ROUNDS {
+        for _ in 0..YIELDS_PER_ROUND {
+            tokio::task::yield_now().await;
+        }
+    }
     assert!(
         handed.lock().unwrap().is_empty(),
-        "NEIGHBOUR was deferred at chosen so it enters first_eligible_mark durably Waiting"
+        "NEIGHBOUR was held busy so it enters first_eligible_mark durably Waiting"
     );
 
-    // Seed Fault 2 (stalled AUTHOR sorting ahead of NEIGHBOUR) and Fault 3 (corrupt inbox row),
-    // clear `probed` for exact single-pass probe verification, and fix `first_eligible_mark`.
+    // Seed Fault 2 (stalled AUTHOR sorting ahead of NEIGHBOUR via exact wrap-around after
+    // `board_pass_start = Some(NEIGHBOUR)`) and Fault 3 (corrupt inbox row), release
+    // `neighbour_ready`, and fix `first_eligible_mark = delivery_mark_secs + 60` ONCE.
     {
         let mut mac_inbox = stack.mac_inbox().await;
         for (msg_id, target_session) in [
@@ -349,9 +357,11 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
         corrupt_mac_inbox_row(&stack.mac_database_path(), CORRUPT_MAC_NOTICE);
     }
     probed.lock().unwrap().clear();
+    neighbour_ready.store(true, Ordering::SeqCst);
 
-    // Fixed single-mark deadline: NEVER overwritten across marks.
-    let first_eligible_mark_secs = chosen.timestamp() + 60;
+    // Act 2: fixed single-mark deadline — NEVER overwritten, and ZERO extra marks stepped after
+    // handoff before reading `probed_in_mark`.
+    let first_eligible_mark_secs = delivery_mark_secs + 60;
     let first_eligible_mark = Timestamp::from_timestamp(first_eligible_mark_secs, 0).unwrap();
     stack.renew_mac_credential().await;
     move_clock(
@@ -396,25 +406,6 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
             }
         }
     }
-    // Now that NEIGHBOUR's handover is already settled inside `first_eligible_mark`, advance
-    // to the end of that minute so this Mac's jittered receipt flush lands `Delivered` on Central.
-    if !delivered(&stack).await {
-        stack.renew_mac_credential().await;
-        move_clock(
-            &stack.clock,
-            stack.clock.wall_deadline(SyncTime::from_unix_millis(
-                (first_eligible_mark_secs + 60) * 1_000,
-            )),
-        );
-        for _ in 0..MAX_ROUNDS {
-            for _ in 0..YIELDS_PER_ROUND {
-                tokio::task::yield_now().await;
-            }
-            if delivered(&stack).await {
-                break;
-            }
-        }
-    }
     while let Ok(event) = stack.mac.events.try_recv() {
         events.push(event);
     }
@@ -422,7 +413,15 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
     let notices = central_notices(&stack).await;
     let failed_attempts = stack.read_central(FAILED_NOTICE_ATTEMPTS).await;
     let handed_notices = handed.lock().unwrap().clone();
-    let probed_in_mark = probed.lock().unwrap().clone();
+    let probed_in_mark: Vec<String> = probed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(at, _)| {
+            *at >= first_eligible_mark && *at < first_eligible_mark + chrono::TimeDelta::seconds(60)
+        })
+        .map(|(_, session_id)| session_id.clone())
+        .collect();
     let mac_scan = stack
         .mac_inbox()
         .await

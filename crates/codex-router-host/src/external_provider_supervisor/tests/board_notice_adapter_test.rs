@@ -595,7 +595,40 @@ async fn durable_custody_hands_board_notices_through_managed_acp_adapter_with_ne
     let mut observer = InboxStore::new(MachineLocalStore::open(&db_path).await.unwrap());
 
     // Mark 1: custody claims and delivers FIRST_BOARD_TEXT via real ManagedAcpNoticeAdapter
-    // (Idle -> session/prompt), settling both rows out of unfinished handoffs.
+    // (Idle -> session/prompt), settling both rows durably to Completed (`Handed`) in SQLite.
+    let assert_durable_handed = |ids: &[&str]| {
+        let db = db_path.clone();
+        let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+        async move {
+            let options = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&db)
+                .read_only(true);
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(options)
+                .await
+                .unwrap();
+            for id in ids {
+                let raw: String = sqlx::query_scalar(
+                    "SELECT delivery_state_json FROM inbox_messages WHERE message_id = ?",
+                )
+                .bind(&id)
+                .fetch_one(&pool)
+                .await
+                .unwrap_or_else(|err| panic!("row {id} missing from inbox_messages: {err}"));
+                let decoded: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                assert_eq!(decoded["family"], serde_json::json!("system"));
+                assert_eq!(decoded["decision"], serde_json::json!({"kind": "accepted"}));
+                assert_eq!(
+                    decoded["handoff"],
+                    serde_json::json!({"kind": "completed"}),
+                    "row {id} must persist durable Handed (completed) handoff state: {decoded}"
+                );
+            }
+            pool.close().await;
+        }
+    };
+
     clock.advance(std::time::Duration::from_secs(20)).unwrap();
     for _ in 0..2_000 {
         let scan = observer.scan_board_notice_handoffs().await.unwrap();
@@ -604,15 +637,16 @@ async fn durable_custody_hands_board_notices_through_managed_acp_adapter_with_ne
         }
         tokio::task::yield_now().await;
     }
+    let mark1_scan = observer.scan_board_notice_handoffs().await.unwrap();
     assert!(
-        observer
-            .scan_board_notice_handoffs()
-            .await
-            .unwrap()
-            .healthy
-            .is_empty(),
-        "Mark 1 must settle both coalesced board notices as Handed"
+        mark1_scan.healthy.is_empty() && mark1_scan.corrupt_rows.is_empty(),
+        "Mark 1 must settle both coalesced board notices cleanly: {mark1_scan:?}"
     );
+    assert_durable_handed(&[
+        "019f0000-0000-7000-8000-0000000000b1",
+        "019f0000-0000-7000-8000-0000000000b2",
+    ])
+    .await;
 
     // Keep second board notice (SECOND_BOARD_TEXT) while foreground turn is Running.
     let second_id = "019f0000-0000-7000-8000-0000000000b3";
@@ -667,15 +701,17 @@ async fn durable_custody_hands_board_notices_through_managed_acp_adapter_with_ne
         }
         tokio::task::yield_now().await;
     }
+    let mark3_scan = observer.scan_board_notice_handoffs().await.unwrap();
     assert!(
-        observer
-            .scan_board_notice_handoffs()
-            .await
-            .unwrap()
-            .healthy
-            .is_empty(),
-        "Mark 3 must deliver the retried board notice and settle it as Handed"
+        mark3_scan.healthy.is_empty() && mark3_scan.corrupt_rows.is_empty(),
+        "Mark 3 must deliver the retried board notice cleanly: {mark3_scan:?}"
     );
+    assert_durable_handed(&[
+        "019f0000-0000-7000-8000-0000000000b1",
+        "019f0000-0000-7000-8000-0000000000b2",
+        second_id,
+    ])
+    .await;
     for _ in 0..2_000 {
         if rig.receipt.with_extension("retry").is_file() {
             break;

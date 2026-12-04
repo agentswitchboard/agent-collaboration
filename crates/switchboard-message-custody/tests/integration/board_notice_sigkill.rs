@@ -139,14 +139,15 @@ async fn wait_for_marker(lines: &mut Lines<BufReader<ChildStdout>>, prefix: &str
     panic!("re-exec'd child exited before emitting required marker {prefix:?}");
 }
 
-/// Strictly read-only SQLite inspection BEFORE any `MachineLocalStore::open`, migration,
-/// maintenance, or recovery runs on the crashed database file.
+/// Strictly read-only SQLite inspection (`PRAGMA query_only = ON`) BEFORE any
+/// `MachineLocalStore::open`, migration, maintenance, or custody recovery runs on the crashed
+/// database file. Using `PRAGMA query_only = ON` forbids all SQL mutations while still permitting
+/// SQLite's WAL lock recovery after an unclean writer `SIGKILL`.
 fn read_delivery_state_json_strictly_readonly(database: &Path, message_id: &str) -> String {
     let sql = format!(
-        "SELECT delivery_state_json FROM inbox_messages WHERE message_id = '{message_id}';"
+        "PRAGMA query_only = ON; SELECT delivery_state_json FROM inbox_messages WHERE message_id = '{message_id}';"
     );
     let output = std::process::Command::new("sqlite3")
-        .arg("-readonly")
         .arg("-batch")
         .arg("-noheader")
         .arg(database)
@@ -175,11 +176,19 @@ async fn sigkill_mid_uncommitted_claim_transaction_preserves_waiting_pre_image_o
     )
     .await;
 
+    // Capture exact byte-for-byte pre-image before launching the writer.
+    let expected_pre_image = read_delivery_state_json_strictly_readonly(&database, ALPHA_BOARD);
+    assert_eq!(
+        expected_pre_image,
+        r#"{"decision":{"kind":"accepted"},"receipt":{"kind":"pending"},"handoff":{"kind":"pending"},"family":"system"}"#
+    );
+
     // Act: launch an owning SQLite writer holding an uncommitted BEGIN IMMEDIATE claim mutation
-    // (after the dependent UPDATE, before COMMIT), wait for its explicit post-write barrier,
-    // and kill the owning writer process with real OS SIGKILL.
+    // (after the dependent UPDATE, before COMMIT). `.bail on` + `changes()` proves the UPDATE
+    // succeeded and modified exactly 1 row before the barrier emits.
     let mut writer = Command::new("sqlite3")
         .arg("-batch")
+        .arg("-noheader")
         .arg(&database)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -190,15 +199,20 @@ async fn sigkill_mid_uncommitted_claim_transaction_preserves_waiting_pre_image_o
     let mut stdin = writer.stdin.take().unwrap();
     let mut lines = BufReader::new(writer.stdout.take().unwrap()).lines();
     let uncommitted_sql = format!(
-        "BEGIN IMMEDIATE;\n\
+        ".bail on\n\
+         BEGIN IMMEDIATE;\n\
          UPDATE inbox_messages SET delivery_state_json = \
          '{{\"family\":\"system\",\"decision\":\"accepted\",\"handoff\":{{\"kind\":\"boardNotice\",\"state\":{{\"kind\":\"writing\",\"attempt\":\"019f0000-0000-7000-8000-000000000099\"}}}}}}' \
          WHERE message_id = '{ALPHA_BOARD}';\n\
-         SELECT 'PRE_CLAIM_TX_WRITTEN';\n"
+         SELECT 'PRE_CLAIM_TX_WRITTEN:' || changes();\n"
     );
     stdin.write_all(uncommitted_sql.as_bytes()).await.unwrap();
     stdin.flush().await.unwrap();
-    let _ = wait_for_marker(&mut lines, "PRE_CLAIM_TX_WRITTEN").await;
+    let updated_rows = wait_for_marker(&mut lines, "PRE_CLAIM_TX_WRITTEN:").await;
+    assert_eq!(
+        updated_rows, "1",
+        "uncommitted claim UPDATE must modify exactly 1 inbox row before SIGKILL"
+    );
 
     writer.start_kill().unwrap();
     let status = writer.wait().await.unwrap();
@@ -209,16 +223,11 @@ async fn sigkill_mid_uncommitted_claim_transaction_preserves_waiting_pre_image_o
     );
 
     // Assert (strictly read-only reopen before any store open/migration/recovery): uncommitted
-    // claim write rolled back to exact Waiting ("pending") pre-image.
+    // claim write rolled back byte-for-byte to the captured Waiting pre-image.
     let raw_state = read_delivery_state_json_strictly_readonly(&database, ALPHA_BOARD);
-    assert!(
-        raw_state.contains("\"handoff\":{\"kind\":\"pending\"}")
-            || raw_state.contains("\"handoff\":\"pending\""),
-        "strictly read-only reopen must see exact pending pre-image, got {raw_state}"
-    );
-    assert!(
-        !raw_state.contains("019f0000-0000-7000-8000-000000000099"),
-        "uncommitted claim attempt must not survive SIGKILL: {raw_state}"
+    assert_eq!(
+        raw_state, expected_pre_image,
+        "strictly read-only reopen must match exact captured pre-image"
     );
 }
 
@@ -244,6 +253,12 @@ async fn sigkill_before_claim_commit_preserves_waiting_pre_image_on_first_reopen
     )
     .await;
 
+    let expected_pre_image = read_delivery_state_json_strictly_readonly(&database, ALPHA_BOARD);
+    assert_eq!(
+        expected_pre_image,
+        r#"{"decision":{"kind":"accepted"},"receipt":{"kind":"pending"},"handoff":{"kind":"pending"},"family":"system"}"#
+    );
+
     // Act: launch real child custody process, wait until it enters the pass right before
     // committing the durable claim, and kill it with real OS SIGKILL.
     let (mut child, mut lines) = spawn_crash_child(
@@ -261,12 +276,11 @@ async fn sigkill_before_claim_commit_preserves_waiting_pre_image_on_first_reopen
     );
 
     // Assert (strictly read-only reopen before any store open/migration/recovery): exact
-    // Waiting ("pending") pre-image on disk.
+    // byte-for-byte Waiting pre-image on disk.
     let raw_state = read_delivery_state_json_strictly_readonly(&database, ALPHA_BOARD);
-    assert!(
-        raw_state.contains("\"handoff\":{\"kind\":\"pending\"}")
-            || raw_state.contains("\"handoff\":\"pending\""),
-        "SIGKILL before claim commit must preserve pending pre-image on read-only reopen: {raw_state}"
+    assert_eq!(
+        raw_state, expected_pre_image,
+        "SIGKILL before claim commit must preserve exact captured pre-image on read-only reopen"
     );
 
     // Act & Assert (post-crash restart): fresh custody hands the notice cleanly once.
@@ -329,13 +343,15 @@ async fn sigkill_after_claim_commit_preserves_writing_image_and_suppresses_retry
     );
 
     // Assert (strictly read-only reopen before any store open/migration/recovery): exact
-    // durable Writing { attempt } claim image persisted on disk.
+    // durable Writing { attempt } claim image persisted on disk (exact JSON equality).
     let raw_state = read_delivery_state_json_strictly_readonly(&database, ALPHA_BOARD);
-    assert!(
-        raw_state.contains("\"kind\":\"boardNotice\"")
-            && raw_state.contains("\"kind\":\"writing\"")
-            && raw_state.contains(&String::from(expected_attempt)),
-        "strictly read-only reopen must see exact durable Writing {{ attempt }} image: {raw_state}"
+    let expected_writing_json = format!(
+        r#"{{"decision":{{"kind":"accepted"}},"receipt":{{"kind":"pending"}},"handoff":{{"kind":"boardNotice","state":{{"kind":"writing","attempt":"{}"}}}},"family":"system"}}"#,
+        String::from(expected_attempt)
+    );
+    assert_eq!(
+        raw_state, expected_writing_json,
+        "strictly read-only reopen must match exact durable Writing {{ attempt }} JSON image"
     );
 
     // Act & Assert (post-crash restart with two active canary marks): fresh custody runs

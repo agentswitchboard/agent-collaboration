@@ -93,10 +93,10 @@ pub async fn plan_due_window_held<'store, Host: CentralStore, Stores: WorkspaceS
             .push(fleet_engine::plan_due_item_attempt_clear(&key));
         return Ok(plan);
     };
+    let items = window_notice_items(execution, &window.id).await?;
     if window.due > now {
         return Ok(plan);
     }
-    let items = window_notice_items(execution, &window.id).await?;
     let access = WorkspaceAccess::new(execution);
     if let Some(target) = route_notice_actor(&access, &window.recipient).await? {
         let mut admitted_items = Vec::with_capacity(items.len());
