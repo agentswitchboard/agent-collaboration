@@ -1,7 +1,7 @@
 use super::{
-    ApprovalRequestId, AreaId, CentralSessionId, MachineId, ProjectId, RouterRunId, SessionId,
-    SessionOperationId, SessionOperationIdError, SessionRef, WorkspaceCollaborationId, WorkspaceId,
-    assert_uuid_v7_identifier_schemas,
+    ApprovalRequestId, AreaId, BotSessionId, CentralSessionId, MachineId, ProjectId, RouterRunId,
+    SessionId, SessionOperationId, SessionOperationIdError, SessionRef, SwitchboardBotId,
+    WorkspaceCollaborationId, WorkspaceId, assert_uuid_v7_identifier_schemas,
 };
 use serde::de::DeserializeOwned;
 use std::str::FromStr;
@@ -48,6 +48,16 @@ fn central_session_id_requires_canonical_uuid_v7() {
 #[test]
 fn workspace_collaboration_id_requires_canonical_uuid_v7() {
     assert_canonical_approval_id::<WorkspaceCollaborationId>("WorkspaceCollaborationId");
+}
+
+#[test]
+fn switchboard_bot_id_requires_canonical_uuid_v7() {
+    assert_canonical_approval_id::<SwitchboardBotId>("SwitchboardBotId");
+}
+
+#[test]
+fn bot_session_id_requires_canonical_uuid_v7() {
+    assert_canonical_approval_id::<BotSessionId>("BotSessionId");
 }
 
 fn assert_canonical_approval_id<Id: FromStr + DeserializeOwned>(identifier: &str) {

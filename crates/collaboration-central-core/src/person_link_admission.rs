@@ -21,7 +21,7 @@ use central_link_protocol::{
         LookupOrganizationWorkspaceRpc, OrganizationReadRefusal, OrganizationWorkspace,
         OrganizationWorkspacePage, OrganizationWorkspaceState, ReadOrganizationChangeRecordsRpc,
         ReadPersonApprovalRpc, RevokeOrganizationMachineEnrollmentRpc,
-        SetMachineWorkspaceAllowanceRpc, WorkspaceCollaborationRpc,
+        SetMachineWorkspaceAllowanceRpc, SwitchboardBotRpc, WorkspaceCollaborationRpc,
     },
 };
 use central_person_link::{PersonFrame, PersonSocketAttachment, dispatch};
@@ -413,6 +413,70 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                         request.target,
                         answer,
                     )?
+                }
+            }
+            PersonFrame::SwitchboardBot {
+                correlation,
+                request,
+            } => {
+                let now = self.execution.now()?;
+                if !connection.is_current(now.timestamp_millis()) {
+                    return Ok(PersonLinkReply::Reconnect);
+                }
+                let is_read = request.body.mutation_request_id().is_none();
+                if is_read {
+                    if !connection.permits(FleetPermission::ViewOrganization) {
+                        return Ok(person_call_reply(
+                            correlation,
+                            TypedCallResult::Refused {
+                                reason: LinkCallRefusal::NotPermitted,
+                            },
+                        ));
+                    }
+                    let command =
+                        workspace_model::switchboard_bot_wire::SwitchboardBotCommand {
+                            caller: workspace_model::workspace_collaboration_wire::CollaborationCaller::Person {
+                                person_id: connection.person().clone(),
+                            },
+                            operation: request.body,
+                        };
+                    organization_read_reply::<SwitchboardBotRpc>(
+                        correlation,
+                        request.target,
+                        self.execute_switchboard_bot_held(command, Vec::new(), now)
+                            .await
+                            .map(Box::new),
+                    )
+                } else {
+                    if !connection.permits(FleetPermission::CreateWorkspace)
+                        || !connection.has_fresh_second_factor(now.timestamp_millis())
+                    {
+                        return Ok(person_call_reply(
+                            correlation,
+                            TypedCallResult::Refused {
+                                reason: LinkCallRefusal::NotPermitted,
+                            },
+                        ));
+                    }
+                    let organization_id = connection.organization().as_str();
+                    let floor_guards = vec![
+                        organization_guard(organization_id, &organization)?,
+                        person_guard(organization_id, connection.person().as_str(), &person)?,
+                    ];
+                    let command =
+                        workspace_model::switchboard_bot_wire::SwitchboardBotCommand {
+                            caller: workspace_model::workspace_collaboration_wire::CollaborationCaller::Person {
+                                person_id: connection.person().clone(),
+                            },
+                            operation: request.body,
+                        };
+                    let answer = self
+                        .execute_switchboard_bot_held(command, floor_guards, now)
+                        .await
+                        .map(Box::new);
+                    drop(turn);
+                    let _ = self.after_event().await;
+                    committed_write_reply::<SwitchboardBotRpc>(correlation, request.target, answer)?
                 }
             }
             PersonFrame::Approval {

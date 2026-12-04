@@ -104,3 +104,33 @@ fn workspace_collaboration_call_dispatches_on_both_client_routes() {
         );
     }
 }
+
+#[test]
+fn switchboard_bot_call_dispatches_on_both_client_routes() {
+    use central_link_protocol::{
+        CentralLinkRpc, DataFrame, FrameDirection, LinkFrame, encode_text,
+        person_link_rpc::{BotHarnessSubmission, SwitchboardBotOperation, SwitchboardBotRpc},
+    };
+    use fleet_rpc::Envelope;
+    let frame = LinkFrame::Data(DataFrame::CallCentral {
+        correlation_id: "019f0000-0000-7000-8000-00000000f020".parse().unwrap(),
+        request: Box::new(SwitchboardBotRpc::request(Envelope {
+            target: ORGANIZATION.to_owned().try_into().unwrap(),
+            body: SwitchboardBotOperation::RegisterBot {
+                request_id: "019f0000-0000-7000-8000-00000000f021".parse().unwrap(),
+                home_workspaces: vec!["019f0000-0000-7000-8000-00000000f022".parse().unwrap()],
+                display_name: "Ops Bot".to_owned().try_into().unwrap(),
+                harness_kind: BotHarnessSubmission::PiDurable,
+            },
+        })),
+    });
+    let text = encode_text(&frame, FrameDirection::ToCentral).unwrap();
+    for client in [PersonClientType::Web, PersonClientType::Cli] {
+        let connection = attachment(client);
+        let dispatched = dispatch(&connection, &text);
+        assert!(
+            matches!(dispatched, PersonFrame::SwitchboardBot { .. }),
+            "expected SwitchboardBot frame for {client:?} on {text}"
+        );
+    }
+}
