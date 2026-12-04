@@ -39,7 +39,6 @@ tempfile = "3.27.0"
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 runtime-primitives.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }
-switchboard-machine-enrollment-store = { path = "../switchboard-machine-enrollment-store", version = "0.1.158", features = ["test-support"] }
 
 [[test]]
 name = "integration"
