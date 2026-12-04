@@ -30,8 +30,8 @@ async fn finish(stack: &JoinedScheduleStack, offered: &RunOffer) -> ScheduleRunS
     let due = offered.start.due_at;
     let accepted_at = stack.clock.utc_now();
     assert!(accepted_at >= due);
-    offered
-        .report(ScheduleRunOutcome::TurnAccepted { accepted_at })
+    stack
+        .report_until_applying(offered, ScheduleRunOutcome::TurnAccepted { accepted_at })
         .await;
     let (running, _) =
         await_run_state(stack, &offered.start.run_id, ScheduleRunStateKind::Running).await;
@@ -41,7 +41,9 @@ async fn finish(stack: &JoinedScheduleStack, offered: &RunOffer) -> ScheduleRunS
 
     stack.clock.advance(Duration::from_secs(7)).unwrap();
     let finished_at = stack.clock.utc_now();
-    offered.report(ScheduleRunOutcome::TurnFinished {}).await;
+    stack
+        .report_until_applying(offered, ScheduleRunOutcome::TurnFinished {})
+        .await;
     let (finished, frozen) =
         await_run_state(stack, &offered.start.run_id, ScheduleRunStateKind::Finished).await;
     assert_eq!(frozen, offered.start.frozen_instruction.as_str());
@@ -62,8 +64,8 @@ async fn await_run_state(
     id: &ScheduleRunId,
     expected: ScheduleRunStateKind,
 ) -> (ScheduleRunSummaryView, String) {
-    // The executor's callback acknowledges local persistence. Keep the clock
-    // fixed until the real Central read witnesses the independently delivered report.
+    // The executor's callback enqueues the report locally. Keep the clock fixed
+    // until the real Central read witnesses the independently delivered report.
     for _ in 0..64 {
         let seen = stack.run(id).await;
         if seen.0.state() == expected {

@@ -22,6 +22,7 @@ pub enum PausePoint {
     AfterStoreApplied,
     /// The workspace request has returned from execute.
     BeforeWorkspaceRequestApplying,
+    BeforeCentralMailApplying,
     AfterWorkspaceExecute,
     /// The engine has entered completion and has yet to drive work.
     EngineCompletionEntered,

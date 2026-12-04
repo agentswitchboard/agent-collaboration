@@ -578,7 +578,7 @@ fn run_seeded_central_case<Case, Running>(
     let outcome = network.run(&mut simulation, &clock);
     assert!(
         outcome.is_ok(),
-        "{outcome:?} at {:?}, message wire: {:?}",
+        "seed {seed}: {outcome:?} at {:?}, message wire: {:?}",
         clock.monotonic_now(),
         network
             .frames()

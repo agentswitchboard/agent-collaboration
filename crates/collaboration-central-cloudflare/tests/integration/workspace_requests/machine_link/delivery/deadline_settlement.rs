@@ -30,7 +30,7 @@ async fn settlement_journey(fixture: &Fixture) -> Result<()> {
     let deadline = accepted_at + chrono::Duration::seconds(200);
     let cutoff = deadline - chrono::Duration::seconds(45);
     let sent_at = cutoff - chrono::Duration::minutes(15);
-    let mut socket = ConnectedLink::open(fixture).await?;
+    let mut socket = ConnectedLink::open_with_session(fixture).await?;
     let mut message_ids = Vec::new();
     for request_number in 200..203 {
         let request = serde_json::from_value(json!({
@@ -130,7 +130,7 @@ async fn settlement_journey(fixture: &Fixture) -> Result<()> {
         ]]
     );
 
-    let mut sender_socket = ConnectedLink::open(fixture).await?;
+    let mut sender_socket = ConnectedLink::open_with_session(fixture).await?;
     assert_sender_outcomes(
         &mut sender_socket.socket,
         delivered,
@@ -142,7 +142,7 @@ async fn settlement_journey(fixture: &Fixture) -> Result<()> {
 
     // The next reconnect observes the same outcome rows with corrected clock time.
     set_clock(fixture, cutoff - chrono::Duration::seconds(1)).await?;
-    let mut reopened = ConnectedLink::open(fixture).await?;
+    let mut reopened = ConnectedLink::open_with_session(fixture).await?;
     assert_sender_outcomes(&mut reopened.socket, delivered, unreceived, accepted_at).await?;
 
     record_receipt(
@@ -322,7 +322,7 @@ async fn fractional_cutoff_journey(fixture: &Fixture) -> Result<()> {
     let Caller::Session(session) = fixture::session_caller()? else {
         return Err("fixture session absent".into());
     };
-    let mut socket = ConnectedLink::open(fixture).await?;
+    let mut socket = ConnectedLink::open_with_session(fixture).await?;
     let operation = json!({
         "kind":"sendMessage", "to":session, "body":"fractional timestamp witness",
         "delivery":"queue", "replyTo":null, "sentAt":sent_at,

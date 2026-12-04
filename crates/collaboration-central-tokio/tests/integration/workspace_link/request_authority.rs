@@ -59,6 +59,7 @@ async fn check_request_refusal(
     if receive(&mut socket).await? != LinkFrame::Pong {
         return Err("link did not become ready".into());
     }
+    let proof = super::link_support::register_fixture_caller(fixture, &mut socket).await?;
     let central = fixture
         .host
         .central(&signed::ORGANIZATION.to_owned().try_into()?)
@@ -91,7 +92,8 @@ async fn check_request_refusal(
         correlation.clone(),
         caller()?,
         create_workspace(REQUEST_ID, WORKSPACE_NAME)?,
-    )?;
+    )?
+    .with_session_proof(proof);
     let message = LinkFrame::Data(DataFrame::Request {
         request: Box::new(request),
     });

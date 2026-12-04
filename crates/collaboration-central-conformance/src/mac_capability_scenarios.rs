@@ -9,7 +9,7 @@ use crate::fixture_link_reader::read_fixture_frame;
 use approval_request_protocol::{DeliverEndingReply, RegisterRunReply};
 use central_link_protocol::{
     DataFrame, HandledMacCalls, LinkFrame, LinkRequest, MacCallKind, MacCapabilities, Receipt,
-    ReceiptBatch, ReceiptKind, ReceiptResult, ReplyPayload, RequestPayload,
+    ReceiptBatch, ReceiptKind, ReceiptResult, ReplyPayload, RequestPayload, SessionRequestProof,
 };
 use reqwest_websocket::{CloseCode, Message, WebSocket};
 use serde_json::json;
@@ -127,8 +127,14 @@ pub async fn exchange_direct_mail(
 ) -> Result<()> {
     let session = SessionRef {
         machine_id: machine.clone(),
-        session_id: "capability-mail-session".to_owned().try_into()?,
+        session_id: format!("capability-mail-session-{ordinal}").try_into()?,
     };
+    let (central_session_id, secret) = crate::session_link_scenarios::register_session(
+        socket,
+        &fixture.target()?.organization_id,
+        session.session_id.as_str(),
+    )
+    .await?;
     let now = chrono::DateTime::from_timestamp(fixture.now_seconds(), 0).ok_or("fixture clock")?;
     let request_id = format!("019f0000-0000-7000-8000-{:012x}", 0x6000 + ordinal);
     let correlation = format!("019f0000-0000-7000-8000-{:012x}", 0x6100 + ordinal).parse()?;
@@ -140,7 +146,11 @@ pub async fn exchange_direct_mail(
             "operation":{"kind":"sendMessage","to":session,"body":"capability proof",
                 "delivery":"auto","replyTo":null,"sentAt":now}
         }))?),
-    )?;
+    )?
+    .with_session_proof(SessionRequestProof {
+        central_session_id,
+        secret,
+    });
     send_frame(
         socket,
         LinkFrame::Data(DataFrame::Request {

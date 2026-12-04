@@ -100,7 +100,8 @@ async fn offline_writes_end_at_the_original_deadline_despite_wall_clock_changes(
             OutboxInsert::Stored
         );
     }
-    let mut work = OutboxWork::new(Box::new(store), clock.clone());
+    let mut work = OutboxWork::new(Box::new(store), clock.clone())
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
     let deadline = ClockInstant::ZERO.after(WRITE_WINDOW);
 
     clock.set_utc(Timestamp::from_timestamp_millis(opened_at + 3_600_000).unwrap());
@@ -148,7 +149,8 @@ async fn a_shared_mark_claims_only_sixty_four_ordered_writes_inside_its_window()
     }
     let anchor = welcome_anchor(clock.as_ref(), SHARED_MARK_MS - 3_001);
     let mark = SyncTime::from_unix_millis(SHARED_MARK_MS);
-    let mut work = OutboxWork::new(Box::new(store), clock.clone());
+    let mut work = OutboxWork::new(Box::new(store), clock.clone())
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
 
     assert!(matches!(
         work.claim_at_mark(anchor, mark).await.unwrap(),
@@ -179,7 +181,8 @@ async fn reopening_after_the_original_deadline_ends_a_claim_with_no_answer() {
     let mut store = open_outbox(&path).await;
     let message = direct_message(51);
     store.insert(&message, opened_at).await.unwrap();
-    let mut first_run = OutboxWork::new(Box::new(store), clock.clone());
+    let mut first_run = OutboxWork::new(Box::new(store), clock.clone())
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
     clock.advance(Duration::from_secs(1)).unwrap();
     assert!(
         matches!(first_run.claim_at_mark(anchor, mark).await.unwrap(), FlushSelection::Claimed(batch)
@@ -190,7 +193,8 @@ async fn reopening_after_the_original_deadline_ends_a_claim_with_no_answer() {
     clock
         .advance(WRITE_WINDOW - Duration::from_secs(1))
         .unwrap();
-    let mut reopened = OutboxWork::new(Box::new(open_outbox(&path).await), clock);
+    let mut reopened = OutboxWork::new(Box::new(open_outbox(&path).await), clock)
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
     let ended = reopened.end_due_orphans(&BTreeSet::new()).await.unwrap();
     assert!(
         matches!(ended.as_slice(), [outcome] if outcome.request_id == message.request

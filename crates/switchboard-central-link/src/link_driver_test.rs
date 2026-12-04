@@ -439,6 +439,7 @@ async fn first_byte_to_disposition_stays_within_the_exported_limit_during_a_bloc
     transport.crossed.store(0, Ordering::Relaxed);
     transport.remaining.store(1, Ordering::Relaxed);
     let mut command = lane.request_status(RequestStatusCommand {
+        session_proof: None,
         connection: attempt.clone(),
         send_before: elapsed_tick(12),
         correlation_id: "01890f2e-7b4c-7cc0-98c4-000000000012".parse().unwrap(),

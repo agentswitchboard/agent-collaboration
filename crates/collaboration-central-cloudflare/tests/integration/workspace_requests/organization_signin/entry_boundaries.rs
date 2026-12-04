@@ -14,6 +14,7 @@ use reqwest_websocket::Message;
 use std::time::Duration;
 
 const COLD_ORGANIZATION: &str = "019f0000-0000-7000-8000-00000000c6b1";
+const OVERSIZED_UPLOAD_BYTES: usize = 3 * 1024 * 1024;
 
 async fn signin_table(fixture: &Fixture) -> Vec<Vec<SqlValue>> {
     let organization = COLD_ORGANIZATION.to_owned().try_into().unwrap();
@@ -40,11 +41,6 @@ async fn object_calls(client: &reqwest::Client, origin: &str, organization: &str
         .json()
         .await
         .unwrap()
-}
-
-/// A body over the entries' 2 MiB bound.
-fn oversized() -> Vec<u8> {
-    vec![b' '; 3 * 1024 * 1024]
 }
 
 /// Requests built outside both entries carry no `x-central-entry`; the object
@@ -259,27 +255,45 @@ async fn workerd_refuses_a_key_document_over_64_kib_before_forwarding() {
     f.close().await;
 }
 
-/// An unknown path and a non-POST method are refused before the body is read,
-/// so neither answers 413 for an oversized upload; a sign-in POST still reads
-/// its body and refuses one over the bound.
+/// An unknown path and a non-POST method are refused before any upload. A
+/// sign-in POST stops reading once the streamed prefix exceeds the bound.
 #[tokio::test]
 async fn the_private_entry_judges_path_and_method_before_reading_a_body() {
     let f = Fixture::new().await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let private = f.host.signin_origin();
-    for (method, path, expected) in [
-        (reqwest::Method::POST, "/internal/unknown-route", 404),
-        (reqwest::Method::PUT, PROVISION, 405),
-        (reqwest::Method::POST, PROVISION, 413),
+    for (method, path, upload_bytes, expected) in [
+        ("POST", "/internal/unknown-route", 0, 404),
+        ("PUT", PROVISION, 0, 405),
+        ("POST", PROVISION, 2 * 1024 * 1024 + 1, 413),
     ] {
-        let response = client
-            .request(method.clone(), format!("{private}{path}"))
-            .header("content-type", "application/json")
-            .body(oversized())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status().as_u16(), expected, "{method} {path}");
+        let url = reqwest::Url::parse(&format!("{private}{path}")).unwrap();
+        let status = oversized_request_status(method, &url, upload_bytes).await;
+        assert_eq!(status, expected, "{method} {path}");
     }
     f.close().await;
+}
+
+async fn oversized_request_status(method: &str, url: &reqwest::Url, upload_bytes: usize) -> u16 {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpStream;
+
+    let host = url.host_str().unwrap();
+    let port = url.port().unwrap();
+    let mut stream = TcpStream::connect((host, port)).await.unwrap();
+    let request = format!(
+        "{method} {} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {OVERSIZED_UPLOAD_BYTES}\r\nConnection: close\r\n\r\n",
+        url.path(),
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    if upload_bytes != 0 {
+        stream.write_all(&vec![b' '; upload_bytes]).await.unwrap();
+    }
+    let mut status_line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut status_line)
+        .await
+        .unwrap();
+    let mut parts = status_line.split_ascii_whitespace();
+    assert_eq!(parts.next(), Some("HTTP/1.1"), "{status_line:?}");
+    parts.next().unwrap().parse().unwrap()
 }

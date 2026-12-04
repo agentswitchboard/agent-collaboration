@@ -1,5 +1,5 @@
 use central_engine_model::{EngineTime, IdSource};
-use central_storage::StoreFailure;
+use central_storage::{GuardedStatement, RowExpectation, SqlValue, Statement, StoreFailure};
 use fleet_lent_transaction::OrganizationTransaction;
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
 use fleet_signin::ApprovalPersonAdmission;
@@ -76,6 +76,49 @@ where
             .map_err(store_error)?
             .map(StoredPersonActor::decode)
             .transpose()
+    }
+
+    /// Prepare the canonical mapping for an already verified person. The calling
+    /// organization owner applies the two inserts with its authorization guards
+    /// and effect in one atomic batch.
+    pub async fn plan_for_verified_person(
+        &mut self,
+        person: &PersonId,
+        now: EngineTime,
+        ids: &mut dyn IdSource,
+    ) -> Result<(ActorIdentityId, Vec<GuardedStatement>), StoreFailure> {
+        if let Some(actor) = self.lookup(person).await? {
+            return Ok((actor, vec![]));
+        }
+        let actor: ActorIdentityId = ids
+            .next_id()
+            .to_string()
+            .parse()
+            .map_err(|_| corrupt("minted person actor id"))?;
+        let actor_id = SqlValue::Text(actor.to_string());
+        let wrote_at = SqlValue::Text(format_utc_millis(now));
+        let insert = |sql, args| GuardedStatement {
+            statement: Statement { sql, args },
+            expect: RowExpectation::Exactly(1),
+        };
+        Ok((
+            actor,
+            vec![
+                insert(
+                    include_str!("queries/insert_person_actor_identity.sql"),
+                    vec![actor_id.clone(), wrote_at.clone(), wrote_at.clone()],
+                ),
+                insert(
+                    include_str!("queries/insert_actor_person.sql"),
+                    vec![
+                        actor_id,
+                        SqlValue::Text(person.to_string()),
+                        wrote_at.clone(),
+                        wrote_at,
+                    ],
+                ),
+            ],
+        ))
     }
 
     /// Resolve or mint the actor while applying a first admitted decision.

@@ -165,7 +165,8 @@ pub(crate) fn is_permanent_refusal(target: &OutboxWriteTarget, refusal: &OutboxR
             OutboxWriteTarget::Session { to },
             OutboxRefusal::Central(OutboxCentralRefusal::Mail(reason)),
         ) => match reason {
-            CentralMailRefusal::UnknownSession { target } => to == target,
+            CentralMailRefusal::UnknownSession { target }
+            | CentralMailRefusal::RecipientSessionEnded { target } => to == target,
             CentralMailRefusal::TimeOutOfRange { field } => field == "anchorAt",
             CentralMailRefusal::Workspace(
                 RefusalReason::RequestIdReused | RefusalReason::WorkspaceNotAllowed,

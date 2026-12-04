@@ -192,7 +192,10 @@ async fn real_central_accepts_and_receipts_same_mac_delivery_and_refuses_an_unkn
         Arc::new(journey.lane.clone()),
         clock.clone(),
         jitter.clone(),
-        OutboxWork::new(Box::new(outbox), clock.clone()),
+        OutboxWork::new(Box::new(outbox), clock.clone()).with_session_proof(
+            crate::registered_session_fixture::fixture_custody_proof(&journey.central, &session)
+                .await,
+        ),
         RecipientInbox::new(inbox, machine, directory, clock.clone()),
     );
     let (event_sender, mut events) = mpsc::unbounded_channel();

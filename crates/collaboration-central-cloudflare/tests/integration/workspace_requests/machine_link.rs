@@ -85,7 +85,7 @@ async fn signed_machine_bearer_with_retired_installation_id_is_refused() -> Resu
 async fn worker_keeps_the_link_open_after_an_unknown_receipt() -> Result<()> {
     let fixture = Fixture::new().await?;
     let result = async {
-        let mut link = ConnectedLink::open(&fixture).await?;
+        let mut link = ConnectedLink::open_with_session(&fixture).await?;
         receipt_result(
             &mut link.socket,
             "019f0000-0000-7000-8000-00000000cf39".parse()?,
@@ -279,7 +279,7 @@ async fn baseline(
     AttachmentSnapshot,
 )> {
     fixture.host.c2_witness(WitnessPhase::Connecting).await?;
-    let mut link = ConnectedLink::open(fixture).await?;
+    let mut link = ConnectedLink::open_with_seeded_session(fixture).await?;
     match &link.welcome {
         DataFrame::Welcome {
             machine_id,
@@ -460,9 +460,9 @@ async fn route_and_caller_refusals(fixture: &Fixture) -> Result<()> {
         )
         .await?;
     if workspace_reply(&exchange.reply)?.result
-        != WorkspaceResult::Refused(RefusalReason::MachineRevoked)
+        != WorkspaceResult::Refused(RefusalReason::NoSessionSecret)
     {
-        return Err("caller mismatch must produce the typed MachineRevoked refusal".into());
+        return Err("a caller without session proof must receive NoSessionSecret".into());
     }
     if !fixture
         .runtime()

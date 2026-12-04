@@ -54,10 +54,11 @@ fn stamp(at: m::Timestamp) -> SqlValue {
 async fn creator_window(fixture: &Fixture) -> SqlValue {
     let area = fixture.area(8490).await;
     let thread = fixture.thread(8491, area).await;
-    let mut observer = fixture.caller.clone();
-    let mut address = session(&observer);
+    let mut address = session(&fixture.caller);
     address.session_id = "row-use-observer".to_owned().try_into().unwrap();
-    observer.caller = m::Caller::Session(address);
+    let (observer, _) = fixture
+        .bind_fixture_session(address, &fixture.workspace)
+        .await;
     let joined = call(
         &fixture.host,
         &observer,

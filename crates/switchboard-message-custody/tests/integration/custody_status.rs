@@ -9,7 +9,10 @@ use central_link_client::{
 use central_link_protocol::{
     DeliveryMessage, ReplyPayload, RequestPayload, RequestScope, RequestStatusQuery,
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 use switchboard_machine_core_store::{
     InboxStore, MachineLocalStore, OutboxCancellation, OutboxQueuedWrite, OutboxStorage,
     PendingWriteState,
@@ -20,6 +23,10 @@ use switchboard_message_custody::{
     custody_submission::{Submission, SubmissionPayload},
     outbox_work::OutboxWork,
     recipient_inbox::RecipientInbox,
+    session_proof::{
+        LocalSessionBindingFuture, RequestSessionProofFuture, RequestSessionProofProvider,
+        RequestSessionProofRefusal,
+    },
 };
 use workspace_ids::{MachineId, MessageId, SessionRef};
 use workspace_model::{
@@ -38,6 +45,12 @@ use super::{
 };
 
 async fn status_fixture() -> (tempfile::TempDir, CustodyLink, Arc<ScriptedBatchLane>) {
+    status_fixture_with(crate::fixture_session_proof::fixture_session_proof()).await
+}
+
+async fn status_fixture_with(
+    proof: Arc<dyn RequestSessionProofProvider>,
+) -> (tempfile::TempDir, CustodyLink, Arc<ScriptedBatchLane>) {
     let root = tempfile::tempdir().unwrap();
     let database = root.path().join("machine_local.sqlite");
     let clock = manual_clock(1_763_380_780_000);
@@ -47,7 +60,8 @@ async fn status_fixture() -> (tempfile::TempDir, CustodyLink, Arc<ScriptedBatchL
         clock.clone(),
         Default::default(),
     ));
-    let outbox = OutboxWork::new(Box::new(open_outbox(&database).await), clock.clone());
+    let outbox = OutboxWork::new(Box::new(open_outbox(&database).await), clock.clone())
+        .with_session_proof(proof);
     let inbox = RecipientInbox::new(
         InboxStore::new(MachineLocalStore::open(&database).await.unwrap()),
         machine,
@@ -56,6 +70,71 @@ async fn status_fixture() -> (tempfile::TempDir, CustodyLink, Arc<ScriptedBatchL
     );
     let custody = CustodyLink::new(lane.clone(), clock, Arc::new(NoFlushJitter), outbox, inbox);
     (root, custody, lane)
+}
+
+struct DisconnectedProof {
+    registered: AtomicBool,
+    remote_reads: AtomicUsize,
+}
+
+impl RequestSessionProofProvider for DisconnectedProof {
+    fn current_local_binding<'call>(
+        &'call self,
+        _: &'call SessionRef,
+    ) -> LocalSessionBindingFuture<'call> {
+        Box::pin(async {
+            self.registered
+                .load(Ordering::SeqCst)
+                .then_some(())
+                .ok_or(RequestSessionProofRefusal::NotRegistered)
+        })
+    }
+
+    fn current_proof<'call>(&'call self, _: &'call SessionRef) -> RequestSessionProofFuture<'call> {
+        Box::pin(async {
+            self.remote_reads.fetch_add(1, Ordering::SeqCst);
+            Err(RequestSessionProofRefusal::TemporarilyUnavailable)
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_socket_drop_after_admission_keeps_local_queue_and_status_without_opening_proof() {
+    let proof = Arc::new(DisconnectedProof {
+        registered: AtomicBool::new(true),
+        remote_reads: AtomicUsize::new(0),
+    });
+    let (_root, mut custody, lane) = status_fixture_with(proof.clone()).await;
+    let item = thread_post(93);
+    let OutboxQueuedWrite::Workspace(request) = item.payload else {
+        panic!("fixture must be a thread post");
+    };
+    let query = RequestStatusQuery {
+        request_id: item.request,
+        scope: RequestScope::Workspace(request.workspace_id.clone().unwrap()),
+    };
+
+    lane.set_connected(None);
+    assert!(matches!(
+        custody
+            .submit(item.caller.clone(), SubmissionPayload::Workspace(request))
+            .await,
+        Submission::InOutbox(_)
+    ));
+    assert!(matches!(
+        custody
+            .request_status(item.caller.clone(), query.clone())
+            .await,
+        CustodyRequestStatus::InOutbox { .. }
+    ));
+    assert!(lane.take_calls().is_empty());
+    assert_eq!(proof.remote_reads.load(Ordering::SeqCst), 0);
+
+    proof.registered.store(false, Ordering::SeqCst);
+    assert_eq!(
+        custody.request_status(item.caller, query).await,
+        CustodyRequestStatus::StatusUnavailable
+    );
 }
 
 #[tokio::test]

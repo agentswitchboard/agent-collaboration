@@ -121,7 +121,8 @@ async fn selection_fixture(
     let outbox = OutboxWork::new(
         Box::new(MachineLocalOutbox::new(outbox_store)),
         clock.clone(),
-    );
+    )
+    .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
     let inbox = RecipientInbox::new(
         InboxStore::new(MachineLocalStore::open(&path).await.unwrap()),
         machine.clone(),

@@ -122,7 +122,7 @@ pub(super) async fn run(
 ) -> WakeCommandReply {
     let mut tx = lent(connection);
     let reply = S4aWakeService::in_transaction(&mut tx)
-        .execute(caller, operation.clone(), &mut Context { now, ids })
+        .execute_fixture(caller, operation.clone(), &mut Context { now, ids })
         .await
         .unwrap();
     assert_eq!(reply.subject, operation.subject());
@@ -284,7 +284,7 @@ async fn a_repeated_send_is_answered_once_and_a_reused_operation_id_changes_noth
     let mut connection = store().await;
     let mut ids = Ids(0);
     let creator = as_session("creator");
-    // A refusal is recorded too: the same request gets it back even once the target exists.
+    // R6's absent-recipient decision leaves the operation ID unused.
     let refused_first = run(
         &mut connection,
         &mut ids,
@@ -293,25 +293,25 @@ async fn a_repeated_send_is_answered_once_and_a_reused_operation_id_changes_noth
         at(0),
     )
     .await;
-    assert_eq!(refused(&refused_first), WakeErrorCode::InvalidField);
-    register(&mut connection, "target", 1).await;
     assert_eq!(
-        run(
+        refused(&refused_first),
+        WakeErrorCode::RecipientSessionMissing
+    );
+    assert_eq!(
+        count(
             &mut connection,
-            &mut ids,
-            &creator,
-            send(1, "target", "check"),
-            at(1)
+            "SELECT COUNT(*) FROM automation_operation_receipts"
         )
         .await,
-        refused_first
+        0
     );
+    register(&mut connection, "target", 1).await;
 
     let first = run(
         &mut connection,
         &mut ids,
         &creator,
-        send(2, "target", "check"),
+        send(1, "target", "check"),
         at(1),
     )
     .await;
@@ -319,7 +319,7 @@ async fn a_repeated_send_is_answered_once_and_a_reused_operation_id_changes_noth
         &mut connection,
         &mut ids,
         &creator,
-        send(2, "target", "check"),
+        send(1, "target", "check"),
         at(2),
     )
     .await;
@@ -328,7 +328,7 @@ async fn a_repeated_send_is_answered_once_and_a_reused_operation_id_changes_noth
         &mut connection,
         &mut ids,
         &creator,
-        send(2, "target", "other text"),
+        send(1, "target", "other text"),
         at(2),
     )
     .await;
@@ -337,13 +337,13 @@ async fn a_repeated_send_is_answered_once_and_a_reused_operation_id_changes_noth
         &mut connection,
         &mut ids,
         &owner(),
-        send(2, "target", "check"),
+        send(1, "target", "check"),
         at(2),
     )
     .await;
     assert_eq!(refused(&other_caller), WakeErrorCode::OperationIdReused);
     let wake_id = created_wake(first);
-    let pause_with_send_id = json!({"kind": "pause", "operationId": op_id(2), "wakeId": wake_id});
+    let pause_with_send_id = json!({"kind": "pause", "operationId": op_id(1), "wakeId": wake_id});
     let kind_reuse = run(
         &mut connection,
         &mut ids,
@@ -375,7 +375,7 @@ async fn a_repeated_send_is_answered_once_and_a_reused_operation_id_changes_noth
             "SELECT COUNT(*) FROM automation_operation_receipts"
         )
         .await,
-        2
+        1
     );
 }
 

@@ -31,6 +31,8 @@ pub(super) enum MigrationCommand {
 #[derive(Serialize)]
 pub(super) struct Snapshot {
     ledger: ReadOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    production_history: Option<ReadOutcome>,
     views: ReadOutcome,
     alarm: Option<[Option<i64>; 2]>,
 }
@@ -98,6 +100,14 @@ pub(super) async fn run(
         "SELECT version, hex(checksum) FROM _sqlx_migrations ORDER BY version",
     )
     .await?;
+    let production_history = if matches!(command, MigrationCommand::SeedCurrent) {
+        Some(read(
+            connection,
+            "SELECT version,description,installed_on,success,hex(checksum) AS checksum,execution_time FROM _sqlx_migrations ORDER BY version",
+        ).await?)
+    } else {
+        None
+    };
     let views = read(
         connection,
         "SELECT name, sql FROM sqlite_schema WHERE type='view' ORDER BY name",
@@ -127,6 +137,7 @@ pub(super) async fn run(
     };
     Ok(Snapshot {
         ledger,
+        production_history,
         views,
         alarm,
     })

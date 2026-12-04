@@ -49,6 +49,7 @@ pub(super) async fn control(
                     | Point::BeforeSignInSample
                     | Point::AfterSignInSample
                     | Point::BeforeWorkspaceRequestApplying
+                    | Point::BeforeCentralMailApplying
                     | Point::AfterWorkspaceExecute
                     | Point::EngineCompletionEntered
             ) {

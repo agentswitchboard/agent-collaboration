@@ -9,11 +9,19 @@ async fn anyone_takes_the_lead_and_a_lead_hands_it_over() {
     let creator = lead_identity(&f, &project).await;
     let mut taker_session = session(&f.caller);
     taker_session.session_id = "lead-taker".to_owned().try_into().unwrap();
-    let taker = {
-        let mut caller = f.caller.clone();
-        caller.caller = m::Caller::Session(taker_session.clone());
-        caller
-    };
+    let (taker, _) = f
+        .bind_fixture_session(taker_session.clone(), &f.workspace)
+        .await;
+    let owner = f.host.central(&f.caller.organization_id).await;
+    let batch = collaboration_central_conformance::workspace_schema_fixture::fixture_person_actor(
+        &id(1045),
+        &id(1044),
+        chrono::DateTime::from_timestamp(f.host.now_seconds(), 0).unwrap(),
+    );
+    assert!(matches!(
+        owner.run_batch(batch).await.unwrap(),
+        central_storage::BatchOutcome::Applied { .. },
+    ));
     let person = {
         let mut caller = f.caller.clone();
         caller.caller = m::Caller::Person {
@@ -24,6 +32,8 @@ async fn anyone_takes_the_lead_and_a_lead_hands_it_over() {
     };
     let mut successor = session(&f.caller);
     successor.session_id = "lead-successor".to_owned().try_into().unwrap();
+    f.bind_fixture_session(successor.clone(), &f.workspace)
+        .await;
     let grant = |holder: m::ActorRef| m::WorkspaceOperation::GrantProjectRole {
         project_id: project.clone(),
         role: m::ProjectRole::Lead,

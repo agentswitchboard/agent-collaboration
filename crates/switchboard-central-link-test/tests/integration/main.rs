@@ -50,6 +50,7 @@ mod native_central_calls;
 mod native_work_carrier;
 #[cfg(debug_assertions)]
 mod native_work_fixture;
+mod registered_session_fixture;
 mod simulated_link;
 
 struct RealLeases {
@@ -233,6 +234,11 @@ async fn real_machine_admission_allows_immediate_request_and_status_on_the_regis
     };
     let correlation_id = request.correlation_id().clone();
     let caller = request.caller().clone();
+    let workspace_model::Caller::Session(address) = &caller else {
+        panic!("fixture expected a session caller");
+    };
+    let proof =
+        registered_session_fixture::registered_fixture_session(&journey.central, address).await;
     let query = RequestStatusQuery {
         request_id: request.payload().write_request_id().unwrap().clone(),
         scope: RequestScope::Organization,
@@ -242,7 +248,7 @@ async fn real_machine_admission_allows_immediate_request_and_status_on_the_regis
         .submit_immediate_request(ImmediateRequestCommand {
             connection: admitted.connection.clone(),
             send_before: ClockInstant::ZERO.after(Duration::from_secs(3)),
-            request,
+            request: Box::new(request.with_session_proof(proof.clone())),
         })
         .await;
     let expected: ReplyPayload = serde_json::from_value(json!({
@@ -266,6 +272,7 @@ async fn real_machine_admission_allows_immediate_request_and_status_on_the_regis
     let status = journey
         .lane
         .request_status(RequestStatusCommand {
+            session_proof: Some(proof),
             connection: admitted.connection,
             send_before: ClockInstant::ZERO.after(Duration::from_secs(3)),
             correlation_id: status_correlation.clone(),

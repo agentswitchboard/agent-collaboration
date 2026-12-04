@@ -15,8 +15,8 @@ use fleet_signin::organization_change::{
 };
 use fleet_workspace_directory::CentralWorkspaceDirectory;
 use workspace_model::{
-    ActorIdentityId, Description, Identity, PersonId, RequestId, ResourceName, Timestamp,
-    WorkspaceId, WorkspaceState,
+    ActorIdentityId, Description, PersonId, RequestId, ResourceName, Timestamp, WorkspaceId,
+    WorkspaceState,
 };
 
 struct WorkspaceCreatePlan {
@@ -116,10 +116,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             .to_owned()
             .try_into()
             .map_err(|_| corrupt("operation_id"))?;
-        let identity = Identity::Person {
-            person_id: person.clone(),
-        };
-        let actor = self.access().prepare_identity(&identity, now).await?;
+        let actor = self.plan_verified_person_actor(person, now).await?;
         let cutoff = (now - chrono::Duration::hours(24)).to_rfc3339();
         let logged = self
             .execution

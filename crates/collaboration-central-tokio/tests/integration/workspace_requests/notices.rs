@@ -10,14 +10,9 @@ async fn joined_observer(
     f: &Fixture,
     thread: &m::ThreadId,
 ) -> (WorkspaceCaller, m::ActorIdentityId) {
-    let mut observer = f.caller.clone();
-    let mut address = session(&observer);
-    address.session_id = "notice-observer".to_owned().try_into().unwrap();
-    observer = collaboration_central_core::WorkspaceCaller::new(
-        observer.connection().clone(),
-        m::Caller::Session(address),
-    )
-    .unwrap();
+    let mut address = session(&f.caller);
+    address.session_id = "notice-observer".parse().unwrap();
+    let (observer, actor) = f.bind_fixture_session(address, &f.workspace).await;
     let joined = call(
         &f.host,
         &observer,
@@ -33,28 +28,6 @@ async fn joined_observer(
         joined.result,
         m::WorkspaceResult::Done(m::WorkspaceAnswer::Updated { .. })
     ));
-    let runtime = f.host.central(f.caller.organization_id()).await.unwrap();
-    let actors = runtime
-        .runtime()
-        .statement_host()
-        .read(Statement {
-            sql: "SELECT actor_identity_id,identity FROM access_actor_identities",
-            args: vec![],
-        })
-        .await
-        .unwrap();
-    let actor = actors
-        .rows
-        .iter()
-        .find_map(|row| match (&row[0], &row[1]) {
-            (SqlValue::Text(id), SqlValue::Text(identity))
-                if identity.contains("notice-observer") =>
-            {
-                Some(id.parse().unwrap())
-            }
-            _ => None,
-        })
-        .unwrap();
     (observer, actor)
 }
 
@@ -434,7 +407,7 @@ async fn session_cadence_sets_nondefault_window_deadline() {
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT notice_cadence FROM access_actor_identities WHERE actor_identity_id=?",
+            sql: "SELECT notice_cadence FROM actor_identities WHERE actor_id=?",
             args: vec![text(&actor)],
         })
         .await

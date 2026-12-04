@@ -1,6 +1,8 @@
 //! Connect and renewal classification for unavailable and unknown issuer keys.
 use super::super::fixture::{receive, send, start_fixture};
-use super::super::link_support::{caller, connect_client, create_workspace, workspace_reply};
+use super::super::link_support::{
+    connect_client, create_workspace, proved_request, register_fixture_caller, workspace_reply,
+};
 use super::{answer_to, renew_frame, retryable_expiry};
 use central_link_protocol::{LinkFrame, TokenRenewalRefusal, TokenRenewalResult};
 use collaboration_central_conformance::{ConformanceResult as Result, signin_fixtures as signed};
@@ -63,6 +65,7 @@ async fn machine_link_distinguishes_issuer_cache_outages_from_unknown_keys() -> 
     use reqwest_websocket::RequestBuilderExt;
     let fixture = start_fixture().await?;
     let (mut client, attempt, mut socket, _) = connect_client(&fixture, &fixture.token).await?;
+    let proof = register_fixture_caller(&fixture, &mut socket).await?;
     let organization = signed::ORGANIZATION;
     let owner = fixture
         .host
@@ -158,12 +161,13 @@ async fn machine_link_distinguishes_issuer_cache_outages_from_unknown_keys() -> 
     fixture
         .clock
         .advance(Duration::from_secs(599).saturating_sub(advanced))?;
-    let request = client.begin_request(
-        caller()?,
+    let request = proved_request(
+        &mut client,
         create_workspace(
             "019f0000-0000-7000-8000-00000000d361",
             "Before the retained expiry",
         )?,
+        &proof,
     )?;
     send(&mut socket, &request).await?;
     let (_, answer) = workspace_reply(&mut client, &attempt, &mut socket).await?;

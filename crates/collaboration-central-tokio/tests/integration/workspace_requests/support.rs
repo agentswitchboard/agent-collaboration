@@ -121,34 +121,19 @@ pub(super) async fn create_workspace(
     host: &TokioWorkspaceHost,
     caller: &WorkspaceCaller,
 ) -> m::WorkspaceId {
-    let reply = call(
-        host,
-        caller,
-        None,
-        10,
-        m::WorkspaceOperation::CreateWorkspace {
-            name: name("Workspace"),
-        },
-    )
-    .await;
-    let m::WorkspaceResult::Done(m::WorkspaceAnswer::WorkspaceCreated { workspace }) = reply.result
-    else {
-        panic!("workspace creation refused: {reply:?}");
-    };
+    let workspace = id(10);
+    let actor = id(0x4e000010);
     let runtime = host.central(caller.organization_id()).await.unwrap();
-    let batch = StatementBatch {
-        statements: vec![GuardedStatement {
-            statement: Statement {
-                sql: collaboration_central_conformance::REPLACE_FIXTURE_ALLOWANCES_SQL,
-                args: vec![
-                    text(serde_json::to_string(&vec![workspace.workspace_id.clone()]).unwrap()),
-                    text(caller.caller().machine_id()),
-                ],
-            },
-            expect: RowExpectation::Exactly(1),
-        }],
-        alarm: AlarmUpdate::Unchanged,
+    let m::Caller::Session(address) = caller.caller() else {
+        panic!("expected a fixture session");
     };
+    let batch = collaboration_central_conformance::workspace_schema_fixture::seed_workspace_session(
+        &workspace,
+        &actor,
+        address,
+        caller.connection().enrollment_id(),
+        runtime.runtime().now().unwrap(),
+    );
     assert!(matches!(
         runtime
             .runtime()
@@ -158,7 +143,7 @@ pub(super) async fn create_workspace(
             .unwrap(),
         BatchOutcome::Applied { .. }
     ));
-    workspace.workspace_id
+    workspace
 }
 pub(super) fn created(reply: m::WorkspaceReply) -> m::ItemRef {
     match reply.result {
@@ -176,6 +161,56 @@ pub(super) struct Fixture {
     pub keys: signed::SignInKeys,
 }
 impl Fixture {
+    pub async fn bind_fixture_session(
+        &self,
+        address: workspace_ids::SessionRef,
+        workspace: &m::WorkspaceId,
+    ) -> (WorkspaceCaller, m::ActorIdentityId) {
+        let owner = self
+            .host
+            .central(self.caller.organization_id())
+            .await
+            .unwrap();
+        let runtime = owner.runtime();
+        let store = runtime.statement_host();
+        let existing = store.read(Statement {
+            sql: "SELECT central_session_id FROM actor_machine_sessions WHERE machine_id=? AND agent_session_id=?",
+            args: vec![text(&address.machine_id), text(&address.session_id)],
+        }).await.unwrap();
+        let actor: workspace_ids::CentralSessionId = match existing.rows.as_slice() {
+            [row] => {
+                let [SqlValue::Text(actor)] = row.as_slice() else {
+                    panic!("invalid fixture actor");
+                };
+                actor.parse().unwrap()
+            }
+            [] => {
+                let actor = runtime.mint().unwrap();
+                let rows = collaboration_central_conformance::workspace_schema_fixture::registered_session_rows(
+                    &actor, &address, self.caller.connection().enrollment_id(), workspace, runtime.now().unwrap(),
+                );
+                assert!(matches!(
+                    store
+                        .run_batch(StatementBatch {
+                            statements: rows.into(),
+                            alarm: AlarmUpdate::Unchanged,
+                        })
+                        .await
+                        .unwrap(),
+                    BatchOutcome::Applied { .. }
+                ));
+                actor
+            }
+            _ => panic!("ambiguous fixture session"),
+        };
+        let caller = WorkspaceCaller::new(
+            self.caller.connection().clone(),
+            m::Caller::Session(address),
+        )
+        .unwrap();
+        (caller, actor.as_str().parse().unwrap())
+    }
+
     pub async fn new() -> Self {
         Self::with_host_clock(|clock| clock).await
     }

@@ -322,6 +322,7 @@ async fn receipts_and_status_settle_only_on_the_expected_correlation_and_length(
         scope: RequestScope::Organization,
     };
     let mut status = lane.request_status(RequestStatusCommand {
+        session_proof: None,
         connection: admitted.connection.clone(),
         send_before: tick(50),
         correlation_id: correlation(4),
@@ -332,6 +333,7 @@ async fn receipts_and_status_settle_only_on_the_expected_correlation_and_length(
     assert_eq!(
         decode_text(&outbound, FrameDirection::ToCentral).unwrap(),
         LinkFrame::Data(DataFrame::RequestStatus {
+            session_proof: None,
             correlation_id: correlation(4),
             caller,
             query
@@ -433,6 +435,7 @@ async fn immediate_request_answers_on_admission_and_reports_loss_after_write() {
 fn status_command(admitted: &AdmittedConnection, number: u8) -> RequestStatusCommand {
     let request = mail_write(number);
     RequestStatusCommand {
+        session_proof: None,
         connection: admitted.connection.clone(),
         send_before: tick(60),
         correlation_id: correlation(number),

@@ -5,7 +5,9 @@ use super::support::*;
 async fn owning_snapshot(f: &MachineFixture) -> Result<Vec<Vec<Vec<central_storage::SqlValue>>>> {
     let mut rows = snapshot(f).await?;
     for sql in [
-        "SELECT * FROM access_actor_identities ORDER BY actor_identity_id",
+        collaboration_central_conformance::canonical_actor_readback!(
+            "SELECT * FROM canonical_actors ORDER BY actor_identity_id"
+        ),
         "SELECT * FROM directory_workspaces ORDER BY workspace_id",
         "SELECT * FROM runtime_request_log ORDER BY request_id",
         "SELECT * FROM signin_organization_identity ORDER BY id",

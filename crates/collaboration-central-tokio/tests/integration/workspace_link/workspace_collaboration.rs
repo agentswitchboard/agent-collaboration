@@ -380,7 +380,7 @@ async fn machine_link_refuses_workspace_collaboration_as_not_permitted_and_perso
                     },
                     GuardedStatement {
                         statement: Statement {
-                            sql: "INSERT INTO actor_identities (actor_id, actor_kind, notice_cadence, created_at, updated_at) VALUES (?, 'agent_session', 'm15', ?, ?)",
+                            sql: "INSERT INTO actor_identities (actor_id, actor_kind, notice_cadence, created_at, updated_at) VALUES (?, 'session', 'm15', ?, ?)",
                             args: vec![
                                 SqlValue::Text(central_session_id.to_string()),
                                 SqlValue::Text(now_str.clone()),

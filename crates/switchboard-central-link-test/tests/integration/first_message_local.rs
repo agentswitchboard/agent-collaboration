@@ -194,6 +194,7 @@ async fn first_message_local(journey: FirstMessageCase) {
         &central,
         Arc::new(KnownRecipient(sender.address().session_id.clone())),
         None,
+        &[],
     )
     .await;
     let mut mac_b = start_mac(
@@ -201,6 +202,7 @@ async fn first_message_local(journey: FirstMessageCase) {
         &central,
         directory.clone(),
         Some(port.clone()),
+        &[],
     )
     .await;
     let observer = MachineLocalStore::open(&recipient_mac.root().join(MACHINE_LOCAL_DATABASE))
@@ -447,7 +449,7 @@ async fn first_message_local(journey: FirstMessageCase) {
                 DirectHandoff::Writing { .. }
             ));
             assert_eq!(mac_b.system.close().await, CloseReport::Closed);
-            mac_b = start_mac(&recipient_mac, &central, directory, Some(port)).await;
+            mac_b = start_mac(&recipient_mac, &central, directory, Some(port), &[]).await;
             observe_handoff(&mut inbox, message_id, |state| {
                 !matches!(state, DirectHandoff::Writing { .. })
             })

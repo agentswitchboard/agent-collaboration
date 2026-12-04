@@ -7,7 +7,7 @@ use std::sync::Arc;
 use switchboard_machine_enrollment::MachineId;
 use switchboard_message_custody::{
     custody_task::CustodyEventSink, handover_notice::ManagedNoticePort,
-    wake_handover::WakeDeliveryPort,
+    session_proof::RequestSessionProofProvider, wake_handover::WakeDeliveryPort,
 };
 
 type ManagedNoticeForMachine = dyn Fn(&MachineId) -> Arc<dyn ManagedNoticePort> + Send + Sync;
@@ -18,6 +18,7 @@ pub struct MessageSystemEvents {
     pub(crate) custody: Arc<dyn CustodyEventSink>,
     pub(crate) notice_for_machine: Option<Box<ManagedNoticeForMachine>>,
     pub(crate) wake_delivery: Option<Box<WakeDeliveryForMachine>>,
+    pub(crate) session_proofs: Option<Arc<dyn RequestSessionProofProvider>>,
     pub(crate) schedule_executor: Option<Arc<dyn ScheduleRunExecutionPort>>,
     pub(crate) approval_link: Option<ApprovalLinkBridge>,
     #[cfg(all(feature = "test-support", debug_assertions))]
@@ -31,11 +32,21 @@ impl MessageSystemEvents {
             custody,
             notice_for_machine: None,
             wake_delivery: None,
+            session_proofs: None,
             schedule_executor: None,
             approval_link: None,
             #[cfg(all(feature = "test-support", debug_assertions))]
             status_publication_hold: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_request_session_proofs(
+        mut self,
+        provider: Arc<dyn RequestSessionProofProvider>,
+    ) -> Self {
+        self.session_proofs = Some(provider);
+        self
     }
 
     #[must_use]

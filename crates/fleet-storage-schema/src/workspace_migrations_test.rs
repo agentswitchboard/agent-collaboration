@@ -1,7 +1,7 @@
 use super::central_migrator;
 
 /// A non-test-support build returns `migrations/central` unchanged, so that
-/// directory must hold exactly 0001–0024. test-support appends only the probe
+/// directory must hold exactly 0001–0025. test-support appends only the probe
 /// fixture after it, so no probe migration can ship.
 #[test]
 fn production_history_matches_the_approved_catalog_and_test_support_appends_the_probe() {
@@ -14,15 +14,13 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        vec![
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24
-        ],
+        (1..=25).collect::<Vec<_>>(),
         "{production:?}"
     );
-    assert!(
-        production[3].1.contains("central work attempts"),
-        "{production:?}"
-    );
+    assert_eq!(production[0].1, "workspace requests");
+    assert_eq!(production[1].1, "mail notices timers");
+    assert_eq!(production[2].1, "signin authority");
+    assert_eq!(production[3].1, "central work attempts");
 
     assert_eq!(production[4].1, "engine due views");
     assert_eq!(production[5].1, "signin provisioned for engine");
@@ -48,6 +46,12 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
     );
     assert_eq!(production[22].1, "s4b schedules and runs");
     assert_eq!(production[23].1, "actor switchboard bots");
+    assert_eq!(production[24].1, "drop legacy actor identities");
+    assert!(
+        production
+            .iter()
+            .all(|(_, description)| description != "engine probe fixture")
+    );
 
     let built = central_migrator()
         .iter()
@@ -60,7 +64,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production
             .iter()
             .cloned()
-            .chain([(25, "engine probe fixture".to_owned())])
+            .chain([(26, "engine probe fixture".to_owned())])
             .collect::<Vec<_>>()
     );
     #[cfg(not(feature = "test-support"))]

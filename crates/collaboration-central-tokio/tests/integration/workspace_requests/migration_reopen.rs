@@ -90,10 +90,23 @@ async fn the_owning_host_reopens_stored_state_with_zero_applied_migrations() {
     } else {
         capture(&root).await
     };
-    // Twenty-four production migrations (0001..=0024) plus the Engine probe fixture, and one workspace migration.
-    for (history, rows) in witness.histories.iter().zip([25, 1]) {
-        assert_eq!(history.rows.len(), rows);
-        assert_eq!(history.columns.len(), 6);
+    use fleet_storage_schema::workspace_migrations::{central_migrator, workspace_migrator};
+    for (history, migrator) in witness
+        .histories
+        .iter()
+        .zip([central_migrator(), workspace_migrator()])
+    {
+        collaboration_central_conformance::workspace_schema_fixture::check_applied_migrations(
+            history,
+            migrator.iter().map(|migration| {
+                (
+                    migration.version,
+                    migration.description.as_ref(),
+                    migration.checksum.as_ref(),
+                )
+            }),
+        )
+        .unwrap();
     }
 
     let clock = Arc::new(

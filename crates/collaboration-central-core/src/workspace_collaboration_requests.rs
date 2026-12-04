@@ -30,6 +30,7 @@ use workspace_rules::workspace_collaboration_machine::{
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     /// Execute one workspace-collaboration command under the organization's central turn.
+    #[cfg(feature = "test-support")]
     pub async fn execute_workspace_collaboration(
         &self,
         command: WorkspaceCollaborationCommand,
@@ -179,7 +180,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     ) -> Result<WorkspaceCollaborationResult, StoreFailure> {
         let digest = fleet_runtime::workspace_request_log::digest(&operation)?;
         let cutoff = (now - chrono::Duration::hours(24)).to_rfc3339();
-        let identity = Identity::Person { person_id };
+        let identity = Identity::Person {
+            person_id: person_id.clone(),
+        };
         let existing_rows = self
             .execution
             .statement_host()
@@ -189,8 +192,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             ))
             .await?;
         if let Some(row) = existing_rows.rows.first() {
-            let actor = self.access().resolve_identity(&identity).await?;
-            if string(&existing_rows, row, "caller")? != actor.as_str()
+            let actor = self
+                .access()
+                .read_existing_identity_actor(&identity)
+                .await?;
+            if actor.as_ref().map(|actor| actor.as_str())
+                != Some(string(&existing_rows, row, "caller")?)
                 || string(&existing_rows, row, "content_digest")? != digest
             {
                 return Ok(WorkspaceCollaborationResult::Refused {
@@ -212,7 +219,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             return Ok(answer);
         }
 
-        let actor = self.access().resolve_identity(&identity).await?;
+        let actor = self.plan_verified_person_actor(&person_id, now).await?;
         let planned = match operation {
             WorkspaceCollaborationOperation::Propose {
                 request_id,
@@ -306,10 +313,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         };
 
         let mut statements = floor_guards;
+        statements.extend(actor.statements);
         statements.append(&mut write_statements);
         statements.extend(fleet_request_log::retain_organization_request(
             &request_id,
-            &actor,
+            &actor.actor,
             &digest,
             &result,
             &now.to_rfc3339(),

@@ -272,5 +272,15 @@ async fn central_business_uniqueness_has_named_indexes_in_column_order() {
         .unwrap()
         .rows;
     assert_eq!(indexes, schema::central_business_uniqueness());
+    let bot_columns = runtime
+        .statement_host()
+        .read(Statement {
+            sql: schema::SWITCHBOARD_BOT_TABLE_COLUMNS,
+            args: vec![],
+        })
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(bot_columns, schema::switchboard_bot_table_columns());
     fixture.host.close().await;
 }

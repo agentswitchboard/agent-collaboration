@@ -14,8 +14,8 @@ async fn business_migration_upgrade_failure_rolls_back_both_real_owners_and_all_
                 .join("central")
                 .join(format!("{}.sqlite", f.caller.organization_id().as_str())),
             workspace_migrations::central_migrator as fn() -> sqlx::migrate::Migrator,
-            // Twenty-four production migrations (0001..=0024) plus the test-only Engine probe fixture.
-            25,
+            // The production catalog and the test-only Engine probe fixture.
+            workspace_migrations::central_migrator().iter().count(),
         ),
         (
             f.root
@@ -44,6 +44,17 @@ async fn business_migration_upgrade_failure_rolls_back_both_real_owners_and_all_
             ]
         );
         assert_eq!(before.rows.len(), expected_count);
+        collaboration_central_conformance::workspace_schema_fixture::check_applied_migrations(
+            &before,
+            migrator().iter().map(|migration| {
+                (
+                    migration.version,
+                    migration.description.as_ref(),
+                    migration.checksum.as_ref(),
+                )
+            }),
+        )
+        .unwrap();
         owner.close().await;
         let failing = ObjectStorage::new(
             path.clone(),

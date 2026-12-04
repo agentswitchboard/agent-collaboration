@@ -1,5 +1,5 @@
 use super::*;
-use central_link_protocol::{CorrelationId, LinkRequest};
+use central_link_protocol::{CorrelationId, LinkRequest, SessionRequestProof};
 use collaboration_central_conformance::fixture_link_reader::read_fixture_frame;
 use reqwest_websocket::WebSocket;
 use workspace_model::{ResolvedSender, central_mail::CentralMailAnswer};
@@ -19,22 +19,11 @@ async fn delivery_journey(fixture: &Fixture) -> Result<()> {
     };
     let mut original = fixture.connect().await?;
     receive(&mut original).await?;
-    let admitted = mail_reply(
-        &mut original,
-        &session,
-        1,
-        json!({"kind":"setNoticeCadence","cadence":"m15"}),
-    )
-    .await?;
-    if !matches!(
-        admitted,
-        CentralMailResult::Done(CentralMailAnswer::NoticeCadenceSet { .. })
-    ) {
-        return Err("fixture session did not register with central".into());
-    }
+    let proof = register_delivery_session(fixture, &mut original, &session).await?;
     let queued = mail_reply(
         &mut original,
         &session,
+        &proof,
         2,
         json!({
             "kind":"sendMessage","to":session,"body":"deliver on the link",
@@ -133,6 +122,7 @@ async fn delivery_journey(fixture: &Fixture) -> Result<()> {
     let next = mail_reply(
         &mut replacement,
         &session,
+        &proof,
         3,
         json!({
             "kind":"sendMessage","to":session,"body":"deliver after the old socket closes",
@@ -200,9 +190,27 @@ async fn delivery_journey(fixture: &Fixture) -> Result<()> {
     Ok(())
 }
 
+pub(super) async fn register_delivery_session(
+    fixture: &Fixture,
+    socket: &mut WebSocket,
+    address: &workspace_ids::SessionRef,
+) -> Result<SessionRequestProof> {
+    let runtime = fixture.host.central(&fixture.organization_id).await?;
+    let store = runtime.runtime().statement_host();
+    collaboration_central_conformance::machine_link_boundary::register_mail_session(
+        socket,
+        &fixture.organization_id,
+        address,
+        async |statement| store.read(statement).await,
+        async |batch| store.run_batch(batch).await,
+    )
+    .await
+}
+
 pub(super) async fn mail_reply(
     socket: &mut WebSocket,
     session: &workspace_ids::SessionRef,
+    proof: &SessionRequestProof,
     index: u32,
     operation: serde_json::Value,
 ) -> Result<CentralMailResult> {
@@ -213,7 +221,8 @@ pub(super) async fn mail_reply(
         RequestPayload::Mail(serde_json::from_value(json!({
             "requestId":format!("019f0000-0000-7000-8000-{:012x}",index+20),"operation":operation,
         }))?),
-    )?;
+    )?
+    .with_session_proof(proof.clone());
     send(
         socket,
         &LinkFrame::Data(DataFrame::Request {
@@ -261,9 +270,11 @@ async fn zero_time_offer_journey(fixture: &Fixture) -> Result<()> {
             "delivery":"queue", "replyTo":null, "sentAt":sent_at
         })
     };
+    let proof = register_delivery_session(fixture, &mut live, &session).await?;
     let queued = mail_reply(
         &mut live,
         &session,
+        &proof,
         70,
         send_at(accepted - chrono::Duration::minutes(16)),
     )
@@ -302,7 +313,7 @@ async fn zero_time_offer_journey(fixture: &Fixture) -> Result<()> {
 
     let corrected = accepted - chrono::Duration::seconds(1);
     fixture.clock.set_utc(corrected);
-    let positive = mail_reply(&mut live, &session, 71, send_at(corrected)).await?;
+    let positive = mail_reply(&mut live, &session, &proof, 71, send_at(corrected)).await?;
     let CentralMailResult::Done(CentralMailAnswer::Queued { message_id }) = positive else {
         return Err("the positive control was not accepted".into());
     };
@@ -364,9 +375,11 @@ async fn backlog_page_journey(fixture: &Fixture) -> Result<()> {
         machine_id: INSTALLATION.parse()?,
         session_id: "backlog-page-boundary".to_owned().try_into()?,
     };
+    let proof = register_delivery_session(fixture, &mut socket, &destination).await?;
     let answer = mail_reply(
         &mut socket,
         &destination,
+        &proof,
         72,
         json!({
             "kind":"sendMessage","to":destination,"body":"backlog template","delivery":"queue",

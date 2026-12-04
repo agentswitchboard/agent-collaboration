@@ -1,4 +1,5 @@
 use crate::{CorrelationId, MachineLinkCloseCode, ProtocolError};
+use fleet_identity_protocol::SessionSecret;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use workspace_model::central_mail::{CentralMailRefusal, CentralMailRequest, CentralMailResult};
@@ -204,12 +205,28 @@ fn project_authority_refusal<Reply>(
     }
 }
 
+/// Proof from the Mac's registered session custody, outside the durable request.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionRequestProof {
+    pub central_session_id: workspace_ids::CentralSessionId,
+    pub secret: SessionSecret,
+}
+
+impl SessionRequestProof {
+    /// Additional bytes in a serialized request object's proof field. UUIDv7
+    /// and a canonical 32-byte base64url value are fixed-width, unescaped ASCII.
+    pub const JSON_MEMBER_BYTES: usize =
+        br#","sessionProof":{"centralSessionId":"","secret":""}"#.len() + 36 + 43;
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(try_from = "RequestWire", into = "RequestWire")]
 pub struct LinkRequest {
     correlation_id: CorrelationId,
     caller: Caller,
     payload: RequestPayload,
+    session_proof: Option<SessionRequestProof>,
 }
 
 impl LinkRequest {
@@ -223,7 +240,16 @@ impl LinkRequest {
             correlation_id,
             caller,
             payload,
+            session_proof: None,
         })
+    }
+    #[must_use]
+    pub fn with_session_proof(mut self, proof: SessionRequestProof) -> Self {
+        self.session_proof = Some(proof);
+        self
+    }
+    pub fn session_proof(&self) -> Option<&SessionRequestProof> {
+        self.session_proof.as_ref()
     }
     pub fn correlation_id(&self) -> &CorrelationId {
         &self.correlation_id
@@ -242,12 +268,16 @@ struct RequestWire {
     correlation_id: CorrelationId,
     caller: Caller,
     payload: RequestPayload,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_proof: Option<SessionRequestProof>,
 }
 
 impl TryFrom<RequestWire> for LinkRequest {
     type Error = ProtocolError;
     fn try_from(wire: RequestWire) -> Result<Self, Self::Error> {
-        Self::new(wire.correlation_id, wire.caller, wire.payload)
+        let mut request = Self::new(wire.correlation_id, wire.caller, wire.payload)?;
+        request.session_proof = wire.session_proof;
+        Ok(request)
     }
 }
 impl From<LinkRequest> for RequestWire {
@@ -256,6 +286,7 @@ impl From<LinkRequest> for RequestWire {
             correlation_id: request.correlation_id,
             caller: request.caller,
             payload: request.payload,
+            session_proof: request.session_proof,
         }
     }
 }

@@ -88,12 +88,12 @@ async fn lead_grants_serialize_and_recheck_the_new_lead_with_one_active_assignme
     let f = Fixture::new().await;
     let area = f.area(610).await;
     let project = f.project(611, area).await;
-    let mut second = f.caller.clone();
-    let mut next_session = session(&second);
+    let mut next_session = session(&f.caller);
     next_session.session_id = "next-lead".to_owned().try_into().unwrap();
-    second.caller = m::Caller::Session(next_session);
+    let (second, _) = f.bind_fixture_session(next_session, &f.workspace).await;
     let mut third = session(&second);
     third.session_id = "last-lead".to_owned().try_into().unwrap();
+    f.bind_fixture_session(third.clone(), &f.workspace).await;
     let (first, second) = held_pair(
         &f,
         m::WorkspaceOperation::GrantProjectRole {
@@ -180,7 +180,9 @@ async fn implementer_grants_serialize_and_leave_other_deliverable_untouched() {
     );
     let author = runtime
         .read(Statement {
-            sql: "SELECT identity FROM access_actor_identities WHERE actor_identity_id=?",
+            sql: collaboration_central_conformance::canonical_actor_readback!(
+                "SELECT identity FROM canonical_actors WHERE actor_identity_id=?"
+            ),
             args: vec![before.rows[0][3].clone()],
         })
         .await
@@ -200,6 +202,8 @@ async fn implementer_grants_serialize_and_leave_other_deliverable_untouched() {
     second.session_id = "first-implementer".to_owned().try_into().unwrap();
     let mut third = second.clone();
     third.session_id = "second-implementer".to_owned().try_into().unwrap();
+    f.bind_fixture_session(second.clone(), &f.workspace).await;
+    f.bind_fixture_session(third.clone(), &f.workspace).await;
     let (first, second) = held_pair(
         &f,
         m::WorkspaceOperation::GrantDeliverableRole {

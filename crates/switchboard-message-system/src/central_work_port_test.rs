@@ -30,6 +30,7 @@ fn running_context(stored_ending: Option<EnrollmentEnd>) -> WorkCallContext {
         lane: Some(CentralCallHandle::default()),
         stored_ending,
         ended_enrollment: None,
+        enrollment_store: None,
     }
 }
 

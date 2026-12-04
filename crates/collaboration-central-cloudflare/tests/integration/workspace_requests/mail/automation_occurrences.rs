@@ -76,6 +76,8 @@ async fn a_second_due_for_an_already_fired_occurrence_is_superseded_without_a_me
     witness_fixture_attempt_ids(&fixture).await;
     let runtime = runtime(&fixture).await;
     let start = now(&fixture);
+    // Establish the due-batch floor before setting the already-due initial occurrence.
+    assert_eq!(runtime.after_event().await.unwrap().automations_fired, 0);
     let automation = set_interval(&fixture, 15000).await;
     assert_eq!(
         due_batch_at(&fixture, &runtime, at(start, 0, 30))

@@ -12,10 +12,7 @@ pub(crate) async fn route_notice_actor(
     let actors = access.actor_views(std::slice::from_ref(actor)).await?;
     match actors.first().map(|actor| &actor.identity) {
         Some(workspace_model::Identity::AgentSession { session }) => Ok(Some(session.clone())),
-        Some(
-            workspace_model::Identity::Person { .. }
-            | workspace_model::Identity::RouterComponent { .. },
-        ) => Ok(None),
+        Some(workspace_model::Identity::Person { .. }) => Ok(None),
         None => Err(corrupt("notice recipient")),
     }
 }

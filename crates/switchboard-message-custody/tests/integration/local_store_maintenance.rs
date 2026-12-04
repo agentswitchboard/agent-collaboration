@@ -111,7 +111,8 @@ async fn offline_inbox_retention_prunes_only_healthy_confirmed_rows() {
         lane.clone(),
         clock.clone(),
         Arc::new(NoFlushJitter),
-        OutboxWork::new(Box::new(open_outbox(&database).await), clock.clone()),
+        OutboxWork::new(Box::new(open_outbox(&database).await), clock.clone())
+            .with_session_proof(crate::fixture_session_proof::fixture_session_proof()),
         RecipientInbox::new(
             InboxStore::new(owned_inbox),
             session.machine_id.clone(),

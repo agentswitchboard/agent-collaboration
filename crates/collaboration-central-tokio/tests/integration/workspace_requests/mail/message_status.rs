@@ -43,11 +43,9 @@ async fn only_the_original_sender_can_read_direct_message_status() {
         session_id: "status-other-session".to_owned().try_into().unwrap(),
         ..session(&fixture.caller)
     };
-    let other_caller = collaboration_central_core::WorkspaceCaller::new(
-        fixture.caller.connection().clone(),
-        m::Caller::Session(other_session),
-    )
-    .unwrap();
+    let (other_caller, _) = fixture
+        .bind_fixture_session(other_session, &fixture.workspace)
+        .await;
     let registered = runtime
         .request_central(
             &other_caller,
@@ -149,32 +147,12 @@ async fn unresolved_direct_sender_is_a_store_failure_without_a_state_change_or_o
     let CentralMailResult::Done(CentralMailAnswer::Queued { message_id }) = response else {
         panic!("send did not queue: {response:?}");
     };
-    let actors = runtime
-        .runtime()
-        .statement_host()
-        .read(Statement {
-            sql: "SELECT identity FROM access_actor_identities WHERE identity_kind='agentSession'",
-            args: vec![],
-        })
-        .await
-        .unwrap();
-    let [actor] = actors.rows.as_slice() else {
-        panic!("expected the fixture sender's actor")
-    };
-    let [central_storage::SqlValue::Text(original_identity)] = actor.as_slice() else {
-        panic!("expected a stored identity");
-    };
-    let component_identity = m::Identity::RouterComponent {
-        machine_id: sender.machine_id,
-        component: name("Fixture component"),
-    };
-    let component_json = serde_json::to_string(&component_identity).unwrap();
-    let row_identity = |prior_kind: &str, prior: &str, next_kind: &str, next: &str| {
+    let set_sender_kind = |kind: &str| {
         runtime.runtime().statement_host().run_batch(StatementBatch {
             statements: vec![GuardedStatement {
                 statement: Statement {
-                    sql: "UPDATE access_actor_identities SET identity_kind=?,identity=? WHERE identity_kind=? AND identity=?",
-                    args: vec![text(next_kind), text(next), text(prior_kind), text(prior)],
+                    sql: "UPDATE actor_identities SET actor_kind=? WHERE actor_id=(SELECT json_extract(sender,'$.value') FROM mail_messages WHERE message_id=?)",
+                    args: vec![text(kind), text(&message_id)],
                 },
                 expect: RowExpectation::Exactly(1),
             }],
@@ -182,14 +160,7 @@ async fn unresolved_direct_sender_is_a_store_failure_without_a_state_change_or_o
         })
     };
     assert!(matches!(
-        row_identity(
-            "agentSession",
-            original_identity,
-            "routerComponent",
-            &component_json
-        )
-        .await
-        .unwrap(),
+        set_sender_kind("retired-router-component").await.unwrap(),
         BatchOutcome::Applied { .. }
     ));
     let attachment = fixture.caller.connection().attachment();
@@ -213,14 +184,7 @@ async fn unresolved_direct_sender_is_a_store_failure_without_a_state_change_or_o
         alarm_before
     );
     assert!(matches!(
-        row_identity(
-            "routerComponent",
-            &component_json,
-            "agentSession",
-            original_identity
-        )
-        .await
-        .unwrap(),
+        set_sender_kind("session").await.unwrap(),
         BatchOutcome::Applied { .. }
     ));
     let reply = runtime
@@ -269,11 +233,10 @@ async fn queue_for_sender_read() -> (Fixture, Runtime, workspace_ids::MessageId)
     (fixture, central, message)
 }
 
-async fn replace_sender_identity(
+async fn misclassify_sender(
     central: &Runtime,
     message: &workspace_ids::MessageId,
     identity_kind: &str,
-    identity_json: &str,
 ) {
     let outcome = central
         .runtime()
@@ -281,8 +244,8 @@ async fn replace_sender_identity(
         .run_batch(StatementBatch {
             statements: vec![GuardedStatement {
                 statement: Statement {
-                    sql: "UPDATE access_actor_identities SET identity_kind=?,identity=? WHERE actor_identity_id=(SELECT json_extract(sender,'$.value') FROM mail_messages WHERE message_id=?)",
-                    args: vec![text(identity_kind), text(identity_json), text(message)],
+                    sql: "UPDATE actor_identities SET actor_kind=? WHERE actor_id=(SELECT json_extract(sender,'$.value') FROM mail_messages WHERE message_id=?)",
+                    args: vec![text(identity_kind), text(message)],
                 },
                 expect: RowExpectation::Exactly(1),
             }],
@@ -329,13 +292,9 @@ async fn an_owning_direct_offer_rejects_a_missing_sender_actor() {
 }
 
 #[tokio::test]
-async fn an_owning_direct_offer_rejects_a_sender_identity_kind_that_disagrees_with_json() {
+async fn an_owning_direct_offer_rejects_a_sender_kind_that_disagrees_with_its_subtype() {
     let (fixture, central, message) = queue_for_sender_read().await;
-    let session_json = serde_json::to_string(&m::Identity::AgentSession {
-        session: session(&fixture.caller),
-    })
-    .unwrap();
-    replace_sender_identity(&central, &message, "person", &session_json).await;
+    misclassify_sender(&central, &message, "person").await;
 
     let offer = central
         .prepare_windowed_delivery(&fixture.caller.connection().attachment(), &message)
@@ -344,7 +303,7 @@ async fn an_owning_direct_offer_rejects_a_sender_identity_kind_that_disagrees_wi
     assert!(matches!(
         offer,
         Err(StoreFailure::Corrupt { reason: CorruptReason::BadValue { column } })
-            if column == "access_actor_identities.identity_kind"
+            if column == "actor_identities.actor_kind"
     ));
     fixture.host.close().await;
 }
@@ -354,26 +313,65 @@ async fn an_owning_direct_offer_resolves_a_person_without_a_session_outcome() {
     let (fixture, central, message) = queue_for_sender_read().await;
     let person_id: workspace_ids::PersonId =
         "01890f2e-7b4c-7cc0-98c4-0000000000d1".parse().unwrap();
-    let person_json = serde_json::to_string(&m::Identity::Person {
-        person_id: person_id.clone(),
-    })
-    .unwrap();
-    replace_sender_identity(&central, &message, "person", &person_json).await;
-
-    let offer = central
-        .prepare_windowed_delivery(&fixture.caller.connection().attachment(), &message)
+    let person_actor: workspace_model::ActorIdentityId =
+        "01890f2e-7b4c-7cc0-98c4-0000000000d2".parse().unwrap();
+    let stamp = fixture.clock.utc_now().to_rfc3339();
+    let sender =
+        serde_json::to_string(&m::central_mail::MessageSender::Actor(person_actor.clone()))
+            .unwrap();
+    let statements = [
+        ("INSERT INTO actor_identities(actor_id,actor_kind,created_at,updated_at) VALUES (?,'person',?,?)", vec![text(&person_actor), text(&stamp), text(&stamp)]),
+        ("INSERT INTO actor_persons(actor_id,person_id,created_at,updated_at) VALUES (?,?,?,?)", vec![text(&person_actor), text(&person_id), text(&stamp), text(&stamp)]),
+        ("UPDATE mail_messages SET sender=? WHERE message_id=?", vec![text(sender), text(&message)]),
+    ].map(|(sql, args)| GuardedStatement { statement: Statement { sql, args }, expect: RowExpectation::Exactly(1) }).into();
+    let outcome = central
+        .runtime()
+        .statement_host()
+        .run_batch(StatementBatch {
+            statements,
+            alarm: AlarmUpdate::Unchanged,
+        })
         .await
         .unwrap();
-    let WindowedDeliveryDecision::Ready(delivery) = offer else {
-        panic!("a valid person sender must resolve to an offer");
-    };
+    assert!(matches!(outcome, BatchOutcome::Applied { .. }));
+
+    use collaboration_central_tokio::{NativeDirectMessageStore, ObjectStorage};
+    use fleet_mail::{DirectMessageStore, DirectOfferLookup};
+    use std::sync::Arc;
+    let organization = fixture.caller.organization_id();
+    let store = Arc::new(ObjectStorage::new(
+        fixture
+            .root
+            .path()
+            .join("central")
+            .join(format!("{}.sqlite", organization.as_str())),
+        Arc::new(fleet_storage_schema::workspace_migrations::central_migrator()),
+    ));
+    let mail = NativeDirectMessageStore::new(store.clone(), central.runtime().shared_clock());
+    let offer = mail
+        .read_offer(DirectOfferLookup {
+            message_id: message.clone(),
+            recipient: fixture.caller.caller().machine_id().clone(),
+            now: fixture.clock.utc_now(),
+        })
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        delivery.sender,
+        offer.sender,
         m::ResolvedSender::Person {
             person_id,
             display_name: None,
         }
     );
+    assert!(matches!(
+        central
+            .prepare_windowed_delivery(&fixture.caller.connection().attachment(), &message,)
+            .await
+            .unwrap(),
+        WindowedDeliveryDecision::Ineligible
+    ));
+    store.close().await;
 
     let accepted_at = fixture.clock.utc_now();
     let mark = fleet_mail::message_deadline::direct_receipt_mark(accepted_at, accepted_at).unwrap();

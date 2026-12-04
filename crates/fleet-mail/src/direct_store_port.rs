@@ -44,6 +44,8 @@ pub struct AdmittedDirectSend {
     pub sent_at: Timestamp,
     pub accepted_at: Timestamp,
     pub ids: Arc<dyn IdSource>,
+    /// An optional guarded transition from the session owner, committed with the Send.
+    pub confirmation: Option<central_storage::GuardedStatement>,
 }
 
 /// Atomic send results exhaust the direct send's own success alternatives.
@@ -194,6 +196,8 @@ pub struct OwnedDirectStatus {
     pub sender: ActorIdentityId,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdSource>,
+    /// Applied only when this sender owns the message, in the status transaction.
+    pub confirmation: Option<central_storage::GuardedStatement>,
 }
 
 pub struct AppliedDirectStatus {

@@ -104,14 +104,9 @@ async fn archive_initiative_update_role_release_and_any_member_backlog_edit_use_
     ) else {
         panic!("backlog");
     };
-    let mut nonlead = f.caller.clone();
-    let mut nonlead_session = session(&nonlead);
+    let mut nonlead_session = session(&f.caller);
     nonlead_session.session_id = "nonlead-editor".to_owned().try_into().unwrap();
-    nonlead = collaboration_central_core::WorkspaceCaller::new(
-        nonlead.connection().clone(),
-        m::Caller::Session(nonlead_session),
-    )
-    .unwrap();
+    let (nonlead, _) = f.bind_fixture_session(nonlead_session, &f.workspace).await;
     let nonlead_item = created(
         call(
             &f.host,

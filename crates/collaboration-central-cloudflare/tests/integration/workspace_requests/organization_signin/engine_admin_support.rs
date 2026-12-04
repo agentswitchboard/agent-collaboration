@@ -49,41 +49,32 @@ impl EngineOrg {
         let caller = f
             .enrolled_session_caller("Engine admin fixture", "engine-admin")
             .await;
-        let mut engine = Self {
+        let workspace = "019f0000-0000-7000-8000-00000000b301".parse().unwrap();
+        let actor = "019f0000-0000-7000-8000-00000000b302".parse().unwrap();
+        let m::Caller::Session(address) = &caller.caller else {
+            panic!("engine fixture needs a session");
+        };
+        let store = f.host.central(&caller.organization_id).await;
+        let seed =
+            collaboration_central_conformance::workspace_schema_fixture::seed_workspace_session(
+                &workspace,
+                &actor,
+                address,
+                &caller.enrollment_id.clone().try_into().unwrap(),
+                f.clock.utc_now(),
+            );
+        assert!(matches!(
+            store.run_batch(seed).await.unwrap(),
+            central_storage::BatchOutcome::Applied { .. }
+        ));
+        Self {
             f,
             caller,
-            workspace: "019f0000-0000-7000-8000-00000000b301"
-                .to_owned()
-                .try_into()
-                .unwrap(),
+            workspace,
             serial: std::cell::Cell::new(1),
-        };
-        let created = engine
-            .request(
-                None,
-                m::WorkspaceOperation::CreateWorkspace {
-                    name: "Engine admin".to_owned().try_into().unwrap(),
-                },
-            )
-            .await;
-        let m::WorkspaceResult::Done(m::WorkspaceAnswer::WorkspaceCreated { workspace }) =
-            created.result
-        else {
-            panic!("workspace creation refused: {created:?}")
-        };
-        engine.workspace = workspace.workspace_id;
-        engine
-            .f
-            .execute(
-                collaboration_central_conformance::REPLACE_FIXTURE_ALLOWANCES_SQL,
-                vec![
-                    text(serde_json::to_string(&vec![engine.workspace.clone()]).unwrap()),
-                    text(FIXTURE_MACHINE),
-                ],
-            )
-            .await;
-        engine
+        }
     }
+
     pub fn now(&self) -> Time {
         self.f.clock.utc_now()
     }
@@ -209,11 +200,18 @@ impl EngineOrg {
         thread: &m::ThreadId,
         session: &str,
     ) -> m::ActorIdentityId {
-        let mut observer = super::super::support::fresh_auth(&self.f.host, &self.caller);
-        let m::Caller::Session(address) = &mut observer.caller else {
+        let observer = super::super::support::fresh_auth(&self.f.host, &self.caller);
+        let m::Caller::Session(mut address) = observer.caller.clone() else {
             panic!("session caller")
         };
         address.session_id = session.to_owned().try_into().unwrap();
+        let (observer, _) = super::super::support::bind_fixture_session(
+            &self.f.host,
+            &observer,
+            address,
+            &self.workspace,
+        )
+        .await;
         let joined = self
             .f
             .host
@@ -236,7 +234,9 @@ impl EngineOrg {
         );
         let actors = self
             .rows(
-                "SELECT actor_identity_id,identity FROM access_actor_identities",
+                collaboration_central_conformance::canonical_actor_readback!(
+                    "SELECT actor_identity_id,identity FROM canonical_actors"
+                ),
                 vec![],
             )
             .await;

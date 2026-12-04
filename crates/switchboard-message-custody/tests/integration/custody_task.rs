@@ -109,7 +109,8 @@ async fn an_awaiting_batch_does_not_hold_an_immediate_status_read() {
         submitted: Notify::new(),
         release: Notify::new(),
     });
-    let outbox = OutboxWork::new(Box::new(open_outbox(&path).await), clock.clone());
+    let outbox = OutboxWork::new(Box::new(open_outbox(&path).await), clock.clone())
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
     let inbox = RecipientInbox::new(
         InboxStore::new(MachineLocalStore::open(&path).await.unwrap()),
         machine,
@@ -172,7 +173,8 @@ async fn a_caller_gone_before_task_admission_leaves_no_outbox_row() {
         clock.clone(),
         Default::default(),
     ));
-    let outbox = OutboxWork::new(Box::new(open_outbox(&path).await), clock.clone());
+    let outbox = OutboxWork::new(Box::new(open_outbox(&path).await), clock.clone())
+        .with_session_proof(crate::fixture_session_proof::fixture_session_proof());
     let inbox = RecipientInbox::new(
         InboxStore::new(MachineLocalStore::open(&path).await.unwrap()),
         machine,

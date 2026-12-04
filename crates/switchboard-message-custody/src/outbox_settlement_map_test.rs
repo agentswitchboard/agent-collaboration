@@ -87,6 +87,7 @@ fn a_created_post_retains_its_position_and_actors_and_only_settles_a_thread_post
     let position = ChangePosition::try_from(37_u64).unwrap();
     let actors = vec![ActorView {
         actor_identity_id: THREAD.parse().unwrap(),
+        session_liveness: Some(workspace_model::SessionActorLiveness::Active),
         identity: Identity::AgentSession {
             session: recipient(),
         },
