@@ -322,6 +322,7 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         machine_list,
         machine_allowance,
         workspace_collaboration,
+        owner_decision,
         switchboard_bot,
     ] = person_calls();
     let state = State::Connected(Some(CallAttempt {
@@ -337,6 +338,7 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         machine_list,
         machine_allowance,
         workspace_collaboration,
+        owner_decision,
         switchboard_bot,
     ] {
         let (next, effects) = Machine::transition(&state, reply(&call, 1, organization())).unwrap();
