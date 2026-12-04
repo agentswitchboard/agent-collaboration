@@ -93,14 +93,16 @@ impl HandoverRunner {
         }
     }
 
-    /// How long one session's lookup and readiness check may take: an equal share of what is
-    /// left before the pass's `end` among the `waiting` sessions not yet visited, and never
+    /// How long one session's lookup, readiness check, or offer may take: an equal share of what
+    /// is left before the pass's `end` among the `waiting` sessions not yet visited, and never
     /// past the session's own `latest`.
     fn probe_deadline(&self, end: SyncTime, latest: ClockInstant, waiting: usize) -> ClockInstant {
-        let now = self.clock.monotonic_now();
-        let left = self.clock.wall_deadline(end).saturating_duration_since(now);
-        let share = left / u32::try_from(waiting.max(1)).unwrap_or(u32::MAX);
-        now.after(share).min(latest)
+        share_deadline(
+            self.clock.monotonic_now(),
+            self.clock.wall_deadline(end),
+            latest,
+            waiting,
+        )
     }
 
     pub(super) async fn run(mut self, mut report: impl FnMut(HandoverError) + Send) {
@@ -260,8 +262,8 @@ impl HandoverRunner {
         let latest = self.clock.wall_deadline(SyncTime::from_unix_millis(
             expiry.timestamp_millis().min(end.unix_millis()),
         ));
-        let probe = self.probe_deadline(end, latest, pass.waiting);
-        let lookup = directory.query_until(&target.session_id, self.clock.as_ref(), probe);
+        let visit_deadline = self.probe_deadline(end, latest, pass.waiting);
+        let lookup = directory.query_until(&target.session_id, self.clock.as_ref(), visit_deadline);
         let recipient = tokio::select! {
             biased;
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
@@ -273,14 +275,14 @@ impl HandoverRunner {
         let ready = tokio::select! {
             biased;
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
-            () = self.clock.sleep_until(probe) => return Ok(RecipientTurn::Continue),
+            () = self.clock.sleep_until(visit_deadline) => return Ok(RecipientTurn::Continue),
             ready = self.port.ready(target) => ready,
         };
         let Ok(ready) = ready else {
             return Ok(RecipientTurn::Continue);
         };
         let now = self.clock.utc_now();
-        if self.clock.monotonic_now() >= latest || self.stop.borrow().stopped {
+        if self.clock.monotonic_now() >= visit_deadline || self.stop.borrow().stopped {
             return Ok(RecipientTurn::Continue);
         }
         let attempt = NoticeAttemptId::mint(now);
@@ -300,7 +302,7 @@ impl HandoverRunner {
             target.clone(),
             attempt,
             claims.iter().map(|row| row.message_id.clone()).collect(),
-            latest,
+            visit_deadline,
             expiry,
             self.authority.clone(),
         )?;
@@ -308,7 +310,7 @@ impl HandoverRunner {
             biased;
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
             outcome = async { ready.offer(notice).await } => outcome,
-            () = self.clock.sleep_until(latest) => {
+            () = self.clock.sleep_until(visit_deadline) => {
                 crate::handover::NoticeWriteOutcome::NotKnown(
                     crate::handover::NoticeUncertainty::WriterOutcomeLost,
                 )
@@ -336,6 +338,9 @@ impl HandoverRunner {
 
 #[path = "board_notice_handover_task.rs"]
 mod board_notice_handover_task;
+#[cfg(test)]
+#[path = "handover_task_oracle_test.rs"]
+mod oracle_tests;
 
 /// Where one session's visit sits in its pass: when the pass must finish (the following mark,
 /// or halfway to it when it goes first and the other pass has sessions waiting), and how many
@@ -350,6 +355,19 @@ struct PassSlot {
 struct PassSessions<Row> {
     directory: Arc<dyn RecipientSessionDirectory>,
     sessions: Vec<(SessionRef, Vec<Row>)>,
+}
+
+/// Equal share of the remaining pass budget `[now, end]` across `waiting` sessions, clamped by
+/// `latest`.
+fn share_deadline(
+    now: ClockInstant,
+    end: ClockInstant,
+    latest: ClockInstant,
+    waiting: usize,
+) -> ClockInstant {
+    let left = end.saturating_duration_since(now);
+    let share = left / u32::try_from(waiting.max(1)).unwrap_or(u32::MAX);
+    now.after(share).min(latest)
 }
 
 /// The time halfway from `now` to `following`, where a mark's first pass ends while the

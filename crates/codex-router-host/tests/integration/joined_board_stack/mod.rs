@@ -14,6 +14,7 @@
 )]
 
 mod board_notice_case;
+mod board_notice_o2_case;
 mod board_tools_case;
 mod board_writes_case;
 mod inbox_scopes_case;

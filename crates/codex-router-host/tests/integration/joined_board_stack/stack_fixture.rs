@@ -41,12 +41,12 @@ use switchboard_message_custody::{
     flush_clock::{FlushJitter, MachineFlushJitter, wake_for_mark},
     handover_notice::ManagedNoticePort,
     outbox_dispatch::FlushReport,
+    recipient_sessions::{RecipientSessionAnswer, RecipientSessionDirectory},
 };
 use switchboard_message_system::{
     CloseReport, MessageFront,
     test_support::{
-        AdmittedLocalSession, EPOCH, EnrolledFixtureMac, KnownRecipient, RunningFixtureMac,
-        next_flush,
+        AdmittedLocalSession, EPOCH, EnrolledFixtureMac, RunningFixtureMac, next_flush,
     },
 };
 use workspace_ids::{AreaId, ProjectId, RequestId, SessionId, SessionRef, ThreadId, WorkspaceId};
@@ -76,6 +76,24 @@ impl MessageSessionDirectory for BoardSessions {
                 MessageSessionPresence::KnownOnce
             } else {
                 MessageSessionPresence::UnknownSession
+            },
+        ))
+    }
+}
+
+/// The two sessions this Mac's inbox admits as local recipients.
+struct BoardRecipients;
+
+impl RecipientSessionDirectory for BoardRecipients {
+    fn query_recipient_session<'lookup>(
+        &'lookup self,
+        session_id: &'lookup SessionId,
+    ) -> Pin<Box<dyn Future<Output = RecipientSessionAnswer> + Send + 'lookup>> {
+        Box::pin(ready(
+            if [AUTHOR, NEIGHBOUR].contains(&session_id.as_str()) {
+                RecipientSessionAnswer::KnownOnce
+            } else {
+                RecipientSessionAnswer::UnknownSession
             },
         ))
     }
@@ -213,7 +231,7 @@ impl JoinedBoardStack {
             .start_with_events(
                 DialAddress::test_loopback(&link).unwrap(),
                 clock.clone(),
-                Arc::new(KnownRecipient(session(AUTHOR))),
+                Arc::new(BoardRecipients),
                 |events| {
                     let events = events.with_request_session_proofs(bindings.clone());
                     match notice_port(clock.clone()) {
@@ -316,6 +334,44 @@ impl JoinedBoardStack {
                 .await
                 .unwrap(),
         )
+    }
+
+    /// Path to this Mac's `machine_local.sqlite` database file on disk.
+    pub(super) fn mac_database_path(&self) -> std::path::PathBuf {
+        self.mac_root.join(MACHINE_LOCAL_DATABASE)
+    }
+
+    /// Runs one guarded SQL write statement against Central's organization store, for O2
+    /// fault-isolation scenarios that inject a damaged stored record.
+    pub(super) async fn mutate_central_row(
+        &self,
+        sql: &'static str,
+        args: Vec<central_storage::SqlValue>,
+    ) {
+        let Some(central) = self.central.as_ref() else {
+            panic!("Central was stopped");
+        };
+        let runtime = central
+            .host
+            .central(&central.organization_id)
+            .await
+            .unwrap();
+        let outcome = runtime
+            .runtime()
+            .statement_host()
+            .run_batch(central_storage::StatementBatch {
+                statements: vec![central_storage::GuardedStatement {
+                    statement: central_storage::Statement { sql, args },
+                    expect: central_storage::RowExpectation::Exactly(1),
+                }],
+                alarm: central_storage::AlarmUpdate::Unchanged,
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, central_storage::BatchOutcome::Applied { .. }),
+            "Central fixture mutation was not applied: {outcome:?}"
+        );
     }
 
     /// Reads Central's own organization store, for evidence no tool returns.

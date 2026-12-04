@@ -29,18 +29,18 @@ use super::stack_fixture::{AUTHOR, JoinedBoardStack, NEIGHBOUR, move_clock, requ
 const CASE: u8 = 0x4e;
 const BOARD_NOTICES: &str =
     "SELECT recipient_actor, created_at, state FROM mail_messages WHERE message_kind = 'notice'";
-const ACTORS: &str = collaboration_central_conformance::canonical_actor_readback!(
+pub(super) const ACTORS: &str = collaboration_central_conformance::canonical_actor_readback!(
     "SELECT actor_identity_id, identity FROM canonical_actors"
 );
 /// Minute marks past the chosen due time before the journey has stalled.
-const MARKS_PAST_DUE: i64 = 5;
+pub(super) const MARKS_PAST_DUE: i64 = 5;
 
 /// One notice the ready session was handed: its session, its text and when it took it.
 #[derive(Clone, Debug)]
-struct HandedNotice {
-    session: String,
-    text: String,
-    taken_at: Timestamp,
+pub(super) struct HandedNotice {
+    pub(super) session: String,
+    pub(super) text: String,
+    pub(super) taken_at: Timestamp,
 }
 
 /// The author's ready managed session: it takes every notice offered to it.
@@ -49,9 +49,9 @@ struct ReadySession {
     handed: Arc<Mutex<Vec<HandedNotice>>>,
 }
 
-struct ReadyRun {
-    clock: Arc<ManualClock>,
-    handed: Arc<Mutex<Vec<HandedNotice>>>,
+pub(super) struct ReadyRun {
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) handed: Arc<Mutex<Vec<HandedNotice>>>,
 }
 
 impl ManagedNoticePort for ReadySession {
@@ -85,12 +85,12 @@ impl ManagedNoticeRun for ReadyRun {
 
 /// The first instant strictly after `at` on the epoch grid of `cadence`, as Central computes a
 /// board notice's due time.
-fn due_after(at: Timestamp, cadence: NoticeCadence) -> Timestamp {
+pub(super) fn due_after(at: Timestamp, cadence: NoticeCadence) -> Timestamp {
     let step = i64::from(cadence.seconds());
     Timestamp::from_timestamp((at.timestamp().div_euclid(step) + 1) * step, 0).unwrap()
 }
 
-fn text(value: &SqlValue) -> &str {
+pub(super) fn text(value: &SqlValue) -> &str {
     let SqlValue::Text(text) = value else {
         panic!("Central stored {value:?} where text belongs");
     };
@@ -99,13 +99,13 @@ fn text(value: &SqlValue) -> &str {
 
 /// One board notice in Central: its recipient actor, when Central wrote it, and its state.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct CentralNotice {
-    recipient: String,
-    written_at: Timestamp,
-    state: String,
+pub(super) struct CentralNotice {
+    pub(super) recipient: String,
+    pub(super) written_at: Timestamp,
+    pub(super) state: String,
 }
 
-async fn central_notices(stack: &JoinedBoardStack) -> Vec<CentralNotice> {
+pub(super) async fn central_notices(stack: &JoinedBoardStack) -> Vec<CentralNotice> {
     stack
         .read_central(BOARD_NOTICES)
         .await
@@ -146,14 +146,14 @@ impl AfterMark {
 }
 
 /// Yields between two reads of the journey's progress.
-const YIELDS_PER_ROUND: usize = 50;
+pub(super) const YIELDS_PER_ROUND: usize = 50;
 /// Rounds a mark with nothing due is given: the 2,000 yields the default's check relies on.
-const NOTHING_DUE_ROUNDS: usize = 40;
+pub(super) const NOTHING_DUE_ROUNDS: usize = 40;
 /// A generous bound on the rounds a mark waits for what it made due; past it the journey goes
 /// on to the next mark and the final assertions say what never happened.
-const MAX_ROUNDS: usize = 2_000;
+pub(super) const MAX_ROUNDS: usize = 2_000;
 
-async fn delivered(stack: &JoinedBoardStack) -> bool {
+pub(super) async fn delivered(stack: &JoinedBoardStack) -> bool {
     central_notices(stack)
         .await
         .iter()

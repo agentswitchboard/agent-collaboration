@@ -3,6 +3,7 @@ mod batch_replay;
 mod board_notice_fairness;
 mod board_notice_fixtures;
 mod board_notice_handover;
+mod board_notice_sigkill;
 mod claim_ack_drain;
 mod claim_recovery;
 mod concurrent_inbox;
