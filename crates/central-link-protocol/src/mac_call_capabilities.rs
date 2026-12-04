@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 pub enum MacCallKind {
     DeliverEnding,
     ApprovalNotice,
+    StartScheduleRun,
 }
 
 /// A set serialized as an array. An empty set is a normal announcement.

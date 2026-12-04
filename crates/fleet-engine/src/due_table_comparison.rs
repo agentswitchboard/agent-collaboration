@@ -401,13 +401,11 @@ where
         all!(projection, "due projection comparison"),
         &mut differences,
     );
-    let sources_in_projection =
-        projection.compare_items(all!(owners, "due owner comparison"), &mut differences);
-    compare_sources(
-        sources_in_projection,
-        all!(sources, "due source comparison"),
-        &mut differences,
-    );
+    let owner_items = all!(owners, "due owner comparison");
+    let source_rows = all!(sources, "due source comparison");
+    let s4b_alarm = s4b_reference_alarm(&owner_items, &source_rows);
+    let sources_in_projection = projection.compare_items(owner_items, &mut differences);
+    compare_sources(sources_in_projection, source_rows, &mut differences);
 
     for (kind, list_kind) in [
         (DueKind::WakeTimer, DueListKind::Wakes),
@@ -421,6 +419,8 @@ where
         (DueKind::NoticeWindow, DueListKind::NoticeWindows),
         (DueKind::S4aWake, DueListKind::S4aWakes),
         (DueKind::S4aWakeDelivery, DueListKind::S4aWakeDeliveries),
+        (DueKind::S4bSchedule, DueListKind::S4bSchedules),
+        (DueKind::S4bScheduleRun, DueListKind::S4bScheduleRuns),
     ] {
         let query =
             due_list_query(list_kind, horizon, cap).map_err(|_| StoreFailure::Unavailable)?;
@@ -458,12 +458,19 @@ where
         .fetch_one(transaction.executor())
         .await
         .map_err(|error| map_central_query_failure(error, "reference s4a alarm input"))?;
+    let s4b_provisioned =
+        sqlx::query::<T::Database>("SELECT 1 FROM signin_provisioned_for_engine LIMIT 1")
+            .fetch_optional(transaction.executor())
+            .await
+            .map_err(|error| map_central_query_failure(error, "reference provisioning"))?
+            .is_some();
     let reference = EngineAlarmTimes {
         earliest_on_grid_due_unix_millis: alarm
             .on_grid_due
             .into_iter()
             .chain(approval_alarm.approval_due_ms)
             .chain(s4a_alarm.s4a_due_ms)
+            .chain(s4b_alarm.filter(|_| s4b_provisioned))
             .min(),
         earliest_legacy_due_unix_millis: alarm.legacy_due,
     };
@@ -527,6 +534,26 @@ where
         }
     }
     Ok(differences)
+}
+
+fn s4b_reference_alarm(owners: &[OwnerItem], sources: &[StoredSource]) -> Option<i64> {
+    [DueKind::S4bSchedule.tag(), DueKind::S4bScheduleRun.tag()]
+        .into_iter()
+        .filter_map(|kind| {
+            if let Some(source) = sources
+                .iter()
+                .find(|source| source.kind == "engine_source" && source.key == kind)
+            {
+                source.effective_due_ms
+            } else {
+                owners
+                    .iter()
+                    .filter(|owner| owner.kind == kind)
+                    .filter_map(|owner| owner.effective_due_ms)
+                    .min()
+            }
+        })
+        .min()
 }
 
 fn alarm_decision(

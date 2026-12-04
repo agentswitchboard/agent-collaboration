@@ -4,17 +4,65 @@
 //! start Central sends a run's Mac, and the report the Mac sends back (schedules page, "One run,
 //! start to finish"). Each reply is accepted only when it answers the request it correlates
 //! with; anything else is a lost answer at the link boundary.
-use fleet_identity_protocol::OrganizationId;
+pub use fleet_identity_protocol::{OrganizationId, SessionSecret};
 use fleet_rpc::{CorrelatedDispatchError, CorrelatedRpc, Envelope, Rpc, dispatch_correlated};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt::{self, Debug};
 use std::future::Future;
+pub use workspace_ids::CentralSessionId;
 use workspace_ids::{AutomationId, MachineId, SessionId};
 use workspace_model::PostText;
 use workspace_model::s4b_schedule_wire::{
-    RunFailureSummary, ScheduleCommand, ScheduleCommandReply, ScheduleRequestSubject,
-    ScheduleResult, ScheduleRunId, StartAttempt, StartFailureReason,
+    MAX_RUN_LIST_PAGE_BYTES, MAX_SCHEDULE_LIST_PAGE_BYTES, RunTimeoutSeconds, ScheduleCommandReply,
+    ScheduleOperation, ScheduleRequestSubject, ScheduleResult, ScheduleRunId, StartAttempt,
 };
+
+const _: () =
+    assert!(MAX_SCHEDULE_LIST_PAGE_BYTES + 64 * 1024 <= crate::LINK_MAX_EGRESS_TEXT_BYTES);
+const _: () = assert!(MAX_RUN_LIST_PAGE_BYTES + 64 * 1024 <= crate::LINK_MAX_EGRESS_TEXT_BYTES);
+
+/// One schedule call from a session on the Mac: the session's central id, the secret it was
+/// issued, and what it asks. The secret is a presented credential, never printed.
+#[derive(Clone, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduleSessionCall<Secret, Input> {
+    pub session_id: CentralSessionId,
+    pub secret: Secret,
+    pub input: Input,
+}
+
+impl<Secret, Input: Debug> Debug for ScheduleSessionCall<Secret, Input> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ScheduleSessionCall")
+            .field("session_id", &self.session_id)
+            .field("input", &self.input)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'de, Secret: Deserialize<'de>, Input: Deserialize<'de>> Deserialize<'de>
+    for ScheduleSessionCall<Secret, Input>
+{
+    fn deserialize<Wire: Deserializer<'de>>(wire: Wire) -> Result<Self, Wire::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct NamedFields<Secret, Input> {
+            session_id: CentralSessionId,
+            secret: Secret,
+            input: Input,
+        }
+        let fields: NamedFields<Secret, Input> = crate::link_typed_calls::named_map(wire)?;
+        Ok(Self {
+            session_id: fields.session_id,
+            secret: fields.secret,
+            input: fields.input,
+        })
+    }
+}
+
+pub use workspace_model::s4b_schedule_wire::{ScheduleRunOutcome, ScheduleRunReportKind};
 
 /// Why a reply was refused at the link boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -43,7 +91,7 @@ pub struct ScheduleCommandRpc;
 
 impl Rpc for ScheduleCommandRpc {
     type Target = OrganizationId;
-    type Request = ScheduleCommand;
+    type Request = ScheduleSessionCall<SessionSecret, ScheduleOperation>;
     type Reply = ScheduleCommandReply;
 }
 
@@ -54,7 +102,7 @@ impl CorrelatedRpc for ScheduleCommandRpc {
 
     fn reply_context(request: &Self::Request) -> Self::ReplyContext {
         ScheduleReplyExpectation {
-            subject: request.operation.subject(),
+            subject: request.input.subject(),
         }
     }
 
@@ -167,7 +215,15 @@ pub struct StartScheduleRun {
     pub machine_id: MachineId,
     pub session_id: SessionId,
     pub frozen_instruction: PostText,
+    pub run_timeout_seconds: RunTimeoutSeconds,
     pub open_if_unloaded: OpensUnloadedSession,
+    /// Advisory remaining Central reply budget in milliseconds, stamped right before the first
+    /// socket write poll so the Mac can pace local admission without cross-machine UTC clock sync.
+    /// Socket backpressure and network flight delay can still consume time after encoding; Central
+    /// treats any reply timeout as `AnswerLost` and preserves same-attempt recovery so late Mac
+    /// admission settles safely without duplicate execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_budget_ms: Option<u32>,
 }
 
 impl StartScheduleRun {
@@ -296,12 +352,20 @@ where
 pub struct StartScheduleRunReceipt {
     pub run_id: ScheduleRunId,
     pub attempt: StartAttempt,
+    pub admission: StartScheduleRunAdmission,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum StartScheduleRunAdmission {
+    Accepted,
+    CapacityFull,
 }
 
 /// The one run and try a start, a report or its reply is about. Private: a start's receipt is
 /// checked only inside its whole envelope, by [`StartScheduleRunExpectation::check_reply`].
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct RunAttemptExpectation {
+pub(crate) struct RunAttemptExpectation {
     run_id: ScheduleRunId,
     attempt: StartAttempt,
 }
@@ -312,11 +376,11 @@ impl RunAttemptExpectation {
     }
 }
 
-// Central's start for one try of one run, sent to the run's Mac. Private to this module: the
+// Central's start for one try of one run, sent to the run's Mac. The marker stays in this crate: the
 // only ways in are `start_schedule_run_envelope`, `dispatch_start_schedule_run` and
 // `expect_start_schedule_run_receipt`, so the generic dispatch can never skip the check that
 // the start's session is on the addressed Mac. It is correlated, never an independent reply.
-struct StartScheduleRunRpc;
+pub(crate) struct StartScheduleRunRpc;
 
 impl Rpc for StartScheduleRunRpc {
     type Target = ScheduleRunTarget;
@@ -350,51 +414,6 @@ impl CorrelatedRpc for StartScheduleRunRpc {
     fn into_wire(checked: Self::CheckedReply) -> Self::Reply {
         checked
     }
-}
-
-/// How one try went on the Mac.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum ScheduleRunOutcome {
-    /// The session accepted the turn, at this time on the Mac's clock.
-    TurnAccepted {
-        accepted_at: workspace_model::Timestamp,
-    },
-    /// The turn could not start; Central retries at the next five-minute mark or records a miss.
-    StartFailed { reason: StartFailureReason },
-    /// The turn ended.
-    TurnFinished {},
-    /// The turn failed, with what the Router reported.
-    TurnFailed { summary: RunFailureSummary },
-}
-
-impl ScheduleRunOutcome {
-    /// Which report this is, as its acknowledgement echoes it.
-    #[must_use]
-    pub fn kind(&self) -> ScheduleRunReportKind {
-        match self {
-            Self::TurnAccepted { .. } => ScheduleRunReportKind::TurnAccepted,
-            Self::StartFailed { .. } => ScheduleRunReportKind::StartFailed,
-            Self::TurnFinished {} => ScheduleRunReportKind::TurnFinished,
-            Self::TurnFailed { .. } => ScheduleRunReportKind::TurnFailed,
-        }
-    }
-}
-
-/// Which report an acknowledgement is for. One try is reported more than once (accepted, then
-/// finished or failed), so the run and try alone do not say which report was acknowledged.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum ScheduleRunReportKind {
-    TurnAccepted,
-    StartFailed,
-    TurnFinished,
-    TurnFailed,
 }
 
 /// The Mac's report on one try of one run.

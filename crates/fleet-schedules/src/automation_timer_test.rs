@@ -159,9 +159,9 @@ fn automation(interval: bool) -> AutomationRow {
         id: "01890f2e-7b4c-7cc0-98c4-000000000003".parse().unwrap(),
         target: target(),
         timing: if interval {
-            agent_automation::TimingRule::Interval { seconds: 300 }
+            workspace_model::automation_timing::TimingRule::Interval { seconds: 300 }
         } else {
-            agent_automation::TimingRule::At { at: time(5) }
+            workspace_model::automation_timing::TimingRule::At { at: time(5) }
         },
         anchor: time(0),
         expires_at: time(7 * 24 * 60),

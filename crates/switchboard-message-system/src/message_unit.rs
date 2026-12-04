@@ -1,17 +1,23 @@
 use std::{collections::BTreeSet, future::Future, path::PathBuf, sync::Arc};
 
+use crate::{
+    CentralWorkPort, schedule_attempt_book::BoundedAttemptStore,
+    schedule_run_driver::run_schedule_calls, schedule_run_port::ScheduleRunExecutionPort,
+};
+use central_link_protocol::{HandledMacCalls, MacCallKind, schedule_rpc::ScheduleRunTarget};
+
 use futures_util::{
     FutureExt as _,
     future::{BoxFuture, Shared},
 };
 use router_clock::RuntimeClock;
 use switchboard_central_link::{
-    central_call_lane::CentralCallHandle, link_driver::LinkDriver, link_lane::link_lane_channel,
-    link_policy::LinkStatus,
+    central_call_lane::CentralCallHandle, link_driver::LinkDriver,
+    link_lane::link_lane_channel_with_handled_calls, link_policy::LinkStatus,
 };
 use switchboard_link_lease::{DiscoverySource, EnrollmentLeaseSource, LinkSettingsSource};
 use switchboard_machine_core_store::{
-    InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalOutbox, MachineLocalStore,
+    InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalOutbox, MachineLocalStore, ScheduleAttemptStore,
 };
 use switchboard_machine_enrollment::{
     EnrollmentContext, EnrollmentId, EnrollmentKey, RefreshOwner, RefreshSource, SignInClient,
@@ -42,6 +48,7 @@ pub(crate) struct UnitBuildInputs {
     pub(crate) custody_events: Arc<dyn CustodyEventSink>,
     pub(crate) notice_port: Option<Arc<dyn ManagedNoticePort>>,
     pub(crate) wake_delivery: Option<Arc<dyn WakeDeliveryPort>>,
+    pub(crate) schedule_executor: Option<(Arc<dyn ScheduleRunExecutionPort>, CentralWorkPort)>,
     pub(crate) link_status: watch::Sender<LinkStatus>,
 }
 
@@ -50,10 +57,14 @@ pub(crate) struct UnitBuildInputs {
 pub(crate) enum MessageUnitBuildError {
     #[error("the sign-in client could not be constructed")]
     SignInClient,
+    #[error("the enrollment organization does not fit the link protocol")]
+    Organization,
     #[error("the custody outbox could not be opened")]
     Outbox,
     #[error("the custody inbox could not be opened")]
     Inbox,
+    #[error("the schedule attempt store could not be opened")]
+    ScheduleAttempts,
 }
 
 pub(crate) struct OwnedLinkTask {
@@ -142,6 +153,7 @@ impl MessageUnit {
             custody_events,
             notice_port,
             wake_delivery,
+            schedule_executor,
             link_status,
         } = inputs;
         let UnitLinkInputs {
@@ -150,6 +162,14 @@ impl MessageUnit {
             run_driver,
         } = link;
         let machine_id = context.machine_id.clone();
+        let target = ScheduleRunTarget {
+            organization_id: context
+                .organization_id
+                .to_string()
+                .try_into()
+                .map_err(|_| MessageUnitBuildError::Organization)?,
+            machine_id: machine_id.clone(),
+        };
         let database = root.join(MACHINE_LOCAL_DATABASE);
         // Prepare every fallible resource before starting any of the tasks.
         let outbox_store = MachineLocalStore::open(&database)
@@ -162,7 +182,35 @@ impl MessageUnit {
                 return Err(MessageUnitBuildError::Inbox);
             }
         };
-        let (lane, driver_lane) = link_lane_channel();
+        let (driver_stop, driver_shutdown) = watch::channel(false);
+        let schedule_executor = if let Some((executor, central)) = schedule_executor {
+            let store = match ScheduleAttemptStore::open(&database).await {
+                Ok(store) => store,
+                Err(_) => {
+                    let _ = inbox_store.close().await;
+                    let _ = outbox_store.close().await;
+                    return Err(MessageUnitBuildError::ScheduleAttempts);
+                }
+            };
+            Some((
+                executor,
+                central,
+                Arc::new(BoundedAttemptStore::new(
+                    store,
+                    clock.clone(),
+                    driver_shutdown.clone(),
+                )),
+            ))
+        } else {
+            None
+        };
+        let handled = if schedule_executor.is_some() {
+            HandledMacCalls::try_from(vec![MacCallKind::StartScheduleRun]).unwrap_or_default()
+        } else {
+            HandledMacCalls::default()
+        };
+        let (lane, driver_lane) = link_lane_channel_with_handled_calls(handled);
+        let mac_calls = lane.mac_calls();
         let central_calls = lane.central_calls();
         let custody = CustodyLink::new(
             Arc::new(lane),
@@ -207,20 +255,32 @@ impl MessageUnit {
             tokio::spawn(settings_source.run(settings_shutdown)),
             || {},
         );
-        let (driver_stop, driver_shutdown) = watch::channel(false);
         let driver_lease = lease.clone();
-        let driver = OwnedLinkTask::new(
+        let schedule_shutdown = driver_shutdown.clone();
+        let link_run = run_driver(LinkDriver {
+            machine_id,
+            clock: clock.clone(),
+            lease_source: lease.clone(),
+            settings: settings_updates,
+            shutdown: driver_shutdown,
+            status: link_status,
+            lane: driver_lane,
+        });
+        let driver = spawn_driver_task(
             driver_stop,
-            tokio::spawn(run_driver(LinkDriver {
-                machine_id,
-                clock: clock.clone(),
-                lease_source: lease.clone(),
-                settings: settings_updates,
-                shutdown: driver_shutdown,
-                status: link_status,
-                lane: driver_lane,
-            })),
             move || driver_lease.seal_ending_reports(),
+            link_run,
+            schedule_executor.map(|(executor, central, store)| {
+                run_schedule_calls(
+                    mac_calls,
+                    target,
+                    executor,
+                    central,
+                    clock,
+                    store,
+                    schedule_shutdown,
+                )
+            }),
         );
         let (front, custody) = custody_task(custody, custody_events);
         Ok(Self {
@@ -233,3 +293,35 @@ impl MessageUnit {
         })
     }
 }
+
+fn spawn_driver_task(
+    stop: watch::Sender<bool>,
+    on_join: impl FnOnce() + Send + 'static,
+    link_run: impl Future<Output = ()> + Send + 'static,
+    execution: Option<impl Future<Output = ()> + Send + 'static>,
+) -> OwnedLinkTask {
+    OwnedLinkTask::new(
+        stop,
+        tokio::spawn(async move {
+            if let Some(execution) = execution {
+                run_link_and_schedule(link_run, execution).await;
+            } else {
+                link_run.await;
+            }
+        }),
+        on_join,
+    )
+}
+
+async fn run_link_and_schedule(
+    link_run: impl Future<Output = ()>,
+    execution: impl Future<Output = ()>,
+) {
+    // Use the full outer StopBudgets::driver window owned by stop_part so a slow schedule flush
+    // is neither prematurely cut short nor misreported as Joined on timeout.
+    tokio::join!(link_run, execution);
+}
+
+#[cfg(test)]
+#[path = "message_unit_test.rs"]
+mod tests;

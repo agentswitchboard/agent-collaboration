@@ -1,8 +1,8 @@
 use super::{first_due, set_automation_refusal, valid_rule};
-use agent_automation::TimingRule;
 use chrono::{DateTime, Utc};
 use fleet_timer_policy::lifetime_end;
 use workspace_model::Timestamp;
+use workspace_model::automation_timing::TimingRule;
 
 fn timestamp(value: &str) -> Timestamp {
     DateTime::parse_from_rfc3339(value)

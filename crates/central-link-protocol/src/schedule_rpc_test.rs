@@ -2,7 +2,7 @@
 //! must echo its subject, answer its operation and, when it fails, repeat every identity the
 //! request named; a page crosses only for the page asked for, within its limit, with a
 //! continuation that moves forward. Run starts and reports are covered in `run_tests`.
-use super::{ScheduleCommandRpc, ScheduleReplyMismatch};
+use super::{ScheduleCommandRpc, ScheduleReplyMismatch, ScheduleSessionCall, SessionSecret};
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::{CorrelatedDispatchError, Envelope, dispatch_correlated};
 use serde_json::{Value, json};
@@ -80,11 +80,21 @@ fn dispatch_command(
         &organization(ORGANIZATION),
         Envelope {
             target: organization(ORGANIZATION),
-            body: request,
+            body: authenticated(request),
         },
         |_| async { reply },
     ))
     .map(|envelope| envelope.body)
+}
+
+fn authenticated(
+    request: ScheduleCommand,
+) -> ScheduleSessionCall<SessionSecret, workspace_model::s4b_schedule_wire::ScheduleOperation> {
+    ScheduleSessionCall {
+        session_id: OPERATION.parse().unwrap(),
+        secret: SessionSecret::from_bytes(&[7; 32]),
+        input: request.operation,
+    }
 }
 
 fn refused(
@@ -368,7 +378,7 @@ fn a_command_for_another_organization_never_reaches_its_route() {
         &organization(ORGANIZATION),
         Envelope {
             target: organization(OTHER_ORGANIZATION),
-            body: request,
+            body: authenticated(request),
         },
         |_| async {
             routed.store(true, Ordering::SeqCst);
@@ -380,4 +390,31 @@ fn a_command_for_another_organization_never_reaches_its_route() {
         Err(CorrelatedDispatchError::TargetMismatch)
     ));
     assert!(!routed.load(Ordering::SeqCst));
+}
+
+#[test]
+fn schedule_link_commands_accept_only_named_session_credentials() {
+    type SessionCommand =
+        ScheduleSessionCall<SessionSecret, workspace_model::s4b_schedule_wire::ScheduleOperation>;
+    let request = authenticated(disable());
+    let encoded = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        serde_json::from_value::<SessionCommand>(encoded.clone()).unwrap(),
+        request
+    );
+    let debug = format!("{request:?}");
+    assert!(!debug.contains("secret"));
+    for invalid in [
+        json!([encoded["sessionId"], encoded["secret"], encoded["input"]]),
+        json!({
+            "sessionId": encoded["sessionId"], "secret": encoded["secret"], "input": encoded["input"],
+            "caller": {"kind": "owner", "personId": OPERATION},
+        }),
+        json!({
+            "sessionId": encoded["sessionId"], "secret": encoded["secret"],
+            "input": {"kind": "list", "caller": {"kind": "owner", "personId": OPERATION}},
+        }),
+    ] {
+        assert!(serde_json::from_value::<SessionCommand>(invalid).is_err());
+    }
 }

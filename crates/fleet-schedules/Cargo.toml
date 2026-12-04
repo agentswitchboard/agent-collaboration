@@ -14,6 +14,8 @@ central-engine-model.workspace = true
 central-storage.workspace = true
 fleet-contracts.workspace = true
 fleet-engine.workspace = true
+fleet-lent-transaction.workspace = true
+sqlx = { version = "=0.9.0", default-features = false, features = ["derive"] }
 fleet-runtime-ports.workspace = true
 fleet-timer-policy.workspace = true
 workspace-ids.workspace = true
@@ -22,9 +24,10 @@ chrono = { version = "0.4.45", default-features = false, features = ["alloc"] }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
-agent-automation = { path = "../agent-automation", version = "0.1.149" }
 
 [dev-dependencies]
 sqlx = { workspace = true, features = ["sqlite", "macros"] }
-central-engine-test-support = { workspace = true }
+central-engine-test-support = { workspace = true, features = ["sqlite-fixtures"] }
+tokio.workspace = true
+tempfile = "3.27.0"
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

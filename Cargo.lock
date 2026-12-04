@@ -1972,6 +1972,7 @@ dependencies = [
  "futures-util",
  "message-board",
  "nix",
+ "provider-session-machines",
  "router-clock",
  "runtime-primitives",
  "serde",
@@ -1988,6 +1989,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "workspace-model",
 ]
 
 [[package]]
@@ -2984,19 +2986,21 @@ dependencies = [
 name = "fleet-schedules"
 version = "0.1.179"
 dependencies = [
- "agent-automation",
  "central-engine-model",
  "central-engine-test-support",
  "central-storage",
  "chrono",
  "fleet-contracts",
  "fleet-engine",
+ "fleet-lent-transaction",
  "fleet-runtime-ports",
  "fleet-timer-policy",
  "hegeltest",
  "serde",
  "serde_json",
  "sqlx",
+ "tempfile",
+ "tokio",
  "uuid",
  "workspace-ids",
  "workspace-model",
@@ -6224,6 +6228,7 @@ name = "switchboard-coordination-ports"
 version = "0.1.179"
 dependencies = [
  "base64 0.22.1",
+ "central-link-protocol",
  "central-tool-port",
  "hegeltest",
  "schemars 1.2.2",
@@ -6372,6 +6377,7 @@ dependencies = [
  "switchboard-machine-enrollment",
  "switchboard-machine-enrollment-store",
  "switchboard-message-custody",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tracing",

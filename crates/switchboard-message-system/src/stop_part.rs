@@ -71,6 +71,35 @@ pub(crate) fn stop_part(
                     .boxed(),
             },
         };
+    finish_stop(target, deadline, joined, abort, clock, events)
+}
+
+#[cfg(test)]
+pub(crate) fn stop_driver_task(
+    generation: crate::Generation,
+    budget: Duration,
+    driver: &OwnedLinkTask,
+    clock: Arc<dyn RuntimeClock>,
+    events: mpsc::UnboundedSender<Event>,
+) -> BoxFuture<'static, ()> {
+    let target = StopTarget::Unit {
+        generation,
+        piece: UnitPiece::Driver,
+    };
+    let deadline = clock.monotonic_now().after(budget);
+    let mut abort = None;
+    let joined = stop_task(driver, target, &mut abort);
+    finish_stop(target, deadline, joined, abort, clock, events)
+}
+
+fn finish_stop(
+    target: StopTarget,
+    deadline: router_clock::ClockInstant,
+    joined: BoxFuture<'static, Option<StopReport>>,
+    abort: Option<AbortHandle>,
+    clock: Arc<dyn RuntimeClock>,
+    events: mpsc::UnboundedSender<Event>,
+) -> BoxFuture<'static, ()> {
     async move {
         let mut joined = pin!(joined);
         match timeout_at(clock.as_ref(), deadline, &mut joined).await {

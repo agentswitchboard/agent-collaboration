@@ -455,3 +455,74 @@ async fn an_s4a_source_backing_off_contributes_its_next_try_to_both_alarms() {
         assert!(report.is_empty(), "{kind:?}: {report:?}");
     }
 }
+
+#[tokio::test]
+async fn s4b_schedule_and_run_owner_times_match_the_dispatch_and_alarm_projection() {
+    let mut connection = migrated().await;
+    let schedule = "019f0000-0000-7000-8000-000000000091";
+    let retrying = "019f0000-0000-7000-8000-000000000092";
+    let running = "019f0000-0000-7000-8000-000000000093";
+    let unconfirmed = "019f0000-0000-7000-8000-000000000094";
+    sqlx::query(
+        "INSERT INTO automation_schedules(automation_id,target,timing_rule,anchor_at,expires_at,text,next_due_at,state,created_at,updated_at,schedule_kind)
+         VALUES (?1,'target','timing',?2,?2,'instruction',?3,'active',?2,?2,'s4b')",
+    ).bind(schedule).bind(AT).bind(AT_5M).execute(&mut connection).await.unwrap();
+    for (id, state, detail, millis) in [
+        (
+            retrying,
+            "retrying",
+            r#"{"kind":"retrying","nextRetryAt":"1970-01-01T00:05:00Z"}"#,
+            300_000,
+        ),
+        (
+            running,
+            "running",
+            r#"{"kind":"running","timeoutAt":"1970-01-01T00:00:42.000400Z"}"#,
+            42_001,
+        ),
+        (
+            unconfirmed,
+            "start_unconfirmed",
+            r#"{"kind":"startUnconfirmed","expiredAt":"1970-01-01T00:16:00Z"}"#,
+            5_184_960_000,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO automation_schedule_runs VALUES (?1,?2,'instruction','machine','session',42,?3,0,?4,?5,?3,?3)",
+        ).bind(id).bind(schedule).bind(AT).bind(state).bind(detail).execute(&mut connection).await.unwrap();
+        apply_due_table_change(
+            &mut LendingSqlite(&mut connection),
+            &DueTableChange::PublishItem(
+                DueOwnerTiming::at(
+                    DueItemKey {
+                        kind: DueKind::S4bScheduleRun,
+                        subject: InstanceKey(id.to_owned()),
+                    },
+                    EngineTime::from_timestamp_millis(millis).unwrap(),
+                )
+                .unwrap(),
+            ),
+            EngineTime::UNIX_EPOCH,
+        )
+        .await
+        .unwrap();
+    }
+    apply_due_table_change(
+        &mut LendingSqlite(&mut connection),
+        &DueTableChange::PublishItem(
+            DueOwnerTiming::at(
+                DueItemKey {
+                    kind: DueKind::S4bSchedule,
+                    subject: InstanceKey(schedule.to_owned()),
+                },
+                AT_5M.parse().unwrap(),
+            )
+            .unwrap(),
+        ),
+        EngineTime::UNIX_EPOCH,
+    )
+    .await
+    .unwrap();
+    let report = differences(&mut connection).await;
+    assert!(report.is_empty(), "{report:?}");
+}

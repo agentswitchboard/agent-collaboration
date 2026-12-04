@@ -11,6 +11,7 @@ use central_tool_port::{MessageCallerRefusal, MessageFrontRefusal};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use central_link_protocol::schedule_rpc::{ScheduleRunOutcome, StartScheduleRun};
 pub use workspace_ids::{AdmittedLocalSession, AutomationId, MachineId, SessionId, SessionRef};
 pub use workspace_model::automation_timing::TimingRule;
 pub use workspace_model::s4b_schedule_wire::{

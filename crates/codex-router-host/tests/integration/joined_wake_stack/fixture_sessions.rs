@@ -5,7 +5,7 @@
     clippy::unwrap_used,
     reason = "The fixture fails at an invalid session identity or registration reply."
 )]
-//! Session registration and the issued proofs used by the joined wake tests.
+//! Real session registration and caller admission for the joined automation tests.
 
 use std::{
     future::{Future, ready},
@@ -31,30 +31,28 @@ use switchboard_message_system::{
 };
 use workspace_ids::{SessionId, SessionRef};
 
-pub(super) const CALLER: &str = "wake-author";
 const SESSION_WORKSPACE: &str = "019f0000-0000-7000-8000-00000000c5f0";
-pub(super) const RECIPIENT: &str = "wake-recipient";
-pub(super) const OTHER_RECIPIENT: &str = "wake-other-recipient";
 
-pub(in super::super) struct Target {
-    pub(in super::super) address: SessionRef,
-    pub(in super::super) central_id: CentralSessionId,
+pub(super) struct Target {
+    pub(super) address: SessionRef,
+    pub(super) central_id: CentralSessionId,
 }
 
-pub(super) struct FixtureSessions;
+pub(super) struct FixtureSessions {
+    pub(super) callers: &'static [&'static str],
+    pub(super) recipients: &'static [&'static str],
+}
 
 impl RecipientSessionDirectory for FixtureSessions {
     fn query_recipient_session<'call>(
         &'call self,
         session: &'call SessionId,
     ) -> Pin<Box<dyn Future<Output = RecipientSessionAnswer> + Send + 'call>> {
-        Box::pin(ready(
-            if [RECIPIENT, OTHER_RECIPIENT].contains(&session.as_str()) {
-                RecipientSessionAnswer::KnownOnce
-            } else {
-                RecipientSessionAnswer::UnknownSession
-            },
-        ))
+        Box::pin(ready(if self.recipients.contains(&session.as_str()) {
+            RecipientSessionAnswer::KnownOnce
+        } else {
+            RecipientSessionAnswer::UnknownSession
+        }))
     }
 }
 
@@ -63,13 +61,11 @@ impl MessageSessionDirectory for FixtureSessions {
         &'call self,
         session: &'call SessionId,
     ) -> Pin<Box<dyn Future<Output = MessageSessionPresence> + Send + 'call>> {
-        Box::pin(ready(
-            if [CALLER, RECIPIENT, OTHER_RECIPIENT].contains(&session.as_str()) {
-                MessageSessionPresence::KnownOnce
-            } else {
-                MessageSessionPresence::UnknownSession
-            },
-        ))
+        Box::pin(ready(if self.callers.contains(&session.as_str()) {
+            MessageSessionPresence::KnownOnce
+        } else {
+            MessageSessionPresence::UnknownSession
+        }))
     }
 }
 

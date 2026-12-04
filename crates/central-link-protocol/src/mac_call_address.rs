@@ -3,6 +3,7 @@
 use crate::{
     MacCall, MacCallReply, TypedCallResult,
     approval_rpc::{ApprovalHolderTarget, ApprovalNoticeTarget},
+    schedule_rpc::ScheduleRunTarget,
 };
 use fleet_identity_protocol::{EnrollmentId, OrganizationId};
 use workspace_ids::{MachineId, RouterRunId};
@@ -12,6 +13,7 @@ use workspace_ids::{MachineId, RouterRunId};
 pub enum MacCallAddress {
     DeliverEnding(ApprovalHolderTarget),
     ApprovalNotice(ApprovalNoticeTarget),
+    StartScheduleRun(ScheduleRunTarget),
     #[cfg(any(test, feature = "test-support"))]
     MacProbe(MachineId),
 }
@@ -21,6 +23,7 @@ impl From<&MacCall> for MacCallAddress {
         match call {
             MacCall::DeliverEnding(call) => Self::DeliverEnding(call.target.clone()),
             MacCall::ApprovalNotice(call) => Self::ApprovalNotice(call.target.clone()),
+            MacCall::StartScheduleRun(call) => Self::StartScheduleRun(call.target.clone()),
             #[cfg(any(test, feature = "test-support"))]
             MacCall::MacProbe(call) => Self::MacProbe(call.target.clone()),
         }
@@ -32,6 +35,7 @@ impl MacCallAddress {
         match self {
             Self::DeliverEnding(target) => Some(&target.organization_id),
             Self::ApprovalNotice(target) => Some(&target.organization_id),
+            Self::StartScheduleRun(target) => Some(&target.organization_id),
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(_) => None,
         }
@@ -41,6 +45,7 @@ impl MacCallAddress {
         match self {
             Self::DeliverEnding(target) => &target.machine_id,
             Self::ApprovalNotice(target) => &target.machine_id,
+            Self::StartScheduleRun(target) => &target.machine_id,
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(machine_id) => machine_id,
         }
@@ -55,7 +60,7 @@ impl MacCallAddress {
         }
         match self {
             Self::DeliverEnding(target) => &target.router_run == run,
-            Self::ApprovalNotice(_) => true,
+            Self::ApprovalNotice(_) | Self::StartScheduleRun(_) => true,
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(_) => true,
         }
@@ -78,6 +83,9 @@ impl MacCallAddress {
             }
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(target) => target == machine,
+            Self::StartScheduleRun(target) => {
+                &target.organization_id == organization && &target.machine_id == machine
+            }
             Self::ApprovalNotice(target) => {
                 &target.organization_id == organization
                     && &target.machine_id == machine
@@ -99,8 +107,21 @@ impl MacCallAddress {
             (Self::ApprovalNotice(expected), MacCallReply::ApprovalNotice(envelope)) => {
                 &envelope.target == expected
             }
-            (Self::ApprovalNotice(_), MacCallReply::DeliverEnding(_))
-            | (Self::DeliverEnding(_), MacCallReply::ApprovalNotice(_)) => false,
+            (Self::StartScheduleRun(expected), MacCallReply::StartScheduleRun(envelope)) => {
+                &envelope.target == expected
+            }
+            (
+                Self::ApprovalNotice(_) | Self::StartScheduleRun(_),
+                MacCallReply::DeliverEnding(_),
+            )
+            | (
+                Self::DeliverEnding(_) | Self::StartScheduleRun(_),
+                MacCallReply::ApprovalNotice(_),
+            )
+            | (
+                Self::DeliverEnding(_) | Self::ApprovalNotice(_),
+                MacCallReply::StartScheduleRun(_),
+            ) => false,
             #[cfg(any(test, feature = "test-support"))]
             (Self::MacProbe(expected), MacCallReply::MacProbe(envelope)) => {
                 &envelope.target == expected
@@ -108,9 +129,11 @@ impl MacCallAddress {
             #[cfg(any(test, feature = "test-support"))]
             (Self::MacProbe(_), MacCallReply::DeliverEnding(_))
             | (Self::MacProbe(_), MacCallReply::ApprovalNotice(_))
-            | (Self::DeliverEnding(_) | Self::ApprovalNotice(_), MacCallReply::MacProbe(_)) => {
-                false
-            }
+            | (Self::MacProbe(_), MacCallReply::StartScheduleRun(_))
+            | (
+                Self::DeliverEnding(_) | Self::ApprovalNotice(_) | Self::StartScheduleRun(_),
+                MacCallReply::MacProbe(_),
+            ) => false,
         }
     }
 }

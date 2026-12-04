@@ -52,6 +52,9 @@ fn a_connected_mac_is_sent_the_frozen_instruction_for_the_try_at_the_mark() {
     assert_eq!(
         effects,
         vec![ScheduleRunEffect::SendStartToMac(RunStart {
+            due_at: run.due_at,
+            timeout: run.effective_timeout,
+            recovery: false,
             run_id: run.run_id,
             schedule_id: run.schedule_id,
             target: run.target,
@@ -426,11 +429,18 @@ fn every_run_state_event_pair_matches_the_declared_edges() {
                     attempt: attempt(3),
                 },
             ),
-            "2026-12-02T09:55:00Z",
+            "2026-12-02T09:50:00Z",
         ),
         retrying(2, "2026-12-02T10:10:00Z"),
         last_retry_due,
         run_of(&schedule, running),
+        run_of(
+            &schedule,
+            ScheduleRunState::Running {
+                started_at,
+                timeout_at: at("2026-12-02T11:05:00Z"),
+            },
+        ),
         with_state(
             0,
             ScheduleRunState::Finished {
@@ -467,6 +477,12 @@ fn every_run_state_event_pair_matches_the_declared_edges() {
             mac: MacConnection::Connected,
         },
         ScheduleRunEvent::DispatchAttempt {
+            mac: MacConnection::Offline,
+        },
+        ScheduleRunEvent::RecoverStart {
+            mac: MacConnection::Connected,
+        },
+        ScheduleRunEvent::RecoverStart {
             mac: MacConnection::Offline,
         },
         ScheduleRunEvent::TurnAccepted {

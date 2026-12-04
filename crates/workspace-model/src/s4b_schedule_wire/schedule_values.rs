@@ -6,6 +6,11 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
+/// Maximum serialized schedule list answer size.
+pub const MAX_SCHEDULE_LIST_PAGE_BYTES: usize = 512 * 1024;
+/// Maximum serialized run list answer size.
+pub const MAX_RUN_LIST_PAGE_BYTES: usize = 512 * 1024;
+
 /// A schedule wire value outside its stated bounds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("{field} {requirement}")]

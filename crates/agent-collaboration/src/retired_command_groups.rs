@@ -8,7 +8,6 @@ const RETIRED_COMMAND_GROUPS: &[&str] = &[
     "revision",
     "operation",
     "run",
-    "schedule",
     "instruction",
     "board",
     "request-effects",

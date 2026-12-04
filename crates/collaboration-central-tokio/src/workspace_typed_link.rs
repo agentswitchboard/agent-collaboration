@@ -165,15 +165,12 @@ pub(super) async fn offer_mac_call(
     #[cfg(feature = "test-support")]
     let is_notice = queued.approval_notice().is_some();
     let deadline = queued.deadline();
-    let Ok(encoded) = encode_central_egress(&queued.frame()) else {
-        return true;
-    };
     let prevented = queued.prewrite_cancellation();
     let attachment = connection.attachment();
     let waker = poll_fn(|context| Poll::Ready(context.waker().clone())).await;
     let outcome = 'write: {
-        let send = write_central_text(socket, encoded);
-        tokio::pin!(send);
+        let mut pending_send: Option<futures_util::future::BoxFuture<'_, Result<(), axum::Error>>> =
+            None;
         // Keep the organization turn through the first poll. Backpressure after that
         // poll belongs to the socket, so subsequent polls do not hold the turn.
         let first = tokio::select! {
@@ -208,16 +205,27 @@ pub(super) async fn offer_mac_call(
                 if writes.clock.now().unix_millis().div_euclid(1_000) >= connection.effective_expires_at().0 {
                     return Ok(Err(MachineLinkCloseCode::Expired));
                 }
+                let Ok(encoded) = encode_central_egress(&queued.frame_at(writes.clock.monotonic_now())) else {
+                    return Ok(Ok(None));
+                };
+                let mut send = Box::pin(write_central_text(socket, encoded));
                 let mut context = Context::from_waker(&waker);
-                Ok(Ok(calls.start_write(queued, writes.clock, connection, || {
+                let started = calls.start_write(queued, writes.clock, connection, || {
                     send.as_mut().poll(&mut context).map(|result| result.is_ok())
-                })))
+                });
+                if matches!(started, Some(Poll::Pending)) {
+                    pending_send = Some(send);
+                }
+                Ok(Ok(started))
             } => first,
         };
         match first {
             Ok(Ok(None)) => WriteOutcome::Skipped,
             Ok(Ok(Some(Poll::Ready(sent)))) => WriteOutcome::Finished(sent),
             Ok(Ok(Some(Poll::Pending))) => {
+                let Some(send) = pending_send else {
+                    break 'write WriteOutcome::Skipped;
+                };
                 let send = writes.send_until_stopped(async { send.await.is_ok() });
                 let sent = router_clock::timeout_at(writes.clock, deadline, send)
                     .await

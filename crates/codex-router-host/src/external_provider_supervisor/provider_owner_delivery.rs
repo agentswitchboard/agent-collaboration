@@ -50,15 +50,22 @@ impl ExternalProviderSupervisor {
         clippy::result_large_err,
         reason = "Preserves the existing steer refusal."
     )]
-    pub(super) async fn submit_on_observed_run(
+    pub(crate) async fn submit_on_observed_run(
         &self,
         request: ProviderPromptContentsRequest,
         run: NoticeRun,
         take: Option<NoticeWriterTake>,
+        on_handoff: Option<&(dyn Fn() + Send + Sync)>,
     ) -> Result<crate::session_owner_calls::InputAcceptance, super::ConversationOperationFailure>
     {
-        self.submit_owner_delivery_with_notice(request, DeliveryAdmission::Notice(run), None, take)
-            .await
+        self.submit_owner_delivery_with_notice(
+            request,
+            DeliveryAdmission::Notice(run),
+            None,
+            take,
+            on_handoff,
+        )
+        .await
     }
 
     #[expect(
@@ -158,7 +165,7 @@ impl ExternalProviderSupervisor {
         evidence: Option<(&dyn AttemptEvidenceSink, ProviderDeliveryEvidence)>,
     ) -> Result<crate::session_owner_calls::InputAcceptance, super::ConversationOperationFailure>
     {
-        self.submit_owner_delivery_with_notice(request, admission, evidence, None)
+        self.submit_owner_delivery_with_notice(request, admission, evidence, None, None)
             .await
     }
 
@@ -172,6 +179,7 @@ impl ExternalProviderSupervisor {
         admission: DeliveryAdmission,
         evidence: Option<(&dyn AttemptEvidenceSink, ProviderDeliveryEvidence)>,
         notice: Option<NoticeWriterTake>,
+        on_handoff: Option<&(dyn Fn() + Send + Sync)>,
     ) -> Result<crate::session_owner_calls::InputAcceptance, super::ConversationOperationFailure>
     {
         use crate::session_owner_calls::InputAcceptance;
@@ -414,6 +422,9 @@ impl ExternalProviderSupervisor {
         let (acknowledged, owner_acknowledgement) = tokio::sync::oneshot::channel();
         // The Host owns settlement before the caller can suspend on placement.
         // Only the borrowed evidence reply stays with the caller.
+        if let Some(on_handoff) = on_handoff {
+            on_handoff();
+        }
         let acceptance = self.retain_operation(operation.clone(), Some(target.clone()), async move {
             #[cfg(test)]
             backend.pause_before_owner_prompt_for_test(&operation).await;

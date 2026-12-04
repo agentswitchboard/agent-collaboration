@@ -1,6 +1,7 @@
 //! Core's concrete timed jobs and whole-unit execution.
 use crate::WorkspaceRuntime;
 use crate::s4a_wake_composition::{S4aDueKind, s4a_delivery_subject, s4a_wake_subject};
+use crate::s4b_schedule_composition::{S4bDueKind, s4b_run_subject, s4b_schedule_subject};
 use central_engine_model::{
     DueEntry, DueRow, EngineTime, InstanceKey, MachineKind, RetirementThreshold,
 };
@@ -25,6 +26,8 @@ pub enum DueKind {
     NoticeWindow,
     S4aWake,
     S4aWakeDelivery,
+    S4bSchedule,
+    S4bScheduleRun,
     #[cfg(feature = "test-support")]
     Probe,
 }
@@ -41,6 +44,8 @@ impl DueKind {
             Self::NoticeWindow => fleet_notices::NOTICE_WINDOW_KIND,
             Self::S4aWake => S4aDueKind::Wake.machine_kind(),
             Self::S4aWakeDelivery => S4aDueKind::Delivery.machine_kind(),
+            Self::S4bSchedule => S4bDueKind::Schedule.machine_kind(),
+            Self::S4bScheduleRun => S4bDueKind::Run.machine_kind(),
             #[cfg(feature = "test-support")]
             Self::Probe => MachineKind("engine_probe"),
         }
@@ -62,6 +67,8 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             DueKind::SystemMessageExpiry,
             DueKind::S4aWake,
             DueKind::S4aWakeDelivery,
+            DueKind::S4bScheduleRun,
+            DueKind::S4bSchedule,
             DueKind::ApprovalRequestExpiry,
             DueKind::NoticeWindow,
             #[cfg(feature = "test-support")]
@@ -79,6 +86,8 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                     | DueKind::NoticeWindow
                     | DueKind::S4aWake
                     | DueKind::S4aWakeDelivery
+                    | DueKind::S4bSchedule
+                    | DueKind::S4bScheduleRun
             ) {
                 DueCutoff::BatchStart
             } else {
@@ -100,6 +109,14 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                 }),
                 DueKind::S4aWakeDelivery => TimedRowOrder::OneAtATime(OrderedRowControl {
                     attempt_subject: s4a_delivery_subject,
+                    retirement_threshold: RetirementThreshold::DEFAULT,
+                }),
+                DueKind::S4bSchedule => TimedRowOrder::OneAtATime(OrderedRowControl {
+                    attempt_subject: s4b_schedule_subject,
+                    retirement_threshold: RetirementThreshold::DEFAULT,
+                }),
+                DueKind::S4bScheduleRun => TimedRowOrder::OneAtATime(OrderedRowControl {
+                    attempt_subject: s4b_run_subject,
                     retirement_threshold: RetirementThreshold::DEFAULT,
                 }),
                 DueKind::Wake
@@ -143,6 +160,24 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             DueKind::DirectMessage => fleet_mail::due_direct_messages(store, cutoff, limit).await,
             DueKind::SystemMessageExpiry => {
                 fleet_mail::due_system_message_expiries(store, cutoff, limit).await
+            }
+            DueKind::S4bSchedule => {
+                return fleet_engine::read_due_entries(
+                    store,
+                    central_engine_model::DueListKind::S4bSchedules,
+                    cutoff,
+                    limit,
+                )
+                .await;
+            }
+            DueKind::S4bScheduleRun => {
+                return fleet_engine::read_due_entries(
+                    store,
+                    central_engine_model::DueListKind::S4bScheduleRuns,
+                    cutoff,
+                    limit,
+                )
+                .await;
             }
             DueKind::S4aWake => {
                 return fleet_engine::read_due_entries(
@@ -278,6 +313,12 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                 }
                 expired
             }
+            DueKind::S4bSchedule => {
+                runtime
+                    .dispatch_due_s4b(engine, S4bDueKind::Schedule, row)
+                    .await
+            }
+            DueKind::S4bScheduleRun => runtime.dispatch_due_s4b(engine, S4bDueKind::Run, row).await,
             DueKind::S4aWake => {
                 runtime
                     .dispatch_due_s4a(engine, S4aDueKind::Wake, row)
@@ -293,13 +334,16 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
             // An S4a wake counts only when it fired an occurrence as a new delivery: a
             // collapsed tick or an end reached fires nothing.
             DueKind::Wake | DueKind::S4aWake => work.wakes_fired = usize::from(done),
-            DueKind::Automation => work.automations_fired = usize::from(done),
+            DueKind::Automation | DueKind::S4bSchedule => {
+                work.automations_fired = usize::from(done)
+            }
             // Cancels are observed through the messages they change.
             DueKind::DirectMessage
             | DueKind::SystemMessageExpiry
             | DueKind::ApprovalRequestExpiry
             | DueKind::NoticeWindow
-            | DueKind::S4aWakeDelivery => {}
+            | DueKind::S4aWakeDelivery
+            | DueKind::S4bScheduleRun => {}
             #[cfg(feature = "test-support")]
             DueKind::Probe => {}
         }

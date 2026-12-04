@@ -6,7 +6,7 @@ use collaboration_protocol::McpEndpoint;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use switchboard_coordination_ports::wake_tools::WAKE_TOOLS;
+use switchboard_coordination_ports::{schedule_tools::SCHEDULE_TOOLS, wake_tools::WAKE_TOOLS};
 
 async fn served() -> (tempfile::TempDir, ServedApi) {
     let directory = private_directory();
@@ -55,7 +55,7 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
 
     // Assert
     assert_eq!(session.len(), 21, "{session:?}");
-    assert_eq!(coordination.len(), 16, "{coordination:?}");
+    assert_eq!(coordination.len(), 25, "{coordination:?}");
     assert_eq!(workspace.len(), 42, "{workspace:?}");
     assert_eq!(
         coordination,
@@ -67,6 +67,7 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
         ]
         .into_iter()
         .chain(WAKE_TOOLS.map(|(name, _)| name))
+        .chain(SCHEDULE_TOOLS.map(|(name, _)| name))
         .map(str::to_owned)
         .collect(),
     );
@@ -157,6 +158,7 @@ async fn a_tool_called_on_another_group_s_endpoint_is_an_unknown_tool() {
     .chain(
         WAKE_TOOLS
             .into_iter()
+            .chain(SCHEDULE_TOOLS)
             .flat_map(|(tool, _)| [(McpEndpoint::Session, tool), (McpEndpoint::Workspace, tool)]),
     );
 

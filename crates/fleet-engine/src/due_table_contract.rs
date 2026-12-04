@@ -16,11 +16,13 @@ pub enum DueKind {
     S4aWake,
     /// An S4a wake delivery's single retry.
     S4aWakeDelivery,
+    S4bSchedule,
+    S4bScheduleRun,
     LegacyWorkspaceDrains,
 }
 
 impl DueKind {
-    pub const GRID: [Self; 8] = [
+    pub const GRID: [Self; 10] = [
         Self::WakeTimer,
         Self::AutomationTimer,
         Self::SystemMessageExpiry,
@@ -29,6 +31,8 @@ impl DueKind {
         Self::NoticeWindow,
         Self::S4aWake,
         Self::S4aWakeDelivery,
+        Self::S4bSchedule,
+        Self::S4bScheduleRun,
     ];
 
     pub const fn tag(self) -> &'static str {
@@ -41,6 +45,8 @@ impl DueKind {
             Self::NoticeWindow => "notice_window",
             Self::S4aWake => "s4a_wake",
             Self::S4aWakeDelivery => "s4a_wake_delivery",
+            Self::S4bSchedule => "s4b_schedule",
+            Self::S4bScheduleRun => "s4b_schedule_run",
             Self::LegacyWorkspaceDrains => "legacy_workspace_drains",
         }
     }
@@ -55,6 +61,8 @@ impl DueKind {
             "notice_window" => Some(Self::NoticeWindow),
             "s4a_wake" => Some(Self::S4aWake),
             "s4a_wake_delivery" => Some(Self::S4aWakeDelivery),
+            "s4b_schedule" => Some(Self::S4bSchedule),
+            "s4b_schedule_run" => Some(Self::S4bScheduleRun),
             "legacy_workspace_drains" => Some(Self::LegacyWorkspaceDrains),
             _ => None,
         }
@@ -69,7 +77,9 @@ impl DueKind {
             | Self::DirectMessage
             | Self::NoticeWindow
             | Self::S4aWake
-            | Self::S4aWakeDelivery => DueLane::OnGrid,
+            | Self::S4aWakeDelivery
+            | Self::S4bSchedule
+            | Self::S4bScheduleRun => DueLane::OnGrid,
             Self::LegacyWorkspaceDrains => DueLane::Legacy,
         }
     }

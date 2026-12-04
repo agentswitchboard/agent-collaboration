@@ -1,0 +1,293 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+//! Selects, loads, and observes the exact session turn for a scheduled prompt.
+
+use std::{sync::Arc, time::Duration};
+
+use collaboration_contracts::{SessionEventHub, SessionEventHubError};
+use collaboration_protocol::{
+    OperationId, ProviderIdentity, ProviderOperationEffect, SessionId, SessionRef,
+};
+use futures_util::future::BoxFuture;
+use provider_session_machines::{
+    scheduled_prompt::{ScheduledPromptRefusal, ScheduledPromptRun, scheduled_prompt_run},
+    session_lifecycle_machine::SessionLifecycle,
+    session_owner::SessionSnapshot,
+};
+use router_clock::RuntimeClock;
+use session_event_model::{InputId, PromptContent, ProviderSubmission, StopReason, TurnOutcome};
+use workspace_model::s4b_schedule_wire::{ScheduleRunOutcome, StartFailureReason};
+
+use crate::turn_observation::TurnObservation;
+
+const START_OBSERVATION_BUDGET: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScheduledLoad {
+    Ready,
+    Missing,
+    Unsupported,
+    SessionNotFound,
+    Busy,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScheduledSubmission {
+    Started,
+    ProviderStarted,
+    Unsent,
+    QueuePlanChanged,
+    Queued,
+    Steered,
+    Unknown,
+    Failed(ProviderOperationEffect),
+}
+
+pub struct ScheduledPrompt {
+    pub operation_id: OperationId,
+    pub input_id: InputId,
+    pub run: ScheduledPromptRun,
+    pub submission: ProviderSubmission,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ScheduledSessionReadFailed;
+
+pub trait ScheduledSessionBackend: Send + Sync {
+    fn candidates(&self, session: &SessionId) -> Vec<SessionRef>;
+    fn snapshot(&self, target: &SessionRef) -> Option<SessionSnapshot>;
+    fn recorded<'call>(
+        &'call self,
+        target: &'call SessionRef,
+    ) -> BoxFuture<'call, Result<bool, ScheduledSessionReadFailed>>;
+    fn load<'call>(&'call self, target: &'call SessionRef) -> BoxFuture<'call, ScheduledLoad>;
+    fn submit<'call>(
+        &'call self,
+        target: &'call SessionRef,
+        prompt: ScheduledPrompt,
+        on_handoff: &'call (dyn Fn() + Send + Sync),
+    ) -> BoxFuture<'call, ScheduledSubmission>;
+}
+
+pub trait ScheduledPromptOutcomes: Send + Sync {
+    /// Marks the point of no return immediately before handing the prompt to the independent owner task.
+    fn mark_submission_started(&self) {}
+
+    fn report(&self, outcome: ScheduleRunOutcome) -> BoxFuture<'_, ()>;
+}
+
+pub struct ScheduledPromptRunner {
+    backend: Arc<dyn ScheduledSessionBackend>,
+    hub: Arc<dyn SessionEventHub>,
+    clock: Arc<dyn RuntimeClock>,
+}
+
+impl ScheduledPromptRunner {
+    pub fn new(
+        backend: Arc<dyn ScheduledSessionBackend>,
+        hub: Arc<dyn SessionEventHub>,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> Self {
+        Self {
+            backend,
+            hub,
+            clock,
+        }
+    }
+
+    pub async fn execute(
+        &self,
+        session_id: &str,
+        instruction: &str,
+        reporter: &dyn ScheduledPromptOutcomes,
+    ) {
+        let (target, prompt, mut events) = match self.prepare(session_id, instruction).await {
+            Ok(prepared) => prepared,
+            Err(reason) => {
+                reporter
+                    .report(ScheduleRunOutcome::StartFailed { reason })
+                    .await;
+                return;
+            }
+        };
+        let input = prompt.input_id.clone();
+        let mark_handoff = || reporter.mark_submission_started();
+        let started =
+            match submission_evidence(self.backend.submit(&target, prompt, &mark_handoff).await) {
+                SubmissionEvidence::Started => {
+                    reporter
+                        .report(ScheduleRunOutcome::TurnAccepted {
+                            accepted_at: self.clock.utc_now(),
+                        })
+                        .await;
+                    true
+                }
+                SubmissionEvidence::Unsent => {
+                    reporter
+                        .report(ScheduleRunOutcome::StartFailed {
+                            reason: StartFailureReason::SessionBusy,
+                        })
+                        .await;
+                    return;
+                }
+                SubmissionEvidence::Ambiguous => false,
+            };
+
+        let observed = router_clock::timeout(
+            self.clock.as_ref(),
+            START_OBSERVATION_BUDGET,
+            events.started(&input),
+        )
+        .await;
+        let Ok(Some(turn)) = observed else {
+            if started {
+                report_failed(reporter, "Could not observe the scheduled turn.").await;
+            }
+            return;
+        };
+        if !started {
+            reporter
+                .report(ScheduleRunOutcome::TurnAccepted {
+                    accepted_at: self.clock.utc_now(),
+                })
+                .await;
+        }
+        match events.ended(&turn).await {
+            Some(TurnOutcome::Ended {
+                stop_reason: StopReason::EndTurn,
+                local_cause: None,
+            }) => reporter.report(ScheduleRunOutcome::TurnFinished {}).await,
+            Some(TurnOutcome::Ended { .. }) => {
+                report_failed(reporter, "The scheduled turn stopped before completing.").await
+            }
+            Some(TurnOutcome::Lost { .. }) | None => {
+                report_failed(
+                    reporter,
+                    "The provider session ended before the scheduled turn completed.",
+                )
+                .await
+            }
+        }
+    }
+
+    async fn resolve(&self, session_id: &str) -> Result<SessionRef, StartFailureReason> {
+        let id = SessionId::try_from(session_id.to_owned())
+            .map_err(|_| StartFailureReason::SessionGone)?;
+        let mut found = None;
+        for candidate in self.backend.candidates(&id) {
+            let live = self.backend.snapshot(&candidate).is_some_and(|snapshot| {
+                matches!(snapshot.lifecycle, SessionLifecycle::Live { .. })
+            });
+            if (live
+                || self
+                    .backend
+                    .recorded(&candidate)
+                    .await
+                    .map_err(|_| StartFailureReason::SessionBusy)?)
+                && found.replace(candidate).is_some()
+            {
+                return Err(StartFailureReason::SessionGone);
+            }
+        }
+        found.ok_or(StartFailureReason::SessionGone)
+    }
+
+    async fn prepare(
+        &self,
+        session_id: &str,
+        instruction: &str,
+    ) -> Result<(SessionRef, ScheduledPrompt, TurnObservation<'_>), StartFailureReason> {
+        let target = self.resolve(session_id).await?;
+        match self.backend.load(&target).await {
+            ScheduledLoad::Ready => {}
+            ScheduledLoad::Missing
+            | ScheduledLoad::Unsupported
+            | ScheduledLoad::SessionNotFound => return Err(StartFailureReason::SessionGone),
+            ScheduledLoad::Busy => return Err(StartFailureReason::SessionBusy),
+        }
+        let snapshot = self
+            .backend
+            .snapshot(&target)
+            .ok_or(StartFailureReason::SessionBusy)?;
+        let run = scheduled_prompt_run(&snapshot).map_err(|refusal| match refusal {
+            ScheduledPromptRefusal::BlockedOnApproval => StartFailureReason::SessionBlocked,
+            ScheduledPromptRefusal::Busy => StartFailureReason::SessionBusy,
+        })?;
+        let Ok(message_board::Identity::Session { session }) =
+            ProviderIdentity::Session(target.clone()).to_board_identity()
+        else {
+            return Err(StartFailureReason::SessionGone);
+        };
+        let attached = self
+            .hub
+            .attach(session.clone())
+            .await
+            .map_err(|error| match error {
+                SessionEventHubError::SessionNotFound | SessionEventHubError::Unavailable => {
+                    StartFailureReason::SessionBusy
+                }
+            })?;
+        let content = PromptContent::text(instruction.to_owned())
+            .map_err(|_| StartFailureReason::SessionBlocked)?;
+        let now = self.clock.utc_now();
+        let seconds =
+            u64::try_from(now.timestamp()).map_err(|_| StartFailureReason::SessionBusy)?;
+        let minted = uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            seconds,
+            now.timestamp_subsec_nanos(),
+        ))
+        .to_string();
+        let operation_id =
+            OperationId::try_from(minted.clone()).map_err(|_| StartFailureReason::SessionBusy)?;
+        let input_id = InputId::new(minted).map_err(|_| StartFailureReason::SessionBusy)?;
+        let prompt = ScheduledPrompt {
+            operation_id,
+            input_id,
+            run,
+            submission: ProviderSubmission::plain(vec![content]),
+        };
+        Ok((
+            target,
+            prompt,
+            TurnObservation::new(self.hub.as_ref(), session, attached),
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SubmissionEvidence {
+    Started,
+    Unsent,
+    Ambiguous,
+}
+
+fn submission_evidence(receipt: ScheduledSubmission) -> SubmissionEvidence {
+    match receipt {
+        ScheduledSubmission::Started | ScheduledSubmission::ProviderStarted => {
+            SubmissionEvidence::Started
+        }
+        ScheduledSubmission::Unsent
+        | ScheduledSubmission::QueuePlanChanged
+        | ScheduledSubmission::Failed(ProviderOperationEffect::None) => SubmissionEvidence::Unsent,
+        ScheduledSubmission::Queued
+        | ScheduledSubmission::Steered
+        | ScheduledSubmission::Unknown
+        | ScheduledSubmission::Failed(
+            ProviderOperationEffect::Applied | ProviderOperationEffect::Unknown,
+        ) => SubmissionEvidence::Ambiguous,
+    }
+}
+
+async fn report_failed(reporter: &dyn ScheduledPromptOutcomes, detail: &'static str) {
+    // Report only Router-authored summaries. Provider text can contain private inputs.
+    if let Ok(summary) = detail.to_owned().try_into() {
+        reporter
+            .report(ScheduleRunOutcome::TurnFailed { summary })
+            .await;
+    }
+}
+
+#[cfg(test)]
+#[path = "scheduled_prompt_runner_test.rs"]
+mod tests;
