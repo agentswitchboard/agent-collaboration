@@ -259,7 +259,11 @@ async fn open_sign_in_runtime(
         signed::NOW_SECONDS * 1000,
     ))?);
     let host = if persistent {
-        WorkerdHost::open_persistent_c2(clock.clone(), &plan, root.path().join("storage")).await?
+        let storage = tempfile::Builder::new()
+            .prefix("storage-")
+            .tempdir_in(root.path())?;
+        let persistence = storage.keep().canonicalize()?;
+        WorkerdHost::open_persistent_c2(clock.clone(), &plan, persistence).await?
     } else {
         WorkerdHost::open_c2(clock.clone(), &plan).await?
     };
