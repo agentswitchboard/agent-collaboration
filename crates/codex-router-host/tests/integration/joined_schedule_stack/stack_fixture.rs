@@ -334,6 +334,27 @@ impl JoinedScheduleStack {
         (*run, frozen_instruction.as_str().to_owned())
     }
 
+    pub(super) async fn report_until_applying(
+        &self,
+        offer: &RunOffer,
+        outcome: ScheduleRunOutcome,
+    ) {
+        let central = self
+            .central
+            .host
+            .central(&self.central.organization_id)
+            .await
+            .unwrap();
+        let mut applying = central
+            .runtime()
+            .statement_host()
+            .hold_before_approval_commit();
+        offer.report(outcome).await;
+        applying.until_held().await;
+        // The report already owns the batch-order lock that the next typed read will take.
+        applying.release();
+    }
+
     pub(super) fn change(&self, id: &AutomationId) -> ScheduleChangeArguments {
         ScheduleChangeArguments {
             caller_session_id: self.caller(),
