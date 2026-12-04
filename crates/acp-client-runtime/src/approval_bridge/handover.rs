@@ -8,7 +8,10 @@ use std::{
     },
 };
 
-use agent_client_protocol::{Responder, schema::v1::RequestPermissionResponse};
+use agent_client_protocol::{
+    Responder,
+    schema::v1::{RequestId, RequestPermissionResponse},
+};
 use provider_session_machines::{
     SessionGeneration, session_owner::OwnerIncarnation, session_turn_machine::TurnId,
 };
@@ -24,7 +27,10 @@ use super::{
     CursorQuestionReplyTable, FormReplyTable, PermissionReplyTable, ReplyTranslationFault,
     encode_cursor_question_reply, encode_form_reply, encode_permission_reply,
 };
-use crate::approval_response_barrier::PermissionResponseGuard;
+use crate::{
+    approval_response_barrier::PermissionResponseGuard,
+    provider_callback_claims::ProviderCallbackClaims,
+};
 
 /// Non-cloneable ACP responder paired with its per-wait lossless reply translation table.
 pub enum PendingAgentResponder {
@@ -76,21 +82,48 @@ pub struct TurnWaitKey {
     pub turn: TurnId,
 }
 
+impl std::hash::Hash for TurnWaitKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.connection_id.hash(state);
+        self.provider_session_id.hash(state);
+        self.incarnation.0.hash(state);
+        self.generation.number().hash(state);
+        self.turn.0.hash(state);
+    }
+}
+
+/// Callback claim reference allowing silent release of single requests and wire-filtered
+/// silent release of batch members without blocking siblings in the same batch.
+pub(crate) struct WaitClaimHandle {
+    pub(crate) sdk_id: RequestId,
+    pub(crate) claims: Arc<ProviderCallbackClaims>,
+    pub(crate) is_batch: bool,
+}
+
+impl WaitClaimHandle {
+    fn retire_or_suppress(&self) {
+        if self.is_batch {
+            self.claims.suppress_batch_member(&self.sdk_id);
+        } else {
+            self.claims.retire_silent(&self.sdk_id);
+        }
+    }
+}
+
 struct LiveWaitSlot {
     connection_id: u64,
     turn_key: TurnWaitKey,
     responder: PendingAgentResponder,
     response_guard: Option<PermissionResponseGuard>,
     watcher_cancel: CancellationToken,
-    is_batch: bool,
+    claim: WaitClaimHandle,
     revoked: bool,
 }
 
 #[derive(Default)]
 struct HarnessState {
     slots: HashMap<WaitingRequestId, LiveWaitSlot>,
-    closed_connections: HashSet<u64>,
-    parked_batch_responders: HashMap<u64, Vec<PendingAgentResponder>>,
+    cancelled_turns: HashSet<TurnWaitKey>,
 }
 
 /// Shared ACP harness hand-over table implementing `ApprovalHarnessPort` across connections.
@@ -116,18 +149,24 @@ impl AcpApprovalHarness {
         self.next_connection_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Registers a non-cloneable responder before calling `custody.admit_ask`.
+    /// Atomically checks whether `turn_key` has already been cancelled and registers the responder
+    /// under the same `HarnessState` lock before calling `custody.admit_ask`.
     pub(crate) fn register_wait(
         &self,
         waiting_request: WaitingRequestId,
         turn_key: TurnWaitKey,
         responder: PendingAgentResponder,
         response_guard: Option<PermissionResponseGuard>,
-        is_batch: bool,
-    ) -> CancellationToken {
+        claim: WaitClaimHandle,
+    ) -> Result<CancellationToken, Box<(PendingAgentResponder, Option<PermissionResponseGuard>)>>
+    {
+        let mut state = self.lock();
+        if state.cancelled_turns.contains(&turn_key) {
+            return Err(Box::new((responder, response_guard)));
+        }
         let watcher_cancel = CancellationToken::new();
         let connection_id = turn_key.connection_id;
-        self.lock().slots.insert(
+        state.slots.insert(
             waiting_request,
             LiveWaitSlot {
                 connection_id,
@@ -135,11 +174,11 @@ impl AcpApprovalHarness {
                 responder,
                 response_guard,
                 watcher_cancel: watcher_cancel.clone(),
-                is_batch,
+                claim,
                 revoked: false,
             },
         );
-        watcher_cancel
+        Ok(watcher_cancel)
     }
 
     /// Returns whether the wait is still unrevoked and active in this harness.
@@ -151,15 +190,34 @@ impl AcpApprovalHarness {
             .is_some_and(|slot| !slot.revoked)
     }
 
-    /// Lists all active waits registered for one exact turn on one connection.
+    /// Returns whether `turn_key` was marked cancelled while `waiting_request` is still active.
     #[must_use]
-    pub(crate) fn waits_for_turn(&self, key: &TurnWaitKey) -> Vec<WaitingRequestId> {
-        self.lock()
+    pub(crate) fn is_turn_cancelled_and_wait_active(
+        &self,
+        turn_key: &TurnWaitKey,
+        waiting_request: &WaitingRequestId,
+    ) -> bool {
+        let state = self.lock();
+        state.cancelled_turns.contains(turn_key)
+            && state
+                .slots
+                .get(waiting_request)
+                .is_some_and(|slot| !slot.revoked)
+    }
+
+    /// Atomically marks `key` cancelled (rejecting any subsequent concurrent `register_wait`)
+    /// and returns all currently active waits bound to that exact turn.
+    #[must_use]
+    pub(crate) fn cancel_turn_and_snapshot_waits(&self, key: TurnWaitKey) -> Vec<WaitingRequestId> {
+        let mut state = self.lock();
+        let waits = state
             .slots
             .iter()
-            .filter(|(_, slot)| !slot.revoked && &slot.turn_key == key)
+            .filter(|(_, slot)| !slot.revoked && slot.turn_key == key)
             .map(|(id, _)| id.clone())
-            .collect()
+            .collect();
+        state.cancelled_turns.insert(key);
+        waits
     }
 
     /// Lists all active waits registered for one session (and optionally one run) on one connection.
@@ -185,11 +243,13 @@ impl AcpApprovalHarness {
             .collect()
     }
 
-    /// Marks a connection closed, returns all active wait IDs on it, and releases parked batch items.
+    /// Cleans up connection-scoped cancellation state and returns all active wait IDs on it.
     pub(crate) fn close_connection(&self, connection_id: u64) -> Vec<WaitingRequestId> {
-        let (active_waits, parked, guards) = {
+        let (active_waits, guards) = {
             let mut state = self.lock();
-            state.closed_connections.insert(connection_id);
+            state
+                .cancelled_turns
+                .retain(|key| key.connection_id != connection_id);
             let mut guards = Vec::new();
             let active_waits: Vec<_> = state
                 .slots
@@ -203,22 +263,10 @@ impl AcpApprovalHarness {
                     (!slot.revoked).then(|| id.clone())
                 })
                 .collect();
-            let parked = state.parked_batch_responders.remove(&connection_id);
-            (active_waits, parked, guards)
+            (active_waits, guards)
         };
         drop(guards);
-        drop(parked);
         active_waits
-    }
-
-    /// Returns the count of currently parked unsettled batch responders (diagnostic/test helper).
-    #[must_use]
-    pub fn parked_batch_count(&self) -> usize {
-        self.lock()
-            .parked_batch_responders
-            .values()
-            .map(Vec::len)
-            .sum()
     }
 
     fn lock(&self) -> MutexGuard<'_, HarnessState> {
@@ -250,16 +298,8 @@ impl ApprovalHarnessPort for AcpApprovalHarness {
             Err(boxed) => {
                 let (responder, fault) = *boxed;
                 tracing::error!(?fault, "approval reply translation faulted at hand-over");
-                if slot.is_batch {
-                    let mut state = self.lock();
-                    if !state.closed_connections.contains(&slot.connection_id) {
-                        state
-                            .parked_batch_responders
-                            .entry(slot.connection_id)
-                            .or_default()
-                            .push(responder);
-                    }
-                }
+                slot.claim.retire_or_suppress();
+                drop(responder);
                 ReplyHandoverKind::NotHandedOver
             }
         };
@@ -285,33 +325,16 @@ impl ApprovalHarnessPort for AcpApprovalHarness {
     }
 
     fn release_unstarted_wait(&self, release: UnstartedWaitRelease) -> WaitReleaseOutcome {
-        let (slot, connection_closed) = {
-            let mut state = self.lock();
-            let Some(slot) = state.slots.remove(release.waiting_request()) else {
-                return self
-                    .values
-                    .wait_release_outcome(WaitReleaseKind::AlreadyGone);
-            };
-            let closed = state.closed_connections.contains(&slot.connection_id);
-            (slot, closed)
+        let Some(slot) = self.lock().slots.remove(release.waiting_request()) else {
+            return self
+                .values
+                .wait_release_outcome(WaitReleaseKind::AlreadyGone);
         };
         slot.watcher_cancel.cancel();
         drop(slot.response_guard);
-
-        if slot.is_batch && !connection_closed {
-            // Keep the batch member parked locally without emitting the SDK's automatic error.
-            let mut state = self.lock();
-            if !state.closed_connections.contains(&slot.connection_id) {
-                state
-                    .parked_batch_responders
-                    .entry(slot.connection_id)
-                    .or_default()
-                    .push(slot.responder);
-                return self
-                    .values
-                    .wait_release_outcome(WaitReleaseKind::CannotReleaseSilently);
-            }
-        }
+        // Clear single-request claims immediately or suppress batch-member SDK errors on the
+        // outbound transport so live siblings in the same batch complete without blocking.
+        slot.claim.retire_or_suppress();
         drop(slot.responder);
         self.values
             .wait_release_outcome(WaitReleaseKind::ReleasedWithoutReply)

@@ -173,6 +173,7 @@ pub struct ScriptedLink {
     pub retired_links: Arc<Mutex<Vec<LinkAttempt<u64>>>>,
     pub registrations: Arc<Mutex<Vec<RecordedRegistration>>>,
     pub next_raise_dispatch: Arc<Mutex<Option<LinkDispatch>>>,
+    pub next_stop_dispatch: Arc<Mutex<Option<LinkDispatch>>>,
 }
 
 impl ScriptedLink {
@@ -238,7 +239,11 @@ impl ApprovalLinkPort for ScriptedLink {
             call,
             request,
         });
-        LinkDispatch::InFlight
+        self.next_stop_dispatch
+            .lock()
+            .expect("lock")
+            .take()
+            .unwrap_or(LinkDispatch::InFlight)
     }
 
     fn retire_connection(&self, link: LinkAttempt<Self::Connection>) {

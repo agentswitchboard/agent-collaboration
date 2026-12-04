@@ -292,13 +292,16 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
             && let Ok((_sid, offer, table)) =
                 crate::approval_bridge::translate_form_request(&request)
         {
-            let is_batch = self.callback_claims.is_batch_request(responder.id());
+            let sdk_id = responder.id().clone();
+            let is_batch = self.callback_claims.is_batch_request(&sdk_id);
             match custody_scope.admit_translated_ask(
                 crate::approval_bridge::AdmittedAskScope {
                     provider_session_id: session_id.clone(),
                     incarnation: context.incarnation,
                     generation: context.generation,
                     turn: admitted_turn,
+                    sdk_id,
+                    callback_claims: Arc::clone(&self.callback_claims),
                     is_batch,
                 },
                 offer,
@@ -309,10 +312,21 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
             ) {
                 Ok(_wait_id) => return Ok(Handled::Yes),
                 Err(returned) => match *returned {
-                    (
-                        crate::approval_bridge::PendingAgentResponder::Form { responder, .. },
-                        guard,
-                    ) => (responder, guard),
+                    crate::approval_bridge::AdmitTranslatedAskError::TurnCancelled {
+                        responder:
+                            crate::approval_bridge::PendingAgentResponder::Form { responder, .. },
+                        response_guard,
+                    } => {
+                        let result = responder.respond(json!({"action":"cancel"}));
+                        drop(response_guard);
+                        result?;
+                        return Ok(Handled::Yes);
+                    }
+                    crate::approval_bridge::AdmitTranslatedAskError::Unbound {
+                        responder:
+                            crate::approval_bridge::PendingAgentResponder::Form { responder, .. },
+                        response_guard,
+                    } => (responder, response_guard),
                     _ => return Ok(Handled::Yes),
                 },
             }

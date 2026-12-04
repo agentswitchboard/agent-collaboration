@@ -186,8 +186,9 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             let stderr_task = stderr.map(|stderr| {
                 tokio::spawn(crate::provider_transport_diagnostics::drain_provider_stderr(stderr))
             });
-            let callback_claims =
-                Arc::new(crate::provider_callback_claims::ProviderCallbackClaims::default());
+            let callback_claims = Arc::new(
+                crate::provider_callback_claims::ProviderCallbackClaims::new(Arc::clone(&clock)),
+            );
             let transport_ending = CancellationToken::new();
             let outgoing = crate::provider_transport_diagnostics::ObservedProviderSink::new(
                 futures_util::SinkExt::<String>::sink_map_err(

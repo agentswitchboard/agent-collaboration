@@ -441,6 +441,7 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
                 .then(|| self.drain(context))
                 .flatten()?
         };
+        drain.mark_cancelling();
         if let Some(custody) = self.approval_custody() {
             custody.emit_turn_stopped(
                 provider_session_id,
@@ -449,7 +450,6 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
                 exact.turn,
             );
         }
-        drain.mark_cancelling();
         Some(drain)
     }
 }

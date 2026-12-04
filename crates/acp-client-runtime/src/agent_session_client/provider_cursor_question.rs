@@ -217,13 +217,16 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
             && let Ok((offer, table)) =
                 crate::approval_bridge::translate_cursor_question_request(&wire)
         {
-            let is_batch = self.callback_claims.is_batch_request(responder.id());
+            let sdk_id = responder.id().clone();
+            let is_batch = self.callback_claims.is_batch_request(&sdk_id);
             match custody_scope.admit_translated_ask(
                 crate::approval_bridge::AdmittedAskScope {
                     provider_session_id: session_id.clone(),
                     incarnation: context.incarnation,
                     generation: context.generation,
                     turn: admitted_turn,
+                    sdk_id,
+                    callback_claims: Arc::clone(&self.callback_claims),
                     is_batch,
                 },
                 offer,
@@ -234,13 +237,27 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
             ) {
                 Ok(_wait_id) => return Ok(Handled::Yes),
                 Err(returned) => match *returned {
-                    (
-                        crate::approval_bridge::PendingAgentResponder::CursorQuestion {
-                            responder,
-                            ..
-                        },
-                        guard,
-                    ) => (responder, guard),
+                    crate::approval_bridge::AdmitTranslatedAskError::TurnCancelled {
+                        responder:
+                            crate::approval_bridge::PendingAgentResponder::CursorQuestion {
+                                responder,
+                                ..
+                            },
+                        response_guard,
+                    } => {
+                        let result = responder.respond(json!({"outcome":{"outcome":"cancelled"}}));
+                        drop(response_guard);
+                        result?;
+                        return Ok(Handled::Yes);
+                    }
+                    crate::approval_bridge::AdmitTranslatedAskError::Unbound {
+                        responder:
+                            crate::approval_bridge::PendingAgentResponder::CursorQuestion {
+                                responder,
+                                ..
+                            },
+                        response_guard,
+                    } => (responder, response_guard),
                     _ => return Ok(Handled::Yes),
                 },
             }

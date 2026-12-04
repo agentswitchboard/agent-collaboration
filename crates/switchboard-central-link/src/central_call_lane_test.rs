@@ -10,8 +10,8 @@ use router_clock::{ManualClock, RuntimeClock};
 use serde_json::json;
 
 use super::{
-    CallAdmissionRefusal, CallEnding, CallSettlement, CentralCallHandle, CentralCallSubmission,
-    WireWriteFence, WorkLinkEnrollment,
+    CALL_CAPACITY, CallAdmissionRefusal, CallEnding, CallNotReached, CallSettlement,
+    CentralCallHandle, CentralCallSubmission, WireWriteFence, WorkLinkEnrollment,
 };
 
 #[test]
@@ -167,5 +167,58 @@ async fn old_reader_cannot_refuse_the_same_correlation_on_a_new_connection() {
     assert!(matches!(
         old_receipt.resolve().await,
         CallSettlement::AnswerLost(CallEnding::CarrierClosed(None))
+    ));
+}
+
+#[tokio::test]
+async fn lane_full_notifies_capacity_freed_when_slot_settles_on_same_ready_link() {
+    let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
+    let machine = "019f0000-0000-7000-8000-000000000002".parse().unwrap();
+    let mut client = LinkClient::new(machine, clock.clone());
+    let Some(ClientAction::Connect { attempt }) = client.poll_time() else {
+        panic!("a new client begins with a due attempt");
+    };
+    let calls = CentralCallHandle::default();
+    calls.attach_clock(clock.clone());
+    calls.registered(attempt.clone(), None);
+    let mut freed_rx = calls.subscribe_capacity_freed();
+    let now = clock.monotonic_now();
+    let deadline = now.after(Duration::from_secs(5));
+
+    let make_req = || {
+        EndFleetSessionRpc::work_request(
+            serde_json::from_value(json!("019f0000-0000-7000-8000-000000000001")).unwrap(),
+            serde_json::from_value(json!({
+                "target":{"kind":"centralId","sessionId":"019f0000-0000-7000-8000-000000000002"},
+                "cause":{"kind":"givenUp"}
+            }))
+            .unwrap(),
+        )
+    };
+
+    // Fill all 8 DEL-13 lane slots on one continuously ready connection.
+    let mut receipts = Vec::new();
+    for _ in 0..CALL_CAPACITY {
+        let CentralCallSubmission::Accepted(receipt) = calls.submit(make_req(), deadline) else {
+            panic!("first 8 slots must be accepted");
+        };
+        receipts.push(receipt);
+    }
+
+    // 9th call hits LaneFull without disturbing the connection.
+    assert!(matches!(
+        calls.submit(make_req(), deadline),
+        CentralCallSubmission::NotReached(CallNotReached::LaneFull)
+    ));
+
+    // Settling one slot notifies capacity_freed immediately, allowing the 9th call on the SAME link.
+    drop(receipts.remove(0));
+    freed_rx
+        .changed()
+        .await
+        .expect("capacity freed notification must fire");
+    assert!(matches!(
+        calls.submit(make_req(), deadline),
+        CentralCallSubmission::Accepted(_)
     ));
 }

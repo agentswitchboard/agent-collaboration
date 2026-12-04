@@ -22,7 +22,8 @@ use switchboard_approval_custody::{
 };
 use switchboard_central_link::{
     central_call_lane::{
-        CallSettlement, CentralCallHandle, CentralCallSubmission, RegisteredWorkLink,
+        CallNotReached, CallSettlement, CentralCallHandle, CentralCallSubmission,
+        RegisteredWorkLink,
     },
     lease_source::WorkLinkEnrollment,
     link_lane::{ConnectionAttempt, IncomingMacCall, MacCallHandle, RegisteredConnection},
@@ -216,6 +217,7 @@ impl ApprovalLinkBridge {
     ) {
         let mut active: Option<(u64, WorkLinkEnrollment, ConnectionAttempt)> = None;
         let mut last_enrollment: Option<WorkLinkEnrollment> = None;
+        let mut capacity_freed_rx = central_calls.subscribe_capacity_freed();
 
         // Process any already-published registration state immediately.
         self.sync_registered(
@@ -246,6 +248,11 @@ impl ApprovalLinkBridge {
                         &mut active,
                         &mut last_enrollment,
                     );
+                }
+                freed = capacity_freed_rx.changed(), if active.is_some() => {
+                    if freed.is_ok() {
+                        self.notify_capacity_available();
+                    }
                 }
                 incoming = mac_calls.next_call() => {
                     let Some(call) = incoming else {
@@ -386,6 +393,19 @@ impl ApprovalLinkBridge {
         }
     }
 
+    fn notify_capacity_available(&self) {
+        let callbacks = {
+            let state = self.lock();
+            state
+                .current
+                .as_ref()
+                .and_then(|_| Self::upgrade_callbacks(&state))
+        };
+        if let Some(callbacks) = callbacks {
+            callbacks.pump_due_calls_callback();
+        }
+    }
+
     fn end_generation(
         &self,
         active: &mut Option<(u64, WorkLinkEnrollment, ConnectionAttempt)>,
@@ -470,6 +490,9 @@ impl ApprovalLinkPort for ApprovalLinkBridge {
                 });
                 LinkDispatch::InFlight
             }
+            CentralCallSubmission::NotReached(CallNotReached::LaneFull) => {
+                LinkDispatch::CapacityFull
+            }
             CentralCallSubmission::RefusedByLink(_) | CentralCallSubmission::NotReached(_) => {
                 LinkDispatch::Immediate(LinkAttemptDisposition::NotReached)
             }
@@ -518,6 +541,9 @@ impl ApprovalLinkPort for ApprovalLinkBridge {
                     }
                 });
                 LinkDispatch::InFlight
+            }
+            CentralCallSubmission::NotReached(CallNotReached::LaneFull) => {
+                LinkDispatch::CapacityFull
             }
             CentralCallSubmission::RefusedByLink(_) | CentralCallSubmission::NotReached(_) => {
                 LinkDispatch::Immediate(LinkAttemptDisposition::NotReached)

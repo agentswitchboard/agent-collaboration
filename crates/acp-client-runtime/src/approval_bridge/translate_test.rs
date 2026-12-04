@@ -470,3 +470,84 @@ fn endpoint_scoped_attachments_isolate_duplicate_provider_session_ids() {
         Some(binding_b)
     );
 }
+
+#[test]
+fn permission_translation_refuses_oversized_reviewed_title_description_and_subject() {
+    use approval_request_protocol::{
+        DESCRIPTION_MAX_CHARACTERS, SUBJECT_MAX_CHARACTERS, TITLE_MAX_CHARACTERS,
+    };
+
+    let base_options = || {
+        vec![PermissionOption::new(
+            PermissionOptionId::new("allow"),
+            "Allow once",
+            PermissionOptionKind::AllowOnce,
+        )]
+    };
+
+    // 1. Oversized reviewed title must be refused as InvalidOffer(UnsupportedShape), never truncated.
+    let over_title = "T".repeat(TITLE_MAX_CHARACTERS + 1);
+    let title_req = RequestPermissionRequest::new(
+        SessionId::new("s-title"),
+        ToolCallUpdate::new(
+            ToolCallId::new("tc-title"),
+            ToolCallUpdateFields::new()
+                .title(over_title)
+                .kind(ToolKind::Execute),
+        ),
+        base_options(),
+    );
+    assert_eq!(
+        translate_permission_request(&title_req),
+        Err(UncarriableAsk::InvalidOffer(
+            UncarriableShape::UnsupportedShape
+        ))
+    );
+
+    // 2. Oversized reviewed description (from content text) must be refused, never truncated.
+    let over_desc = "D".repeat(DESCRIPTION_MAX_CHARACTERS + 1);
+    let desc_req = RequestPermissionRequest::new(
+        SessionId::new("s-desc"),
+        ToolCallUpdate::new(
+            ToolCallId::new("tc-desc"),
+            ToolCallUpdateFields::new()
+                .title("Short title")
+                .kind(ToolKind::Execute)
+                .content(vec![
+                    agent_client_protocol::schema::v1::ToolCallContent::Content(
+                        agent_client_protocol::schema::v1::Content::new(
+                            agent_client_protocol::schema::v1::ContentBlock::Text(
+                                agent_client_protocol::schema::v1::TextContent::new(over_desc),
+                            ),
+                        ),
+                    ),
+                ]),
+        ),
+        base_options(),
+    );
+    assert_eq!(
+        translate_permission_request(&desc_req),
+        Err(UncarriableAsk::InvalidOffer(
+            UncarriableShape::UnsupportedShape
+        ))
+    );
+
+    // 3. Oversized reviewed subject (from long tool_call_id) must be refused, never truncated.
+    let over_id = "s".repeat(SUBJECT_MAX_CHARACTERS + 1);
+    let subject_req = RequestPermissionRequest::new(
+        SessionId::new("s-subj"),
+        ToolCallUpdate::new(
+            ToolCallId::new(over_id),
+            ToolCallUpdateFields::new()
+                .title("Run command")
+                .kind(ToolKind::Execute),
+        ),
+        base_options(),
+    );
+    assert_eq!(
+        translate_permission_request(&subject_req),
+        Err(UncarriableAsk::InvalidOffer(
+            UncarriableShape::UnsupportedShape
+        ))
+    );
+}

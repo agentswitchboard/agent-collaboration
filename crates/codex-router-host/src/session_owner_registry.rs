@@ -124,12 +124,16 @@ impl SessionOwnerRegistry {
         &self,
         hook: SessionOwnerApprovalBindings<SessionRef>,
     ) {
-        let _already_installed = self.approval_bindings.set(hook);
-        if let Some(installed) = self.approval_bindings.get() {
-            let targets: Vec<_> = self.entries().sessions.keys().cloned().collect();
-            for target in targets {
-                installed.bind_session(&target, String::from(target.session_id.clone()));
-            }
+        if self.approval_bindings.set(hook).is_ok()
+            && let Some(installed) = self.approval_bindings.get()
+        {
+            let existing: Vec<_> = self
+                .entries()
+                .sessions
+                .keys()
+                .map(|target| (target.clone(), String::from(target.session_id.clone())))
+                .collect();
+            installed.bind_existing_sessions(existing);
         }
     }
 

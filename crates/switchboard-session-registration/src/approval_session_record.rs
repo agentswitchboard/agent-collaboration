@@ -7,7 +7,7 @@ use switchboard_approval_custody::ApprovalSessionRecordPort;
 use switchboard_message_system::CentralWorkNextMove;
 use workspace_ids::CentralSessionId;
 
-use super::{ProviderSessionRegistration, RegistrationFailure, attachment_uses_link};
+use super::{ProviderSessionRegistration, attachment_uses_link};
 
 /// Host-installed weak handle to `ProviderSessionRegistration` implementing `ApprovalSessionRecordPort`.
 #[derive(Clone, Default)]
@@ -52,21 +52,6 @@ impl ApprovalSessionRecordPort for ProviderSessionRegistration {
                 | CentralWorkNextMove::NoneForThisRun => None,
             },
         }
-    }
-}
-
-impl ProviderSessionRegistration {
-    /// Refreshes the synchronous local approval-record cache from `ProviderOperationStore`.
-    pub async fn refresh_local_approval_records(&self) -> Result<(), RegistrationFailure> {
-        let rows = self
-            .store
-            .lock()
-            .await
-            .unsettled_provider_registrations()
-            .await
-            .map_err(|_| RegistrationFailure::Store)?;
-        self.local_records.seed_from_rows(&rows);
-        Ok(())
     }
 }
 

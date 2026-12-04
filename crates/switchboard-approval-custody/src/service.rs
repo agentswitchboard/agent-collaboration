@@ -16,7 +16,7 @@ use switchboard_run_gate::{CallKey, LinkAttempt, RunAuthority, RunGateEvent};
 
 use crate::{
     executor::{
-        admit_ask_locked, attempt_settled_locked, claim_deliver_ending_locked,
+        SameLinkRaisePolicy, admit_ask_locked, attempt_settled_locked, claim_deliver_ending_locked,
         reply_handle_unavailable_locked, submit_claimed_locked, wait_ended_locked,
     },
     executor_gate::{
@@ -200,8 +200,15 @@ where
         let commands = {
             let mut state = self.lock();
             let ctx = self.step_context();
-            let mut commands =
-                attempt_settled_locked(&mut state, waiting_request, call, disposition, true, &ctx);
+            let mut commands = attempt_settled_locked(
+                &mut state,
+                waiting_request,
+                call,
+                disposition,
+                true,
+                SameLinkRaisePolicy::BlockUntilReconnect,
+                &ctx,
+            );
             // If an in-flight call settled and freed a link slot, retry any other due calls.
             publish_all_due_locked(&mut state, &mut commands);
             commands
@@ -290,28 +297,42 @@ where
                                     call,
                                     LinkAttemptDisposition::NotReached,
                                     false,
+                                    SameLinkRaisePolicy::BlockUntilReconnect,
                                     &ctx,
                                 )
-                            } else if let LinkDispatch::Immediate(disposition) =
-                                self.link.send_raise(
+                            } else {
+                                match self.link.send_raise(
                                     waiting_request.clone(),
                                     authority,
                                     call.clone(),
                                     *request,
-                                )
-                            {
-                                let allow_republish =
-                                    !matches!(disposition, LinkAttemptDisposition::NotReached);
-                                attempt_settled_locked(
-                                    &mut state,
-                                    &waiting_request,
-                                    call,
-                                    disposition,
-                                    allow_republish,
-                                    &ctx,
-                                )
-                            } else {
-                                Vec::new()
+                                ) {
+                                    LinkDispatch::InFlight => Vec::new(),
+                                    LinkDispatch::Immediate(disposition) => {
+                                        let allow_republish = !matches!(
+                                            disposition,
+                                            LinkAttemptDisposition::NotReached
+                                        );
+                                        attempt_settled_locked(
+                                            &mut state,
+                                            &waiting_request,
+                                            call,
+                                            disposition,
+                                            allow_republish,
+                                            SameLinkRaisePolicy::BlockUntilReconnect,
+                                            &ctx,
+                                        )
+                                    }
+                                    LinkDispatch::CapacityFull => attempt_settled_locked(
+                                        &mut state,
+                                        &waiting_request,
+                                        call,
+                                        LinkAttemptDisposition::NotReached,
+                                        false,
+                                        SameLinkRaisePolicy::KeepEligible,
+                                        &ctx,
+                                    ),
+                                }
                             }
                         };
                         pending.extend(follow_up);
@@ -346,28 +367,42 @@ where
                                     call,
                                     LinkAttemptDisposition::NotReached,
                                     false,
+                                    SameLinkRaisePolicy::BlockUntilReconnect,
                                     &ctx,
                                 )
-                            } else if let LinkDispatch::Immediate(disposition) =
-                                self.link.send_stop(
+                            } else {
+                                match self.link.send_stop(
                                     waiting_request.clone(),
                                     authority,
                                     call.clone(),
                                     *request,
-                                )
-                            {
-                                let allow_republish =
-                                    !matches!(disposition, LinkAttemptDisposition::NotReached);
-                                attempt_settled_locked(
-                                    &mut state,
-                                    &waiting_request,
-                                    call,
-                                    disposition,
-                                    allow_republish,
-                                    &ctx,
-                                )
-                            } else {
-                                Vec::new()
+                                ) {
+                                    LinkDispatch::InFlight => Vec::new(),
+                                    LinkDispatch::Immediate(disposition) => {
+                                        let allow_republish = !matches!(
+                                            disposition,
+                                            LinkAttemptDisposition::NotReached
+                                        );
+                                        attempt_settled_locked(
+                                            &mut state,
+                                            &waiting_request,
+                                            call,
+                                            disposition,
+                                            allow_republish,
+                                            SameLinkRaisePolicy::BlockUntilReconnect,
+                                            &ctx,
+                                        )
+                                    }
+                                    LinkDispatch::CapacityFull => attempt_settled_locked(
+                                        &mut state,
+                                        &waiting_request,
+                                        call,
+                                        LinkAttemptDisposition::NotReached,
+                                        false,
+                                        SameLinkRaisePolicy::KeepEligible,
+                                        &ctx,
+                                    ),
+                                }
                             }
                         };
                         pending.extend(follow_up);

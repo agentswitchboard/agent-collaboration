@@ -271,12 +271,45 @@ async fn mac_first_turn_stop_agent_cancel_and_session_close_record_owed_stop_on_
         "turnStopped"
     );
 
-    // Re-install lease for agent withdrawal & session close tests.
+    // End turn_1 and start a fresh turn_2 for agent withdrawal & session close tests.
+    let turn_2 = fixture::deterministic_turn_id(2);
+    stack.client.owner_wire().apply_membership(
+        stack.run.incarnation,
+        switchboard_harness_contracts::TurnMembership::End {
+            run: stack.run.generation,
+            turn: stack.turn,
+        },
+    );
+    stack.client.owner_wire().apply_membership(
+        stack.run.incarnation,
+        switchboard_harness_contracts::TurnMembership::ObservedEligible {
+            run: stack.run.generation,
+            turn: turn_2,
+        },
+    );
     let _lease_2 = stack
         .client
         .owner_approval_bindings()
-        .install(AGENT_SESSION.to_owned(), stack.run, stack.turn, 2)
+        .install(AGENT_SESSION.to_owned(), stack.run, turn_2, 2)
         .expect("turn lease 2");
+    stack
+        .agent
+        .send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": AGENT_SESSION,
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tool-stop-2",
+                    "title": "Stop test 2",
+                    "kind": "execute",
+                    "status": "pending"
+                }
+            }
+        }))
+        .await;
+    stack.agent.sync().await;
 
     // 2. Agent withdraws via $/cancel_request -> Central records AskWithdrawn (and NO reply sent)!
     stack
@@ -287,7 +320,7 @@ async fn mac_first_turn_stop_agent_cancel_and_session_close_record_owed_stop_on_
             "method": "session/request_permission",
             "params": {
                 "sessionId": AGENT_SESSION,
-                "toolCall": {"toolCallId": "tool-stop-1", "title": "Will withdraw", "kind": "execute"},
+                "toolCall": {"toolCallId": "tool-stop-2", "title": "Will withdraw", "kind": "execute"},
                 "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
             }
         }))
@@ -323,7 +356,7 @@ async fn mac_first_turn_stop_agent_cancel_and_session_close_record_owed_stop_on_
             "method": "session/request_permission",
             "params": {
                 "sessionId": AGENT_SESSION,
-                "toolCall": {"toolCallId": "tool-stop-1", "title": "Will close", "kind": "execute"},
+                "toolCall": {"toolCallId": "tool-stop-2", "title": "Will close", "kind": "execute"},
                 "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
             }
         }))

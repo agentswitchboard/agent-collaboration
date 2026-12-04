@@ -7,9 +7,8 @@ use agent_client_protocol::schema::v1::{
     RequestPermissionResponse, SelectedPermissionOutcome,
 };
 use approval_request_protocol::{
-    ApprovalOffer, DESCRIPTION_MAX_CHARACTERS, Description, HolderEnding, Label,
-    MAX_OFFERED_OPTIONS, OfferedOption, OfferedOptionId, OfferedOptions, OptionEffect,
-    OptionLifetime, SUBJECT_MAX_CHARACTERS, Subject, TITLE_MAX_CHARACTERS, Title,
+    ApprovalOffer, Description, HolderEnding, Label, MAX_OFFERED_OPTIONS, OfferedOption,
+    OfferedOptionId, OfferedOptions, OptionEffect, OptionLifetime, Subject, Title,
 };
 use session_event_model::ApprovalSubject;
 use switchboard_approval_ports::{
@@ -17,7 +16,7 @@ use switchboard_approval_ports::{
 };
 
 use super::ReplyTranslationFault;
-use crate::approval_presentation::reviewed_approval_fields;
+use crate::approval_presentation::reviewed_approval_fields_untruncated;
 
 /// Per-wait 1-to-1 ordinal lookup mapping protocol `OfferedOptionId` back to ACP `PermissionOptionId`.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -43,13 +42,11 @@ pub fn translate_permission_request(
         return Err(invalid());
     }
 
-    let reviewed = reviewed_approval_fields(&request.tool_call);
-    let title =
-        Title::new(clamp_chars(&reviewed.title, TITLE_MAX_CHARACTERS)).map_err(|_| invalid())?;
+    let reviewed = reviewed_approval_fields_untruncated(&request.tool_call);
+    let title = Title::new(reviewed.title).map_err(|_| invalid())?;
     let description = reviewed
         .description
-        .as_deref()
-        .map(|text| Description::new(clamp_chars(text, DESCRIPTION_MAX_CHARACTERS)))
+        .map(Description::new)
         .transpose()
         .map_err(|_| invalid())?;
     let subject = reviewed
@@ -71,7 +68,7 @@ pub fn translate_permission_request(
                     plan_item_id,
                 } => format!("plan:{plan_item_id} ({tool_call_id})"),
             };
-            Subject::new(clamp_chars(&text, SUBJECT_MAX_CHARACTERS))
+            Subject::new(text)
         })
         .transpose()
         .map_err(|_| invalid())?;
@@ -154,8 +151,4 @@ pub fn encode_permission_reply(
         ReplyKind::LocalRefusal(_) => RequestPermissionOutcome::Cancelled,
     };
     Ok(RequestPermissionResponse::new(outcome))
-}
-
-fn clamp_chars(value: &str, max_chars: usize) -> String {
-    value.chars().take(max_chars).collect()
 }

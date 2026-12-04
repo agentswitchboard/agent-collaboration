@@ -202,13 +202,16 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         && let Some(turn) = context.turn
         && let Ok((offer, table)) = crate::approval_bridge::translate_permission_request(&request)
     {
-        let is_batch = state.callback_claims.is_batch_request(responder.id());
+        let sdk_id = responder.id().clone();
+        let is_batch = state.callback_claims.is_batch_request(&sdk_id);
         match custody_scope.admit_translated_ask(
             crate::approval_bridge::AdmittedAskScope {
                 provider_session_id: request.session_id.0.to_string(),
                 incarnation: context.incarnation,
                 generation: context.generation,
                 turn,
+                sdk_id,
+                callback_claims: Arc::clone(&state.callback_claims),
                 is_batch,
             },
             offer,
@@ -219,10 +222,22 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         ) {
             Ok(_wait_id) => return Ok(()),
             Err(returned) => match *returned {
-                (
-                    crate::approval_bridge::PendingAgentResponder::Permission { responder, .. },
-                    guard,
-                ) => (responder, guard),
+                crate::approval_bridge::AdmitTranslatedAskError::TurnCancelled {
+                    responder:
+                        crate::approval_bridge::PendingAgentResponder::Permission { responder, .. },
+                    response_guard,
+                } => {
+                    let result = responder.respond(RequestPermissionResponse::new(
+                        RequestPermissionOutcome::Cancelled,
+                    ));
+                    drop(response_guard);
+                    return result;
+                }
+                crate::approval_bridge::AdmitTranslatedAskError::Unbound {
+                    responder:
+                        crate::approval_bridge::PendingAgentResponder::Permission { responder, .. },
+                    response_guard,
+                } => (responder, response_guard),
                 _ => return Ok(()),
             },
         }

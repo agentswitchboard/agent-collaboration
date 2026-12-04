@@ -10,7 +10,7 @@ use approval_request_protocol::{
     StopReceiptEnding, StopReply, StopRequest,
 };
 use switchboard_approval_custody::{
-    DialAttempt, LinkAttempt, LinkAttemptDisposition, LinkCallAnswer, RunGateEvent,
+    DialAttempt, LinkAttempt, LinkAttemptDisposition, LinkCallAnswer, LinkDispatch, RunGateEvent,
 };
 use switchboard_approval_ports::{
     ApprovalCustodyPort as _, LocalApprovalRefusal, MacWaitCause, ProviderAskEnding, ReplyKind,
@@ -474,4 +474,70 @@ fn local_stop_while_raise_in_flight_publishes_stop_immediately_when_raise_answer
             ..
         }
     ));
+}
+
+#[test]
+fn lane_full_backpressure_keeps_raise_and_owed_stop_eligible_on_same_ready_link() {
+    let rig = TestRig::new(14);
+    let link = rig.make_ready(1);
+
+    // Fill 8 in-flight Raise slots on one continuously ready link.
+    let mut first_eight = Vec::new();
+    for index in 0..8 {
+        let (wait_id, ask) = rig.make_ask(rig.binding.clone(), &format!("Slot {index}"));
+        rig.service.admit_ask(ask);
+        first_eight.push(wait_id);
+    }
+    assert_eq!(rig.link.raises().len(), 8);
+
+    // 9th Raise hits DEL-13 LaneFull -> LinkDispatch::CapacityFull (NOT blocked on same link!).
+    *rig.link.next_raise_dispatch.lock().expect("lock") = Some(LinkDispatch::CapacityFull);
+    let (ninth_wait, ninth_ask) = rig.make_ask(rig.binding.clone(), "Slot 9 queued");
+    rig.service.admit_ask(ninth_ask);
+    assert_eq!(rig.link.raises().len(), 9);
+    let ninth_attempt_1 = rig.link.raises()[8].call.clone();
+    assert_eq!(ninth_attempt_1.link, link);
+
+    // Settle wait 0 with a Receipt, then stop wait 0 while the lane is still full -> Stop hits CapacityFull.
+    let first_raise = rig.link.raises()[0].clone();
+    rig.service.on_attempt_settled(
+        &first_eight[0],
+        first_raise.call,
+        LinkAttemptDisposition::Answered(LinkCallAnswer::Raise(RaiseReply::Receipt {
+            receipt: sample_receipt(&first_raise.request),
+        })),
+    );
+    *rig.link.next_stop_dispatch.lock().expect("lock") = Some(LinkDispatch::CapacityFull);
+    rig.service.wait_ended(
+        rig.harness_values
+            .wait_ended(first_eight[0].clone(), MacWaitCause::TurnStopRequested),
+    );
+    assert_eq!(rig.link.stops().len(), 1);
+    let stop_attempt_1 = rig.link.stops()[0].call.clone();
+
+    // Now lane capacity frees up on the SAME continuously ready link -> pump_due_calls() republishes
+    // BOTH the 9th Raise AND the owed Stop with fresh CallAttempts without reconnecting!
+    rig.service.pump_due_calls();
+
+    let raises = rig.link.raises();
+    let ninth_raises: Vec<_> = raises
+        .iter()
+        .filter(|r| r.waiting_request == ninth_wait)
+        .collect();
+    assert_eq!(
+        ninth_raises.len(),
+        2,
+        "9th Raise must republish automatically on the SAME ready link once capacity frees"
+    );
+    assert_eq!(ninth_raises[1].call.link, link);
+    assert_ne!(ninth_raises[1].call.attempt, ninth_attempt_1.attempt);
+
+    let stops = rig.link.stops();
+    assert_eq!(
+        stops.len(),
+        2,
+        "owed Stop must republish automatically on the SAME ready link once capacity frees"
+    );
+    assert_eq!(stops[1].call.link, link);
+    assert_ne!(stops[1].call.attempt, stop_attempt_1.attempt);
 }

@@ -8,10 +8,7 @@
     reason = "integration test fixtures fail directly on unexpected wire or Central state"
 )]
 
-use std::{
-    sync::{Arc, OnceLock},
-    time::Duration,
-};
+use std::sync::{Arc, OnceLock};
 
 #[path = "agent_fixture.rs"]
 mod agent_fixture;
@@ -23,15 +20,13 @@ use acp_client_runtime::{AgentSessionClient, approval_bridge::AcpApprovalCustody
 use approval_request_protocol::{
     ApprovalListFilter, ApprovalListReply, ApprovalReadReply, RequestSummary,
 };
-use central_link_protocol::session_lifecycle_rpc::RegisterFleetSessionRpc;
 use central_person_link_client::{
     PersonLinkClient,
     test_support::{fixture_authority::FixturePerson, fixture_signin::ApprovalSignIn},
 };
 use codex_router_host::{ComposedApprovalCore, compose_approval_core};
-use codex_router_secret_store::{
-    data_key_custody::{KeychainAccess, KeychainAccessError, KeychainDataKeyCustody},
-    session_secret_sealer::{SessionSecret, SessionSecretContext, SessionSecretSealer},
+use codex_router_secret_store::data_key_custody::{
+    KeychainAccess, KeychainAccessError, KeychainDataKeyCustody,
 };
 use collaboration_central_conformance::{
     session_link_scenarios::SESSION_WORKSPACE,
@@ -41,32 +36,29 @@ use collaboration_central_conformance::{
     },
 };
 use collaboration_central_tokio::test_support::{MachineLinkFixture, start_session_link_fixture};
-use collaboration_protocol::{ProviderRequestedPolicy, RouterAccess, SessionRef};
-use fleet_identity_protocol::{
-    HarnessKind, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, SessionCreator,
-    SessionKind,
+use collaboration_protocol::{
+    ConversationCreateRequest, OperationId, ProviderRequestedPolicy, ProviderWorkingDirectory,
+    RouterAccess, SessionRef,
 };
 use provider_session_machines::{
     SessionGeneration, session_owner::OwnerIncarnation, session_turn_machine::TurnId,
 };
 use router_clock::{ManualClock, RuntimeClock};
 use serde_json::{Value, json};
-use switchboard_approval_custody::SessionOwnerApprovalBindings;
+use switchboard_approval_custody::{ApprovalSessionRecordPort as _, SessionOwnerApprovalBindings};
 use switchboard_central_link::DialAddress;
 use switchboard_harness_contracts::{RequestPolicy, TransportRun, TurnMembership};
 use switchboard_message_system::{
-    ApprovalLinkBridge, CentralWorkOutcome, CloseReport,
+    ApprovalLinkBridge, CloseReport,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient, RunningFixtureMac},
 };
 use switchboard_session_registration::{
-    ApprovalSessionRecord, InvalidDefaultSessionWorkspace, ProviderSessionRegistration,
+    ApprovalSessionRecord, InvalidDefaultSessionWorkspace, OperatorWorkspaceSelection,
+    ProviderSessionRegistration, ProviderStartAuthority,
 };
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderSessionBinding, ProviderSessionRecord, StoredHarness,
-    StoredSessionKind,
-};
+use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
 use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::sync::CancellationToken;
 use workspace_ids::{ApprovalRequestId, CentralSessionId, RouterRunId, WorkspaceId};
 
 pub(super) const AGENT_SESSION: &str = "del12-e2e-session";
@@ -101,8 +93,6 @@ pub(super) struct JoinedApprovalStack {
     pub(super) owner_bindings: SessionOwnerApprovalBindings<SessionRef>,
     pub(super) registrar: ProviderSessionRegistration,
     pub(super) _registrar_slot: Arc<OnceLock<ProviderSessionRegistration>>,
-    pub(super) store: Arc<AsyncMutex<ProviderOperationStore>>,
-    pub(super) key_custody: KeychainDataKeyCustody,
     pub(super) client: AgentSessionClient<WirePayloads>,
     pub(super) agent: ScriptedAgent,
     pub(super) run: TransportRun,
@@ -244,8 +234,6 @@ impl JoinedApprovalStack {
             owner_bindings,
             registrar,
             _registrar_slot: registrar_slot,
-            store,
-            key_custody,
             client,
             agent,
             run,
@@ -353,109 +341,63 @@ impl JoinedApprovalStack {
     pub(super) async fn register_target_with_central(
         &self,
         target: SessionRef,
-        agent_session_id: &str,
+        _agent_session_id: &str,
     ) -> CentralSessionId {
-        let link = self.mac.system.central_calls().registered_link().unwrap();
-        let enrollment = link.enrollment();
-        let record = ProviderSessionRecord {
-            target: target.clone(),
-            working_directory: "/fixture/del12".to_owned().try_into().unwrap(),
-            created_by: serde_json::from_value(json!({"humanId": "fixture-owner"})).unwrap(),
-            approver: serde_json::from_value(json!({"humanId": "fixture-owner"})).unwrap(),
+        let actor: collaboration_protocol::ProviderIdentity =
+            serde_json::from_value(json!({"humanId": "fixture-owner"})).unwrap();
+        let create_request = ConversationCreateRequest {
+            operation_id: OperationId::try_from("019f0000-0000-7000-8000-00000000c101".to_owned())
+                .unwrap(),
+            endpoint: target.endpoint.clone(),
+            generation: None,
+            working_directory: ProviderWorkingDirectory::try_from("/fixture/del12".to_owned())
+                .unwrap(),
+            work_roots: Vec::new(),
+            settings: None,
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,
             },
-            updated_at_ms: self.clock.utc_now().timestamp_millis(),
-            resume: Default::default(),
+            created_by: actor.clone(),
+            approver: actor.clone(),
         };
-        let attachment = ProviderRegistrationAttachment {
-            machine_id: enrollment.machine_id.clone(),
-            enrollment_id: enrollment.enrollment_id.as_str().parse().unwrap(),
-            organization_id: enrollment.organization_id.as_str().parse().unwrap(),
-            workspace_id: self.workspace.clone(),
-        };
-        let is_cursor = String::from(target.endpoint.endpoint_id.clone()).contains("cursor");
-        let (stored_harness, wire_harness) = if is_cursor {
-            (StoredHarness::Cursor, HarnessKind::Cursor)
-        } else {
-            (StoredHarness::Claude, HarnessKind::Claude)
-        };
-        let launch = ProviderRegistrationLaunch {
-            agent_program: stored_harness,
-            session_kind: StoredSessionKind::Ordinary {},
-            creator: ProviderRegistrationCreator::RouterOperator,
-        };
-        self.store
-            .lock()
-            .await
-            .record_provider_launch(&record, &attachment, &launch)
-            .await
-            .unwrap();
-        let deadline = self.clock.monotonic_now().after(Duration::from_secs(10));
-        let answer = self
-            .mac
-            .system
-            .central_calls()
-            .call_on::<RegisterFleetSessionRpc>(
-                &link,
-                enrollment.organization_id.clone(),
-                RegisterFleetSession {
-                    agent_session_id: agent_session_id.parse().unwrap(),
-                    workspace_id: Some(self.workspace.clone()),
-                    agent_program: wire_harness,
-                    session_kind: SessionKind::Ordinary {},
-                    creator: SessionCreator::RouterOperator {},
-                    mode: RegisterMode::Initial {},
+        let admitted = self
+            .registrar
+            .admit_fixture_start(
+                create_request,
+                ProviderStartAuthority::Operator {
+                    workspace: OperatorWorkspaceSelection::Named(self.workspace.clone()),
                 },
-                deadline,
             )
-            .await;
-        let (central_session_id, secret) =
-            if let CentralWorkOutcome::Answered(RegisterFleetSessionReply::Registered {
-                central_session_id,
-                secret,
-                ..
-            }) = answer
-            {
-                Some((central_session_id, secret))
-            } else {
-                None
-            }
-            .expect("session registration must succeed");
-        let sealer = SessionSecretSealer::load(&self.key_custody).await.unwrap();
-        let ctx = SessionSecretContext::new(
-            attachment.machine_id.as_str(),
-            attachment.enrollment_id.as_str(),
-            agent_session_id,
-            central_session_id.as_str(),
-        )
-        .unwrap();
-        let sealed = sealer
-            .seal(
-                &ctx,
-                &SessionSecret::copy_from(secret.expose_secret()).unwrap(),
-            )
-            .unwrap();
-        let binding = ProviderSessionBinding::new(central_session_id.clone(), sealed).unwrap();
-        self.store
-            .lock()
+            .map_err(|error| error.message())
+            .expect("admit start");
+        let (_req, prepared) = self
+            .registrar
+            .prepare_start(admitted)
             .await
-            .save_provider_registration(
-                &target,
-                &attachment,
-                &binding,
-                self.clock.utc_now().timestamp_millis(),
-            )
+            .map_err(|error| error.message())
+            .expect("prepare start");
+        let launch_reg =
+            prepared.with_record(move |session_target, updated_at_ms| ProviderSessionRecord {
+                target: session_target,
+                working_directory: "/fixture/del12".to_owned().try_into().unwrap(),
+                created_by: actor.clone(),
+                approver: actor,
+                requested_policy: ProviderRequestedPolicy {
+                    access: RouterAccess::WriteRestricted,
+                },
+                updated_at_ms,
+                resume: Default::default(),
+            });
+        let stopped = CancellationToken::new();
+        launch_reg
+            .register_opening(target.clone(), &stopped)
             .await
-            .unwrap();
-        assert!(
-            self.registrar
-                .refresh_local_approval_records()
-                .await
-                .is_ok(),
-            "local approval record cache refresh must succeed"
-        );
-        central_session_id
+            .map_err(|error| error.message())
+            .expect("register opening");
+        // Production registration MUST populate the synchronous local approval record cache in-path!
+        self.registrar
+            .central_session_id(&target)
+            .expect("production registration must populate local approval record cache")
     }
 
     /// Asserts that Central recorded `Delivery::ReceivedByHolder` for a delivered ending (Probe 6).

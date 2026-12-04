@@ -6,8 +6,8 @@ mod translate_form;
 mod translate_permission;
 mod translate_question;
 
-pub(crate) use attachment::AdmittedAskScope;
 pub use attachment::{AcpApprovalCustodyAttachment, ConnectionApprovalScope};
+pub(crate) use attachment::{AdmitTranslatedAskError, AdmittedAskScope};
 pub use handover::{AcpApprovalHarness, PendingAgentResponder, TurnWaitKey};
 pub use translate_form::{FormReplyTable, encode_form_reply, translate_form_request};
 pub use translate_permission::{
@@ -38,3 +38,7 @@ pub enum ReplyTranslationFault {
 #[cfg(test)]
 #[path = "translate_test.rs"]
 mod translate_tests;
+
+#[cfg(test)]
+#[path = "cancel_race_test.rs"]
+mod cancel_race_tests;

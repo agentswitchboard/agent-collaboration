@@ -79,6 +79,9 @@ pub enum LinkDispatch {
     InFlight,
     /// The link settled the call synchronously before returning.
     Immediate(LinkAttemptDisposition),
+    /// The link's outbound call lane is temporarily full; the call was not accepted and
+    /// remains eligible on the same ready link once a lane slot frees up.
+    CapacityFull,
 }
 
 /// Outbound link boundary used by custody to dispatch typed Raise/Stop calls and retirements.

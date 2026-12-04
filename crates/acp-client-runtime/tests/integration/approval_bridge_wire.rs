@@ -217,8 +217,9 @@ async fn real_acp_client_batch_silent_release_ended_events_and_cancel_renumberin
     .await;
     peer.sync().await;
 
-    // 1. Batch with two permission members -> releasing batch member unstarted on a LIVE connection
-    // parks it (CannotReleaseSilently) with zero SDK error frame sent on the wire!
+    // 1. Batch with two permission members [50, 51]:
+    // Silently releasing 50 emits ZERO wire error for 50 AND unblocks sibling 51 in the EXACT
+    // SAME BATCH on the live connection!
     peer.send(json!([
         {
             "jsonrpc": "2.0",
@@ -246,18 +247,37 @@ async fn real_acp_client_batch_silent_release_ended_events_and_cancel_renumberin
     harness.revoke_wait_binding(custody_values.revoke_wait_binding(waits[0].clone()));
     let release =
         harness.release_unstarted_wait(custody_values.release_unstarted_wait(waits[0].clone()));
-    assert_eq!(release.kind(), WaitReleaseKind::CannotReleaseSilently);
-    assert_eq!(harness.parked_batch_count(), 1);
+    assert_eq!(release.kind(), WaitReleaseKind::ReleasedWithoutReply);
     let late = harness.submit_started_reply(custody_values.started_reply_submission(
         waits[0].clone(),
         ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
     ));
     assert_eq!(late.kind(), ReplySubmissionKind::SlotGoneBeforeSubmission);
 
-    // A separate request on the same live connection still works cleanly with zero forbidden error frame.
-    peer.sync().await;
+    // Sibling 51 in the SAME batch receives its real reply while the connection stays live,
+    // and ZERO error frame for 50 appears on the wire!
+    let decider = DecidedBy::Person {
+        person_id: "01900000-0000-7000-8000-000000000099".parse().expect("id"),
+    };
+    let sibling_outcome = harness.submit_started_reply(custody_values.started_reply_submission(
+        waits[1].clone(),
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval {
+            ending: HolderEnding::Decided {
+                answer: OfferedOptionId::new(1).expect("opt 1"),
+                by: decider,
+            },
+        }),
+    ));
+    assert_eq!(
+        sibling_outcome.kind(),
+        ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)
+    );
+    assert_eq!(
+        peer.read().await,
+        json!([{"jsonrpc":"2.0","id":51,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}])
+    );
 
-    // 2. Two open requests with SAME peer_id = 77 -> ambiguous $/cancel_request selects NONE!
+    // 2. Reused peer_id = 77: ambiguous $/cancel_request selects NONE even after the first finishes!
     peer.send(json!({
         "jsonrpc": "2.0",
         "id": 77,
@@ -293,7 +313,8 @@ async fn real_acp_client_batch_silent_release_ended_events_and_cancel_renumberin
         "ambiguous cancel must select none"
     );
 
-    // Finish first request (id 77 permission) so ONLY the renumbered cursor/ask_question remains!
+    // Finish first request (id 77 permission); because 77 was REUSED on this connection,
+    // a late bare $/cancel_request(77) MUST still select NONE and never hit the successor!
     let _ = harness.submit_started_reply(custody_values.started_reply_submission(
         waits[2].clone(),
         ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval {
@@ -303,24 +324,62 @@ async fn real_acp_client_batch_silent_release_ended_events_and_cancel_renumberin
         }),
     ));
     let _ = peer.read().await;
-
-    // Now $/cancel_request for 77 uniquely matches the renumbered cursor/ask_question -> AgentAskWithdrawn!
     peer.send(json!({
         "jsonrpc": "2.0",
         "method": "$/cancel_request",
         "params": {"requestId": 77}
     }))
     .await;
+    peer.sync().await;
+    assert!(
+        custody.ended.lock().expect("lock").is_empty(),
+        "reused peer_id cancel must never hit successor wait"
+    );
+
+    // 3. Unique never-reused peer_id = 88 -> $/cancel_request(88) emits AgentAskWithdrawn,
+    // and silent release frees the claim so a subsequent id = 88 request is admitted!
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 88,
+        "method": "cursor/ask_question",
+        "params": {
+            "toolCallId": "tool-b",
+            "title": "Unique id q",
+            "questions": [{"id": "q", "prompt": "?", "options": [{"id": "a", "label": "A"}]}]
+        }
+    }))
+    .await;
+    let waits = custody.wait_admitted(5).await;
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "method": "$/cancel_request",
+        "params": {"requestId": 88}
+    }))
+    .await;
     let withdrawn_id = custody
         .wait_ended_event(MacWaitCause::AgentAskWithdrawn)
         .await;
-    assert_eq!(withdrawn_id, waits[3]);
+    assert_eq!(withdrawn_id, waits[4]);
     harness.revoke_wait_binding(custody_values.revoke_wait_binding(withdrawn_id.clone()));
     let single_release =
         harness.release_unstarted_wait(custody_values.release_unstarted_wait(withdrawn_id));
     assert_eq!(single_release.kind(), WaitReleaseKind::ReleasedWithoutReply);
 
-    // 3. Explicit turn cancel (begin_cancel) emits TurnStopRequested for remaining waits of that turn!
+    // Re-sending (id: 88, cursor/ask_question) after silent release MUST be admitted!
+    peer.send(json!({
+        "jsonrpc": "2.0",
+        "id": 88,
+        "method": "cursor/ask_question",
+        "params": {
+            "toolCallId": "tool-b",
+            "title": "Re-admitted after silent release",
+            "questions": [{"id": "q", "prompt": "?", "options": [{"id": "a", "label": "A"}]}]
+        }
+    }))
+    .await;
+    let waits = custody.wait_admitted(6).await;
+
+    // 4. Explicit turn cancel (begin_cancel) emits TurnStopRequested for remaining waits of that turn!
     let cancel_auth = provider_session_machines::session_owner::DispatchAuthorization {
         incarnation: run.incarnation,
         run: run.generation,
@@ -338,10 +397,8 @@ async fn real_acp_client_batch_silent_release_ended_events_and_cancel_renumberin
     let stopped_id = custody
         .wait_ended_event(MacWaitCause::TurnStopRequested)
         .await;
-    assert_eq!(stopped_id, waits[1]);
+    assert!(stopped_id == waits[3] || stopped_id == waits[5]);
     drop(lease);
 
-    // 4. Connection shutdown clears parked batch responders cleanly.
     client.shutdown().await;
-    assert_eq!(harness.parked_batch_count(), 0);
 }

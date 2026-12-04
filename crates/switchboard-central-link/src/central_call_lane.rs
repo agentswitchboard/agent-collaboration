@@ -12,7 +12,7 @@ use central_link_protocol::{
 };
 use router_clock::{ClockInstant, RuntimeClock};
 use state_machine_core::StateMachine;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, oneshot, watch};
 
 use crate::{
     central_call_policy::{
@@ -98,12 +98,25 @@ struct CallEntry {
     reply: oneshot::Sender<CallSettlement>,
 }
 
-#[derive(Default)]
 struct Calls {
     gate: CallGate,
     clock: Option<Arc<dyn RuntimeClock>>,
     entries: VecDeque<CallEntry>,
     close_requested: Option<ConnectionAttempt>,
+    capacity_freed_tx: watch::Sender<u64>,
+}
+
+impl Default for Calls {
+    fn default() -> Self {
+        let (capacity_freed_tx, _) = watch::channel(0);
+        Self {
+            gate: CallGate::default(),
+            clock: None,
+            entries: VecDeque::new(),
+            close_requested: None,
+            capacity_freed_tx,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -142,6 +155,8 @@ impl Calls {
         {
             // The entry is the only slot. Remove it before making the outcome visible.
             let _ = entry.reply.send(ending);
+            self.capacity_freed_tx
+                .send_modify(|seq| *seq = seq.saturating_add(1));
         }
         true
     }
@@ -181,6 +196,12 @@ impl Calls {
 }
 
 impl CentralCallHandle {
+    /// Subscribes to monotonic notifications emitted whenever an in-flight call slot frees up.
+    #[must_use]
+    pub fn subscribe_capacity_freed(&self) -> watch::Receiver<u64> {
+        self.0.lock().capacity_freed_tx.subscribe()
+    }
+
     /// Withdraw work admission and wake the driver for that physical socket.
     pub fn request_retirement(&self, link: &RegisteredWorkLink) {
         let mut calls = self.0.lock();

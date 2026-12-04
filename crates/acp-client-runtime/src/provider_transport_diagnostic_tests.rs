@@ -76,11 +76,14 @@ impl Sink<String> for ControlledSink {
 fn buffered_or_pending_prompt_is_never_reported_flushed() {
     let capture = DiagnosticCapture::default();
     tracing::subscriber::with_default(capture.subscriber(), || {
+        let claims = Arc::new(ProviderCallbackClaims::new(Arc::new(
+            router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH),
+        )));
         let mut sink = ObservedProviderSink::new(
             ControlledSink {
                 disposition: FlushDisposition::Pending,
             },
-            Default::default(),
+            claims,
             Default::default(),
         );
         let mut context = Context::from_waker(futures_util::task::noop_waker_ref());
@@ -108,11 +111,14 @@ fn buffered_or_pending_prompt_is_never_reported_flushed() {
 fn flush_failure_is_distinct_from_delivery_and_scrubs_error_text() {
     let capture = DiagnosticCapture::default();
     tracing::subscriber::with_default(capture.subscriber(), || {
+        let claims = Arc::new(ProviderCallbackClaims::new(Arc::new(
+            router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH),
+        )));
         let mut sink = ObservedProviderSink::new(
             ControlledSink {
                 disposition: FlushDisposition::Error,
             },
-            Default::default(),
+            claims,
             Default::default(),
         );
         let mut context = Context::from_waker(futures_util::task::noop_waker_ref());

@@ -6,7 +6,9 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use agent_client_protocol::{Agent, ConnectionTo, RequestCancellation};
+use agent_client_protocol::{
+    Agent, ConnectionTo, RequestCancellation, schema::v1::RequestId as AcpRequestId,
+};
 use provider_session_machines::{
     SessionGeneration, session_owner::OwnerIncarnation, session_turn_machine::TurnId,
 };
@@ -18,8 +20,11 @@ use switchboard_approval_ports::{
 use uuid::{ContextV7, Timestamp, Uuid};
 use workspace_ids::RequestId;
 
-use super::{AcpApprovalHarness, PendingAgentResponder, TurnWaitKey};
-use crate::approval_response_barrier::PermissionResponseGuard;
+use super::{AcpApprovalHarness, PendingAgentResponder, TurnWaitKey, handover::WaitClaimHandle};
+use crate::{
+    approval_response_barrier::PermissionResponseGuard,
+    provider_callback_claims::ProviderCallbackClaims,
+};
 
 /// Shared Host-injected attachment wiring ACP harnesses to Mac approval custody.
 #[derive(Clone)]
@@ -155,12 +160,26 @@ pub(crate) struct AdmittedAskScope {
     pub(crate) incarnation: OwnerIncarnation,
     pub(crate) generation: SessionGeneration,
     pub(crate) turn: TurnId,
+    pub(crate) sdk_id: AcpRequestId,
+    pub(crate) callback_claims: Arc<ProviderCallbackClaims>,
     pub(crate) is_batch: bool,
+}
+
+/// Outcome when `admit_translated_ask` refuses to register an ask in custody.
+pub(crate) enum AdmitTranslatedAskError {
+    TurnCancelled {
+        responder: PendingAgentResponder,
+        response_guard: PermissionResponseGuard,
+    },
+    Unbound {
+        responder: PendingAgentResponder,
+        response_guard: PermissionResponseGuard,
+    },
 }
 
 impl ConnectionApprovalScope {
     /// Admits a losslessly translated offer to custody, wiring its responder and withdrawal watcher.
-    /// Returns `Err(responder)` if the session has no registered local binding or the turn ID is invalid.
+    /// Atomically refuses asks whose turn has already been cancelled under the harness lock.
     pub(crate) fn admit_translated_ask(
         &self,
         admitted: AdmittedAskScope,
@@ -169,15 +188,21 @@ impl ConnectionApprovalScope {
         response_guard: PermissionResponseGuard,
         request_cancellation: RequestCancellation,
         connection: &ConnectionTo<Agent>,
-    ) -> Result<WaitingRequestId, Box<(PendingAgentResponder, PermissionResponseGuard)>> {
+    ) -> Result<WaitingRequestId, Box<AdmitTranslatedAskError>> {
         let Some(session_binding) = self
             .attachment
             .local_session_binding(&admitted.provider_session_id)
         else {
-            return Err(Box::new((responder, response_guard)));
+            return Err(Box::new(AdmitTranslatedAskError::Unbound {
+                responder,
+                response_guard,
+            }));
         };
         let Ok(turn_id) = ApprovalTurnId::parse(&admitted.turn.0.hyphenated().to_string()) else {
-            return Err(Box::new((responder, response_guard)));
+            return Err(Box::new(AdmitTranslatedAskError::Unbound {
+                responder,
+                response_guard,
+            }));
         };
         let session_run = NonZeroU64::new(admitted.generation.number()).unwrap_or(NonZeroU64::MIN);
         let scope = ApprovalScope::from_admitted_turn(session_binding, session_run, turn_id);
@@ -192,13 +217,29 @@ impl ConnectionApprovalScope {
             generation: admitted.generation,
             turn: admitted.turn,
         };
-        let watcher_cancel = self.attachment.harness.register_wait(
+        let watcher_cancel = match self.attachment.harness.register_wait(
             waiting_request.clone(),
-            turn_key,
+            turn_key.clone(),
             responder,
             Some(response_guard),
-            admitted.is_batch,
-        );
+            WaitClaimHandle {
+                sdk_id: admitted.sdk_id,
+                claims: admitted.callback_claims,
+                is_batch: admitted.is_batch,
+            },
+        ) {
+            Ok(cancel) => cancel,
+            Err(returned) => {
+                let (responder, response_guard) = *returned;
+                let Some(response_guard) = response_guard else {
+                    return Ok(waiting_request);
+                };
+                return Err(Box::new(AdmitTranslatedAskError::TurnCancelled {
+                    responder,
+                    response_guard,
+                }));
+            }
+        };
 
         // If peer already sent $/cancel_request before admission, withdraw immediately after admit.
         let custody = Arc::clone(&self.attachment.custody);
@@ -221,10 +262,24 @@ impl ConnectionApprovalScope {
         });
 
         self.attachment.custody.admit_ask(ask);
+        // Close the race where `begin_cancel` snapshotted this wait after `register_wait`
+        // but delivered `wait_ended` before `custody.admit_ask` recorded it.
+        if self
+            .attachment
+            .harness
+            .is_turn_cancelled_and_wait_active(&turn_key, &waiting_request)
+        {
+            self.attachment.custody.wait_ended(
+                self.attachment
+                    .values
+                    .wait_ended(waiting_request.clone(), MacWaitCause::TurnStopRequested),
+            );
+        }
         Ok(waiting_request)
     }
 
-    /// Emits `TurnStopRequested` for every waiting request bound to this exact turn.
+    /// Atomically marks this exact turn cancelled in the harness and emits `TurnStopRequested`
+    /// for every waiting request currently bound to it.
     pub(crate) fn emit_turn_stopped(
         &self,
         provider_session_id: &str,
@@ -239,7 +294,7 @@ impl ConnectionApprovalScope {
             generation,
             turn,
         };
-        for wait_id in self.attachment.harness.waits_for_turn(&key) {
+        for wait_id in self.attachment.harness.cancel_turn_and_snapshot_waits(key) {
             self.attachment.custody.wait_ended(
                 self.attachment
                     .values

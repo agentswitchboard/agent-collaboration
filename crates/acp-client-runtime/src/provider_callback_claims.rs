@@ -1,34 +1,64 @@
 //! Claim inbound provider requests before the ACP SDK allocates response slots.
 
 use agent_client_protocol::schema::v1::RequestId;
+use router_clock::RuntimeClock;
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
+use uuid::{ContextV7, Timestamp, Uuid};
 
 const CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
+const MAX_SEEN_PEER_IDS: usize = 16_384;
 
-/// One connection owns these claims. A completed write releases its exact request.
-#[derive(Default)]
-pub(crate) struct ProviderCallbackClaims(Mutex<ActiveCallbacks>);
+/// One connection owns these claims. A completed write or silent release clears its exact request.
+pub(crate) struct ProviderCallbackClaims {
+    clock: Arc<dyn RuntimeClock>,
+    active: Mutex<ActiveCallbacks>,
+}
 
 #[derive(Clone, Debug)]
 struct ActiveEntry {
     peer_id: RequestId,
     method: String,
     in_batch: bool,
+    suppressed: bool,
 }
 
-#[derive(Default)]
 struct ActiveCallbacks {
     by_peer: BTreeSet<(RequestId, String)>,
     by_sdk: BTreeMap<RequestId, ActiveEntry>,
+    seen_peer_ids: BTreeSet<RequestId>,
+    reused_peer_ids: BTreeSet<RequestId>,
+    seen_overflowed: bool,
+    uuid_context: ContextV7,
+}
+
+impl Default for ActiveCallbacks {
+    fn default() -> Self {
+        Self {
+            by_peer: BTreeSet::new(),
+            by_sdk: BTreeMap::new(),
+            seen_peer_ids: BTreeSet::new(),
+            reused_peer_ids: BTreeSet::new(),
+            seen_overflowed: false,
+            uuid_context: ContextV7::new(),
+        }
+    }
 }
 
 impl ProviderCallbackClaims {
+    #[must_use]
+    pub(crate) fn new(clock: Arc<dyn RuntimeClock>) -> Self {
+        Self {
+            clock,
+            active: Mutex::new(ActiveCallbacks::default()),
+        }
+    }
+
     fn active(&self) -> MutexGuard<'_, ActiveCallbacks> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.active.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     #[must_use]
@@ -37,6 +67,31 @@ impl ProviderCallbackClaims {
             .by_sdk
             .get(sdk_id)
             .is_some_and(|entry| entry.in_batch)
+    }
+
+    /// Releases a non-batch claim silently so a later request may reuse `(peer_id, method)`.
+    /// Preserves `seen_peer_ids` / `reused_peer_ids` so late bare cancels cannot hit a successor.
+    pub(crate) fn retire_silent(&self, sdk_id: &RequestId) {
+        let mut active = self.active();
+        if let Some(entry) = active.by_sdk.remove(sdk_id)
+            && !entry.suppressed
+        {
+            active.by_peer.remove(&(entry.peer_id, entry.method));
+        }
+    }
+
+    /// Marks a batch member silently released: clears its `(peer_id, method)` claim immediately
+    /// while keeping its `sdk_id` in `by_sdk` so `outgoing()` strips the SDK's automatic error
+    /// element from the batch array without blocking or disturbing live siblings in the same batch.
+    pub(crate) fn suppress_batch_member(&self, sdk_id: &RequestId) {
+        let mut active = self.active();
+        if let Some(entry) = active.by_sdk.get_mut(sdk_id)
+            && !entry.suppressed
+        {
+            entry.suppressed = true;
+            let key = (entry.peer_id.clone(), entry.method.clone());
+            active.by_peer.remove(&key);
+        }
     }
 
     pub(crate) fn incoming(&self, frame: String) -> Option<String> {
@@ -49,47 +104,82 @@ impl ProviderCallbackClaims {
             if entries.is_empty() {
                 return Some(frame);
             }
-            entries.retain_mut(|entry| active.retain_entry(entry, true, &mut changed));
+            entries.retain_mut(|entry| {
+                active.retain_entry(entry, true, self.clock.as_ref(), &mut changed)
+            });
             if entries.is_empty() {
                 return None;
             }
-        } else if !active.retain_entry(&mut value, false, &mut changed) {
+        } else if !active.retain_entry(&mut value, false, self.clock.as_ref(), &mut changed) {
             return None;
         }
         Some(if changed { value.to_string() } else { frame })
     }
 
-    pub(crate) fn outgoing(&self, frame: String) -> (String, Vec<RequestId>) {
+    /// Rewrites renumbered SDK IDs back to peer IDs and strips any silently suppressed batch
+    /// response elements. Returns `(None, replies)` when the entire frame was suppressed.
+    pub(crate) fn outgoing(&self, frame: String) -> (Option<String>, Vec<RequestId>) {
         let active = self.active();
         if active.by_sdk.is_empty() {
-            return (frame, Vec::new());
+            return (Some(frame), Vec::new());
         }
         let Ok(mut value) = serde_json::from_str::<Value>(&frame) else {
-            return (frame, Vec::new());
+            return (Some(frame), Vec::new());
         };
         let mut changed = false;
         let mut replies = Vec::new();
-        let entries = match &mut value {
-            Value::Array(entries) => entries.as_mut_slice(),
-            single => std::slice::from_mut(single),
-        };
-        for response in entries.iter_mut().filter_map(Value::as_object_mut) {
-            if response.contains_key("method")
-                || !(response.contains_key("result") || response.contains_key("error"))
-            {
-                continue;
-            }
-            if let Some(sdk_id) = request_id(response)
-                && let Some(entry) = active.by_sdk.get(&sdk_id)
-            {
-                if sdk_id != entry.peer_id {
-                    response.insert("id".to_owned(), id_value(&entry.peer_id));
-                    changed = true;
+        match &mut value {
+            Value::Array(entries) => {
+                entries.retain_mut(|entry| {
+                    let Some(response) = entry.as_object_mut() else {
+                        return true;
+                    };
+                    if response.contains_key("method")
+                        || !(response.contains_key("result") || response.contains_key("error"))
+                    {
+                        return true;
+                    }
+                    if let Some(sdk_id) = request_id(response)
+                        && let Some(claimed) = active.by_sdk.get(&sdk_id)
+                    {
+                        replies.push(sdk_id.clone());
+                        if claimed.suppressed {
+                            changed = true;
+                            return false;
+                        }
+                        if sdk_id != claimed.peer_id {
+                            response.insert("id".to_owned(), id_value(&claimed.peer_id));
+                            changed = true;
+                        }
+                    }
+                    true
+                });
+                if entries.is_empty() && changed {
+                    return (None, replies);
                 }
-                replies.push(sdk_id);
+            }
+            single => {
+                if let Some(response) = single.as_object_mut()
+                    && !response.contains_key("method")
+                    && (response.contains_key("result") || response.contains_key("error"))
+                    && let Some(sdk_id) = request_id(response)
+                    && let Some(claimed) = active.by_sdk.get(&sdk_id)
+                {
+                    replies.push(sdk_id.clone());
+                    if claimed.suppressed {
+                        return (None, replies);
+                    }
+                    if sdk_id != claimed.peer_id {
+                        response.insert("id".to_owned(), id_value(&claimed.peer_id));
+                        changed = true;
+                    }
+                }
             }
         }
-        (if changed { value.to_string() } else { frame }, replies)
+        (
+            Some(if changed { value.to_string() } else { frame }),
+            replies,
+        )
     }
 
     pub(crate) fn flushed(&self, replies: Vec<RequestId>) {
@@ -98,7 +188,9 @@ impl ProviderCallbackClaims {
         }
         let mut active = self.active();
         for id in replies {
-            if let Some(entry) = active.by_sdk.remove(&id) {
+            if let Some(entry) = active.by_sdk.remove(&id)
+                && !entry.suppressed
+            {
                 active.by_peer.remove(&(entry.peer_id, entry.method));
             }
         }
@@ -106,7 +198,33 @@ impl ProviderCallbackClaims {
 }
 
 impl ActiveCallbacks {
-    fn retain_entry(&mut self, entry: &mut Value, in_batch: bool, changed: &mut bool) -> bool {
+    fn mint_sdk_id(&self, clock: &dyn RuntimeClock) -> RequestId {
+        let now = clock.utc_now();
+        let secs = u64::try_from(now.timestamp()).unwrap_or(0);
+        let nanos = now.timestamp_subsec_nanos();
+        let ts = Timestamp::from_unix(&self.uuid_context, secs, nanos);
+        RequestId::Str(Uuid::new_v7(ts).hyphenated().to_string())
+    }
+
+    fn record_seen_peer_id(&mut self, peer_id: &RequestId) {
+        if self.seen_peer_ids.contains(peer_id) {
+            self.reused_peer_ids.insert(peer_id.clone());
+            return;
+        }
+        if self.seen_peer_ids.len() >= MAX_SEEN_PEER_IDS {
+            self.seen_overflowed = true;
+            return;
+        }
+        self.seen_peer_ids.insert(peer_id.clone());
+    }
+
+    fn retain_entry(
+        &mut self,
+        entry: &mut Value,
+        in_batch: bool,
+        clock: &dyn RuntimeClock,
+        changed: &mut bool,
+    ) -> bool {
         let Some(message) = entry.as_object_mut() else {
             return true;
         };
@@ -131,12 +249,13 @@ impl ActiveCallbacks {
             *changed = true;
             return false;
         }
+        self.record_seen_peer_id(&peer_id);
         // Responses do not carry the method. When different in-flight methods
         // reuse one wire ID, give the SDK a second ID to distinguish their replies.
         let sdk_id = if peer_id == RequestId::Null || self.by_sdk.contains_key(&peer_id) {
-            let mut candidate = RequestId::Str(uuid::Uuid::now_v7().to_string());
+            let mut candidate = self.mint_sdk_id(clock);
             while self.by_sdk.contains_key(&candidate) {
-                candidate = RequestId::Str(uuid::Uuid::now_v7().to_string());
+                candidate = self.mint_sdk_id(clock);
             }
             message.insert("id".to_owned(), id_value(&candidate));
             *changed = true;
@@ -150,13 +269,14 @@ impl ActiveCallbacks {
                 peer_id,
                 method: claim.1,
                 in_batch,
+                suppressed: false,
             },
         );
         true
     }
 
-    /// Renumbers `$/cancel_request` ONLY when `params.requestId` matches EXACTLY ONE open request.
-    /// Zero or multiple open matches select NONE so an ambiguous cancel can never hit the wrong wait.
+    /// Renumbers `$/cancel_request` ONLY when `params.requestId` has NEVER been reused on this
+    /// connection AND matches EXACTLY ONE active (non-suppressed) open request.
     fn retain_cancel_notification(
         &self,
         message: &mut Map<String, Value>,
@@ -173,10 +293,14 @@ impl ActiveCallbacks {
             *changed = true;
             return false;
         };
+        if self.seen_overflowed || self.reused_peer_ids.contains(&peer_id) {
+            *changed = true;
+            return false;
+        }
         let mut matches = self
             .by_sdk
             .iter()
-            .filter(|(_, entry)| entry.peer_id == peer_id)
+            .filter(|(_, entry)| !entry.suppressed && entry.peer_id == peer_id)
             .map(|(sdk_id, _)| sdk_id);
         let Some(exact_sdk_id) = matches.next().cloned() else {
             *changed = true;

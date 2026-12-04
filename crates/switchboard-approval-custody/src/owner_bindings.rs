@@ -82,6 +82,16 @@ where
         }
     }
 
+    /// Binds every existing session association in order (custody first, then harness).
+    pub fn bind_existing_sessions<I>(&self, sessions: I)
+    where
+        I: IntoIterator<Item = (Association, String)>,
+    {
+        for (association, provider_session_id) in sessions {
+            self.bind_session(&association, provider_session_id);
+        }
+    }
+
     /// Retires the current `LocalSessionBindingId` from both harness and custody.
     pub fn retire_session(&self, association: &Association, provider_session_id: &str) {
         let removed = self
