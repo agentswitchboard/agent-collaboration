@@ -785,38 +785,29 @@ async fn dropped_keep_warm_disable_write_disarms_armed_fire_timer_over_real_cent
             .any(|reg| reg.deadline == poll_after_drop),
         "post-drop refresh must register a fresh 5m PollPolicy timer"
     );
-    for _ in 0..16 {
-        if clock.wait_registrations_since(0)[armed_4m_wait_id].dropped {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    clock.wait_until_dropped(armed_4m_wait_id).await;
     assert!(
         clock.wait_registrations_since(0)[armed_4m_wait_id].dropped,
         "original 4m FireWarm wait registration must be dropped before advancing the clock"
     );
 
-    // 4. Advance PAST the former 4m FireWarm deadline (to 4m30s): ZERO resolver check and
-    //    ZERO warm prompt submitted!
-    clock.advance(Duration::from_secs(4 * 60 + 30)).unwrap();
-    assert!(clock.monotonic_now() > armed_4m_deadline);
-    for _ in 0..8 {
-        tokio::task::yield_now().await;
-    }
+    // 4. Advance 5m in one step (strictly past the former 4m FireWarm deadline by 61s) so
+    //    PollPolicy wakes while the link is still active: exactly one Disabled re-confirmation,
+    //    zero stray 4m resolver lookup, and zero warm prompt submitted!
+    clock.advance(REMOTE_POLICY_POLL_INTERVAL).unwrap();
+    assert!(
+        clock.monotonic_now() > armed_4m_deadline,
+        "manual clock must advance strictly past the former 4m FireWarm deadline"
+    );
+    assert_eq!(resolved_rx.recv().await.unwrap(), Some(None));
     assert!(
         resolved_rx.try_recv().is_err(),
-        "cancelled 4m FireWarm timer must not fire any resolver lookup at 4m"
+        "cancelled 4m FireWarm timer must not produce a second resolver lookup"
     );
     assert!(
         rx.try_recv().is_err(),
         "former 4m FireWarm deadline must remain suppressed after dropped Disabled write"
     );
-    assert_eq!(submitter.attempts.load(Ordering::SeqCst), 0);
-
-    // 5. Advance the remaining 30s to 5m: PollPolicy wakes, re-confirms Disabled, still 0 prompts!
-    clock.advance(Duration::from_secs(30)).unwrap();
-    assert_eq!(resolved_rx.recv().await.unwrap(), Some(None));
-    assert!(rx.try_recv().is_err());
     assert_eq!(submitter.attempts.load(Ordering::SeqCst), 0);
 
     warm.shutdown().await;
@@ -919,6 +910,22 @@ async fn resolver_preserves_verified_scope_when_live_work_link_is_down() {
             .unwrap();
     }
 
+    // 1. Mid-read link drop: hold `store` lock while the live work link IS up, poll a live
+    //    `resolve_policy` future once so it passes the initial `registered_link()` check and
+    //    parks waiting on SQLite, then drop Central and wait until `registered_link()` fails
+    //    before releasing `store`. Prove the resolver retries through the verified metadata-only
+    //    path instead of returning `scope: None`!
+    let hold_store = store.lock().await;
+    let mut mid_drop_fut = real_resolver.resolve_policy(target.clone(), WarmHarness::Claude);
+    let first_poll_pending = futures_util::future::poll_fn(|cx| {
+        std::task::Poll::Ready(mid_drop_fut.as_mut().poll(cx).is_pending())
+    })
+    .await;
+    assert!(
+        first_poll_pending,
+        "mid-read lookup must park on the locked SQLite store after passing registered_link()"
+    );
+
     // Bring Central down and wait until the live work link drops so the production read gate
     // withholds sealed bindings (`ProviderRegistrationRead::Withheld`).
     central.close().await.unwrap();
@@ -928,6 +935,17 @@ async fn resolver_preserves_verified_scope_when_live_work_link_is_down() {
         }
         tokio::task::yield_now().await;
     }
+    drop(hold_store);
+    assert_eq!(
+        mid_drop_fut.await,
+        WarmPolicyLookup::Unavailable {
+            scope: Some(expected_scope.clone()),
+        },
+        "link drop during SQLite registration read must fall back to verified offline scope"
+    );
+
+    // 2. Steady-state offline read: sealed binding stays Withheld, local enrollment scope stays
+    //    preserved, and foreign-enrollment rows are rejected.
     let local_id: workspace_ids::SessionId = LOCAL_SESSION.parse().unwrap();
     let gated_read = store
         .lock()
@@ -940,8 +958,6 @@ async fn resolver_preserves_verified_scope_when_live_work_link_is_down() {
         "sealed registration binding must remain Withheld when the live Central work link is down"
     );
 
-    // Offline resolver still returns verified non-secret scope for this persisted enrollment,
-    // while rejecting foreign-enrollment rows.
     assert_eq!(
         real_resolver
             .resolve_policy(target, WarmHarness::Claude)
