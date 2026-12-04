@@ -114,7 +114,15 @@ async fn resolve_effective_as_runtime(
         KeepWarmResult::Answered {
             answer: KeepWarmAnswer::Effective { effective },
         } => Ok(effective),
-        other => Err(format!("expected runtime Effective answer, got {other:?}").into()),
+        other @ (KeepWarmResult::Answered {
+            answer:
+                KeepWarmAnswer::Set { .. }
+                | KeepWarmAnswer::Cleared { .. }
+                | KeepWarmAnswer::Listed { .. },
+        }
+        | KeepWarmResult::Refused { .. }) => {
+            Err(format!("expected runtime Effective answer, got {other:?}").into())
+        }
     }
 }
 
