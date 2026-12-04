@@ -9,6 +9,8 @@
 //!   `Writing { attempt }` claim image on the first reopen before recovery, and startup recovery
 //!   settles it to `BoardNoticeHandoff::NotKnown` so no second external write ever occurs.
 #![expect(
+    clippy::expect_used,
+    clippy::panic,
     clippy::unwrap_used,
     reason = "Crash-consistency re-exec integration tests fail loudly on unexpected child/store state."
 )]

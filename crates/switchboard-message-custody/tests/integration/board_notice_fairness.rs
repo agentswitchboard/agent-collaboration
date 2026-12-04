@@ -282,6 +282,11 @@ fn corrupt_board_notice_row(database: &Path, message_id: &str) {
     );
 }
 
+#[expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "Integration polling helper fails loudly if the store returns an error or never settles."
+)]
 async fn until_healthy_board_steps(
     database: &Path,
     expected_corrupt: usize,
