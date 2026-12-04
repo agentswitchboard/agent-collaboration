@@ -43,7 +43,15 @@ pub trait HarnessConnection: Send + Sync {
         _attachment: acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment,
     ) {
     }
-    /// Reports local session close to the ACP approval bridge for any open waits of that session.
+    /// Reports authoritative close of one exact session run to the ACP approval bridge.
+    fn notify_session_closed_for_run(
+        &self,
+        _provider_session_id: &str,
+        _incarnation: provider_session_machines::session_owner::OwnerIncarnation,
+        _generation: provider_session_machines::SessionGeneration,
+    ) {
+    }
+    /// Reports whole-session close (only when Central itself settled the session across all runs).
     fn notify_session_closed(&self, _provider_session_id: &str) {}
     fn shutdown(&self) -> RequestFuture<'_, ConnectionShutdown>;
 }

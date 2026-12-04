@@ -34,18 +34,28 @@ impl ExternalProviderSupervisor {
             let endpoint_attachment = attachment.for_endpoint();
             let reg_attachment = endpoint_attachment.clone();
             let ret_attachment = endpoint_attachment.clone();
-            let hook = switchboard_approval_custody::SessionOwnerApprovalBindings::new(
-                Arc::clone(&session_binding_port),
-                Arc::clone(&owner_values),
-                Arc::clone(&self.inner.clock),
-                move |provider_session_id, local_binding| {
-                    reg_attachment
-                        .register_local_session_binding(provider_session_id, local_binding);
-                },
-                move |provider_session_id, local_binding| {
-                    ret_attachment.retire_local_session_binding(provider_session_id, local_binding);
-                },
-            );
+            let close_connection = Arc::clone(&binding.connection);
+            let hook =
+                switchboard_approval_custody::SessionOwnerApprovalBindings::with_close_notifier(
+                    Arc::clone(&session_binding_port),
+                    Arc::clone(&owner_values),
+                    Arc::clone(&self.inner.clock),
+                    move |provider_session_id, local_binding| {
+                        reg_attachment
+                            .register_local_session_binding(provider_session_id, local_binding);
+                    },
+                    move |provider_session_id, local_binding| {
+                        ret_attachment
+                            .retire_local_session_binding(provider_session_id, local_binding);
+                    },
+                    move |provider_session_id, &(incarnation, generation)| {
+                        close_connection.notify_session_closed_for_run(
+                            provider_session_id,
+                            incarnation,
+                            generation,
+                        );
+                    },
+                );
             binding.owners.install_approval_binding_hook(hook);
             binding
                 .connection

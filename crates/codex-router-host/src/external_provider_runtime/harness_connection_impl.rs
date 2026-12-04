@@ -74,6 +74,17 @@ impl HarnessConnection for ExternalProviderRuntime {
         self.client.attach_approval_custody(attachment);
     }
 
+    fn notify_session_closed_for_run(
+        &self,
+        provider_session_id: &str,
+        incarnation: provider_session_machines::session_owner::OwnerIncarnation,
+        generation: provider_session_machines::SessionGeneration,
+    ) {
+        self.client
+            .owner_approval_bindings()
+            .notify_session_closed_for_run(provider_session_id, incarnation, generation);
+    }
+
     fn notify_session_closed(&self, provider_session_id: &str) {
         self.client
             .owner_approval_bindings()

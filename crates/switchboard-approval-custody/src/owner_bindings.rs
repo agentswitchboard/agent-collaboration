@@ -15,20 +15,31 @@ use workspace_ids::RequestId;
 
 type RegisterHarnessFn = Arc<dyn Fn(String, LocalSessionBindingId) + Send + Sync>;
 type RetireHarnessFn = Arc<dyn Fn(&str, &LocalSessionBindingId) + Send + Sync>;
+type NotifySessionClosedFn<RunKey> = Arc<dyn Fn(&str, &RunKey) + Send + Sync>;
+
+struct ActiveSessionBinding<RunKey> {
+    binding: LocalSessionBindingId,
+    run: Option<RunKey>,
+}
 
 /// Allocates, registers, replaces, and retires `LocalSessionBindingId`s across approval custody
 /// and a harness-side session-binding callback surface for one provider endpoint.
-pub struct SessionOwnerApprovalBindings<Association> {
+///
+/// Each active binding can optionally record its authoritative owner `RunKey` (for example,
+/// `(OwnerIncarnation, SessionGeneration)`) so a delayed close for an older run notifies only that
+/// exact closing run and never retires a successor run's binding.
+pub struct SessionOwnerApprovalBindings<Association, RunKey = ()> {
     custody: Arc<dyn SessionBindingCustodyPort<ManagedAssociation = Association> + Send + Sync>,
     owner_values: Arc<SessionOwnerApprovalValues>,
     clock: Arc<dyn RuntimeClock>,
     uuid_context: Arc<Mutex<ContextV7>>,
-    active: Arc<Mutex<HashMap<Association, LocalSessionBindingId>>>,
+    active: Arc<Mutex<HashMap<Association, ActiveSessionBinding<RunKey>>>>,
     register_harness: RegisterHarnessFn,
     retire_harness: RetireHarnessFn,
+    notify_closed: Option<NotifySessionClosedFn<RunKey>>,
 }
 
-impl<Association> Clone for SessionOwnerApprovalBindings<Association> {
+impl<Association, RunKey> Clone for SessionOwnerApprovalBindings<Association, RunKey> {
     fn clone(&self) -> Self {
         Self {
             custody: Arc::clone(&self.custody),
@@ -38,13 +49,15 @@ impl<Association> Clone for SessionOwnerApprovalBindings<Association> {
             active: Arc::clone(&self.active),
             register_harness: Arc::clone(&self.register_harness),
             retire_harness: Arc::clone(&self.retire_harness),
+            notify_closed: self.notify_closed.clone(),
         }
     }
 }
 
-impl<Association> SessionOwnerApprovalBindings<Association>
+impl<Association, RunKey> SessionOwnerApprovalBindings<Association, RunKey>
 where
     Association: Clone + Eq + Hash + Send + Sync + 'static,
+    RunKey: Clone + Eq + Send + Sync + 'static,
 {
     #[must_use]
     pub fn new(
@@ -62,12 +75,53 @@ where
             active: Arc::new(Mutex::new(HashMap::new())),
             register_harness: Arc::new(register_harness),
             retire_harness: Arc::new(retire_harness),
+            notify_closed: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_close_notifier(
+        custody: Arc<dyn SessionBindingCustodyPort<ManagedAssociation = Association> + Send + Sync>,
+        owner_values: Arc<SessionOwnerApprovalValues>,
+        clock: Arc<dyn RuntimeClock>,
+        register_harness: impl Fn(String, LocalSessionBindingId) + Send + Sync + 'static,
+        retire_harness: impl Fn(&str, &LocalSessionBindingId) + Send + Sync + 'static,
+        notify_closed: impl Fn(&str, &RunKey) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            custody,
+            owner_values,
+            clock,
+            uuid_context: Arc::new(Mutex::new(ContextV7::new())),
+            active: Arc::new(Mutex::new(HashMap::new())),
+            register_harness: Arc::new(register_harness),
+            retire_harness: Arc::new(retire_harness),
+            notify_closed: Some(Arc::new(notify_closed)),
         }
     }
 
     /// Registers a fresh `LocalSessionBindingId` with custody BEFORE handing it to the harness,
     /// retiring any previously bound handle for the same association from custody afterward.
     pub fn bind_session(&self, association: &Association, provider_session_id: String) {
+        self.bind_session_inner(association, provider_session_id, None);
+    }
+
+    /// Registers a fresh `LocalSessionBindingId` stamped with its exact owner `RunKey`.
+    pub fn bind_session_run(
+        &self,
+        association: &Association,
+        provider_session_id: String,
+        run: RunKey,
+    ) {
+        self.bind_session_inner(association, provider_session_id, Some(run));
+    }
+
+    fn bind_session_inner(
+        &self,
+        association: &Association,
+        provider_session_id: String,
+        run: Option<RunKey>,
+    ) {
         let binding = self.allocate_binding();
         self.custody
             .register_session_binding(binding.clone(), association.clone());
@@ -76,9 +130,9 @@ where
             .active
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(association.clone(), binding);
-        if let Some(old_binding) = previous {
-            self.custody.retire_session_binding(old_binding);
+            .insert(association.clone(), ActiveSessionBinding { binding, run });
+        if let Some(old_entry) = previous {
+            self.custody.retire_session_binding(old_entry.binding);
         }
     }
 
@@ -92,17 +146,71 @@ where
         }
     }
 
-    /// Retires the current `LocalSessionBindingId` from both harness and custody.
+    /// Binds every existing session association, preserving each session's current live `RunKey`.
+    pub fn bind_existing_session_runs<I>(&self, sessions: I)
+    where
+        I: IntoIterator<Item = (Association, String, Option<RunKey>)>,
+    {
+        for (association, provider_session_id, run) in sessions {
+            self.bind_session_inner(&association, provider_session_id, run);
+        }
+    }
+
+    /// Retires the current `LocalSessionBindingId` from both harness and custody unconditionally
+    /// (used when Central itself settles/ends the entire session across all runs).
     pub fn retire_session(&self, association: &Association, provider_session_id: &str) {
         let removed = self
             .active
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(association);
-        if let Some(binding) = removed {
-            (self.retire_harness)(provider_session_id, &binding);
-            self.custody.retire_session_binding(binding);
+        if let Some(entry) = removed {
+            (self.retire_harness)(provider_session_id, &entry.binding);
+            self.custody.retire_session_binding(entry.binding);
         }
+    }
+
+    /// Retires the active `LocalSessionBindingId` ONLY if its recorded `RunKey` matches
+    /// `expected_run`, leaving any successor run's binding untouched.
+    pub fn retire_session_run(
+        &self,
+        association: &Association,
+        provider_session_id: &str,
+        expected_run: &RunKey,
+    ) -> bool {
+        let removed = {
+            let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+            let matches = active
+                .get(association)
+                .is_some_and(|entry| entry.run.as_ref() == Some(expected_run));
+            if matches {
+                active.remove(association)
+            } else {
+                None
+            }
+        };
+        if let Some(entry) = removed {
+            (self.retire_harness)(provider_session_id, &entry.binding);
+            self.custody.retire_session_binding(entry.binding);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Handles an authoritative close of one exact `expected_run`: emits the exact-run close
+    /// notification (if configured) and retires the binding ONLY when it still belongs to
+    /// `expected_run`.
+    pub fn close_session_run(
+        &self,
+        association: &Association,
+        provider_session_id: &str,
+        expected_run: &RunKey,
+    ) -> bool {
+        if let Some(notify) = &self.notify_closed {
+            notify(provider_session_id, expected_run);
+        }
+        self.retire_session_run(association, provider_session_id, expected_run)
     }
 
     fn allocate_binding(&self) -> LocalSessionBindingId {

@@ -479,19 +479,12 @@ pub(crate) fn submit_claimed_locked<Enrollment, Connection, Association, H>(
     state.prune_if_forgettable(waiting_request);
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SameLinkRaisePolicy {
-    BlockUntilReconnect,
-    KeepEligible,
-}
-
 pub(crate) fn attempt_settled_locked<Enrollment, Connection, Association, H>(
     state: &mut CustodyState<Enrollment, Connection, Association>,
     waiting_request: &WaitingRequestId,
     call: CallKey<Connection>,
     disposition: LinkAttemptDisposition,
     allow_immediate_republish: bool,
-    raise_policy: SameLinkRaisePolicy,
     ctx: &StepContext<'_, H>,
 ) -> Vec<PendingWireCommand<Enrollment, Connection>>
 where
@@ -505,11 +498,8 @@ where
         entry.last_raise_call = None;
         match disposition {
             LinkAttemptDisposition::NotReached | LinkAttemptDisposition::AnswerLost => {
-                // Wire-level unanswered Raise waits for reconnect; local lane backpressure stays eligible.
-                entry.raise_retry_blocked_on = match raise_policy {
-                    SameLinkRaisePolicy::BlockUntilReconnect => Some(call.link.clone()),
-                    SameLinkRaisePolicy::KeepEligible => None,
-                };
+                // Wire-level unanswered Raise waits for reconnect.
+                entry.raise_retry_blocked_on = Some(call.link.clone());
             }
             LinkAttemptDisposition::Answered(_) => {
                 entry.raise_retry_blocked_on = None;

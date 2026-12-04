@@ -2,7 +2,7 @@
 
 use state_machine_core::{StateMachine as _, StateTag as _};
 use switchboard_approval_holder::waiting_request::{
-    WaitEffect, WaitEvent, WaitState, WaitingRequest,
+    LinkAttemptDisposition, WaitEffect, WaitEvent, WaitState, WaitingRequest,
     gate_access::{GateWaitEvent, may_enqueue, step_under_gate},
 };
 use switchboard_approval_ports::{ApprovalHarnessPort, CustodyApprovalValues, WaitingRequestId};
@@ -11,7 +11,7 @@ use switchboard_run_gate::{
 };
 
 use crate::{
-    ports::{CustodyObserver, RecordedEndingConflict},
+    ports::{ApprovalLinkPort, CustodyObserver, LinkDispatch, RecordedEndingConflict},
     state::{ActiveRun, CustodyState, PendingWireCommand, WaitEntry, build_raise},
 };
 
@@ -159,33 +159,66 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
     Enrollment: Clone + Eq,
     Connection: Clone + Eq,
 {
-    let Some((link, authority)) = state.run.as_ref().and_then(|active| {
-        active
-            .gate
-            .ready_link()
-            .cloned()
+    let is_ready = state
+        .run
+        .as_ref()
+        .is_some_and(|active| !active.gate.is_terminal() && active.gate.ready_link().is_some());
+    if is_ready && state.waits.contains_key(waiting_request) {
+        commands.push(PendingWireCommand::PublishWait {
+            waiting_request: waiting_request.clone(),
+        });
+    }
+}
+
+pub(crate) enum PublishDispatchOutcome<Connection> {
+    Dispatched,
+    CapacityFull,
+    Immediate {
+        call: switchboard_run_gate::CallKey<Connection>,
+        disposition: LinkAttemptDisposition,
+    },
+}
+
+/// Steps `WaitingRequest::Publish` and invokes the link synchronously under the SAME custody lock
+/// so `LinkDispatch::CapacityFull` atomically rolls back `entry.wait` and `next_call_attempt`
+/// without appending any phantom call key to `published_attempts`.
+pub(crate) fn try_publish_and_dispatch_locked<L, Association>(
+    state: &mut CustodyState<L::Enrollment, L::Connection, Association>,
+    waiting_request: &WaitingRequestId,
+    link_port: &L,
+) -> PublishDispatchOutcome<L::Connection>
+where
+    L: ApprovalLinkPort,
+{
+    let Some((ready_link, authority)) = state.run.as_ref().and_then(|active| {
+        (!active.gate.is_terminal())
+            .then(|| active.gate.ready_link().cloned())
+            .flatten()
             .map(|link| (link, active.authority.clone()))
     }) else {
-        return;
+        return PublishDispatchOutcome::Dispatched;
     };
-    let Some((current_wait, raise_retry_blocked)) = state.waits.get(waiting_request).map(|entry| {
-        (
-            entry.wait.clone(),
-            entry.raise_retry_blocked_on.as_ref() == Some(&link),
-        )
-    }) else {
-        return;
+    let Some((prev_wait, prev_last_raise, prev_raise_blocked, raise_retry_blocked)) =
+        state.waits.get(waiting_request).map(|entry| {
+            (
+                entry.wait.clone(),
+                entry.last_raise_call.clone(),
+                entry.raise_retry_blocked_on.clone(),
+                entry.raise_retry_blocked_on.as_ref() == Some(&ready_link),
+            )
+        })
+    else {
+        return PublishDispatchOutcome::Dispatched;
     };
-    let call = state.peek_call_key(link);
+    let prev_next_attempt = state.next_call_attempt;
+    let call = state.peek_call_key(ready_link);
     let Some(gate) = state.run.as_ref().map(|active| &active.gate) else {
-        return;
+        return PublishDispatchOutcome::Dispatched;
     };
-    let Ok((next, effects)) = step_under_gate(
-        &current_wait,
-        gate,
-        GateWaitEvent::Publish { authority, call },
-    ) else {
-        return;
+    let Ok((next, effects)) =
+        step_under_gate(&prev_wait, gate, GateWaitEvent::Publish { authority, call })
+    else {
+        return PublishDispatchOutcome::Dispatched;
     };
     // Only block a same-link Raise retry; an owed Stop MUST still publish immediately on the live link.
     if raise_retry_blocked
@@ -193,40 +226,51 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
             .iter()
             .any(|effect| matches!(effect, WaitEffect::Raise { .. }))
     {
-        return;
+        return PublishDispatchOutcome::Dispatched;
     }
-    let mut emitted_raise_call = None;
-    let mut emitted_stop = false;
+
+    enum WireCall<Enrollment, Connection> {
+        Raise {
+            authority: RunAuthority<Enrollment>,
+            call: switchboard_run_gate::CallKey<Connection>,
+            request: approval_request_protocol::Raise,
+        },
+        Stop {
+            authority: RunAuthority<Enrollment>,
+            call: switchboard_run_gate::CallKey<Connection>,
+            request: approval_request_protocol::StopRequest,
+        },
+    }
+
+    let mut wire_call = None;
     for effect in effects {
         if !may_enqueue(gate, &effect) {
             continue;
         }
         match effect {
             WaitEffect::Raise {
-                call,
                 authority,
+                call,
                 request,
             } => {
-                emitted_raise_call = Some(call.clone());
-                commands.push(PendingWireCommand::Raise {
-                    waiting_request: waiting_request.clone(),
+                wire_call = Some(WireCall::Raise {
                     authority,
                     call,
-                    request: Box::new(request),
+                    request,
                 });
+                break;
             }
             WaitEffect::Stop {
-                call,
                 authority,
+                call,
                 request,
             } => {
-                emitted_stop = true;
-                commands.push(PendingWireCommand::Stop {
-                    waiting_request: waiting_request.clone(),
+                wire_call = Some(WireCall::Stop {
                     authority,
                     call,
-                    request: Box::new(request),
+                    request,
                 });
+                break;
             }
             WaitEffect::EndingReply { .. }
             | WaitEffect::EndingConflict { .. }
@@ -238,18 +282,59 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
             | WaitEffect::WriterResolved { .. } => {}
         }
     }
-    let emitted_wire_call = emitted_raise_call.is_some() || emitted_stop;
+    let Some(wire_call) = wire_call else {
+        return PublishDispatchOutcome::Dispatched;
+    };
+
     if let Some(entry) = state.waits.get_mut(waiting_request) {
         entry.wait = next;
-        if let Some(raise_call) = emitted_raise_call {
-            entry.last_raise_call = Some(raise_call);
-        }
-        if emitted_stop {
-            entry.raise_retry_blocked_on = None;
+        match &wire_call {
+            WireCall::Raise { call, .. } => {
+                entry.last_raise_call = Some(call.clone());
+            }
+            WireCall::Stop { .. } => {
+                entry.raise_retry_blocked_on = None;
+            }
         }
     }
-    if emitted_wire_call {
-        state.advance_call_attempt();
+    state.advance_call_attempt();
+
+    let (call_key, dispatch) = match wire_call {
+        WireCall::Raise {
+            authority,
+            call,
+            request,
+        } => {
+            let dispatch =
+                link_port.send_raise(waiting_request.clone(), authority, call.clone(), request);
+            (call, dispatch)
+        }
+        WireCall::Stop {
+            authority,
+            call,
+            request,
+        } => {
+            let dispatch =
+                link_port.send_stop(waiting_request.clone(), authority, call.clone(), request);
+            (call, dispatch)
+        }
+    };
+
+    match dispatch {
+        LinkDispatch::InFlight => PublishDispatchOutcome::Dispatched,
+        LinkDispatch::CapacityFull => {
+            if let Some(entry) = state.waits.get_mut(waiting_request) {
+                entry.wait = prev_wait;
+                entry.last_raise_call = prev_last_raise;
+                entry.raise_retry_blocked_on = prev_raise_blocked;
+            }
+            state.next_call_attempt = prev_next_attempt;
+            PublishDispatchOutcome::CapacityFull
+        }
+        LinkDispatch::Immediate(disposition) => PublishDispatchOutcome::Immediate {
+            call: call_key,
+            disposition,
+        },
     }
 }
 

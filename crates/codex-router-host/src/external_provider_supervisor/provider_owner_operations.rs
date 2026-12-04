@@ -386,13 +386,6 @@ pub(super) async fn close(
     let evidence = crate::session_close_evidence::classify_close(outcome);
     let result = match outcome {
         CloseOutcome::Confirmed | CloseOutcome::RouterOnly => {
-            if let Some(binding) = supervisor.inner.bindings.get(&target.endpoint) {
-                let provider_session_id = String::from(target.session_id.clone());
-                binding
-                    .connection
-                    .notify_session_closed(&provider_session_id);
-                binding.owners.retire_approval_binding(&target);
-            }
             Ok(ConversationOperationSettlement::Closed {
                 target: target.clone(),
                 router_closed: outcome == CloseOutcome::RouterOnly,

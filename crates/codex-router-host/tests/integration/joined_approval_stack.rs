@@ -8,6 +8,8 @@
 mod fixture;
 #[path = "joined_approval_stack/isolation_cases.rs"]
 mod isolation_cases;
+#[path = "joined_approval_stack/lane_resume_cases.rs"]
+mod lane_resume_cases;
 
 use std::sync::Arc;
 
@@ -366,7 +368,7 @@ async fn mac_first_turn_stop_agent_cancel_and_session_close_record_owed_stop_on_
     stack
         .client
         .owner_approval_bindings()
-        .notify_session_closed(AGENT_SESSION);
+        .notify_session_closed_for_run(AGENT_SESSION, stack.run.incarnation, stack.run.generation);
     assert_eq!(
         stack.agent.read().await,
         json!({"jsonrpc":"2.0","id":2003,"result":{"outcome":{"outcome":"cancelled"}}})

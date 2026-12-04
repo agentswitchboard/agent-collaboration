@@ -205,6 +205,19 @@ impl ApprovalLinkBridge {
         }
     }
 
+    /// Test-support entry point driving `run_generation` against a caller-owned `CentralCallHandle`.
+    #[cfg(feature = "test-support")]
+    pub async fn run_generation_for_test(
+        &self,
+        registered_rx: watch::Receiver<Option<RegisteredConnection>>,
+        central_calls: CentralCallHandle,
+        mac_calls: MacCallHandle,
+        shutdown: watch::Receiver<bool>,
+    ) {
+        self.run_generation(registered_rx, central_calls, mac_calls, None, shutdown)
+            .await;
+    }
+
     /// Watches one `MessageUnit` generation's registered connection state and forwards
     /// exact run-gate transitions and inbound `DeliverEnding` calls to approval custody.
     pub(crate) async fn run_generation(

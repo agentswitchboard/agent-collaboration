@@ -42,3 +42,7 @@ mod translate_tests;
 #[cfg(test)]
 #[path = "cancel_race_test.rs"]
 mod cancel_race_tests;
+
+#[cfg(test)]
+#[path = "scope_fence_test.rs"]
+mod scope_fence_tests;

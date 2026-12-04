@@ -2,9 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use approval_request_protocol::{
-    ProviderHolder, ProviderStopCause, Raise, RegisterRunRequest, StopRequest,
-};
+use approval_request_protocol::{ProviderHolder, ProviderStopCause, Raise, RegisterRunRequest};
 use switchboard_approval_holder::waiting_request::{
     LocalNegative, ProviderReply, RaiseRefusal, WaitState, WriterOutcome,
 };
@@ -53,17 +51,10 @@ pub(crate) enum PendingWireCommand<Enrollment, Connection> {
         call: CallKey<Connection>,
         request: RegisterRunRequest,
     },
-    Raise {
+    /// Deferred publish intent stepped and dispatched atomically under custody's lock so
+    /// `LinkDispatch::CapacityFull` rolls back before any phantom attempt is committed.
+    PublishWait {
         waiting_request: WaitingRequestId,
-        authority: RunAuthority<Enrollment>,
-        call: CallKey<Connection>,
-        request: Box<Raise>,
-    },
-    Stop {
-        waiting_request: WaitingRequestId,
-        authority: RunAuthority<Enrollment>,
-        call: CallKey<Connection>,
-        request: Box<StopRequest>,
     },
     RetireConnection {
         link: LinkAttempt<Connection>,

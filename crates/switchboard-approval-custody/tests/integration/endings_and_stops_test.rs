@@ -490,15 +490,7 @@ fn lane_full_backpressure_keeps_raise_and_owed_stop_eligible_on_same_ready_link(
     }
     assert_eq!(rig.link.raises().len(), 8);
 
-    // 9th Raise hits DEL-13 LaneFull -> LinkDispatch::CapacityFull (NOT blocked on same link!).
-    *rig.link.next_raise_dispatch.lock().expect("lock") = Some(LinkDispatch::CapacityFull);
-    let (ninth_wait, ninth_ask) = rig.make_ask(rig.binding.clone(), "Slot 9 queued");
-    rig.service.admit_ask(ninth_ask);
-    assert_eq!(rig.link.raises().len(), 9);
-    let ninth_attempt_1 = rig.link.raises()[8].call.clone();
-    assert_eq!(ninth_attempt_1.link, link);
-
-    // Settle wait 0 with a Receipt, then stop wait 0 while the lane is still full -> Stop hits CapacityFull.
+    // Settle wait 0 with a Receipt so wait 0 can later owe a Stop on this same ready link.
     let first_raise = rig.link.raises()[0].clone();
     rig.service.on_attempt_settled(
         &first_eight[0],
@@ -507,37 +499,75 @@ fn lane_full_backpressure_keeps_raise_and_owed_stop_eligible_on_same_ready_link(
             receipt: sample_receipt(&first_raise.request),
         })),
     );
+    let next_attempt_before_full = rig.service.next_call_attempt();
+
+    // 9th Raise hits DEL-13 LaneFull -> LinkDispatch::CapacityFull (rolled back atomically!).
+    *rig.link.next_raise_dispatch.lock().expect("lock") = Some(LinkDispatch::CapacityFull);
+    let (ninth_wait, ninth_ask) = rig.make_ask(rig.binding.clone(), "Slot 9 queued");
+    rig.service.admit_ask(ninth_ask);
+    assert_eq!(
+        rig.service.next_call_attempt(),
+        next_attempt_before_full,
+        "CapacityFull on Raise must roll back next_call_attempt with zero phantom attempts"
+    );
+    let ninth_attempt_rejected = rig.link.raises()[8].call.clone();
+    assert_eq!(ninth_attempt_rejected.link, link);
+
+    // Stop wait 0 while lane is full -> Stop hits CapacityFull (rolled back atomically!).
     *rig.link.next_stop_dispatch.lock().expect("lock") = Some(LinkDispatch::CapacityFull);
     rig.service.wait_ended(
         rig.harness_values
             .wait_ended(first_eight[0].clone(), MacWaitCause::TurnStopRequested),
     );
-    assert_eq!(rig.link.stops().len(), 1);
-    let stop_attempt_1 = rig.link.stops()[0].call.clone();
+    assert_eq!(
+        rig.service.next_call_attempt(),
+        next_attempt_before_full,
+        "CapacityFull on owed Stop must roll back next_call_attempt with zero phantom attempts"
+    );
+    let stop_attempt_rejected = rig.link.stops()[0].call.clone();
 
-    // Now lane capacity frees up on the SAME continuously ready link -> pump_due_calls() republishes
-    // BOTH the 9th Raise AND the owed Stop with fresh CallAttempts without reconnecting!
+    // Repeated capacity-full hits on the same due Stop/Raise must NEVER advance next_call_attempt
+    // or append phantom entries to WaitingRequest::published_attempts.
+    for _ in 0..10 {
+        *rig.link.next_stop_dispatch.lock().expect("lock") = Some(LinkDispatch::CapacityFull);
+        *rig.link.next_raise_dispatch.lock().expect("lock") = Some(LinkDispatch::CapacityFull);
+        rig.service.pump_due_calls();
+        assert_eq!(
+            rig.service.next_call_attempt(),
+            next_attempt_before_full,
+            "repeated CapacityFull must accumulate zero phantom call attempts"
+        );
+    }
+    *rig.link.next_stop_dispatch.lock().expect("lock") = None;
+    *rig.link.next_raise_dispatch.lock().expect("lock") = None;
+
+    // Now lane capacity frees up on the SAME continuously ready link -> pump_due_calls() publishes
+    // BOTH the owed Stop AND the 9th Raise with exact contiguous CallAttempts without reconnecting!
     rig.service.pump_due_calls();
 
+    assert_eq!(
+        rig.service.next_call_attempt(),
+        next_attempt_before_full + 2,
+        "only the two accepted calls (Stop + 9th Raise) should advance next_call_attempt"
+    );
     let raises = rig.link.raises();
     let ninth_raises: Vec<_> = raises
         .iter()
         .filter(|r| r.waiting_request == ninth_wait)
         .collect();
+    let accepted_ninth = ninth_raises.last().expect("accepted 9th Raise");
+    assert_eq!(accepted_ninth.call.link, link);
     assert_eq!(
-        ninth_raises.len(),
-        2,
-        "9th Raise must republish automatically on the SAME ready link once capacity frees"
+        accepted_ninth.call.attempt,
+        switchboard_approval_custody::CallAttempt::new(next_attempt_before_full + 1)
     );
-    assert_eq!(ninth_raises[1].call.link, link);
-    assert_ne!(ninth_raises[1].call.attempt, ninth_attempt_1.attempt);
 
     let stops = rig.link.stops();
+    let accepted_stop = stops.last().expect("accepted Stop");
+    assert_eq!(accepted_stop.call.link, link);
+    assert_eq!(accepted_stop.call.attempt, stop_attempt_rejected.attempt);
     assert_eq!(
-        stops.len(),
-        2,
-        "owed Stop must republish automatically on the SAME ready link once capacity frees"
+        accepted_stop.call.attempt,
+        switchboard_approval_custody::CallAttempt::new(next_attempt_before_full)
     );
-    assert_eq!(stops[1].call.link, link);
-    assert_ne!(stops[1].call.attempt, stop_attempt_1.attempt);
 }

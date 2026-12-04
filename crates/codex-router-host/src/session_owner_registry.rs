@@ -4,14 +4,20 @@ use crate::binding_dispatch_permit::BindingUncertainty;
 use crate::session_store_lane::{
     MarkedInput, SessionStoreLane, SessionStoreLaneTask, SessionStoreOfferError, StoreLaneHandover,
 };
-use acp_client_runtime::session_owner_task::{SessionOwnerHandle, SessionOwnerTask};
+use acp_client_runtime::session_owner_task::{
+    OwnerApprovalLifecycleEvent, SessionOwnerHandle, SessionOwnerTask,
+};
 use collaboration_protocol::{OperationId, SessionRef};
 #[cfg(test)]
 use provider_session_machines::harness_lifecycle::SlotEvidence;
 #[cfg(test)]
 use provider_session_machines::session_owner::DispatchAuthorization;
-use provider_session_machines::session_owner::{
-    ConnectionEpoch, OwnerAddress, OwnerEvidence, OwnerIncarnation, OwnerInputEvidence,
+use provider_session_machines::{
+    SessionGeneration,
+    session_lifecycle_machine::SessionLifecycle,
+    session_owner::{
+        ConnectionEpoch, OwnerAddress, OwnerEvidence, OwnerIncarnation, OwnerInputEvidence,
+    },
 };
 use router_clock::RuntimeClock;
 use session_event_model::InputId;
@@ -26,6 +32,8 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+pub type ApprovalRunKey = (OwnerIncarnation, SessionGeneration);
+
 #[derive(Clone)]
 pub struct RegisteredOwner {
     pub address: OwnerAddress,
@@ -36,6 +44,7 @@ pub struct OwnerTaskLaunch {
     pub owner: RegisteredOwner,
     pub task: SessionOwnerTask,
     pub shutdown: CancellationToken,
+    target_slot: Arc<std::sync::OnceLock<SessionRef>>,
 }
 
 #[derive(Clone)]
@@ -75,6 +84,7 @@ pub enum SessionOwnerRegistryError {
 struct OwnerEntry {
     owner: RegisteredOwner,
     shutdown: CancellationToken,
+    target_slot: Arc<std::sync::OnceLock<SessionRef>>,
 }
 
 struct SessionEntry {
@@ -91,7 +101,8 @@ struct RegistryEntries {
 pub struct SessionOwnerRegistry {
     entries: Mutex<RegistryEntries>,
     binding: Arc<std::sync::OnceLock<Arc<BindingUncertainty>>>,
-    approval_bindings: Arc<std::sync::OnceLock<SessionOwnerApprovalBindings<SessionRef>>>,
+    approval_bindings:
+        Arc<std::sync::OnceLock<SessionOwnerApprovalBindings<SessionRef, ApprovalRunKey>>>,
     store: Arc<AsyncMutex<ProviderOperationStore>>,
     clock: Arc<dyn RuntimeClock>,
     mailbox_capacity: NonZeroUsize,
@@ -122,18 +133,28 @@ impl SessionOwnerRegistry {
 
     pub(crate) fn install_approval_binding_hook(
         &self,
-        hook: SessionOwnerApprovalBindings<SessionRef>,
+        hook: SessionOwnerApprovalBindings<SessionRef, ApprovalRunKey>,
     ) {
         if self.approval_bindings.set(hook).is_ok()
             && let Some(installed) = self.approval_bindings.get()
         {
-            let existing: Vec<_> = self
-                .entries()
-                .sessions
-                .keys()
-                .map(|target| (target.clone(), String::from(target.session_id.clone())))
-                .collect();
-            installed.bind_existing_sessions(existing);
+            let existing: Vec<_> =
+                self.entries()
+                    .sessions
+                    .iter()
+                    .map(|(target, entry)| {
+                        let run = match entry.owner.owner.handle.snapshots().borrow().lifecycle {
+                            SessionLifecycle::Live { generation }
+                            | SessionLifecycle::Loading { generation, .. } => {
+                                Some((entry.owner.owner.address.incarnation, generation))
+                            }
+                            SessionLifecycle::Closing { .. }
+                            | SessionLifecycle::NotLoaded { .. } => None,
+                        };
+                        (target.clone(), String::from(target.session_id.clone()), run)
+                    })
+                    .collect();
+            installed.bind_existing_session_runs(existing);
         }
     }
 
@@ -142,6 +163,20 @@ impl SessionOwnerRegistry {
             let provider_session_id = String::from(target.session_id.clone());
             hook.retire_session(target, &provider_session_id);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_approval_run_for_test(
+        &self,
+        target: &SessionRef,
+        incarnation: OwnerIncarnation,
+        generation: SessionGeneration,
+    ) -> bool {
+        let Some(hook) = self.approval_bindings.get() else {
+            return false;
+        };
+        let provider_session_id = String::from(target.session_id.clone());
+        hook.close_session_run(target, &provider_session_id, &(incarnation, generation))
     }
 
     fn entries(&self) -> MutexGuard<'_, RegistryEntries> {
@@ -171,6 +206,7 @@ impl SessionOwnerRegistry {
             },
             Entry::Vacant(entry) => {
                 let launch = self.launch(connection_epoch);
+                let _already_set = launch.target_slot.set(target.clone());
                 let (lane, lane_task) =
                     self.new_lane(launch.owner.address.incarnation, target.clone());
                 let saved = SessionEntry {
@@ -237,6 +273,7 @@ impl SessionOwnerRegistry {
             .creates
             .remove(operation)
             .ok_or(SessionOwnerRegistryError::Replaced)?;
+        let _already_set = owner.target_slot.set(target.clone());
         let (lane, lane_task) = self.new_lane(incarnation, target.clone());
         let saved = SessionEntry { owner, lane };
         let session = saved.registered();
@@ -296,6 +333,7 @@ impl SessionOwnerRegistry {
             }
         }
         let replacement = self.launch(connection);
+        let _already_set = replacement.target_slot.set(target.clone());
         let handover =
             current
                 .lane
@@ -319,16 +357,43 @@ impl SessionOwnerRegistry {
             incarnation: OwnerIncarnation(Uuid::now_v7()),
             connection_epoch,
         };
+        let target_slot = Arc::new(std::sync::OnceLock::<SessionRef>::new());
+        let observer_target = Arc::clone(&target_slot);
+        let observer_bindings = Arc::clone(&self.approval_bindings);
         let (task, handle) = SessionOwnerTask::new(
             address,
             Arc::clone(&self.clock),
             self.mailbox_capacity,
             self.completion_capacity,
         );
+        let task = task.with_lifecycle_observer(move |event| {
+            let (Some(target), Some(hook)) = (observer_target.get(), observer_bindings.get())
+            else {
+                return;
+            };
+            let provider_session_id = String::from(target.session_id.clone());
+            match event {
+                OwnerApprovalLifecycleEvent::RunActivated {
+                    incarnation,
+                    generation,
+                } => hook.bind_session_run(target, provider_session_id, (incarnation, generation)),
+                OwnerApprovalLifecycleEvent::RunClosed {
+                    incarnation,
+                    generation,
+                } => {
+                    let _retired = hook.close_session_run(
+                        target,
+                        &provider_session_id,
+                        &(incarnation, generation),
+                    );
+                }
+            }
+        });
         OwnerTaskLaunch {
             owner: RegisteredOwner { address, handle },
             task,
             shutdown: CancellationToken::new(),
+            target_slot,
         }
     }
 
@@ -390,6 +455,7 @@ impl From<&OwnerTaskLaunch> for OwnerEntry {
         Self {
             owner: launch.owner.clone(),
             shutdown: launch.shutdown.clone(),
+            target_slot: Arc::clone(&launch.target_slot),
         }
     }
 }

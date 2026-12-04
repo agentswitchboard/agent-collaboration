@@ -80,6 +80,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 approval-request-protocol.workspace = true
+switchboard-approval-custody = { workspace = true, features = ["test-support"] }
 central-link-protocol.workspace = true
 switchboard-harness-contracts.workspace = true
 fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }

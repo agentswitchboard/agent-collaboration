@@ -1,9 +1,14 @@
 //! Run one pure provider session owner and execute its committed outbox.
 
-use provider_session_machines::session_owner::{
-    OwnerAddress, OwnerDeadline, OwnerEffect, OwnerEvent, OwnerMailboxEvent, OwnerOutbox,
-    SessionOwnerCommand, SessionOwnerMachine, SessionOwnerRejection, SessionSnapshot,
-    SessionStoreRequest, TurnDispatchMark,
+use provider_session_machines::{
+    SessionGeneration,
+    session_lifecycle_machine::SessionLifecycle,
+    session_owner::{
+        CloseOutcome, OwnerAddress, OwnerDeadline, OwnerEffect, OwnerEvent, OwnerIncarnation,
+        OwnerMailboxEvent, OwnerOutbox, SessionOwnerCommand, SessionOwnerMachine,
+        SessionOwnerRejection, SessionOwnerReply, SessionSnapshot, SessionStoreRequest,
+        TurnDispatchMark,
+    },
 };
 use router_clock::{ClockInstant, RuntimeClock};
 use std::{
@@ -304,6 +309,22 @@ struct ArmedDeadline {
     deadline: OwnerDeadline,
 }
 
+/// Authoritative session-run lifecycle events emitted directly by `SessionOwnerTask`
+/// before waking callers so approval binding and close handling follow exact run identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnerApprovalLifecycleEvent {
+    RunActivated {
+        incarnation: OwnerIncarnation,
+        generation: SessionGeneration,
+    },
+    RunClosed {
+        incarnation: OwnerIncarnation,
+        generation: SessionGeneration,
+    },
+}
+
+type LifecycleObserverFn = Arc<dyn Fn(OwnerApprovalLifecycleEvent) + Send + Sync>;
+
 /// A caller is never told an outcome before a reader can see the state that produced it.
 pub struct SessionOwnerTask {
     machine: SessionOwnerMachine,
@@ -313,6 +334,8 @@ pub struct SessionOwnerTask {
     snapshots: watch::Sender<SessionSnapshot>,
     deadlines: BTreeMap<ClockInstant, VecDeque<ArmedDeadline>>,
     clock: Arc<dyn RuntimeClock>,
+    lifecycle_observer: Option<LifecycleObserverFn>,
+    last_live_generation: Option<SessionGeneration>,
 }
 
 impl SessionOwnerTask {
@@ -335,6 +358,8 @@ impl SessionOwnerTask {
             snapshots,
             deadlines: BTreeMap::new(),
             clock,
+            lifecycle_observer: None,
+            last_live_generation: None,
         };
         let handle = SessionOwnerHandle {
             commands,
@@ -342,6 +367,15 @@ impl SessionOwnerTask {
             snapshots: snapshot_rx,
         };
         (task, handle)
+    }
+
+    #[must_use]
+    pub fn with_lifecycle_observer(
+        mut self,
+        observer: impl Fn(OwnerApprovalLifecycleEvent) + Send + Sync + 'static,
+    ) -> Self {
+        self.lifecycle_observer = Some(Arc::new(observer));
+        self
     }
 
     pub async fn run(
@@ -430,7 +464,15 @@ impl SessionOwnerTask {
         let committed_at = self.clock.monotonic_now();
         let address = outbox.owner;
         let mut caller_wakes = OwnerCallerWakes::new();
+        let mut closed_runs = Vec::new();
         for effect in outbox.effects {
+            if let OwnerEffect::Reply(SessionOwnerReply::CloseFinished { run, outcome })
+            | OwnerEffect::ReplyUnsaved(SessionOwnerReply::CloseFinished { run, outcome }) =
+                &effect
+                && matches!(outcome, CloseOutcome::Confirmed | CloseOutcome::RouterOnly)
+            {
+                closed_runs.push(run.generation);
+            }
             let event = match effect {
                 OwnerEffect::Arm { deadline, budget } => {
                     self.deadlines
@@ -463,6 +505,20 @@ impl SessionOwnerTask {
             !alarms.is_empty()
         });
         let snapshot = self.machine.snapshot();
+        let activated_generation = match snapshot.lifecycle {
+            SessionLifecycle::Live { generation }
+                if self.last_live_generation != Some(generation) =>
+            {
+                self.last_live_generation = Some(generation);
+                Some(generation)
+            }
+            _ => None,
+        };
+        for generation in &closed_runs {
+            if self.last_live_generation == Some(*generation) {
+                self.last_live_generation = None;
+            }
+        }
         self.snapshots.send_if_modified(|published| {
             if *published == snapshot {
                 return false;
@@ -470,6 +526,20 @@ impl SessionOwnerTask {
             *published = snapshot;
             true
         });
+        if let Some(observer) = &self.lifecycle_observer {
+            if let Some(generation) = activated_generation {
+                observer(OwnerApprovalLifecycleEvent::RunActivated {
+                    incarnation: address.incarnation,
+                    generation,
+                });
+            }
+            for generation in closed_runs {
+                observer(OwnerApprovalLifecycleEvent::RunClosed {
+                    incarnation: address.incarnation,
+                    generation,
+                });
+            }
+        }
         caller_wakes.publish();
         if let Some(accepted) = accepted {
             let _reader_gone = accepted.send(Ok(()));

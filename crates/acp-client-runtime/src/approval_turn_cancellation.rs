@@ -89,10 +89,61 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
             .clone()
     }
 
-    /// Emits `MacWaitCause::SessionClosed` for every waiting request belonging to `provider_session_id`.
+    /// Emits `MacWaitCause::SessionClosed` for every waiting request belonging to one exact
+    /// closing `(incarnation, generation)` of `provider_session_id` (leaving any successor run's
+    /// live approvals untouched).
+    pub fn notify_session_closed_for_run(
+        &self,
+        provider_session_id: &str,
+        incarnation: provider_session_machines::session_owner::OwnerIncarnation,
+        generation: provider_session_machines::SessionGeneration,
+    ) {
+        let closed = {
+            let mut active = self
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if active.get(provider_session_id).is_some_and(|context| {
+                context.incarnation == incarnation && context.generation == generation
+            }) {
+                active.remove(provider_session_id).map(|context| {
+                    self.close_context(context, StopRequestsCause::GenerationRetired)
+                })
+            } else {
+                None
+            }
+        };
+        if let Some(scope) = &closed {
+            scope.mark_ended();
+        }
+        if let Some(custody) = self.approval_custody() {
+            custody.emit_session_closed(provider_session_id, Some(incarnation), Some(generation));
+        }
+        if let Some(scope) = closed {
+            scope.finish();
+        }
+    }
+
+    /// Emits `MacWaitCause::SessionClosed` for every waiting request belonging to
+    /// `provider_session_id` across all runs (only when Central itself settled the whole session).
     pub fn notify_session_closed(&self, provider_session_id: &str) {
+        let closed = {
+            let mut active = self
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            active
+                .remove(provider_session_id)
+                .map(|context| self.close_context(context, StopRequestsCause::GenerationRetired))
+        };
+        if let Some(scope) = &closed {
+            scope.mark_ended();
+        }
         if let Some(custody) = self.approval_custody() {
             custody.emit_session_closed(provider_session_id, None, None);
+        }
+        if let Some(scope) = closed {
+            scope.finish();
         }
     }
 
@@ -143,9 +194,6 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
     }
 
     pub(crate) fn stop_connection(&self) {
-        if let Some(custody) = self.approval_custody() {
-            custody.emit_connection_lost();
-        }
         let closed: Vec<_> = {
             let mut active = self
                 .active
@@ -157,6 +205,14 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
                 .map(|(_, context)| self.close_context(context, StopRequestsCause::ConnectionLost))
                 .collect()
         };
+        // Mark every active scope ended BEFORE acquiring `admission_order` inside
+        // `emit_connection_lost` so no paused callback can register a wait after teardown.
+        for scope in &closed {
+            scope.mark_ended();
+        }
+        if let Some(custody) = self.approval_custody() {
+            custody.emit_connection_lost();
+        }
         for scope in closed {
             scope.finish();
         }
@@ -271,6 +327,9 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
             };
             (self.close_context(context, cause), cause)
         };
+        // Mark scope cancelled/ended BEFORE acquiring `admission_order` inside `emit_*` so any
+        // paused callback holding a `PermissionResponseGuard` is deterministically fenced out.
+        closed.0.mark_ended();
         if let Some(custody) = self.approval_custody() {
             match closed.1 {
                 StopRequestsCause::ConnectionLost => custody.emit_connection_lost(),
@@ -460,9 +519,13 @@ struct ClosingApprovalScope<P: AcpRequestPayloads> {
 }
 
 impl<P: AcpRequestPayloads> ClosingApprovalScope<P> {
-    fn finish(self) {
+    fn mark_ended(&self) {
         self.context.cancelling.cancel();
         self.context.responses.signal_end();
+    }
+
+    fn finish(self) {
+        self.mark_ended();
         if let Some((drain, reservation, cause)) = self.stop {
             drain.spawn_policy_stop(reservation, cause);
         }

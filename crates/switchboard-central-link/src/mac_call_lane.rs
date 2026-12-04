@@ -36,6 +36,15 @@ impl MacCallHandle {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn idle_for_test() -> Self {
+        Self {
+            handled_calls: HandledMacCalls::default(),
+            intake: Arc::new(MacCallIntake::default()),
+        }
+    }
+
     /// The fixed call kinds this lane announces on every connection.
     #[must_use]
     pub fn handled_calls(&self) -> &HandledMacCalls {

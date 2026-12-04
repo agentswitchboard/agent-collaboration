@@ -229,10 +229,17 @@ impl ConnectionApprovalScope {
             turn: admitted.turn,
         };
 
-        // Hold outermost `admission_order` across BOTH `harness.register_wait` AND
-        // `custody.admit_ask` so `emit_turn_stopped` / `emit_*` can NEVER interleave between them.
+        // Hold outermost `admission_order` across live-scope fence + `harness.register_wait` +
+        // `custody.admit_ask` so turn cancel, generation retirement, session close, and connection
+        // loss can NEVER interleave with admission (and zero per-turn tombstones are needed).
         let _order = self.attachment.lock_admission();
-        let watcher_cancel = match self.attachment.harness.register_wait(
+        if !response_guard.scope_is_active() {
+            return Err(Box::new(AdmitTranslatedAskError::TurnCancelled {
+                responder,
+                response_guard,
+            }));
+        }
+        let watcher_cancel = self.attachment.harness.register_wait(
             waiting_request.clone(),
             turn_key,
             responder,
@@ -242,19 +249,7 @@ impl ConnectionApprovalScope {
                 claims: admitted.callback_claims,
                 is_batch: admitted.is_batch,
             },
-        ) {
-            Ok(cancel) => cancel,
-            Err(returned) => {
-                let (responder, response_guard) = *returned;
-                let Some(response_guard) = response_guard else {
-                    return Ok(waiting_request);
-                };
-                return Err(Box::new(AdmitTranslatedAskError::TurnCancelled {
-                    responder,
-                    response_guard,
-                }));
-            }
-        };
+        );
 
         // If peer already sent $/cancel_request before admission, withdraw strictly after admit_ask
         // completes (the watcher also takes outermost `admission_order`).
@@ -285,8 +280,8 @@ impl ConnectionApprovalScope {
         Ok(waiting_request)
     }
 
-    /// Atomically marks this exact turn cancelled in the harness and emits `TurnStopRequested`
-    /// for every waiting request currently bound to it, serialized against `admit_translated_ask`.
+    /// Emits `TurnStopRequested` for every waiting request currently bound to this exact turn,
+    /// serialized against `admit_translated_ask` under `admission_order`.
     pub(crate) fn emit_turn_stopped(
         &self,
         provider_session_id: &str,
@@ -302,7 +297,7 @@ impl ConnectionApprovalScope {
             generation,
             turn,
         };
-        for wait_id in self.attachment.harness.cancel_turn_and_snapshot_waits(key) {
+        for wait_id in self.attachment.harness.waits_for_turn(&key) {
             self.attachment.custody.wait_ended(
                 self.attachment
                     .values

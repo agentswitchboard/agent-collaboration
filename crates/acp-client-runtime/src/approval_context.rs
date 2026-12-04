@@ -58,7 +58,8 @@ impl<P: AcpRequestPayloads> ActiveApprovalContext<P> {
         id: &impl serde::Serialize,
         peer: agent_client_protocol::RequestCancellation,
     ) -> Option<PermissionResponseGuard> {
-        self.responses.track(method, id, peer)
+        self.responses
+            .track(method, id, peer, self.cancelling.clone())
     }
 
     pub(crate) fn managed_refusal(

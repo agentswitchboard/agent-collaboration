@@ -36,6 +36,7 @@ impl PermissionResponseBarrier {
         method: &'static str,
         id: &impl serde::Serialize,
         peer: agent_client_protocol::RequestCancellation,
+        cancelling: CancellationToken,
     ) -> Option<PermissionResponseGuard> {
         let key = PendingTurnResponse {
             method,
@@ -50,6 +51,7 @@ impl PermissionResponseBarrier {
             barrier: Arc::clone(self),
             key,
             peer,
+            cancelling,
         })
     }
 
@@ -107,9 +109,17 @@ pub(crate) struct PermissionResponseGuard {
     barrier: Arc<PermissionResponseBarrier>,
     key: PendingTurnResponse,
     peer: agent_client_protocol::RequestCancellation,
+    cancelling: CancellationToken,
 }
 
 impl PermissionResponseGuard {
+    /// Returns whether this request's exact owner scope is still open and not cancelling.
+    /// Checked inside `admission_order` so turn cancel, generation retirement, session close,
+    /// and connection loss fence late admissions without retaining per-turn tombstones.
+    pub(crate) fn scope_is_active(&self) -> bool {
+        !self.cancelling.is_cancelled() && self.barrier.is_open()
+    }
+
     /// The response enqueue and scope closure are serialized for this request.
     pub(crate) fn commit<T>(&self, reply: impl FnOnce(bool) -> T) -> T {
         let scope = self.barrier.scope();

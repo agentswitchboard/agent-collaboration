@@ -1,7 +1,7 @@
 //! Synchronous inline hand-over point implementing `ApprovalHarnessPort` for ACP responders.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -123,7 +123,6 @@ struct LiveWaitSlot {
 #[derive(Default)]
 struct HarnessState {
     slots: HashMap<WaitingRequestId, LiveWaitSlot>,
-    cancelled_turns: HashSet<TurnWaitKey>,
 }
 
 /// Shared ACP harness hand-over table implementing `ApprovalHarnessPort` across connections.
@@ -149,8 +148,8 @@ impl AcpApprovalHarness {
         self.next_connection_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Atomically checks whether `turn_key` has already been cancelled and registers the responder
-    /// under the same `HarnessState` lock before calling `custody.admit_ask`.
+    /// Registers a live responder slot under `HarnessState` before `custody.admit_ask`.
+    /// Callers must hold `admission_order` and verify `response_guard.scope_is_active()` first.
     pub(crate) fn register_wait(
         &self,
         waiting_request: WaitingRequestId,
@@ -158,12 +157,8 @@ impl AcpApprovalHarness {
         responder: PendingAgentResponder,
         response_guard: Option<PermissionResponseGuard>,
         claim: WaitClaimHandle,
-    ) -> Result<CancellationToken, Box<(PendingAgentResponder, Option<PermissionResponseGuard>)>>
-    {
+    ) -> CancellationToken {
         let mut state = self.lock();
-        if state.cancelled_turns.contains(&turn_key) {
-            return Err(Box::new((responder, response_guard)));
-        }
         let watcher_cancel = CancellationToken::new();
         let connection_id = turn_key.connection_id;
         state.slots.insert(
@@ -178,7 +173,7 @@ impl AcpApprovalHarness {
                 revoked: false,
             },
         );
-        Ok(watcher_cancel)
+        watcher_cancel
     }
 
     /// Returns whether the wait is still unrevoked and active in this harness.
@@ -190,19 +185,15 @@ impl AcpApprovalHarness {
             .is_some_and(|slot| !slot.revoked)
     }
 
-    /// Atomically marks `key` cancelled (rejecting any subsequent concurrent `register_wait`)
-    /// and returns all currently active waits bound to that exact turn.
+    /// Returns all currently active waits bound to `key` without retaining per-turn tombstones.
     #[must_use]
-    pub(crate) fn cancel_turn_and_snapshot_waits(&self, key: TurnWaitKey) -> Vec<WaitingRequestId> {
-        let mut state = self.lock();
-        let waits = state
+    pub(crate) fn waits_for_turn(&self, key: &TurnWaitKey) -> Vec<WaitingRequestId> {
+        self.lock()
             .slots
             .iter()
-            .filter(|(_, slot)| !slot.revoked && slot.turn_key == key)
+            .filter(|(_, slot)| !slot.revoked && &slot.turn_key == key)
             .map(|(id, _)| id.clone())
-            .collect();
-        state.cancelled_turns.insert(key);
-        waits
+            .collect()
     }
 
     /// Lists all active waits registered for one session (and optionally one run) on one connection.
@@ -228,13 +219,10 @@ impl AcpApprovalHarness {
             .collect()
     }
 
-    /// Cleans up connection-scoped cancellation state and returns all active wait IDs on it.
+    /// Releases response guards and returns all active wait IDs on `connection_id`.
     pub(crate) fn close_connection(&self, connection_id: u64) -> Vec<WaitingRequestId> {
         let (active_waits, guards) = {
             let mut state = self.lock();
-            state
-                .cancelled_turns
-                .retain(|key| key.connection_id != connection_id);
             let mut guards = Vec::new();
             let active_waits: Vec<_> = state
                 .slots
@@ -252,6 +240,12 @@ impl AcpApprovalHarness {
         };
         drop(guards);
         active_waits
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn slot_count(&self) -> usize {
+        self.lock().slots.len()
     }
 
     fn lock(&self) -> MutexGuard<'_, HarnessState> {

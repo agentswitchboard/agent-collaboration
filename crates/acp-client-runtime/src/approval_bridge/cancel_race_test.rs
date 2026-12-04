@@ -541,7 +541,19 @@ async fn admission_order_serializes_register_and_admit_against_concurrent_emit_t
         .await
         .expect("admit_ask entered under admission_order");
 
-    // Start `begin_cancel` concurrently on another thread while `admit_ask` is still in progress!
+    // Capture the live turn's cancellation token so we can deterministically observe that
+    // `begin_cancel` has executed `drain.mark_cancelling()` and is now waiting on
+    // `admission_order` inside `emit_turn_stopped` (zero `yield_now()` or sleeps!).
+    let cancelling = bindings
+        .active
+        .lock()
+        .expect("lock")
+        .get(session)
+        .expect("active context")
+        .cancelling
+        .clone();
+
+    // Start `begin_cancel` concurrently on another thread while `admit_ask` holds `admission_order`.
     let cancel_bindings = bindings.clone();
     let cancel_auth = DispatchAuthorization {
         incarnation: run.incarnation,
@@ -551,13 +563,15 @@ async fn admission_order_serializes_register_and_admit_against_concurrent_emit_t
         authorization_seq: 1,
         target: AuthorizationTarget::ExistingTurn { turn },
     };
-    let (cancel_started_tx, cancel_started_rx) = oneshot::channel();
-    let cancel_thread = std::thread::spawn(move || {
-        let _ = cancel_started_tx.send(());
-        cancel_bindings.begin_cancel(session, &cancel_auth)
-    });
-    cancel_started_rx.await.expect("cancel thread started");
-    std::thread::yield_now();
+    let cancel_thread =
+        std::thread::spawn(move || cancel_bindings.begin_cancel(session, &cancel_auth));
+    cancelling.cancelled().await;
+    // While `admit_ask` still holds `admission_order`, `wait_ended` cannot have fired yet!
+    assert_eq!(
+        *custody.trace.lock().expect("lock"),
+        vec!["admit_started"],
+        "emit_turn_stopped must remain blocked behind admission_order until admit_ask finishes"
+    );
 
     // Release `admit_ask`; `emit_turn_stopped` MUST run strictly AFTER `admit_recorded`.
     release_admit_tx.send(()).expect("release admit");

@@ -18,13 +18,27 @@ use std::{collections::BTreeMap, sync::Arc};
 impl SessionOwnerDoor {
     pub(crate) fn install_approval_binding_hook(
         &self,
-        hook: switchboard_approval_custody::SessionOwnerApprovalBindings<SessionRef>,
+        hook: switchboard_approval_custody::SessionOwnerApprovalBindings<
+            SessionRef,
+            crate::session_owner_registry::ApprovalRunKey,
+        >,
     ) {
         self.registry.install_approval_binding_hook(hook);
     }
 
     pub(crate) fn retire_approval_binding(&self, target: &SessionRef) {
         self.registry.retire_approval_binding(target);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_stale_run_close_for_test(
+        &self,
+        target: &SessionRef,
+        incarnation: provider_session_machines::session_owner::OwnerIncarnation,
+        generation: provider_session_machines::SessionGeneration,
+    ) -> bool {
+        self.registry
+            .close_approval_run_for_test(target, incarnation, generation)
     }
 
     pub(super) fn run_registered(

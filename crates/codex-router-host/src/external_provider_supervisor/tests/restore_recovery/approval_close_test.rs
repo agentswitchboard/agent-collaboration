@@ -385,8 +385,65 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
         "refused close must NEVER end a live approval on Central: {wire_after_refusal}"
     );
 
+    // 1b. Delayed/stale close for an older (incarnation, generation) MUST NOT end the current
+    // live generation's approval and MUST NOT retire its active binding!
+    let endpoint_binding = supervisor
+        .inner
+        .bindings
+        .get(&target.endpoint)
+        .expect("endpoint binding");
+    let live_snapshot = endpoint_binding
+        .owners
+        .existing(&target)
+        .expect("live owner")
+        .snapshots()
+        .borrow()
+        .clone();
+    let live_incarnation = live_snapshot.owner.incarnation;
+    let provider_session_machines::session_lifecycle_machine::SessionLifecycle::Live {
+        generation: live_generation,
+    } = live_snapshot.lifecycle
+    else {
+        panic!("expected live session before confirmed close");
+    };
+    let stale_incarnation =
+        provider_session_machines::session_owner::OwnerIncarnation(uuid::Uuid::from_u128(0xDEAD));
+    let stale_generation = provider_session_machines::SessionGeneration::from_number(999);
+    assert!(
+        !endpoint_binding.owners.simulate_stale_run_close_for_test(
+            &target,
+            stale_incarnation,
+            live_generation,
+        ),
+        "stale incarnation close must NEVER retire the live successor binding"
+    );
+    assert!(
+        !endpoint_binding.owners.simulate_stale_run_close_for_test(
+            &target,
+            live_incarnation,
+            stale_generation,
+        ),
+        "stale generation close must NEVER retire the live successor binding"
+    );
+    let view_after_stale = match person
+        .read_approval(wait_id.clone())
+        .await
+        .expect("read after stale close")
+    {
+        ApprovalReadReply::Request { view } => view,
+        ApprovalReadReply::NotVisible {} => {
+            panic!("approval must remain visible after stale close")
+        }
+    };
+    let wire_after_stale = serde_json::to_value(&view_after_stale).expect("json");
+    assert_eq!(
+        wire_after_stale["state"]["kind"], "waiting",
+        "delayed close for older run must NEVER end live successor approval: {wire_after_stale}"
+    );
+
     // 2. Production close CONFIRMED by provider (CloseOutcome::Confirmed):
-    // MUST emit SessionClosed, record owed Stop on real Central, and retire the session binding!
+    // authoritative SessionOwnerTask transition MUST emit exact-generation SessionClosed,
+    // record owed Stop on real Central, and retire ONLY that closing generation's binding!
     let confirmed_close_op =
         OperationId::try_from("019f0000-0000-7000-8000-00000000ef13".to_owned())
             .expect("close 2 op");
@@ -440,6 +497,15 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
     assert_eq!(
         ended_wire["state"]["ending"]["ending"]["reason"]["cause"],
         "sessionClosed"
+    );
+    // Authoritative confirmed close already retired the closing generation's binding.
+    assert!(
+        !endpoint_binding.owners.simulate_stale_run_close_for_test(
+            &target,
+            live_incarnation,
+            live_generation,
+        ),
+        "closing generation binding must already be retired after confirmed close"
     );
 
     let diagnostics = host_root.path().join("close-fixture-error");
