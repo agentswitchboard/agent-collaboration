@@ -34,7 +34,9 @@ impl ExternalProviderSupervisor {
             let endpoint_attachment = attachment.for_endpoint();
             let reg_attachment = endpoint_attachment.clone();
             let ret_attachment = endpoint_attachment.clone();
-            let close_connection = Arc::clone(&binding.connection);
+            // Hold a `Weak` back-reference to break the `owners <-> connection` ownership cycle
+            // so `SessionOwnerRegistry` and provider storage drop cleanly on runtime shutdown.
+            let close_connection = Arc::downgrade(&binding.connection);
             let hook =
                 switchboard_approval_custody::SessionOwnerApprovalBindings::with_close_notifier(
                     Arc::clone(&session_binding_port),
@@ -49,11 +51,13 @@ impl ExternalProviderSupervisor {
                             .retire_local_session_binding(provider_session_id, local_binding);
                     },
                     move |provider_session_id, &(incarnation, generation)| {
-                        close_connection.notify_session_closed_for_run(
-                            provider_session_id,
-                            incarnation,
-                            generation,
-                        );
+                        if let Some(connection) = close_connection.upgrade() {
+                            connection.notify_session_closed_for_run(
+                                provider_session_id,
+                                incarnation,
+                                generation,
+                            );
+                        }
                     },
                 );
             binding.owners.install_approval_binding_hook(hook);
