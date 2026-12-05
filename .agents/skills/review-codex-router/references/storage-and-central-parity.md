@@ -19,7 +19,7 @@ Check every migration and SQLite read/write path against `AGENTS.md` ("SQLite An
 
 - `.cargo/config.toml` sets `SQLX_OFFLINE = "true"`, so workspace builds compile against committed offline descriptions in `.sqlx/**` rather than a live database.
 - `verification/tooling/prepare-sqlx.ts` enumerates all 18 SQLite preparation targets: `codex-router-state`, `switchboard-credentials-store`, `switchboard-session-store`, `switchboard-machine-core-store`, `ui-preference-store`, `fleet-workspace-service`, `fleet-approvals`, `fleet-engine`, `fleet-wakes`, `fleet-schedules`, `fleet-mail`, `fleet-request-log`, `collaboration-central-core` (with `test-support` fixture migration), `fleet-workspace-access`, `fleet-workspace-directory`, `fleet-signin`, `fleet-actor-identity`, and `fleet-machine-login`.
-- `.sqlx/**` must match the prepared SQLite queries and migrations as verified by `node verification/tooling/prepare-sqlx.ts --check` (CI job `SQLx metadata validation`); an unchanged `.sqlx/**` diff is valid when a migration or query edit does not alter any checked query's metadata.
+- `.sqlx/**` must match the prepared SQLite queries and migrations as verified by `node verification/tooling/prepare-sqlx.ts --check` (CI `Checks, SQLx and E2E` step `Check SQLx query metadata against native migrations`); an unchanged `.sqlx/**` diff is valid when a migration or query edit does not alter any checked query's metadata.
 - **Evidence boundary:** SQLx checked queries prove SQL syntax and schema compatibility only — they do not prove Rust domain validation, transaction atomicity, or migration behavior on real SQLite/DO stores.
 
 ## 3. Tokio vs Cloudflare Worker / Durable Object dual-host parity
@@ -28,8 +28,8 @@ Central runs one shared core (`crates/collaboration-central-core` plus `fleet-*`
 
 Check:
 
-- **Shared core compiles cleanly on native and `wasm32-unknown-unknown`.** CI `Static validation` step `Check the shared asynchronous core on native and wasm` runs `cargo check` (native), `cargo check --target wasm32-unknown-unknown`, and `cargo clippy --target wasm32-unknown-unknown --lib -- -D warnings` on `collaboration-central-core`, `fleet-runtime-ports`, `fleet-contracts`, `fleet-runtime`, `fleet-storage-schema`, `fleet-workspace-access`, and `fleet-engine` (native Clippy comes from the separate `Lint Rust workspace` step). No native-only syscall, ambient clock, host zoneinfo read, or `tokio::time` dependency may leak into the wasm-portable core.
-- **Worker shell & portable conformance contract.** CI job `Central Worker build and local workerd conformance (1-2/2)` checks:
+- **Shared core compiles cleanly on native and `wasm32-unknown-unknown`.** CI `Checks, SQLx and E2E` step `Check the shared asynchronous core on native and wasm` runs `cargo check` (native), `cargo check --target wasm32-unknown-unknown`, and `cargo clippy --target wasm32-unknown-unknown --lib -- -D warnings` on `collaboration-central-core`, `fleet-runtime-ports`, `fleet-contracts`, `fleet-runtime`, `fleet-storage-schema`, `fleet-workspace-access`, and `fleet-engine` (native Clippy comes from the separate `Lint Rust workspace` step). No native-only syscall, ambient clock, host zoneinfo read, or `tokio::time` dependency may leak into the wasm-portable core.
+- **Worker shell & portable conformance contract.** CI jobs `Build Central Worker WASM bundles` and `Central Worker workerd (1-2/2)` check:
   - `cargo fmt --manifest-path crates/collaboration-central-cloudflare/Cargo.toml -- --check`
   - `cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --all-features -- -D warnings`
   - `cargo check --locked -p collaboration-central-conformance --no-default-features --target wasm32-unknown-unknown`
@@ -53,13 +53,13 @@ Check:
 ## 5. `wire-export` TypeScript contract parity and Specta isolation
 
 - **Generated wire contract parity.** Crates with a `wire-export` feature (`approval-request-protocol`, `central-link-protocol`, `collaboration-central-core`, `fleet-contracts`, `fleet-engine`, `fleet-identity-protocol`, `fleet-runtime-ports`, `fleet-signin`, `message-board`, `workspace-ids`, `workspace-model`) export TypeScript types via `specta` (`=2.0.0-rc.28`) / `specta-serde` / `specta-typescript`.
-  - When a PR modifies exported wire types, check that the affected CI `test` shard 1 wire-contract checks are reported and pass:
+  - When a PR modifies exported wire types, check that the affected CI `Build workspace tests` step `Check affected TypeScript wire contracts and command authority doctests` checks are reported and pass:
     - `Check Central Sign-in TypeScript wire contracts` (`cargo check --locked --offline -p fleet-contracts --features wire-export` plus the `signin_wire_export_test` and `signed_claims` tests in `collaboration-central-core --features wire-export`);
     - `Check approval request TypeScript wire contracts` (`approval-request-protocol --features wire-export`);
     - `Check Mac call capabilities TypeScript wire contract` and `Check Direct Message TypeScript wire contracts` (`central-link-protocol --features wire-export`).
   - Also confirm doc-test authority invariants (`fleet-actor-identity`, `fleet-mail` `AdmittedReceipt`, `fleet-signin`) when session/receipt/approval authority types change.
 - **Keep `specta` out of production dependency graphs (CRITICAL).**
-  - `wire-export` must remain an opt-in non-default feature. CI `test` shard 1 step `Keep Specta out of production dependency graphs` runs `cargo tree --locked --offline --prefix none -e normal,build` against:
+  - `wire-export` must remain an opt-in non-default feature. CI `Variants, Native Guard and Cycles` step `Keep Specta out of production dependency graphs` runs `cargo tree --locked --offline --prefix none -e normal,build` against:
     - `--target aarch64-apple-darwin -p codex-router-cli -p agent-collaboration`
     - `-p collaboration-central-tokio --no-default-features`
     - `--target wasm32-unknown-unknown -p collaboration-central-cloudflare --no-default-features`
