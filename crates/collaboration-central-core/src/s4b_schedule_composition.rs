@@ -75,7 +75,8 @@ impl FailedScheduleStart {
         Option<String>:
             Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
         i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-        Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+        Option<i64>:
+            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
         for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
     {
         let now = transaction_now(self.clock.as_ref())?;
@@ -140,7 +141,8 @@ impl S4bScheduleCommand {
         Option<String>:
             Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
         i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-        Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+        Option<i64>:
+            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
         for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
     {
         let now = transaction_now(self.clock.as_ref())?;
@@ -328,7 +330,9 @@ impl S4bDueWork {
         Option<String>:
             Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
         i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-        Option<i64>: Type<T::Database> + for<'row> Decode<'row, T::Database>,
+        Option<i64>: Type<T::Database>
+            + for<'query> Encode<'query, T::Database>
+            + for<'row> Decode<'row, T::Database>,
         for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
     {
         let failed =
@@ -424,7 +428,9 @@ impl RejectedS4bDue {
         Option<String>:
             Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
         i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-        Option<i64>: Type<T::Database> + for<'row> Decode<'row, T::Database>,
+        Option<i64>: Type<T::Database>
+            + for<'query> Encode<'query, T::Database>
+            + for<'row> Decode<'row, T::Database>,
         for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
     {
         let now =

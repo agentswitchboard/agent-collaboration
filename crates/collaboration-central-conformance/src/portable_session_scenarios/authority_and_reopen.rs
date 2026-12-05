@@ -23,6 +23,42 @@ use super::{
 };
 use crate::{ConformanceResult as Result, signin_fixtures::OWNER};
 
+async fn full_scenario_snapshot(
+    fixture: &impl PortableSessionFixture,
+    thread_id: &workspace_ids::ThreadId,
+) -> Result<Vec<Vec<SqlValue>>> {
+    let mut rows = reattach_storage_snapshot(fixture).await?;
+    for sql in [
+        "SELECT actor_id, actor_kind FROM actor_identities ORDER BY actor_id",
+        "SELECT delegate_session_id, parent_session_id FROM actor_delegates ORDER BY delegate_session_id",
+    ] {
+        rows.extend(
+            fixture
+                .read(Statement {
+                    sql,
+                    args: Vec::new(),
+                })
+                .await?
+                .rows,
+        );
+    }
+    rows.extend(thread_member_rows(fixture, thread_id).await?);
+    Ok(rows)
+}
+
+async fn thread_member_rows(
+    fixture: &impl PortableSessionFixture,
+    thread_id: &workspace_ids::ThreadId,
+) -> Result<Vec<Vec<SqlValue>>> {
+    Ok(fixture
+        .read_workspace(Statement {
+            sql: "SELECT thread_member_id, thread_id, actor_identity_id, member_role, notifications, left_at FROM workspace_thread_members WHERE thread_id=? ORDER BY thread_member_id",
+            args: vec![text(thread_id.as_str())],
+        })
+        .await?
+        .rows)
+}
+
 pub async fn run_authority_recovery_and_reopen(
     fixture: &mut impl PortableSessionFixture,
 ) -> Result<()> {
@@ -109,8 +145,16 @@ pub async fn run_authority_recovery_and_reopen(
     assert_eq!(binding_state, &text("confirmed"));
     let old_secret_hash = old_secret_hash.clone();
 
+    // Capture exact workspace_thread_members row IDs for S's thread BEFORE any move.
+    let pre_move_thread_members = thread_member_rows(fixture, &thread_id).await?;
+    assert_eq!(
+        pre_move_thread_members.len(),
+        1,
+        "expected exactly 1 thread_member row for S before move, got {pre_move_thread_members:?}"
+    );
+
     // --- Negative authority counterexamples (zero storage mutations!) ---
-    let before_negatives = reattach_storage_snapshot(fixture).await?;
+    let before_negatives = full_scenario_snapshot(fixture, &thread_id).await?;
     let base_auth = |op: u32| -> Result<AuthorizeSessionReattachment> {
         Ok(AuthorizeSessionReattachment {
             operation_id: uuid_key(op).parse()?,
@@ -234,8 +278,11 @@ pub async fn run_authority_recovery_and_reopen(
         }
     );
 
-    // Every refused authorization call wrote ZERO rows.
-    assert_eq!(reattach_storage_snapshot(fixture).await?, before_negatives);
+    // Every refused authorization call wrote ZERO rows across sessions, authorizations, claims, identities, delegates, and board memberships.
+    assert_eq!(
+        full_scenario_snapshot(fixture, &thread_id).await?,
+        before_negatives
+    );
 
     // --- Idempotency, operation conflict, and validity bound ---
     let expected_valid_until_ms = (fixture.now_seconds() + 180) * 1000;
@@ -273,8 +320,8 @@ pub async fn run_authority_recovery_and_reopen(
         }
     );
 
-    // --- Reattach execution counterexamples (zero mutation!) ---
-    let before_exec_negatives = reattach_storage_snapshot(fixture).await?;
+    // --- Reattach execution counterexamples (zero mutation across complete scenario snapshot!) ---
+    let before_mismatch_refusals = full_scenario_snapshot(fixture, &thread_id).await?;
     // Wrong machine A cannot redeem B's authorization.
     assert_eq!(
         reattach_raw(
@@ -303,8 +350,15 @@ pub async fn run_authority_recovery_and_reopen(
             reason: ReattachSessionRefusal::TargetMismatch {},
         }
     );
-    // Advance owner floor revision above snapshot -> OwnerStandingChanged.
+    // Complete snapshot (including authorization consumption state) is byte-for-byte unchanged.
+    assert_eq!(
+        full_scenario_snapshot(fixture, &thread_id).await?,
+        before_mismatch_refusals
+    );
+
+    // Advance owner floor revision above snapshot -> OwnerStandingChanged (zero scenario mutations).
     fixture.publish_floors(5, OWNER, 5, "active").await?;
+    let before_standing_refusal = full_scenario_snapshot(fixture, &thread_id).await?;
     assert_eq!(
         reattach_raw(
             &mut sock_b,
@@ -318,7 +372,12 @@ pub async fn run_authority_recovery_and_reopen(
             reason: ReattachSessionRefusal::OwnerStandingChanged {},
         }
     );
-    // Advance clock past validity bound -> AuthorizationExpired (with fresh floor owner auth).
+    assert_eq!(
+        full_scenario_snapshot(fixture, &thread_id).await?,
+        before_standing_refusal
+    );
+
+    // Advance clock past validity bound -> AuthorizationExpired (zero scenario mutations).
     let mut owner_v2 = owner_with_fresh_2fa(&org, fixture.now_seconds())?;
     owner_v2.organization_revision = 5;
     owner_v2.revision = 5;
@@ -334,11 +393,16 @@ pub async fn run_authority_recovery_and_reopen(
     )
     .await?;
     fixture.advance(61).await?;
+    let before_expired_refusal = full_scenario_snapshot(fixture, &thread_id).await?;
     assert_eq!(
         reattach_raw(&mut sock_b, &org, expiring_auth, "portable-on-b", 0xd13d).await?,
         ReattachSessionReply::Refused {
             reason: ReattachSessionRefusal::AuthorizationExpired {},
         }
+    );
+    assert_eq!(
+        full_scenario_snapshot(fixture, &thread_id).await?,
+        before_expired_refusal
     );
     // Confirm S itself has NOT moved or changed hash.
     let s_after_neg = fixture
@@ -356,7 +420,6 @@ pub async fn run_authority_recovery_and_reopen(
             old_secret_hash.clone(),
         ]]
     );
-    assert_ne!(before_exec_negatives.len(), 0);
 
     // --- Enrollment loss on A -> session detaches (not ended!) -> Owner authorizes -> B recovers ---
     let machine_a2 = fixture
@@ -478,6 +541,11 @@ pub async fn run_authority_recovery_and_reopen(
         delegate_rows,
         vec![vec![text(session_a.central_session_id.as_str())]]
     );
+    // Exact thread_member_id / actor_identity_id / member_role preserved across move to B.
+    assert_eq!(
+        thread_member_rows(fixture, &thread_id).await?,
+        pre_move_thread_members
+    );
 
     // --- Reopen owning store from persistent disk/DO storage ---
     drop(sock_a);
@@ -488,6 +556,11 @@ pub async fn run_authority_recovery_and_reopen(
     drop(owner_sock_v2);
     drop(owner_sock_live);
     fixture.reopen_store().await?;
+    // Exact thread_member_id / actor_identity_id / member_role preserved after owning-store reopen.
+    assert_eq!(
+        thread_member_rows(fixture, &thread_id).await?,
+        pre_move_thread_members
+    );
 
     let mut sock_a2 = fixture.connect_machine(&machine_a2.bearer, &[]).await?;
     let mut sock_b_reopened = fixture.connect_machine(&machine_b.bearer, &[]).await?;

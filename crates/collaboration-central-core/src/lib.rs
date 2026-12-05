@@ -27,7 +27,6 @@ mod machine_connection_admission;
 mod machine_login_plans;
 mod typed_link_application;
 mod typed_link_dispatch;
-pub use direct_send_requests::read_queued_session_mail_ready;
 pub use typed_link_application::{
     AppliedApprovalDeadline, CentralCallDispatch, CentralCallWork, CentralLinkDispatcher,
     CommittedEnrollmentEnd, LinkCallCompletion, OwnerReattachAuthority, TypedCallCarrier,

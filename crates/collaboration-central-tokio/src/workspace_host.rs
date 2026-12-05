@@ -347,6 +347,8 @@ impl TokioWorkspaceHost {
             None => central,
         };
         let registry = self.push_registry.clone();
+        let backlog_registry = registry.clone();
+        let backlog_organization = organization.clone();
         let retirement_registry = registry.clone();
         let retirement_organization = organization.clone();
         let organization_key = organization.clone();
@@ -361,6 +363,9 @@ impl TokioWorkspaceHost {
                 }))
                 .with_mail_delivery_observer(Arc::new(move |delivery| {
                     registry.offer(&organization_key, &delivery.machine_id, delivery.message_id);
+                }))
+                .with_mail_backlog_observer(Arc::new(move |machine| {
+                    backlog_registry.mail_backlog_ready(&backlog_organization, machine);
                 }))
                 .with_mail_retirement_observer(Arc::new(move |machine| {
                     retirement_registry

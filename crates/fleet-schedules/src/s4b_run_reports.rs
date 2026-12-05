@@ -83,7 +83,8 @@ where
     Option<String>:
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
     let Some(entry) = repository.run_entry(run_id.as_str()).await? else {
@@ -91,9 +92,9 @@ where
     };
     let run = entry.record;
     let authorized_machine = entry
-        .dispatched_target
+        .dispatched_attachment
         .as_ref()
-        .map_or(&run.target.machine_id, |target| &target.machine_id);
+        .map_or(&run.target.machine_id, |saved| &saved.target.machine_id);
     if authorized_machine != machine {
         return Ok(RunReportResult::WrongMachine);
     }
@@ -124,7 +125,7 @@ where
             Some(&run),
             &next,
             entry.target_central_session_id.as_ref(),
-            entry.dispatched_target.as_ref(),
+            entry.dispatched_attachment.as_ref(),
         )
         .await?;
     repository

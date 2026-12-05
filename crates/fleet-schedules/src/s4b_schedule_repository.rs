@@ -13,8 +13,8 @@ use crate::s4b_due_entries::{
     keep_due, projected_run_due, projected_schedule_due, s4b_run_due_key, s4b_schedule_due_key,
 };
 use crate::s4b_schedule_store_rows::{
-    StoredRun, StoredRunEntry, StoredSchedule, StoredScheduleEntry, creator_key, json,
-    stored_expiry, token,
+    DispatchedRunAttachment, StoredRun, StoredRunEntry, StoredSchedule, StoredScheduleEntry,
+    creator_key, json, stored_expiry, token,
 };
 use crate::{
     ScheduleActor, ScheduleCreator, ScheduleLifecycleState, ScheduleRecord, ScheduleRunId,
@@ -43,7 +43,9 @@ pub(crate) struct StoredReceipt {
 struct StoredLiveSessionRoute {
     central_session_id: String,
     current_machine_id: String,
+    current_enrollment_id: String,
     current_agent_session_id: String,
+    attachment_generation: i64,
     session_state: String,
     enrollment_state: Option<String>,
     enrollment_ended_at: Option<String>,
@@ -118,7 +120,8 @@ where
     Option<String>:
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
     pub(crate) async fn live_session(
@@ -126,7 +129,8 @@ where
         target: &SessionRef,
     ) -> Result<Option<CentralSessionId>, StoreFailure> {
         let Some(route) = query_as::<_, StoredLiveSessionRoute>(
-            "SELECT s.central_session_id, s.current_machine_id, s.current_agent_session_id,
+            "SELECT s.central_session_id, s.current_machine_id, s.current_enrollment_id,
+                    s.current_agent_session_id, s.attachment_generation,
                     s.session_state, e.state AS enrollment_state, e.ended_at AS enrollment_ended_at
              FROM actor_machine_sessions AS s
              LEFT JOIN login_machine_approvals AS e ON e.approval_id = s.current_enrollment_id
@@ -154,12 +158,13 @@ where
             .map_err(|_| corrupt("actor_machine_sessions.central_session_id"))
     }
 
-    pub(crate) async fn resolve_live_session_target(
+    pub(crate) async fn resolve_live_session_attachment(
         &mut self,
         central_session_id: &CentralSessionId,
-    ) -> Result<Option<SessionRef>, StoreFailure> {
+    ) -> Result<Option<DispatchedRunAttachment>, StoreFailure> {
         let Some(route) = query_as::<_, StoredLiveSessionRoute>(
-            "SELECT s.central_session_id, s.current_machine_id, s.current_agent_session_id,
+            "SELECT s.central_session_id, s.current_machine_id, s.current_enrollment_id,
+                    s.current_agent_session_id, s.attachment_generation,
                     s.session_state, e.state AS enrollment_state, e.ended_at AS enrollment_ended_at
              FROM actor_machine_sessions AS s
              LEFT JOIN login_machine_approvals AS e ON e.approval_id = s.current_enrollment_id
@@ -178,11 +183,18 @@ where
         {
             return Ok(None);
         }
-        Ok(Some(SessionRef {
-            machine_id: MachineId::try_from(route.current_machine_id)
-                .map_err(|_| corrupt("actor_machine_sessions.current_machine_id"))?,
-            session_id: SessionId::try_from(route.current_agent_session_id)
-                .map_err(|_| corrupt("actor_machine_sessions.current_agent_session_id"))?,
+        if route.current_enrollment_id.is_empty() || route.attachment_generation < 1 {
+            return Err(corrupt("actor_machine_sessions.attachment_generation"));
+        }
+        Ok(Some(DispatchedRunAttachment {
+            target: SessionRef {
+                machine_id: MachineId::try_from(route.current_machine_id)
+                    .map_err(|_| corrupt("actor_machine_sessions.current_machine_id"))?,
+                session_id: SessionId::try_from(route.current_agent_session_id)
+                    .map_err(|_| corrupt("actor_machine_sessions.current_agent_session_id"))?,
+            },
+            enrollment_id: Some(route.current_enrollment_id),
+            attachment_generation: Some(route.attachment_generation),
         }))
     }
 
@@ -542,7 +554,7 @@ where
         prior: Option<&ScheduleRunRecord>,
         next: &ScheduleRunRecord,
         target_central_session_id: Option<&CentralSessionId>,
-        dispatched_target: Option<&SessionRef>,
+        dispatched_attachment: Option<&DispatchedRunAttachment>,
     ) -> Result<(), StoreFailure> {
         next.check()
             .map_err(|_| corrupt("automation_schedule_runs"))?;
@@ -550,12 +562,17 @@ where
         let detail = json(&next.state, "state_json")?;
         let retries = i64::from(next.retry_count.get());
         let updated = format_utc_millis(next.updated_at);
-        let (dispatched_machine, dispatched_session) = session_bindings(dispatched_target);
+        let (dispatched_machine, dispatched_session) =
+            session_bindings(dispatched_attachment.map(|d| &d.target));
+        let dispatched_enrollment = dispatched_attachment.and_then(|d| d.enrollment_id.clone());
+        let dispatched_generation = dispatched_attachment.and_then(|d| d.attachment_generation);
         let result = if let Some(prior) = prior {
             query(
                 "UPDATE automation_schedule_runs
                  SET retry_count = ?, state = ?, state_json = ?,
-                     dispatched_machine_id = ?, dispatched_agent_session_id = ?, updated_at = ?
+                     dispatched_machine_id = ?, dispatched_agent_session_id = ?,
+                     dispatched_enrollment_id = ?, dispatched_attachment_generation = ?,
+                     updated_at = ?
                  WHERE run_id = ? AND state_json = ? AND updated_at = ?",
             )
             .bind(retries)
@@ -563,6 +580,8 @@ where
             .bind(detail)
             .bind(dispatched_machine)
             .bind(dispatched_session)
+            .bind(dispatched_enrollment)
+            .bind(dispatched_generation)
             .bind(updated)
             .bind(next.run_id.as_str().to_owned())
             .bind(json(&prior.state, "state_json")?)
@@ -574,14 +593,16 @@ where
                 "INSERT INTO automation_schedule_runs(
                  run_id, schedule_id, instruction_text, target_machine_id, target_session_id,
                  target_central_session_id, dispatched_machine_id, dispatched_agent_session_id,
+                 dispatched_enrollment_id, dispatched_attachment_generation,
                  effective_timeout_seconds, due_at, retry_count, state, state_json, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(next.run_id.as_str().to_owned()).bind(next.schedule_id.as_str().to_owned())
             .bind(next.instruction_text.as_str().to_owned()).bind(next.target.machine_id.as_str().to_owned())
             .bind(next.target.session_id.as_str().to_owned())
             .bind(target_central_session_id.map(|id| id.as_str().to_owned()))
             .bind(dispatched_machine).bind(dispatched_session)
+            .bind(dispatched_enrollment).bind(dispatched_generation)
             .bind(i64::from(next.effective_timeout.seconds()))
             .bind(format_utc_millis(next.due_at)).bind(retries).bind(state).bind(detail)
             .bind(format_utc_millis(next.created_at)).bind(updated)

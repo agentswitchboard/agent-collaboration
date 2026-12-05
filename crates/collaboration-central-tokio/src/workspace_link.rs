@@ -289,6 +289,21 @@ async fn serve_link(
                 retirement_observed = true;
                 continue;
             }
+            () = registration.backlog_ready.notified() => {
+                if !send_welcome_backlog(
+                    &mut socket,
+                    &writes,
+                    &runtime,
+                    &connection,
+                    &mut offers,
+                    false,
+                )
+                .await
+                {
+                    return;
+                }
+                continue;
+            }
             message = socket.recv() => message,
             ready = registration.receiver.recv() => {
                 let Some(message_id) = ready else { return; };

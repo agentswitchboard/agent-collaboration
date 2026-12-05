@@ -24,7 +24,6 @@ mod wake_mail_settlement;
 mod wake_offer_expiry;
 
 pub use direct_store_port::*;
-pub use direct_store_reads::read_queued_session_message_ids;
 pub use due_queries::{due_direct_messages, due_system_message_expiries};
 pub use message_insert::{
     insert_message, insert_message_for_session, plan_queued_system_message,

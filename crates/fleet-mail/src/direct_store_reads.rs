@@ -12,10 +12,9 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, query_as::query_as, types::Type,
 };
-use workspace_ids::{CentralSessionId, MessageId};
-use workspace_model::{
-    Timestamp,
-    central_mail::{CentralMailAnswer, CentralMailRefusal, CentralMailResult, MessageSender},
+use workspace_ids::MessageId;
+use workspace_model::central_mail::{
+    CentralMailAnswer, CentralMailRefusal, CentralMailResult, MessageSender,
 };
 
 impl From<DirectReadFailure> for StoreFailure {
@@ -377,48 +376,6 @@ where
         .map_err(classify_direct_read_failure)?;
     rows.into_iter()
         .map(StoredOffer::decode_offered_message)
-        .collect()
-}
-
-#[derive(sqlx::FromRow)]
-struct QueuedSessionMessageRow {
-    message_id: Option<String>,
-}
-
-/// Read currently queued, unexpired mail/notice/wake message IDs targeting a
-/// stable Central session so live push can immediately wake an already-connected
-/// target host after `ReattachSession` commits (D111).
-pub async fn read_queued_session_message_ids<T: CentralTransaction>(
-    tx: &mut T,
-    session_id: &CentralSessionId,
-    now: Timestamp,
-) -> Result<Vec<MessageId>, DirectReadFailure>
-where
-    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
-    String: Type<T::Database>
-        + for<'value> Encode<'value, T::Database>
-        + for<'row> Decode<'row, T::Database>,
-    Option<String>: Type<T::Database> + for<'row> Decode<'row, T::Database>,
-    for<'row> &'row str: ColumnIndex<<T::Database as Database>::Row>,
-{
-    let rows: Vec<QueuedSessionMessageRow> = query_as::<T::Database, _>(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/queries/read_queued_session_messages.sql"
-    )))
-    .bind(session_id.as_str().to_owned())
-    .bind(fleet_runtime_ports::stored_values::format_utc_millis(now))
-    .fetch_all(tx.executor())
-    .await
-    .map_err(classify_direct_read_failure)?;
-    rows.into_iter()
-        .map(|row| {
-            let message_id = row.message_id.ok_or_else(|| {
-                DirectReadFailure::from_store(corrupt("mail_messages.message_id"))
-            })?;
-            message_id
-                .parse()
-                .map_err(|_| DirectReadFailure::from_store(corrupt("mail_messages.message_id")))
-        })
         .collect()
 }
 

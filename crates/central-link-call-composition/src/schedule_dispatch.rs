@@ -55,7 +55,7 @@ where
     Db::Arguments: IntoArguments<Db>,
     String: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     Option<String>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
-    Option<i64>: Type<Db> + for<'row> Decode<'row, Db>,
+    Option<i64>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     i64: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     for<'row> &'row str: ColumnIndex<Db::Row>,
 {
@@ -84,7 +84,7 @@ where
                     Some(reason) => Err(StoreFailure::AlarmUnpublishable { reason }),
                 },
                 committed_delivery: None,
-                mail_ready: Vec::new(),
+                mail_backlog_ready: None,
                 completion: None,
             }),
         },
@@ -105,7 +105,7 @@ where
     Db::Arguments: IntoArguments<Db>,
     String: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     Option<String>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
-    Option<i64>: Type<Db> + for<'row> Decode<'row, Db>,
+    Option<i64>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     i64: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     for<'row> &'row str: ColumnIndex<Db::Row>,
 {

@@ -17,7 +17,7 @@ pub struct CentralCallWork {
     pub result: CentralCallDispatch,
     pub committed_delivery: Option<LinkCallCompletion>,
     pub completion: Option<LinkCallCompletion>,
-    pub mail_ready: Vec<fleet_contracts::MailDeliveryReady>,
+    pub mail_backlog_ready: Option<workspace_ids::MachineId>,
 }
 
 impl From<TypedCallResult<CentralCallReply>> for CentralCallWork {
@@ -26,7 +26,7 @@ impl From<TypedCallResult<CentralCallReply>> for CentralCallWork {
             result: Ok(result),
             committed_delivery: None,
             completion: None,
-            mail_ready: Vec::new(),
+            mail_backlog_ready: None,
         }
     }
 }

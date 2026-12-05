@@ -397,11 +397,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             result,
             committed_delivery,
             completion,
-            mail_ready,
+            mail_backlog_ready,
         } = dispatcher.dispatch(&machine, request, carrier).await?;
         drop(apply_turn);
-        for ready in mail_ready {
-            (self.mail_delivery_ready)(ready);
+        if let Some(machine_id) = mail_backlog_ready {
+            (self.mail_backlog_ready)(machine_id);
         }
         if let Some(delivery) = committed_delivery
             && let Some(schedule) = &self.approval_delivery_completion

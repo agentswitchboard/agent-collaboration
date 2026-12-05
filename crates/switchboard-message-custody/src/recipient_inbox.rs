@@ -44,6 +44,16 @@ struct OfferLookup {
     session: SessionRef,
 }
 
+enum PriorOffer {
+    Decided(InboxOfferResult),
+    UpgradeSameAcceptedRecipient,
+    NeedsLookup,
+}
+
+fn is_strictly_newer_generation(existing: Option<u64>, incoming: Option<u64>) -> bool {
+    incoming.is_some_and(|next| existing.is_none_or(|current| next > current))
+}
+
 enum PreparedKeep<'inbox> {
     AlreadyDecided(InboxOfferResult),
     Write {
@@ -239,7 +249,18 @@ impl RecipientInbox {
         if target.machine_id != self.machine_id {
             return Err(InboxCustodyError::WrongMachine(target.machine_id.clone()));
         }
-        Ok(self.uncommitted.remove(offer.message_id()).unwrap_or(offer))
+        let chosen = match self.uncommitted.remove(offer.message_id()) {
+            Some(existing)
+                if !is_strictly_newer_generation(
+                    existing.target_generation(),
+                    offer.target_generation(),
+                ) =>
+            {
+                existing
+            }
+            Some(_) | None => offer,
+        };
+        Ok(chosen)
     }
 
     /// The custody task schedules another local attempt at the next minute mark while this is true.
@@ -295,22 +316,29 @@ impl RecipientInbox {
         inbox: &'inbox Mutex<Self>,
         offer: &InboxOffer,
     ) -> Result<PreparedKeep<'inbox>, InboxCustodyError> {
-        let (first_decision, lookup) = {
+        let lookup = {
             let mut inbox = inbox.lock().await;
-            (
-                inbox.prior_decision(offer.message_id()).await?,
-                inbox.offer_lookup(offer),
-            )
+            match inbox.prior_decision_for_offer(offer).await? {
+                PriorOffer::Decided(decided) => return Ok(PreparedKeep::AlreadyDecided(decided)),
+                PriorOffer::UpgradeSameAcceptedRecipient => {
+                    return Ok(PreparedKeep::Write {
+                        inbox,
+                        answer: RecipientSessionAnswer::KnownOnce,
+                    });
+                }
+                PriorOffer::NeedsLookup => inbox.offer_lookup(offer),
+            }
         };
-        if let Some(decided) = first_decision {
-            return Ok(PreparedKeep::AlreadyDecided(decided));
-        }
         let answer = lookup.resolve().await;
         let mut inbox = inbox.lock().await;
-        if let Some(decided) = inbox.prior_decision(offer.message_id()).await? {
-            return Ok(PreparedKeep::AlreadyDecided(decided));
+        match inbox.prior_decision_for_offer(offer).await? {
+            PriorOffer::Decided(decided) => Ok(PreparedKeep::AlreadyDecided(decided)),
+            PriorOffer::UpgradeSameAcceptedRecipient => Ok(PreparedKeep::Write {
+                inbox,
+                answer: RecipientSessionAnswer::KnownOnce,
+            }),
+            PriorOffer::NeedsLookup => Ok(PreparedKeep::Write { inbox, answer }),
         }
-        Ok(PreparedKeep::Write { inbox, answer })
     }
 
     /// Read one session's retained messages in the order supplied by the inbox store.
@@ -514,12 +542,16 @@ impl RecipientInbox {
         &mut self,
         offer: InboxOffer,
     ) -> Result<InboxOfferResult, InboxCustodyError> {
-        let result = match self.prior_decision(offer.message_id()).await {
-            Ok(None) => {
+        let result = match self.prior_decision_for_offer(&offer).await {
+            Ok(PriorOffer::Decided(decided)) => Ok(decided),
+            Ok(PriorOffer::UpgradeSameAcceptedRecipient) => {
+                self.write_offer(&offer, RecipientSessionAnswer::KnownOnce)
+                    .await
+            }
+            Ok(PriorOffer::NeedsLookup) => {
                 let answer = self.offer_lookup(&offer).resolve().await;
                 self.commit_offer(&offer, answer).await
             }
-            Ok(Some(decided)) => Ok(decided),
             Err(error) => Err(error),
         };
         self.retain_on_failure(offer, &result);
@@ -552,10 +584,14 @@ impl RecipientInbox {
         offer: &InboxOffer,
         answer: RecipientSessionAnswer,
     ) -> Result<InboxOfferResult, InboxCustodyError> {
-        if let Some(previous) = self.prior_decision(offer.message_id()).await? {
-            return Ok(previous);
+        match self.prior_decision_for_offer(offer).await? {
+            PriorOffer::Decided(previous) => Ok(previous),
+            PriorOffer::UpgradeSameAcceptedRecipient => {
+                self.write_offer(offer, RecipientSessionAnswer::KnownOnce)
+                    .await
+            }
+            PriorOffer::NeedsLookup => self.write_offer(offer, answer).await,
         }
-        self.write_offer(offer, answer).await
     }
 
     async fn write_offer(
@@ -596,13 +632,49 @@ impl RecipientInbox {
             )
             .await?
         {
-            // The store commits the first decision and its pending receipt together.
+            // The store commits the first decision or higher-generation receipt upgrade atomically.
             RecordDelivery::Inserted => Ok(InboxOfferResult::Recorded { decision }),
+            RecordDelivery::Upgraded { decision } => Ok(InboxOfferResult::Recorded { decision }),
             RecordDelivery::Duplicate => self
                 .prior_decision(message_id)
                 .await?
                 .ok_or_else(|| InboxCustodyError::MissingDecision(message_id.clone())),
         }
+    }
+
+    async fn prior_decision_for_offer(
+        &mut self,
+        offer: &InboxOffer,
+    ) -> Result<PriorOffer, InboxCustodyError> {
+        let scanned = self.store.receipt_for(offer.message_id()).await?;
+        let damaged = !scanned.corrupt_rows.is_empty();
+        let stored = inbox_scan(scanned, &mut self.operator_events);
+        if damaged {
+            return Ok(PriorOffer::Decided(InboxOfferResult::DamagedRowIgnored));
+        }
+        let Some(row) = stored else {
+            return Ok(PriorOffer::NeedsLookup);
+        };
+        if !is_strictly_newer_generation(row.target_generation, offer.target_generation()) {
+            return Ok(PriorOffer::Decided(InboxOfferResult::AlreadyDecided {
+                decision: row.decision,
+            }));
+        }
+        if row.decision == InboxDecision::Accepted {
+            let message_scan = self.store.message_for(offer.message_id()).await?;
+            let message_damaged = !message_scan.corrupt_rows.is_empty();
+            let stored_message = inbox_scan(message_scan, &mut self.operator_events);
+            if message_damaged {
+                return Ok(PriorOffer::Decided(InboxOfferResult::DamagedRowIgnored));
+            }
+            if stored_message
+                .as_ref()
+                .is_some_and(|message| &message.target == offer.target_session())
+            {
+                return Ok(PriorOffer::UpgradeSameAcceptedRecipient);
+            }
+        }
+        Ok(PriorOffer::NeedsLookup)
     }
 
     async fn prior_decision(

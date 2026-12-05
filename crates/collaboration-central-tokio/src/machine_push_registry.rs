@@ -22,6 +22,7 @@ struct PushSocket {
     sender: mpsc::Sender<MessageId>,
     calls: MacCallSender,
     claim_retired: Arc<Notify>,
+    backlog_ready: Arc<Notify>,
     replaced: CancellationToken,
     authority_close: Arc<OnceLock<MachineLinkCloseCode>>,
 }
@@ -43,6 +44,7 @@ impl MachinePushRegistry {
         let (calls, outbound_calls) = machine_call_queue::channel(replaced.clone());
         let authority_close = Arc::new(OnceLock::new());
         let claim_retired = Arc::new(Notify::new());
+        let backlog_ready = Arc::new(Notify::new());
         let mut sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let active = sockets.entry(key.clone()).or_default();
         if let Some(older) = active.last() {
@@ -54,6 +56,7 @@ impl MachinePushRegistry {
             sender: sender.clone(),
             calls,
             claim_retired: claim_retired.clone(),
+            backlog_ready: backlog_ready.clone(),
             replaced: replaced.clone(),
             authority_close: authority_close.clone(),
         });
@@ -66,6 +69,7 @@ impl MachinePushRegistry {
             receiver,
             outbound_calls,
             claim_retired,
+            backlog_ready,
         }
     }
 
@@ -206,6 +210,17 @@ impl MachinePushRegistry {
         }
     }
 
+    pub(crate) fn mail_backlog_ready(&self, organization: &OrganizationId, machine: MachineId) {
+        let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(socket) = sockets
+            .get(&(organization.clone(), machine))
+            .and_then(|sockets| sockets.last())
+            && !socket.replaced.is_cancelled()
+        {
+            socket.backlog_ready.notify_one();
+        }
+    }
+
     pub(crate) fn offer(
         &self,
         organization: &OrganizationId,
@@ -234,6 +249,7 @@ pub(crate) struct MachinePushRegistration {
     pub(crate) receiver: mpsc::Receiver<MessageId>,
     pub(crate) outbound_calls: MacCallReceiver,
     pub(crate) claim_retired: Arc<Notify>,
+    pub(crate) backlog_ready: Arc<Notify>,
 }
 
 impl MachinePushRegistration {

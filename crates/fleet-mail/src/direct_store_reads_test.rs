@@ -26,10 +26,4 @@ fn direct_reads_are_checked_on_their_owning_schema() {
     let _ = offer_query!(offer, lookup);
     let _ = state_query!(state, lookup.message_id);
     let _ = status_query!(state, lookup.message_id, "sender".to_owned());
-    let _ = sqlx::query_file_as!(
-        QueuedSessionMessageRow,
-        "src/queries/read_queued_session_messages.sql",
-        "019f0000-0000-7000-8000-000000000003",
-        "2030-01-01T00:00:00.000Z"
-    );
 }

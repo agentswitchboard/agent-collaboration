@@ -46,6 +46,7 @@ pub mod authority_and_reopen;
 pub mod fencing_and_aba;
 pub mod live_delivery_b;
 pub mod parent_approval_move;
+pub mod starting_schedule_and_backlog;
 
 pub const MACHINE_B: &str = "019f0000-0000-7000-8000-00000000d112";
 pub const MACHINE_C: &str = "019f0000-0000-7000-8000-00000000d113";
@@ -121,6 +122,7 @@ pub trait PortableSessionFixture {
     ) -> impl Future<Output = Result<WebSocket>>;
 
     fn read(&self, statement: Statement) -> impl Future<Output = Result<ReadOutcome>>;
+    fn read_workspace(&self, statement: Statement) -> impl Future<Output = Result<ReadOutcome>>;
     fn reopen_store(&mut self) -> impl Future<Output = Result<()>>;
     fn hold_central(&self, point: &'static str) -> impl Future<Output = Result<()>>;
     fn until_held_central(&self, point: &'static str) -> impl Future<Output = Result<()>>;

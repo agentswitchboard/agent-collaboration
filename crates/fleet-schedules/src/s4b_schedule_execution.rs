@@ -12,6 +12,7 @@ use sqlx::{ColumnIndex, Database, Decode, Encode, IntoArguments, Type};
 use workspace_ids::{AutomationId, CentralSessionId, MachineId, SessionRef};
 
 use crate::s4b_schedule_repository::ScheduleRepository;
+use crate::s4b_schedule_store_rows::DispatchedRunAttachment;
 use crate::{
     MacConnection, PreviousRun, RunStart, ScheduleEffect, ScheduleEvent, ScheduleLifecycleState,
     ScheduleMachine, ScheduleRefusal, ScheduleRunEffect, ScheduleRunEvent, ScheduleRunId,
@@ -39,7 +40,8 @@ where
     Option<String>:
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
     let Some(entry) = repository.schedule_entry(id).await? else {
@@ -85,7 +87,7 @@ where
                     Some(&predecessor),
                     &settled,
                     predecessor_entry.target_central_session_id.as_ref(),
-                    predecessor_entry.dispatched_target.as_ref(),
+                    predecessor_entry.dispatched_attachment.as_ref(),
                 )
                 .await?;
         }
@@ -103,7 +105,7 @@ where
     for effect in effects {
         match effect {
             ScheduleEffect::RecordRun(run) => {
-                let (mac, live_target) = resolve_dispatch_target(
+                let (mac, live_attachment) = resolve_dispatch_attachment(
                     repository,
                     target_central_session_id.as_ref(),
                     &run.target,
@@ -114,14 +116,15 @@ where
                 let (next, effects) =
                     checked(ScheduleRunMachine::transition(&run, event, context))?
                         .ok_or_else(|| corrupt("new schedule run"))?;
-                let dispatched_start = run_start(effects, live_target.as_ref());
-                let dispatched_target = dispatched_start.as_ref().map(|item| &item.target);
+                let dispatched_start =
+                    run_start(effects, live_attachment.as_ref().map(|d| &d.target));
+                let dispatched_attachment = dispatched_start.as_ref().and(live_attachment.as_ref());
                 repository
                     .save_run(
                         None,
                         &next,
                         target_central_session_id.as_ref(),
-                        dispatched_target,
+                        dispatched_attachment,
                     )
                     .await?;
                 start = dispatched_start;
@@ -158,7 +161,8 @@ where
     Option<String>:
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
     let Some(entry) = repository.run_entry(id.as_str()).await? else {
@@ -168,19 +172,19 @@ where
     if projected_run_due(&run)? != Some(occurrence) {
         return Ok(ScheduleDueResult::Stale);
     }
-    let (event, live_target) = match run.state {
+    let (event, live_attachment) = match run.state {
         ScheduleRunState::Due {} => {
-            let (mac, live_target) = resolve_dispatch_target(
+            let (mac, live_attachment) = resolve_dispatch_attachment(
                 repository,
                 entry.target_central_session_id.as_ref(),
                 &run.target,
                 connected,
             )
             .await?;
-            (ScheduleRunEvent::DispatchAttempt { mac }, live_target)
+            (ScheduleRunEvent::DispatchAttempt { mac }, live_attachment)
         }
         ScheduleRunState::Retrying { .. } => {
-            let (mac, live_target) = resolve_dispatch_target(
+            let (mac, live_attachment) = resolve_dispatch_attachment(
                 repository,
                 entry.target_central_session_id.as_ref(),
                 &run.target,
@@ -192,21 +196,28 @@ where
                     mark: occurrence,
                     mac,
                 },
-                live_target,
+                live_attachment,
             )
         }
         ScheduleRunState::Running { timeout_at, .. } => {
             (ScheduleRunEvent::TimeoutDue { at: timeout_at }, None)
         }
         ScheduleRunState::Starting { .. } => {
-            let (mac, live_target) = resolve_dispatch_target(
+            // An unconfirmed Starting attempt may only redispatch to the exact
+            // attachment (machine, enrollment, agent session, and generation)
+            // that originally received the attempt. If the session moved,
+            // detached, or returned at a newer generation, report Offline so
+            // no duplicate actionable start is sent and StartUnconfirmed settles
+            // once the existing takeup deadline passes.
+            let (mac, live_attachment) = resolve_starting_recovery_attachment(
                 repository,
                 entry.target_central_session_id.as_ref(),
+                entry.dispatched_attachment.as_ref(),
                 &run.target,
                 connected,
             )
             .await?;
-            (ScheduleRunEvent::RecoverStart { mac }, live_target)
+            (ScheduleRunEvent::RecoverStart { mac }, live_attachment)
         }
         ScheduleRunState::Finished { .. }
         | ScheduleRunState::TimedOut { .. }
@@ -227,17 +238,17 @@ where
     else {
         return Ok(ScheduleDueResult::Stale);
     };
-    let dispatched_start = run_start(effects, live_target.as_ref());
-    let dispatched_target = dispatched_start
+    let dispatched_start = run_start(effects, live_attachment.as_ref().map(|d| &d.target));
+    let dispatched_attachment = dispatched_start
         .as_ref()
-        .map(|item| &item.target)
-        .or(entry.dispatched_target.as_ref());
+        .and(live_attachment.as_ref())
+        .or(entry.dispatched_attachment.as_ref());
     repository
         .save_run(
             Some(&run),
             &next,
             entry.target_central_session_id.as_ref(),
-            dispatched_target,
+            dispatched_attachment,
         )
         .await?;
     Ok(ScheduleDueResult::Applied {
@@ -259,7 +270,8 @@ where
     Option<String>:
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
     let Some(entry) = repository.run_entry(id.as_str()).await? else {
@@ -273,7 +285,7 @@ where
                 Some(&run),
                 &next,
                 entry.target_central_session_id.as_ref(),
-                entry.dispatched_target.as_ref(),
+                entry.dispatched_attachment.as_ref(),
             )
             .await?;
     }
@@ -332,30 +344,84 @@ fn expired_predecessor_event(
     }
 }
 
-async fn resolve_dispatch_target<T: CentralTransaction>(
+async fn resolve_dispatch_attachment<T: CentralTransaction>(
     repository: &mut ScheduleRepository<'_, T>,
     target_central_session_id: Option<&CentralSessionId>,
     fallback: &SessionRef,
     connected: &(dyn Fn(&MachineId) -> bool + Sync),
-) -> Result<(MacConnection, Option<SessionRef>), StoreFailure>
+) -> Result<(MacConnection, Option<DispatchedRunAttachment>), StoreFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
     String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     Option<String>:
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
-    let target = match target_central_session_id {
-        Some(central_id) => match repository.resolve_live_session_target(central_id).await? {
+    let attachment = match target_central_session_id {
+        Some(central_id) => match repository
+            .resolve_live_session_attachment(central_id)
+            .await?
+        {
             Some(live) => live,
             None => return Ok((MacConnection::Offline, None)),
         },
-        None => fallback.clone(),
+        None => DispatchedRunAttachment {
+            target: fallback.clone(),
+            enrollment_id: None,
+            attachment_generation: None,
+        },
     };
-    let mac = connection(connected, &target.machine_id);
-    Ok((mac, Some(target)))
+    let mac = connection(connected, &attachment.target.machine_id);
+    Ok((mac, Some(attachment)))
+}
+
+async fn resolve_starting_recovery_attachment<T: CentralTransaction>(
+    repository: &mut ScheduleRepository<'_, T>,
+    target_central_session_id: Option<&CentralSessionId>,
+    dispatched_attachment: Option<&DispatchedRunAttachment>,
+    fallback: &SessionRef,
+    connected: &(dyn Fn(&MachineId) -> bool + Sync),
+) -> Result<(MacConnection, Option<DispatchedRunAttachment>), StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    match target_central_session_id {
+        Some(central_id) => {
+            let Some(saved) = dispatched_attachment else {
+                return Ok((MacConnection::Offline, None));
+            };
+            let live = repository
+                .resolve_live_session_attachment(central_id)
+                .await?;
+            if live.as_ref() != Some(saved) {
+                return Ok((MacConnection::Offline, None));
+            }
+            let mac = connection(connected, &saved.target.machine_id);
+            Ok((mac, Some(saved.clone())))
+        }
+        None => {
+            let target = dispatched_attachment.map_or(fallback, |saved| &saved.target);
+            let mac = connection(connected, &target.machine_id);
+            Ok((
+                mac,
+                Some(DispatchedRunAttachment {
+                    target: target.clone(),
+                    enrollment_id: None,
+                    attachment_generation: None,
+                }),
+            ))
+        }
+    }
 }
 
 fn connection(

@@ -498,3 +498,251 @@ async fn short_stale_mismatched_and_missing_answers_keep_the_receipt_frame_pendi
         "receipt does not hand messages to the session"
     );
 }
+
+fn direct_offer_for_generation(
+    id: &str,
+    target: SessionRef,
+    text: &str,
+    generation: u64,
+) -> ValidatedDeliveryOffer {
+    let message = DeliveryMessage::Direct(DirectOfferMessage {
+        message_id: id.parse().unwrap(),
+        sender: MessageSender::Central,
+        target,
+        body: DirectOfferBody::Direct {
+            body: PostText::try_from(text.to_owned()).unwrap(),
+            delivery: MessageDelivery::Auto,
+            reply_to: None,
+        },
+        state: MessageState::Queued,
+        source: None,
+    });
+    ValidatedDeliveryOffer::new(
+        Box::new(message),
+        Some(TimeLeft::try_from(123_000).unwrap()),
+    )
+    .unwrap()
+    .with_target_generation(Some(
+        central_link_protocol::AttachmentGeneration::try_from(generation).unwrap(),
+    ))
+}
+
+#[tokio::test]
+async fn higher_generation_aba_reoffer_upgrades_receipt_without_duplicate_handoff_and_fences_stale_ack()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("machine_local.sqlite");
+    let clock = Arc::new(ManualClock::starting_at(SyncTime::from_unix_millis(START_MS)).unwrap());
+    let directory = Arc::new(ScriptedDirectory(Mutex::new(
+        RecipientSessionAnswer::KnownOnce,
+    )));
+    let session_a = recipient_session();
+    let session_b = SessionRef {
+        machine_id: recipient_machine(),
+        session_id: "recipient-session-reattached".parse().unwrap(),
+    };
+    let connection = new_connection(clock.clone());
+    let mut inbox = open_recipient(&path, directory.clone(), clock.clone()).await;
+
+    // 1. Normal offer intake at g1 for session_a -> stored & prepared with target_generation = 1.
+    assert_eq!(
+        inbox
+            .receive_offer(
+                direct_offer_for_generation(FIRST_MESSAGE, session_a.clone(), "aba payload", 1),
+                clock.utc_now(),
+            )
+            .await
+            .unwrap(),
+        InboxOfferResult::Recorded {
+            decision: InboxDecision::Accepted
+        }
+    );
+    assert_eq!(
+        inbox.waiting_for_session(&session_a).await.unwrap().len(),
+        1,
+        "g1 offer queues exactly one payload for session_a"
+    );
+    let g1_frame = inbox.prepare_receipts(&connection).await.unwrap().unwrap();
+    let (g1_corr, g1_receipts) = decode_receipts(&g1_frame);
+    assert_eq!(g1_receipts.len(), 1);
+    assert_eq!(
+        g1_receipts[0].target_generation.map(|g| g.get()),
+        Some(1),
+        "g1 receipt must carry target_generation = 1"
+    );
+
+    // 2. While g1's receipt frame is still in flight, ABA return A(g1)->B(g2)->A(g3) delivers
+    //    the same message_id at g3 for the exact same local recipient session_a.
+    clock.advance(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        inbox
+            .receive_offer(
+                direct_offer_for_generation(FIRST_MESSAGE, session_a.clone(), "aba payload", 3),
+                clock.utc_now(),
+            )
+            .await
+            .unwrap(),
+        InboxOfferResult::Recorded {
+            decision: InboxDecision::Accepted
+        }
+    );
+
+    // 3. Stale g1 acknowledgement arrives now -> MUST NOT clear g3's pending receipt!
+    assert_eq!(
+        inbox
+            .settle_receipts(
+                g1_frame,
+                Some(&connection),
+                answer_receipts(&clock, g1_corr, vec![ReceiptResult::NoSuchMessage]),
+            )
+            .await
+            .unwrap(),
+        ReceiptFrameOutcome::Confirmed {
+            results: vec![ReceiptResult::NoSuchMessage]
+        }
+    );
+
+    // 4. Stale g1 re-offer after g3 must be ignored without downgrading g3.
+    assert_eq!(
+        inbox
+            .receive_offer(
+                direct_offer_for_generation(FIRST_MESSAGE, session_a.clone(), "stale g1", 1),
+                clock.utc_now(),
+            )
+            .await
+            .unwrap(),
+        InboxOfferResult::AlreadyDecided {
+            decision: InboxDecision::Accepted
+        }
+    );
+
+    // 5. Drop & reopen SQLite from disk: confirm cardinality = 1 (zero duplicate handoff) and
+    //    the prepared receipt carries target_generation = 3.
+    drop(inbox);
+    let mut reopened = open_recipient(&path, directory.clone(), clock.clone()).await;
+    let replacement = new_connection(clock.clone());
+    assert_eq!(
+        reopened
+            .waiting_for_session(&session_a)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "g3 upgrade for the same recipient must not duplicate application handoff"
+    );
+    let g3_frame = reopened
+        .prepare_receipts(&replacement)
+        .await
+        .unwrap()
+        .unwrap();
+    let (g3_corr, g3_receipts) = decode_receipts(&g3_frame);
+    assert_eq!(g3_receipts.len(), 1);
+    assert_eq!(
+        g3_receipts[0].target_generation.map(|g| g.get()),
+        Some(3),
+        "reopened inbox must emit fresh g3 receipt after stale g1 ack"
+    );
+    assert_eq!(
+        reopened
+            .settle_receipts(
+                g3_frame,
+                Some(&replacement),
+                answer_receipts(&clock, g3_corr, vec![ReceiptResult::Recorded]),
+            )
+            .await
+            .unwrap(),
+        ReceiptFrameOutcome::Confirmed {
+            results: vec![ReceiptResult::Recorded]
+        }
+    );
+    assert!(
+        reopened
+            .prepare_receipts(&replacement)
+            .await
+            .unwrap()
+            .is_none(),
+        "settling the matching g3 receipt completes custody"
+    );
+
+    // 6. Higher-generation offer with a changed local target (session_a -> session_b at g4)
+    //    re-evaluates eligibility for session_b and transfers handoff ownership to session_b.
+    clock.advance(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        reopened
+            .receive_offer(
+                direct_offer_for_generation(SECOND_MESSAGE, session_a.clone(), "moved target", 1),
+                clock.utc_now(),
+            )
+            .await
+            .unwrap(),
+        InboxOfferResult::Recorded {
+            decision: InboxDecision::Accepted
+        }
+    );
+    assert_eq!(
+        reopened
+            .waiting_for_session(&session_a)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let g1_second_frame = reopened
+        .prepare_receipts(&replacement)
+        .await
+        .unwrap()
+        .unwrap();
+    let (g1_second_corr, _) = decode_receipts(&g1_second_frame);
+    assert_eq!(
+        reopened
+            .settle_receipts(
+                g1_second_frame,
+                Some(&replacement),
+                answer_receipts(&clock, g1_second_corr, vec![ReceiptResult::Recorded]),
+            )
+            .await
+            .unwrap(),
+        ReceiptFrameOutcome::Confirmed {
+            results: vec![ReceiptResult::Recorded]
+        }
+    );
+
+    clock.advance(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        reopened
+            .receive_offer(
+                direct_offer_for_generation(SECOND_MESSAGE, session_b.clone(), "moved target", 4),
+                clock.utc_now(),
+            )
+            .await
+            .unwrap(),
+        InboxOfferResult::Recorded {
+            decision: InboxDecision::Accepted
+        }
+    );
+    assert_eq!(
+        reopened
+            .waiting_for_session(&session_a)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "changed local target at g4 removes handoff ownership from session_a"
+    );
+    let b_waiting = reopened.waiting_for_session(&session_b).await.unwrap();
+    assert_eq!(
+        b_waiting.len(),
+        1,
+        "changed local target at g4 grants handoff ownership to session_b"
+    );
+    assert_eq!(b_waiting[0].message_id.as_str(), SECOND_MESSAGE);
+    let g4_frame = reopened
+        .prepare_receipts(&replacement)
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, g4_receipts) = decode_receipts(&g4_frame);
+    assert_eq!(g4_receipts.len(), 1);
+    assert_eq!(g4_receipts[0].message_id.as_str(), SECOND_MESSAGE);
+    assert_eq!(g4_receipts[0].target_generation.map(|g| g.get()), Some(4));
+}

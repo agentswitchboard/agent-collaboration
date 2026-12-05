@@ -17,6 +17,10 @@ use collaboration_central_conformance::{
         fencing_and_aba::run_fencing_and_aba_races,
         live_delivery_b::run_live_delivery_on_already_connected_b,
         parent_approval_move::run_parent_approval_three_route_move,
+        starting_schedule_and_backlog::{
+            run_large_backlog_reattach_on_already_connected_b,
+            run_starting_schedule_recovery_fencing,
+        },
     },
     session_link_scenarios::{SESSION_WORKSPACE, session_workspace_allowance_batch},
     signin_fixtures::{
@@ -249,6 +253,12 @@ impl PortableSessionFixture for TokioPortableFixture {
         Ok(owner.runtime().statement_host().read(statement).await?)
     }
 
+    async fn read_workspace(&self, statement: Statement) -> Result<ReadOutcome> {
+        let owner = self.link.host.central(&self.link.organization_id).await?;
+        let ws = self.workspace_id()?;
+        Ok(owner.runtime().inspect_workspace(&ws, statement).await?)
+    }
+
     async fn reopen_store(&mut self) -> Result<()> {
         self.holds.borrow_mut().clear();
         self.link.restart_host().await
@@ -311,6 +321,22 @@ async fn tokio_portable_session_live_delivery_on_already_connected_b() -> Result
 async fn tokio_portable_session_parent_approval_three_route_move() -> Result<()> {
     let mut fixture = TokioPortableFixture::start().await?;
     let outcome = run_parent_approval_three_route_move(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn tokio_portable_session_starting_schedule_recovery_fencing() -> Result<()> {
+    let mut fixture = TokioPortableFixture::start().await?;
+    let outcome = run_starting_schedule_recovery_fencing(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn tokio_portable_session_large_backlog_on_already_connected_b() -> Result<()> {
+    let mut fixture = TokioPortableFixture::start().await?;
+    let outcome = run_large_backlog_reattach_on_already_connected_b(&mut fixture).await;
     fixture.close().await?;
     outcome
 }

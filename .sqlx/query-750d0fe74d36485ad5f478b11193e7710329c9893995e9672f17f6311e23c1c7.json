@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE inbox_messages\n                             SET message_json = ?, delivery_state_json = ?, created_at = ?, updated_at = ?, expires_at = ?\n                             WHERE message_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "750d0fe74d36485ad5f478b11193e7710329c9893995e9672f17f6311e23c1c7"
+}

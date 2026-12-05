@@ -129,6 +129,8 @@ ALTER TABLE automation_schedule_runs
     ADD COLUMN target_central_session_id TEXT;
 ALTER TABLE automation_schedule_runs ADD COLUMN dispatched_machine_id TEXT;
 ALTER TABLE automation_schedule_runs ADD COLUMN dispatched_agent_session_id TEXT;
+ALTER TABLE automation_schedule_runs ADD COLUMN dispatched_enrollment_id TEXT;
+ALTER TABLE automation_schedule_runs ADD COLUMN dispatched_attachment_generation INTEGER;
 CREATE INDEX s4b_runs_by_central_session
     ON automation_schedule_runs (target_central_session_id, run_id)
     WHERE target_central_session_id IS NOT NULL;

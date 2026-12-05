@@ -154,10 +154,27 @@ impl CentralObject {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         );
+        let backlogs = std::mem::take(
+            &mut *self
+                .mail_backlogs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
         for machine in retired {
             for socket in self.state.get_websockets_with_tag(machine.as_str()) {
                 if let Err(error) = self.resume_deferred_mail(runtime, &socket, true).await {
                     worker::console_warn!("central delivery refill failed: {error}");
+                    let _ = self.close_machine_link(&socket, 1011, Some("central unavailable"));
+                }
+            }
+        }
+        for machine in backlogs {
+            for socket in self.state.get_websockets_with_tag(machine.as_str()) {
+                if !socket_open(&socket) {
+                    continue;
+                }
+                if let Err(error) = self.send_welcome_mail(runtime, &socket, false).await {
+                    worker::console_warn!("central backlog refill failed: {error}");
                     let _ = self.close_machine_link(&socket, 1011, Some("central unavailable"));
                 }
             }

@@ -9,7 +9,7 @@ use crate::{
         report_approval_failure,
     },
     approval_transaction::commit_approval_with_publication,
-    organization_dispatch::{ApplyingIds, ApplyingSecrets, FillSessionSecret},
+    session_applying_adapters::{ApplyingIds, ApplyingSecrets, FillSessionSecret},
 };
 use central_engine_model::{Context, EngineTime};
 use central_link_protocol::{
@@ -19,7 +19,7 @@ use central_link_protocol::{
 use central_storage::{GuardedStatement, StoreFailure};
 use collaboration_central_core::{
     CentralCallWork, OwnerReattachAuthority, TargetCheckedCentralCall, ValidatedMachineConnection,
-    read_queued_session_mail_ready, recheck_lent_link_authority,
+    recheck_lent_link_authority,
 };
 use fleet_actor_identity::{
     OwnerReattachAuthority as ActorOwnerReattachAuthority, SessionCallOutcome, SessionService,
@@ -29,7 +29,6 @@ use fleet_approvals::{
     ActorApprovalSessionFacts, ApprovalApplyFailure, ApprovalCommitScope, ApprovalNoticeRecovery,
     ApprovalStoreTransaction, PendingApprovalEffects,
 };
-use fleet_contracts::MailDeliveryReady;
 use fleet_identity_protocol::{
     AuthorizeSessionReattachment, AuthorizeSessionReattachmentRefusal,
     AuthorizeSessionReattachmentReply, OrganizationId, ReattachSession, ReattachSessionReply,
@@ -49,7 +48,7 @@ enum PendingReattach {
     Answer {
         reply: Box<CentralCallReply>,
         effects: PendingApprovalEffects,
-        mail_ready: Vec<MailDeliveryReady>,
+        mail_backlog_ready: Option<workspace_ids::MachineId>,
     },
 }
 
@@ -185,7 +184,7 @@ where
                     PendingReattach::Answer {
                         reply,
                         effects,
-                        mail_ready,
+                        mail_backlog_ready,
                     },
                 publication_failure,
             },
@@ -200,7 +199,7 @@ where
                 },
                 committed_delivery: delivery.after_reply(offers, None),
                 completion: None,
-                mail_ready,
+                mail_backlog_ready,
             })
         }
         Err(failure) => report_approval_failure(ApprovalDispatchFailure::Transaction(failure)),
@@ -257,11 +256,11 @@ where
         let checked = ReattachSessionRpc::check_reply(correlation, applied.reply)
             .map_err(|_| corrupt("actor_machine_sessions.reattach_reply"))?;
         let wire_reply = ReattachSessionRpc::into_wire(checked);
-        let mut mail_ready = Vec::new();
         let applying_clock = ApprovalApplyingClock(
             crate::approval_applying_time::observe_applying_time(loan, sampled).await?,
         );
         let mut row_ids = ApprovalApplyingIds(ids.as_ref());
+        let reattached = matches!(wire_reply, ReattachSessionReply::Reattached { .. });
         let effects = {
             let mut store = ApprovalStore::new(
                 &scope,
@@ -270,7 +269,7 @@ where
                 &applying_clock,
                 &mut row_ids,
             );
-            if matches!(wire_reply, ReattachSessionReply::Reattached { .. }) {
+            if reattached {
                 let mut cursor = None;
                 loop {
                     match store
@@ -287,22 +286,14 @@ where
             }
             store.finish_effects()
         };
-        if let ReattachSessionReply::Reattached {
-            ref central_session_id,
-            ..
-        } = wire_reply
-        {
-            mail_ready =
-                read_queued_session_mail_ready(loan, machine.machine_id(), central_session_id, now)
-                    .await?;
-        }
+        let mail_backlog_ready = reattached.then(|| machine.machine_id().clone());
         Ok(PendingReattach::Answer {
             reply: Box::new(ReattachSessionRpc::reply(Envelope {
                 target: organization,
                 body: wire_reply,
             })),
             effects,
-            mail_ready,
+            mail_backlog_ready,
         })
     })
 }

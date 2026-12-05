@@ -171,7 +171,7 @@ pub async fn run_fencing_and_aba_races(fixture: &mut impl PortableSessionFixture
         thread_post_count(&mut sock_b, &ws, &sender, thread_id.clone(), 0xd22a).await?;
     assert_eq!(posts_after, posts_before);
 
-    // --- 2. Competing CAS against generation 2: two authorized moves, exactly one wins ---
+    // --- 2. Competing concurrent CAS against generation 2: two ready carriers overlap in flight ---
     let (winner_auth, _) = authorize_reattach(
         fixture,
         &mut owner_sock,
@@ -192,9 +192,36 @@ pub async fn run_fencing_and_aba_races(fixture: &mut impl PortableSessionFixture
         0xd234,
     )
     .await?;
-    // Move B(g2) -> A(g3) back onto the EXACT same (machine_a, enrollment_a, "aba-session")!
-    let (win_reply, captured_g3) =
-        reattach_raw_capturing(&mut sock_a, &org, winner_auth, "aba-session", 0xd238).await?;
+    // Hold BeforeSessionTransaction so the first arriving valid g2 claim on sock_b
+    // pauses in flight right before acquiring the central turn while sock_a's competing
+    // valid g2 claim executes concurrently on the second ready carrier!
+    fixture.hold_central("beforeSessionTransaction").await?;
+    let (loser_reply, win_reply, captured_g3) = {
+        let held_loser = reattach_raw(&mut sock_b, &org, loser_auth.clone(), "aba-b-alt", 0xd23a);
+        tokio::pin!(held_loser);
+        let (win_reply, captured_g3) = tokio::select! {
+            early = &mut held_loser => {
+                return Err(format!("competing g2 claim finished before barrier: {early:?}").into());
+            }
+            reached = fixture.until_held_central("beforeSessionTransaction") => {
+                reached?;
+                // Move B(g2) -> A(g3) back onto the EXACT same (machine_a, enrollment_a, "aba-session")
+                // while sock_b's competing g2 claim is genuinely in flight on Central!
+                let winner = reattach_raw_capturing(
+                    &mut sock_a,
+                    &org,
+                    winner_auth.clone(),
+                    "aba-session",
+                    0xd238,
+                )
+                .await?;
+                fixture.release_central("beforeSessionTransaction").await?;
+                winner
+            }
+        };
+        let loser_reply = held_loser.await?;
+        (loser_reply, win_reply, captured_g3)
+    };
     let ReattachSessionReply::Reattached {
         central_session_id,
         address,
@@ -210,13 +237,38 @@ pub async fn run_fencing_and_aba_races(fixture: &mut impl PortableSessionFixture
     assert_eq!(enrollment_id, session_a_g1.enrollment_id);
     assert_eq!(gen_g3, AttachmentGeneration::try_from(3_u64)?);
 
-    // The competing authorization against g2 loses cleanly with StaleAttachmentGeneration.
+    // The concurrently overlapping competing claim against g2 loses cleanly with StaleAttachmentGeneration.
     assert_eq!(
-        reattach_raw(&mut sock_b, &org, loser_auth, "aba-b-alt", 0xd23a).await?,
+        loser_reply,
         ReattachSessionReply::Refused {
             reason: ReattachSessionRefusal::StaleAttachmentGeneration {},
         }
     );
+    // Verify exact grant consumption state: ONLY winner_auth is consumed; loser_auth stays pending/unconsumed.
+    let auth_states = fixture
+        .read(Statement {
+            sql: "SELECT authorization_id, state, consumed_at IS NOT NULL FROM actor_session_reattachment_authorizations WHERE authorization_id IN (?, ?) ORDER BY authorization_id",
+            args: vec![text(winner_auth.as_str()), text(loser_auth.as_str())],
+        })
+        .await?
+        .rows;
+    let mut expected_auth_states = vec![
+        vec![
+            text(winner_auth.as_str()),
+            text("consumed"),
+            SqlValue::Integer(1_i64.try_into()?),
+        ],
+        vec![
+            text(loser_auth.as_str()),
+            text("issued"),
+            SqlValue::Integer(0_i64.try_into()?),
+        ],
+    ];
+    expected_auth_states.sort_by(|left, right| match (left.first(), right.first()) {
+        (Some(SqlValue::Text(a)), Some(SqlValue::Text(b))) => a.cmp(b),
+        _ => std::cmp::Ordering::Equal,
+    });
+    assert_eq!(auth_states, expected_auth_states);
 
     // --- 3. A(g1) -> B(g2) -> A(g3) ABA fencing on the EXACT same A socket & enrollment ---
     // Already-connected A receives a fresh g3 offer for the SAME aba_mail_id!

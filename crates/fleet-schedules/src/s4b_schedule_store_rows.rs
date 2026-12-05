@@ -79,10 +79,17 @@ pub(crate) struct StoredScheduleEntry {
     pub(crate) target_central_session_id: Option<CentralSessionId>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DispatchedRunAttachment {
+    pub(crate) target: SessionRef,
+    pub(crate) enrollment_id: Option<String>,
+    pub(crate) attachment_generation: Option<i64>,
+}
+
 pub(crate) struct StoredRunEntry {
     pub(crate) record: ScheduleRunRecord,
     pub(crate) target_central_session_id: Option<CentralSessionId>,
-    pub(crate) dispatched_target: Option<SessionRef>,
+    pub(crate) dispatched_attachment: Option<DispatchedRunAttachment>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -193,6 +200,8 @@ pub(crate) struct StoredRun {
     target_central_session_id: Option<String>,
     dispatched_machine_id: Option<String>,
     dispatched_agent_session_id: Option<String>,
+    dispatched_enrollment_id: Option<String>,
+    dispatched_attachment_generation: Option<i64>,
     owner_machine: Option<String>,
     owner_session: Option<String>,
     effective_timeout_seconds: i64,
@@ -220,11 +229,28 @@ impl StoredRun {
                     .map_err(|_| corrupt("automation_schedule_runs.target_central_session_id"))
             })
             .transpose()?;
-        let dispatched_target = match (self.dispatched_machine_id, self.dispatched_agent_session_id)
-        {
-            (Some(machine), Some(session)) => Some(target(machine, session)?),
-            (None, None) => None,
-            (Some(_), None) | (None, Some(_)) => {
+        let dispatched_attachment = match (
+            self.dispatched_machine_id,
+            self.dispatched_agent_session_id,
+            self.dispatched_enrollment_id,
+            self.dispatched_attachment_generation,
+        ) {
+            (Some(machine), Some(session), Some(enrollment_id), Some(generation))
+                if !enrollment_id.is_empty() && generation >= 1 =>
+            {
+                Some(DispatchedRunAttachment {
+                    target: target(machine, session)?,
+                    enrollment_id: Some(enrollment_id),
+                    attachment_generation: Some(generation),
+                })
+            }
+            (Some(machine), Some(session), None, None) => Some(DispatchedRunAttachment {
+                target: target(machine, session)?,
+                enrollment_id: None,
+                attachment_generation: None,
+            }),
+            (None, None, None, None) => None,
+            _ => {
                 return Err(corrupt("automation_schedule_runs.dispatched_target"));
             }
         };
@@ -257,7 +283,7 @@ impl StoredRun {
         Ok(StoredRunEntry {
             record: run,
             target_central_session_id,
-            dispatched_target,
+            dispatched_attachment,
         })
     }
 }

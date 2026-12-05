@@ -299,34 +299,3 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         Ok(answer)
     }
 }
-
-/// Reads all queued mail/notice/wake messages addressed to `session_id` whose delivery window
-/// is still open at `now`, packaged as post-commit push signals for `machine_id`.
-pub async fn read_queued_session_mail_ready<T: fleet_lent_transaction::CentralTransaction>(
-    tx: &mut T,
-    machine_id: &workspace_ids::MachineId,
-    session_id: &workspace_ids::CentralSessionId,
-    now: central_engine_model::EngineTime,
-) -> Result<Vec<fleet_contracts::MailDeliveryReady>, StoreFailure>
-where
-    <T::Database as sqlx_core::database::Database>::Arguments:
-        sqlx_core::arguments::IntoArguments<T::Database>,
-    String: sqlx_core::types::Type<T::Database>
-        + for<'value> sqlx_core::encode::Encode<'value, T::Database>
-        + for<'row> sqlx_core::decode::Decode<'row, T::Database>,
-    Option<String>: sqlx_core::types::Type<T::Database>
-        + for<'row> sqlx_core::decode::Decode<'row, T::Database>,
-    for<'row> &'row str:
-        sqlx_core::column::ColumnIndex<<T::Database as sqlx_core::database::Database>::Row>,
-{
-    let ids = fleet_mail::read_queued_session_message_ids(tx, session_id, now)
-        .await
-        .map_err(StoreFailure::from)?;
-    Ok(ids
-        .into_iter()
-        .map(|message_id| fleet_contracts::MailDeliveryReady {
-            machine_id: machine_id.clone(),
-            message_id,
-        })
-        .collect())
-}
