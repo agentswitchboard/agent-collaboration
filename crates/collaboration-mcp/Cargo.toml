@@ -59,7 +59,7 @@ runtime-primitives.workspace = true
 uuid.workspace = true
 agent-collaboration = { path = "../agent-collaboration", version = "0.1.30" }
 codex-acp-adapter = { path = "../codex-acp-adapter", version = "0.1.30" }
-codex-router-host = { path = "../codex-router-host", version = "0.1.31", features = ["runtime-test-support"] }
+codex-router-host = { path = "../codex-router-host", version = "0.1.31", features = ["runtime-test-support", "test-support"] }
 codex-native-integration.workspace = true
 futures-util.workspace = true
 jsonschema.workspace = true
