@@ -671,6 +671,11 @@ mod parent_approval_calls;
 #[path = "person_approval_races.rs"]
 mod person_approval_races;
 
+#[path = "approval_governance_model.rs"]
+mod approval_governance_model;
+#[path = "approval_governance_oracle.rs"]
+mod approval_governance_oracle;
+
 #[path = "approval_capability_calls.rs"]
 mod approval_capability_calls;
 

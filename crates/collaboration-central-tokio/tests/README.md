@@ -199,6 +199,17 @@ copy; R47 compares Central and the Workspace as separate owners, because its
 atomic boundary is the Workspace batch. A retry reaches the control's final
 image and a replay writes nothing but its connection's admission row.
 
+`workspace_link::approval_calls::approval_governance_oracle` is the V12
+independent Hegel state-and-effects oracle for R45–R47. Generated histories
+mix machine raises on the machine link, Workspace Bot raises with and
+without an internal session, collaboration propose/accept/revoke, and the
+owner's RecordOwnerDecision over the Person link with no fault, a Workspace
+tag-write abort or a lost first reply, plus replays of the last admitted
+write. `approval_governance_model` keeps the expected `approval_requests`
+provenance, collaboration pair states and decision effect; independent SQL
+projections must equal it after every step, and every replay, aborted or
+repeated record leaves the owners' read-only images unchanged.
+
 `codex-router central serve --config FILE` starts the same link and a private
 `signin.sock`. In the JSONC file, `listen` is the TCP address and port the
 carrier should reach. Configure a private interface or loopback address for

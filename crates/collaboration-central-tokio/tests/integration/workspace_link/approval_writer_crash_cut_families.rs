@@ -398,7 +398,9 @@ impl WriterFamily {
     }
 }
 
-async fn publish_owner_floors(signin_socket: &Path) -> Result<()> {
+/// Publishes the organization and owner floors on the private sign-in socket,
+/// so the owner's Person link is admitted.
+pub(super) async fn publish_owner_floors(signin_socket: &Path) -> Result<()> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .unix_socket(signin_socket.to_owned())
