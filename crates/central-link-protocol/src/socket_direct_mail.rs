@@ -77,6 +77,11 @@ impl SocketDirectMailOffers {
             if *existing_generation == generation {
                 return Err(NotOffered::AlreadyOffered);
             }
+            if let (Some(existing), Some(incoming)) = (existing_generation, generation)
+                && incoming <= *existing
+            {
+                return Err(NotOffered::AlreadyOffered);
+            }
             self.claimed.insert(message.clone(), (cutoff, generation));
             return Ok(());
         }
@@ -88,6 +93,28 @@ impl SocketDirectMailOffers {
         Ok(())
     }
 
+    /// Release a socket claim only when the receipt's observed generation matches
+    /// the currently claimed generation (including `None == None` for legacy
+    /// non-session-targeted offers). A stale older-generation receipt cannot
+    /// release a newer-generation claim for the same message ID.
+    pub fn release_for_generation(
+        &mut self,
+        message: &MessageId,
+        generation: Option<AttachmentGeneration>,
+    ) -> bool {
+        if self
+            .claimed
+            .get(message)
+            .is_some_and(|(_, claimed_generation)| *claimed_generation == generation)
+        {
+            self.claimed.remove(message);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Unconditional owner-side release after Central verified durable retirement.
     pub fn release(&mut self, message: &MessageId) {
         self.claimed.remove(message);
     }

@@ -416,13 +416,13 @@ test("Workerd list_sessions enforces 30d window, ties, concurrent registers, cur
   }
   assert.ok(
     afterReplace.sessions.some((row) => row.address.machineId === machineId),
-    "the replaced machine must still list its ended sessions",
+    "the replaced machine must still list its detached sessions",
   );
   for (const row of afterReplace.sessions) {
     assert.deepEqual(
       row.state,
       row.address.machineId === machineId
-        ? { state: "ended", cause: { kind: "machineRevoked" }, at: "2026-11-22T10:00:01.000Z" }
+        ? { state: "detached", at: "2026-11-22T10:00:01.000Z" }
         : { state: "active" },
     );
   }

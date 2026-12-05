@@ -241,6 +241,7 @@ async fn schedules_and_runs_page_under_the_byte_budget_without_skipping() {
                 service
                     .report_run_outcome(
                         &target.machine_id,
+                        None,
                         &run,
                         start.attempt,
                         outcome,
@@ -365,6 +366,7 @@ async fn inclusive_end_fires_then_retention_releases_the_thread_only_after_60_da
             service
                 .report_run_outcome(
                     &target.machine_id,
+                    None,
                     &start.run_id,
                     start.attempt,
                     outcome,
@@ -494,6 +496,7 @@ async fn a_submillisecond_acceptance_arms_an_executable_timeout() {
         service
             .report_run_outcome(
                 &target.machine_id,
+                None,
                 &start.run_id,
                 start.attempt,
                 RunOutcome::Accepted { accepted_at },

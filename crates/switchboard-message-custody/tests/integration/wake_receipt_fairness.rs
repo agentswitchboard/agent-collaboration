@@ -119,7 +119,7 @@ async fn a_confirmed_wake_has_room_and_an_unconfirmed_wake_waits_for_delivered()
     ] {
         assert_eq!(
             store
-                .compare_and_set_wake_handoff(id, WakeHandoff::Waiting, handoff, at)
+                .compare_and_set_wake_handoff(id, &target, WakeHandoff::Waiting, handoff, at)
                 .await
                 .unwrap(),
             HandoffCommit::Committed

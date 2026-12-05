@@ -44,6 +44,7 @@ use crate::{
 
 pub mod authority_and_reopen;
 pub mod fencing_and_aba;
+pub mod large_backlog_move;
 pub mod live_delivery_b;
 pub mod parent_approval_move;
 pub mod starting_schedule_and_backlog;

@@ -406,10 +406,7 @@ test("system offer and expiry inputs preserve every stored shape from main", asy
   assert.notEqual(offerReferenceQuery, frozenOfferQuery);
   const object = "mail2-system-shapes";
   const oldQuery = offerReferenceQuery;
-  const version = readFileSync(
-    new URL("0007_direct_message_receipts.sql", migrationDirectory),
-    "utf8",
-  );
+  const schema = currentCentralSchema();
   const page = readFileSync(
     new URL("crates/fleet-mail/src/queries/read_windowed_page.sql", repositoryDirectory),
     "utf8",
@@ -421,6 +418,12 @@ test("system offer and expiry inputs preserve every stored shape from main", asy
     ),
     "utf8",
   );
+  // Migration 0018 extends system message expiry selection to include 'wake'.
+  const expiryReferenceQuery = previousExpiry.replace(
+    "IN ('notice','deliveryOutcome')",
+    "IN ('notice','deliveryOutcome','wake')",
+  );
+  assert.notEqual(expiryReferenceQuery, previousExpiry);
   const currentExpiry = readFileSync(
     new URL("crates/fleet-mail/src/queries/read_due_system_expiries.sql", repositoryDirectory),
     "utf8",
@@ -428,7 +431,6 @@ test("system offer and expiry inputs preserve every stored shape from main", asy
   const machine = "01890f2e-7b4c-7cc0-98c4-000000009002";
   const now = "1970-01-01T00:06:00.000Z";
   const created = "1970-01-01T00:00:00.000Z";
-  const seed = seedHistory(1, 0, 0);
   const sqlText = (value: string | null): string => (value === null ? "NULL" : "'" + value + "'");
   const rows: string[] = [];
   // All predicate equivalence classes, with both present and NULL SQLite PKs.
@@ -447,28 +449,17 @@ test("system offer and expiry inputs preserve every stored shape from main", asy
       }
     }
   }
-  await prepareDueViewStore(object, [
-    ...oldSchema,
-    dueSchema,
-    version,
-    ...seed,
-    "DELETE FROM mail_messages",
-    rows.join("\n"),
-  ]);
+  const seedMachine =
+    "INSERT INTO login_machines (machine_id,label,state,created_at,updated_at) VALUES (" +
+    [machine, "fixture", "enrolled", created, created].map(sqlText).join(",") +
+    ");";
+  await prepareDueViewStore(object, [...schema, seedMachine, rows.join("\n")]);
   const native = new DatabaseSync(":memory:");
   try {
-    for (const statement of [
-      ...oldSchema,
-      dueSchema,
-      version,
-      ...seed,
-      "DELETE FROM mail_messages",
-      ...rows,
-    ])
-      native.exec(statement);
+    for (const statement of [...schema, seedMachine, ...rows]) native.exec(statement);
     const substitute = (sql: string, binds: readonly string[]): string =>
       sql.replace(/\?(\d+)/g, (_, index: string) => binds[Number(index) - 1] ?? "NULL");
-    const offerBinds = [sqlText(machine), sqlText(now), "NULL", "NULL", "250"];
+    const offerBinds = [sqlText(machine), sqlText(now), "NULL", "NULL", "250", "NULL"];
     const identities = (items: DueViewQueryResult["rows"], label: string): unknown[] =>
       items.map((row) => row[label]);
     const original = substitute(oldQuery, offerBinds);
@@ -484,7 +475,7 @@ test("system offer and expiry inputs preserve every stored shape from main", asy
     );
     assert.deepEqual(native.prepare(current).all(), native.prepare(original).all());
     for (const horizon of ["0", "359999", "360000", "480000", "600000"]) {
-      const oldSql = substitute(previousExpiry, [horizon, "250"]);
+      const oldSql = substitute(expiryReferenceQuery, [horizon, "250"]);
       const newSql = substitute(currentExpiry, [horizon, "250"]);
       const values = (result: readonly Record<string, unknown>[]): unknown[][] =>
         result.map(Object.values);

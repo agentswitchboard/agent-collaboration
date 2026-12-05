@@ -72,6 +72,7 @@ pub enum RunReportResult {
 pub(crate) async fn report_run_outcome<T: CentralTransaction>(
     repository: &mut ScheduleRepository<'_, T>,
     machine: &MachineId,
+    enrollment: Option<&str>,
     run_id: &ScheduleRunId,
     attempt: StartAttempt,
     outcome: RunOutcome,
@@ -98,6 +99,13 @@ where
     if authorized_machine != machine {
         return Ok(RunReportResult::WrongMachine);
     }
+    if let (Some(saved), Some(caller_enrollment)) =
+        (entry.dispatched_attachment.as_ref(), enrollment)
+        && let Some(saved_enrollment) = saved.enrollment_id.as_deref()
+        && saved_enrollment != caller_enrollment
+    {
+        return Ok(RunReportResult::WrongMachine);
+    }
     let key = outcome.key(attempt);
     if let Some(saved) = repository.recorded_report(run_id, &key).await? {
         let saved: RunOutcome = decode_json(&saved, "run report")?;
@@ -109,6 +117,27 @@ where
     }
     if run.retry_count != attempt {
         return Ok(RunReportResult::StaleAttempt);
+    }
+    // While an attempt is still `Starting`, a retired/moved/ABA old attachment
+    // MUST NOT promote it into `Running` (or reject it into `Retrying`); it must
+    // remain `Starting` and settle to `StartUnconfirmed` at the takeup deadline.
+    // Once Central already recorded `Running`, the original holder's settlement
+    // (`TurnFinished` / `TurnFailed`) remains authorized above.
+    if matches!(run.state, crate::ScheduleRunState::Starting { .. })
+        && let Some(central_session_id) = entry.target_central_session_id.as_ref()
+    {
+        let Some(saved) = entry.dispatched_attachment.as_ref() else {
+            return Ok(RunReportResult::StaleAttempt);
+        };
+        let Some(live) = repository
+            .resolve_live_session_attachment(central_session_id)
+            .await?
+        else {
+            return Ok(RunReportResult::StaleAttempt);
+        };
+        if &live != saved {
+            return Ok(RunReportResult::StaleAttempt);
+        }
     }
     let Some((next, _)) = checked(ScheduleRunMachine::transition(
         &run,

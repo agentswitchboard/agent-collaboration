@@ -359,9 +359,29 @@ where
         .await
     }
 
+    pub async fn schedule_start_is_owed(
+        &mut self,
+        id: &crate::ScheduleRunId,
+        attempt: crate::StartAttempt,
+        machine: &workspace_ids::MachineId,
+        enrollment: &str,
+        session_id: &workspace_ids::SessionId,
+    ) -> Result<bool, StoreFailure> {
+        crate::s4b_schedule_execution::schedule_start_is_owed(
+            &mut self.repository,
+            id,
+            attempt,
+            machine,
+            enrollment,
+            session_id,
+        )
+        .await
+    }
+
     pub async fn report_run_outcome(
         &mut self,
         machine: &workspace_ids::MachineId,
+        enrollment: Option<&str>,
         run_id: &crate::ScheduleRunId,
         attempt: crate::StartAttempt,
         outcome: crate::s4b_run_reports::RunOutcome,
@@ -370,6 +390,7 @@ where
         crate::s4b_run_reports::report_run_outcome(
             &mut self.repository,
             machine,
+            enrollment,
             run_id,
             attempt,
             outcome,

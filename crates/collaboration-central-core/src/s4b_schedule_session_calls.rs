@@ -58,6 +58,7 @@ where
 pub async fn apply_schedule_run_report<T: CentralTransaction>(
     transaction: &mut T,
     machine: &MachineId,
+    enrollment: &fleet_identity_protocol::EnrollmentId,
     report: ReportScheduleRunOutcome,
     now: EngineTime,
     ids: &dyn IdSource,
@@ -106,7 +107,14 @@ where
     let mut ids = EngineIds(ids);
     let mut context = Context { now, ids: &mut ids };
     let result = match ScheduleService::new(transaction)
-        .report_run_outcome(machine, &run_id, attempt, outcome, &mut context)
+        .report_run_outcome(
+            machine,
+            Some(enrollment.as_str()),
+            &run_id,
+            attempt,
+            outcome,
+            &mut context,
+        )
         .await?
     {
         RunReportResult::Recorded => ScheduleRunReportResult::Recorded {},

@@ -10,6 +10,7 @@ LEFT JOIN actor_machine_sessions AS ts ON ts.central_session_id = mail_messages.
 LEFT JOIN login_machine_approvals AS te ON te.approval_id = ts.current_enrollment_id
 WHERE ((mail_messages.target_central_session_id IS NOT NULL AND ts.session_state = 'active' AND te.state = 'enrolled' AND te.ended_at IS NULL AND ts.current_machine_id = ?1)
     OR (mail_messages.target_central_session_id IS NULL AND mail_messages.target_machine_id = ?1))
+  AND (?6 IS NULL OR mail_messages.target_central_session_id = ?6)
   AND mail_messages.state='queued' AND mail_messages.message_kind IN ('direct','notice','deliveryOutcome','wake')
   AND mail_messages.delivery_window_ends_at>?2 AND (mail_messages.message_kind!='direct' OR (EXISTS (SELECT 1 FROM direct_message_due_candidates AS candidate WHERE candidate.message_id=mail_messages.message_id) AND mail_messages.delivery_window_ends_at>mail_messages.created_at))
   AND (?3 IS NULL OR (mail_messages.created_at,mail_messages.message_id)>(?3,?4))

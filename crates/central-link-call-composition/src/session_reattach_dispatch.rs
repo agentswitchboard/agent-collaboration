@@ -18,8 +18,8 @@ use central_link_protocol::{
 };
 use central_storage::{GuardedStatement, StoreFailure};
 use collaboration_central_core::{
-    CentralCallWork, OwnerReattachAuthority, TargetCheckedCentralCall, ValidatedMachineConnection,
-    recheck_lent_link_authority,
+    CentralCallWork, MovedSessionBacklog, OwnerReattachAuthority, TargetCheckedCentralCall,
+    ValidatedMachineConnection, recheck_lent_link_authority,
 };
 use fleet_actor_identity::{
     OwnerReattachAuthority as ActorOwnerReattachAuthority, SessionCallOutcome, SessionService,
@@ -48,7 +48,7 @@ enum PendingReattach {
     Answer {
         reply: Box<CentralCallReply>,
         effects: PendingApprovalEffects,
-        mail_backlog_ready: Option<workspace_ids::MachineId>,
+        mail_backlog_ready: Option<MovedSessionBacklog>,
     },
 }
 
@@ -286,7 +286,15 @@ where
             }
             store.finish_effects()
         };
-        let mail_backlog_ready = reattached.then(|| machine.machine_id().clone());
+        let mail_backlog_ready = match &wire_reply {
+            ReattachSessionReply::Reattached {
+                central_session_id, ..
+            } => Some(MovedSessionBacklog {
+                machine_id: machine.machine_id().clone(),
+                central_session_id: central_session_id.clone(),
+            }),
+            ReattachSessionReply::Refused { .. } => None,
+        };
         Ok(PendingReattach::Answer {
             reply: Box::new(ReattachSessionRpc::reply(Envelope {
                 target: organization,

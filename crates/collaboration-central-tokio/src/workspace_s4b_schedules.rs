@@ -12,7 +12,7 @@ use central_link_protocol::{
 use central_storage::StoreFailure;
 use collaboration_central_core::{
     FailedScheduleStart, RejectedS4bDue, S4bDueApplied, S4bDueWork, S4bScheduleTransactions,
-    TYPED_LINK_CALL_TIMEOUT,
+    ScheduleStartWriteCheck, TYPED_LINK_CALL_TIMEOUT,
 };
 use fleet_engine::{CheckedDueFailure, FailureRecord};
 use fleet_identity_protocol::OrganizationId;
@@ -116,6 +116,28 @@ impl S4bScheduleTransactions for NativeScheduleTransactions {
             {
                 ControlFlow::Continue(()) => Ok(()),
                 ControlFlow::Break(failure) => Err(failure),
+            }
+        })
+    }
+
+    fn schedule_start_is_owed(
+        &self,
+        check: ScheduleStartWriteCheck,
+    ) -> BoxFuture<'_, Result<bool, StoreFailure>> {
+        Box::pin(async move {
+            let _order = self.storage.lock_batch_order().await;
+            let outcome = self
+                .storage
+                .opened()
+                .await?
+                .run_transaction(async move |connection| {
+                    let owed = check.check(&mut NativeTransaction(connection)).await?;
+                    Ok::<_, StoreFailure>(ControlFlow::Continue(owed))
+                })
+                .await?;
+            match outcome {
+                ControlFlow::Continue(owed) => Ok(owed),
+                ControlFlow::Break(()) => Ok(false),
             }
         })
     }

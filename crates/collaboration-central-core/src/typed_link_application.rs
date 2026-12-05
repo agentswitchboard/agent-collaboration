@@ -12,12 +12,21 @@ pub struct AppliedApprovalDeadline {
 
 pub type LinkCallCompletion = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
+/// Post-commit signal identifying a moved Central session whose queued backlog
+/// should be paged onto `machine_id`'s already-connected socket without
+/// re-offering unrelated sessions on that machine.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct MovedSessionBacklog {
+    pub machine_id: workspace_ids::MachineId,
+    pub central_session_id: workspace_ids::CentralSessionId,
+}
+
 /// Shortcut to the post-commit carrier work and the separate run-registration continuation.
 pub struct CentralCallWork {
     pub result: CentralCallDispatch,
     pub committed_delivery: Option<LinkCallCompletion>,
     pub completion: Option<LinkCallCompletion>,
-    pub mail_backlog_ready: Option<workspace_ids::MachineId>,
+    pub mail_backlog_ready: Option<MovedSessionBacklog>,
 }
 
 impl From<TypedCallResult<CentralCallReply>> for CentralCallWork {

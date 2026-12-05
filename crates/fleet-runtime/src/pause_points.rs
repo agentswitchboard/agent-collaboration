@@ -45,6 +45,7 @@ pub enum PausePoint {
     BeforeParentApprovalTransaction,
     BeforeParentApprovalReply,
     BeforeApprovalNoticeWrite,
+    BeforeScheduleStartWrite,
     AfterApprovalNoticeAttempt,
     AfterApprovalNoticeRecovery,
     BeforeMacEndingOffer,

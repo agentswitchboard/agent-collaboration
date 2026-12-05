@@ -163,6 +163,14 @@ pub(super) async fn offer_mac_call(
             .await;
     }
     #[cfg(feature = "test-support")]
+    if queued.schedule_start().is_some() {
+        runtime
+            .runtime()
+            .pause_points()
+            .reached_central(fleet_runtime::PausePoint::BeforeScheduleStartWrite)
+            .await;
+    }
+    #[cfg(feature = "test-support")]
     let is_notice = queued.approval_notice().is_some();
     let deadline = queued.deadline();
     let prevented = queued.prewrite_cancellation();
@@ -198,6 +206,13 @@ pub(super) async fn offer_mac_call(
                             return Ok(Ok(None));
                         }
                     }
+                }
+                if let Some(start) = queued.schedule_start()
+                    && !runtime
+                        .schedule_start_is_owed_in_held_turn(&attachment, start)
+                        .await?
+                {
+                    return Ok(Ok(None));
                 }
                 if writes.stop.is_cancelled() || writes.replaced.is_cancelled() || prevented.is_cancelled() {
                     return Ok(Ok(None));

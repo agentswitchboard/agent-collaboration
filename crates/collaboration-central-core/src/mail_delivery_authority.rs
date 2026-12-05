@@ -116,8 +116,21 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         attachment: &MachineConnectionAttachment,
         cursor: Option<&WelcomeDeliveryCursor>,
     ) -> Result<WelcomeDeliveryPage, StoreFailure> {
+        self.windowed_welcome_page_for_session(attachment, cursor, None)
+            .await
+    }
+
+    /// Read the next page of queued messages for `attachment`, optionally scoped to
+    /// one moved `CentralSessionId` so unchanged sessions on the same machine are
+    /// not re-offered.
+    pub async fn windowed_welcome_page_for_session(
+        &self,
+        attachment: &MachineConnectionAttachment,
+        cursor: Option<&WelcomeDeliveryCursor>,
+        session_filter: Option<&workspace_ids::CentralSessionId>,
+    ) -> Result<WelcomeDeliveryPage, StoreFailure> {
         let _turn = self.execution.take_central_turn().await;
-        self.windowed_welcome_page_in_held_turn(attachment, cursor)
+        self.windowed_welcome_page_in_held_turn(attachment, cursor, session_filter)
             .await
     }
 
@@ -125,6 +138,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         attachment: &MachineConnectionAttachment,
         cursor: Option<&WelcomeDeliveryCursor>,
+        session_filter: Option<&workspace_ids::CentralSessionId>,
     ) -> Result<WelcomeDeliveryPage, StoreFailure> {
         if let Err(refusal) = self.restore_live_authority_held(attachment).await? {
             return Ok(WelcomeDeliveryPage::AuthorityLapsed(refusal.close));
@@ -139,6 +153,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     recipient: attachment.machine_id().clone(),
                     after: after.clone(),
                     now,
+                    session_filter: session_filter.cloned(),
                 })
                 .await
                 .map_err(StoreFailure::from)?;

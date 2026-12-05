@@ -83,11 +83,18 @@ test("Workerd registers an address once, rotates only an unused secret, and ends
   };
   const byAddress = endCommand({ kind: "address", agentSessionId: "agent-a" });
   assert.deepEqual((await command(object, byAddress, { now: fixtureTime + 2 })).reply, {
+    result: "noSuchSession",
+  });
+  const byId = endCommand({
+    kind: "centralId",
+    sessionId: first.centralSessionId,
+    attachmentGeneration: 1,
+  });
+  assert.deepEqual((await command(object, byId, { now: fixtureTime + 2 })).reply, {
     result: "settled",
     ...settled,
     address,
   });
-  const byId = endCommand({ kind: "centralId", sessionId: first.centralSessionId });
   assert.deepEqual((await command(object, byId, { now: fixtureTime + 9 })).reply, {
     result: "alreadySettled",
     ...settled,
@@ -331,7 +338,9 @@ for (const size of [20, 10_000]) {
     context.diagnostic(`live delegate admission = ${delegateReads}`);
     // A live delegate also reads its parent's and its own workspace allowance (R48).
     assert.ok(delegateReads <= 7, JSON.stringify(liveDelegate.reads));
-    assert.ok(addressFound <= 1 && addressMiss <= 1);
+    // Claimed-address lookup joins the unique claim index (1 row) to the owning
+    // session primary key (1 row) on a hit, and reads 0 rows on a miss (D111).
+    assert.ok(addressFound <= 2 && addressMiss <= 1);
     assert.ok(
       admission[0] <= 5 && admission[1] <= 3 && admission[2] <= 1,
       JSON.stringify({ live: live.reads, ended: ended.reads, missing: missing.reads }),

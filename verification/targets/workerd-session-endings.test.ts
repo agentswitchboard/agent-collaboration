@@ -1,6 +1,7 @@
-// Exercises how sessions end in a SQLite Durable Object: ended-since pages, an
-// idle-ended enrollment's settlement, and an ended enrollment's sessions stored
-// ended at once (R15). Each applying request reopens the object.
+// Exercises how sessions end or detach in a SQLite Durable Object: ended-since
+// pages, an idle-ended enrollment's detachment and retry, and an ended
+// enrollment's sessions stored detached at once (D111, R15). Each applying
+// request reopens the object.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { z } from "zod";
@@ -13,7 +14,6 @@ import {
   enrollmentId,
   fixtureTime,
   idleEndTime,
-  machineId,
   measuredRows,
   refusedStoreCommand,
   register,
@@ -24,6 +24,7 @@ import {
 } from "./workerd-session-cases.ts";
 import { WorkerdStorage, centralTestBundle } from "./workerd-storage.ts";
 
+const orgId = sessionId(700);
 let central: WorkerdStorage;
 
 before(async () => {
@@ -44,7 +45,11 @@ test("Workerd pages a machine's endings oldest first through a tied cursor", asy
   }
   for (const [index, session] of sessions.entries()) {
     const at = index < 2 ? 5 : 6;
-    const target = { kind: "centralId", sessionId: session.centralSessionId };
+    const target = {
+      kind: "centralId" as const,
+      sessionId: session.centralSessionId,
+      attachmentGeneration: 1,
+    };
     await command(object, endCommand(target), { now: fixtureTime + at });
   }
   const ending = (session: Registered, agentSessionId: string, at: number): JsonValue => ({
@@ -73,7 +78,7 @@ test("Workerd pages a machine's endings oldest first through a tied cursor", asy
   );
 });
 
-test("Workerd settles a session of an idle-ended enrollment at the stored time and can retry", async () => {
+test("Workerd detaches a session of an idle-ended enrollment at the stored time and can retry", async () => {
   const object = "session-terminal-idle";
   await command(object, { kind: "seed", unrelatedSessions: 0 });
   const registered = await register(object, registerCommand("idle", 100, 1));
@@ -90,37 +95,91 @@ test("Workerd settles a session of an idle-ended enrollment at the stored time a
   });
   assert.deepEqual(oldLinkRead.reply, { state: "unavailable" });
   assert.ok(measuredRows(oldLinkRead) <= 3);
-  const end = endCommand({ kind: "centralId", sessionId: registered.centralSessionId });
-  assert.deepEqual((await command(object, end)).reply, { result: "revoked" });
-  await command(object, { kind: "failSessionUpdate" });
-  await refusedStoreCommand(object, end, /^the store is unavailable$/, {
-    enrollment: replacementId,
-    now: fixtureTime + 600_001,
+  const end = endCommand({
+    kind: "centralId",
+    sessionId: registered.centralSessionId,
+    attachmentGeneration: 1,
   });
+  assert.deepEqual((await command(object, end)).reply, { result: "revoked" });
+
+  // Replacement enrollment has no session End authority merely through enrollment
+  // and cannot register a second identity at the owned address.
+  const asReplacement = { enrollment: replacementId, now: fixtureTime + 600_001 };
+  assert.deepEqual((await command(object, end, asReplacement)).reply, {
+    result: "noSuchSession",
+  });
+  assert.deepEqual((await command(object, registerCommand("idle", 101, 2), asReplacement)).reply, {
+    result: "alreadyRegistered",
+  });
+
+  const settle = { kind: "settleEndedEnrollment", endedEnrollmentId: enrollmentId };
+  await command(object, { kind: "failSessionUpdate" });
+  await refusedStoreCommand(object, settle, /^the store is unavailable$/, asReplacement);
+  // With the write failure the physical row stays active, while the previous
+  // enrollment still has no authority.
+  assert.deepEqual(
+    (await command(object, { kind: "storedRow", sessionId: registered.centralSessionId })).reply,
+    {
+      sessionState: "active",
+      attachmentGeneration: 1,
+      settledCause: null,
+      settledAt: null,
+    },
+  );
+  assert.deepEqual(
+    (await command(object, { kind: "facts", sessionId: registered.centralSessionId })).reply,
+    { state: "unavailable" },
+  );
+  assert.deepEqual((await command(object, end)).reply, { result: "revoked" });
   await command(object, { kind: "clearFailures" });
 
   const afterClockRollback = { enrollment: replacementId, now: fixtureTime + 599_999 };
-  const machineRevoked = {
-    centralSessionId: registered.centralSessionId,
-    settlement: { state: "ended", cause: { kind: "machineRevoked" }, time: idleEndTime },
-  };
+  assert.deepEqual((await command(object, settle, afterClockRollback)).reply, {
+    settled: true,
+  });
+  assert.deepEqual(
+    (
+      await command(
+        object,
+        { kind: "storedRow", sessionId: registered.centralSessionId },
+        afterClockRollback,
+      )
+    ).reply,
+    {
+      sessionState: "detached",
+      attachmentGeneration: 1,
+      settledCause: null,
+      settledAt: null,
+    },
+  );
+  const lookup = await command(
+    object,
+    {
+      kind: "lookupById",
+      requestedOrganization: orgId,
+      sessionId: registered.centralSessionId,
+    },
+    afterClockRollback,
+  );
+  assert.deepEqual(z.object({ state: z.json() }).parse(lookup.reply).state, {
+    state: "detached",
+    at: idleEndTime,
+  });
   assert.deepEqual((await command(object, end, afterClockRollback)).reply, {
-    result: "alreadySettled",
-    ...machineRevoked,
-    address: { machineId, sessionId: "idle" },
+    result: "noSuchSession",
   });
   assert.deepEqual(
     (await command(object, registerCommand("idle", 101, 2), afterClockRollback)).reply,
-    { result: "addressEnded" },
+    { result: "alreadyRegistered" },
   );
   const since = { kind: "endedSince", request: { since: endedAt(0) } };
   assert.deepEqual((await command(object, since, afterClockRollback)).reply, {
-    sessions: [{ agentSessionId: "idle", ...machineRevoked }],
+    sessions: [],
     next: null,
   });
 });
 
-test("Workerd stores an ended enrollment's sessions ended at once, never before registration", async () => {
+test("Workerd stores an ended enrollment's sessions detached at once, never before registration", async () => {
   const object = "session-enrollment-settled";
   await command(object, { kind: "seed", unrelatedSessions: 0 });
   const early = await register(object, registerCommand("early", 100, 1));
@@ -141,30 +200,44 @@ test("Workerd stores an ended enrollment's sessions ended at once, never before 
     { kind: "settleEndedEnrollment", endedEnrollmentId: enrollmentId },
     asReplacement,
   );
+
+  for (const [session, expectedAt] of [
+    [early, endedAt(400_000)],
+    [late, endedAt(500_000)],
+  ] as const) {
+    assert.deepEqual(
+      (
+        await command(
+          object,
+          { kind: "storedRow", sessionId: session.centralSessionId },
+          asReplacement,
+        )
+      ).reply,
+      {
+        sessionState: "detached",
+        attachmentGeneration: 1,
+        settledCause: null,
+        settledAt: null,
+      },
+    );
+    const lookup = await command(
+      object,
+      {
+        kind: "lookupById",
+        requestedOrganization: orgId,
+        sessionId: session.centralSessionId,
+      },
+      asReplacement,
+    );
+    assert.deepEqual(z.object({ state: z.json() }).parse(lookup.reply).state, {
+      state: "detached",
+      at: expectedAt,
+    });
+  }
   const listed = await command(
     object,
     { kind: "endedSince", request: { since: endedAt(0) } },
     asReplacement,
   );
-
-  const revokedAt = (time: string): JsonValue => ({
-    state: "ended",
-    cause: { kind: "machineRevoked" },
-    time,
-  });
-  assert.deepEqual(listed.reply, {
-    sessions: [
-      {
-        centralSessionId: early.centralSessionId,
-        agentSessionId: "early",
-        settlement: revokedAt(endedAt(400_000)),
-      },
-      {
-        centralSessionId: late.centralSessionId,
-        agentSessionId: "late",
-        settlement: revokedAt(endedAt(500_000)),
-      },
-    ],
-    next: null,
-  });
+  assert.deepEqual(listed.reply, { sessions: [], next: null });
 });

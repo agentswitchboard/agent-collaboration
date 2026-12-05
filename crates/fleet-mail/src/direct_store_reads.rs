@@ -268,6 +268,10 @@ macro_rules! offer_page_query {
                 .as_ref()
                 .map(|cursor| cursor.message_id.to_string()),
             $limit,
+            $lookup
+                .session_filter
+                .as_ref()
+                .map(|session| session.as_str().to_owned()),
         )
     };
 }

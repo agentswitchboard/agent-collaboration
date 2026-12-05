@@ -106,7 +106,11 @@ pub struct CentralObject {
     pending_mac_calls: workspace_pending_mac_calls::PendingMacCalls,
     due_batches: Arc<fleet_runtime::DueBatchState>,
     mail_retirements: Arc<std::sync::Mutex<std::collections::BTreeSet<workspace_ids::MachineId>>>,
-    mail_backlogs: Arc<std::sync::Mutex<std::collections::BTreeSet<workspace_ids::MachineId>>>,
+    mail_backlogs: Arc<
+        std::sync::Mutex<
+            std::collections::BTreeSet<collaboration_central_core::MovedSessionBacklog>,
+        >,
+    >,
     mail_pushes: Arc<std::sync::Mutex<Vec<fleet_contracts::MailDeliveryReady>>>,
     mail_offers: workspace_machine_link_io::WorkerMailOffers,
     #[cfg(feature = "test-support")]
@@ -298,11 +302,11 @@ impl CentralObject {
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .push(message);
                 }))
-                .with_mail_backlog_observer(Arc::new(move |machine_id| {
+                .with_mail_backlog_observer(Arc::new(move |backlog| {
                     mail_backlogs
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(machine_id);
+                        .insert(backlog);
                 }))
                 .with_mail_retirement_observer(Arc::new(move |machine| {
                     mail_retirements

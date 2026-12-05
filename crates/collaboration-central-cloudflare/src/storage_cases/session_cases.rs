@@ -39,7 +39,7 @@ const FIXED_TIME: &str = "2026-11-22T10:00:00.000Z";
 /// The one workspace every fixture machine may use.
 const FIXTURE_WORKSPACE: &str = "019ac1c0-0000-7000-8000-0000000008f0";
 const ADDRESS_QUERY: &str =
-    include_str!("../../../fleet-actor-identity/src/queries/session_by_address.sql");
+    include_str!("../../../fleet-actor-identity/src/queries/session_by_claimed_address.sql");
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -92,6 +92,9 @@ enum SessionCommand {
         requested_organization: OrganizationId,
     },
     CountActor {
+        session_id: CentralSessionId,
+    },
+    StoredRow {
         session_id: CentralSessionId,
     },
     CorruptState {
@@ -378,6 +381,9 @@ async fn apply_command(
                     .fetch_one(transaction)
                     .await?;
             Ok(json!({ "count": count }))
+        }
+        SessionCommand::StoredRow { session_id } => {
+            session_list_cases::stored_row_json(transaction, &session_id).await
         }
         SessionCommand::CorruptState { session_id } => {
             query("UPDATE actor_machine_sessions SET session_state = 'unrecognized' WHERE central_session_id = ?")

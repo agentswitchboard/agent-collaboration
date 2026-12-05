@@ -29,8 +29,8 @@ mod typed_link_application;
 mod typed_link_dispatch;
 pub use typed_link_application::{
     AppliedApprovalDeadline, CentralCallDispatch, CentralCallWork, CentralLinkDispatcher,
-    CommittedEnrollmentEnd, LinkCallCompletion, OwnerReattachAuthority, TypedCallCarrier,
-    is_approval_holder_call,
+    CommittedEnrollmentEnd, LinkCallCompletion, MovedSessionBacklog, OwnerReattachAuthority,
+    TypedCallCarrier, is_approval_holder_call,
 };
 #[cfg(feature = "test-support")]
 pub use typed_link_application::{FixtureApprovalAnswer, FixtureApprovalDecision};
@@ -101,7 +101,7 @@ mod s4b_schedule_composition;
 pub use s4b_schedule_composition::S4bScheduleCommand;
 pub use s4b_schedule_composition::{
     FailedScheduleStart, RejectedS4bDue, S4bDueApplied, S4bDueKind, S4bDueRollback, S4bDueWork,
-    S4bScheduleTransactions,
+    S4bScheduleTransactions, ScheduleStartWriteCheck,
 };
 mod s4b_schedule_session_calls;
 pub use fleet_schedules::AdmittedScheduleRecipient;

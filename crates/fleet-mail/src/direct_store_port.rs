@@ -238,6 +238,10 @@ pub struct OfferPageLookup {
     pub recipient: MachineId,
     pub after: Option<fleet_contracts::mail_link::WelcomeDeliveryCursor>,
     pub now: Timestamp,
+    /// When `Some`, restrict the page to queued rows targeting this stable Central session
+    /// (used for post-reattach backlog delivery so unchanged sessions on the same machine
+    /// are not re-offered).
+    pub session_filter: Option<workspace_ids::CentralSessionId>,
 }
 
 pub struct DirectOffer {

@@ -23,7 +23,7 @@ pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     pub(crate) stamp_store: Arc<dyn fleet_signin::stamp_store::StampStore>,
     pub(crate) mail_claim_retired: Arc<dyn Fn(fleet_contracts::MailClaimRetired) + Send + Sync>,
     pub(crate) mail_delivery_ready: Arc<dyn Fn(MailDeliveryReady) + Send + Sync>,
-    pub(crate) mail_backlog_ready: Arc<dyn Fn(workspace_ids::MachineId) + Send + Sync>,
+    pub(crate) mail_backlog_ready: Arc<dyn Fn(crate::MovedSessionBacklog) + Send + Sync>,
     pub(crate) person_revision_committed:
         Arc<dyn Fn(central_person_link::PersonRevision) + Send + Sync>,
     pub(crate) enrollment_invalidated:
@@ -140,7 +140,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
 
     pub fn with_mail_backlog_observer(
         mut self,
-        observer: Arc<dyn Fn(workspace_ids::MachineId) + Send + Sync>,
+        observer: Arc<dyn Fn(crate::MovedSessionBacklog) + Send + Sync>,
     ) -> Self {
         self.mail_backlog_ready = observer;
         self

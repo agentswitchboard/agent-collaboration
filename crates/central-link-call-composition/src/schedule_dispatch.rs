@@ -187,6 +187,7 @@ where
                 let Some(reply) = apply_schedule_run_report(
                     loan,
                     machine.machine_id(),
+                    machine.enrollment_id(),
                     report,
                     now,
                     ids.as_ref(),

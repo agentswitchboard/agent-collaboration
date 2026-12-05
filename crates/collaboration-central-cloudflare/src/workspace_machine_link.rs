@@ -155,7 +155,7 @@ impl CentralObject {
             fleet_runtime::PausePoint::AfterMachineLinkWelcome,
         )
         .await;
-        self.send_welcome_mail(&runtime, &pair.server, false)
+        self.send_welcome_mail(&runtime, &pair.server, false, None)
             .await?;
         Response::from_websocket(pair.client)
     }
@@ -396,8 +396,14 @@ impl CentralObject {
                             );
                         }
                     };
-                    self.release_mail_receipt(runtime, &socket, &receipt.message_id, result)
-                        .await?;
+                    self.release_mail_receipt(
+                        runtime,
+                        &socket,
+                        &receipt.message_id,
+                        receipt.target_generation,
+                        result,
+                    )
+                    .await?;
                     results.push(result);
                 }
                 send(

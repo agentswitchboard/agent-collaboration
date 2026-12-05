@@ -402,3 +402,169 @@ fn test_inbox(
         clock,
     )))
 }
+
+struct KnownSessions;
+
+impl crate::recipient_sessions::RecipientSessionDirectory for KnownSessions {
+    fn query_recipient_session<'lookup>(
+        &'lookup self,
+        _session_id: &'lookup workspace_ids::SessionId,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = crate::recipient_sessions::RecipientSessionAnswer> + Send + 'lookup,
+        >,
+    > {
+        Box::pin(ready(
+            crate::recipient_sessions::RecipientSessionAnswer::KnownOnce,
+        ))
+    }
+}
+
+struct RecordAcceptedTargets {
+    clock: Arc<ManualClock>,
+    delivered: Arc<std::sync::Mutex<Vec<SessionRef>>>,
+    notified: mpsc::UnboundedSender<SessionRef>,
+}
+
+impl WakeDeliveryPort for RecordAcceptedTargets {
+    fn deliver_wake(&self, request: WakeDeliveryRequest) -> WakeDeliveryFuture<'_> {
+        let accepted_at = self.clock.utc_now();
+        if let Ok(mut list) = self.delivered.lock() {
+            list.push(request.target.clone());
+        }
+        let _ = self.notified.send(request.target);
+        Box::pin(ready(Ok(WakeHandoverOutcome::Accepted { accepted_at })))
+    }
+}
+
+#[tokio::test]
+async fn higher_generation_wake_target_change_between_scan_and_claim_blocks_old_target_delivery() {
+    use central_link_client::ValidatedDeliveryOffer;
+    use central_link_protocol::{AttachmentGeneration, DeliveryMessage};
+
+    let root = tempfile::tempdir().unwrap();
+    let clock =
+        Arc::new(ManualClock::starting_at(SyncTime::from_unix_millis(1_763_380_800_000)).unwrap());
+    let machine_id: workspace_ids::MachineId =
+        "019f0000-0000-7000-8000-000000000021".parse().unwrap();
+    let target_a = SessionRef {
+        machine_id: machine_id.clone(),
+        session_id: "wake-target-a".parse().unwrap(),
+    };
+    let target_b = SessionRef {
+        machine_id: machine_id.clone(),
+        session_id: "wake-target-b".parse().unwrap(),
+    };
+    let message_id: MessageId = "019f0000-0000-7000-8000-000000000022".parse().unwrap();
+    let wake_id: WakeId = "019f0000-0000-7000-8000-000000000023".parse().unwrap();
+
+    let make_offer = |target: &SessionRef, generation: u64| {
+        let record = MessageRecord::queued_central(
+            message_id.clone(),
+            target.clone(),
+            MessageBody::Wake {
+                wake_id: wake_id.clone(),
+                text: PostText::try_from("wake moved to new local target".to_owned()).unwrap(),
+                delivery: Some(MessageDelivery::Auto),
+                generation_guard: None,
+            },
+            clock.utc_now(),
+        );
+        ValidatedDeliveryOffer::new(Box::new(DeliveryMessage::System(record)), None)
+            .unwrap()
+            .with_target_generation(Some(AttachmentGeneration::try_from(generation).unwrap()))
+    };
+
+    let store = InboxStore::new(
+        MachineLocalStore::open(&root.path().join("wake_cas.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let inbox: SharedRecipientInbox = Arc::new(Mutex::new(RecipientInbox::new(
+        store,
+        machine_id,
+        Arc::new(KnownSessions),
+        clock.clone(),
+    )));
+
+    // 1. Accept initial wake offer at g1 for target_a through normal offer intake.
+    let g1_offer = make_offer(&target_a, 1);
+    let kept_g1 = inbox
+        .lock()
+        .await
+        .receive_offer(g1_offer, clock.utc_now())
+        .await
+        .unwrap();
+    assert!(matches!(
+        kept_g1,
+        crate::recipient_inbox::InboxOfferResult::Recorded { .. }
+    ));
+
+    // 2. Start WakeHandoverRunner with a causal hold between scan and claim.
+    let delivered = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (notified_tx, mut notified_rx) = mpsc::unbounded_channel();
+    let port = Arc::new(RecordAcceptedTargets {
+        clock: clock.clone(),
+        delivered: delivered.clone(),
+        notified: notified_tx,
+    });
+    let stop = CustodyStop::new();
+    let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let mut runner =
+        WakeHandoverRunner::new(Some(port), inbox.clone(), clock.clone(), stop.0.subscribe());
+    runner.before_claim = Some((arrived_tx, release_rx));
+    let runner_task = tokio::spawn(async move {
+        runner
+            .run(|error| panic!("unexpected wake runner error: {error:?}"))
+            .await;
+    });
+
+    // Advance to the first minute mark so runner scans M (target_a, Waiting) and pauses before claim.
+    clock.advance(Duration::from_secs(60)).unwrap();
+    arrived_rx.await.unwrap();
+
+    // 3. While runner is paused between scan and claim, deliver higher-generation g3 offer for target_b!
+    let g3_offer = make_offer(&target_b, 3);
+    let kept_g3 = inbox
+        .lock()
+        .await
+        .receive_offer(g3_offer, clock.utc_now())
+        .await
+        .unwrap();
+    assert!(matches!(
+        kept_g3,
+        crate::recipient_inbox::InboxOfferResult::Recorded { .. }
+    ));
+
+    // 4. Release the stale target_a claim attempt: CAS MUST reject it -> ZERO calls to target_a!
+    release_tx.send(()).unwrap();
+    tokio::task::yield_now().await;
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "stale target_a scan must not deliver after g3 moved wake to target_b"
+    );
+
+    // 5. Advance to the next minute mark: fresh scan claims target_b and delivers ONCE to target_b!
+    clock.advance(Duration::from_secs(60)).unwrap();
+    let delivered_target = notified_rx.recv().await.unwrap();
+    assert_eq!(delivered_target, target_b);
+    stop.request();
+    runner_task.await.unwrap();
+
+    assert_eq!(*delivered.lock().unwrap(), vec![target_b.clone()]);
+    let scan = inbox.lock().await.store.scan_wake_handoffs().await.unwrap();
+    assert!(scan.corrupt_rows.is_empty());
+    let [row] = scan.healthy.as_slice() else {
+        panic!("expected 1 wake handoff row, got {}", scan.healthy.len());
+    };
+    assert_eq!(row.target, target_b);
+    assert_eq!(row.target_generation, Some(3));
+    assert!(matches!(
+        row.handoff,
+        WakeHandoff::Seen {
+            receipt: HandoffReceiptState::Owed,
+            ..
+        }
+    ));
+}

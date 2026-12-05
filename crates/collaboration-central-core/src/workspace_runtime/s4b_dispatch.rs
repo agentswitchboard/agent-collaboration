@@ -94,6 +94,37 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         (recorded_run, down)
     }
 
+    /// Re-verifies inside the socket first-write organization turn that a queued
+    /// `StartScheduleRun` still matches the persisted `Starting` run, attempt,
+    /// saved attachment, and live session route before any bytes hit the wire.
+    pub async fn schedule_start_is_owed_in_held_turn(
+        &self,
+        attachment: &fleet_contracts::MachineConnectionAttachment,
+        start: &central_link_protocol::schedule_rpc::StartScheduleRun,
+    ) -> Result<bool, central_storage::StoreFailure> {
+        let Some(transactions) = self.s4b_schedules.as_ref() else {
+            return Ok(false);
+        };
+        if &start.machine_id != attachment.machine_id() {
+            return Ok(false);
+        }
+        let Ok(run_id) = start.run_id.as_str().to_owned().try_into() else {
+            return Ok(false);
+        };
+        let Ok(attempt) = start.attempt.get().try_into() else {
+            return Ok(false);
+        };
+        transactions
+            .schedule_start_is_owed(crate::ScheduleStartWriteCheck {
+                run_id,
+                attempt,
+                machine_id: attachment.machine_id().clone(),
+                enrollment_id: attachment.enrollment_id().clone(),
+                session_id: start.session_id.clone(),
+            })
+            .await
+    }
+
     #[cfg(feature = "test-support")]
     pub async fn execute_s4b_schedule_command(
         &self,

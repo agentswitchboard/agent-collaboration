@@ -120,10 +120,11 @@ impl InboxStore {
         }))
     }
 
-    /// Claim or settle exactly the wake state the caller observed.
+    /// Claim or settle exactly the wake state and stored recipient the caller observed.
     pub async fn compare_and_set_wake_handoff(
         &mut self,
         message_id: &MessageId,
+        expected_target: &SessionRef,
         expected: WakeHandoff,
         next: WakeHandoff,
         now: Timestamp,
@@ -132,7 +133,12 @@ impl InboxStore {
         let Some(mut delivery) = read_delivery(&mut transaction, message_id).await? else {
             return Ok(HandoffCommit::ChangedSinceRead);
         };
-        if delivery.wake_handoff() != Some(expected) {
+        if delivery
+            .message
+            .as_ref()
+            .is_none_or(|message| &message.target != expected_target)
+            || delivery.wake_handoff() != Some(expected)
+        {
             return Ok(HandoffCommit::ChangedSinceRead);
         }
         delivery.state.handoff = if next == WakeHandoff::Waiting {

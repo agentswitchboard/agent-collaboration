@@ -257,6 +257,70 @@ where
     })
 }
 
+pub(crate) async fn schedule_start_is_owed<T: CentralTransaction>(
+    repository: &mut ScheduleRepository<'_, T>,
+    id: &ScheduleRunId,
+    attempt: StartAttempt,
+    machine: &MachineId,
+    enrollment: &str,
+    session_id: &workspace_ids::SessionId,
+) -> Result<bool, StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    let Some(entry) = repository.run_entry(id.as_str()).await? else {
+        return Ok(false);
+    };
+    let ScheduleRunState::Starting {
+        attempt: stored_attempt,
+    } = entry.record.state
+    else {
+        return Ok(false);
+    };
+    if stored_attempt != attempt {
+        return Ok(false);
+    }
+    if let Some(central_session_id) = entry.target_central_session_id.as_ref() {
+        let Some(saved) = entry.dispatched_attachment.as_ref() else {
+            return Ok(false);
+        };
+        if &saved.target.machine_id != machine
+            || saved.enrollment_id.as_deref() != Some(enrollment)
+            || &saved.target.session_id != session_id
+        {
+            return Ok(false);
+        }
+        let Some(live) = repository
+            .resolve_live_session_attachment(central_session_id)
+            .await?
+        else {
+            return Ok(false);
+        };
+        return Ok(&live == saved);
+    }
+    if &entry.record.target.machine_id != machine || &entry.record.target.session_id != session_id {
+        return Ok(false);
+    }
+    if let Some(saved) = entry.dispatched_attachment.as_ref()
+        && (&saved.target.machine_id != machine
+            || saved
+                .enrollment_id
+                .as_deref()
+                .is_some_and(|saved_enrollment| saved_enrollment != enrollment)
+            || &saved.target.session_id != session_id)
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 pub(crate) async fn record_start_dispatch_failed<T: CentralTransaction>(
     repository: &mut ScheduleRepository<'_, T>,
     id: &ScheduleRunId,

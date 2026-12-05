@@ -103,6 +103,7 @@ async fn reopening_a_committed_unsent_start_recovers_the_same_try_and_accepts_it
             service
                 .report_run_outcome(
                     &target.machine_id,
+                    None,
                     &first.run_id,
                     first.attempt,
                     outcome,
@@ -211,6 +212,7 @@ async fn finish_and_failure_at_the_timeout_settle_to_timed_out_in_either_transac
                 service
                     .report_run_outcome(
                         &target.machine_id,
+                        None,
                         &start.run_id,
                         start.attempt,
                         RunOutcome::Accepted { accepted_at: due },
@@ -238,6 +240,7 @@ async fn finish_and_failure_at_the_timeout_settle_to_timed_out_in_either_transac
             let result = service
                 .report_run_outcome(
                     &target.machine_id,
+                    None,
                     &start.run_id,
                     start.attempt,
                     late,
@@ -309,6 +312,7 @@ async fn a_schedule_due_before_the_run_batch_settles_its_expired_predecessor_fir
     service
         .report_run_outcome(
             &target.machine_id,
+            None,
             &first.run_id,
             first.attempt,
             RunOutcome::Accepted { accepted_at: due },
@@ -387,6 +391,7 @@ async fn late_alarm_handling_preserves_overlap_miss_at_mark_in_both_transaction_
         service
             .report_run_outcome(
                 &target.machine_id,
+                None,
                 &first.run_id,
                 first.attempt,
                 RunOutcome::Accepted { accepted_at },
@@ -488,6 +493,7 @@ async fn intervening_overlap_miss_does_not_hide_long_predecessor_in_either_trans
         service
             .report_run_outcome(
                 &target.machine_id,
+                None,
                 &first.run_id,
                 first.attempt,
                 RunOutcome::Accepted { accepted_at },

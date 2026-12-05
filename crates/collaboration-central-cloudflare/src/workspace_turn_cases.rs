@@ -28,6 +28,7 @@ pub(super) async fn control(
                     | Point::BeforeParentApprovalTransaction
                     | Point::BeforeParentApprovalReply
                     | Point::BeforeApprovalNoticeWrite
+                    | Point::BeforeScheduleStartWrite
                     | Point::AfterApprovalNoticeAttempt
                     | Point::AfterApprovalNoticeRecovery
                     | Point::BeforeMacEndingOffer

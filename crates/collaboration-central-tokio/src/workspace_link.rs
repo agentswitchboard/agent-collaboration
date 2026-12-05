@@ -255,6 +255,7 @@ async fn serve_link(
         &connection,
         &mut offers,
         false,
+        None,
     )
     .await
     {
@@ -290,17 +291,20 @@ async fn serve_link(
                 continue;
             }
             () = registration.backlog_ready.notified() => {
-                if !send_welcome_backlog(
-                    &mut socket,
-                    &writes,
-                    &runtime,
-                    &connection,
-                    &mut offers,
-                    false,
-                )
-                .await
-                {
-                    return;
+                for session_id in registration.take_backlog_sessions() {
+                    if !send_welcome_backlog(
+                        &mut socket,
+                        &writes,
+                        &runtime,
+                        &connection,
+                        &mut offers,
+                        false,
+                        Some(&session_id),
+                    )
+                    .await
+                    {
+                        return;
+                    }
                 }
                 continue;
             }
@@ -586,12 +590,18 @@ async fn serve_link(
                         .await
                     {
                         Ok(MailReceiptSettlement::Applied) => {
-                            offers.release(&receipt.message_id);
+                            offers.release_for_generation(
+                                &receipt.message_id,
+                                receipt.target_generation,
+                            );
                             results.push(ReceiptResult::Recorded);
                         }
                         Ok(MailReceiptSettlement::Stop(result)) => {
                             if result != ReceiptResult::NotApplicable {
-                                offers.release(&receipt.message_id);
+                                offers.release_for_generation(
+                                    &receipt.message_id,
+                                    receipt.target_generation,
+                                );
                             }
                             results.push(result);
                         }

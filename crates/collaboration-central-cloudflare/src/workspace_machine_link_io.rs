@@ -96,6 +96,7 @@ impl CentralObject {
         runtime: &OrgRuntime,
         socket: &WebSocket,
         direct_only: bool,
+        session_filter: Option<&workspace_ids::CentralSessionId>,
     ) -> Result<()> {
         let mut cursor = None;
         loop {
@@ -109,7 +110,11 @@ impl CentralObject {
                     );
                 };
                 runtime
-                    .windowed_welcome_page_in_held_turn(&attachment.authority, cursor.as_ref())
+                    .windowed_welcome_page_in_held_turn(
+                        &attachment.authority,
+                        cursor.as_ref(),
+                        session_filter,
+                    )
                     .await
             };
             let rows = match page {
@@ -168,12 +173,18 @@ impl CentralObject {
                 }
             }
         }
-        for machine in backlogs {
-            for socket in self.state.get_websockets_with_tag(machine.as_str()) {
+        for backlog in backlogs {
+            for socket in self
+                .state
+                .get_websockets_with_tag(backlog.machine_id.as_str())
+            {
                 if !socket_open(&socket) {
                     continue;
                 }
-                if let Err(error) = self.send_welcome_mail(runtime, &socket, false).await {
+                if let Err(error) = self
+                    .send_welcome_mail(runtime, &socket, false, Some(&backlog.central_session_id))
+                    .await
+                {
                     worker::console_warn!("central backlog refill failed: {error}");
                     let _ = self.close_machine_link(&socket, 1011, Some("central unavailable"));
                 }
@@ -208,14 +219,18 @@ impl CentralObject {
         runtime: &OrgRuntime,
         socket: &WebSocket,
         message_id: &MessageId,
+        target_generation: Option<central_link_protocol::AttachmentGeneration>,
         result: ReceiptResult,
     ) -> Result<()> {
         if result == ReceiptResult::NotApplicable {
             return Ok(());
         }
         let _turn = runtime.runtime().take_central_turn_for_admission().await;
-        if let Some(mut attachment) = SocketAttachment::read(socket)? {
-            attachment.mail_offers.release(message_id);
+        if let Some(mut attachment) = SocketAttachment::read(socket)?
+            && attachment
+                .mail_offers
+                .release_for_generation(message_id, target_generation)
+        {
             attachment.save(socket)?;
         }
         Ok(())
@@ -266,7 +281,7 @@ impl CentralObject {
             needs_scan
         };
         if needs_scan {
-            self.send_welcome_mail(runtime, socket, true).await?;
+            self.send_welcome_mail(runtime, socket, true, None).await?;
         }
         Ok(())
     }

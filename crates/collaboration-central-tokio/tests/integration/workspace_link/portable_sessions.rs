@@ -45,6 +45,7 @@ fn map_pause_point(name: &'static str) -> Result<PausePoint> {
         "beforeWorkspaceRequestApplying" => Ok(PausePoint::BeforeWorkspaceRequestApplying),
         "beforeCentralMailApplying" => Ok(PausePoint::BeforeCentralMailApplying),
         "beforeApprovalNoticeWrite" => Ok(PausePoint::BeforeApprovalNoticeWrite),
+        "beforeScheduleStartWrite" => Ok(PausePoint::BeforeScheduleStartWrite),
         "beforeSessionTransaction" => Ok(PausePoint::BeforeSessionTransaction),
         "beforeParentApprovalTransaction" => Ok(PausePoint::BeforeParentApprovalTransaction),
         other => Err(format!("unsupported Tokio portable pause point: {other}").into()),

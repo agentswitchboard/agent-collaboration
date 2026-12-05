@@ -47,6 +47,10 @@ pub trait S4bScheduleTransactions: Send + Sync {
         &self,
         work: FailedScheduleStart,
     ) -> BoxFuture<'_, Result<(), StoreFailure>>;
+    fn schedule_start_is_owed(
+        &self,
+        check: ScheduleStartWriteCheck,
+    ) -> BoxFuture<'_, Result<bool, StoreFailure>>;
     #[cfg(feature = "test-support")]
     fn execute_command(
         &self,
@@ -55,6 +59,39 @@ pub trait S4bScheduleTransactions: Send + Sync {
     {
         drop(command);
         Box::pin(async { Err(StoreFailure::Unavailable) })
+    }
+}
+
+pub struct ScheduleStartWriteCheck {
+    pub(crate) run_id: ScheduleRunId,
+    pub(crate) attempt: StartAttempt,
+    pub(crate) machine_id: MachineId,
+    pub(crate) enrollment_id: fleet_identity_protocol::EnrollmentId,
+    pub(crate) session_id: workspace_ids::SessionId,
+}
+
+impl ScheduleStartWriteCheck {
+    pub async fn check<T: CentralTransaction + Send>(self, tx: &mut T) -> Result<bool, StoreFailure>
+    where
+        <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+        String:
+            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+        Option<String>:
+            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+        i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+        Option<i64>:
+            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+        for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+    {
+        ScheduleService::new(tx)
+            .schedule_start_is_owed(
+                &self.run_id,
+                self.attempt,
+                &self.machine_id,
+                self.enrollment_id.as_str(),
+                &self.session_id,
+            )
+            .await
     }
 }
 

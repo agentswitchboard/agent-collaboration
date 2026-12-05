@@ -6,7 +6,7 @@ use fleet_actor_identity::{
 };
 use fleet_identity_protocol::{EnrollmentId, SessionKind};
 use serde_json::{Value, json};
-use sqlx_core::query::query;
+use sqlx_core::{query::query, query_as::query_as};
 use sqlx_durable_object::DoTransaction;
 use workspace_ids::{CentralSessionId, MachineId, SessionId};
 
@@ -101,6 +101,11 @@ pub(super) async fn seed(
             .bind(FIXTURE_WORKSPACE).bind(UNUSED_SECRET_HASH)
             .bind(FIXED_TIME).bind(FIXED_TIME).bind(FIXED_TIME)
             .execute(transaction).await?;
+        query("WITH RECURSIVE fixture_seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM fixture_seq WHERE n < ?) INSERT INTO actor_session_address_claims (claim_id,central_session_id,machine_id,agent_session_id,created_at,updated_at) SELECT printf('019bc1c1-0000-7000-8000-%012x', n),printf('019bc1c0-0000-7000-8000-%012x', n),?,printf('unrelated-%d', n),?,? FROM fixture_seq")
+            .bind(unrelated_sessions)
+            .bind(caller.machine_id.as_str())
+            .bind(FIXED_TIME).bind(FIXED_TIME)
+            .execute(transaction).await?;
     }
     Ok(())
 }
@@ -193,13 +198,37 @@ pub(super) async fn seed_old_session(
         .bind(registered_at)
         .bind(registered_at)
         .execute(transaction).await?;
-    query("INSERT INTO actor_session_address_claims (machine_id,agent_session_id,central_session_id,claimed_at) VALUES (?,?,?,?)")
+    let claim_id = uuid::Uuid::now_v7().to_string();
+    query("INSERT INTO actor_session_address_claims (claim_id,central_session_id,machine_id,agent_session_id,created_at,updated_at) VALUES (?,?,?,?,?,?)")
+        .bind(claim_id)
+        .bind(session_id.as_str())
         .bind(caller.machine_id.as_str())
         .bind(agent_session_id.as_str())
-        .bind(session_id.as_str())
+        .bind(registered_at)
         .bind(registered_at)
         .execute(transaction).await?;
     Ok(())
+}
+
+pub(super) async fn stored_row_json(
+    transaction: &DoTransaction,
+    session_id: &CentralSessionId,
+) -> std::result::Result<Value, SessionCaseError> {
+    let row: Option<(String, i64, Option<String>, Option<String>)> = query_as(
+        "SELECT session_state, attachment_generation, settled_cause, settled_at FROM actor_machine_sessions WHERE central_session_id = ?",
+    )
+    .bind(session_id.as_str())
+    .fetch_optional(transaction)
+    .await?;
+    Ok(match row {
+        Some((session_state, attachment_generation, settled_cause, settled_at)) => json!({
+            "sessionState": session_state,
+            "attachmentGeneration": attachment_generation,
+            "settledCause": settled_cause,
+            "settledAt": settled_at,
+        }),
+        None => Value::Null,
+    })
 }
 
 /// 10,000 sessions: 1,000 recent on the caller's machine, 8,500 on another

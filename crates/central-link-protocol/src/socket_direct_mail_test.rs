@@ -88,3 +88,49 @@ fn full_ledgers_leave_space_for_socket_authority_under_the_attachment_limit() {
         serialized.len()
     );
 }
+
+#[test]
+fn release_for_generation_keeps_newer_claim_and_handles_legacy_none() {
+    let mut offers = SocketDirectMailOffers::default();
+    let cutoff: Timestamp = "2026-11-23T22:15:00Z".parse().unwrap();
+    let gen1 = Some(AttachmentGeneration::INITIAL);
+    let gen3 = Some(AttachmentGeneration::try_from(3_u64).unwrap());
+    let aba_id = message(0);
+    let legacy_id = message(1);
+
+    assert_eq!(offers.claim(&aba_id, cutoff, gen1), Ok(()));
+    assert_eq!(offers.claim(&legacy_id, cutoff, None), Ok(()));
+    for ordinal in 2..SOCKET_DIRECT_MAIL_LIMIT {
+        assert_eq!(offers.claim(&message(ordinal), cutoff, gen1), Ok(()));
+    }
+    let waiting = message(SOCKET_DIRECT_MAIL_LIMIT);
+    assert_eq!(
+        offers.claim(&waiting, cutoff, gen1),
+        Err(NotOffered::Deferred)
+    );
+
+    // Upgrade aba_id in place from g1 -> g3 while socket is full.
+    assert_eq!(offers.claim(&aba_id, cutoff, gen3), Ok(()));
+    // Stale g1 or None receipt MUST NOT release the g3 claim or open capacity.
+    assert!(!offers.release_for_generation(&aba_id, gen1));
+    assert!(!offers.release_for_generation(&aba_id, None));
+    assert!(!offers.take_deferred());
+    assert_eq!(
+        offers.claim(&aba_id, cutoff, gen3),
+        Err(NotOffered::AlreadyOffered)
+    );
+    assert_eq!(
+        offers.claim(&aba_id, cutoff, gen1),
+        Err(NotOffered::AlreadyOffered)
+    );
+
+    // Matching g3 receipt releases the slot and unlocks deferred refill once.
+    assert!(offers.release_for_generation(&aba_id, gen3));
+    assert!(offers.take_deferred());
+    assert_eq!(offers.claim(&waiting, cutoff, gen1), Ok(()));
+
+    // Legacy generation-less offer is NOT released by a generation-bearing receipt,
+    // and IS released by a matching None receipt.
+    assert!(!offers.release_for_generation(&legacy_id, gen1));
+    assert!(offers.release_for_generation(&legacy_id, None));
+}

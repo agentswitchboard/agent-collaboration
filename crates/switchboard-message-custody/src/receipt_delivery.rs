@@ -263,6 +263,7 @@ impl ReceiptDelivery {
                     if store
                         .compare_and_set_wake_handoff(
                             &row.message_id,
+                            &row.target,
                             row.handoff,
                             settled(receipt_answer(result)),
                             now,

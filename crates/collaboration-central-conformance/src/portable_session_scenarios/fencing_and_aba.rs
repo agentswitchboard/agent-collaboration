@@ -1,7 +1,10 @@
 //! Group 2: Confirmed A write overtaken at pre-apply barrier, competing CAS
 //! against one expected generation, and same-enrollment A -> B -> A ABA fencing
 //! for both EndSessionTarget::CentralId and Direct Mail receipts (D111 Option A).
-use central_link_protocol::{AttachmentGeneration, ReceiptKind, ReceiptResult};
+use central_link_protocol::{
+    AttachmentGeneration, CorrelationId, DataFrame, LinkFrame, Receipt, ReceiptBatch, ReceiptKind,
+    ReceiptResult, SOCKET_DIRECT_MAIL_LIMIT,
+};
 use central_storage::{SqlValue, Statement};
 use fleet_identity_protocol::{
     EndFleetSessionReply, EndSessionTarget, ReattachSessionRefusal, ReattachSessionReply,
@@ -9,12 +12,55 @@ use fleet_identity_protocol::{
 use workspace_model::{ItemRef, WorkspaceAnswer, WorkspaceResult};
 
 use super::{
-    MACHINE_B, PortableSessionFixture, authorize_reattach, create_area, create_thread, end_session,
-    install_owner_and_member_floors, owner_with_fresh_2fa, queue_direct_mail_id,
-    reattach_and_bind_capturing, reattach_raw, reattach_raw_capturing, receive_delivery,
-    register_ordinary, send_receipt, text, thread_post, thread_post_count, utc, uuid_key,
+    MACHINE_B, PortableSessionFixture, assert_no_pending_frames, authorize_reattach, create_area,
+    create_thread, end_session, install_owner_and_member_floors, owner_with_fresh_2fa,
+    queue_direct_mail_id, reattach_and_bind_capturing, reattach_raw, reattach_raw_capturing,
+    receive_delivery, register_ordinary, send_machine_frame, send_receipt, text, thread_post,
+    thread_post_count, utc, uuid_key,
 };
 use crate::{ConformanceResult as Result, approval_link_scenarios::receive_frame};
+
+async fn send_receipt_capturing(
+    socket: &mut reqwest_websocket::WebSocket,
+    message_id: &workspace_ids::MessageId,
+    kind: ReceiptKind,
+    target_generation: Option<AttachmentGeneration>,
+    key: u32,
+) -> Result<(ReceiptResult, Vec<LinkFrame>)> {
+    let correlation: CorrelationId = uuid_key(key).parse()?;
+    send_machine_frame(
+        socket,
+        LinkFrame::Data(DataFrame::Receipts {
+            correlation_id: correlation.clone(),
+            receipts: ReceiptBatch::new(vec![Receipt {
+                message_id: message_id.clone(),
+                kind,
+                target_generation,
+            }])?,
+        }),
+    )
+    .await?;
+    let mut captured = Vec::new();
+    loop {
+        match receive_frame(socket).await? {
+            LinkFrame::Data(DataFrame::ReceiptResults {
+                correlation_id,
+                results,
+            }) if correlation_id == correlation => {
+                let [result] = results.as_slice() else {
+                    return Err(format!("expected 1 receipt result, got {results:?}").into());
+                };
+                return Ok((*result, captured));
+            }
+            frame @ LinkFrame::Data(DataFrame::Deliver { .. }) => captured.push(frame),
+            other => {
+                return Err(
+                    format!("unexpected frame waiting for receipt result: {other:?}").into(),
+                );
+            }
+        }
+    }
+}
 
 async fn next_delivery_frame(
     captured: Vec<central_link_protocol::LinkFrame>,
@@ -276,19 +322,50 @@ pub async fn run_fencing_and_aba_races(fixture: &mut impl PortableSessionFixture
     assert_eq!(offer_g3.message_id(), &aba_mail_id);
     assert_eq!(offered_gen_g3, Some(gen_g3));
 
-    // Submitting retained g1 receipt (same message_id, same socket A, same enrollment A, gen=1)
-    // MUST be refused with NoSuchMessage and leave M1 queued!
-    assert_eq!(
-        send_receipt(
-            &mut sock_a,
-            &aba_mail_id,
-            ReceiptKind::Delivered { arrived_at: now },
-            Some(AttachmentGeneration::INITIAL),
-            0xd240,
+    // Fill the remaining SOCKET_DIRECT_MAIL_LIMIT - 1 (63) slots on sock_a while
+    // holding aba_mail_id's g3 receipt, then enqueue one 65th deferred DM (`waiting_dm`).
+    for idx in 0..(SOCKET_DIRECT_MAIL_LIMIT - 1) {
+        let filler_id = queue_direct_mail_id(
+            &mut sock_b,
+            &sender,
+            &address,
+            &format!("aba capacity filler #{idx}"),
+            now,
+            0xd260 + u32::try_from(idx * 2)?,
         )
-        .await?,
-        ReceiptResult::NoSuchMessage
+        .await?;
+        let (filler_offer, filler_gen) = receive_delivery(&mut sock_a).await?;
+        assert_eq!(filler_offer.message_id(), &filler_id);
+        assert_eq!(filler_gen, Some(gen_g3));
+    }
+    let waiting_dm = queue_direct_mail_id(
+        &mut sock_b,
+        &sender,
+        &address,
+        "deferred behind full 64-slot ABA socket",
+        now,
+        0xd2fe,
+    )
+    .await?;
+    assert_no_pending_frames(&mut sock_a).await?;
+
+    // Submitting retained g1 receipt (same message_id, same socket A, same enrollment A, gen=1)
+    // MUST be refused with NoSuchMessage, leave M1 queued, AND MUST NOT release the live g3
+    // socket claim or trigger a premature deferred refill!
+    let (stale_res, stale_captured) = send_receipt_capturing(
+        &mut sock_a,
+        &aba_mail_id,
+        ReceiptKind::Delivered { arrived_at: now },
+        Some(AttachmentGeneration::INITIAL),
+        0xd240,
+    )
+    .await?;
+    assert_eq!(stale_res, ReceiptResult::NoSuchMessage);
+    assert!(
+        stale_captured.is_empty(),
+        "stale g1 receipt must not trigger any delivery frame: {stale_captured:?}"
     );
+    assert_no_pending_frames(&mut sock_a).await?;
     let still_queued = fixture
         .read(Statement {
             sql: "SELECT state FROM mail_messages WHERE message_id=?",
@@ -298,18 +375,23 @@ pub async fn run_fencing_and_aba_races(fixture: &mut impl PortableSessionFixture
         .rows;
     assert_eq!(still_queued, vec![vec![text("queued")]]);
 
-    // Submitting g3 receipt settles M1 once!
-    assert_eq!(
-        send_receipt(
-            &mut sock_a,
-            &aba_mail_id,
-            ReceiptKind::Delivered { arrived_at: now },
-            Some(gen_g3),
-            0xd242,
-        )
-        .await?,
-        ReceiptResult::Recorded
-    );
+    // Submitting the matching g3 receipt settles M1 once, releases ONLY M1's slot,
+    // and unlocks deferred refill of `waiting_dm` exactly once (never re-offering M1)!
+    let (fresh_delivered, captured_after_g3) = send_receipt_capturing(
+        &mut sock_a,
+        &aba_mail_id,
+        ReceiptKind::Delivered { arrived_at: now },
+        Some(gen_g3),
+        0xd242,
+    )
+    .await?;
+    assert_eq!(fresh_delivered, ReceiptResult::Recorded);
+    let (refilled_offer, refilled_gen) =
+        next_delivery_frame(captured_after_g3, &mut sock_a).await?;
+    assert_eq!(refilled_offer.message_id(), &waiting_dm);
+    assert_eq!(refilled_gen, Some(gen_g3));
+    assert_no_pending_frames(&mut sock_a).await?;
+
     assert_eq!(
         send_receipt(
             &mut sock_a,
@@ -321,6 +403,7 @@ pub async fn run_fencing_and_aba_races(fixture: &mut impl PortableSessionFixture
         .await?,
         ReceiptResult::Recorded
     );
+    assert_no_pending_frames(&mut sock_a).await?;
 
     // ABA End: EndSessionTarget::CentralId with g1 MUST return NoSuchSession and NOT end S!
     assert_eq!(
