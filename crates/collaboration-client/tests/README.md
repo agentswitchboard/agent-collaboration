@@ -16,6 +16,11 @@ inject one `ManualClock`, which the public `connect` cannot.
 `installation_identity_test` sends schema-valid link records over the real
 service socket and checks installation-peer agreement and endpoint presence.
 
+`session_bearer_header` checks that a caller session's Hop 1 bearer token reaches
+the scripted API as exactly one `Authorization: Bearer` header, from the client
+and from carrier access, that a client without one sends none, and that a token the
+served API cannot authenticate is refused by name.
+
 The aggregate declares the shared scripted API fixture once. Two former roots
 register the same two ACP cases: their four existing case names call one copy
 of each execution body in the colocated `acp_aggregate_prompt_outputs_test.rs`.

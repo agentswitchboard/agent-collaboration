@@ -49,6 +49,10 @@ fn custody_answers_cross_unchanged_and_each_refusal_keeps_its_own_code() {
             Err(LinkRefusal::CentralUnavailable),
         ),
         (
+            Submission::Refused(SubmitRefusal::SessionNotAdmitted),
+            Err(LinkRefusal::SessionNotAdmitted),
+        ),
+        (
             Submission::Refused(SubmitRefusal::OutboxUnavailable),
             Err(LinkRefusal::OutboxUnavailable),
         ),

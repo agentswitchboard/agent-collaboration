@@ -142,3 +142,46 @@ impl SessionInventory for ManagedProviderSessionInventory {
 #[cfg(test)]
 #[path = "recipient_session_inventory_test.rs"]
 pub(crate) mod tests;
+
+/// Chats admitted with `codex-router session admit` under this Mac's active enrollment,
+/// known from `credentials.sqlite`.
+pub struct AdmittedInteractiveSessionInventory {
+    credentials: std::sync::Weak<
+        std::sync::OnceLock<switchboard_session_registration::InteractiveSessionCredentials>,
+    >,
+}
+
+impl AdmittedInteractiveSessionInventory {
+    pub fn new(
+        credentials: std::sync::Weak<
+            std::sync::OnceLock<switchboard_session_registration::InteractiveSessionCredentials>,
+        >,
+    ) -> Self {
+        Self { credentials }
+    }
+}
+
+impl SessionInventory for AdmittedInteractiveSessionInventory {
+    fn lookup_session<'lookup>(
+        &'lookup self,
+        session_id: &'lookup SessionId,
+    ) -> Pin<Box<dyn Future<Output = SessionInventoryAnswer> + Send + 'lookup>> {
+        Box::pin(async move {
+            // Before startup installs the store, or once the Host retires it, nothing is
+            // proved either way.
+            let Some(slot) = self.credentials.upgrade() else {
+                return UNAVAILABLE;
+            };
+            let Some(credentials) = slot.get() else {
+                return UNAVAILABLE;
+            };
+            // Only a credential under the active enrollment names a session on this Mac; a
+            // managed, stale or earlier-enrollment row is not a sighting.
+            match credentials.holds_active_credential(session_id).await {
+                Ok(true) => complete(1),
+                Ok(false) => complete(0),
+                Err(_) => UNAVAILABLE,
+            }
+        })
+    }
+}

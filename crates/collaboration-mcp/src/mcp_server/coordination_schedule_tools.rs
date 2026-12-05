@@ -193,6 +193,7 @@ fn schedule_result(result: &ScheduleToolResult<ScheduleAnswer>, text: String) ->
         result,
         ScheduleToolResult::Refused(
             ScheduleToolRefusal::NoCentralLink
+                | ScheduleToolRefusal::SessionNotAdmitted
                 | ScheduleToolRefusal::Front(_)
                 | ScheduleToolRefusal::TransportUnavailable
                 | ScheduleToolRefusal::AnswerLost(_)

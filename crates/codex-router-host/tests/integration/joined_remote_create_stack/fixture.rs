@@ -9,6 +9,8 @@
 #[path = "peer.rs"]
 mod peer;
 pub(super) use peer::{captured_token_for, post_mcp_http};
+#[path = "fixture_controls.rs"]
+mod controls;
 
 use std::{net::SocketAddr, path::Path, sync::Arc};
 
@@ -20,7 +22,9 @@ use central_person_link_client::test_support::{
     fixture_authority::FixturePerson, fixture_signin::ApprovalSignIn,
 };
 use central_storage::{AlarmUpdate, GuardedStatement, RowExpectation, SqlValue, Statement};
-use codex_router_host::{ExternalProviderRuntime, ExternalProviderSupervisor};
+use codex_router_host::{
+    ExternalProviderRuntime, ExternalProviderSupervisor, HostInteractiveSessionBearers,
+};
 use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
 use collaboration_central_conformance::{
     session_link_scenarios::SESSION_WORKSPACE,
@@ -34,6 +38,7 @@ use collaboration_contracts::ProviderConversationBackend;
 use collaboration_mcp::{
     CollaborationApiConfig, CollaborationApiListener, FixedRouterExecutableRelation,
     collaboration_api_router, serve_collaboration_api,
+    test_support::{ServedCollaborationApi, TestServeOptions},
 };
 use collaboration_protocol::{
     ConversationCreateRequest, ConversationOperationSettlement, ConversationOperationWaitOutput,
@@ -50,7 +55,10 @@ use switchboard_message_system::{
     CloseReport,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient, RunningFixtureMac},
 };
-use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
+use switchboard_session_registration::{
+    InteractiveSessionAdmissionService, InteractiveSessionCredentials, OperatorWorkspaceSelection,
+    ProviderStartAuthority,
+};
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -65,7 +73,22 @@ pub(super) struct MacNode {
     pub(super) supervisor: Arc<ExternalProviderSupervisor>,
     pub(super) store: Arc<Mutex<ProviderOperationStore>>,
     pub(super) mcp_tokens: Arc<SessionMcpTokenRegistry>,
+    pub(super) router_root: std::path::PathBuf,
+    pub(super) credentials: Arc<Mutex<switchboard_credentials_store::CredentialsStore>>,
+    pub(super) interactive_sessions: Arc<std::sync::OnceLock<InteractiveSessionCredentials>>,
+    pub(super) interactive: Arc<InteractiveSessionAdmissionService>,
+    /// What a restarted Host composes again: the session key custody, the one clock and
+    /// the collaboration application its MCP listener serves.
+    pub(super) custody: KeychainDataKeyCustody,
+    pub(super) clock: Arc<ManualClock>,
+    application: collaboration_service::CollaborationApplication,
     pub(super) mcp_addr: SocketAddr,
+    /// A CLI service directory served on its owner socket with the same Hop 1
+    /// authenticator. It lives under a short `/tmp` root, apart from `router_root`,
+    /// because a Unix socket path is limited to `SUN_LEN`.
+    pub(super) service_directory: std::path::PathBuf,
+    served_api: ServedCollaborationApi,
+    _service_root: tempfile::TempDir,
     pub(super) capture_path: std::path::PathBuf,
     pub(super) root: tempfile::TempDir,
     api_shutdown: CancellationToken,
@@ -104,6 +127,7 @@ impl MacNode {
             .unwrap();
 
         let machine_id = enrolled.address.machine_id.clone();
+        let router_root = enrolled.root().to_owned();
         let custody = KeychainDataKeyCustody::with_keychain(
             enrolled.root().join("secrets"),
             Arc::new(EnrolledFixtureKey),
@@ -169,18 +193,71 @@ impl MacNode {
             )
             .await;
 
+        // One `credentials.sqlite` per Router root, beside the enrollment, as in production.
         let credentials = Arc::new(tokio::sync::Mutex::new(
-            switchboard_credentials_store::CredentialsStore::open_in_directory(root.path())
+            switchboard_credentials_store::CredentialsStore::open_in_directory(&router_root)
                 .await
                 .unwrap(),
         ));
         supervisor.require_central_start_authority_for_test(
             mac.system.central_calls(),
-            custody,
-            credentials,
+            custody.clone(),
+            credentials.clone(),
             root.path(),
         );
+        let interactive_sessions = Arc::new(std::sync::OnceLock::new());
+        let _installed = interactive_sessions.set(InteractiveSessionCredentials::new(
+            mac.system.central_calls(),
+            custody.clone(),
+            credentials.clone(),
+            Some(store.clone()),
+            clock.clone(),
+        ));
+        let interactive = Arc::new(InteractiveSessionAdmissionService::new(
+            interactive_sessions.clone(),
+            Arc::new(HostInteractiveSessionBearers::new(
+                mcp_tokens.clone(),
+                router_root.clone(),
+            )),
+            endpoint.service_id.clone(),
+            tokio_util::sync::CancellationToken::new(),
+        ));
+        // As Host startup does before the MCP endpoints serve: no interactive credential
+        // proves anything until every stored one is bearer-required.
+        interactive.reload_bearers().await.unwrap();
 
+        let service_root = tempfile::tempdir_in("/tmp").unwrap();
+        // The CLI reads its caller's token beside the service directory, under an owner-only root.
+        std::fs::set_permissions(
+            service_root.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let service_directory = service_root.path().join("agent-communication");
+        std::fs::create_dir_all(&service_directory).unwrap();
+        std::fs::set_permissions(
+            &service_directory,
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let served_api = ServedCollaborationApi::start_with(
+            &service_directory,
+            ApplicationFixture::new(
+                &String::from(binding.endpoint.service_id.clone()),
+                &String::from(binding.generation.service_epoch.clone()),
+            )
+            .unwrap()
+            .with_clock(clock.clone())
+            .with_provider_conversation_backend(supervisor.clone())
+            .with_endpoints(vec![endpoint_description(&binding)])
+            .unwrap()
+            .build(),
+            TestServeOptions {
+                mcp_token_authenticator: Some(mcp_tokens.clone()),
+                ..TestServeOptions::default()
+            },
+        )
+        .unwrap();
         let application = ApplicationFixture::new(
             &String::from(binding.endpoint.service_id.clone()),
             &String::from(binding.generation.service_epoch.clone()),
@@ -193,7 +270,7 @@ impl MacNode {
         .build();
         let api_shutdown = CancellationToken::new();
         let api_config = CollaborationApiConfig {
-            application,
+            application: application.clone(),
             service_directory: root.path().to_path_buf(),
             native_definitions: None,
             router_executable_check: Arc::new(FixedRouterExecutableRelation(
@@ -223,7 +300,17 @@ impl MacNode {
             supervisor,
             store,
             mcp_tokens,
+            router_root,
+            credentials,
+            interactive_sessions,
+            interactive,
+            custody,
+            clock,
+            application,
             mcp_addr,
+            service_directory,
+            served_api,
+            _service_root: service_root,
             capture_path,
             root,
             api_shutdown,
@@ -313,6 +400,7 @@ impl MacNode {
     async fn close(self) {
         self.api_shutdown.cancel();
         let _ = self.api_task.await;
+        self.served_api.stop().await.unwrap();
         self.supervisor.shutdown().await.unwrap();
         assert_eq!(self.mac.system.close().await, CloseReport::Closed);
     }

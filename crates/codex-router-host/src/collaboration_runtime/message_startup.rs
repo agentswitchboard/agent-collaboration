@@ -41,6 +41,19 @@ pub(super) struct HostMessageInventory {
     pub(super) provider_cache_warms: Vec<Arc<crate::provider_cache_warm::ProviderCacheWarm>>,
     pub(super) claude_code_sessions: Arc<claude_code_peer_messaging::ClaudeCodeSessionRegistry>,
     pub(super) antigravity_conversations_directory: Option<PathBuf>,
+    pub(super) mcp_tokens: Arc<collaboration_service::SessionMcpTokenRegistry>,
+}
+
+/// The services `start_message_services` composes for the collaboration application.
+pub(super) struct HostMessageServices {
+    pub(super) system: Option<MessageSystem>,
+    pub(super) messages: MessageOperations,
+    pub(super) link_tools: LinkToolOperations,
+    pub(super) wakes: WakeOperations,
+    pub(super) schedules: ScheduleOperations,
+    pub(super) keep_warm: KeepWarmOperations,
+    pub(super) interactive_admission:
+        Option<Arc<switchboard_session_registration::InteractiveSessionAdmissionService>>,
 }
 
 pub(super) fn provider_schedule_executor(
@@ -59,27 +72,21 @@ pub(super) async fn start_message_services(
     startup: Option<HostMessageStartup>,
     clock: Arc<dyn RuntimeClock>,
     inventories: HostMessageInventory,
-) -> io::Result<(
-    Option<MessageSystem>,
-    MessageOperations,
-    LinkToolOperations,
-    WakeOperations,
-    ScheduleOperations,
-    KeepWarmOperations,
-)> {
+) -> io::Result<HostMessageServices> {
     use crate::recipient_session_inventory::{
-        AntigravityCliSessionInventory, ClaudeTerminalSessionInventory, CodexSessionInventory,
-        ManagedProviderSessionInventory,
+        AdmittedInteractiveSessionInventory, AntigravityCliSessionInventory,
+        ClaudeTerminalSessionInventory, CodexSessionInventory, ManagedProviderSessionInventory,
     };
     let Some(startup) = startup else {
-        return Ok((
-            None,
-            MessageOperations::default(),
-            LinkToolOperations::default(),
-            WakeOperations::default(),
-            ScheduleOperations::default(),
-            KeepWarmOperations::default(),
-        ));
+        return Ok(HostMessageServices {
+            system: None,
+            messages: MessageOperations::default(),
+            link_tools: LinkToolOperations::default(),
+            wakes: WakeOperations::default(),
+            schedules: ScheduleOperations::default(),
+            keep_warm: KeepWarmOperations::default(),
+            interactive_admission: None,
+        });
     };
     let antigravity_directory = inventories
         .antigravity_conversations_directory
@@ -87,10 +94,12 @@ pub(super) async fn start_message_services(
             crate::recipient_antigravity_inventory::default_antigravity_conversations_directory,
             Ok,
         )?;
+    let service_id = inventories.service_id.clone();
     let events = Arc::new(HostCustodyEvents);
     let provider_store_for_warm = inventories.provider_store.clone();
-    let directory = Arc::new(CombinedRecipientSessionDirectory::new(
-        RecipientSessionSources {
+    let interactive_sessions = Arc::new(std::sync::OnceLock::new());
+    let directory = Arc::new(
+        CombinedRecipientSessionDirectory::new(RecipientSessionSources {
             codex: Arc::new(CodexSessionInventory::new(
                 inventories.codex_home,
                 inventories.unmaterialized_threads,
@@ -110,12 +119,21 @@ pub(super) async fn start_message_services(
                 events.clone(),
             )),
             antigravity_cli: Arc::new(AntigravityCliSessionInventory::new(antigravity_directory)),
-        },
-    ));
-    let proof_provider = Arc::new(inventories.provider_supervisor.as_deref().map_or_else(
-        Default::default,
-        crate::ExternalProviderSupervisor::wake_session_proof,
-    ));
+        })
+        .with_admitted_interactive_sessions(Arc::new(
+            AdmittedInteractiveSessionInventory::new(Arc::downgrade(&interactive_sessions)),
+        )),
+    );
+    let proof_provider = Arc::new(
+        inventories
+            .provider_supervisor
+            .as_deref()
+            .map_or_else(
+                switchboard_session_registration::WakeSessionProof::default,
+                crate::ExternalProviderSupervisor::wake_session_proof,
+            )
+            .with_interactive_sessions(Arc::downgrade(&interactive_sessions)),
+    );
     let composed_approvals = inventories.provider_supervisor.as_ref().map(|supervisor| {
         super::approval_startup::compose_approval_core(
             clock.clone(),
@@ -156,15 +174,41 @@ pub(super) async fn start_message_services(
     let system = startup
         .start(clock.clone(), directory.clone(), events)
         .await;
+    // Interactive admission needs `credentials.sqlite` whether or not managed providers run.
+    // Its directory must be owner-private and not a symlink before the database is opened,
+    // the same check the token files and enrollment make.
+    interactive_session_token_file::verify_private_router_root(&router_root)
+        .map_err(io::Error::other)?;
+    let credentials_store = Arc::new(tokio::sync::Mutex::new(
+        switchboard_credentials_store::CredentialsStore::open_in_directory_with_clock(
+            &router_root,
+            clock.as_ref(),
+        )
+        .await
+        .map_err(io::Error::other)?,
+    ));
+    let _installed = interactive_sessions.set(
+        switchboard_session_registration::InteractiveSessionCredentials::new(
+            system.central_calls(),
+            key_custody.clone(),
+            Arc::clone(&credentials_store),
+            provider_store_for_warm.clone(),
+            clock.clone(),
+        ),
+    );
+    let interactive_admission = Arc::new(
+        switchboard_session_registration::InteractiveSessionAdmissionService::new(
+            interactive_sessions,
+            Arc::new(crate::HostInteractiveSessionBearers::new(
+                inventories.mcp_tokens,
+                router_root.clone(),
+            )),
+            service_id,
+            tokio_util::sync::CancellationToken::new(),
+        ),
+    );
+    log_bearer_reload(interactive_admission.reload_bearers().await);
     if let Some(supervisor) = &inventories.provider_supervisor {
-        let credentials_store = Arc::new(tokio::sync::Mutex::new(
-            switchboard_credentials_store::CredentialsStore::open_in_directory_with_clock(
-                &router_root,
-                clock.as_ref(),
-            )
-            .await
-            .map_err(io::Error::other)?,
-        ));
         supervisor.require_central_start_authority(
             system.central_calls(),
             key_custody,
@@ -221,14 +265,48 @@ pub(super) async fn start_message_services(
             warm.install_policy_resolver(resolver.clone());
         }
     }
-    Ok((
-        Some(system),
-        MessageOperations::new(admission.clone(), Arc::new(front.clone()), clock.clone()),
-        LinkToolOperations::new(admission.clone(), Arc::new(front), clock.clone()),
-        WakeOperations::new(admission.clone(), Arc::new(wake), clock.clone()),
-        ScheduleOperations::new(admission.clone(), Arc::new(schedule), clock),
-        KeepWarmOperations::new(admission, Arc::new(keep_warm)),
-    ))
+    Ok(HostMessageServices {
+        system: Some(system),
+        messages: MessageOperations::new(admission.clone(), Arc::new(front.clone()), clock.clone()),
+        link_tools: LinkToolOperations::new(admission.clone(), Arc::new(front), clock.clone()),
+        wakes: WakeOperations::new(admission.clone(), Arc::new(wake), clock.clone()),
+        schedules: ScheduleOperations::new(admission.clone(), Arc::new(schedule), clock),
+        keep_warm: KeepWarmOperations::new(admission, Arc::new(keep_warm)),
+        interactive_admission: Some(interactive_admission),
+    })
+}
+
+/// Startup reload of admitted sessions' tokens runs before the MCP endpoints serve. A
+/// missing or refused token file leaves its session bearer-required; the operator re-admits.
+/// A store that cannot be read leaves every interactive proof refused (fail closed) until an
+/// admission reloads successfully; the Host keeps serving managed sessions meanwhile.
+pub(super) fn log_bearer_reload(
+    reloaded: Result<
+        switchboard_session_registration::BearerReloadReport,
+        switchboard_session_registration::InteractiveAdmissionFailure,
+    >,
+) {
+    match reloaded {
+        Ok(report) => {
+            if report.rebound > 0 || report.missing > 0 {
+                tracing::info!(
+                    rebound = report.rebound,
+                    missing = report.missing,
+                    outside_active_enrollment = report.outside_active_enrollment,
+                    "re-bound admitted interactive session tokens"
+                );
+            }
+            for (_, refusal) in report.refused {
+                tracing::warn!(%refusal, next_step = refusal.next_step(), "an admitted session's token file was refused; bearerless calls for it stay refused");
+            }
+        }
+        Err(error) => {
+            tracing::error!(
+                %error,
+                "admitted interactive sessions could not be read from credentials.sqlite; every admitted session's proof stays refused until `codex-router session admit` reloads them"
+            );
+        }
+    }
 }
 
 #[derive(Clone)]

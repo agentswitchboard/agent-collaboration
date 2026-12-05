@@ -271,7 +271,7 @@ async fn an_unregistered_session_cannot_submit_a_wake_call() {
     coordinator.proof_provider = Arc::new(UnregisteredSessionProofProvider);
     assert_eq!(
         coordinator.run(&session(), list()).await,
-        Err(WakeToolRefusal::NoCentralLink)
+        Err(WakeToolRefusal::SessionNotAdmitted)
     );
     assert!(link.observed_commands.lock().unwrap().is_empty());
 }

@@ -236,6 +236,7 @@ fn refusals_round_trip_with_distinct_words_and_never_echo_request_text() {
         WakeToolRefusal::Caller(MessageCallerRefusal::UnknownSession),
         WakeToolRefusal::Front(MessageFrontRefusal::NotEnrolled),
         WakeToolRefusal::NoCentralLink,
+        WakeToolRefusal::SessionNotAdmitted,
         WakeToolRefusal::OperationIdUnavailable,
         WakeToolRefusal::WaitCapacityReached,
         WakeToolRefusal::UnexpectedReply,
@@ -427,4 +428,21 @@ fn a_wake_unit_answers_through_the_port_and_receipts_say_arranged() {
         "Not fired yet. Continue with cursor after-0."
     );
     assert_eq!(MAX_FIRST_FIRE_WAITS_PER_ROUTER, 16);
+}
+
+#[test]
+fn an_unadmitted_wake_caller_is_told_to_admit_the_session_not_that_central_is_unreachable() {
+    // Arrange
+    let refused = WakeToolResult::<WakeAnswer>::Refused(WakeToolRefusal::SessionNotAdmitted);
+
+    // Act
+    let encoded = serde_json::to_value(WakeToolRefusal::SessionNotAdmitted).unwrap();
+    let text = wake_answer_text(&refused);
+
+    // Assert
+    assert_eq!(encoded, json!({"kind":"sessionNotAdmitted"}));
+    assert_eq!(
+        text,
+        "Session not admitted: this session is not registered with Central on this Mac. Run `codex-router session admit --workspace <workspace> --session <session-id>` to admit this session, then try again."
+    );
 }

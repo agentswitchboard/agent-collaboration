@@ -1,7 +1,7 @@
 //! Scoped Session event output; attachment is explicit and cancellation only closes observation.
 use clap::{Parser, Subcommand};
 use collaboration_client::protocol::{EndpointId, EndpointRef, SessionId, SessionRef};
-use collaboration_client::{BoundedObservationRequest, CollaborationClient, SessionObservation};
+use collaboration_client::{BoundedObservationRequest, SessionObservation};
 use serde_json::json;
 use std::{
     ffi::OsString,
@@ -168,12 +168,10 @@ async fn listen(
                 collaboration_client::ClientError::Protocol("invalid session"),
             )
         })?;
-        SessionObservation::attach_by_ids_with_context(
-            &collaboration_client::CollaborationAccess::api(directory),
-            endpoint_id,
-            session_id,
-        )
-        .await
+        let access = crate::caller_token::caller_access(directory).map_err(|error| {
+            collaboration_client::OperationError::before_dispatch("connect", None, error)
+        })?;
+        SessionObservation::attach_by_ids_with_context(&access, endpoint_id, session_id).await
     }
     .await;
     let mut observation = match attached {
@@ -305,13 +303,7 @@ async fn observe(directory: &std::path::Path, input: ObserveInput) -> i32 {
             );
         }
     };
-    let client = match CollaborationClient::connect(
-        directory,
-        "agent-collaboration",
-        env!("CARGO_PKG_VERSION"),
-    )
-    .await
-    {
+    let client = match crate::caller_token::connect_as_caller(directory).await {
         Ok(value) => value,
         Err(error) => {
             return crate::permission_diagnostic_reporting::report_actionable_client_error(
@@ -338,7 +330,14 @@ async fn observe(directory: &std::path::Path, input: ObserveInput) -> i32 {
     };
     drop(client);
     let cancel = tokio_util::sync::CancellationToken::new();
-    let access = collaboration_client::CollaborationAccess::api(directory);
+    let Ok(access) = crate::caller_token::caller_access(directory) else {
+        return crate::endpoint_commands::report_failure(
+            "unavailable",
+            "collaboration API discovery failed",
+            3,
+            true,
+        );
+    };
     let (observed, mut streamed) = tokio::sync::mpsc::unbounded_channel();
     let observation = SessionObservation::observe_bounded(
         &access,

@@ -37,6 +37,34 @@ restart gets back the work-root layer and requested mode its create
 recorded). Each is bounded by the runner
 (`.config/nextest.toml`), never by a clock in test code.
 
+`joined_remote_create_stack::interactive_admission_cases` admits directly
+opened Antigravity, Claude, Codex and Cursor chats against a real Tokio Central
+and two enrolled Macs. It checks the Central and `credentials.sqlite` rows,
+the private token files, local and cross-Mac delegates (including the CLI's
+`--target-machine-id` client path over the owner socket) and idempotent
+re-admission. It then checks that a restarted token registry keeps every
+admitted chat bearer-required, that bearerless HTTP calls naming a chat whose
+file was lost or shared are refused on `/mcp/coordination` and
+`/mcp/workspace`, that re-admission repairs a lost or refused token file, and
+that each refusal names the repair for the file, its directory or the Router
+root. `interactive_admission_guard_cases` checks the guards: a bearerless call
+running before admission holds the credential commit until it ends, a retired
+admission service writes and binds nothing, an unreadable `credentials.sqlite`
+keeps every interactive proof refused until a reload succeeds, and a credential
+from an earlier enrollment gets no token and is no recipient sighting while
+staying bearer-required. `interactive_admission_cli_case` is ignored by default:
+it runs the compiled `agent-collaboration conversation create
+--target-machine-id` inside an admitted Cursor chat, with Mac B's exact
+`EndpointRef` and the default creator, and reads Central's record of the Mac B
+delegate. Run it with
+`cargo build -p agent-collaboration` and then
+`AGENT_COLLABORATION_BINARY=target/debug/agent-collaboration cargo nextest run -p codex-router-host --features runtime-test-support --run-ignored only interactive_admission_cli_case`.
+The operator-socket journey itself, through the lifecycle owner's dispatch into
+the shipping runtime, is the library case
+`collaboration_runtime::message_startup_cases::interactive_admission_startup`;
+it also reads Central's answer to the admitted Cursor chat's direct message and
+its `workspace_list` on `/mcp/workspace`.
+
 `joined_board_stack` (debug builds) runs the board tools over the real stack on
 one `ManualClock`. Its pieces are a native Tokio Central (`MachineLinkFixture`), one
 enrolled Mac's real `MessageSystem` and SQLite outbox, and the served

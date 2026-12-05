@@ -223,6 +223,7 @@ pub(crate) fn front_refusal(reason: FrontRefusal) -> MessageFrontRefusal {
 fn submit_refusal(reason: SubmitRefusal) -> MessageSubmitRefusal {
     match reason {
         SubmitRefusal::CentralUnavailable => MessageSubmitRefusal::CentralUnavailable,
+        SubmitRefusal::SessionNotAdmitted => MessageSubmitRefusal::SessionNotAdmitted,
         SubmitRefusal::OutboxUnavailable => MessageSubmitRefusal::OutboxUnavailable,
         SubmitRefusal::RequestIdConflict => MessageSubmitRefusal::RequestIdConflict,
         SubmitRefusal::UnstampedMessageRequired => MessageSubmitRefusal::UnstampedMessageRequired,
@@ -246,3 +247,7 @@ pub(crate) fn write_refusal(reason: OutboxRefusal) -> MessageWriteRefusal {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "message_tool_port_test.rs"]
+mod tests;

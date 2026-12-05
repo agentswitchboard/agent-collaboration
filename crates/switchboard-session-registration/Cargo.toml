@@ -21,6 +21,7 @@ switchboard-credentials-store.workspace = true
 switchboard-message-system.workspace = true
 switchboard-session-store.workspace = true
 tokio.workspace = true
+thiserror.workspace = true
 tokio-util.workspace = true
 workspace-ids.workspace = true
 

@@ -141,7 +141,7 @@ pub(super) async fn assert_no_wake_proof_or_command(
         // The typed local refusal can only come from the proof check before the RPC.
         assert_eq!(
             wake.run(&caller, command).await,
-            Err(WakeToolRefusal::NoCentralLink)
+            Err(WakeToolRefusal::SessionNotAdmitted)
         );
     }
     for sql in [

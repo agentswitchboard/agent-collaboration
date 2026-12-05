@@ -4,7 +4,7 @@
 //! in registry maps or formatted in `Debug` output; lookups use SHA-256 digests only.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     fs::{self, OpenOptions},
     io::{self, Write as _},
@@ -13,14 +13,15 @@ use std::{
 };
 
 use collaboration_contracts::{
-    McpTokenAuthOutcome, SessionMcpTokenAuthenticator, SessionTokenAtCreation,
-    SessionTokenIssuance, SessionTokenIssuanceFuture, SessionTokenNotIssued,
+    BearerRequired, BearerlessSessionCall, McpTokenAuthOutcome, SessionMcpTokenAuthenticator,
+    SessionTokenAtCreation, SessionTokenIssuance, SessionTokenIssuanceFuture,
+    SessionTokenNotIssued,
 };
 use collaboration_protocol::{EndpointRef, OperationId, SessionRef};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
-const TOKEN_PREFIX: &str = "sb_mcp_";
+use interactive_session_token_file::TOKEN_PREFIX;
 const TOKEN_RANDOM_BYTES: usize = 32;
 const HANDLE_RANDOM_BYTES: usize = 16;
 
@@ -205,12 +206,22 @@ struct RegistryState {
     by_digest: HashMap<[u8; 32], TokenEntry>,
     pending_by_handle: HashMap<PendingMcpTokenHandle, [u8; 32]>,
     bound_by_session: HashMap<SessionRef, [u8; 32]>,
+    /// Admitted interactive sessions: bearerless calls naming them are refused whether or
+    /// not a token is bound. Revoking tokens never lifts this.
+    bearer_required: HashSet<SessionRef>,
+    /// Bearerless calls in flight, by the session ID each names; an entry is removed when
+    /// its count reaches zero.
+    bearerless_calls: HashMap<collaboration_protocol::SessionId, usize>,
 }
 
 /// In-memory SHA-256 registry of active per-session Hop 1 MCP bearer tokens.
 pub struct SessionMcpTokenRegistry {
     stdio_token_dir: Option<PathBuf>,
-    state: Mutex<RegistryState>,
+    /// Shared with each held [`collaboration_contracts::BearerlessSessionCall`], which ends
+    /// its call in this state when dropped.
+    state: Arc<Mutex<RegistryState>>,
+    /// Wakes admissions waiting for a session's bearerless calls to end.
+    bearerless_call_ended: Arc<tokio::sync::Notify>,
 }
 
 impl Default for SessionMcpTokenRegistry {
@@ -240,7 +251,8 @@ impl SessionMcpTokenRegistry {
     pub fn new() -> Self {
         Self {
             stdio_token_dir: None,
-            state: Mutex::default(),
+            state: Arc::default(),
+            bearerless_call_ended: Arc::default(),
         }
     }
 
@@ -249,18 +261,21 @@ impl SessionMcpTokenRegistry {
         Self::sweep_stdio_token_dir(&stdio_token_dir)?;
         Ok(Self {
             stdio_token_dir: Some(stdio_token_dir),
-            state: Mutex::default(),
+            state: Arc::default(),
+            bearerless_call_ended: Arc::default(),
         })
     }
 
-    /// Ensures `dir` exists with `0700` permissions and removes any leftover token files.
+    /// Ensures `dir` exists with `0700` permissions and removes leftover stdio token files.
+    ///
+    /// Only the registry's own `mcp-<hex>.token` files are removed: an admitted interactive
+    /// session's persistent token file never is, even when both live in one directory.
     pub fn sweep_stdio_token_dir(dir: &Path) -> io::Result<()> {
         ensure_private_directory(dir)?;
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
-            let path = entry.path();
-            if entry.file_type()?.is_file() {
-                let _removed = fs::remove_file(&path);
+            if entry.file_type()?.is_file() && is_stdio_token_file_name(&entry.file_name()) {
+                let _removed = fs::remove_file(entry.path());
             }
         }
         Ok(())
@@ -478,11 +493,17 @@ impl SessionMcpTokenAuthenticator for SessionMcpTokenRegistry {
         &self,
         session_id: &collaboration_protocol::SessionId,
     ) -> bool {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state
-            .bound_by_session
-            .keys()
-            .any(|bound| &bound.session_id == session_id)
+        requires_bearer(
+            &self.state.lock().unwrap_or_else(PoisonError::into_inner),
+            session_id,
+        )
+    }
+
+    fn begin_bearerless_call(
+        &self,
+        session_id: &collaboration_protocol::SessionId,
+    ) -> Result<BearerlessSessionCall, BearerRequired> {
+        self.begin_bearerless_session_call(session_id)
     }
 }
 
@@ -540,6 +561,12 @@ fn ensure_private_directory(dir: &Path) -> io::Result<()> {
             .recursive(true)
             .mode(0o700)
             .create(dir)?;
+        // Never set a mode through a symlink: the directory itself must be real.
+        if !fs::symlink_metadata(dir)?.file_type().is_dir() {
+            return Err(io::Error::other(
+                "the token directory must be a real directory, not a symlink",
+            ));
+        }
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
     #[cfg(not(unix))]
@@ -576,11 +603,29 @@ fn write_private_token_file(dir: &Path, bearer_token: &str) -> io::Result<PathBu
     Ok(path)
 }
 
+/// `mcp-<32 lowercase hex>.token`, the only name [`write_private_token_file`] writes.
+fn is_stdio_token_file_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .and_then(|name| name.strip_prefix("mcp-"))
+        .and_then(|rest| rest.strip_suffix(".token"))
+        .is_some_and(|hex| {
+            hex.len() == 32
+                && hex
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+}
+
 fn unlink_if_present(path: Option<PathBuf>) {
     if let Some(path) = path {
         let _removed = fs::remove_file(path);
     }
 }
+
+#[path = "session_mcp_persistent_tokens.rs"]
+mod persistent_tokens;
+use persistent_tokens::requires_bearer;
+pub use persistent_tokens::{PersistentTokenError, PersistentTokenIssue};
 
 #[cfg(test)]
 #[path = "session_mcp_tokens_test.rs"]

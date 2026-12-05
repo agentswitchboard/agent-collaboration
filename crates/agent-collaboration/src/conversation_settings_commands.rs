@@ -1,7 +1,6 @@
 //! Immediate provider Session settings actions through the collaboration API.
 
 use clap::{Args, Subcommand};
-use collaboration_client::CollaborationClient;
 use collaboration_client::protocol::{
     ProviderIdentity, ProviderSettingName, ProviderSettingsAcceptRequest, ProviderSettingsFailure,
     ProviderSettingsFailureKind, ProviderSettingsSetRequest, SessionRef,
@@ -128,13 +127,7 @@ pub(crate) fn run(arguments: SettingsArguments) -> i32 {
         Err(_) => return 3,
     };
     runtime.block_on(async move {
-        let client = match CollaborationClient::connect(
-            &directory,
-            "agent-collaboration",
-            env!("CARGO_PKG_VERSION"),
-        )
-        .await
-        {
+        let client = match crate::caller_token::connect_as_caller(&directory).await {
             Ok(value) => value,
             Err(error) => return report_client_failure(error, json_output),
         };

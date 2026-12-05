@@ -130,6 +130,15 @@ impl CredentialsStore {
         )
         .await
     }
+
+    /// Reads the stored `(MachineId, StoredEnrollmentRowMetadata)` row without assuming
+    /// the machine ID beforehand (`machine_identity` holds at most one row).
+    pub async fn read_any_enrollment_metadata(
+        &mut self,
+    ) -> Result<Option<(MachineId, StoredEnrollmentRowMetadata)>, crate::EnrollmentMetadataQueryError>
+    {
+        super::enrollment_metadata_read::fetch_enrollment_metadata(&mut self.connection, None).await
+    }
 }
 
 async fn apply_enrollment_transition<Abort>(

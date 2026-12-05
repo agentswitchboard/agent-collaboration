@@ -78,12 +78,7 @@ where
     };
     let input = input_for_caller(caller);
     let answer = runtime.block_on(async {
-        let client = CollaborationClient::connect(
-            &directory,
-            "agent-collaboration",
-            env!("CARGO_PKG_VERSION"),
-        )
-        .await?;
+        let client = crate::caller_token::connect_as_caller(&directory).await?;
         call(client, input).await
     });
     match answer {

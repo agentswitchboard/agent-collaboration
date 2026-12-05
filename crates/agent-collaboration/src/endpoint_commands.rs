@@ -1,8 +1,6 @@
 //! Descriptive endpoint discovery through the public Rust client.
 use clap::{Parser, Subcommand};
-use collaboration_client::{
-    ClientError, CollaborationClient, ServiceDirectoryOptions, resolve_service_directory,
-};
+use collaboration_client::{ClientError, ServiceDirectoryOptions, resolve_service_directory};
 use serde_json::json;
 use std::{
     ffi::OsString,
@@ -142,12 +140,7 @@ pub fn run_endpoint_command(arguments: Vec<OsString>) -> i32 {
         }
     };
     let result = runtime.block_on(async {
-        let client = CollaborationClient::connect(
-            &directory,
-            "agent-collaboration",
-            env!("CARGO_PKG_VERSION"),
-        )
-        .await?;
+        let client = crate::caller_token::connect_as_caller(&directory).await?;
         let inventory = client.list_endpoints().await?;
         Ok::<_, ClientError>(inventory)
     });

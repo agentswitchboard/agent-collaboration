@@ -71,6 +71,8 @@ pub enum WakeToolRefusal {
     Caller(MessageCallerRefusal),
     Front(MessageFrontRefusal),
     NoCentralLink,
+    /// The calling session is not registered with Central on this Mac, so it has no proof.
+    SessionNotAdmitted,
     OperationIdUnavailable,
     /// Already [`MAX_FIRST_FIRE_WAITS_PER_ROUTER`] first-fire waits on this Router.
     WaitCapacityReached,

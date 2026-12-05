@@ -39,9 +39,10 @@ const fn classify_operator_request(
         OperatorRequest::RestartAppServer => HostOperation::RestartAppServer,
         OperatorRequest::UpdateCodex => HostOperation::UpdateCodex,
         OperatorRequest::RestartRouter => HostOperation::RestartRouter,
-        OperatorRequest::Status | OperatorRequest::AwaitHostStart | OperatorRequest::StopHost => {
-            HostOperation::Status
-        }
+        OperatorRequest::Status
+        | OperatorRequest::AwaitHostStart
+        | OperatorRequest::StopHost
+        | OperatorRequest::AdmitSession { .. } => HostOperation::Status,
     };
     MutationAdmission::StartMutation(operation)
 }
@@ -119,6 +120,12 @@ pub(super) struct OperatorRuntimeContext<'a> {
     pub(super) update_drain_active: bool,
     pub(super) router_executable_observer:
         std::sync::Arc<tokio::sync::Mutex<crate::RouterExecutableObserver>>,
+    pub(super) interactive_admission: Option<
+        std::sync::Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,
+    >,
+    /// Connection-scoped work the lifecycle loop joins; admission runs here so a slow
+    /// Central exchange never blocks lifecycle ownership.
+    pub(super) connection_tasks: &'a mut tokio::task::JoinSet<()>,
 }
 
 pub(super) fn spawn_operator_connection(
@@ -219,6 +226,40 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
         return;
     }
     match work.request {
+        OperatorRequest::AdmitSession {
+            session_id,
+            workspace_id,
+            harness,
+        } => {
+            let request = OperatorRequest::AdmitSession {
+                session_id: session_id.clone(),
+                workspace_id: workspace_id.clone(),
+                harness: harness.clone(),
+            };
+            let Some(admission) = context.interactive_admission else {
+                send_terminal_response(
+                    work.response,
+                    request,
+                    TerminalClassification::Unavailable,
+                    snapshot,
+                    "interactive session admission needs this Host's Central message system; check `codex-router central status`",
+                );
+                return;
+            };
+            context.connection_tasks.spawn(
+                super::session_admission_work::admit_interactive_session(
+                    admission,
+                    switchboard_session_registration::InteractiveAdmissionInput {
+                        session_id,
+                        workspace_id,
+                        harness,
+                    },
+                    request,
+                    snapshot,
+                    work.response,
+                ),
+            );
+        }
         OperatorRequest::StopHost => {
             // A stop interrupts active work exactly as the owning terminal's SIGTERM
             // does. The signal handler remains the only owner of shutdown convergence.
@@ -525,6 +566,27 @@ mod tests {
             drain_operation(true, &restart_host),
             Some(HostOperation::RestartHost)
         );
+    }
+
+    #[test]
+    fn session_admission_stays_available_during_a_lifecycle_mutation() {
+        let admit = OperatorRequest::AdmitSession {
+            session_id: "chat-1".to_owned(),
+            workspace_id: "019f0000-0000-7000-8000-000000000701".to_owned(),
+            harness: Some("claude".to_owned()),
+        };
+        for active in [
+            None,
+            Some(HostOperation::RestartAppServer),
+            Some(HostOperation::UpdateCodex),
+            Some(HostOperation::RestartHost),
+        ] {
+            assert_eq!(
+                classify_operator_request(active, &admit),
+                MutationAdmission::ReadOnly
+            );
+        }
+        assert_eq!(drain_operation(true, &admit), None);
     }
 
     #[tokio::test]

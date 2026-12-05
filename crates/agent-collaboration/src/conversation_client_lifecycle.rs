@@ -99,13 +99,7 @@ pub(crate) fn run_resume(args: LoadArguments) -> i32 {
                 );
             }
         };
-        let mut client = match CollaborationClient::connect(
-            &directory,
-            "agent-collaboration",
-            env!("CARGO_PKG_VERSION"),
-        )
-        .await
-        {
+        let mut client = match crate::caller_token::connect_as_caller(&directory).await {
             Ok(value) => value,
             Err(error) => {
                 return report_create_client_error(
@@ -200,13 +194,7 @@ pub(crate) fn run_close(args: CloseArguments) -> i32 {
                 );
             }
         };
-        let mut client = match CollaborationClient::connect(
-            &directory,
-            "agent-collaboration",
-            env!("CARGO_PKG_VERSION"),
-        )
-        .await
-        {
+        let mut client = match crate::caller_token::connect_as_caller(&directory).await {
             Ok(value) => value,
             Err(error) => {
                 return report_create_client_error(

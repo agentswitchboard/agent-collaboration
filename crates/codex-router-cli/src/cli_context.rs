@@ -181,6 +181,7 @@ commands:
   host app-server restart        Restart managed Codex without updating it
   host app-server update         Update managed Codex and activate it if changed
   host router restart            Restart the router when host-owned
+  session admit --workspace <id>  Admit a chat you opened directly (see `session --help`)
   central serve --config FILE   Run a self-hosted central
   central login [--target FILE]   Sign in to Central as a person
   central workspaces [--target FILE]   List an organization’s workspaces through Sign-in

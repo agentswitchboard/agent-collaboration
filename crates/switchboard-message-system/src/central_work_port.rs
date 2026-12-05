@@ -188,6 +188,31 @@ impl CentralWorkPort {
             && matches!(*self.link.borrow(), LinkStatus::Connected { .. })
     }
 
+    /// Whether no authoritative observation forbids trusting the durable `Active`
+    /// enrollment stored in `credentials.sqlite` (for cold startup before the WebSocket
+    /// connects, or while temporarily offline).
+    #[must_use]
+    pub fn allows_durable_enrollment_fallback(&self) -> bool {
+        let context = self.context.borrow();
+        if context.stored_ending.is_some() {
+            return false;
+        }
+        let observation = MessageSystemObservation::project(
+            &context.supervisor,
+            &self.link.borrow(),
+            context.stored_ending,
+        );
+        matches!(
+            observation.status,
+            MessageSystemStatus::Starting
+                | MessageSystemStatus::Connecting
+                | MessageSystemStatus::Registering
+                | MessageSystemStatus::Restarting
+                | MessageSystemStatus::Connected
+                | MessageSystemStatus::Fault
+        )
+    }
+
     pub async fn call<Rpc: MacWorkRpc>(
         &self,
         target: Rpc::Target,

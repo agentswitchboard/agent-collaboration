@@ -177,6 +177,10 @@ pub struct CollaborationRuntime {
     provider_test_hub: Option<std::sync::Weak<switchboard_session_events::ProviderSessionEventHub>>,
     external_provider_supervisor: Option<std::sync::Arc<crate::ExternalProviderSupervisor>>,
     mcp_tokens: std::sync::Arc<collaboration_service::SessionMcpTokenRegistry>,
+    /// Admits directly opened interactive chats (`codex-router session admit`).
+    interactive_admission: Option<
+        std::sync::Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,
+    >,
     /// Keeps managed provider prompt caches warm (D99); stopped before MessageSystem and supervisor.
     provider_cache_warms: Vec<std::sync::Arc<crate::provider_cache_warm::ProviderCacheWarm>>,
     provider_delivery_route: Option<std::sync::Arc<crate::ProviderAcpDeliveryRoute>>,
@@ -242,6 +246,15 @@ impl CollaborationRuntime {
 
     pub(crate) const fn mcp_listen_address(&self) -> std::net::SocketAddr {
         self.collaboration_api.local_address()
+    }
+
+    /// The interactive-session admission service, when this Host runs a message system.
+    #[must_use]
+    pub fn interactive_session_admission(
+        &self,
+    ) -> Option<std::sync::Arc<switchboard_session_registration::InteractiveSessionAdmissionService>>
+    {
+        self.interactive_admission.clone()
     }
 
     #[must_use]

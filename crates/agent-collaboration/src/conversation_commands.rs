@@ -107,6 +107,10 @@ struct CreateArguments {
     work_roots: Vec<PathBuf>,
     #[arg(long)]
     cwd: PathBuf,
+    /// Start the session on another enrolled Mac: its Central machine ID. The calling
+    /// session must be admitted on this Mac; --endpoint names the agent on that Mac.
+    #[arg(long, conflicts_with_all = ["fork", "root_message_id"])]
+    target_machine_id: Option<String>,
     #[arg(long)]
     service_directory: Option<PathBuf>,
     #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..))]
@@ -332,7 +336,7 @@ fn run_prompt(args: PromptArguments) -> i32 {
             } else {
                 conversation_target(&args).map_err(|_| ClientError::Protocol("invalid session target"))?.endpoint_id()
             };
-            let mut client=match AcpConversation::connect_with_context(&collaboration_client::CollaborationAccess::api(&directory),endpoint).await {
+            let mut client=match AcpConversation::connect_with_context(&crate::caller_token::caller_access(&directory)?,endpoint).await {
                 Ok(client) => client,
                 Err(error) => {
                     permission_exit = crate::permission_diagnostic_reporting::report_actionable_client_error(
@@ -588,7 +592,7 @@ fn current_session_ref(
     resolve_current_session_ref(
         service_id,
         from,
-        crate::current_session_identity::read_harness_session_identity,
+        crate::current_session_identity::read_creator_session_identity,
     )
 }
 

@@ -2,7 +2,8 @@
 
 use collaboration_client::ConversationActor;
 use collaboration_contracts::{
-    AuthenticatedSessionCreator, McpAuthenticatedCaller, SessionMcpTokenAuthenticator,
+    AuthenticatedSessionCreator, BearerlessSessionCall, McpAuthenticatedCaller,
+    SessionMcpTokenAuthenticator,
 };
 use collaboration_protocol::{McpEndpoint, OperationId, ProviderIdentity, SessionId};
 use rmcp::model::CallToolResult;
@@ -38,9 +39,13 @@ fn is_owner_socket_keep_warm_tool(tool_name: &str) -> bool {
 ///   - If `callerSessionId` is supplied and differs from the bound session -> hard refuse.
 ///   - If `callerSessionId` is omitted or null -> bind it directly to the authenticated session.
 /// - When the caller is `Unproven` (bearerless) AND `callerSessionId` names a session with
-///   an active bound Hop 1 token -> hard refuse with `authenticationRequired` so bearerless
-///   calls cannot downgrade/impersonate a Hop-1-protected session (owner-socket-only
-///   `keep_warm_*` tools proceed to their unconditional `ownerSocketRequired` gate).
+///   an active bound Hop 1 token or is an admitted session -> hard refuse with
+///   `authenticationRequired` so bearerless calls cannot downgrade/impersonate a
+///   Hop-1-protected session (owner-socket-only `keep_warm_*` tools proceed to their
+///   unconditional `ownerSocketRequired` gate).
+/// - Otherwise a bearerless call naming a session answers a [`BearerlessSessionCall`]. The
+///   caller holds it until the call ends, so admitting that session waits for the call
+///   instead of letting it act on the credential admission commits.
 pub(super) fn enforce_bound_caller_session_id(
     endpoint: McpEndpoint,
     owner_socket: bool,
@@ -48,15 +53,15 @@ pub(super) fn enforce_bound_caller_session_id(
     caller: &McpAuthenticatedCaller,
     authenticator: Option<&dyn SessionMcpTokenAuthenticator>,
     arguments: &mut Option<Map<String, Value>>,
-) -> Result<(), Box<CallToolResult>> {
+) -> Result<Option<BearerlessSessionCall>, Box<CallToolResult>> {
     if !matches!(endpoint, McpEndpoint::Coordination | McpEndpoint::Workspace) {
-        return Ok(());
+        return Ok(None);
     }
     // Keep-warm tools are owner-socket-only: on Model TCP (`!owner_socket`), ALL callers
     // (authenticated or bearerless) must hit the unconditional `ownerSocketRequired` refusal
     // before any caller-ID validation.
     if !owner_socket && is_owner_socket_keep_warm_tool(tool_name) {
-        return Ok(());
+        return Ok(None);
     }
     let McpAuthenticatedCaller::Session(bound) = caller else {
         if !is_owner_socket_keep_warm_tool(tool_name)
@@ -65,22 +70,24 @@ pub(super) fn enforce_bound_caller_session_id(
                 .as_ref()
                 .and_then(|map| map.get("callerSessionId"))
             && let Ok(session_id) = SessionId::try_from(supplied.clone())
-            && authenticator.session_requires_bearer_token(&session_id)
         {
-            return Err(Box::new(bearer_required_for_bound_session_error()));
+            return authenticator
+                .begin_bearerless_call(&session_id)
+                .map(Some)
+                .map_err(|_| Box::new(bearer_required_for_bound_session_error()));
         }
-        return Ok(());
+        return Ok(None);
     };
     let bound_session_id = String::from(bound.session_id.clone());
     let map = arguments.get_or_insert_with(Map::new);
     match map.get("callerSessionId") {
-        Some(Value::String(supplied)) if supplied == &bound_session_id => Ok(()),
+        Some(Value::String(supplied)) if supplied == &bound_session_id => Ok(None),
         Some(Value::Null) | None => {
             map.insert(
                 "callerSessionId".to_owned(),
                 Value::String(bound_session_id),
             );
-            Ok(())
+            Ok(None)
         }
         Some(_) => Err(Box::new(caller_mismatch_error())),
     }

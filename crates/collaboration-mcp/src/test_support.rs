@@ -40,11 +40,29 @@ use tokio_util::sync::CancellationToken;
 
 /// How the test API differs from a default Host: what its manifest adds beyond the
 /// application's identity, and how many requests its socket runs at once.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct TestServeOptions {
     pub router_proxy_endpoint: Option<SocketAddr>,
     /// Requests the socket runs at once before shedding; the Host's default when absent.
     pub concurrent_requests: Option<usize>,
+    /// Authenticates Hop 1 bearer tokens as the Host does; absent, every presented token
+    /// is refused and bearerless callers are served unproven.
+    pub mcp_token_authenticator:
+        Option<Arc<dyn collaboration_contracts::SessionMcpTokenAuthenticator>>,
+}
+
+impl std::fmt::Debug for TestServeOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TestServeOptions")
+            .field("router_proxy_endpoint", &self.router_proxy_endpoint)
+            .field("concurrent_requests", &self.concurrent_requests)
+            .field(
+                "mcp_token_authenticator",
+                &self.mcp_token_authenticator.is_some(),
+            )
+            .finish()
+    }
 }
 
 /// The API served on `<directory>/control.sock`, with its manifest published beside it.
@@ -97,7 +115,7 @@ impl ServedCollaborationApi {
             router_executable_check: Arc::new(crate::FixedRouterExecutableRelation(
                 RouterExecutableRelation::Match,
             )),
-            mcp_token_authenticator: None,
+            mcp_token_authenticator: options.mcp_token_authenticator,
             concurrent_requests: options
                 .concurrent_requests
                 .unwrap_or(DEFAULT_CONCURRENT_REQUESTS),

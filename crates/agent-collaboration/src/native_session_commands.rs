@@ -1,7 +1,7 @@
 //! Human and agent entrypoints for public native inspection and exact interruption.
 use clap::{Args, Parser, Subcommand};
+use collaboration_client::ClientError;
 use collaboration_client::protocol::{ChannelDescription, EndpointAvailability};
-use collaboration_client::{ClientError, CollaborationClient};
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -134,12 +134,7 @@ pub fn run_native_session_command(arguments: Vec<OsString>) -> i32 {
     };
     let mut mutation_started = false;
     let result = runtime.block_on(async {
-        let client = CollaborationClient::connect(
-            &directory,
-            "agent-collaboration",
-            env!("CARGO_PKG_VERSION"),
-        )
-        .await?;
+        let client = crate::caller_token::connect_as_caller(&directory).await?;
         let target = parsed_target
             .resolve(&client.identity().service_id)
             .map_err(|_| ClientError::Protocol("invalid session target"))?;

@@ -67,13 +67,21 @@ pub(crate) struct HarnessSessionIdentity {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CurrentSessionIdentityError {
     Missing,
-    Ambiguous { variables: Vec<&'static str> },
-    NotUnicode { variable: &'static str },
+    Ambiguous {
+        variables: Vec<&'static str>,
+    },
+    NotUnicode {
+        variable: &'static str,
+    },
+    /// `SWITCHBOARD_SESSION_ID` names the session but no harness variable names its
+    /// endpoint.
+    OverrideWithoutEndpoint,
 }
 
 impl CurrentSessionIdentityError {
     /// Formatting for harness-bound commands (`conversation create/prompt/settings`) that require
-    /// an endpoint-bound `SessionRef` and therefore do not read `SWITCHBOARD_SESSION_ID`.
+    /// an endpoint-bound `SessionRef`: only a harness variable names the endpoint, so these
+    /// errors never recommend `SWITCHBOARD_SESSION_ID` on its own.
     pub(crate) fn harness_only_message(&self) -> String {
         let supported = SESSION_HARNESSES
             .iter()
@@ -90,6 +98,9 @@ impl CurrentSessionIdentityError {
             ),
             Self::NotUnicode { variable } => format!(
                 "{variable} must contain a non-empty session ID without NUL or invalid Unicode"
+            ),
+            Self::OverrideWithoutEndpoint => format!(
+                "{FALLBACK_SESSION_ID_ENV} names the session but no harness variable names its endpoint; pass --from with its SessionRef (the endpoint is the endpointId `codex-router session admit` printed, and the service is this Router's, from `agent-collaboration whoami --json`)"
             ),
         }
     }
@@ -118,6 +129,7 @@ impl std::fmt::Display for CurrentSessionIdentityError {
                     "{variable} must contain a non-empty session ID without NUL or invalid Unicode"
                 )
             }
+            Self::OverrideWithoutEndpoint => formatter.write_str(&self.harness_only_message()),
         }
     }
 }
@@ -158,12 +170,6 @@ pub(crate) fn resolve_caller_session_identity(
     })
 }
 
-/// Reads the process environment of the calling agent's tool invocation for harness-bound commands.
-pub(crate) fn read_harness_session_identity()
--> Result<HarnessSessionIdentity, CurrentSessionIdentityError> {
-    resolve_harness_session_identity(|name| std::env::var_os(name))
-}
-
 /// Exactly one harness variable must be set; nested harnesses are refused, not guessed.
 pub(crate) fn resolve_harness_session_identity(
     read_variable: impl Fn(&str) -> Option<OsString>,
@@ -198,6 +204,61 @@ pub(crate) fn resolve_harness_session_identity(
     }
 }
 
+/// Reads the calling session for commands that need an endpoint-bound `SessionRef`
+/// (`conversation create`, `prompt`, `settings`).
+pub(crate) fn read_creator_session_identity()
+-> Result<HarnessSessionIdentity, CurrentSessionIdentityError> {
+    resolve_creator_session_identity(|name| std::env::var_os(name))
+}
+
+/// `SWITCHBOARD_SESSION_ID`, when set, names the session, exactly as it chooses the
+/// session's bearer token file, and a harness variable names its endpoint:
+/// - the one harness variable whose value is that session ID, when nested harnesses are
+///   set together (the override picked one of them);
+/// - otherwise the one harness variable that is set.
+///
+/// So the creator a command reports is the session its bearer token proves. With no
+/// harness variable, or several that the override does not pick between, the endpoint is
+/// unknown and the command asks for `--from`.
+pub(crate) fn resolve_creator_session_identity(
+    read_variable: impl Fn(&str) -> Option<OsString>,
+) -> Result<HarnessSessionIdentity, CurrentSessionIdentityError> {
+    let caller = resolve_caller_session_identity(&read_variable)?;
+    let harness = match caller.source {
+        SessionIdentitySource::Harness(harness) => harness,
+        SessionIdentitySource::SwitchboardOverride => {
+            match resolve_harness_session_identity(&read_variable) {
+                Ok(single) => single.harness,
+                Err(CurrentSessionIdentityError::Ambiguous { variables }) => {
+                    harness_named_by_override(&read_variable, &caller.session_id)
+                        .ok_or(CurrentSessionIdentityError::Ambiguous { variables })?
+                }
+                Err(CurrentSessionIdentityError::Missing) => {
+                    return Err(CurrentSessionIdentityError::OverrideWithoutEndpoint);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    };
+    Ok(HarnessSessionIdentity {
+        harness,
+        session_id: caller.session_id,
+    })
+}
+
+/// The one set harness variable whose value is exactly `session_id`.
+fn harness_named_by_override(
+    read_variable: impl Fn(&str) -> Option<OsString>,
+    session_id: &str,
+) -> Option<SessionHarness> {
+    let mut named = SESSION_HARNESSES.iter().filter(|harness| {
+        read_variable(harness.environment_variable)
+            .is_some_and(|value| value.to_str() == Some(session_id))
+    });
+    let harness = named.next()?;
+    named.next().is_none().then_some(*harness)
+}
+
 impl HarnessSessionIdentity {
     /// Binds the harness session to the Router service that owns its endpoint.
     pub(crate) fn session_ref(&self, service_id: &UuidIdentity) -> Result<SessionRef, String> {
@@ -225,7 +286,8 @@ impl HarnessSessionIdentity {
 mod tests {
     use super::{
         CurrentSessionIdentityError, FALLBACK_SESSION_ID_ENV, SessionIdentitySource,
-        resolve_caller_session_identity, resolve_harness_session_identity,
+        resolve_caller_session_identity, resolve_creator_session_identity,
+        resolve_harness_session_identity,
     };
     use std::{collections::HashMap, ffi::OsString};
 
@@ -255,6 +317,76 @@ mod tests {
             assert_eq!(identity.harness.endpoint_id, endpoint_id);
             assert_eq!(identity.session_id, "session-1");
         }
+    }
+
+    #[test]
+    fn a_creator_takes_its_session_from_switchboard_session_id_and_its_endpoint_from_the_harness() {
+        // Arrange: the same environment the bearer token file is chosen from.
+        let read = environment(&[
+            (FALLBACK_SESSION_ID_ENV, "admitted-chat"),
+            ("CURSOR_CONVERSATION_ID", "cursor-native-id"),
+        ]);
+
+        // Act
+        let creator = resolve_creator_session_identity(read).expect("override and harness");
+
+        // Assert
+        assert_eq!(creator.session_id, "admitted-chat");
+        assert_eq!(creator.harness.endpoint_id, "cursor-local");
+        let harness_only =
+            resolve_creator_session_identity(environment(&[("CODEX_THREAD_ID", "thread-1")]))
+                .expect("harness alone");
+        assert_eq!(
+            (
+                harness_only.session_id.as_str(),
+                harness_only.harness.endpoint_id
+            ),
+            ("thread-1", "codex-local")
+        );
+        assert_eq!(
+            resolve_creator_session_identity(environment(&[(FALLBACK_SESSION_ID_ENV, "chat")])),
+            Err(CurrentSessionIdentityError::OverrideWithoutEndpoint),
+            "an override alone names no endpoint"
+        );
+        assert!(
+            CurrentSessionIdentityError::OverrideWithoutEndpoint
+                .harness_only_message()
+                .contains("--from"),
+            "the refusal names the way out"
+        );
+    }
+
+    #[test]
+    fn an_override_picks_the_nested_harness_whose_value_it_names() {
+        // Arrange: a Cursor chat opened from a Claude Code terminal exports both.
+        let nested = [
+            ("CLAUDE_CODE_SESSION_ID", "claude-outer"),
+            ("CURSOR_CONVERSATION_ID", "cursor-inner"),
+        ];
+        let pick = |override_value: &str| {
+            let mut pairs = nested.to_vec();
+            pairs.push((FALLBACK_SESSION_ID_ENV, override_value));
+            resolve_creator_session_identity(environment(&pairs))
+        };
+
+        // Act
+        let cursor = pick("cursor-inner").expect("override names the Cursor chat");
+        let claude = pick("claude-outer").expect("override names the Claude chat");
+        let neither = pick("someone-else");
+
+        // Assert
+        assert_eq!(
+            (cursor.session_id.as_str(), cursor.harness.endpoint_id),
+            ("cursor-inner", "cursor-local")
+        );
+        assert_eq!(
+            (claude.session_id.as_str(), claude.harness.endpoint_id),
+            ("claude-outer", "claude-local")
+        );
+        assert!(matches!(
+            neither,
+            Err(CurrentSessionIdentityError::Ambiguous { .. })
+        ));
     }
 
     #[test]

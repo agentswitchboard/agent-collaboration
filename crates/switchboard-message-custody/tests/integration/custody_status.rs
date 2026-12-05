@@ -20,7 +20,7 @@ use switchboard_machine_core_store::{
 use switchboard_message_custody::{
     custody_link::CustodyLink,
     custody_status::CustodyRequestStatus,
-    custody_submission::{Submission, SubmissionPayload},
+    custody_submission::{Submission, SubmissionPayload, SubmitRefusal},
     outbox_work::OutboxWork,
     recipient_inbox::RecipientInbox,
     session_proof::{
@@ -30,7 +30,7 @@ use switchboard_message_custody::{
 };
 use workspace_ids::{MachineId, MessageId, SessionRef};
 use workspace_model::{
-    Caller, ListQuery, ResolvedSender, Timestamp, WorkspaceOperation,
+    Caller, ItemRef, ListQuery, ResolvedSender, Timestamp, WorkspaceOperation, WorkspaceRequest,
     central_mail::{
         CentralMailAnswer, CentralMailResult, MessageBody, MessageOutcome, MessageRecord,
         MessageRefusal, MessageStatus,
@@ -340,4 +340,66 @@ async fn an_inconclusive_remote_status_surfaces_as_unavailable_on_the_admitted_l
         CustodyRequestStatus::Answered(later)
     );
     assert!(lane.admitted.borrow().is_some());
+}
+
+/// Answers every binding and proof read for every session with one fixed refusal.
+struct RefusingProof(RequestSessionProofRefusal);
+
+impl RequestSessionProofProvider for RefusingProof {
+    fn current_local_binding<'call>(
+        &'call self,
+        _: &'call SessionRef,
+    ) -> LocalSessionBindingFuture<'call> {
+        Box::pin(async { Err(self.0) })
+    }
+
+    fn current_proof<'call>(&'call self, _: &'call SessionRef) -> RequestSessionProofFuture<'call> {
+        Box::pin(async { Err(self.0) })
+    }
+}
+
+#[tokio::test]
+async fn an_unregistered_caller_is_refused_as_not_admitted_and_an_unready_proof_owner_as_central_unavailable()
+ {
+    use RequestSessionProofRefusal::{NotRegistered, TemporarilyUnavailable};
+    for (failure, expected) in [
+        (NotRegistered, SubmitRefusal::SessionNotAdmitted),
+        (TemporarilyUnavailable, SubmitRefusal::CentralUnavailable),
+    ] {
+        // Arrange
+        let (_root, mut custody, lane) =
+            status_fixture_with(Arc::new(RefusingProof(failure))).await;
+        let item = thread_post(97);
+        let OutboxQueuedWrite::Workspace(post) = item.payload else {
+            panic!("fixture must be a thread post");
+        };
+        let show = WorkspaceRequest {
+            request_id: None,
+            workspace_id: post.workspace_id.clone(),
+            operation: WorkspaceOperation::Show {
+                item: ItemRef::Thread("019f0000-0000-7000-8000-000000000097".parse().unwrap()),
+            },
+        };
+
+        // Act
+        let queued = custody
+            .submit(item.caller.clone(), SubmissionPayload::Workspace(post))
+            .await;
+        let immediate = custody
+            .submit(item.caller.clone(), SubmissionPayload::Workspace(show))
+            .await;
+
+        // Assert
+        for (route, submission) in [("outbox", queued), ("immediate", immediate)] {
+            assert!(
+                matches!(&submission, Submission::Refused(refusal)
+                    if std::mem::discriminant(refusal) == std::mem::discriminant(&expected)),
+                "{failure:?} on the {route} route: {submission:?}"
+            );
+        }
+        assert!(
+            lane.take_calls().is_empty(),
+            "{failure:?} sent a link frame"
+        );
+    }
 }

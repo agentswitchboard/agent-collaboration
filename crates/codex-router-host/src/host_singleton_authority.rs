@@ -170,6 +170,17 @@ impl HostInstance {
     }
 }
 
+/// Whether an accepted operator connection comes from the user this Host runs as. The
+/// socket file is `0600`, but it is bound before that mode is set and its directory may be
+/// shared; checking the connected peer closes both gaps, so only the owning user can reach
+/// operator requests such as `AdmitSession`.
+#[must_use]
+pub(crate) fn operator_peer_is_owner(stream: &tokio::net::UnixStream) -> bool {
+    stream
+        .peer_cred()
+        .is_ok_and(|peer| peer.uid() == rustix::process::geteuid().as_raw())
+}
+
 fn validate_private_runtime_directory(directory: &Path) -> std::io::Result<()> {
     let metadata = std::fs::symlink_metadata(directory)?;
     if !directory.is_absolute()
@@ -294,3 +305,7 @@ pub enum InstanceAcquireError {
     #[error("failed removing operator socket before host replacement: {0}")]
     RemoveOperatorSocketForExec(#[source] std::io::Error),
 }
+
+#[cfg(test)]
+#[path = "host_singleton_authority_test.rs"]
+mod tests;

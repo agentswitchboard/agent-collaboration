@@ -84,6 +84,8 @@ pub enum SessionInventorySource {
     ClaudeTerminal,
     ManagedAntigravity,
     AntigravityCli,
+    /// A chat admitted with `codex-router session admit`, known from its stored credential.
+    AdmittedInteractive,
 }
 
 /// A disjoint part of an authority. Its completed answer replaces any evidence
@@ -132,9 +134,14 @@ impl SessionInventory for UnavailableSessionInventory {
 pub fn combine_inventory_answers(
     answers: impl IntoIterator<Item = SessionInventoryAnswer>,
 ) -> RecipientSessionAnswer {
-    let summary = answers
-        .into_iter()
-        .fold(EMPTY_INVENTORY, SessionInventoryAnswer::merge);
+    recipient_answer(
+        answers
+            .into_iter()
+            .fold(EMPTY_INVENTORY, SessionInventoryAnswer::merge),
+    )
+}
+
+const fn recipient_answer(summary: SessionInventoryAnswer) -> RecipientSessionAnswer {
     match summary {
         SessionInventoryAnswer::Complete(2..) | SessionInventoryAnswer::AtLeast(2..) => {
             RecipientSessionAnswer::AmbiguousSession
@@ -153,6 +160,7 @@ fn resolve_recipient_parts(
     let mut claude_terminal = EMPTY_INVENTORY;
     let mut managed_antigravity = EMPTY_INVENTORY;
     let mut antigravity_cli = EMPTY_INVENTORY;
+    let mut admitted_interactive = EMPTY_INVENTORY;
     for (source, answer) in parts {
         let slot = match source {
             SessionInventorySource::Independent => &mut independent,
@@ -160,14 +168,37 @@ fn resolve_recipient_parts(
             SessionInventorySource::ClaudeTerminal => &mut claude_terminal,
             SessionInventorySource::ManagedAntigravity => &mut managed_antigravity,
             SessionInventorySource::AntigravityCli => &mut antigravity_cli,
+            SessionInventorySource::AdmittedInteractive => &mut admitted_interactive,
         };
         *slot = slot.merge(answer);
     }
-    combine_inventory_answers([
+    let sighted = [
         independent,
         prefer_managed_over_local(managed_claude, claude_terminal),
         prefer_managed_over_local(managed_antigravity, antigravity_cli),
-    ])
+    ]
+    .into_iter()
+    .fold(EMPTY_INVENTORY, SessionInventoryAnswer::merge);
+    recipient_answer(count_admitted_once(sighted, admitted_interactive))
+}
+
+/// An admitted interactive credential names exactly one chat on this Mac: every other
+/// sighting of the same ID (the Codex thread store, a Claude terminal, an Antigravity
+/// conversation file, a managed provider row) is that same chat. So the credential counts
+/// once and fills the gap the sightings leave, without ever making an admitted chat look
+/// ambiguous or unknown. An unreadable credential store proves nothing either way.
+fn count_admitted_once(
+    sighted: SessionInventoryAnswer,
+    admitted: SessionInventoryAnswer,
+) -> SessionInventoryAnswer {
+    if admitted.proved() == 0 {
+        return sighted.merge(admitted);
+    }
+    if sighted.proved() >= 2 {
+        sighted
+    } else {
+        SessionInventoryAnswer::Complete(1)
+    }
 }
 
 /// A managed provider claim owns this Mac's address when the same session ID is
@@ -202,6 +233,7 @@ fn prefer_managed_over_local(
 /// Resolves endpoint-free addresses against the Mac's session sources.
 pub struct CombinedRecipientSessionDirectory {
     sources: RecipientSessionSources,
+    admitted_interactive: Option<Arc<dyn SessionInventory>>,
 }
 
 /// All of the authorities that can hold a recipient on this Mac.
@@ -215,7 +247,21 @@ pub struct RecipientSessionSources {
 impl CombinedRecipientSessionDirectory {
     #[must_use]
     pub fn new(sources: RecipientSessionSources) -> Self {
-        Self { sources }
+        Self {
+            sources,
+            admitted_interactive: None,
+        }
+    }
+
+    /// Also counts chats admitted with `codex-router session admit`; see
+    /// [`SessionInventorySource::AdmittedInteractive`].
+    #[must_use]
+    pub fn with_admitted_interactive_sessions(
+        mut self,
+        admitted: Arc<dyn SessionInventory>,
+    ) -> Self {
+        self.admitted_interactive = Some(admitted);
+        self
     }
 
     async fn query(
@@ -232,6 +278,15 @@ impl CombinedRecipientSessionDirectory {
         ]
         .into_iter()
         .flat_map(|source| source.lookup_parts(session_id, cutoff))
+        .chain(self.admitted_interactive.iter().flat_map(|admitted| {
+            admitted
+                .lookup_parts(session_id, cutoff)
+                .into_iter()
+                .map(|part| SessionInventoryPart {
+                    source: SessionInventorySource::AdmittedInteractive,
+                    ..part
+                })
+        }))
         .map(|part| (part.source, part.observed, Some(part.read)))
         .collect();
         let mut summary =

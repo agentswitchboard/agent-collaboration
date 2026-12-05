@@ -433,3 +433,66 @@ async fn ordered_queue_can_take_a_row_snapshot_without_reserving_the_sqlite_writ
     transaction.commit().await.unwrap();
     assert_eq!(fixture.read().await.unwrap(), active(1));
 }
+
+#[tokio::test]
+async fn read_any_enrollment_metadata_reads_empty_active_and_ended_without_machine_id() {
+    let mut fixture = Fixture::open().await;
+    assert_eq!(
+        fixture.store.read_any_enrollment_metadata().await.unwrap(),
+        None
+    );
+
+    fixture.insert_machine(MACHINE).await;
+    assert_eq!(
+        fixture.store.read_any_enrollment_metadata().await.unwrap(),
+        Some((fixture.machine.clone(), StoredEnrollmentRowMetadata::Empty))
+    );
+
+    fixture
+        .store
+        .write_enrollment_row(&fixture.machine, 0, CREATED, |_| {
+            EnrollmentRowChange::<()>::Write(active(1))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.read_any_enrollment_metadata().await.unwrap(),
+        Some((
+            fixture.machine.clone(),
+            StoredEnrollmentRowMetadata::Active {
+                generation: 1,
+                organization_id: ORGANIZATION.to_owned(),
+                deployment: DEPLOYMENT.to_owned(),
+                enrollment_id: ENROLLMENT.to_owned(),
+            }
+        ))
+    );
+
+    let ended = StoredEnrollmentRow::Ended {
+        generation: 2,
+        organization_id: ORGANIZATION.to_owned(),
+        deployment: DEPLOYMENT.to_owned(),
+        enrollment_id: ENROLLMENT.to_owned(),
+        why: StoredEnrollmentEnd::EndedByCentral {},
+    };
+    fixture
+        .store
+        .write_enrollment_row(&fixture.machine, 1, CREATED + 1, |_| {
+            EnrollmentRowChange::<()>::Write(ended)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.read_any_enrollment_metadata().await.unwrap(),
+        Some((
+            fixture.machine.clone(),
+            StoredEnrollmentRowMetadata::Ended {
+                generation: 2,
+                organization_id: ORGANIZATION.to_owned(),
+                deployment: DEPLOYMENT.to_owned(),
+                enrollment_id: ENROLLMENT.to_owned(),
+                why: StoredEnrollmentEnd::EndedByCentral {},
+            }
+        ))
+    );
+}

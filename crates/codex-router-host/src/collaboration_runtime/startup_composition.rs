@@ -461,14 +461,7 @@ impl CollaborationRuntime {
                 router_proxy_endpoint,
             },
         )?;
-        let (
-            message_system,
-            message_tools,
-            link_tools,
-            wake_tools,
-            schedule_tools,
-            keep_warm_tools,
-        ) = start_message_services(
+        let message_services = start_message_services(
             message_roots,
             worker_clock.clone(),
             HostMessageInventory {
@@ -483,15 +476,18 @@ impl CollaborationRuntime {
                 schedule_executor,
                 claude_code_sessions,
                 antigravity_conversations_directory,
+                mcp_tokens: std::sync::Arc::clone(&mcp_tokens),
             },
         )
         .await?;
+        let message_system = message_services.system;
+        let interactive_admission = message_services.interactive_admission;
         let application = application
-            .with_messages(message_tools)
-            .with_link_tools(link_tools)
-            .with_wakes(wake_tools)
-            .with_schedules(schedule_tools)
-            .with_keep_warm(keep_warm_tools);
+            .with_messages(message_services.messages)
+            .with_link_tools(message_services.link_tools)
+            .with_wakes(message_services.wakes)
+            .with_schedules(message_services.schedules)
+            .with_keep_warm(message_services.keep_warm);
         let shutdown = CancellationToken::new();
         #[cfg(any(test, feature = "test-support"))]
         if !enforce_mcp_session_auth && let Some(supervisor) = &external_provider_supervisor {
@@ -518,6 +514,13 @@ impl CollaborationRuntime {
         for app_server in provider_app_servers {
             tasks.spawn(app_server.run(shutdown.clone()));
         }
+        if let (Some(system), Some(admission)) = (&message_system, &interactive_admission) {
+            tasks.spawn(watch_interactive_bearer_reload_on_connect(
+                system.status(),
+                std::sync::Arc::clone(admission),
+                shutdown.clone(),
+            ));
+        }
         for (retirement, description) in provider_retirements {
             provider_retirement_tasks.spawn(
                 crate::provider_startup_composition::publish_provider_retirement(
@@ -538,6 +541,7 @@ impl CollaborationRuntime {
             provider_test_hub,
             external_provider_supervisor,
             mcp_tokens,
+            interactive_admission,
             provider_cache_warms,
             provider_delivery_route,
             session_delivery_router,
@@ -584,5 +588,30 @@ impl CollaborationRuntime {
             }
         }
         Ok(runtime)
+    }
+}
+
+async fn watch_interactive_bearer_reload_on_connect(
+    mut status: tokio::sync::watch::Receiver<switchboard_message_system::MessageSystemObservation>,
+    admission: std::sync::Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,
+    shutdown: CancellationToken,
+) -> io::Result<()> {
+    let mut was_connected = false;
+    loop {
+        let connected = status.borrow_and_update().status
+            == switchboard_message_system::MessageSystemStatus::Connected;
+        if connected && !was_connected {
+            super::message_startup::log_bearer_reload(admission.reload_bearers().await);
+        }
+        was_connected = connected;
+        tokio::select! {
+            () = shutdown.cancelled() => return Ok(()),
+            changed = status.changed() => {
+                if changed.is_err() {
+                    shutdown.cancelled().await;
+                    return Ok(());
+                }
+            }
+        }
     }
 }

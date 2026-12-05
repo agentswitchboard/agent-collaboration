@@ -16,6 +16,7 @@ mod admission_overload;
 mod api_connection;
 mod collaboration_access;
 mod collaboration_client;
+pub mod interactive_session_token;
 pub mod mcp_stdio_bridge;
 mod provider_conversations;
 mod re2_schema_patterns;

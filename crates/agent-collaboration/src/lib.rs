@@ -56,6 +56,7 @@ pub fn session_command_help() -> String {
     agent_session_inventory::sessions::command_help("agent-sessions")
 }
 
+mod caller_token;
 mod current_session_identity;
 mod message_commands;
 pub use message_commands::{is_message_command, run_message_command};

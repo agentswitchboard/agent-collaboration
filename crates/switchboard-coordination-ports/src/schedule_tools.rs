@@ -78,6 +78,8 @@ pub enum ScheduleToolRefusal {
     Caller(MessageCallerRefusal),
     Front(MessageFrontRefusal),
     NoCentralLink,
+    /// The calling session is not registered with Central on this Mac, so it has no proof.
+    SessionNotAdmitted,
     OperationIdUnavailable,
     /// Central's reply did not answer the request that was sent.
     UnexpectedReply,

@@ -44,8 +44,11 @@ mod collaboration_lifecycle;
 #[cfg(test)]
 mod host_restart_admission_tests;
 mod lifecycle_convergence;
+#[cfg(all(test, debug_assertions, feature = "runtime-test-support"))]
+pub(crate) mod operator_exchange_test_support;
 mod request_admission;
 mod retained_lifecycle;
+mod session_admission_work;
 mod startup_convergence;
 mod status_observation;
 #[cfg(test)]
@@ -501,6 +504,7 @@ impl HostRuntime {
                 }
                 accepted = instance.listener().accept() => {
                     if let Ok((stream, _peer)) = accepted
+                        && crate::host_singleton_authority::operator_peer_is_owner(&stream)
                         && let Ok(permit) = Arc::clone(&connection_permits).try_acquire_owned()
                     {
                         request_admission::spawn_operator_connection(
@@ -531,6 +535,8 @@ impl HostRuntime {
                         active_status: &mut active_status,
                         update_drain_active,
                         router_executable_observer: std::sync::Arc::clone(&router_executable_observer),
+                        interactive_admission: collaboration.as_ref().and_then(|owner| owner.interactive_session_admission()),
+                        connection_tasks: &mut connection_tasks,
                     }).await;
                 }
                 completed = connection_tasks.join_next(), if !connection_tasks.is_empty() => {

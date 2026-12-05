@@ -25,7 +25,8 @@ use crate::{
     },
     custody_submission::{
         PreparedSubmission, Submission, SubmissionPayload, SubmissionRoute, SubmitRefusal,
-        choose_submission_route, prepare_immediate_request, settle_immediate_request,
+        choose_submission_route, prepare_immediate_request, proof_refusal,
+        settle_immediate_request,
     },
     flush_clock::{FlushJitter, shared_time_at, wake_for_mark},
     offer_taker::{SharedRecipientInbox, TakenEvent, admitted_for, take_event},
@@ -195,16 +196,15 @@ impl CustodyLink {
         };
         match route {
             SubmissionRoute::Outbox { request, payload } => {
-                if self
+                if let Err(refusal) = self
                     .outbox_driver
                     .work
                     .check_local_session_binding(&caller)
                     .await
-                    .is_err()
                 {
-                    return PreparedSubmission::Complete(Submission::Refused(
-                        SubmitRefusal::CentralUnavailable,
-                    ));
+                    return PreparedSubmission::Complete(Submission::Refused(proof_refusal(
+                        refusal,
+                    )));
                 }
                 self.queue_outbox_write(self.admitted_connection(), caller, request, payload)
                     .await
@@ -215,10 +215,13 @@ impl CustodyLink {
                         SubmitRefusal::CentralUnavailable,
                     ));
                 };
-                let Ok(proof) = self.outbox_driver.work.session_proof(&caller).await else {
-                    return PreparedSubmission::Complete(Submission::Refused(
-                        SubmitRefusal::CentralUnavailable,
-                    ));
+                let proof = match self.outbox_driver.work.session_proof(&caller).await {
+                    Ok(proof) => proof,
+                    Err(refusal) => {
+                        return PreparedSubmission::Complete(Submission::Refused(proof_refusal(
+                            refusal,
+                        )));
+                    }
                 };
                 let request = match prepare_immediate_request(
                     caller,

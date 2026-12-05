@@ -14,7 +14,7 @@ use switchboard_coordination_ports::schedule_tools::{
     ScheduleOperationFuture, ScheduleResult, ScheduleToolRefusal,
 };
 
-use crate::wake_tool_port::LocalSessionProofProvider;
+use crate::wake_tool_port::{LocalSessionProofProvider, WakeToolRefusal};
 use crate::{CallEnding, CallNotReached, CentralWorkOutcome, CentralWorkPort};
 
 const SCHEDULE_COMMAND_BUDGET: Duration = Duration::from_secs(30);
@@ -58,8 +58,8 @@ impl ScheduleCoordinationPort for ScheduleCoordinator {
                 .proof_provider
                 .proof_for(caller)
                 .await
-                .map_err(|_| ScheduleToolRefusal::TransportUnavailable)?
-                .ok_or(ScheduleToolRefusal::NoCentralLink)?;
+                .map_err(schedule_proof_refusal)?
+                .ok_or(ScheduleToolRefusal::SessionNotAdmitted)?;
             let lost = LostAnswer::of(&operation);
             let call = ScheduleSessionCall {
                 session_id: proof.central_session_id,
@@ -113,6 +113,16 @@ fn schedule_reply(
             | CallEnding::DriverDropped
             | CallEnding::CallerCancelled,
         ) => Err(Refusal::AnswerLost(lost)),
+    }
+}
+
+/// A proof lookup that could not answer. A retiring proof owner or a down link is
+/// retryable and never a verdict on the caller.
+fn schedule_proof_refusal(refusal: WakeToolRefusal) -> ScheduleToolRefusal {
+    if matches!(refusal, WakeToolRefusal::NoCentralLink) {
+        ScheduleToolRefusal::NoCentralLink
+    } else {
+        ScheduleToolRefusal::TransportUnavailable
     }
 }
 

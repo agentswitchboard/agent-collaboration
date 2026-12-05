@@ -161,6 +161,7 @@ fn link_refusal(reason: SubmitRefusal) -> LinkRefusal {
     let invalid = |reason| LinkRefusal::InvalidRequest { reason };
     match reason {
         SubmitRefusal::CentralUnavailable => LinkRefusal::CentralUnavailable,
+        SubmitRefusal::SessionNotAdmitted => LinkRefusal::SessionNotAdmitted,
         SubmitRefusal::OutboxUnavailable => LinkRefusal::OutboxUnavailable,
         SubmitRefusal::RequestIdConflict => LinkRefusal::RequestIdConflict,
         SubmitRefusal::UnstampedMessageRequired => {

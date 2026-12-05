@@ -507,3 +507,118 @@ fn antigravity_managed_and_cli_sources_deduplicate_without_hiding_distinct_claim
         );
     }
 }
+
+struct FixedAnswer(SessionInventoryAnswer);
+
+impl SessionInventory for FixedAnswer {
+    fn lookup_session<'lookup>(
+        &'lookup self,
+        _: &'lookup SessionId,
+    ) -> super::InventoryRead<'lookup> {
+        Box::pin(ready(self.0))
+    }
+}
+
+fn admitted_directory(
+    codex: SessionInventoryAnswer,
+    managed: SessionInventoryAnswer,
+    admitted: SessionInventoryAnswer,
+) -> CombinedRecipientSessionDirectory {
+    CombinedRecipientSessionDirectory::new(RecipientSessionSources {
+        codex: Arc::new(FixedAnswer(codex)),
+        managed_providers: Arc::new(FixedAnswer(managed)),
+        claude_terminal: Arc::new(FixedObservation(0)),
+        antigravity_cli: Arc::new(FixedObservation(0)),
+    })
+    .with_admitted_interactive_sessions(Arc::new(FixedAnswer(admitted)))
+}
+
+#[tokio::test]
+async fn an_admitted_chat_is_known_once_whether_or_not_another_source_sees_it() {
+    use SessionInventoryAnswer::{AtLeast, Complete};
+    let target = "admitted-chat".parse().unwrap();
+    for (codex, managed, admitted, expected) in [
+        // A directly opened Cursor chat: only its credential knows it.
+        (
+            Complete(0),
+            Complete(0),
+            Complete(1),
+            RecipientSessionAnswer::KnownOnce,
+        ),
+        // A Codex CLI chat seen in the thread store and admitted is still one chat.
+        (
+            Complete(1),
+            Complete(0),
+            Complete(1),
+            RecipientSessionAnswer::KnownOnce,
+        ),
+        // Managed providers still starting cannot hide a second admitted chat.
+        (
+            Complete(0),
+            AtLeast(0),
+            Complete(1),
+            RecipientSessionAnswer::KnownOnce,
+        ),
+        // Two sightings stay ambiguous.
+        (
+            Complete(2),
+            Complete(0),
+            Complete(1),
+            RecipientSessionAnswer::AmbiguousSession,
+        ),
+        // Never admitted and unknown everywhere.
+        (
+            Complete(0),
+            Complete(0),
+            Complete(0),
+            RecipientSessionAnswer::UnknownSession,
+        ),
+        // An unreadable credential store proves nothing.
+        (
+            Complete(0),
+            Complete(0),
+            AtLeast(0),
+            RecipientSessionAnswer::CouldNotTell,
+        ),
+        (
+            Complete(1),
+            Complete(0),
+            AtLeast(0),
+            RecipientSessionAnswer::CouldNotTell,
+        ),
+    ] {
+        let answer = admitted_directory(codex, managed, admitted)
+            .query_recipient_session(&target)
+            .await;
+        assert_eq!(answer, expected, "{codex:?} {managed:?} {admitted:?}");
+    }
+}
+
+#[hegel::test(test_cases = 300)]
+fn an_admitted_credential_counts_once_and_only_fills_a_gap(case: hegel::TestCase) {
+    let draw = |case: &hegel::TestCase| {
+        observation(
+            case.draw(gs::integers::<usize>().max_value(3)),
+            case.draw(gs::booleans()),
+        )
+    };
+    let sighted = draw(&case);
+    let admitted = draw(&case);
+
+    let answer = resolve_recipient_parts([
+        (SessionInventorySource::Independent, sighted),
+        (SessionInventorySource::AdmittedInteractive, admitted),
+    ]);
+
+    let expected = match (sighted, admitted) {
+        (sighted, SessionInventoryAnswer::Complete(0)) => combine_inventory_answers([sighted]),
+        (sighted, SessionInventoryAnswer::AtLeast(0)) => {
+            combine_inventory_answers([sighted, SessionInventoryAnswer::AtLeast(0)])
+        }
+        (SessionInventoryAnswer::Complete(2..) | SessionInventoryAnswer::AtLeast(2..), _) => {
+            RecipientSessionAnswer::AmbiguousSession
+        }
+        _ => RecipientSessionAnswer::KnownOnce,
+    };
+    assert_eq!(answer, expected, "{sighted:?} {admitted:?}");
+}

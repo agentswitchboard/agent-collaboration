@@ -39,6 +39,8 @@ mod approval_session_record;
 #[path = "provider_registration_calls.rs"]
 mod calls;
 pub mod create_admission_policy;
+mod interactive_session_admission;
+mod interactive_session_credentials;
 #[path = "provider_live_save_resolution.rs"]
 mod live_save_resolution;
 mod local_approval_records;
@@ -47,9 +49,20 @@ mod recovery;
 mod registration_state;
 mod remote_create_registration;
 mod remote_create_submit;
+mod wake_link_refusal;
 mod wake_session_proof;
 
 pub use approval_session_record::ApprovalSessionRecord;
+pub use interactive_session_admission::{
+    AdmittedSessionSummary, BearerAdoption, BearerFileRefusal, BearerReloadReport,
+    BearerlessCallsEnded, InteractiveAdmission, InteractiveAdmissionInput,
+    InteractiveAdmissionRefusal, InteractiveSessionAdmissionService, InteractiveSessionBearers,
+};
+pub use interactive_session_credentials::{
+    AdmittedInteractiveSession, InteractiveAdmissionDisposition, InteractiveAdmissionFailure,
+    InteractiveAdmissionRequest, InteractiveHarness, InteractiveSessionCredentials,
+    StoredInteractiveSessions, UnknownInteractiveHarness,
+};
 use local_approval_records::LocalApprovalRecordCache;
 pub use registration_state::RegistrationFailure;
 use registration_state::{RegistrationAttempt, StartupReadCustody};
@@ -339,6 +352,24 @@ impl ProviderSessionRegistration {
             .provider_registration_state(&creator)
             .await
             .map_err(|_| RegistrationFailure::Store)?;
+        if state.is_none() {
+            // No Router-launched registration: the creator may be an admitted interactive
+            // session whose credential lives only in `credentials.sqlite`.
+            let facts = self
+                .interactive_sessions()
+                .creator_facts(link, &creator)
+                .await?
+                .ok_or(RegistrationFailure::Authority)?;
+            return session_start_facts(
+                facts.central_session_id,
+                facts.workspace_id,
+                PresentedSessionSecret::Secret {
+                    secret: facts.secret,
+                },
+                workspace,
+                delegate,
+            );
+        }
         let Some(ProviderRegistrationState::Registered {
             attachment,
             binding,
@@ -368,27 +399,24 @@ impl ProviderSessionRegistration {
                 return Err(failure);
             }
         };
-        let central_id = binding.central_session_id;
-        let session_kind = if delegate {
-            StoredSessionKind::Delegate {
-                parent: central_id.clone(),
-            }
-        } else {
-            StoredSessionKind::Ordinary {}
-        };
-        let workspace = match (workspace, delegate) {
-            (Some(selected), _) => selected,
-            (None, true) => attachment.workspace_id,
-            (None, false) => return Err(RegistrationFailure::WorkspaceRequired),
-        };
-        Ok(WorkStartFacts {
+        session_start_facts(
+            binding.central_session_id,
+            attachment.workspace_id,
+            PresentedSessionSecret::Secret { secret },
             workspace,
-            creator: SessionCreator::Session {
-                session_id: central_id,
-                presented: PresentedSessionSecret::Secret { secret },
-            },
-            session_kind,
-        })
+            delegate,
+        )
+    }
+
+    /// The interactive-session credentials view over this registrar's own stores.
+    fn interactive_sessions(&self) -> InteractiveSessionCredentials {
+        InteractiveSessionCredentials::new(
+            self.calls.clone(),
+            self.custody.clone(),
+            Arc::clone(&self.credentials),
+            Some(Arc::clone(&self.store)),
+            Arc::clone(&self.clock),
+        )
     }
 
     async fn open_binding(
@@ -452,6 +480,37 @@ struct WorkStartFacts {
     workspace: WorkspaceId,
     creator: SessionCreator,
     session_kind: StoredSessionKind,
+}
+
+/// The start facts for a session requested by a live parent with Central id `parent`,
+/// itself admitted to `parent_workspace`.
+fn session_start_facts(
+    parent: CentralSessionId,
+    parent_workspace: WorkspaceId,
+    presented: PresentedSessionSecret,
+    workspace: Option<WorkspaceId>,
+    delegate: bool,
+) -> Result<WorkStartFacts, RegistrationFailure> {
+    let session_kind = if delegate {
+        StoredSessionKind::Delegate {
+            parent: parent.clone(),
+        }
+    } else {
+        StoredSessionKind::Ordinary {}
+    };
+    let workspace = match (workspace, delegate) {
+        (Some(selected), _) => selected,
+        (None, true) => parent_workspace,
+        (None, false) => return Err(RegistrationFailure::WorkspaceRequired),
+    };
+    Ok(WorkStartFacts {
+        workspace,
+        creator: SessionCreator::Session {
+            session_id: parent,
+            presented,
+        },
+        session_kind,
+    })
 }
 
 pub struct PreparedRegistration {

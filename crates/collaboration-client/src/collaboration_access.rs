@@ -18,6 +18,7 @@ use std::{
     pin::Pin,
     sync::Arc,
 };
+use zeroize::Zeroizing;
 
 /// An operation the Router performs for a caller inside the Host.
 pub type LocalFuture<'a, TResult> =
@@ -60,7 +61,11 @@ pub trait LocalCollaboration: Send + Sync {
 #[derive(Clone)]
 pub enum CollaborationAccess {
     /// The collaboration API on the service directory's socket: the CLIs and bridges.
-    Api { directory: PathBuf },
+    /// `bearer_token` is the caller session's Hop 1 token, presented on every API call.
+    Api {
+        directory: PathBuf,
+        bearer_token: Option<Zeroizing<String>>,
+    },
     /// The Router itself, for carrier clients running inside the Host.
     Local {
         directory: PathBuf,
@@ -73,6 +78,17 @@ impl CollaborationAccess {
     pub fn api(directory: &Path) -> Self {
         Self::Api {
             directory: directory.to_owned(),
+            bearer_token: None,
+        }
+    }
+
+    /// The collaboration API on `directory`'s socket, presenting the caller session's Hop 1
+    /// bearer token as `Authorization: Bearer` on every call.
+    #[must_use]
+    pub fn api_with_bearer_token(directory: &Path, bearer_token: Zeroizing<String>) -> Self {
+        Self::Api {
+            directory: directory.to_owned(),
+            bearer_token: Some(bearer_token),
         }
     }
 
@@ -88,7 +104,7 @@ impl CollaborationAccess {
     #[must_use]
     pub fn directory(&self) -> &Path {
         match self {
-            Self::Api { directory } | Self::Local { directory, .. } => directory,
+            Self::Api { directory, .. } | Self::Local { directory, .. } => directory,
         }
     }
 
@@ -98,10 +114,17 @@ impl CollaborationAccess {
         client_name: &str,
     ) -> Result<EndpointDirectoryReader, ClientError> {
         match self {
-            Self::Api { directory } => {
-                CollaborationClient::connect(directory, client_name, env!("CARGO_PKG_VERSION"))
-                    .await
-                    .map(EndpointDirectoryReader::Api)
+            Self::Api {
+                directory,
+                bearer_token,
+            } => {
+                let client =
+                    CollaborationClient::connect(directory, client_name, env!("CARGO_PKG_VERSION"))
+                        .await?;
+                Ok(EndpointDirectoryReader::Api(match bearer_token {
+                    Some(token) => client.with_bearer_token(token.clone()),
+                    None => client,
+                }))
             }
             Self::Local { router, .. } => Ok(EndpointDirectoryReader::Local(Arc::clone(router))),
         }

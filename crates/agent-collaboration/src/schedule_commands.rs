@@ -49,12 +49,7 @@ pub fn run_schedule_command(arguments: Vec<OsString>) -> i32 {
         return report_refusal(ScheduleToolRefusal::TransportUnavailable, args.json, 3);
     };
     let result = runtime.block_on(async {
-        let client = CollaborationClient::connect(
-            &directory,
-            "agent-collaboration",
-            env!("CARGO_PKG_VERSION"),
-        )
-        .await?;
+        let client = crate::caller_token::connect_as_caller(&directory).await?;
         call.execute(&client).await
     });
     match result {
@@ -69,7 +64,10 @@ fn caller() -> Result<SessionId, ScheduleToolRefusal> {
             ScheduleToolRefusal::Caller(MessageCallerRefusal::CallerRequired)
         }
         CurrentSessionIdentityError::Ambiguous { .. }
-        | CurrentSessionIdentityError::NotUnicode { .. } => ScheduleToolRefusal::InvalidCaller,
+        | CurrentSessionIdentityError::NotUnicode { .. }
+        | CurrentSessionIdentityError::OverrideWithoutEndpoint => {
+            ScheduleToolRefusal::InvalidCaller
+        }
     })?;
     identity
         .session_id
