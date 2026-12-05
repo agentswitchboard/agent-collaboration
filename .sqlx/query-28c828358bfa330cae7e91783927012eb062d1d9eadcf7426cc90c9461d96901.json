@@ -1,0 +1,194 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT authorization_id,operation_id,central_session_id,target_machine_id,target_enrollment_id,target_agent_session_id,expected_attachment_generation,authorized_by_person_id,organization_revision,person_revision,valid_until_ms,state,consumed_at,created_at,updated_at\nFROM actor_session_reattachment_authorizations\nWHERE operation_id=?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "authorization_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "authorization_id"
+          }
+        }
+      },
+      {
+        "name": "operation_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "operation_id"
+          }
+        }
+      },
+      {
+        "name": "central_session_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "central_session_id"
+          }
+        }
+      },
+      {
+        "name": "target_machine_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "target_machine_id"
+          }
+        }
+      },
+      {
+        "name": "target_enrollment_id",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "target_enrollment_id"
+          }
+        }
+      },
+      {
+        "name": "target_agent_session_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "target_agent_session_id"
+          }
+        }
+      },
+      {
+        "name": "expected_attachment_generation",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "expected_attachment_generation"
+          }
+        }
+      },
+      {
+        "name": "authorized_by_person_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "authorized_by_person_id"
+          }
+        }
+      },
+      {
+        "name": "organization_revision",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "organization_revision"
+          }
+        }
+      },
+      {
+        "name": "person_revision",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "person_revision"
+          }
+        }
+      },
+      {
+        "name": "valid_until_ms",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "valid_until_ms"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "consumed_at",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "consumed_at"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_session_reattachment_authorizations",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "28c828358bfa330cae7e91783927012eb062d1d9eadcf7426cc90c9461d96901"
+}

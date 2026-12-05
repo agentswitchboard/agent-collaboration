@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO workspace_bot_internal_sessions (\n    bot_session_id,\n    bot_id,\n    workspace_id,\n    session_state,\n    started_at,\n    ended_at,\n    created_at,\n    updated_at\n) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "94b9a4dda65320250d87625b8c97f579b04b1ebd2f565d17b99a978cebdd8b97"
+}

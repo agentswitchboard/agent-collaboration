@@ -39,7 +39,7 @@ const FIXED_TIME: &str = "2026-11-22T10:00:00.000Z";
 /// The one workspace every fixture machine may use.
 const FIXTURE_WORKSPACE: &str = "019ac1c0-0000-7000-8000-0000000008f0";
 const ADDRESS_QUERY: &str =
-    include_str!("../../../fleet-actor-identity/src/queries/session_by_address.sql");
+    include_str!("../../../fleet-actor-identity/src/queries/session_by_claimed_address.sql");
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -94,6 +94,9 @@ enum SessionCommand {
     CountActor {
         session_id: CentralSessionId,
     },
+    StoredRow {
+        session_id: CentralSessionId,
+    },
     CorruptState {
         session_id: CentralSessionId,
     },
@@ -123,6 +126,7 @@ enum SessionCommand {
         request_id: String,
     },
     SeedOldSession {
+        claim_id: uuid::Uuid,
         session_id: CentralSessionId,
         agent_session_id: SessionId,
         registered_at: String,
@@ -184,7 +188,7 @@ pub(super) async fn apply(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(QueryRowsRead {
-                statement: if sql == ADDRESS_QUERY {
+                statement: if sql.trim() == ADDRESS_QUERY.trim() {
                     "address"
                 } else {
                     "other"
@@ -266,7 +270,7 @@ async fn apply_command(
             ended_enrollment_id,
         } => {
             SessionService::in_transaction(&mut lender)
-                .settle_ended_enrollment(&caller.machine_id, &ended_enrollment_id)
+                .detach_ended_enrollment(&caller.machine_id, &ended_enrollment_id)
                 .await
                 .map_err(SessionServiceError::from)?;
             Ok(json!({ "settled": true }))
@@ -379,6 +383,9 @@ async fn apply_command(
                     .await?;
             Ok(json!({ "count": count }))
         }
+        SessionCommand::StoredRow { session_id } => {
+            session_list_cases::stored_session_row_json(transaction, &session_id).await
+        }
         SessionCommand::CorruptState { session_id } => {
             query("UPDATE actor_machine_sessions SET session_state = 'unrecognized' WHERE central_session_id = ?")
                 .bind(session_id.as_str())
@@ -458,13 +465,18 @@ async fn apply_command(
             Ok(json!({ "added": true }))
         }
         SessionCommand::SeedOldSession {
+            claim_id,
             session_id,
             agent_session_id,
             registered_at,
         } => {
+            if claim_id.get_version_num() != 7 {
+                return Err(SessionCaseError::InvalidFixture);
+            }
             session_list_cases::seed_old_session(
                 transaction,
                 &caller,
+                &claim_id.to_string(),
                 &session_id,
                 &agent_session_id,
                 &registered_at,

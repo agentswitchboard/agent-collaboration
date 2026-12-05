@@ -431,7 +431,7 @@ async fn originating_person_ws_disconnect_frees_unconsumed_grant_before_mac_b_re
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT central_session_id FROM actor_machine_sessions WHERE machine_id = ?",
+            sql: "SELECT central_session_id FROM actor_machine_sessions WHERE current_machine_id = ?",
             args: vec![SqlValue::Text(stack.mac_b.machine_id.to_string())],
         })
         .await
@@ -530,6 +530,7 @@ async fn parent_ended_before_target_register_fences_in_flight_remote_create_gran
             EndFleetSession {
                 target: EndSessionTarget::CentralId {
                     session_id: parent_central_id.clone(),
+                    attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
                 },
                 cause: RouterEndCause::EndedForGood {},
             },

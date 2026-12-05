@@ -42,7 +42,10 @@ async fn a_seen_receipt_cannot_settle_a_notice_and_ambiguous_session_keeps_its_r
             .apply_delivery_receipt(
                 &fixture.caller.connection().attachment(),
                 &message_id,
-                receipt,
+                fleet_mail::MailReceiptPayload {
+                    kind: receipt,
+                    target_generation: None,
+                },
             )
             .await
             .unwrap()
@@ -102,7 +105,10 @@ async fn a_seen_receipt_cannot_settle_a_notice_and_ambiguous_session_keeps_its_r
             submit(notice_id.clone(), ReceiptKind::Seen { completed_at: now }).await,
             MailReceiptSettlement::Stop(ReceiptResult::NotApplicable)
         );
-        let receipt = ReceiptKind::Delivered { arrived_at: now };
+        let receipt = fleet_mail::MailReceiptPayload {
+            kind: ReceiptKind::Delivered { arrived_at: now },
+            target_generation: None,
+        };
         let rejected = central
             .apply_delivery_receipt(
                 &fixture.caller.connection().attachment(),

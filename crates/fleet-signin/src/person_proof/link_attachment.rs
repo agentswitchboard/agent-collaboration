@@ -108,12 +108,14 @@ impl PersonSocketAttachment {
         .is_some()
     }
 
+    pub fn effective_valid_until_ms(&self) -> i64 {
+        self.authorization_snapshot_valid_until_ms
+            .0
+            .min(self.session_expires_at_ms.0)
+    }
+
     pub fn is_current(&self, now_ms: i64) -> bool {
-        now_ms
-            < self
-                .authorization_snapshot_valid_until_ms
-                .0
-                .min(self.session_expires_at_ms.0)
+        now_ms < self.effective_valid_until_ms()
     }
 
     pub fn still_matches(&self, organization: &OrganizationFloor, person: &PersonFloor) -> bool {

@@ -42,7 +42,10 @@ async fn only_the_secrets_hash_is_stored_and_answers_without_a_new_secret_surviv
     let ended = store
         .apply(
             Operation::End(EndFleetSession {
-                target: EndSessionTarget::CentralId { session_id },
+                target: EndSessionTarget::CentralId {
+                    session_id,
+                    attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
+                },
                 cause: RouterEndCause::EndedForGood {},
             }),
             3,

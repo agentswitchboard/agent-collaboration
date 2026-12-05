@@ -10,8 +10,8 @@ use central_link_protocol::{
         CreateOrganizationWorkspaceResult, CreateOrganizationWorkspaceRpc, MachineAllowanceState,
         OrganizationMachinePage, OrganizationMachineStateFilter, OrganizationWorkspacePage,
         PersonMachinePageLimit, PersonWorkspacePageLimit, SetMachineWorkspaceAllowanceRefusal,
-        SetMachineWorkspaceAllowanceResult, SwitchboardBotOperation, SwitchboardBotResult,
-        SwitchboardBotRpc, WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
+        SetMachineWorkspaceAllowanceResult, WorkspaceBotOperation, WorkspaceBotResult,
+        WorkspaceBotRpc, WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
         WorkspaceCollaborationRpc, WorkspaceCreateDescription, WorkspaceCreateName,
     },
     session_create_rpc::{CreateRemoteSessionRefusal, CreateRemoteSessionReply, CreateSessionRpc},
@@ -94,7 +94,7 @@ fn person_calls() -> [PersonCall; 10] {
         PersonCall::OwnerDecision(OwnerDecisionRequest::Record {
             entry_id: "019f0000-0000-7000-8000-00000000c81a".parse().unwrap(),
         }),
-        PersonCall::SwitchboardBot(SwitchboardBotOperation::ListBots {
+        PersonCall::WorkspaceBot(WorkspaceBotOperation::ListBots {
             workspace_id: None,
             state: None,
             limit: Default::default(),
@@ -165,9 +165,9 @@ fn reply(call: &PersonCall, serial: u16, target: OrganizationId) -> Event {
                 entry_id: request.entry_id().clone(),
             },
         }),
-        PersonCall::SwitchboardBot(_) => SwitchboardBotRpc::reply(Envelope {
+        PersonCall::WorkspaceBot(_) => WorkspaceBotRpc::reply(Envelope {
             target,
-            body: Box::new(SwitchboardBotResult::Conflict {}),
+            body: Box::new(WorkspaceBotResult::Conflict {}),
         }),
         PersonCall::CreateSession(_) => CreateSessionRpc::reply(Envelope {
             target,
@@ -330,7 +330,7 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         machine_allowance,
         workspace_collaboration,
         owner_decision,
-        switchboard_bot,
+        workspace_bot,
     ] = person_calls();
     let state = State::Connected(Some(CallAttempt {
         call: person_call(decide),
@@ -346,7 +346,7 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         machine_allowance,
         workspace_collaboration,
         owner_decision,
-        switchboard_bot,
+        workspace_bot,
     ] {
         let (next, effects) = Machine::transition(&state, reply(&call, 1, organization())).unwrap();
 

@@ -41,7 +41,7 @@ fn every_session_request_and_reply_uses_a_named_organization_envelope() {
         json!({"result": "alreadyRegistered"}),
     );
     check_rpc::<EndFleetSessionRpc>(
-        json!({"target":{"kind":"centralId","sessionId":session},"cause":{"kind":"givenUp"}}),
+        json!({"target":{"kind":"centralId","sessionId":session,"attachmentGeneration":1},"cause":{"kind":"givenUp"}}),
         json!({"result": "noSuchSession"}),
     );
     check_rpc::<EndedSessionsSinceRpc>(

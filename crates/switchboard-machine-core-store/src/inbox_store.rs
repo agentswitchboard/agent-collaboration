@@ -38,10 +38,11 @@ impl InboxOfferExpiry {
     }
 }
 
-/// The inbox store distinguishes the first insert from a repeated offer.
+/// The inbox store distinguishes a first insert, a higher-generation receipt upgrade, and a repeat.
 #[derive(Debug, Eq, PartialEq)]
 pub enum RecordDelivery {
     Inserted,
+    Upgraded { decision: InboxDecision },
     Duplicate,
 }
 
@@ -72,6 +73,7 @@ pub struct InboxReceipt {
     pub message_id: MessageId,
     pub decision: InboxDecision,
     pub received_at_ms: i64,
+    pub target_generation: Option<u64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -81,6 +83,8 @@ struct InboxRowState {
     receipt: ReceiptConfirmation,
     handoff: HandoffState,
     family: InboxOfferFamily,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_generation: Option<u64>,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
@@ -161,6 +165,7 @@ impl StoredDelivery {
             message_id: self.message_id,
             decision: self.state.decision,
             received_at_ms: self.created_at,
+            target_generation: self.state.target_generation,
         }
     }
 }
@@ -426,6 +431,19 @@ impl InboxStore {
         arrival_ms: i64,
         expiry: InboxOfferExpiry,
     ) -> Result<RecordDelivery, InboxStoreError> {
+        self.record_delivery_with_generation(message, decision, arrival_ms, expiry, None)
+            .await
+    }
+
+    /// Commits the first decision, payload, expiry and optional target attachment generation.
+    pub async fn record_delivery_with_generation(
+        &mut self,
+        message: &MessageRecord,
+        decision: InboxDecision,
+        arrival_ms: i64,
+        expiry: InboxOfferExpiry,
+        target_generation: Option<u64>,
+    ) -> Result<RecordDelivery, InboxStoreError> {
         validate_write_timestamp(arrival_ms, "created_at")?;
         let mut transaction = self.store.transaction(TransactionStart::Immediate).await?;
         let recorded = match read_delivery(&mut transaction, &message.message_id).await? {
@@ -449,6 +467,7 @@ impl InboxStore {
                         InboxDecision::Accepted => HandoffState::Pending,
                         InboxDecision::Refused { .. } => HandoffState::NotRequired,
                     },
+                    target_generation,
                 })?;
                 sqlx::query!(
                     "INSERT INTO inbox_messages
@@ -465,11 +484,120 @@ impl InboxStore {
                 .await?;
                 RecordDelivery::Inserted
             }
-            Some(_) => RecordDelivery::Duplicate,
+            Some(mut delivery) => {
+                let strictly_newer = target_generation.is_some_and(|incoming| {
+                    delivery
+                        .state
+                        .target_generation
+                        .is_none_or(|stored| incoming > stored)
+                });
+                if !strictly_newer {
+                    RecordDelivery::Duplicate
+                } else {
+                    let (family, expires_at) = expiry.into_parts();
+                    if !family.matches_payload(&message.body) {
+                        return Err(InboxStoreError::OfferFamilyMismatch);
+                    }
+                    if !family.valid_expiry(arrival_ms, expires_at) {
+                        return Err(InboxStoreError::InvalidExpiry);
+                    }
+                    let expires_at_ms = expires_at.map(|instant| instant.timestamp_millis());
+                    let same_accepted_target = delivery.state.decision == InboxDecision::Accepted
+                        && delivery
+                            .message
+                            .as_ref()
+                            .is_some_and(|stored| stored.target == message.target);
+                    if same_accepted_target {
+                        delivery.state.receipt = ReceiptConfirmation::Pending;
+                        delivery.state.target_generation = target_generation;
+                        delivery.state.handoff = match delivery.state.handoff {
+                            HandoffState::Direct {
+                                state: DirectHandoff::Seen { completed_at, .. },
+                            } => HandoffState::Direct {
+                                state: DirectHandoff::Seen {
+                                    completed_at,
+                                    receipt: HandoffReceiptState::Owed,
+                                },
+                            },
+                            HandoffState::Direct {
+                                state: DirectHandoff::NoticeRefused { reason, .. },
+                            } => HandoffState::Direct {
+                                state: DirectHandoff::NoticeRefused {
+                                    reason,
+                                    receipt: HandoffReceiptState::Owed,
+                                },
+                            },
+                            HandoffState::Wake {
+                                state: WakeHandoff::Seen { completed_at, .. },
+                            } => HandoffState::Wake {
+                                state: WakeHandoff::Seen {
+                                    completed_at,
+                                    receipt: HandoffReceiptState::Owed,
+                                },
+                            },
+                            HandoffState::Wake {
+                                state: WakeHandoff::Refused { reason, .. },
+                            } => HandoffState::Wake {
+                                state: WakeHandoff::Refused {
+                                    reason,
+                                    receipt: HandoffReceiptState::Owed,
+                                },
+                            },
+                            other => other,
+                        };
+                        let state = serde_json::to_string(&delivery.state)?;
+                        sqlx::query!(
+                            "UPDATE inbox_messages
+                             SET delivery_state_json = ?, created_at = ?, updated_at = ?, expires_at = ?
+                             WHERE message_id = ?",
+                            state,
+                            arrival_ms,
+                            arrival_ms,
+                            expires_at_ms,
+                            message.message_id.as_str(),
+                        )
+                        .execute(&mut *transaction)
+                        .await?;
+                        RecordDelivery::Upgraded {
+                            decision: InboxDecision::Accepted,
+                        }
+                    } else {
+                        let payload = (decision == InboxDecision::Accepted)
+                            .then(|| serde_json::to_string(message))
+                            .transpose()?;
+                        let state = serde_json::to_string(&InboxRowState {
+                            decision,
+                            receipt: ReceiptConfirmation::Pending,
+                            family,
+                            handoff: match decision {
+                                InboxDecision::Accepted => HandoffState::Pending,
+                                InboxDecision::Refused { .. } => HandoffState::NotRequired,
+                            },
+                            target_generation,
+                        })?;
+                        sqlx::query!(
+                            "UPDATE inbox_messages
+                             SET message_json = ?, delivery_state_json = ?, created_at = ?, updated_at = ?, expires_at = ?
+                             WHERE message_id = ?",
+                            payload,
+                            state,
+                            arrival_ms,
+                            arrival_ms,
+                            expires_at_ms,
+                            message.message_id.as_str(),
+                        )
+                        .execute(&mut *transaction)
+                        .await?;
+                        RecordDelivery::Upgraded { decision }
+                    }
+                }
+            }
         };
         #[cfg(all(feature = "test-support", debug_assertions))]
-        if recorded == RecordDelivery::Inserted
-            && let Some(pause) = self.held_commit.take()
+        if matches!(
+            recorded,
+            RecordDelivery::Inserted | RecordDelivery::Upgraded { .. }
+        ) && let Some(pause) = self.held_commit.take()
         {
             pause.wait_for_release().await;
         }
@@ -514,6 +642,31 @@ impl InboxStore {
         update_delivery(&mut transaction, &delivery, now_ms).await?;
         transaction.commit().await?;
         Ok(())
+    }
+
+    /// Records central's confirmation of the receipt only when the stored row
+    /// still matches `expected_generation` and is still pending, so a stale
+    /// acknowledgement from an earlier attachment never clears a newer receipt.
+    pub async fn mark_receipt_confirmed_for_generation(
+        &mut self,
+        message_id: &MessageId,
+        expected_generation: Option<u64>,
+        now_ms: i64,
+    ) -> Result<bool, InboxStoreError> {
+        validate_write_timestamp(now_ms, "updated_at")?;
+        let mut transaction = self.store.transaction(TransactionStart::Immediate).await?;
+        let Some(mut delivery) = read_delivery(&mut transaction, message_id).await? else {
+            return Ok(false);
+        };
+        if delivery.state.receipt != ReceiptConfirmation::Pending
+            || delivery.state.target_generation != expected_generation
+        {
+            return Ok(false);
+        }
+        delivery.state.receipt = ReceiptConfirmation::Confirmed;
+        update_delivery(&mut transaction, &delivery, now_ms).await?;
+        transaction.commit().await?;
+        Ok(true)
     }
 }
 

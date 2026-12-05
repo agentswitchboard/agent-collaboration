@@ -212,7 +212,7 @@ impl SessionStoreFixture {
                     reads: self.reads.clone(),
                 };
                 SessionService::in_transaction(&mut lent)
-                    .settle_ended_enrollment(&self.caller.machine_id, enrollment)
+                    .detach_ended_enrollment(&self.caller.machine_id, enrollment)
                     .await?;
                 Ok(ControlFlow::<std::convert::Infallible, _>::Continue(()))
             })

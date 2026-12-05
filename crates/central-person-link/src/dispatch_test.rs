@@ -106,17 +106,20 @@ fn workspace_collaboration_call_dispatches_on_both_client_routes() {
 }
 
 #[test]
-fn switchboard_bot_call_dispatches_on_both_client_routes() {
+fn workspace_bot_call_dispatches_on_both_client_routes_and_refuses_retired_discriminant() {
     use central_link_protocol::{
-        CentralLinkRpc, DataFrame, FrameDirection, LinkFrame, encode_text,
-        person_link_rpc::{BotHarnessSubmission, SwitchboardBotOperation, SwitchboardBotRpc},
+        CentralLinkRpc, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame, TypedCallResult,
+        encode_text,
+        person_link_rpc::{BotHarnessSubmission, WorkspaceBotOperation, WorkspaceBotRpc},
     };
     use fleet_rpc::Envelope;
+    let correlation_id: central_link_protocol::CorrelationId =
+        "019f0000-0000-7000-8000-00000000f020".parse().unwrap();
     let frame = LinkFrame::Data(DataFrame::CallCentral {
-        correlation_id: "019f0000-0000-7000-8000-00000000f020".parse().unwrap(),
-        request: Box::new(SwitchboardBotRpc::request(Envelope {
+        correlation_id: correlation_id.clone(),
+        request: Box::new(WorkspaceBotRpc::request(Envelope {
             target: ORGANIZATION.to_owned().try_into().unwrap(),
-            body: SwitchboardBotOperation::RegisterBot {
+            body: WorkspaceBotOperation::RegisterBot {
                 request_id: "019f0000-0000-7000-8000-00000000f021".parse().unwrap(),
                 home_workspaces: vec!["019f0000-0000-7000-8000-00000000f022".parse().unwrap()],
                 display_name: "Ops Bot".to_owned().try_into().unwrap(),
@@ -125,12 +128,39 @@ fn switchboard_bot_call_dispatches_on_both_client_routes() {
         })),
     });
     let text = encode_text(&frame, FrameDirection::ToCentral).unwrap();
+    let mut retired_wire: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(retired_wire["request"]["call"], "workspaceBot");
+    retired_wire["request"]["call"] = json!("switchboardBot");
+    let retired_text = retired_wire.to_string();
+
     for client in [PersonClientType::Web, PersonClientType::Cli] {
         let connection = attachment(client);
         let dispatched = dispatch(&connection, &text);
         assert!(
-            matches!(dispatched, PersonFrame::SwitchboardBot { .. }),
-            "expected SwitchboardBot frame for {client:?} on {text}"
+            matches!(dispatched, PersonFrame::WorkspaceBot { .. }),
+            "expected WorkspaceBot frame for {client:?} on {text}"
+        );
+        let retired = dispatch(&connection, &retired_text);
+        assert!(
+            matches!(
+                retired,
+                PersonFrame::Reply(ref frames)
+                    if matches!(
+                        frames.as_slice(),
+                        [LinkFrame::Data(DataFrame::CentralCallReply {
+                            correlation_id: got_corr,
+                            result,
+                        })]
+                        if got_corr == &correlation_id
+                            && matches!(
+                                result.as_ref(),
+                                TypedCallResult::Refused {
+                                    reason: LinkCallRefusal::UnknownCall,
+                                }
+                            )
+                    )
+            ),
+            "retired switchboardBot call must refuse as UnknownCall for {client:?}"
         );
     }
 }

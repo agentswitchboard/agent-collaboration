@@ -375,6 +375,7 @@ async fn offered_wake(
         message,
         sender: ResolvedSender::Central {},
         time_left: None,
+        ..
     }) = &frame
     else {
         return Err(format!("expected a Central wake offer, got {frame:?}").into());
@@ -401,6 +402,16 @@ pub(crate) async fn settle(
     kind: ReceiptKind,
     key: u32,
 ) -> Result<ReceiptResult> {
+    settle_with_generation(socket, message_id, kind, None, key).await
+}
+
+pub(crate) async fn settle_with_generation(
+    socket: &mut WebSocket,
+    message_id: &MessageId,
+    kind: ReceiptKind,
+    target_generation: Option<central_link_protocol::AttachmentGeneration>,
+    key: u32,
+) -> Result<ReceiptResult> {
     let correlation = mail_fixture_correlation(key)?;
     send_frame(
         socket,
@@ -409,6 +420,7 @@ pub(crate) async fn settle(
             receipts: ReceiptBatch::new(vec![Receipt {
                 message_id: message_id.clone(),
                 kind,
+                target_generation,
             }])?,
         }),
     )

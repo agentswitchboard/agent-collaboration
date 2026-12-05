@@ -9,7 +9,7 @@ pub(super) async fn exercise_stored_validation(f: &Fixture) {
     let actor = r
         .statement_host()
         .read(Statement {
-            sql: "SELECT central_session_id FROM actor_machine_sessions WHERE agent_session_id='cadence-2'",
+            sql: "SELECT central_session_id FROM actor_machine_sessions WHERE current_agent_session_id='cadence-2'",
             args: vec![],
         })
         .await

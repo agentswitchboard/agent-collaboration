@@ -5,6 +5,7 @@ use crate::{
     SessionRequestProof, TimeLeft, TokenRenewalResult, TypedCallResult,
     link_typed_calls::{named_map, unregistered_call},
 };
+use fleet_identity_protocol::AttachmentGeneration;
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{MapAccess, Visitor, value::MapAccessDeserializer},
@@ -82,6 +83,8 @@ define_data_frame! {
         sender: ResolvedSender,
         #[serde(skip_serializing_if = "Option::is_none")]
         time_left: Option<TimeLeft>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_generation: Option<AttachmentGeneration>,
     },
     Receipts {
         correlation_id: CorrelationId,

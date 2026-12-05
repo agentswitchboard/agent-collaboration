@@ -6,7 +6,7 @@ use central_engine_model::{EngineTime, StateTag, supported_time};
 use central_storage::StoreFailure;
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
 use serde::{Serialize, de::DeserializeOwned};
-use workspace_ids::{MachineId, SessionId, SessionRef};
+use workspace_ids::{CentralSessionId, MachineId, SessionId, SessionRef};
 
 use crate::{
     RunTimeoutSeconds, ScheduleCreator, ScheduleEnd, ScheduleRecord, ScheduleRunRecord,
@@ -74,12 +74,31 @@ pub(crate) fn stored_expiry(ends_at: ScheduleEnd, anchor: EngineTime) -> String 
     })
 }
 
+pub(crate) struct StoredScheduleEntry {
+    pub(crate) record: ScheduleRecord,
+    pub(crate) target_central_session_id: Option<CentralSessionId>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DispatchedRunAttachment {
+    pub target: SessionRef,
+    pub enrollment_id: Option<String>,
+    pub attachment_generation: Option<i64>,
+}
+
+pub(crate) struct StoredRunEntry {
+    pub(crate) record: ScheduleRunRecord,
+    pub(crate) target_central_session_id: Option<CentralSessionId>,
+    pub(crate) dispatched_attachment: Option<DispatchedRunAttachment>,
+}
+
 #[derive(sqlx::FromRow)]
 pub(crate) struct StoredSchedule {
     automation_id: String,
     target: String,
     target_machine_id: Option<String>,
     target_session_id: Option<String>,
+    target_central_session_id: Option<String>,
     ownership: Option<String>,
     timing_rule: String,
     text: String,
@@ -97,13 +116,22 @@ pub(crate) struct StoredSchedule {
 }
 
 impl StoredSchedule {
-    pub(crate) fn decode(self) -> Result<ScheduleRecord, StoreFailure> {
+    pub(crate) fn decode(self) -> Result<StoredScheduleEntry, StoreFailure> {
         let decoded_target = decode_json::<SessionRef>(&self.target, "target")?;
         if self.target_machine_id.as_deref() != Some(decoded_target.machine_id.as_str())
             || self.target_session_id.as_deref() != Some(decoded_target.session_id.as_str())
         {
             return Err(corrupt("target"));
         }
+        let target_central_session_id = self
+            .target_central_session_id
+            .as_deref()
+            .map(|value| {
+                value
+                    .parse::<CentralSessionId>()
+                    .map_err(|_| corrupt("automation_schedules.target_central_session_id"))
+            })
+            .transpose()?;
         let creator = decode_json(
             required(self.created_by_json.as_deref(), "created_by_json")?,
             "created_by_json",
@@ -155,7 +183,10 @@ impl StoredSchedule {
         schedule
             .check()
             .map_err(|_| corrupt("automation_schedules"))?;
-        Ok(schedule)
+        Ok(StoredScheduleEntry {
+            record: schedule,
+            target_central_session_id,
+        })
     }
 }
 
@@ -166,6 +197,11 @@ pub(crate) struct StoredRun {
     instruction_text: String,
     target_machine_id: String,
     target_session_id: String,
+    target_central_session_id: Option<String>,
+    dispatched_machine_id: Option<String>,
+    dispatched_agent_session_id: Option<String>,
+    dispatched_enrollment_id: Option<String>,
+    dispatched_attachment_generation: Option<i64>,
     owner_machine: Option<String>,
     owner_session: Option<String>,
     effective_timeout_seconds: i64,
@@ -178,12 +214,46 @@ pub(crate) struct StoredRun {
 }
 
 impl StoredRun {
-    pub(crate) fn decode(self) -> Result<ScheduleRunRecord, StoreFailure> {
+    pub(crate) fn decode(self) -> Result<StoredRunEntry, StoreFailure> {
         if self.owner_machine.as_deref() != Some(&self.target_machine_id)
             || self.owner_session.as_deref() != Some(&self.target_session_id)
         {
             return Err(corrupt("automation_schedule_runs.target"));
         }
+        let target_central_session_id = self
+            .target_central_session_id
+            .as_deref()
+            .map(|value| {
+                value
+                    .parse::<CentralSessionId>()
+                    .map_err(|_| corrupt("automation_schedule_runs.target_central_session_id"))
+            })
+            .transpose()?;
+        let dispatched_attachment = match (
+            self.dispatched_machine_id,
+            self.dispatched_agent_session_id,
+            self.dispatched_enrollment_id,
+            self.dispatched_attachment_generation,
+        ) {
+            (Some(machine), Some(session), Some(enrollment_id), Some(generation))
+                if !enrollment_id.is_empty() && generation >= 1 =>
+            {
+                Some(DispatchedRunAttachment {
+                    target: target(machine, session)?,
+                    enrollment_id: Some(enrollment_id),
+                    attachment_generation: Some(generation),
+                })
+            }
+            (Some(machine), Some(session), None, None) => Some(DispatchedRunAttachment {
+                target: target(machine, session)?,
+                enrollment_id: None,
+                attachment_generation: None,
+            }),
+            (None, None, None, None) => None,
+            _ => {
+                return Err(corrupt("automation_schedule_runs.dispatched_target"));
+            }
+        };
         let run = ScheduleRunRecord {
             run_id: self.run_id.try_into().map_err(|_| corrupt("run_id"))?,
             schedule_id: self
@@ -210,6 +280,10 @@ impl StoredRun {
         }
         run.check()
             .map_err(|_| corrupt("automation_schedule_runs"))?;
-        Ok(run)
+        Ok(StoredRunEntry {
+            record: run,
+            target_central_session_id,
+            dispatched_attachment,
+        })
     }
 }

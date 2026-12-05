@@ -103,12 +103,14 @@ workspace_identifiers!(
     /// One bilateral collaboration between two distinct workspaces (`workspace-collaboration/D1`).
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     WorkspaceCollaborationId,
-    /// One registered Switchboard bot identity (`workspace-collaboration/D2`).
+    /// One registered Workspace bot identity (`workspace-collaboration/D2`).
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
-    SwitchboardBotId,
-    /// One internal session owned by a Switchboard bot, strictly outside `actor_machine_sessions`.
+    WorkspaceBotId,
+    /// One internal session owned by a Workspace bot, strictly outside `actor_machine_sessions`.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     BotSessionId,
+    /// One idempotent caller-supplied request or operation identifier.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     RequestId,
     /// The Router install's durable identity, shared with central.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]

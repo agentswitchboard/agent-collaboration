@@ -155,7 +155,7 @@ async fn relay(
                     });
                 } else if let CentralCall::WorkspaceCollaboration(request) = &*request {
                     assert_eq!(request.target.as_str(), signin.person.organization);
-                } else if let CentralCall::SwitchboardBot(request) = &*request {
+                } else if let CentralCall::WorkspaceBot(request) = &*request {
                     assert_eq!(request.target.as_str(), signin.person.organization);
                 } else if let CentralCall::RecordOwnerDecision(request) = &*request {
                     assert_eq!(request.target.as_str(), signin.person.organization);

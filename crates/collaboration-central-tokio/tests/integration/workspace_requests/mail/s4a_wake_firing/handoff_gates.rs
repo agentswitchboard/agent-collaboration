@@ -93,7 +93,7 @@ async fn an_ended_session_or_a_replaced_incarnation_fails_the_hand_off_before_an
     let replaced = send_guarded(&central, &guarded, 52, due, live).await;
     raw(
         &central,
-        "UPDATE actor_machine_sessions SET session_state='ended' WHERE agent_session_id='ending'",
+        "UPDATE actor_machine_sessions SET session_state='ended' WHERE current_agent_session_id='ending'",
         vec![],
     )
     .await;
@@ -104,7 +104,7 @@ async fn an_ended_session_or_a_replaced_incarnation_fails_the_hand_off_before_an
     raw(&central, "INSERT INTO actor_identities (actor_id,actor_kind,created_at,updated_at) VALUES (?,'session','2030-01-01T00:00:00.000Z','2030-01-01T00:00:00.000Z')", vec![text(newer)]).await;
     raw(
         &central,
-        "UPDATE actor_machine_sessions SET central_session_id=? WHERE agent_session_id='guarded'",
+        "UPDATE actor_machine_sessions SET central_session_id=? WHERE current_agent_session_id='guarded'",
         vec![text(newer)],
     )
     .await;

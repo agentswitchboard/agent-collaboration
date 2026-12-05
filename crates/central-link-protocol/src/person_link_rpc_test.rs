@@ -142,25 +142,27 @@ fn workspace_collaboration_codec_round_trips_and_rejects_positional_body() {
 }
 
 #[test]
-fn switchboard_bot_codec_round_trips_and_rejects_positional_body() {
+fn workspace_bot_codec_round_trips_and_rejects_positional_body() {
     use crate::{
-        CentralCallReply, CentralLinkRpc, DataFrame, LinkFrame, TypedCallResult, encode_text,
+        CentralCall, CentralCallReply, CentralLinkRpc, DataFrame, LinkFrame, TypedCallResult,
+        encode_text,
     };
     use fleet_rpc::Envelope;
-    use workspace_model::switchboard_bot_wire::{
-        SwitchboardBotAnswer, SwitchboardBotHarnessKind, SwitchboardBotResult, SwitchboardBotState,
-        SwitchboardBotView, SwitchboardBotViewParts,
+    use workspace_model::workspace_bot_wire::{
+        BotHarnessSubmission, WorkspaceBotAnswer, WorkspaceBotHarnessKind, WorkspaceBotOperation,
+        WorkspaceBotResult, WorkspaceBotState, WorkspaceBotView, WorkspaceBotViewParts,
     };
 
+    let register_body = json!({
+        "kind": "registerBot",
+        "requestId": CORRELATION,
+        "homeWorkspaces": [WORKSPACE],
+        "displayName": "Deploy Bot",
+        "harnessKind": "pi_durable"
+    });
     assert_named_body(
-        "switchboardBot",
-        json!({
-            "kind": "registerBot",
-            "requestId": CORRELATION,
-            "homeWorkspaces": [WORKSPACE],
-            "displayName": "Deploy Bot",
-            "harnessKind": "pi_durable"
-        }),
+        "workspaceBot",
+        register_body.clone(),
         json!([
             "registerBot",
             CORRELATION,
@@ -170,13 +172,61 @@ fn switchboard_bot_codec_round_trips_and_rejects_positional_body() {
         ]),
     );
 
+    let request_wire = json!({
+        "kind": "callCentral",
+        "correlationId": CORRELATION,
+        "request": {
+            "call": "workspaceBot",
+            "envelope": {
+                "target": ORGANIZATION,
+                "body": register_body
+            }
+        }
+    });
+    let expected_request = LinkFrame::Data(DataFrame::CallCentral {
+        correlation_id: CORRELATION.parse().unwrap(),
+        request: Box::new(super::WorkspaceBotRpc::request(Envelope {
+            target: ORGANIZATION.to_owned().try_into().unwrap(),
+            body: WorkspaceBotOperation::RegisterBot {
+                request_id: CORRELATION.parse().unwrap(),
+                home_workspaces: vec![WORKSPACE.parse().unwrap()],
+                display_name: "Deploy Bot".to_owned().try_into().unwrap(),
+                harness_kind: BotHarnessSubmission::PiDurable,
+            },
+        })),
+    });
+    let decoded_request =
+        decode_text(&request_wire.to_string(), FrameDirection::ToCentral).unwrap();
+    assert_eq!(decoded_request, expected_request);
+    assert!(matches!(
+        &decoded_request,
+        LinkFrame::Data(DataFrame::CallCentral { request, .. })
+            if matches!(request.as_ref(), CentralCall::WorkspaceBot(_))
+    ));
+    let emitted_request = encode_text(&expected_request, FrameDirection::ToCentral).unwrap();
+    let emitted_request_json: Value = serde_json::from_str(&emitted_request).unwrap();
+    assert_eq!(emitted_request_json["request"]["call"], "workspaceBot");
+    assert_eq!(emitted_request_json, request_wire);
+
+    let mut retired_request_wire = request_wire;
+    retired_request_wire["request"]["call"] = json!("switchboardBot");
+    let retired_request = decode_text(&retired_request_wire.to_string(), FrameDirection::ToCentral);
+    assert!(
+        matches!(
+            retired_request,
+            Err(ProtocolError::UnknownTypedCall { ref correlation_id })
+                if correlation_id == &CORRELATION.parse().unwrap()
+        ),
+        "retired switchboardBot call discriminant must refuse as UnknownTypedCall without an alias: {retired_request:?}"
+    );
+
     let ts: workspace_model::Timestamp = "2026-12-03T10:00:00Z".parse().unwrap();
-    let view = SwitchboardBotView::try_from(SwitchboardBotViewParts {
+    let view = WorkspaceBotView::try_from(WorkspaceBotViewParts {
         bot_id: CORRELATION.parse().unwrap(),
         workspace_id: WORKSPACE.parse().unwrap(),
         display_name: "Deploy Bot".to_owned().try_into().unwrap(),
-        harness_kind: SwitchboardBotHarnessKind::PiDurable,
-        state: SwitchboardBotState::Active,
+        harness_kind: WorkspaceBotHarnessKind::PiDurable,
+        state: WorkspaceBotState::Active,
         registered_by_person_id: ORGANIZATION.parse().unwrap(),
         revoked_by_person_id: None,
         revoked_at: None,
@@ -187,10 +237,10 @@ fn switchboard_bot_codec_round_trips_and_rejects_positional_body() {
     let frame = LinkFrame::Data(DataFrame::CentralCallReply {
         correlation_id: CORRELATION.parse().unwrap(),
         result: Box::new(TypedCallResult::Answered {
-            reply: super::SwitchboardBotRpc::reply(Envelope {
+            reply: super::WorkspaceBotRpc::reply(Envelope {
                 target: ORGANIZATION.to_owned().try_into().unwrap(),
-                body: Box::new(SwitchboardBotResult::Done {
-                    answer: SwitchboardBotAnswer::Registered {
+                body: Box::new(WorkspaceBotResult::Done {
+                    answer: WorkspaceBotAnswer::Registered {
                         request_id: CORRELATION.parse().unwrap(),
                         bot: Box::new(view),
                     },
@@ -199,15 +249,26 @@ fn switchboard_bot_codec_round_trips_and_rejects_positional_body() {
         }),
     });
     let encoded = encode_text(&frame, FrameDirection::ToRouter).unwrap();
+    let encoded_json: Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(encoded_json["result"]["reply"]["call"], "workspaceBot");
+
     let decoded = decode_text(&encoded, FrameDirection::ToRouter).unwrap();
     assert_eq!(decoded, frame);
     let LinkFrame::Data(DataFrame::CentralCallReply { result, .. }) = decoded else {
         panic!("expected reply");
     };
     let TypedCallResult::Answered {
-        reply: CentralCallReply::SwitchboardBot(_),
+        reply: CentralCallReply::WorkspaceBot(_),
     } = *result
     else {
-        panic!("expected switchboard bot reply");
+        panic!("expected workspace bot reply");
     };
+
+    let mut retired_reply_wire = encoded_json;
+    retired_reply_wire["result"]["reply"]["call"] = json!("switchboardBot");
+    let retired_reply = decode_text(&retired_reply_wire.to_string(), FrameDirection::ToRouter);
+    assert!(
+        matches!(retired_reply, Err(ProtocolError::Json(_))),
+        "retired switchboardBot reply discriminant must refuse decode without an alias, got {retired_reply:?}"
+    );
 }

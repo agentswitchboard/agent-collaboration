@@ -26,6 +26,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                         .await?
                     {
                         SessionRecipientStanding::Live { .. }
+                        | SessionRecipientStanding::Detached { .. }
                         | SessionRecipientStanding::WorkspaceNotAllowed => {
                             SessionActorLiveness::Active
                         }
@@ -43,11 +44,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     }
 
     /// The organization turn spans this read and the addressed write.
-    pub(crate) async fn recipient_refusal_held(
+    pub(crate) async fn recipient_standing_held(
         &self,
         organization: &OrganizationId,
         target: &SessionRef,
-    ) -> Result<Option<CentralMailRefusal>, StoreFailure> {
+    ) -> Result<Result<workspace_ids::CentralSessionId, CentralMailRefusal>, StoreFailure> {
         let dispatcher = self
             .link_call_dispatcher
             .as_deref()
@@ -57,21 +58,30 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .session_recipient_standing(organization, target)
                 .await?
             {
-                SessionRecipientStanding::Missing => Some(CentralMailRefusal::UnknownSession {
+                SessionRecipientStanding::Missing => Err(CentralMailRefusal::UnknownSession {
                     target: target.clone(),
                 }),
-                SessionRecipientStanding::Ended => {
-                    Some(CentralMailRefusal::RecipientSessionEnded {
-                        target: target.clone(),
-                    })
-                }
-                SessionRecipientStanding::WorkspaceNotAllowed => {
-                    Some(CentralMailRefusal::Workspace(
-                        workspace_model::RefusalReason::WorkspaceNotAllowed,
-                    ))
-                }
-                SessionRecipientStanding::Live { .. } => None,
+                SessionRecipientStanding::Ended => Err(CentralMailRefusal::RecipientSessionEnded {
+                    target: target.clone(),
+                }),
+                SessionRecipientStanding::WorkspaceNotAllowed
+                | SessionRecipientStanding::Detached { .. } => Err(CentralMailRefusal::Workspace(
+                    workspace_model::RefusalReason::WorkspaceNotAllowed,
+                )),
+                SessionRecipientStanding::Live { session_id } => Ok(session_id),
             },
         )
+    }
+
+    /// The organization turn spans this read and the addressed write.
+    pub(crate) async fn recipient_refusal_held(
+        &self,
+        organization: &OrganizationId,
+        target: &SessionRef,
+    ) -> Result<Option<CentralMailRefusal>, StoreFailure> {
+        Ok(self
+            .recipient_standing_held(organization, target)
+            .await?
+            .err())
     }
 }

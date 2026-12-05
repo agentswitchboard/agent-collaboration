@@ -148,7 +148,14 @@ impl S4aWakeCommand {
                 use fleet_runtime_ports::workspace_decode_error::corrupt;
                 use sqlx_core::{query::query, row::Row};
                 Box::pin(async move {
-                    let stored = query::<T::Database>("SELECT central_session_id FROM actor_machine_sessions WHERE machine_id=? AND agent_session_id=? AND session_state='active'")
+                    let stored = query::<T::Database>(
+                        "SELECT s.central_session_id \
+                         FROM actor_machine_sessions AS s \
+                         JOIN login_machine_approvals AS e ON e.approval_id = s.current_enrollment_id \
+                         WHERE s.current_machine_id=? AND s.current_agent_session_id=? \
+                           AND s.session_state='active' \
+                           AND e.state='enrolled' AND e.ended_at IS NULL",
+                    )
                         .bind(address.machine_id.to_string())
                         .bind(address.session_id.to_string())
                         .fetch_optional(tx.executor())

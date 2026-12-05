@@ -218,7 +218,7 @@ pub(super) async fn bind_fixture_session(
 ) -> (FixtureCaller, m::ActorIdentityId) {
     let store = host.central(&caller.organization_id).await;
     let existing = store.read(Statement {
-            sql: "SELECT central_session_id FROM actor_machine_sessions WHERE machine_id=? AND agent_session_id=?",
+            sql: "SELECT central_session_id FROM actor_machine_sessions WHERE current_machine_id=? AND current_agent_session_id=?",
             args: vec![text(&address.machine_id), text(&address.session_id)],
         }).await.unwrap();
     let actor: workspace_ids::CentralSessionId = match existing.rows.as_slice() {

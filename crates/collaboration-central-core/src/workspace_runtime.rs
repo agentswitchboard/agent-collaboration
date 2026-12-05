@@ -23,6 +23,7 @@ pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     pub(crate) stamp_store: Arc<dyn fleet_signin::stamp_store::StampStore>,
     pub(crate) mail_claim_retired: Arc<dyn Fn(fleet_contracts::MailClaimRetired) + Send + Sync>,
     pub(crate) mail_delivery_ready: Arc<dyn Fn(MailDeliveryReady) + Send + Sync>,
+    pub(crate) mail_backlog_ready: Arc<dyn Fn(crate::MovedSessionBacklog) + Send + Sync>,
     pub(crate) person_revision_committed:
         Arc<dyn Fn(central_person_link::PersonRevision) + Send + Sync>,
     pub(crate) enrollment_invalidated:
@@ -68,6 +69,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             s4a_wakes: None,
             s4b_schedules: None,
             mail_delivery_ready: Arc::new(|_| {}),
+            mail_backlog_ready: Arc::new(|_| {}),
             mail_claim_retired: Arc::new(|_| {}),
             enrollment_invalidated: Arc::new(|_| {}),
             person_revision_committed: Arc::new(|_| {}),
@@ -133,6 +135,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         observer: Arc<dyn Fn(MailDeliveryReady) + Send + Sync>,
     ) -> Self {
         self.mail_delivery_ready = observer;
+        self
+    }
+
+    pub fn with_mail_backlog_observer(
+        mut self,
+        observer: Arc<dyn Fn(crate::MovedSessionBacklog) + Send + Sync>,
+    ) -> Self {
+        self.mail_backlog_ready = observer;
         self
     }
     /// Lends the host's organization transactions to S4a wake firing and settlement.

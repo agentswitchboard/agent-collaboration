@@ -324,6 +324,8 @@ impl ProviderSessionRegistration {
                         &attachment,
                         EndSessionTarget::CentralId {
                             session_id: binding.central_session_id,
+                            attachment_generation:
+                                fleet_identity_protocol::AttachmentGeneration::INITIAL,
                         },
                         RouterEndCause::GivenUp {},
                     )

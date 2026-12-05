@@ -62,7 +62,7 @@ async fn execute(central: &Runtime, sql: &'static str, args: Vec<SqlValue>) {
 async fn register_live(central: &Runtime, target: &SessionRef, number_key: u32) {
     let registered = rows(
         central,
-        "SELECT COUNT(*) FROM actor_machine_sessions WHERE machine_id=? AND agent_session_id=?",
+        "SELECT COUNT(*) FROM actor_machine_sessions WHERE current_machine_id=? AND current_agent_session_id=?",
         vec![text(&target.machine_id), text(&target.session_id)],
     )
     .await;
@@ -86,9 +86,19 @@ async fn register_live(central: &Runtime, target: &SessionRef, number_key: u32) 
             workspace
         }
     };
+    let enrolled = rows(
+        central,
+        "SELECT approval_id FROM login_machine_approvals WHERE machine_id=? AND state='enrolled' ORDER BY created_at DESC LIMIT 1",
+        vec![text(&target.machine_id)],
+    )
+    .await;
+    let enrollment_id = match enrolled.as_slice() {
+        [row] => string(&row[0]),
+        _ => format!("019f0000-0000-7000-8000-0000000e{number_key:04x}"),
+    };
     execute(central, "INSERT INTO actor_identities (actor_id,actor_kind,created_at,updated_at) VALUES (?,'session',?,?)", vec![text(central_id), text(stamp), text(stamp)]).await;
-    execute(central, "INSERT INTO actor_machine_sessions (central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?,?,?,?,?,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?,?,?)",
-        vec![text(central_id), text(&target.machine_id), text(format!("019f0000-0000-7000-8000-0000000e{number_key:04x}")), text(&target.session_id), text(&workspace), text(stamp), text(stamp), text(stamp)]).await;
+    execute(central, "INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?1,?2,?3,?4,?2,?3,?4,1,?5,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?6,?7,?8)",
+        vec![text(central_id), text(&target.machine_id), text(&enrollment_id), text(&target.session_id), text(&workspace), text(stamp), text(stamp), text(stamp)]).await;
 }
 
 /// A one-shot wake for `target` due at `due`, sent by the target itself.

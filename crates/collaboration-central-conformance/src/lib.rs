@@ -22,6 +22,12 @@ pub mod d99_keep_warm_rpc_scenarios;
 mod machine_allowance_fixture;
 #[cfg(feature = "session-link-test-support")]
 pub mod parent_approval_scenarios;
+#[cfg(all(
+    feature = "signin-test-support",
+    feature = "session-link-test-support",
+    not(target_arch = "wasm32")
+))]
+pub mod portable_session_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod remote_create_scenarios;
 #[cfg(feature = "session-link-test-support")]
@@ -38,14 +44,14 @@ pub mod session_link_scenarios;
 pub mod session_recipient_timer_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod session_send_end_scenario;
+#[cfg(feature = "session-link-test-support")]
+pub mod wake_delivery_scenarios;
 #[cfg(all(
     feature = "signin-test-support",
     feature = "session-link-test-support",
     not(target_arch = "wasm32")
 ))]
-pub mod switchboard_bot_session_scenario;
-#[cfg(feature = "session-link-test-support")]
-pub mod wake_delivery_scenarios;
+pub mod workspace_bot_session_scenario;
 pub use machine_allowance_fixture::REPLACE_FIXTURE_ALLOWANCES_SQL;
 #[cfg(all(feature = "signin-test-support", not(target_arch = "wasm32")))]
 pub mod signin_fixtures;

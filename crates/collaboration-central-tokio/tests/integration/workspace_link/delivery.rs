@@ -37,8 +37,9 @@ async fn delivery_journey(fixture: &Fixture) -> Result<()> {
     };
     let first_offer = receive(&mut original).await?;
     if !matches!(&first_offer, LinkFrame::Data(DataFrame::Deliver {
-        message, sender: ResolvedSender::Session { session: sender, display_name: None, machine_label: Some(label) }, time_left: Some(time_left),
+        message, sender: ResolvedSender::Session { session: sender, display_name: None, machine_label: Some(label) }, time_left: Some(time_left), target_generation: Some(generation),
     }) if message.message_id() == &message_id && message.target() == &session && sender == &session
+        && *generation == central_link_protocol::AttachmentGeneration::INITIAL
         && u32::from(*time_left) == 900_000 && label.as_str() == "Link test machine")
     {
         return Err("live delivery did not carry the accepted id and resolved sender".into());

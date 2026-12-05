@@ -108,6 +108,7 @@ async fn clock_move(fixture: &Fixture, boundary: AfterEnrollmentRead) -> Result<
                 kind: ReceiptKind::Refused {
                     reason: MessageRefusal::UnknownSession,
                 },
+                target_generation: Some(central_link_protocol::AttachmentGeneration::INITIAL),
             }])?,
         }),
     )

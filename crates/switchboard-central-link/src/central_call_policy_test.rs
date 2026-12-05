@@ -16,7 +16,7 @@ use super::{
 fn checked_reply() -> MacWorkReply {
     let target = serde_json::from_value(json!("019f0000-0000-7000-8000-000000000001")).unwrap();
     let request = serde_json::from_value(json!({
-        "target": {"kind":"centralId", "sessionId":"019f0000-0000-7000-8000-000000000002"},
+        "target": {"kind":"centralId", "sessionId":"019f0000-0000-7000-8000-000000000002", "attachmentGeneration":1},
         "cause": {"kind":"givenUp"}
     }))
     .unwrap();

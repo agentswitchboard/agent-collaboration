@@ -19,6 +19,7 @@ async fn a_real_link_answers_one_and_sixty_four_receipts_and_refuses_invalid_fra
         let receipt = Receipt {
             message_id,
             kind: ReceiptKind::Refused { reason: workspace_model::central_mail::MessageRefusal::UnknownSession },
+            target_generation: None,
         };
         for count in [1, 64] {
             let receipts = ReceiptBatch::new(vec![receipt.clone(); count])?;
@@ -131,6 +132,7 @@ async fn revoke_between_receipts(fixture: &Fixture) -> Result<()> {
                 kind: ReceiptKind::Refused {
                     reason: MessageRefusal::UnknownSession,
                 },
+                target_generation: Some(central_link_protocol::AttachmentGeneration::INITIAL),
             })
             .collect(),
     )?;
@@ -250,6 +252,7 @@ async fn replay_after_lost_answer(fixture: &Fixture) -> Result<()> {
         kind: ReceiptKind::Refused {
             reason: MessageRefusal::UnknownSession,
         },
+        target_generation: Some(central_link_protocol::AttachmentGeneration::INITIAL),
     };
     let setup_correlation: CorrelationId = "019f0000-0000-7000-8000-00000000ce97".parse()?;
     let setup_frame = DataFrame::Receipts {
@@ -295,14 +298,17 @@ async fn replay_after_lost_answer(fixture: &Fixture) -> Result<()> {
             Receipt {
                 message_id: second.clone(),
                 kind: ReceiptKind::Seen { completed_at },
+                target_generation: Some(central_link_protocol::AttachmentGeneration::INITIAL),
             },
             Receipt {
                 message_id: system_message.clone(),
                 kind: ReceiptKind::Seen { completed_at },
+                target_generation: Some(central_link_protocol::AttachmentGeneration::INITIAL),
             },
             Receipt {
                 message_id: "019f0000-0000-7000-8000-00000000ce96".parse()?,
                 kind: ReceiptKind::Seen { completed_at },
+                target_generation: Some(central_link_protocol::AttachmentGeneration::INITIAL),
             },
         ])?,
     };
@@ -456,6 +462,7 @@ async fn receipt_expiry_journey(fixture: &Fixture, enrollment: EnrollmentAtApply
             kind: ReceiptKind::Refused {
                 reason: MessageRefusal::UnknownSession,
             },
+            target_generation: Some(central_link_protocol::AttachmentGeneration::INITIAL),
         }])?,
     };
     fixture::send(&mut socket.socket, &receipt_frame).await?;

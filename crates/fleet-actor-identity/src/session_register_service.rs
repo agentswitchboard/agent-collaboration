@@ -181,9 +181,9 @@ where
         };
         let prior = self
             .repository
-            .by_address(&caller.machine_id, &request.agent_session_id)
+            .by_claimed_address(&caller.machine_id, &request.agent_session_id)
             .await?;
-        let historical = self.historical_end(caller, &prior).await?;
+        let enrollment_end = self.enrollment_end_of(&prior).await?;
         let launch = SessionLaunch {
             session_id: CentralSessionId::try_from(context.ids.next_id().to_string())
                 .map_err(|_| SessionServiceError::InvalidSessionId)?,
@@ -203,7 +203,7 @@ where
                     mode: request.mode,
                     candidate_secret: secrets.new_session_secret()?,
                 },
-                historical,
+                enrollment_end,
                 context,
             )
             .await?;
@@ -279,9 +279,10 @@ where
         }
         let parent_workspace = live.launch.workspace_id.clone();
         let parent_attachment = ParentAttachmentFence {
-            machine_id: live.launch.machine_id.clone(),
-            enrollment_id: live.launch.enrollment_id.clone(),
-            agent_session_id: live.launch.agent_session_id.clone(),
+            machine_id: live.attachment.machine_id.clone(),
+            enrollment_id: live.attachment.enrollment_id.clone(),
+            agent_session_id: live.attachment.agent_session_id.clone(),
+            attachment_generation: live.attachment.generation,
         };
         let resolved_workspace = requested_workspace.unwrap_or_else(|| parent_workspace.clone());
         if let Err(refusal) = self
@@ -465,7 +466,7 @@ where
                             RegisterFleetSessionReply::NoSuchSession {},
                         ));
                     }
-                    SessionState::Ended { .. } => {
+                    SessionState::Detached { .. } | SessionState::Ended { .. } => {
                         return Ok(CreatorAdmission::Answer(
                             RegisterFleetSessionReply::SessionEnded {},
                         ));
@@ -473,18 +474,20 @@ where
                     SessionState::Active(live) => live,
                 };
                 // Lane 3 old-host fencing: parent must STILL be on the exact authenticating
-                // attachment `(machine_id, enrollment_id, agent_session_id)` from grant mint time.
-                if live_parent.launch.machine_id != parent_attachment.machine_id
-                    || live_parent.launch.enrollment_id != parent_attachment.enrollment_id
-                    || live_parent.launch.agent_session_id != parent_attachment.agent_session_id
+                // current attachment `(machine_id, enrollment_id, agent_session_id, generation)`
+                // from grant mint time (also fencing A -> B -> A reattachments).
+                if live_parent.attachment.machine_id != parent_attachment.machine_id
+                    || live_parent.attachment.enrollment_id != parent_attachment.enrollment_id
+                    || live_parent.attachment.agent_session_id != parent_attachment.agent_session_id
+                    || live_parent.attachment.generation != parent_attachment.attachment_generation
                 {
                     return Ok(CreatorAdmission::Answer(
                         RegisterFleetSessionReply::SessionEnded {},
                     ));
                 }
                 let parent_scope = SessionLookupScope {
-                    machine_id: live_parent.launch.machine_id.clone(),
-                    enrollment_id: live_parent.launch.enrollment_id.clone(),
+                    machine_id: live_parent.attachment.machine_id.clone(),
+                    enrollment_id: live_parent.attachment.enrollment_id.clone(),
                 };
                 if !self.is_current(&parent_scope).await? {
                     return Ok(CreatorAdmission::Answer(

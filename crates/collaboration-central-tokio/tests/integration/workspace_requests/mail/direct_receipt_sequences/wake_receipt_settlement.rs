@@ -59,7 +59,14 @@ async fn submit(
     receipt: ReceiptKind,
 ) -> MailReceiptSettlement {
     central
-        .apply_delivery_receipt(&fixture.caller.connection().attachment(), message, receipt)
+        .apply_delivery_receipt(
+            &fixture.caller.connection().attachment(),
+            message,
+            fleet_mail::MailReceiptPayload {
+                kind: receipt,
+                target_generation: None,
+            },
+        )
         .await
         .unwrap()
 }

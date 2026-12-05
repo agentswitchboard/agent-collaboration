@@ -86,6 +86,7 @@ async fn link_proof_checks_the_bound_address_and_refuses_before_confirming() {
             Operation::End(EndFleetSession {
                 target: EndSessionTarget::CentralId {
                     session_id: session.clone(),
+                    attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
                 },
                 cause: RouterEndCause::EndedForGood {},
             }),

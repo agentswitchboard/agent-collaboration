@@ -135,7 +135,7 @@ fn frames_before_welcome_are_protocol_errors() {
         panic!("connect")
     };
     client.dial_started(&attempt).unwrap();
-    let delivery = LinkFrame::Data(DataFrame::Deliver { time_left: Some(central_link_protocol::TimeLeft::try_from(1_u32).unwrap()), sender: workspace_model::ResolvedSender::Central {}, message: Box::new(serde_json::from_value(serde_json::json!({"messageId":"01890f2e-7b4c-7cc0-98c4-000000000009","sender":{"kind":"central"},"target":{"machineId":"01890f2e-7b4c-7cc0-98c4-000000000002","sessionId":"s"},"body":{"kind":"direct","body":"hello","delivery":"auto","replyTo":null},"state":{"kind":"queued"},"source":null})).unwrap())});
+    let delivery = LinkFrame::Data(DataFrame::Deliver { target_generation: None, time_left: Some(central_link_protocol::TimeLeft::try_from(1_u32).unwrap()), sender: workspace_model::ResolvedSender::Central {}, message: Box::new(serde_json::from_value(serde_json::json!({"messageId":"01890f2e-7b4c-7cc0-98c4-000000000009","sender":{"kind":"central"},"target":{"machineId":"01890f2e-7b4c-7cc0-98c4-000000000002","sessionId":"s"},"body":{"kind":"direct","body":"hello","delivery":"auto","replyTo":null},"state":{"kind":"queued"},"source":null})).unwrap())});
     for frame in [
         LinkFrame::Pong,
         reply("01890f2e-7b4c-7cc0-98c4-000000000009".parse().unwrap()),

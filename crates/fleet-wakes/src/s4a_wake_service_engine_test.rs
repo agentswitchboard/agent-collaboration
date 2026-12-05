@@ -20,7 +20,10 @@ mod recovery_cases;
 mod guard_cases;
 
 /// The wake mail row and its 24-hour expiry entry, as the mail owner's planner writes them.
-pub(super) fn offer(message: &MessageRecord) -> Result<Vec<GuardedStatement>, StoreFailure> {
+pub(super) fn offer(
+    message: &MessageRecord,
+    target_central_session_id: Option<&workspace_ids::CentralSessionId>,
+) -> Result<Vec<GuardedStatement>, StoreFailure> {
     let text = SqlValue::Text;
     let created = format_utc_millis(message.created_at);
     let ends_at = message.created_at + chrono::Duration::hours(24);
@@ -38,7 +41,7 @@ pub(super) fn offer(message: &MessageRecord) -> Result<Vec<GuardedStatement>, St
     let body = serde_json::to_string(&message.body).map_err(|_| StoreFailure::Unavailable)?;
     let mut statements = vec![GuardedStatement {
         statement: Statement {
-            sql: "INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,delivery_window_ends_at) VALUES (?,'central',?,'target','wake',?,'queued',?,?,?)",
+            sql: "INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,delivery_window_ends_at,target_central_session_id) VALUES (?,'central',?,'target','wake',?,'queued',?,?,?,?)",
             args: vec![
                 text(message.message_id.to_string()),
                 text(message.target.machine_id.to_string()),
@@ -46,6 +49,7 @@ pub(super) fn offer(message: &MessageRecord) -> Result<Vec<GuardedStatement>, St
                 text(created.clone()),
                 text(created),
                 text(window),
+                target_central_session_id.map_or(SqlValue::Null, |id| text(id.to_string())),
             ],
         },
         expect: RowExpectation::Exactly(1),

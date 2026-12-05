@@ -145,13 +145,24 @@ async fn a_held_wake_whose_session_is_unknown_fails_while_a_held_timer_wake_stay
 
     // Act
     let s4a = hold_then_refuse(&fixture, &central, &message, MessageRefusal::UnknownSession).await;
-    let timer = hold_then_refuse(
-        &fixture,
-        &central,
-        &timer_offer,
-        MessageRefusal::UnknownSession,
-    )
-    .await;
+    let timer = (
+        legacy_receipt(
+            &fixture,
+            &central,
+            &timer_offer,
+            ReceiptKind::Delivered {
+                arrived_at: fixture.clock.utc_now(),
+            },
+        )
+        .await,
+        legacy_receipt(
+            &fixture,
+            &central,
+            &timer_offer,
+            refused(MessageRefusal::UnknownSession),
+        )
+        .await,
+    );
 
     // Assert: the S4a hand-off failed for good; the timer wake's held message is untouched.
     assert_eq!(

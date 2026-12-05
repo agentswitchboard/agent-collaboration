@@ -25,6 +25,7 @@ enum Program {
 enum Ledger {
     Missing,
     Active(Registration),
+    Detached(Registration, i64),
     Ended(Registration, EndedSessionCause, i64),
 }
 
@@ -62,14 +63,10 @@ fn ended_settlement(cause: &EndedSessionCause, at: i64) -> SessionSettlement {
 }
 
 impl Ledger {
-    /// A session's ending is never earlier than its registration.
+    /// A session's detachment is never earlier than its registration.
     fn effective(&self, ended: Option<i64>) -> Self {
         match (self, ended) {
-            (Self::Active(saved), Some(at)) => Self::Ended(
-                *saved,
-                EndedSessionCause::MachineRevoked {},
-                at.max(saved.registered_at),
-            ),
+            (Self::Active(saved), Some(at)) => Self::Detached(*saved, at.max(saved.registered_at)),
             _ => self.clone(),
         }
     }
@@ -100,7 +97,7 @@ impl Ledger {
                         *self = Self::Active(Registration { secret, ..saved });
                         registered_as(saved.id, secret)
                     }
-                    Self::Active(_) => already_registered(),
+                    Self::Active(_) | Self::Detached(..) => already_registered(),
                     Self::Ended(..) => {
                         SessionReceipt::Register(RegisterFleetSessionReply::AddressEnded {})
                     }
@@ -114,10 +111,10 @@ impl Ledger {
                     });
                     SessionReceipt::SecretConfirmed
                 }
-                Self::Missing | Self::Ended(..) => return None,
+                Self::Missing | Self::Detached(..) | Self::Ended(..) => return None,
             },
             Action::End => SessionReceipt::End(match effective {
-                Self::Missing => EndFleetSessionReply::NoSuchSession {},
+                Self::Missing | Self::Detached(..) => EndFleetSessionReply::NoSuchSession {},
                 Self::Active(saved) => {
                     let cause = EndedSessionCause::GivenUp {};
                     let at = now.max(saved.registered_at);
@@ -141,7 +138,7 @@ impl Ledger {
             }),
             Action::Revoke => SessionReceipt::Revoke(match effective {
                 Self::Missing => RevokeSessionReply::NoSuchSession {},
-                Self::Active(saved) => {
+                Self::Active(saved) | Self::Detached(saved, _) => {
                     let cause = EndedSessionCause::Revoked {};
                     let at = now.max(saved.registered_at);
                     let settlement = ended_settlement(&cause, at);
@@ -190,7 +187,9 @@ impl Ledger {
         };
         match state {
             SessionState::Missing => Self::Missing,
-            SessionState::Active(session) => Self::Active(registration(session)),
+            SessionState::Active(session) | SessionState::Detached { session, .. } => {
+                Self::Active(registration(session))
+            }
             SessionState::Ended { session, cause, at } => {
                 Self::Ended(registration(session), cause.clone(), at.timestamp_millis())
             }

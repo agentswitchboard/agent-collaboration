@@ -339,7 +339,7 @@ async fn parent_grant_enforces_old_host_fencing_and_cross_workspace_collaboratio
     );
     fixture
         .execute(
-            "UPDATE actor_machine_sessions SET agent_session_id = ? WHERE central_session_id = ?",
+            "UPDATE actor_machine_sessions SET current_agent_session_id = ?, attachment_generation = attachment_generation + 1 WHERE central_session_id = ?",
             &["parent-reattached-elsewhere", parent_id.as_str()],
         )
         .await;

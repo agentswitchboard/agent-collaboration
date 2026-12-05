@@ -96,6 +96,7 @@ impl CentralObject {
         runtime: &OrgRuntime,
         socket: &WebSocket,
         direct_only: bool,
+        session_filter: Option<&workspace_ids::CentralSessionId>,
     ) -> Result<()> {
         let mut cursor = None;
         loop {
@@ -109,7 +110,11 @@ impl CentralObject {
                     );
                 };
                 runtime
-                    .windowed_welcome_page_in_held_turn(&attachment.authority, cursor.as_ref())
+                    .windowed_welcome_page_in_held_turn(
+                        &attachment.authority,
+                        cursor.as_ref(),
+                        session_filter,
+                    )
                     .await
             };
             let rows = match page {
@@ -154,10 +159,33 @@ impl CentralObject {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         );
+        let backlogs = std::mem::take(
+            &mut *self
+                .mail_backlogs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
         for machine in retired {
             for socket in self.state.get_websockets_with_tag(machine.as_str()) {
                 if let Err(error) = self.resume_deferred_mail(runtime, &socket, true).await {
                     worker::console_warn!("central delivery refill failed: {error}");
+                    let _ = self.close_machine_link(&socket, 1011, Some("central unavailable"));
+                }
+            }
+        }
+        for backlog in backlogs {
+            for socket in self
+                .state
+                .get_websockets_with_tag(backlog.machine_id.as_str())
+            {
+                if !socket_open(&socket) {
+                    continue;
+                }
+                if let Err(error) = self
+                    .send_welcome_mail(runtime, &socket, false, Some(&backlog.central_session_id))
+                    .await
+                {
+                    worker::console_warn!("central backlog refill failed: {error}");
                     let _ = self.close_machine_link(&socket, 1011, Some("central unavailable"));
                 }
             }
@@ -191,14 +219,18 @@ impl CentralObject {
         runtime: &OrgRuntime,
         socket: &WebSocket,
         message_id: &MessageId,
+        target_generation: Option<central_link_protocol::AttachmentGeneration>,
         result: ReceiptResult,
     ) -> Result<()> {
         if result == ReceiptResult::NotApplicable {
             return Ok(());
         }
         let _turn = runtime.runtime().take_central_turn_for_admission().await;
-        if let Some(mut attachment) = SocketAttachment::read(socket)? {
-            attachment.mail_offers.release(message_id);
+        if let Some(mut attachment) = SocketAttachment::read(socket)?
+            && attachment
+                .mail_offers
+                .release_for_generation(message_id, target_generation)
+        {
             attachment.save(socket)?;
         }
         Ok(())
@@ -218,7 +250,7 @@ impl CentralObject {
             let Some(mut attachment) = SocketAttachment::read(socket)? else {
                 return self.close_machine_link(socket, 1008, Some("connection identity missing"));
             };
-            if !attachment.mail_offers.has_deferred() {
+            if !retirement_observed && !attachment.mail_offers.has_deferred() {
                 return Ok(());
             }
             let checked = runtime
@@ -228,14 +260,14 @@ impl CentralObject {
                     retirement_observed,
                 )
                 .await;
-            let needs_scan = match checked {
-                Ok(needs_scan) => needs_scan,
+            let outcome = match checked {
+                Ok(outcome) => outcome,
                 Err(failure) => {
                     worker::console_warn!("central could not inspect deferred mail: {failure}");
                     return self.close_machine_link(socket, 1011, Some("central unavailable"));
                 }
             };
-            if needs_scan {
+            if outcome.released_any || outcome.scan_deferred {
                 let Some(mut current) = SocketAttachment::read(socket)? else {
                     return self.close_machine_link(
                         socket,
@@ -246,10 +278,10 @@ impl CentralObject {
                 current.mail_offers = attachment.mail_offers;
                 current.save(socket)?;
             }
-            needs_scan
+            outcome.scan_deferred
         };
         if needs_scan {
-            self.send_welcome_mail(runtime, socket, true).await?;
+            self.send_welcome_mail(runtime, socket, true, None).await?;
         }
         Ok(())
     }

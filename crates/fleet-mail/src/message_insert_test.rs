@@ -23,7 +23,7 @@ fn the_system_mail_insert_fits_its_owning_central_schema() -> Result<(), Box<dyn
             sqlx::query_file!($file, $($arg),+)
         };
     }
-    let _ = system_mail_insert!(checked_insert, &message);
+    let _ = system_mail_insert!(checked_insert, &message, Option::<String>::None);
     Ok(())
 }
 

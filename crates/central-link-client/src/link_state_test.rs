@@ -527,6 +527,7 @@ fn only_the_current_connections_exact_receipt_answer_retires_its_positions() {
         kind: ReceiptKind::Seen {
             completed_at: client.clock.utc_now(),
         },
+        target_generation: None,
     }])
     .unwrap();
     let frame = client.begin_receipts(batch.clone()).unwrap();

@@ -336,7 +336,7 @@ async fn a_timer_wake_receipt_with_an_unreadable_body_applies_and_the_next_recei
     let custody = ReceiptKind::Delivered { arrived_at: due };
 
     // Act: the Router takes both into its inbox, the damaged timer wake first.
-    let timer_custody = receipt(&fixture, &central, &timer_offer, custody.clone()).await;
+    let timer_custody = legacy_receipt(&fixture, &central, &timer_offer, custody.clone()).await;
     let s4a_custody = receipt(&fixture, &central, &s4a_offer, custody).await;
 
     // Assert: no S4a delivery claims the timer wake's message, so its body is never read and

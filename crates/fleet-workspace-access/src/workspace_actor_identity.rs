@@ -43,7 +43,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceAccess<'_, Host, Stor
         let (lookup, expected_kind) = match identity {
             Identity::AgentSession { session } => (
                 Statement {
-                    sql: "SELECT s.central_session_id AS actor_id, a.actor_kind FROM actor_machine_sessions s LEFT JOIN actor_identities a ON a.actor_id=s.central_session_id WHERE s.machine_id=? AND s.agent_session_id=?",
+                    sql: "SELECT s.central_session_id AS actor_id, a.actor_kind FROM actor_machine_sessions s LEFT JOIN actor_identities a ON a.actor_id=s.central_session_id WHERE s.current_machine_id=? AND s.current_agent_session_id=?",
                     args: vec![text(&session.machine_id), text(&session.session_id)],
                 },
                 "session",
@@ -140,7 +140,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceAccess<'_, Host, Stor
         let ids = serde_json::to_string(ids).map_err(|_| corrupt("actor ids"))?;
         self.execution.statement_host().read(Statement {
             sql: "WITH requested(actor_id) AS (SELECT DISTINCT value FROM json_each(?))
-                  SELECT a.actor_id, a.actor_kind, s.machine_id, s.agent_session_id, NULL AS person_id
+                  SELECT a.actor_id, a.actor_kind, s.current_machine_id AS machine_id, s.current_agent_session_id AS agent_session_id, NULL AS person_id
                   FROM requested r JOIN actor_identities a ON a.actor_id = r.actor_id
                   JOIN actor_machine_sessions s ON s.central_session_id = a.actor_id
                   UNION ALL

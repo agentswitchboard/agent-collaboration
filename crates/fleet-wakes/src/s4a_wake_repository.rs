@@ -15,7 +15,7 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, query::query, query_as::query_as, types::Type,
 };
-use workspace_ids::{ChangeId, SessionRef, WakeId};
+use workspace_ids::{CentralSessionId, ChangeId, SessionRef, WakeId};
 use workspace_model::automation_timing::{DeliveryId, WakeState};
 use workspace_model::s4a_wake_wire::OperationId;
 
@@ -32,8 +32,13 @@ pub(crate) struct StoredReceipt {
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]
-pub(crate) struct StoredLiveSession {
+pub(crate) struct StoredSessionRoute {
     pub(crate) central_session_id: String,
+    pub(crate) current_machine_id: String,
+    pub(crate) current_agent_session_id: String,
+    pub(crate) session_state: String,
+    pub(crate) enrollment_state: Option<String>,
+    pub(crate) enrollment_ended_at: Option<String>,
 }
 
 /// What Central's mail store holds for one handed-off wake message: its kind, its state, the
@@ -50,6 +55,7 @@ pub(crate) struct StoredMailEvidence {
 pub(crate) struct WakeVisibility {
     pub(crate) creator_key: String,
     pub(crate) target: SessionRef,
+    pub(crate) central_session_id: Option<CentralSessionId>,
 }
 
 /// One wake-list query: its keyset cursor, its filters and the caller's visibility.
@@ -57,6 +63,7 @@ pub(crate) struct WakeListQuery {
     pub(crate) after: Option<WakeId>,
     pub(crate) state: Option<&'static str>,
     pub(crate) target: Option<SessionRef>,
+    pub(crate) target_central_session_id: Option<CentralSessionId>,
     pub(crate) visibility: Option<WakeVisibility>,
     pub(crate) fetch: i64,
 }
@@ -138,13 +145,12 @@ where
     /// The target session's active or paused S4a wake, if any.
     pub(crate) async fn slot_holder(
         &mut self,
-        target: &SessionRef,
+        target_central_session_id: &CentralSessionId,
     ) -> Result<Option<WakeRecord>, StoreFailure> {
         let mut rows = read_rows!(
             StoredS4aWake,
             "src/queries/s4a_read_slot.sql",
-            target.machine_id.as_str().to_owned(),
-            target.session_id.as_str().to_owned()
+            target_central_session_id.as_str().to_owned()
         )
         .fetch_all(self.tx.executor())
         .await
@@ -159,18 +165,27 @@ where
         &mut self,
         list: WakeListQuery,
     ) -> Result<Vec<WakeRecord>, StoreFailure> {
-        let (creator, (visible_machine, visible_session)) = match &list.visibility {
+        let (creator, (visible_machine, visible_session), visible_central) = match &list.visibility
+        {
             Some(visibility) => (
                 Some(visibility.creator_key.clone()),
                 session_columns(Some(&visibility.target)),
+                visibility
+                    .central_session_id
+                    .as_ref()
+                    .map(|id| id.as_str().to_owned()),
             ),
-            None => (None, (None, None)),
+            None => (None, (None, None), None),
         };
         let after = list
             .after
             .map_or_else(|| FIRST_PAGE.to_owned(), |after| after.as_str().to_owned());
         let state = list.state.map(str::to_owned);
         let (target_machine, target_session) = session_columns(list.target.as_ref());
+        let target_central = list
+            .target_central_session_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned());
         let fetch = list.fetch;
         read_rows!(
             StoredS4aWake,
@@ -182,6 +197,8 @@ where
             creator,
             visible_machine,
             visible_session,
+            visible_central,
+            target_central,
             fetch
         )
         .fetch_all(self.tx.executor())
@@ -216,7 +233,8 @@ where
             columns.latest_change_id,
             columns.target_machine_id,
             columns.target_session_id,
-            columns.created_by_key
+            columns.created_by_key,
+            columns.target_central_session_id
         );
         require_one(inserted)?;
         keep_wake_due(self.tx, None, &record.wake, record.updated_at).await
@@ -390,21 +408,56 @@ where
         require_one(inserted)
     }
 
-    /// The live session at `target`, as its central session id, when it is registered.
-    pub(crate) async fn live_session(
+    /// The live session route at `target`, when it is currently attached there.
+    pub(crate) async fn live_session_route(
         &mut self,
         target: &SessionRef,
-    ) -> Result<Option<String>, StoreFailure> {
-        Ok(read_rows!(
-            StoredLiveSession,
+    ) -> Result<Option<StoredSessionRoute>, StoreFailure> {
+        read_rows!(
+            StoredSessionRoute,
             "src/queries/s4a_read_live_session.sql",
             target.machine_id.as_str().to_owned(),
             target.session_id.as_str().to_owned()
         )
         .fetch_optional(self.tx.executor())
         .await
-        .map_err(read_failure)?
-        .map(|row| row.central_session_id))
+        .map_err(read_failure)
+    }
+
+    /// The stored session route for `central_session_id`, whether live, detached, or ended.
+    pub(crate) async fn session_route(
+        &mut self,
+        central_session_id: &CentralSessionId,
+    ) -> Result<Option<StoredSessionRoute>, StoreFailure> {
+        read_rows!(
+            StoredSessionRoute,
+            "src/queries/s4a_read_session_route.sql",
+            central_session_id.as_str().to_owned()
+        )
+        .fetch_optional(self.tx.executor())
+        .await
+        .map_err(read_failure)
+    }
+
+    /// The live session at `target`, as its central session id, when it is registered and attached.
+    pub(crate) async fn live_session(
+        &mut self,
+        target: &SessionRef,
+    ) -> Result<Option<CentralSessionId>, StoreFailure> {
+        let Some(route) = self.live_session_route(target).await? else {
+            return Ok(None);
+        };
+        if route.session_state != "active"
+            || route.enrollment_state.as_deref() != Some("enrolled")
+            || route.enrollment_ended_at.is_some()
+        {
+            return Ok(None);
+        }
+        route
+            .central_session_id
+            .parse()
+            .map(Some)
+            .map_err(|_| corrupt("actor_machine_sessions.central_session_id"))
     }
 
     pub(crate) async fn mail_evidence(

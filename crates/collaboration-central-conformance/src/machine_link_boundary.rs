@@ -273,11 +273,26 @@ pub async fn assert_welcome(socket: &mut WebSocket) -> Result<()> {
 }
 
 pub async fn offered_message(socket: &mut WebSocket) -> Result<workspace_ids::MessageId> {
+    let (message_id, _) = offered_message_with_generation(socket).await?;
+    Ok(message_id)
+}
+
+pub async fn offered_message_with_generation(
+    socket: &mut WebSocket,
+) -> Result<(
+    workspace_ids::MessageId,
+    Option<central_link_protocol::AttachmentGeneration>,
+)> {
     let frame = receive_expected_text(socket, "direct delivery").await?;
-    let LinkFrame::Data(DataFrame::Deliver { message, .. }) = frame else {
+    let LinkFrame::Data(DataFrame::Deliver {
+        message,
+        target_generation,
+        ..
+    }) = frame
+    else {
         return Err(format!("expected direct delivery, got {frame:?}").into());
     };
-    Ok(message.message_id().clone())
+    Ok((message.message_id().clone(), target_generation))
 }
 
 pub async fn assert_replacement_backlog(
@@ -334,14 +349,14 @@ pub async fn drain_bounded_backlog(
     let mut on_saturated = Some(on_saturated);
     let mut next_correlation = 0x20000_u32;
     while !queued.is_empty() {
-        let mut receipt_ids = Vec::new();
+        let mut receipt_items = Vec::new();
         for _ in 0..queued.len().min(SOCKET_DIRECT_MAIL_LIMIT) {
-            let message_id = offered_message(socket).await?;
+            let (message_id, target_generation) = offered_message_with_generation(socket).await?;
             assert!(
                 queued.remove(&message_id),
                 "duplicate or unknown mail offer {message_id}"
             );
-            receipt_ids.push(message_id);
+            receipt_items.push((message_id, target_generation));
         }
         // The Pong follows the Welcome walk or the last completed refill.
         read_pong_checkpoint(socket).await?;
@@ -352,7 +367,13 @@ pub async fn drain_bounded_backlog(
             format!("019f0000-0000-7000-8000-{next_correlation:012x}").parse()?;
         next_correlation += 1;
         checkpoint(&correlation_id, ReceiptCheckpoint::Arm).await?;
-        acknowledge_delivered_mail(socket, correlation_id.clone(), receipt_ids, now).await?;
+        acknowledge_delivered_mail_with_generations(
+            socket,
+            correlation_id.clone(),
+            receipt_items,
+            now,
+        )
+        .await?;
         checkpoint(&correlation_id, ReceiptCheckpoint::Wait).await?;
         send_pong_checkpoint(socket).await?;
     }
@@ -365,13 +386,35 @@ pub async fn acknowledge_delivered_mail(
     message_ids: Vec<workspace_ids::MessageId>,
     arrived_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
+    acknowledge_delivered_mail_with_generations(
+        socket,
+        correlation_id,
+        message_ids
+            .into_iter()
+            .map(|message_id| (message_id, None))
+            .collect(),
+        arrived_at,
+    )
+    .await
+}
+
+pub async fn acknowledge_delivered_mail_with_generations(
+    socket: &mut WebSocket,
+    correlation_id: CorrelationId,
+    messages: Vec<(
+        workspace_ids::MessageId,
+        Option<central_link_protocol::AttachmentGeneration>,
+    )>,
+    arrived_at: chrono::DateTime<chrono::Utc>,
+) -> Result<()> {
     use central_link_protocol::{Receipt, ReceiptBatch, ReceiptKind, ReceiptResult};
-    let count = message_ids.len();
-    let receipts = message_ids
+    let count = messages.len();
+    let receipts = messages
         .into_iter()
-        .map(|message_id| Receipt {
+        .map(|(message_id, target_generation)| Receipt {
             message_id,
             kind: ReceiptKind::Delivered { arrived_at },
+            target_generation,
         })
         .collect::<Vec<_>>();
     crate::approval_link_scenarios::send_frame(

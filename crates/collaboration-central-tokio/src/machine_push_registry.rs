@@ -7,12 +7,12 @@ use fleet_identity_protocol::{EnrollmentId, OrganizationId};
 use fleet_rpc::CallFailure;
 use router_clock::ClockInstant;
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
-use workspace_ids::{MachineId, MessageId};
+use workspace_ids::{CentralSessionId, MachineId, MessageId};
 
 type MachineKey = (OrganizationId, MachineId);
 
@@ -22,6 +22,8 @@ struct PushSocket {
     sender: mpsc::Sender<MessageId>,
     calls: MacCallSender,
     claim_retired: Arc<Notify>,
+    backlog_ready: Arc<Notify>,
+    backlog_sessions: Arc<Mutex<BTreeSet<CentralSessionId>>>,
     replaced: CancellationToken,
     authority_close: Arc<OnceLock<MachineLinkCloseCode>>,
 }
@@ -43,6 +45,8 @@ impl MachinePushRegistry {
         let (calls, outbound_calls) = machine_call_queue::channel(replaced.clone());
         let authority_close = Arc::new(OnceLock::new());
         let claim_retired = Arc::new(Notify::new());
+        let backlog_ready = Arc::new(Notify::new());
+        let backlog_sessions = Arc::new(Mutex::new(BTreeSet::new()));
         let mut sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let active = sockets.entry(key.clone()).or_default();
         if let Some(older) = active.last() {
@@ -54,6 +58,8 @@ impl MachinePushRegistry {
             sender: sender.clone(),
             calls,
             claim_retired: claim_retired.clone(),
+            backlog_ready: backlog_ready.clone(),
+            backlog_sessions: backlog_sessions.clone(),
             replaced: replaced.clone(),
             authority_close: authority_close.clone(),
         });
@@ -66,6 +72,8 @@ impl MachinePushRegistry {
             receiver,
             outbound_calls,
             claim_retired,
+            backlog_ready,
+            backlog_sessions,
         }
     }
 
@@ -227,6 +235,26 @@ impl MachinePushRegistry {
         }
     }
 
+    pub(crate) fn mail_backlog_ready(
+        &self,
+        organization: &OrganizationId,
+        backlog: collaboration_central_core::MovedSessionBacklog,
+    ) {
+        let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(socket) = sockets
+            .get(&(organization.clone(), backlog.machine_id))
+            .and_then(|sockets| sockets.last())
+            && !socket.replaced.is_cancelled()
+        {
+            socket
+                .backlog_sessions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(backlog.central_session_id);
+            socket.backlog_ready.notify_one();
+        }
+    }
+
     pub(crate) fn offer(
         &self,
         organization: &OrganizationId,
@@ -255,9 +283,18 @@ pub(crate) struct MachinePushRegistration {
     pub(crate) receiver: mpsc::Receiver<MessageId>,
     pub(crate) outbound_calls: MacCallReceiver,
     pub(crate) claim_retired: Arc<Notify>,
+    pub(crate) backlog_ready: Arc<Notify>,
+    backlog_sessions: Arc<Mutex<BTreeSet<CentralSessionId>>>,
 }
 
 impl MachinePushRegistration {
+    pub(crate) fn take_backlog_sessions(&self) -> Vec<CentralSessionId> {
+        let mut sessions = self
+            .backlog_sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *sessions).into_iter().collect()
+    }
     pub(crate) fn update_authority(&self, connection: &ValidatedMachineConnection) {
         let mut registry = self
             .registry

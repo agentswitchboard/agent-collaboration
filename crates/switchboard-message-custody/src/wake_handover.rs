@@ -61,8 +61,9 @@ pub trait WakeDeliveryPort: Send + Sync {
     fn deliver_wake(&self, request: WakeDeliveryRequest) -> WakeDeliveryFuture<'_>;
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct WakeSettlement {
+    target: SessionRef,
     expected: WakeHandoff,
     next: WakeHandoff,
 }
@@ -78,6 +79,11 @@ pub(super) struct WakeHandoverRunner {
     unsettled: Vec<(MessageId, WakeSettlement)>,
     #[cfg(test)]
     reopen_failure: Option<InboxStoreError>,
+    #[cfg(test)]
+    before_claim: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
 }
 
 impl WakeHandoverRunner {
@@ -97,6 +103,8 @@ impl WakeHandoverRunner {
             unsettled: Vec::new(),
             #[cfg(test)]
             reopen_failure: None,
+            #[cfg(test)]
+            before_claim: None,
         }
     }
 
@@ -111,6 +119,7 @@ impl WakeHandoverRunner {
                     self.settle(
                         row.message_id,
                         WakeSettlement {
+                            target: row.target,
                             expected: row.handoff,
                             next: WakeHandoff::NotKnown,
                         },
@@ -166,13 +175,21 @@ impl WakeHandoverRunner {
             if self.stop.borrow().stopped {
                 return false;
             }
+            #[cfg(test)]
+            if let Some((arrived, release)) = self.before_claim.take() {
+                let _ = arrived.send(());
+                let _ = release.await;
+            }
             let share = end.saturating_duration_since(now)
                 / u32::try_from(count - index).unwrap_or(u32::MAX);
             let deadline = now.after(share);
             let claim = WakeHandoff::Writing {
                 attempt: NoticeAttemptId::mint(self.clock.utc_now()),
             };
-            match self.compare(&row.message_id, row.handoff, claim).await {
+            match self
+                .compare(&row.message_id, &row.target, row.handoff, claim)
+                .await
+            {
                 Ok(HandoffCommit::Committed) => {}
                 Ok(HandoffCommit::ChangedSinceRead) => continue,
                 Err(error) => {
@@ -181,6 +198,7 @@ impl WakeHandoverRunner {
                 }
             }
             let reopen = WakeSettlement {
+                target: row.target.clone(),
                 expected: claim,
                 next: WakeHandoff::Waiting,
             };
@@ -195,6 +213,7 @@ impl WakeHandoverRunner {
             }
             // A claim is durable before the port can write. If we lose the answer, only
             // an explicit Deferred can reopen it for another offer.
+            let target = row.target.clone();
             let request = WakeDeliveryRequest {
                 message_id: row.message_id.clone(),
                 wake_id: row.wake_id,
@@ -235,6 +254,7 @@ impl WakeHandoverRunner {
             self.settle(
                 row.message_id,
                 WakeSettlement {
+                    target,
                     expected: claim,
                     next,
                 },
@@ -259,6 +279,7 @@ impl WakeHandoverRunner {
     async fn compare(
         &self,
         id: &MessageId,
+        expected_target: &SessionRef,
         expected: WakeHandoff,
         next: WakeHandoff,
     ) -> Result<HandoffCommit, InboxStoreError> {
@@ -266,7 +287,7 @@ impl WakeHandoverRunner {
             .lock()
             .await
             .store
-            .compare_and_set_wake_handoff(id, expected, next, self.clock.utc_now())
+            .compare_and_set_wake_handoff(id, expected_target, expected, next, self.clock.utc_now())
             .await
     }
 
@@ -283,7 +304,7 @@ impl WakeHandoverRunner {
         report: ReportFailure<'_>,
     ) {
         for retry in 0..=REOPEN_RETRY_LIMIT {
-            match self.apply_settlement(id, settlement).await {
+            match self.apply_settlement(id, &settlement).await {
                 Ok(HandoffCommit::Committed | HandoffCommit::ChangedSinceRead) => return,
                 Err(error) => report(error.into()),
             }
@@ -296,7 +317,7 @@ impl WakeHandoverRunner {
     async fn apply_settlement(
         &mut self,
         id: &MessageId,
-        settlement: WakeSettlement,
+        settlement: &WakeSettlement,
     ) -> Result<HandoffCommit, InboxStoreError> {
         #[cfg(test)]
         if settlement.next == WakeHandoff::Waiting
@@ -304,7 +325,8 @@ impl WakeHandoverRunner {
         {
             return Err(error);
         }
-        self.compare(id, settlement.expected, settlement.next).await
+        self.compare(id, &settlement.target, settlement.expected, settlement.next)
+            .await
     }
 
     async fn settle(
@@ -313,7 +335,7 @@ impl WakeHandoverRunner {
         settlement: WakeSettlement,
         report: ReportFailure<'_>,
     ) {
-        if let Err(error) = self.apply_settlement(&id, settlement).await {
+        if let Err(error) = self.apply_settlement(&id, &settlement).await {
             self.unsettled.push((id, settlement));
             report(error.into());
         }

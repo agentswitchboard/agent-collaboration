@@ -6,7 +6,7 @@
 //! `Link`/`Reference` notices, verifies the recorded parent in the owning workspace store) and
 //! delegates the admission decision exclusively to
 //! `workspace_rules::workspace_collaboration_checkpoints`.
-use crate::switchboard_bot_store as bot_store;
+use crate::workspace_bot_store as bot_store;
 use crate::workspace_collaboration_store as store;
 use central_storage::{ReadOutcome, SqlValue, Statement, StoreFailure};
 use fleet_runtime::FleetRuntime;
@@ -241,11 +241,9 @@ pub(crate) async fn admit_mail_delivery_held<Host: CentralStore, Stores: Workspa
     match &message.body {
         MessageBody::Direct { .. } => {
             let sender_ws = if let MessageSender::Actor(actor_id) = &message.sender
-                && let Some(bot) =
-                    bot_store::read_switchboard_bot_by_actor_id(host, actor_id).await?
+                && let Some(bot) = bot_store::read_workspace_bot_by_actor_id(host, actor_id).await?
             {
-                if bot.state() != workspace_model::switchboard_bot_wire::SwitchboardBotState::Active
-                {
+                if bot.state() != workspace_model::workspace_bot_wire::WorkspaceBotState::Active {
                     return Ok(false);
                 }
                 Some(bot.workspace_id().clone())

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE workspace_bot_internal_sessions\nSET session_state = ?1,\n    ended_at = ?2,\n    updated_at = ?3\nWHERE bot_session_id = ?4 AND bot_id = ?5 AND session_state = ?6\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "e5149d923fa5b6a40a0685ba96c8d156d1f2b8d47aad1e657d62b369c0671fcf"
+}

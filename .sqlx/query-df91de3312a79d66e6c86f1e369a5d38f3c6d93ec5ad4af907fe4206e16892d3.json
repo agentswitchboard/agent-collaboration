@@ -1,0 +1,160 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT d.approval_destination_id, d.approval_row_id, d.organization_id, d.request_id,\n       d.destination_kind,\n       COALESCE(s.current_machine_id, d.session_machine_id) AS session_machine_id,\n       COALESCE(s.current_enrollment_id, d.session_enrollment_id) AS session_enrollment_id,\n       d.session_id, d.raised_notice_at, d.position, d.first_read_at, d.created_at, d.updated_at\nFROM approval_request_destinations AS d\nLEFT JOIN actor_machine_sessions AS s\n    ON d.destination_kind = 'parent_session' AND s.central_session_id = d.session_id\nWHERE d.approval_row_id = ?1\nORDER BY d.position\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "approval_destination_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_request_destinations",
+            "name": "approval_destination_id"
+          }
+        }
+      },
+      {
+        "name": "approval_row_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_request_destinations",
+            "name": "approval_row_id"
+          }
+        }
+      },
+      {
+        "name": "organization_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_request_destinations",
+            "name": "organization_id"
+          }
+        }
+      },
+      {
+        "name": "request_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_request_destinations",
+            "name": "request_id"
+          }
+        }
+      },
+      {
+        "name": "destination_kind",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_request_destinations",
+            "name": "destination_kind"
+          }
+        }
+      },
+      {
+        "name": "session_machine_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "session_enrollment_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "session_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_request_destinations",
+            "name": "session_id"
+          }
+        }
+      },
+      {
+        "name": "raised_notice_at",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_request_destinations",
+            "name": "raised_notice_at"
+          }
+        }
+      },
+      {
+        "name": "position",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approval_request_destinations",
+            "name": "position"
+          }
+        }
+      },
+      {
+        "name": "first_read_at",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_request_destinations",
+            "name": "first_read_at"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_request_destinations",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_request_destinations",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "df91de3312a79d66e6c86f1e369a5d38f3c6d93ec5ad4af907fe4206e16892d3"
+}

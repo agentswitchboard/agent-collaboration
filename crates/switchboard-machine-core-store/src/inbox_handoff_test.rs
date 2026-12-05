@@ -237,9 +237,10 @@ async fn inbox_page_includes_only_accepted_wakes_for_the_recipient_in_arrival_or
             store
                 .compare_and_set_wake_handoff(
                     &row.message_id,
+                    &row.target,
                     WakeHandoff::Waiting,
                     handoff,
-                    completed_at
+                    completed_at,
                 )
                 .await
                 .unwrap(),

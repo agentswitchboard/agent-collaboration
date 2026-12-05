@@ -9,6 +9,7 @@ mod remote_start;
 mod session_activity;
 mod session_ended_since;
 mod session_lifecycle;
+mod session_reattachment;
 mod session_reply_context;
 mod session_wire_values;
 
@@ -18,5 +19,6 @@ pub use remote_start::*;
 pub use session_activity::*;
 pub use session_ended_since::*;
 pub use session_lifecycle::*;
+pub use session_reattachment::*;
 pub use session_reply_context::*;
 pub use session_wire_values::*;

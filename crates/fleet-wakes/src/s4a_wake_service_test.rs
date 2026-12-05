@@ -86,12 +86,18 @@ pub(super) fn target(name: &str) -> Value {
 pub(super) async fn register(connection: &mut SqliteConnection, name: &str, number: u32) -> String {
     let central = format!("019bc1c0-0000-7000-8000-{number:012x}");
     let stamp = "2026-12-02T09:00:00.000Z";
+    let enrollment = key(9);
     sqlx::query("INSERT OR IGNORE INTO directory_workspaces (workspace_id,name,state,created_at,updated_at) VALUES (?,'Workspace','active',?,?)")
         .bind(WORKSPACE).bind(stamp).bind(stamp).execute(&mut *connection).await.unwrap();
+    sqlx::query("INSERT OR IGNORE INTO login_machines (machine_id,label,state,enrollment_generation,created_at,updated_at) VALUES (?,'Test Machine','enrolled',1,?,?)")
+        .bind(MACHINE).bind(stamp).bind(stamp).execute(&mut *connection).await.unwrap();
+    sqlx::query("INSERT OR IGNORE INTO login_machine_approvals (approval_id,request_id,machine_id,label,allowed_workspaces,state,approved_by_person_id,permission_checked,base_generation,code_expires_at,created_at,updated_at) VALUES (?,?,?,'Test Machine','[]','enrolled',?,'machine:enroll',1,'2026-12-03T09:00:00.000Z',?,?)")
+        .bind(&enrollment).bind(key(10)).bind(MACHINE).bind(key(11)).bind(stamp).bind(stamp)
+        .execute(&mut *connection).await.unwrap();
     sqlx::query("INSERT INTO actor_identities (actor_id,actor_kind,created_at,updated_at) VALUES (?,'session',?,?)")
         .bind(&central).bind(stamp).bind(stamp).execute(&mut *connection).await.unwrap();
-    sqlx::query("INSERT INTO actor_machine_sessions (central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?,?,?,?,?,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?,?,?)")
-        .bind(&central).bind(MACHINE).bind(key(9)).bind(name).bind(WORKSPACE)
+    sqlx::query("INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,1,?,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?,?,?)")
+        .bind(&central).bind(MACHINE).bind(&enrollment).bind(name).bind(MACHINE).bind(&enrollment).bind(name).bind(WORKSPACE)
         .bind(stamp).bind(stamp).bind(stamp).execute(&mut *connection).await.unwrap();
     central
 }

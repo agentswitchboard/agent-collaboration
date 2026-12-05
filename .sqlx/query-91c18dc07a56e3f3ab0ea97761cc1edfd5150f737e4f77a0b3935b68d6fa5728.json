@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,\n    body,state,created_at,updated_at,delivery_window_ends_at,target_central_session_id)\nVALUES (?, ?, ?, ?, 'deliveryOutcome', ?, 'queued', ?, ?, ?, ?)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "91c18dc07a56e3f3ab0ea97761cc1edfd5150f737e4f77a0b3935b68d6fa5728"
+}

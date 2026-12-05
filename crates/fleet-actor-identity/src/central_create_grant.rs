@@ -6,7 +6,9 @@
 //! reattach, or end on the Parent fences the grant inside the target registration transaction.
 
 use central_engine_model::EngineTime;
-use fleet_identity_protocol::{EnrollmentId, HarnessKind, OrganizationId, SessionCreateGrant};
+use fleet_identity_protocol::{
+    AttachmentGeneration, EnrollmentId, HarnessKind, OrganizationId, SessionCreateGrant,
+};
 use std::sync::{Arc, Mutex};
 use workspace_ids::{CentralSessionId, MachineId, SessionId, WorkspaceId};
 
@@ -97,6 +99,7 @@ pub struct ParentAttachmentFence {
     pub machine_id: MachineId,
     pub enrollment_id: EnrollmentId,
     pub agent_session_id: SessionId,
+    pub attachment_generation: AttachmentGeneration,
 }
 
 /// Who authorized a single-use central remote-create grant.

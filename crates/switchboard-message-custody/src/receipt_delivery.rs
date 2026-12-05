@@ -12,7 +12,7 @@ use central_link_protocol::{
     ReceiptKind, ReceiptResult,
 };
 use router_clock::ClockInstant;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use switchboard_machine_core_store::{
     DirectHandoff, DirectHandoffRow, HandoffCommit, HandoffReceiptState, InboxDecision,
     InboxReceipt, InboxRefusalReason, InboxStore, InboxStoreError, NoticeRefusalReason,
@@ -92,15 +92,29 @@ impl ReceiptDelivery {
             return Ok(None);
         }
         let scanned = store.pending_receipts().await?;
+        let corrupt_keys: BTreeSet<String> = scanned
+            .corrupt_rows
+            .iter()
+            .map(|corrupt| corrupt.key.clone())
+            .collect();
+        let pending = inbox_scan(scanned, operator_events);
+        let pending_generations: BTreeMap<MessageId, Option<u64>> = pending
+            .iter()
+            .map(|receipt| (receipt.message_id.clone(), receipt.target_generation))
+            .collect();
         let retry = match &self.flight {
             ReceiptFlight::WaitingForRetry(frame)
                 if &frame.connection == connection
-                    && !scanned.corrupt_rows.iter().any(|corrupt| {
-                        frame
-                            .receipts
-                            .receipts()
-                            .iter()
-                            .any(|receipt| receipt.message_id.as_str() == corrupt.key)
+                    && !frame.receipts.receipts().iter().any(|receipt| {
+                        corrupt_keys.contains(receipt.message_id.as_str())
+                            || pending_generations
+                                .get(&receipt.message_id)
+                                .is_some_and(|current| {
+                                    *current
+                                        != receipt
+                                            .target_generation
+                                            .map(|generation| generation.get())
+                                })
                     }) =>
             {
                 let frame = frame.clone();
@@ -110,7 +124,6 @@ impl ReceiptDelivery {
             | ReceiptFlight::AwaitingAnswer(_)
             | ReceiptFlight::WaitingForRetry(_) => None,
         };
-        let pending = inbox_scan(scanned, operator_events);
         if let Some(frame) = retry {
             self.flight = ReceiptFlight::AwaitingAnswer(frame.clone());
             return Ok(Some(frame));
@@ -181,9 +194,9 @@ impl ReceiptDelivery {
         }
 
         let scanned = store.pending_receipts().await?;
-        let pending: BTreeSet<_> = inbox_scan(scanned, operator_events)
+        let pending: BTreeMap<MessageId, Option<u64>> = inbox_scan(scanned, operator_events)
             .into_iter()
-            .map(|receipt| receipt.message_id)
+            .map(|receipt| (receipt.message_id, receipt.target_generation))
             .collect();
         let mut handoff_answers = vec![];
         for (receipt, result) in submitted
@@ -192,13 +205,19 @@ impl ReceiptDelivery {
             .iter()
             .zip(results.iter().copied())
         {
+            let receipt_gen = receipt.target_generation.map(|generation| generation.get());
             // A retry after a partially committed local confirmation can
-            // receive the same checked answer. Confirm only the pending rows.
+            // receive the same checked answer. Confirm only pending rows whose
+            // stored generation still matches the receipt that was answered.
             match receipt.kind {
                 ReceiptKind::Delivered { .. } => {
-                    if pending.contains(&receipt.message_id) {
+                    if pending.get(&receipt.message_id) == Some(&receipt_gen) {
                         store
-                            .mark_receipt_confirmed(&receipt.message_id, now_ms)
+                            .mark_receipt_confirmed_for_generation(
+                                &receipt.message_id,
+                                receipt_gen,
+                                now_ms,
+                            )
                             .await?;
                     }
                 }
@@ -211,10 +230,18 @@ impl ReceiptDelivery {
                 ReceiptKind::Refused {
                     reason: MessageRefusal::UnknownSession | MessageRefusal::AmbiguousSession,
                 } => {
-                    if pending.contains(&receipt.message_id) {
+                    if pending.get(&receipt.message_id) == Some(&receipt_gen) {
                         store
-                            .mark_receipt_confirmed(&receipt.message_id, now_ms)
+                            .mark_receipt_confirmed_for_generation(
+                                &receipt.message_id,
+                                receipt_gen,
+                                now_ms,
+                            )
                             .await?;
+                        continue;
+                    }
+                    if pending.contains_key(&receipt.message_id) {
+                        // A strictly newer generation superseded this refusal while in flight.
                         continue;
                     }
                     handoff_answers.push((receipt.clone(), result));
@@ -227,15 +254,16 @@ impl ReceiptDelivery {
             let rows = inbox_scan(store.scan_direct_handoffs().await?, operator_events);
             let wakes = inbox_scan(store.scan_wake_handoffs().await?, operator_events);
             for (receipt, result) in handoff_answers {
-                if let Some(row) = wakes
-                    .iter()
-                    .find(|row| row.message_id == receipt.message_id)
-                    && let Some((kind, settled)) = wake_receipt(row.handoff)
+                let receipt_gen = receipt.target_generation.map(|generation| generation.get());
+                if let Some(row) = wakes.iter().find(|row| {
+                    row.message_id == receipt.message_id && row.target_generation == receipt_gen
+                }) && let Some((kind, settled)) = wake_receipt(row.handoff)
                     && kind == receipt.kind
                 {
                     if store
                         .compare_and_set_wake_handoff(
                             &row.message_id,
+                            &row.target,
                             row.handoff,
                             settled(receipt_answer(result)),
                             now,
@@ -247,9 +275,10 @@ impl ReceiptDelivery {
                     }
                     continue;
                 }
-                // Skip a row whose owed receipt is no longer the one sent.
+                // Skip a row whose owed receipt or generation is no longer the one sent.
                 let Some(row) = rows.iter().find(|row| {
                     row.message_id == receipt.message_id
+                        && row.target_generation == receipt_gen
                         && owed_handoff_receipt(row.handoff).as_ref() == Some(&receipt.kind)
                 }) else {
                     continue;
@@ -290,6 +319,9 @@ fn frame_receipts(
             Some(Receipt {
                 message_id: row.message_id,
                 kind,
+                target_generation: row.target_generation.and_then(|value| {
+                    central_link_protocol::AttachmentGeneration::try_from(value).ok()
+                }),
             })
         })
         .peekable();
@@ -327,6 +359,9 @@ fn frame_receipts(
                 Some(Receipt {
                     message_id: row.message_id,
                     kind,
+                    target_generation: row.target_generation.and_then(|value| {
+                        central_link_protocol::AttachmentGeneration::try_from(value).ok()
+                    }),
                 })
             })
             .take(custody_and_direct - receipts.len()),
@@ -410,5 +445,8 @@ fn receipt_for_decision(stored: InboxReceipt) -> Result<Receipt, ReceiptDelivery
     Ok(Receipt {
         message_id: stored.message_id,
         kind,
+        target_generation: stored
+            .target_generation
+            .and_then(|value| central_link_protocol::AttachmentGeneration::try_from(value).ok()),
     })
 }

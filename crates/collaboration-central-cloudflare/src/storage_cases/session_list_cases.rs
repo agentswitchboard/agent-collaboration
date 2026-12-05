@@ -7,7 +7,7 @@ use fleet_actor_identity::{
 use fleet_identity_protocol::{EnrollmentId, SessionKind};
 use serde_json::{Value, json};
 use sqlx_core::query::query;
-use sqlx_durable_object::DoTransaction;
+use sqlx_durable_object::{Do, DoTransaction};
 use workspace_ids::{CentralSessionId, MachineId, SessionId};
 
 use super::{FIXED_TIME, FIXTURE_WORKSPACE, SessionCaseError};
@@ -31,6 +31,10 @@ pub(super) fn registered_session_json(record: RegisteredSessionRecord) -> Value 
     };
     let state = match record.state {
         RegisteredSessionState::Active {} => json!({ "state": "active" }),
+        RegisteredSessionState::Detached { at } => json!({
+            "state": "detached",
+            "at": at.to_rfc3339_opts(SecondsFormat::Millis, true),
+        }),
         RegisteredSessionState::Ended { cause, at } => json!({
             "state": "ended",
             "cause": cause,
@@ -68,6 +72,34 @@ pub(super) fn list_page_json(result: Result<ListSessionsPage, SessionListError>)
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct StoredSessionRowSnapshot {
+    session_state: String,
+    attachment_generation: i64,
+    settled_cause: Option<String>,
+    settled_at: Option<String>,
+}
+
+pub(super) async fn stored_session_row_json(
+    transaction: &DoTransaction,
+    session_id: &CentralSessionId,
+) -> std::result::Result<Value, SessionCaseError> {
+    let row = sqlx::query_as::<Do, StoredSessionRowSnapshot>(
+        "SELECT session_state, attachment_generation, settled_cause, settled_at FROM actor_machine_sessions WHERE central_session_id = ?",
+    )
+    .bind(session_id.as_str())
+    .fetch_optional(transaction)
+    .await?;
+    Ok(row.map_or(Value::Null, |stored| {
+        json!({
+            "sessionState": stored.session_state,
+            "attachmentGeneration": stored.attachment_generation,
+            "settledCause": stored.settled_cause,
+            "settledAt": stored.settled_at,
+        })
+    }))
+}
+
 /// The caller's machine, enrolled, with the fixture workspace allowed, and
 /// `unrelated_sessions` active sessions of its own.
 pub(super) async fn seed(
@@ -90,10 +122,17 @@ pub(super) async fn seed(
     .await?;
     if unrelated_sessions > 0 {
         insert_identities(transaction, 1, unrelated_sessions).await?;
-        query("WITH RECURSIVE fixture_seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM fixture_seq WHERE n < ?) INSERT INTO actor_machine_sessions (central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?,?,printf('unrelated-%d', n),?,'codex','ordinary','operator',?,'confirmed','active',?,?,? FROM fixture_seq")
-            .bind(unrelated_sessions).bind(caller.machine_id.as_str()).bind(caller.enrollment_id.as_str())
+        query("WITH RECURSIVE fixture_seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM fixture_seq WHERE n < ?) INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?,?,printf('unrelated-%d', n),?,?,printf('unrelated-%d', n),1,?,'codex','ordinary','operator',?,'confirmed','active',?,?,? FROM fixture_seq")
+            .bind(unrelated_sessions)
+            .bind(caller.machine_id.as_str()).bind(caller.enrollment_id.as_str())
+            .bind(caller.machine_id.as_str()).bind(caller.enrollment_id.as_str())
             .bind(FIXTURE_WORKSPACE).bind(UNUSED_SECRET_HASH)
             .bind(FIXED_TIME).bind(FIXED_TIME).bind(FIXED_TIME)
+            .execute(transaction).await?;
+        query("WITH RECURSIVE fixture_seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM fixture_seq WHERE n < ?) INSERT INTO actor_session_address_claims (claim_id,central_session_id,machine_id,agent_session_id,created_at,updated_at) SELECT printf('019bc1c1-0000-7000-8000-%012x', n),printf('019bc1c0-0000-7000-8000-%012x', n),?,printf('unrelated-%d', n),?,? FROM fixture_seq")
+            .bind(unrelated_sessions)
+            .bind(caller.machine_id.as_str())
+            .bind(FIXED_TIME).bind(FIXED_TIME)
             .execute(transaction).await?;
     }
     Ok(())
@@ -166,6 +205,7 @@ async fn insert_identities(
 pub(super) async fn seed_old_session(
     transaction: &DoTransaction,
     caller: &SessionLookupScope,
+    claim_id: &str,
     session_id: &CentralSessionId,
     agent_session_id: &SessionId,
     registered_at: &str,
@@ -173,14 +213,25 @@ pub(super) async fn seed_old_session(
     query("INSERT INTO actor_identities (actor_id,actor_kind,created_at,updated_at) VALUES (?,'session',?,?)")
         .bind(session_id.as_str()).bind(registered_at).bind(registered_at)
         .execute(transaction).await?;
-    query("INSERT INTO actor_machine_sessions (central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?,?,?,?,?,'codex','ordinary','operator',?,'confirmed','active',?,?,?)")
+    query("INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,1,?,'codex','ordinary','operator',?,'confirmed','active',?,?,?)")
         .bind(session_id.as_str())
+        .bind(caller.machine_id.as_str())
+        .bind(caller.enrollment_id.as_str())
+        .bind(agent_session_id.as_str())
         .bind(caller.machine_id.as_str())
         .bind(caller.enrollment_id.as_str())
         .bind(agent_session_id.as_str())
         .bind(FIXTURE_WORKSPACE)
         .bind(UNUSED_SECRET_HASH)
         .bind(registered_at)
+        .bind(registered_at)
+        .bind(registered_at)
+        .execute(transaction).await?;
+    query("INSERT INTO actor_session_address_claims (claim_id,central_session_id,machine_id,agent_session_id,created_at,updated_at) VALUES (?,?,?,?,?,?)")
+        .bind(claim_id)
+        .bind(session_id.as_str())
+        .bind(caller.machine_id.as_str())
+        .bind(agent_session_id.as_str())
         .bind(registered_at)
         .bind(registered_at)
         .execute(transaction).await?;
@@ -203,15 +254,18 @@ pub(super) async fn seed_list_budget(
     )
     .await?;
     insert_identities(transaction, 1, 10_000).await?;
-    query("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 1000) INSERT INTO actor_machine_sessions (central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?,?,printf('ma-%d', n),?,'codex','ordinary','operator',?,'confirmed','active',printf('2026-11-22T09:%02d:%02d.000Z', (n / 60) % 60, n % 60),?,? FROM seq")
+    query("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 1000) INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?,?,printf('ma-%d', n),?,?,printf('ma-%d', n),1,?,'codex','ordinary','operator',?,'confirmed','active',printf('2026-11-22T09:%02d:%02d.000Z', (n / 60) % 60, n % 60),?,? FROM seq")
+        .bind(caller.machine_id.as_str()).bind(caller.enrollment_id.as_str())
         .bind(caller.machine_id.as_str()).bind(caller.enrollment_id.as_str())
         .bind(FIXTURE_WORKSPACE).bind(UNUSED_SECRET_HASH)
         .bind(FIXED_TIME).bind(FIXED_TIME).execute(transaction).await?;
-    query("WITH RECURSIVE seq(n) AS (SELECT 1001 UNION ALL SELECT n + 1 FROM seq WHERE n < 9500) INSERT INTO actor_machine_sessions (central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?,?,printf('mb-%d', n),?,'claude','ordinary','operator',?,'confirmed','active',CASE WHEN n > 9400 THEN printf('2026-11-22T09:50:%02d.000Z', n % 60) ELSE '2026-10-10T10:00:00.000Z' END,?,? FROM seq")
+    query("WITH RECURSIVE seq(n) AS (SELECT 1001 UNION ALL SELECT n + 1 FROM seq WHERE n < 9500) INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?,?,printf('mb-%d', n),?,?,printf('mb-%d', n),1,?,'claude','ordinary','operator',?,'confirmed','active',CASE WHEN n > 9400 THEN printf('2026-11-22T09:50:%02d.000Z', n % 60) ELSE '2026-10-10T10:00:00.000Z' END,?,? FROM seq")
+        .bind(other_machine_id.as_str()).bind(other_enrollment_id.as_str())
         .bind(other_machine_id.as_str()).bind(other_enrollment_id.as_str())
         .bind(FIXTURE_WORKSPACE).bind(UNUSED_SECRET_HASH)
         .bind(FIXED_TIME).bind(FIXED_TIME).execute(transaction).await?;
-    query("WITH RECURSIVE seq(n) AS (SELECT 9501 UNION ALL SELECT n + 1 FROM seq WHERE n < 10000) INSERT INTO actor_machine_sessions (central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,settled_cause,settled_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?,?,printf('mc-%d', n),?,'cursor','ordinary','operator',?,'confirmed','ended','2026-10-01T10:00:00.000Z','given_up','2026-10-01T10:00:01.000Z',?,? FROM seq")
+    query("WITH RECURSIVE seq(n) AS (SELECT 9501 UNION ALL SELECT n + 1 FROM seq WHERE n < 10000) INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,settled_cause,settled_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?,?,printf('mc-%d', n),?,?,printf('mc-%d', n),1,?,'cursor','ordinary','operator',?,'confirmed','ended','2026-10-01T10:00:00.000Z','given_up','2026-10-01T10:00:01.000Z',?,? FROM seq")
+        .bind(caller.machine_id.as_str()).bind(caller.enrollment_id.as_str())
         .bind(caller.machine_id.as_str()).bind(caller.enrollment_id.as_str())
         .bind(FIXTURE_WORKSPACE).bind(UNUSED_SECRET_HASH)
         .bind(FIXED_TIME).bind(FIXED_TIME).execute(transaction).await?;

@@ -4,7 +4,7 @@ use fleet_actor_identity::{
     ListSessionsRequest, RecordedSessionCreator, RegisteredSessionState, SessionListError,
     SessionListMode, SessionListPageSize, SessionListScope,
 };
-use fleet_identity_protocol::{EndedSessionCause, EnrollmentId, OrganizationId, SessionKind};
+use fleet_identity_protocol::{EnrollmentId, OrganizationId, SessionKind};
 use workspace_ids::{CentralSessionId, MachineId};
 
 use super::{
@@ -47,7 +47,7 @@ async fn list_sessions_enforces_window_cursor_ties_concurrent_registers_delegate
         .await;
     store
         .execute(
-            "INSERT INTO actor_machine_sessions (central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?,?,?,'old-31d',?,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?,?,?)",
+            "INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?1,?2,?3,'old-31d',?2,?3,'old-31d',1,?4,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?5,?6,?7)",
             &[
                 old_id.as_str(),
                 machine_a.as_str(),
@@ -284,10 +284,7 @@ async fn list_sessions_enforces_window_cursor_ties_concurrent_registers_delegate
         if session.address.machine_id == machine_a {
             assert_eq!(
                 session.state,
-                RegisteredSessionState::Ended {
-                    cause: EndedSessionCause::MachineRevoked {},
-                    at: time(1_000),
-                }
+                RegisteredSessionState::Detached { at: time(1_000) }
             );
         } else {
             assert_eq!(session.state, RegisteredSessionState::Active {});

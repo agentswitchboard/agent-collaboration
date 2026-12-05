@@ -5,6 +5,7 @@ use fleet_engine::{DueItemKey, DueKind, DueOwnerTiming, DueTableChange, plan_due
 use fleet_runtime_ports::{
     guarded_statements::any, stored_values::format_utc_millis, workspace_decode_error::corrupt,
 };
+use workspace_ids::CentralSessionId;
 use workspace_model::{Timestamp, central_mail as mail};
 
 fn encode_system_mail_json(value: &impl serde::Serialize) -> Result<String, StoreFailure> {
@@ -35,10 +36,27 @@ fn system_mail_delivery_window(
 
 /// Queues a Central system message with its 24-hour expiry in the caller's
 /// batch, so the message and the Engine's due entry for it commit together.
+/// Board notices derive their `target_central_session_id` from `source.recipient_actor`.
 pub fn plan_queued_system_message(
     message: &mail::MessageRecord,
 ) -> Result<Vec<GuardedStatement>, StoreFailure> {
-    let mut statements = vec![insert_message(message)?];
+    let notice_target = message.source.as_ref().and_then(|source| {
+        source
+            .recipient_actor
+            .as_str()
+            .parse::<CentralSessionId>()
+            .ok()
+    });
+    plan_queued_system_message_for_session(message, notice_target.as_ref())
+}
+
+/// Queues a Central system message explicitly keyed to a stable Central session
+/// identity so delivery dynamically routes to the session's current host (D111).
+pub fn plan_queued_system_message_for_session(
+    message: &mail::MessageRecord,
+    target_session: Option<&CentralSessionId>,
+) -> Result<Vec<GuardedStatement>, StoreFailure> {
+    let mut statements = vec![insert_message_for_session(message, target_session)?];
     if let Some(deadline) = system_mail_deadline(message)? {
         let key = DueItemKey {
             kind: DueKind::SystemMessageExpiry,
@@ -54,8 +72,9 @@ pub fn plan_queued_system_message(
 
 // Both the guarded batch and the schema witness consume these exact typed binds.
 macro_rules! system_mail_insert {
-    ($emit:ident, $message:expr) => {{
+    ($emit:ident, $message:expr, $target_session:expr) => {{
         let message: &mail::MessageRecord = $message;
+        let target_session: Option<String> = $target_session;
         let (state, failure) = match &message.state {
             mail::MessageState::Queued => ("queued", None),
             mail::MessageState::Delivered => ("delivered", None),
@@ -85,12 +104,27 @@ macro_rules! system_mail_insert {
             None::<String>,
             None::<String>,
             delivery_window,
+            target_session,
         )
     }};
 }
 
 /// Central-authored notices, outcomes, wakes and automation messages.
 pub fn insert_message(message: &mail::MessageRecord) -> Result<GuardedStatement, StoreFailure> {
+    let notice_target = message.source.as_ref().and_then(|source| {
+        source
+            .recipient_actor
+            .as_str()
+            .parse::<CentralSessionId>()
+            .ok()
+    });
+    insert_message_for_session(message, notice_target.as_ref())
+}
+
+pub fn insert_message_for_session(
+    message: &mail::MessageRecord,
+    target_session: Option<&CentralSessionId>,
+) -> Result<GuardedStatement, StoreFailure> {
     fn text_or_null(value: impl Into<Option<String>>) -> SqlValue {
         value.into().map_or(SqlValue::Null, SqlValue::Text)
     }
@@ -104,7 +138,11 @@ pub fn insert_message(message: &mail::MessageRecord) -> Result<GuardedStatement,
         };
     }
 
-    Ok(system_mail_insert!(guarded_insert, message))
+    Ok(system_mail_insert!(
+        guarded_insert,
+        message,
+        target_session.map(ToString::to_string)
+    ))
 }
 
 /// The `mail_messages.message_kind` text for a body; stored rows must match it.

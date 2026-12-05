@@ -1,5 +1,6 @@
 //! Direct-message offer timing and machine-authored receipt batches.
 use crate::ProtocolError;
+use fleet_identity_protocol::AttachmentGeneration;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use workspace_ids::{MessageId, SessionRef};
@@ -78,6 +79,8 @@ impl From<TimeLeft> for u32 {
 pub struct Receipt {
     pub message_id: MessageId,
     pub kind: ReceiptKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_generation: Option<AttachmentGeneration>,
 }
 
 /// Ordered, with duplicates allowed for idempotent settlement.

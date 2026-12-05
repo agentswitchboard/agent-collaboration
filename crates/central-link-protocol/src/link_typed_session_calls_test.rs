@@ -40,7 +40,7 @@ fn session_call_and_reply_frames_keep_closed_concrete_schemas() {
         ),
         (
             "endFleetSession",
-            json!({"target":{"kind":"centralId","sessionId":MACHINE},"cause":{"kind":"givenUp"}}),
+            json!({"target":{"kind":"centralId","sessionId":MACHINE,"attachmentGeneration":1},"cause":{"kind":"givenUp"}}),
             json!({"result":"noSuchSession"}),
         ),
         (

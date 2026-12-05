@@ -206,6 +206,7 @@ where
                             Some(reason) => Err(StoreFailure::AlarmUnpublishable { reason }),
                         },
                         committed_delivery: self.after_reply(offers, None),
+                        mail_backlog_ready: None,
                         completion: self
                             .after_reply(CommittedApprovalEffects::default(), registration),
                     })

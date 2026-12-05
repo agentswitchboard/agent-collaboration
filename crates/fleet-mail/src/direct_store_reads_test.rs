@@ -21,6 +21,7 @@ fn direct_reads_are_checked_on_their_owning_schema() {
         recipient: lookup.recipient.clone(),
         after: None,
         now: lookup.now,
+        session_filter: None,
     };
     let _ = offer_page_query!(offer, page, 250_i64);
     let _ = offer_query!(offer, lookup);

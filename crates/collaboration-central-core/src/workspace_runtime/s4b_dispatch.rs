@@ -7,7 +7,7 @@ use central_link_protocol::schedule_rpc::StartScheduleRunAdmission;
 use fleet_contracts::EngineSubject;
 use fleet_engine::FleetEngine;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
-use fleet_schedules::StartFailureReason;
+use fleet_schedules::{StartDispatchFailure, StartFailureReason};
 
 use crate::WorkspaceRuntime;
 use crate::s4b_schedule_composition::{FailedScheduleStart, S4bDueKind, S4bDueWork, wire_start};
@@ -40,6 +40,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         };
         let mut recorded_run = false;
         let mut start = None;
+        let mut dispatched_attachment = None;
         let (_, down) = engine
             .run_checked_due_machine_instance(
                 &subject,
@@ -47,6 +48,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                     let applied = transactions.apply_due(work).await?;
                     recorded_run = applied.recorded_run;
                     start = applied.start;
+                    dispatched_attachment = applied.dispatched_attachment;
                     Ok(applied.unit)
                 },
                 |rejected, _| transactions.charge_rejected_due(rejected),
@@ -64,22 +66,34 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             Err(_) => Err(fleet_rpc::CallFailure::NeverReached),
         };
         // A recovery may have reached the Mac on an earlier send. Only a proved
-        // non-send of the first offer authorizes a different attempt.
+        // non-send of the first offer authorizes retrying across a move, while a
+        // Mac-originated CapacityFull reply must pass the current-attachment
+        // check inside the settlement transaction.
         let rejection = match send {
-            Ok(StartScheduleRunAdmission::CapacityFull) => Some(StartFailureReason::SessionBusy),
+            Ok(StartScheduleRunAdmission::CapacityFull) => {
+                dispatched_attachment.map(|replied_attachment| {
+                    StartDispatchFailure::MacAdmissionRefused {
+                        reason: StartFailureReason::SessionBusy,
+                        replied_attachment,
+                    }
+                })
+            }
             Err(fleet_rpc::CallFailure::NeverReached) if !start.recovery => {
-                Some(StartFailureReason::MacOffline)
+                Some(StartDispatchFailure::UnsentFirstOffer {
+                    reason: StartFailureReason::MacOffline,
+                    dispatched_attachment,
+                })
             }
             Ok(StartScheduleRunAdmission::Accepted)
             | Err(fleet_rpc::CallFailure::NeverReached | fleet_rpc::CallFailure::AnswerLost) => {
                 None
             }
         };
-        if let Some(reason) = rejection {
+        if let Some(failure) = rejection {
             let failed = FailedScheduleStart {
                 run_id: start.run_id,
                 attempt: start.attempt,
-                reason,
+                failure,
                 clock,
                 ids,
             };
@@ -92,6 +106,37 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             }
         }
         (recorded_run, down)
+    }
+
+    /// Re-verifies inside the socket first-write organization turn that a queued
+    /// `StartScheduleRun` still matches the persisted `Starting` run, attempt,
+    /// saved attachment, and live session route before any bytes hit the wire.
+    pub async fn schedule_start_is_owed_in_held_turn(
+        &self,
+        attachment: &fleet_contracts::MachineConnectionAttachment,
+        start: &central_link_protocol::schedule_rpc::StartScheduleRun,
+    ) -> Result<bool, central_storage::StoreFailure> {
+        let Some(transactions) = self.s4b_schedules.as_ref() else {
+            return Ok(false);
+        };
+        if &start.machine_id != attachment.machine_id() {
+            return Ok(false);
+        }
+        let Ok(run_id) = start.run_id.as_str().to_owned().try_into() else {
+            return Ok(false);
+        };
+        let Ok(attempt) = start.attempt.get().try_into() else {
+            return Ok(false);
+        };
+        transactions
+            .schedule_start_is_owed(crate::ScheduleStartWriteCheck {
+                run_id,
+                attempt,
+                machine_id: attachment.machine_id().clone(),
+                enrollment_id: attachment.enrollment_id().clone(),
+                session_id: start.session_id.clone(),
+            })
+            .await
     }
 
     #[cfg(feature = "test-support")]

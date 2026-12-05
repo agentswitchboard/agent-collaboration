@@ -116,7 +116,7 @@ async fn old_reader_cannot_refuse_the_same_correlation_on_a_new_connection() {
         let request = EndFleetSessionRpc::work_request(
             serde_json::from_value(json!("019f0000-0000-7000-8000-000000000001")).unwrap(),
             serde_json::from_value(json!({
-                "target":{"kind":"centralId","sessionId":"019f0000-0000-7000-8000-000000000002"},
+                "target":{"kind":"centralId","sessionId":"019f0000-0000-7000-8000-000000000002","attachmentGeneration":1},
                 "cause":{"kind":"givenUp"}
             }))
             .unwrap(),
@@ -189,7 +189,7 @@ async fn lane_full_notifies_capacity_freed_when_slot_settles_on_same_ready_link(
         EndFleetSessionRpc::work_request(
             serde_json::from_value(json!("019f0000-0000-7000-8000-000000000001")).unwrap(),
             serde_json::from_value(json!({
-                "target":{"kind":"centralId","sessionId":"019f0000-0000-7000-8000-000000000002"},
+                "target":{"kind":"centralId","sessionId":"019f0000-0000-7000-8000-000000000002","attachmentGeneration":1},
                 "cause":{"kind":"givenUp"}
             }))
             .unwrap(),

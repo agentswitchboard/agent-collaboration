@@ -9,7 +9,7 @@ use collaboration_central_conformance::{
     ConformanceResult as Result,
     session_link_scenarios::{
         SessionLifecycleStage, SessionLinkCall, end_an_unseen_address, expect_lapsed_session_call,
-        expect_listed_machine_revoked, expect_register_refusal, prepare_session_call,
+        expect_not_listed_ended, expect_register_refusal, prepare_session_call,
         refuse_lapsed_session_call, refuse_wrong_session_target, register_end_and_ended_since,
         register_session, send_session_call, session_identity_records, session_mutation_records,
         session_records,
@@ -168,11 +168,11 @@ async fn a_superseded_enrollments_sessions_are_listed_ended_without_any_end() ->
             .rows;
         let stored = vec![vec![
             SqlValue::Text(session.as_str().to_owned()),
-            SqlValue::Text("ended".into()),
+            SqlValue::Text("detached".into()),
             SqlValue::Text("superseded-session".into()),
         ]];
         if rows != stored {
-            return Err(format!("the superseding grant did not end the session: {rows:?}").into());
+            return Err(format!("the superseding grant did not detach the session: {rows:?}").into());
         }
         let mut successor_socket = fixture
             .client()?
@@ -189,7 +189,7 @@ async fn a_superseded_enrollments_sessions_are_listed_ended_without_any_end() ->
         ) {
             return Err("the successor's link was not welcomed".into());
         }
-        expect_listed_machine_revoked(&mut successor_socket, &fixture.organization_id, &session)
+        expect_not_listed_ended(&mut successor_socket, &fixture.organization_id, &session)
             .await?;
         collaboration_central_conformance::session_recipient_timer_scenarios::check_replaced_schedule_recipient(
             &mut successor_socket, &fixture.organization_id, INSTALLATION.parse()?,

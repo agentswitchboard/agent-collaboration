@@ -127,6 +127,7 @@ async fn receipt(
             receipts: ReceiptBatch::new(vec![Receipt {
                 message_id: message_id.clone(),
                 kind,
+                target_generation: Some(central_link_protocol::AttachmentGeneration::INITIAL),
             }])?,
         },
     )

@@ -317,6 +317,7 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
             fleet_identity_protocol::EndFleetSession {
                 target: fleet_identity_protocol::EndSessionTarget::CentralId {
                     session_id: parent_binding.central_session_id,
+                    attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
                 },
                 cause: fleet_identity_protocol::RouterEndCause::EndedForGood {},
             },
@@ -532,7 +533,7 @@ async fn assert_refused(
     assert!(store.session_record(&target).await.unwrap().is_none());
     drop(store);
     assert!(central.read(Statement {
-        sql: "SELECT central_session_id FROM actor_machine_sessions WHERE agent_session_id=?",
+        sql: "SELECT central_session_id FROM actor_machine_sessions WHERE current_agent_session_id=?",
         args: vec![SqlValue::Text(session.clone())],
     }).await.unwrap().rows.is_empty());
 }

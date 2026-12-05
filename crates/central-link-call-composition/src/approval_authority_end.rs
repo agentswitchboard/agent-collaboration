@@ -92,6 +92,7 @@ where
                 Ok(CentralCallWork {
                     result: Ok(TypedCallResult::Answered { reply: *reply }),
                     committed_delivery: None,
+                    mail_backlog_ready: None,
                     completion: self.after_reply(offers, None),
                 })
             }
@@ -219,9 +220,10 @@ where
                             return Err(ApprovalApplyFailure::GuardChanged);
                         }
                     }
-                    // The enrollment's sessions end with it, in this transaction (R15).
+                    // Enrollment loss detaches the enrollment's sessions without terminally
+                    // ending them so the Owner can authorize reattachment (D111 Option A).
                     SessionService::in_transaction(loan)
-                        .settle_ended_enrollment(
+                        .detach_ended_enrollment(
                             &enrollment.enrollment.machine_id,
                             &enrollment.enrollment.enrollment_id,
                         )

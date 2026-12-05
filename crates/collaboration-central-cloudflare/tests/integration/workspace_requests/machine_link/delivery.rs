@@ -47,8 +47,8 @@ async fn delivery_journey(fixture: &Fixture) -> Result<()> {
     };
     let offered = fixture::receive(&mut original.socket).await?;
     if !matches!(&offered, DataFrame::Deliver {
-        message, sender: ResolvedSender::Session { session: sender, display_name: None, machine_label: Some(label) }, time_left: Some(time_left),
-    } if message.message_id() == message_id && message.target() == &session && sender == &session && u32::from(*time_left) == 900_000 && !label.as_str().is_empty())
+        message, sender: ResolvedSender::Session { session: sender, display_name: None, machine_label: Some(label) }, time_left: Some(time_left), target_generation: Some(generation),
+    } if message.message_id() == message_id && message.target() == &session && sender == &session && *generation == central_link_protocol::AttachmentGeneration::INITIAL && u32::from(*time_left) == 900_000 && !label.as_str().is_empty())
     {
         return Err("the Worker did not push the accepted record with the resolved sender".into());
     }

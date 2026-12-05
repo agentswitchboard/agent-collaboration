@@ -14,7 +14,9 @@ use crate::{
     keep_warm_rpc::KeepWarmCommandRpc,
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
     session_create_rpc::CreateSessionRpc,
-    session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
+    session_lifecycle_rpc::{
+        EndFleetSessionRpc, EndedSessionsSinceRpc, ReattachSessionRpc, RegisterFleetSessionRpc,
+    },
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
 
@@ -153,6 +155,7 @@ mac_work_calls! {
     EndFleetSession(EndFleetSessionRpc, CorrelatedCheck),
     EndedSessionsSince(EndedSessionsSinceRpc, IndependentCheck),
     CreateSession(CreateSessionRpc, IndependentCheck),
+    ReattachSession(ReattachSessionRpc, CorrelatedCheck),
     WakeCommand(WakeCommandRpc, CorrelatedCheck),
     ScheduleCommand(ScheduleCommandRpc, CorrelatedCheck),
     ReportScheduleRunOutcome(ReportScheduleRunOutcomeRpc, CorrelatedCheck),
@@ -191,6 +194,9 @@ impl MacReplyExpectation {
             CentralCall::CreateSession(request) => {
                 Check::CreateSession(IndependentCheck::from_request(request))
             }
+            CentralCall::ReattachSession(request) => {
+                Check::ReattachSession(CorrelatedCheck::from_request(request))
+            }
             CentralCall::WakeCommand(request) => {
                 Check::WakeCommand(CorrelatedCheck::from_request(request))
             }
@@ -219,7 +225,8 @@ impl MacReplyExpectation {
             | CentralCall::ListOrganizationMachines(_)
             | CentralCall::SetMachineWorkspaceAllowance(_)
             | CentralCall::WorkspaceCollaboration(_)
-            | CentralCall::SwitchboardBot(_) => {
+            | CentralCall::WorkspaceBot(_)
+            | CentralCall::AuthorizeSessionReattachment(_) => {
                 return Err(NonMacWorkCall::Person);
             }
         };

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE actor_session_reattachment_authorizations\nSET state='consumed', consumed_at=?, updated_at=?\nWHERE authorization_id=? AND state='issued'\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "7ddc768f1999b6084b4aa44e4af5703fc13f200218ca8f3c6fecf1754275ea00"
+}

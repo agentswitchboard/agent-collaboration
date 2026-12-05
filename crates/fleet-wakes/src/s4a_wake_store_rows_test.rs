@@ -7,6 +7,7 @@ use crate::s4a_wake_model::{DeliveryView, WakeDeliveryLink, WakeFirstFire};
 fn record() -> WakeRecord {
     WakeRecord {
         wake: repeating("creator"),
+        target_central_session_id: None,
         latest_change_id: "01890f2e-7b4c-7cc0-98c4-0000000000e1".parse().unwrap(),
         updated_at: at("2026-12-02T10:00:00Z"),
     }
@@ -36,6 +37,7 @@ fn stored(record: &WakeRecord) -> StoredS4aWake {
         target_machine_id: Some(columns.target_machine_id),
         target_session_id: Some(columns.target_session_id),
         created_by_key: Some(columns.created_by_key),
+        target_central_session_id: columns.target_central_session_id,
     }
 }
 

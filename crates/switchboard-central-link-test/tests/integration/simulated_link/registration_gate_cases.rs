@@ -390,7 +390,11 @@ async fn joined_hold(first: SimulatedLink, trace: SocketFrameTrace, mark: Releas
             receipts
                 .receipts()
                 .iter()
-                .filter(|Receipt { message_id, kind }| message_id == id && predicate(kind))
+                .filter(
+                    |Receipt {
+                         message_id, kind, ..
+                     }| message_id == id && predicate(kind)
+                )
                 .count(),
             1
         );

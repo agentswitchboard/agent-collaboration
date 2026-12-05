@@ -63,7 +63,7 @@ fn classify_sender_sql_error_preserves_decode_corruption() {
 }
 
 #[tokio::test]
-async fn resolve_offer_sender_handles_valid_and_corrupt_switchboard_bot_senders() {
+async fn resolve_offer_sender_handles_valid_and_corrupt_workspace_bot_senders() {
     let migrator = sqlx::migrate!("../fleet-storage-schema/migrations/central");
     let mut conn = database(&migrator).await;
     let ts = "2026-12-03T10:00:00.000Z";
@@ -81,7 +81,7 @@ async fn resolve_offer_sender_handles_valid_and_corrupt_switchboard_bot_senders(
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO actor_identities (actor_id, actor_kind, notice_cadence, created_at, updated_at) VALUES (?1, 'switchboard_bot', 'm15', ?2, ?2)",
+        "INSERT INTO actor_identities (actor_id, actor_kind, notice_cadence, created_at, updated_at) VALUES (?1, 'workspace_bot', 'm15', ?2, ?2)",
     )
     .bind(bot)
     .bind(ts)
@@ -89,7 +89,7 @@ async fn resolve_offer_sender_handles_valid_and_corrupt_switchboard_bot_senders(
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO actor_switchboard_bots (bot_id, workspace_id, display_name, harness_kind, bot_state, registered_by_person_id, created_at, updated_at) VALUES (?1, ?2, 'Bot', 'pi_durable', 'active', ?3, ?4, ?4)",
+        "INSERT INTO actor_workspace_bots (bot_id, workspace_id, display_name, harness_kind, bot_state, registered_by_person_id, created_at, updated_at) VALUES (?1, ?2, 'Bot', 'pi_durable', 'active', ?3, ?4, ?4)",
     )
     .bind(bot)
     .bind(ws)
@@ -119,11 +119,22 @@ async fn resolve_offer_sender_handles_valid_and_corrupt_switchboard_bot_senders(
         updated_at: now,
     };
 
-    // Valid registered Switchboard bot resolves cleanly.
+    // Valid registered Workspace bot resolves cleanly.
     let resolved = resolve_offer_sender(&mut TestTx(&mut conn), &message)
         .await
         .unwrap();
     assert_eq!(resolved, ResolvedSender::Central {});
+
+    // Retired switchboard_bot actor_kind string -> DirectReadFailure::Corrupt (no alias).
+    sqlx::query("UPDATE actor_identities SET actor_kind = 'switchboard_bot' WHERE actor_id = ?1")
+        .bind(bot)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert!(matches!(
+        resolve_offer_sender(&mut TestTx(&mut conn), &message).await,
+        Err(DirectReadFailure::Corrupt { .. })
+    ));
 
     // Corrupt actor_kind string -> DirectReadFailure::Corrupt.
     sqlx::query("UPDATE actor_identities SET actor_kind = 'agent_session' WHERE actor_id = ?1")
@@ -147,12 +158,12 @@ async fn resolve_offer_sender_handles_valid_and_corrupt_switchboard_bot_senders(
         Err(DirectReadFailure::Corrupt { .. })
     ));
 
-    sqlx::query("UPDATE actor_identities SET actor_kind = 'switchboard_bot' WHERE actor_id = ?1")
+    sqlx::query("UPDATE actor_identities SET actor_kind = 'workspace_bot' WHERE actor_id = ?1")
         .bind(bot)
         .execute(&mut conn)
         .await
         .unwrap();
-    sqlx::query("DELETE FROM actor_switchboard_bots WHERE bot_id = ?1")
+    sqlx::query("DELETE FROM actor_workspace_bots WHERE bot_id = ?1")
         .bind(bot)
         .execute(&mut conn)
         .await
@@ -161,6 +172,6 @@ async fn resolve_offer_sender_handles_valid_and_corrupt_switchboard_bot_senders(
         resolve_offer_sender(&mut TestTx(&mut conn), &message).await,
         Err(DirectReadFailure::Corrupt {
             reason: CorruptReason::BadValue { column },
-        }) if column == "actor_switchboard_bots.bot_id"
+        }) if column == "actor_workspace_bots.bot_id"
     ));
 }

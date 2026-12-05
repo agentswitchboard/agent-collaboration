@@ -12,6 +12,7 @@ mod idle_expiry;
 mod link_boundary;
 mod person_admission;
 mod person_machine_revocation;
+mod portable_sessions;
 mod private_enrollment_invalidation;
 mod private_keys;
 mod probe_diagnostic;
@@ -23,10 +24,10 @@ mod request_authority;
 mod request_status;
 mod revocation;
 mod session_calls;
-mod switchboard_bot;
 mod typed_calls;
 mod wake_delivery;
 mod witness_assertions;
+mod workspace_bot;
 mod workspace_collaboration;
 
 use super::workerd_host::c2_controls::{

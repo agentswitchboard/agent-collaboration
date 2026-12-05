@@ -207,6 +207,7 @@ impl<'fence> AdmittedSocketLane<'fence> {
                 message,
                 sender,
                 time_left,
+                target_generation,
             },
         ) = (self.state.admitted(), permit, event)
         else {
@@ -215,6 +216,7 @@ impl<'fence> AdmittedSocketLane<'fence> {
         let Ok(offer) = ValidatedDeliveryOffer::new(message, time_left) else {
             return false;
         };
+        let offer = offer.with_target_generation(target_generation);
         permit.send(LinkLaneEvent::Deliver {
             connection: admitted.connection.clone(),
             arrived_at: clock.utc_now(),

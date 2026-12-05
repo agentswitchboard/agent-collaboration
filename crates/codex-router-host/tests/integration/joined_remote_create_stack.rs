@@ -297,7 +297,7 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT s.central_session_id, s.machine_id, s.agent_session_id, d.parent_session_id \
+            sql: "SELECT s.central_session_id, s.current_machine_id, s.current_agent_session_id, d.parent_session_id \
                   FROM actor_machine_sessions s \
                   JOIN actor_delegates d ON d.delegate_session_id = s.central_session_id \
                   WHERE d.parent_session_id = ?",

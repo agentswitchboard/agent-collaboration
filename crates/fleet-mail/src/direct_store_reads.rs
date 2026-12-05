@@ -5,6 +5,7 @@ use crate::direct_store_port::{
     OwnedDirectStatus, RetainedDirectSend, RetainedDirectSendRead,
 };
 use central_storage::{CorruptReason, StoreFailure};
+use fleet_contracts::AttachmentGeneration;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use sqlx_core::{
@@ -104,6 +105,10 @@ struct StoredOffer {
     delivery_window_ends_at: Option<String>,
     cancel_due_at: Option<String>,
     deadline_settled_at: Option<String>,
+    target_central_session_id: Option<String>,
+    resolved_machine_id: Option<String>,
+    resolved_agent_session_id: Option<String>,
+    resolved_attachment_generation: Option<i64>,
 }
 
 impl StoredOffer {
@@ -143,11 +148,35 @@ impl StoredOffer {
                 return Err(column("mail_messages.deadline_settled_at"));
             }
         }
-        let target: workspace_ids::SessionRef = serde_json::from_str(&self.target_session)
-            .map_err(|_| column("mail_messages.target_session"))?;
-        if target.machine_id.as_str() != self.target_machine_id {
+        let stored_target: workspace_ids::SessionRef =
+            serde_json::from_str(&self.target_session)
+                .map_err(|_| column("mail_messages.target_session"))?;
+        if stored_target.machine_id.as_str() != self.target_machine_id {
             return Err(column("mail_messages.target_machine_id"));
         }
+        let (target, target_generation) = match (
+            self.target_central_session_id,
+            self.resolved_machine_id,
+            self.resolved_agent_session_id,
+            self.resolved_attachment_generation,
+        ) {
+            (Some(_), Some(machine_id), Some(agent_session_id), Some(generation)) => (
+                workspace_ids::SessionRef {
+                    machine_id: machine_id
+                        .parse()
+                        .map_err(|_| column("actor_machine_sessions.current_machine_id"))?,
+                    session_id: agent_session_id
+                        .parse()
+                        .map_err(|_| column("actor_machine_sessions.current_agent_session_id"))?,
+                },
+                Some(
+                    AttachmentGeneration::try_from(generation)
+                        .map_err(|_| column("actor_machine_sessions.attachment_generation"))?,
+                ),
+            ),
+            (None, None, None, None) => (stored_target, None),
+            _ => return Err(column("mail_messages.target_central_session_id")),
+        };
         let source = match (
             &body,
             self.source_change_id,
@@ -220,6 +249,7 @@ impl StoredOffer {
         Ok(fleet_contracts::mail_link::WindowedDelivery {
             message,
             expires_at: cutoff,
+            target_generation,
         })
     }
 }
@@ -238,6 +268,10 @@ macro_rules! offer_page_query {
                 .as_ref()
                 .map(|cursor| cursor.message_id.to_string()),
             $limit,
+            $lookup
+                .session_filter
+                .as_ref()
+                .map(|session| session.as_str().to_owned()),
         )
     };
 }
@@ -302,6 +336,7 @@ where
         + for<'value> Encode<'value, T::Database>
         + for<'row> Decode<'row, T::Database>,
     Option<String>: Type<T::Database> + for<'row> Decode<'row, T::Database>,
+    Option<i64>: Type<T::Database> + for<'row> Decode<'row, T::Database>,
     for<'row> &'row str: ColumnIndex<<T::Database as Database>::Row>,
 {
     let row: Option<StoredOffer> = offer_query!(bind_direct_message_read, lookup)
@@ -317,6 +352,7 @@ where
         message: offer.message,
         sender,
         cutoff: offer.expires_at,
+        target_generation: offer.target_generation,
     }))
 }
 
@@ -332,6 +368,7 @@ where
     Option<String>: Type<T::Database>
         + for<'value> Encode<'value, T::Database>
         + for<'row> Decode<'row, T::Database>,
+    Option<i64>: Type<T::Database> + for<'row> Decode<'row, T::Database>,
     i64: Type<T::Database> + for<'value> Encode<'value, T::Database>,
     for<'row> &'row str: ColumnIndex<<T::Database as Database>::Row>,
 {

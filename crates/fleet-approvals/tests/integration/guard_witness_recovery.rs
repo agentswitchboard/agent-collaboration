@@ -97,7 +97,7 @@ INSERT INTO approval_requests (approval_row_id,workspace_id,origin_kind,machine_
 SELECT settled.approval_row_id, holder.workspace_id, 'machine_session', settled.machine_id,
        settled.created_at, settled.updated_at
 FROM settled JOIN actor_machine_sessions AS holder ON holder.central_session_id=settled.holder_session_id
-    AND holder.machine_id=settled.machine_id AND holder.enrollment_id=settled.enrollment_id;
+    AND holder.current_machine_id=settled.machine_id AND holder.current_enrollment_id=settled.enrollment_id;
 DROP TABLE settled;";
 
 #[tokio::test]

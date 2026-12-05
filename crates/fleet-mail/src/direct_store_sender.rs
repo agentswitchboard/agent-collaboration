@@ -4,7 +4,7 @@ use central_storage::CorruptReason;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use sqlx::{ColumnIndex, Database, Decode, Encode, IntoArguments, Type};
-use workspace_ids::{PersonId, SessionRef};
+use workspace_ids::{CentralSessionId, PersonId, SessionRef};
 use workspace_model::{
     ActorIdentityId, ResolvedSender,
     central_mail::{MessageBody, MessageRecord, MessageSender},
@@ -60,7 +60,7 @@ macro_rules! actor_query {
 macro_rules! bot_actor_query {
     ($emit:ident, $actor:expr) => {
         $emit!(
-            "src/queries/read_message_sender_switchboard_bot.sql",
+            "src/queries/read_message_sender_workspace_bot.sql",
             $actor.to_string()
         )
     };
@@ -85,9 +85,12 @@ macro_rules! bind_sender_lookup {
 }
 
 pub(crate) enum DirectSender {
-    Session(SessionRef),
+    Session {
+        session_id: CentralSessionId,
+        address: SessionRef,
+    },
     Person(PersonId),
-    SwitchboardBot,
+    WorkspaceBot,
 }
 
 pub(crate) async fn read_direct_sender<T: CentralTransaction>(
@@ -105,14 +108,23 @@ where
         .map_err(|error| classify_sender_sql_error(error, "actor_identities.actor_kind"))?;
     let row = row.ok_or_else(|| DirectReadFailure::from_store(corrupt("mail_messages.sender")))?;
     let sender = match row.actor_kind.as_str() {
-        "session" if row.person_id.is_empty() => DirectSender::Session(SessionRef {
-            machine_id: row.machine_id.parse().map_err(|_| {
-                DirectReadFailure::from_store(corrupt("actor_machine_sessions.machine_id"))
+        "session" if row.person_id.is_empty() => DirectSender::Session {
+            session_id: actor.as_str().parse().map_err(|_| {
+                DirectReadFailure::from_store(corrupt("actor_machine_sessions.central_session_id"))
             })?,
-            session_id: row.agent_session_id.parse().map_err(|_| {
-                DirectReadFailure::from_store(corrupt("actor_machine_sessions.agent_session_id"))
-            })?,
-        }),
+            address: SessionRef {
+                machine_id: row.machine_id.parse().map_err(|_| {
+                    DirectReadFailure::from_store(corrupt(
+                        "actor_machine_sessions.current_machine_id",
+                    ))
+                })?,
+                session_id: row.agent_session_id.parse().map_err(|_| {
+                    DirectReadFailure::from_store(corrupt(
+                        "actor_machine_sessions.current_agent_session_id",
+                    ))
+                })?,
+            },
+        },
         "person" if row.machine_id.is_empty() && row.agent_session_id.is_empty() => {
             DirectSender::Person(
                 row.person_id.parse().map_err(|_| {
@@ -120,7 +132,7 @@ where
                 })?,
             )
         }
-        "switchboard_bot"
+        "workspace_bot"
             if row.machine_id.is_empty()
                 && row.agent_session_id.is_empty()
                 && row.person_id.is_empty() =>
@@ -129,12 +141,12 @@ where
                 .fetch_optional(tx.executor())
                 .await
                 .map_err(|error| classify_sender_sql_error(error, "actor_identities.actor_kind"))?;
-            if !matches!(bot, Some(bot) if bot.actor_kind == "switchboard_bot") {
+            if !matches!(bot, Some(bot) if bot.actor_kind == "workspace_bot") {
                 return Err(DirectReadFailure::from_store(corrupt(
-                    "actor_switchboard_bots.bot_id",
+                    "actor_workspace_bots.bot_id",
                 )));
             }
-            DirectSender::SwitchboardBot
+            DirectSender::WorkspaceBot
         }
         _ => {
             return Err(DirectReadFailure::from_store(corrupt(
@@ -164,7 +176,9 @@ where
         };
     };
     match read_direct_sender(tx, actor).await? {
-        DirectSender::Session(session) => {
+        DirectSender::Session {
+            address: session, ..
+        } => {
             let row: Option<StoredLabel> = label_query!(bind_sender_lookup, session.machine_id)
                 .fetch_optional(tx.executor())
                 .await
@@ -186,7 +200,7 @@ where
             person_id,
             display_name: None,
         }),
-        DirectSender::SwitchboardBot => Ok(ResolvedSender::Central {}),
+        DirectSender::WorkspaceBot => Ok(ResolvedSender::Central {}),
     }
 }
 

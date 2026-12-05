@@ -1,41 +1,68 @@
 //! Apply the session machine's row changes on a single lent transaction.
-//! Every write is guarded on the state it was decided from, so a write that
-//! finds the row changed affects nothing and fails the transaction.
-use central_engine_model::EngineTime;
-use central_storage::{GuardedStatement, StoreFailure};
-use fleet_identity_protocol::{EnrollmentId, SessionKind};
+//! Every write is guarded on the state and attachment generation it was decided
+//! from, so a write that finds the row changed affects nothing and fails the
+//! transaction.
+use central_engine_model::{EngineTime, IdSource};
+use central_storage::{GuardedStatement, SqlValue, StoreFailure};
+use fleet_identity_protocol::{AttachmentGeneration, EnrollmentId, SessionKind};
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, query::query, query_as::query_as, types::Type,
 };
-use workspace_ids::{CentralSessionId, MachineId};
+use workspace_ids::{CentralSessionId, MachineId, SessionId};
 
 use crate::session_row::{StoredSessionRow, end_name, program_name};
 use crate::{RecordedSessionCreator, RegisteredSession, SecretBindingState, SessionState};
 
-pub(crate) fn plan_secret_confirmation(
+/// Guarded statement emitted for EVERY admitted session-link operation (both
+/// `Unconfirmed` and `Confirmed` secrets) so a write prepared against an older
+/// attachment or generation cannot commit after a move (D111).
+pub(crate) fn plan_attachment_guard(
     session: &RegisteredSession,
     now: EngineTime,
-) -> GuardedStatement {
+) -> Result<GuardedStatement, StoreFailure> {
     use fleet_runtime_ports::guarded_statements::{exact, text};
 
-    exact(
-        concat!(
-            include_str!("../src/queries/confirm_session_secret.sql"),
-            " AND machine_id=? AND enrollment_id=? AND agent_session_id=? AND workspace_id=?",
-        ),
-        vec![
-            text(format_utc_millis(now)),
-            text(session.launch.session_id.as_str()),
-            text(session.secret_hash.stored()),
-            text(session.launch.machine_id.as_str()),
-            text(session.launch.enrollment_id.as_str()),
-            text(session.launch.agent_session_id.as_str()),
-            text(session.launch.workspace_id.as_str()),
-        ],
-    )
+    let generation = SqlValue::Integer(
+        session
+            .attachment
+            .generation
+            .as_i64()
+            .try_into()
+            .map_err(|_| corrupt("actor_machine_sessions.attachment_generation"))?,
+    );
+    match session.binding {
+        SecretBindingState::Unconfirmed => Ok(exact(
+            concat!(
+                include_str!("../src/queries/confirm_session_secret.sql"),
+                " AND current_machine_id=? AND current_enrollment_id=? AND current_agent_session_id=? AND workspace_id=?",
+            ),
+            vec![
+                text(format_utc_millis(now)),
+                text(session.launch.session_id.as_str()),
+                text(session.secret_hash.stored()),
+                generation,
+                text(session.attachment.machine_id.as_str()),
+                text(session.attachment.enrollment_id.as_str()),
+                text(session.attachment.agent_session_id.as_str()),
+                text(session.launch.workspace_id.as_str()),
+            ],
+        )),
+        SecretBindingState::Confirmed => Ok(exact(
+            include_str!("../src/queries/guard_confirmed_session_attachment.sql"),
+            vec![
+                text(session.launch.session_id.as_str()),
+                text(session.secret_hash.stored()),
+                text(session.attachment.machine_id.as_str()),
+                text(session.attachment.enrollment_id.as_str()),
+                text(session.attachment.agent_session_id.as_str()),
+                generation,
+                text(session.launch.workspace_id.as_str()),
+            ],
+        )),
+    }
 }
 
 pub(crate) struct SessionRepository<'a, Transaction> {
@@ -60,7 +87,7 @@ macro_rules! change_one {
     }};
 }
 
-fn require_one<Transaction: CentralTransaction>(
+pub(crate) fn require_one<Transaction: CentralTransaction>(
     result: <Transaction::Database as Database>::QueryResult,
 ) -> Result<(), StoreFailure> {
     if Transaction::rows_affected(result) == 1 {
@@ -95,6 +122,23 @@ where
                 "src/queries/session_by_id.sql",
                 machine.as_str().to_owned(),
                 session.as_str().to_owned()
+            )
+            .fetch_optional(self.tx.executor())
+            .await,
+        )
+    }
+
+    pub(crate) async fn by_claimed_address(
+        &mut self,
+        machine: &MachineId,
+        agent_session: &SessionId,
+    ) -> Result<SessionState, StoreFailure> {
+        decode_optional(
+            read_one!(
+                StoredSessionRow,
+                "src/queries/session_by_claimed_address.sql",
+                machine.as_str().to_owned(),
+                agent_session.as_str().to_owned()
             )
             .fetch_optional(self.tx.executor())
             .await,
@@ -139,35 +183,59 @@ where
         &mut self,
         child: &CentralSessionId,
         parent: &CentralSessionId,
-        machine: &MachineId,
-        enrollment: &EnrollmentId,
     ) -> Result<Option<(MachineId, EnrollmentId)>, StoreFailure> {
         let state = decode_optional(
             read_one!(
                 StoredSessionRow,
                 "src/queries/parent_scope.sql",
                 child.as_str().to_owned(),
-                parent.as_str().to_owned(),
-                machine.as_str().to_owned(),
-                enrollment.as_str().to_owned()
+                parent.as_str().to_owned()
             )
             .fetch_optional(self.tx.executor())
             .await,
         )?;
         match state {
-            SessionState::Active(session) | SessionState::Ended { session, .. }
+            SessionState::Active(session)
+            | SessionState::Detached { session, .. }
+            | SessionState::Ended { session, .. }
                 if matches!(session.launch.kind, SessionKind::Ordinary {}) =>
             {
                 Ok(Some((
-                    session.launch.machine_id,
-                    session.launch.enrollment_id,
+                    session.attachment.machine_id,
+                    session.attachment.enrollment_id,
                 )))
             }
             SessionState::Missing => Ok(None),
-            SessionState::Active(_) | SessionState::Ended { .. } => {
-                Err(corrupt("actor_delegates.parent_session_id"))
-            }
+            SessionState::Active(_)
+            | SessionState::Detached { .. }
+            | SessionState::Ended { .. } => Err(corrupt("actor_delegates.parent_session_id")),
         }
+    }
+
+    pub(crate) async fn detach_enrollment_sessions(
+        &mut self,
+        machine: &MachineId,
+        enrollment: &EnrollmentId,
+        ended_at: EngineTime,
+    ) -> Result<(), StoreFailure> {
+        let updated_at = format_utc_millis(ended_at);
+        let machine_id = machine.as_str().to_owned();
+        let enrollment_id = enrollment.as_str().to_owned();
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _ = sqlx::query_file!(
+            "src/queries/detach_enrollment_sessions.sql",
+            updated_at,
+            machine_id,
+            enrollment_id
+        );
+        query(include_str!("queries/detach_enrollment_sessions.sql"))
+            .bind(updated_at)
+            .bind(machine_id)
+            .bind(enrollment_id)
+            .execute(self.tx.executor())
+            .await
+            .map_err(store_error)?;
+        Ok(())
     }
 
     pub(crate) async fn persist(
@@ -175,63 +243,83 @@ where
         prior: &SessionState,
         next: &SessionState,
         now: EngineTime,
+        ids: &mut dyn IdSource,
     ) -> Result<(), StoreFailure> {
-        use SessionState::{Active, Ended, Missing};
+        use SessionState::{Active, Detached, Ended, Missing};
         if prior == next {
             return Ok(());
         }
         let updated_at = format_utc_millis(now);
         match (prior, next) {
-            (Missing, Active(session)) => self.insert_session(session, updated_at).await,
-            (Active(before), Active(after)) => self.rewrite_secret(before, after, updated_at).await,
-            (Active(_), Ended { session, cause, at }) => {
+            (Missing, Active(session)) => self.insert_session(session, updated_at, ids).await,
+            (
+                Active(before)
+                | Detached {
+                    session: before, ..
+                },
+                Active(after),
+            ) => {
+                if before.attachment != after.attachment {
+                    self.reattach_session(before, after, updated_at).await
+                } else {
+                    self.rewrite_secret(before, after, updated_at).await
+                }
+            }
+            (
+                Active(before)
+                | Detached {
+                    session: before, ..
+                },
+                Ended { session, cause, at },
+            ) => {
                 change_one!(
                     self.tx,
                     "src/queries/record_session_settlement.sql",
                     end_name(cause).to_owned(),
                     format_utc_millis(*at),
                     updated_at,
-                    session.launch.session_id.as_str().to_owned()
+                    session.launch.session_id.as_str().to_owned(),
+                    before.attachment.generation.as_i64()
                 )
             }
-            (Missing | Active(_) | Ended { .. }, Missing | Active(_) | Ended { .. }) => {
-                Err(corrupt("actor_machine_sessions.transition"))
-            }
+            (
+                Missing | Active(_) | Detached { .. } | Ended { .. },
+                Missing | Active(_) | Detached { .. } | Ended { .. },
+            ) => Err(corrupt("actor_machine_sessions.transition")),
         }
     }
 
-    /// Store the ending of every still-active session of an enrollment that
-    /// has ended, at `ended_at` and never before a session's registration
-    /// (R15). Any number of rows, including none, may change.
-    pub(crate) async fn settle_enrollment(
+    /// Replace the contiguous current attachment, advance generation by 1,
+    /// store the replacement secret hash, and reset binding to `unconfirmed`.
+    async fn reattach_session(
         &mut self,
-        machine: &MachineId,
-        enrollment: &EnrollmentId,
-        ended_at: String,
+        before: &RegisteredSession,
+        after: &RegisteredSession,
+        updated_at: String,
     ) -> Result<(), StoreFailure> {
-        #[cfg(all(test, not(target_arch = "wasm32")))]
-        let _ = sqlx::query_file!(
-            "src/queries/settle_ended_enrollment_sessions.sql",
-            ended_at.clone(),
-            ended_at.clone(),
-            machine.as_str().to_owned(),
-            enrollment.as_str().to_owned()
-        );
-        query(include_str!(
-            "../src/queries/settle_ended_enrollment_sessions.sql"
-        ))
-        .bind(ended_at.clone())
-        .bind(ended_at)
-        .bind(machine.as_str().to_owned())
-        .bind(enrollment.as_str().to_owned())
-        .execute(self.tx.executor())
-        .await
-        .map_err(store_error)?;
-        Ok(())
+        if before.launch != after.launch
+            || before.registered_at != after.registered_at
+            || after.binding != SecretBindingState::Unconfirmed
+            || before.attachment.generation.next() != Some(after.attachment.generation)
+        {
+            return Err(corrupt("actor_machine_sessions.reattach"));
+        }
+        change_one!(
+            self.tx,
+            "src/queries/reattach_machine_session.sql",
+            after.attachment.machine_id.as_str().to_owned(),
+            after.attachment.enrollment_id.as_str().to_owned(),
+            after.attachment.agent_session_id.as_str().to_owned(),
+            after.attachment.generation.as_i64(),
+            after.secret_hash.stored(),
+            updated_at,
+            before.launch.session_id.as_str().to_owned(),
+            before.attachment.generation.as_i64()
+        )
     }
 
     /// A crash-recovery rotation or a first confirmation, each a compare and
-    /// set on the secret and binding it was decided from (D95, F9).
+    /// set on the secret, binding, and generation it was decided from (D95, F9).
     async fn rewrite_secret(
         &mut self,
         before: &RegisteredSession,
@@ -245,7 +333,8 @@ where
         let observed_hash = before.secret_hash.stored();
         match (before.binding, after.binding) {
             (SecretBindingState::Unconfirmed, SecretBindingState::Unconfirmed)
-                if before.secret_hash != after.secret_hash =>
+                if before.secret_hash != after.secret_hash
+                    && before.attachment.generation == AttachmentGeneration::INITIAL =>
             {
                 change_one!(
                     self.tx,
@@ -264,7 +353,8 @@ where
                     "src/queries/confirm_session_secret.sql",
                     updated_at,
                     session_id,
-                    observed_hash
+                    observed_hash,
+                    before.attachment.generation.as_i64()
                 )
             }
             _ => Err(corrupt("actor_machine_sessions.secret_binding_state")),
@@ -275,11 +365,15 @@ where
         &mut self,
         session: &RegisteredSession,
         now: String,
+        ids: &mut dyn IdSource,
     ) -> Result<(), StoreFailure> {
-        if session.binding != SecretBindingState::Unconfirmed {
+        if session.binding != SecretBindingState::Unconfirmed
+            || session.attachment.generation != AttachmentGeneration::INITIAL
+        {
             return Err(corrupt("actor_machine_sessions.secret_binding_state"));
         }
         let launch = &session.launch;
+        let attachment = &session.attachment;
         let session_id = launch.session_id.as_str().to_owned();
         let (kind, parent) = match &launch.kind {
             SessionKind::Ordinary {} => ("ordinary".to_owned(), None),
@@ -300,7 +394,7 @@ where
             now.clone(),
             now.clone()
         )?;
-        // A new session's binding is the query's literal 'unconfirmed'.
+        // A new session's binding is the query's literal 'unconfirmed' at generation 1.
         change_one!(
             self.tx,
             "src/queries/insert_machine_session.sql",
@@ -308,6 +402,9 @@ where
             launch.machine_id.as_str().to_owned(),
             launch.enrollment_id.as_str().to_owned(),
             launch.agent_session_id.as_str().to_owned(),
+            attachment.machine_id.as_str().to_owned(),
+            attachment.enrollment_id.as_str().to_owned(),
+            attachment.agent_session_id.as_str().to_owned(),
             launch.workspace_id.as_str().to_owned(),
             program_name(&launch.agent_program).to_owned(),
             kind,
@@ -315,6 +412,17 @@ where
             creator,
             session.secret_hash.stored(),
             format_utc_millis(session.registered_at),
+            now.clone(),
+            now.clone()
+        )?;
+        let claim_id = ids.next_id().to_string();
+        change_one!(
+            self.tx,
+            "src/queries/insert_address_claim.sql",
+            claim_id,
+            session_id.clone(),
+            attachment.machine_id.as_str().to_owned(),
+            attachment.agent_session_id.as_str().to_owned(),
             now.clone(),
             now.clone()
         )?;
@@ -332,7 +440,7 @@ where
     }
 }
 
-fn decode_optional(
+pub(crate) fn decode_optional(
     result: Result<Option<StoredSessionRow>, sqlx_core::error::Error>,
 ) -> Result<SessionState, StoreFailure> {
     result
@@ -340,7 +448,7 @@ fn decode_optional(
         .map_or(Ok(SessionState::Missing), StoredSessionRow::decode)
 }
 
-fn store_error(error: sqlx_core::error::Error) -> StoreFailure {
+pub(crate) fn store_error(error: sqlx_core::error::Error) -> StoreFailure {
     match error {
         sqlx_core::error::Error::ColumnNotFound(column)
         | sqlx_core::error::Error::ColumnDecode { index: column, .. } => corrupt(&column),
@@ -350,6 +458,8 @@ fn store_error(error: sqlx_core::error::Error) -> StoreFailure {
 
 #[path = "session_list_repository.rs"]
 mod session_list_repository;
+#[path = "session_reattach_repository.rs"]
+pub(crate) mod session_reattach_repository;
 #[path = "workspace_collaboration_repository.rs"]
 mod workspace_collaboration_repository;
 

@@ -47,6 +47,7 @@ fn grant_is_single_use_and_bound_to_org_machine_and_enrollment() {
                     machine_id: machine("09"),
                     enrollment_id: enrollment("09"),
                     agent_session_id: SessionId::try_from("parent-1".to_owned()).unwrap(),
+                    attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
                 },
             },
             now: time(1_000),

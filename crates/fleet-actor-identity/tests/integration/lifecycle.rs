@@ -27,6 +27,7 @@ pub(super) fn end_by_id(session_id: &CentralSessionId) -> Operation {
     Operation::End(EndFleetSession {
         target: EndSessionTarget::CentralId {
             session_id: session_id.clone(),
+            attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
         },
         cause: RouterEndCause::GivenUp {},
     })

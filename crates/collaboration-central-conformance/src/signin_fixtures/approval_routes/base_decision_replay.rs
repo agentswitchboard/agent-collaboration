@@ -105,7 +105,7 @@ impl BaseDecisionRows {
         assert_eq!(
             host.read(
                 "SELECT provenance.approval_row_id, provenance.workspace_id, provenance.origin_kind,
-                        provenance.machine_id, session.enrollment_id, identity.actor_id, identity.actor_kind
+                        provenance.machine_id, session.current_enrollment_id, identity.actor_id, identity.actor_kind
                  FROM approval_requests AS provenance CROSS JOIN actor_identities AS identity
                  LEFT JOIN actor_machine_sessions AS session ON session.central_session_id=identity.actor_id
                  WHERE identity.actor_kind <> 'person'",

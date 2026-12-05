@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE actor_workspace_bots\nSET bot_state = ?1,\n    revoked_by_person_id = ?2,\n    revoked_at = ?3,\n    updated_at = ?4\nWHERE bot_id = ?5 AND bot_state = ?6\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "d9848e80db4a2ab778e0d9cbc280d073895653b4a6849290767a6f55d031938b"
+}
