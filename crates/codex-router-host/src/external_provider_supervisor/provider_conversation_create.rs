@@ -220,6 +220,20 @@ impl ExternalProviderSupervisor {
                 )
                 .await?;
             match prepared {
+                PreparedOperation::Existing(_)
+                    if registration
+                        .as_ref()
+                        .is_some_and(PreparedRegistration::is_central_grant) =>
+                {
+                    Err(failure(
+                        ConversationOperationFailureKind::InvalidRequest,
+                        ConversationOperationFailureStage::Validation,
+                        ProviderOperationEffect::None,
+                        "remote create operationId was already used; a CentralGrant create requires a fresh operationId",
+                        request.operation_id,
+                        None,
+                    ))
+                }
                 PreparedOperation::Existing(operation) => Ok(existing_submission(operation)),
                 PreparedOperation::Admitted { snapshot, live } => {
                     let managed = registration.is_some();
@@ -519,21 +533,17 @@ impl ExternalProviderSupervisor {
                                 )),
                             }
                         };
-                        let created_session = match &completion {
+                        let active_created_session = match &completion {
                             ProviderOperationCompletion::Success { target: Some(session), .. } => {
                                 Some(session.clone())
                             }
                             ProviderOperationCompletion::Success {
                                 session_record: Some(record),
                                 ..
-                            }
-                            | ProviderOperationCompletion::FailureWithSession {
-                                session_record: record,
-                                ..
                             } => Some(record.target.clone()),
                             _ => None,
                         };
-                        if let Some(session) = &created_session {
+                        if let Some(session) = &active_created_session {
                             if let Some(guard) = mcp_token_guard {
                                 let bound = guard.bind(session.clone());
                                 tracing::debug!(bound, "bound per-session Hop 1 MCP token");
@@ -541,6 +551,11 @@ impl ExternalProviderSupervisor {
                             let outcome =
                                 completion_inner.session_token_at_creation.request(session).await;
                             tracing::debug!(?outcome, "session token at creation");
+                        } else {
+                            // Activation failed or creation failed: explicitly drop the pending
+                            // guard so its memory entry and any 0600 stdio token file are revoked
+                            // immediately (a later load/resume mints a fresh bound token).
+                            drop(mcp_token_guard);
                         }
                         if managed {
                             return match completion {

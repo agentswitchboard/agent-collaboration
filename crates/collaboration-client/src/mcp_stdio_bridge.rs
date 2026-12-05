@@ -122,12 +122,42 @@ impl RouterMcpEndpointUrl {
 }
 
 /// Reads a Hop 1 bearer token once from `path` into a `Zeroizing<String>`,
-/// rejecting unreadable, oversized (`> 4096` bytes), empty, or invalid header
-/// values without ever echoing the token in error text.
+/// rejecting symlinks/non-regular files, group/world-accessible permissions
+/// (`mode & 0o077 != 0` on Unix), unreadable, oversized (`> 4096` bytes), empty,
+/// or invalid header values without ever echoing the token in error text.
 pub fn load_bearer_token_file(path: &Path) -> Result<Zeroizing<String>, McpStdioBridgeError> {
     use McpStdioBridgeError::InvalidBearerTokenFile;
+    let link_meta = std::fs::symlink_metadata(path)
+        .map_err(|_| InvalidBearerTokenFile("could not inspect bearer token file"))?;
+    if !link_meta.file_type().is_file() {
+        return Err(InvalidBearerTokenFile(
+            "bearer token path must be a regular file (symlinks and directories are rejected)",
+        ));
+    }
     let file = std::fs::File::open(path)
         .map_err(|_| InvalidBearerTokenFile("could not open bearer token file"))?;
+    let opened_meta = file
+        .metadata()
+        .map_err(|_| InvalidBearerTokenFile("could not inspect opened bearer token file"))?;
+    if !opened_meta.file_type().is_file() {
+        return Err(InvalidBearerTokenFile(
+            "bearer token path must be a regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        if link_meta.dev() != opened_meta.dev() || link_meta.ino() != opened_meta.ino() {
+            return Err(InvalidBearerTokenFile(
+                "bearer token file changed during open",
+            ));
+        }
+        if opened_meta.permissions().mode() & 0o077 != 0 {
+            return Err(InvalidBearerTokenFile(
+                "bearer token file has insecure permissions; owner-only mode (0600) is required",
+            ));
+        }
+    }
     let mut raw = Zeroizing::new(Vec::new());
     file.take(MAX_BEARER_TOKEN_FILE_BYTES + 1)
         .read_to_end(&mut raw)

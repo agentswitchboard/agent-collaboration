@@ -1,6 +1,6 @@
 //! Per-session Hop 1 MCP bearer authentication contracts.
 
-use collaboration_protocol::SessionRef;
+use collaboration_protocol::{SessionId, SessionRef};
 
 /// Identity established by the MCP HTTP authentication layer before a tool runs.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -50,4 +50,8 @@ pub enum McpTokenAuthOutcome {
 /// Verifies per-session Hop 1 MCP bearer tokens on incoming HTTP MCP requests.
 pub trait SessionMcpTokenAuthenticator: Send + Sync {
     fn authenticate(&self, bearer_token: &str) -> McpTokenAuthOutcome;
+
+    /// Returns `true` when `session_id` has an active bound Hop 1 bearer token and
+    /// therefore MUST NOT be impersonated via bearerless HTTP calls.
+    fn session_requires_bearer_token(&self, session_id: &SessionId) -> bool;
 }

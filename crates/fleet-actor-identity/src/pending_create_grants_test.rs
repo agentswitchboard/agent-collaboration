@@ -165,3 +165,55 @@ fn grant_expires_and_guard_drop_cleans_up_unconsumed_entry() {
     );
     assert_eq!(store.pending_count(), 0);
 }
+
+#[test]
+fn settlement_verification_requires_commit_and_exact_identity_match() {
+    let store = Arc::new(PendingRemoteCreateGrants::new());
+    let grant = SessionCreateGrant::from_bytes(&[0x44; 32]);
+    let guard = store.register(
+        &grant,
+        PendingCreateGrantBinding {
+            organization_id: org("01"),
+            target_machine_id: machine("01"),
+            target_enrollment_id: enrollment("01"),
+            workspace_id: workspace("01"),
+            agent_program: HarnessKind::Claude,
+            authority: CentralCreateGrantAuthority::Owner,
+            now: time(1_000),
+            expires_at: time(61_000),
+        },
+    );
+    let central_id: CentralSessionId = "019a0000-0000-7000-8000-0000000000aa".parse().unwrap();
+    let other_central_id: CentralSessionId =
+        "019a0000-0000-7000-8000-0000000000bb".parse().unwrap();
+    let agent_id: SessionId = "agent-sess-1".parse().unwrap();
+    let other_agent_id: SessionId = "agent-sess-2".parse().unwrap();
+
+    // Unconsumed grant never verifies.
+    assert!(!guard.verify_settled(&central_id, &machine("01"), &agent_id));
+
+    // Consumed grant whose SQL transaction has NOT committed (or rolled back) never verifies.
+    let consumed = store
+        .consume_grant(
+            &grant,
+            &org("01"),
+            &machine("01"),
+            &enrollment("01"),
+            time(2_000),
+        )
+        .expect("consume grant");
+    assert!(!guard.verify_settled(&central_id, &machine("01"), &agent_id));
+
+    // Once committed, ONLY the exact (central_session_id, machine_id, agent_session_id) triple verifies.
+    consumed
+        .settlement
+        .record_committed(crate::SettledRemoteCreateGrant {
+            central_session_id: central_id.clone(),
+            target_machine_id: machine("01"),
+            agent_session_id: agent_id.clone(),
+        });
+    assert!(guard.verify_settled(&central_id, &machine("01"), &agent_id));
+    assert!(!guard.verify_settled(&other_central_id, &machine("01"), &agent_id));
+    assert!(!guard.verify_settled(&central_id, &machine("02"), &agent_id));
+    assert!(!guard.verify_settled(&central_id, &machine("01"), &other_agent_id));
+}

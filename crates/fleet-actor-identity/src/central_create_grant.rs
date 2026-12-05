@@ -7,7 +7,86 @@
 
 use central_engine_model::EngineTime;
 use fleet_identity_protocol::{EnrollmentId, HarnessKind, OrganizationId, SessionCreateGrant};
+use std::sync::{Arc, Mutex};
 use workspace_ids::{CentralSessionId, MachineId, SessionId, WorkspaceId};
+
+/// Exact committed registration recorded once a consumed `CentralGrant` commits
+/// inside `RegisterFleetSession`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettledRemoteCreateGrant {
+    pub central_session_id: CentralSessionId,
+    pub target_machine_id: MachineId,
+    pub agent_session_id: SessionId,
+}
+
+/// Single-shot settlement slot shared between a pending grant guard and the
+/// `RegisterFleetSession` path that consumes it.
+///
+/// Populated ONLY after the organization SQL transaction commits.
+#[derive(Clone, Debug, Default)]
+pub struct PendingGrantSettlementRecorder {
+    slot: Arc<Mutex<Option<SettledRemoteCreateGrant>>>,
+}
+
+impl PendingGrantSettlementRecorder {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record_committed(&self, settled: SettledRemoteCreateGrant) {
+        let mut slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(settled);
+        }
+    }
+
+    #[must_use]
+    pub fn verify(
+        &self,
+        central_session_id: &CentralSessionId,
+        target_machine_id: &MachineId,
+        agent_session_id: &SessionId,
+    ) -> bool {
+        let slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        matches!(
+            slot.as_ref(),
+            Some(settled)
+                if &settled.central_session_id == central_session_id
+                    && &settled.target_machine_id == target_machine_id
+                    && &settled.agent_session_id == agent_session_id
+        )
+    }
+}
+
+/// Deferred commit handle returned by `SessionService::register_with_grants_staged`.
+///
+/// Call [`Self::record_committed`] ONLY after the surrounding SQL transaction commits.
+#[derive(Clone, Debug)]
+pub struct PendingGrantCommit {
+    recorder: PendingGrantSettlementRecorder,
+    settled: SettledRemoteCreateGrant,
+}
+
+impl PendingGrantCommit {
+    #[must_use]
+    pub const fn new(
+        recorder: PendingGrantSettlementRecorder,
+        settled: SettledRemoteCreateGrant,
+    ) -> Self {
+        Self { recorder, settled }
+    }
+
+    pub fn record_committed(self) {
+        self.recorder.record_committed(self.settled);
+    }
+}
 
 /// Exact authenticating attachment of a Parent session at grant mint time.
 ///
@@ -31,11 +110,12 @@ pub enum CentralCreateGrantAuthority {
 }
 
 /// Verified binding returned when a single-use grant is atomically consumed.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ConsumedCentralCreateGrant {
     pub workspace_id: WorkspaceId,
     pub agent_program: HarnessKind,
     pub authority: CentralCreateGrantAuthority,
+    pub settlement: PendingGrantSettlementRecorder,
 }
 
 /// Single-use consumer for `SessionCreator::CentralGrant` during `RegisterFleetSession`.

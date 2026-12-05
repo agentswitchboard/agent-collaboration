@@ -165,6 +165,7 @@ async fn serve_link(
     let (deferred_typed_tx, mut deferred_typed_rx) = mpsc::unbounded_channel();
     let mut deferred_typed_tasks: JoinSet<()> = JoinSet::new();
     loop {
+        while deferred_typed_tasks.try_join_next().is_some() {}
         if offers.has_deferred()
             && !link_io::resume_deferred_mail(
                 &mut socket,
@@ -322,6 +323,7 @@ async fn serve_link(
             }) => {
                 let request = *request;
                 if matches!(request, CentralCall::CreateSession(_)) {
+                    while deferred_typed_tasks.try_join_next().is_some() {}
                     spawn_deferred_typed_call(
                         &mut deferred_typed_tasks,
                         deferred_typed_tx.clone(),

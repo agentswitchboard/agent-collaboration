@@ -26,9 +26,21 @@ use switchboard_session_store::ProviderRegistrationState;
 use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
 
 use crate::{
-    AdmittedProviderStart, ProviderSessionRegistration, ProviderStartAuthority,
-    RegistrationFailure, attachment_uses_link,
+    AdmittedProviderStart, PreparedRegistration, ProviderSessionRegistration,
+    ProviderStartAuthority, RegistrationFailure, attachment_uses_link,
 };
+
+impl PreparedRegistration {
+    /// Returns `true` when this prepared start is authorized by a single-use
+    /// Central remote-create grant (`SessionCreator::CentralGrant`).
+    #[must_use]
+    pub fn is_central_grant(&self) -> bool {
+        matches!(
+            self.creator,
+            fleet_identity_protocol::SessionCreator::CentralGrant { .. }
+        )
+    }
+}
 
 /// Re-exported typed refusal for Host remote-create adapters without adding direct
 /// `central-link-protocol` dependencies to `codex-router-host`.

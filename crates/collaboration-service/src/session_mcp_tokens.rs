@@ -415,6 +415,17 @@ impl SessionMcpTokenAuthenticator for SessionMcpTokenRegistry {
             Some(TokenEntry::PendingBind { .. }) | None => McpTokenAuthOutcome::Rejected,
         }
     }
+
+    fn session_requires_bearer_token(
+        &self,
+        session_id: &collaboration_protocol::SessionId,
+    ) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .bound_by_session
+            .keys()
+            .any(|bound| &bound.session_id == session_id)
+    }
 }
 
 impl SessionTokenAtCreation for SessionMcpTokenRegistry {

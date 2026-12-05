@@ -9,8 +9,10 @@ use super::{
 };
 use crate::{
     AuthenticatedRemoteCreateParent, CentralCreateGrantAuthority, CentralCreateGrantConsumer,
-    NoCentralCreateGrants, ParentAttachmentFence, RecordedSessionCreator, RegisteredSession,
+    NoCentralCreateGrants, ParentAttachmentFence, PendingGrantCommit,
+    PendingGrantSettlementRecorder, RecordedSessionCreator, RegisteredSession,
     RemoteCreateAuthorizationRefusal, SessionEvent, SessionLaunch, SessionReceipt, SessionState,
+    SettledRemoteCreateGrant,
 };
 use central_engine_model::Context;
 use central_storage::StoreFailure;
@@ -36,17 +38,17 @@ enum AdmittedCreator {
     /// A live session of this machine that presented its own secret.
     Session(Box<RegisteredSession>),
     /// A single-use central grant issued for a remote Owner create.
-    CentralOwnerGrant,
+    CentralOwnerGrant(PendingGrantSettlementRecorder),
     /// A single-use central grant issued for a remote Parent create, carrying
     /// the parent session rechecked inside the registration transaction.
-    CentralParentGrant(Box<RegisteredSession>),
+    CentralParentGrant(Box<RegisteredSession>, PendingGrantSettlementRecorder),
 }
 
 impl AdmittedCreator {
     fn identity(&self) -> RecordedSessionCreator {
         match self {
-            Self::Operator | Self::CentralOwnerGrant => RecordedSessionCreator::Operator,
-            Self::Session(session) | Self::CentralParentGrant(session) => {
+            Self::Operator | Self::CentralOwnerGrant(_) => RecordedSessionCreator::Operator,
+            Self::Session(session) | Self::CentralParentGrant(session, _) => {
                 RecordedSessionCreator::Session(session.launch.session_id.clone())
             }
         }
@@ -56,24 +58,24 @@ impl AdmittedCreator {
     /// asks for nothing; the operator starts only ordinary sessions.
     fn allows(&self, proposed: &SessionKind) -> Result<(), RegisterSessionRefusal> {
         match (self, proposed) {
-            (Self::Session(creator) | Self::CentralParentGrant(creator), _)
+            (Self::Session(creator) | Self::CentralParentGrant(creator, _), _)
                 if matches!(creator.launch.kind, SessionKind::Delegate { .. }) =>
             {
                 Err(RegisterSessionRefusal::CreatorNotAllowed {})
             }
             (
-                Self::Operator | Self::Session(_) | Self::CentralOwnerGrant,
+                Self::Operator | Self::Session(_) | Self::CentralOwnerGrant(_),
                 SessionKind::Ordinary {},
             ) => Ok(()),
             (
-                Self::Session(creator) | Self::CentralParentGrant(creator),
+                Self::Session(creator) | Self::CentralParentGrant(creator, _),
                 SessionKind::Delegate { parent },
             ) if parent == &creator.launch.session_id => Ok(()),
             (
                 Self::Operator
                 | Self::Session(_)
-                | Self::CentralOwnerGrant
-                | Self::CentralParentGrant(_),
+                | Self::CentralOwnerGrant(_)
+                | Self::CentralParentGrant(..),
                 SessionKind::Ordinary {} | SessionKind::Delegate { .. },
             ) => Err(RegisterSessionRefusal::ParentNotValid {}),
         }
@@ -107,42 +109,53 @@ where
         context: &mut Context<'_>,
         secrets: &mut impl SessionSecretSource,
     ) -> Result<SessionCallOutcome<RegisterFleetSessionReply>, SessionServiceError> {
-        self.register_with_grants(
-            connection,
-            request,
-            context,
-            secrets,
-            &NoCentralCreateGrants,
-        )
-        .await
+        let (outcome, _) = self
+            .register_with_grants_staged(
+                connection,
+                request,
+                context,
+                secrets,
+                &NoCentralCreateGrants,
+            )
+            .await?;
+        Ok(outcome)
     }
 
-    pub async fn register_with_grants(
+    /// Registers one session, returning a deferred [`PendingGrantCommit`] when a
+    /// `CentralGrant` wrote a new session. Callers MUST invoke
+    /// `commit.record_committed()` ONLY after the surrounding SQL transaction commits.
+    pub async fn register_with_grants_staged(
         &mut self,
         connection: &ValidatedMachineConnection,
         request: RegisterFleetSession,
         context: &mut Context<'_>,
         secrets: &mut impl SessionSecretSource,
         grants: &dyn CentralCreateGrantConsumer,
-    ) -> Result<SessionCallOutcome<RegisterFleetSessionReply>, SessionServiceError> {
+    ) -> Result<
+        (
+            SessionCallOutcome<RegisterFleetSessionReply>,
+            Option<PendingGrantCommit>,
+        ),
+        SessionServiceError,
+    > {
         if self.repository.tx.organization_id() != connection.organization_id() {
-            return Ok(SessionCallOutcome::Revoked);
+            return Ok((SessionCallOutcome::Revoked, None));
         }
         let caller = &SessionLookupScope {
             machine_id: connection.machine_id().clone(),
             enrollment_id: connection.enrollment_id().clone(),
         };
         if !self.is_current(caller).await? {
-            return Ok(SessionCallOutcome::Revoked);
+            return Ok((SessionCallOutcome::Revoked, None));
         }
-        let answer = |reply| Ok(SessionCallOutcome::Answered(reply));
-        let refuse = |reason| answer(RegisterFleetSessionReply::Refused { reason });
+        let answer = |reply, commit| Ok((SessionCallOutcome::Answered(reply), commit));
+        let refuse = |reason| answer(RegisterFleetSessionReply::Refused { reason }, None);
         let creator = match self
             .admit_creator(connection, caller, &request, context.now, grants)
             .await?
         {
             CreatorAdmission::Admitted(creator) => creator,
-            CreatorAdmission::Answer(reply) => return answer(reply),
+            CreatorAdmission::Answer(reply) => return answer(reply, None),
         };
         if let Err(reason) = creator.allows(&request.session_kind) {
             return refuse(reason);
@@ -151,11 +164,11 @@ where
         let parent_workspace = match (&request.session_kind, &creator) {
             (
                 SessionKind::Delegate { .. },
-                AdmittedCreator::Session(parent) | AdmittedCreator::CentralParentGrant(parent),
+                AdmittedCreator::Session(parent) | AdmittedCreator::CentralParentGrant(parent, _),
             ) => Some(parent.launch.workspace_id.clone()),
             (
                 SessionKind::Delegate { .. },
-                AdmittedCreator::Operator | AdmittedCreator::CentralOwnerGrant,
+                AdmittedCreator::Operator | AdmittedCreator::CentralOwnerGrant(_),
             )
             | (SessionKind::Ordinary {}, _) => None,
         };
@@ -200,12 +213,30 @@ where
         // The creator's secret is used only by a register that wrote the new
         // session, and is confirmed in that same transaction (F9). A refused,
         // duplicate or ended-address register writes nothing.
-        if let (RegisterFleetSessionReply::Registered { .. }, AdmittedCreator::Session(creator)) =
-            (&reply, creator)
-        {
-            self.confirm_secret(*creator, context).await?;
-        }
-        answer(reply)
+        let grant_commit = match (&reply, creator) {
+            (RegisterFleetSessionReply::Registered { .. }, AdmittedCreator::Session(creator)) => {
+                self.confirm_secret(*creator, context).await?;
+                None
+            }
+            (
+                RegisterFleetSessionReply::Registered {
+                    central_session_id,
+                    address,
+                    ..
+                },
+                AdmittedCreator::CentralOwnerGrant(recorder)
+                | AdmittedCreator::CentralParentGrant(_, recorder),
+            ) => Some(PendingGrantCommit::new(
+                recorder,
+                SettledRemoteCreateGrant {
+                    central_session_id: central_session_id.clone(),
+                    target_machine_id: address.machine_id.clone(),
+                    agent_session_id: address.session_id.clone(),
+                },
+            )),
+            _ => None,
+        };
+        answer(reply, grant_commit)
     }
 
     /// Authenticate a live non-delegate Parent session on `connection` and check target-machine
@@ -400,9 +431,10 @@ where
                 },
             ));
         }
+        let settlement = consumed.settlement;
         match consumed.authority {
             CentralCreateGrantAuthority::Owner => Ok(CreatorAdmission::Admitted(
-                AdmittedCreator::CentralOwnerGrant,
+                AdmittedCreator::CentralOwnerGrant(settlement),
             )),
             CentralCreateGrantAuthority::ParentSession {
                 parent_central_session_id,
@@ -474,7 +506,7 @@ where
                     ));
                 }
                 Ok(CreatorAdmission::Admitted(
-                    AdmittedCreator::CentralParentGrant(Box::new(live_parent)),
+                    AdmittedCreator::CentralParentGrant(Box::new(live_parent), settlement),
                 ))
             }
         }

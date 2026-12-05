@@ -28,18 +28,3 @@ pub trait SessionTokenAtCreation: Send + Sync {
         session: &'session SessionRef,
     ) -> SessionTokenIssuanceFuture<'session>;
 }
-
-/// The v0 stub. The owner ruled, “When creating a session it should call
-/// central to get a token. But we can have a stub.”
-pub struct V0SessionTokenIssuer;
-
-impl SessionTokenAtCreation for V0SessionTokenIssuer {
-    fn request<'session>(
-        &'session self,
-        _session: &'session SessionRef,
-    ) -> SessionTokenIssuanceFuture<'session> {
-        Box::pin(std::future::ready(SessionTokenIssuance::NotIssued(
-            SessionTokenNotIssued::DeferredInV0,
-        )))
-    }
-}

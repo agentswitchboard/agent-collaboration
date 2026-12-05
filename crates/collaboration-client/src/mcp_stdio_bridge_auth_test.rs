@@ -9,6 +9,18 @@ use super::{
     run_mcp_stdio_bridge_with_bearer_token,
 };
 
+fn write_token_file(path: &std::path::Path, content: &str, mode: u32) {
+    std::fs::write(path, content).expect("write token file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("set token file mode");
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+}
+
 #[test]
 fn bearer_token_file_loader_validates_and_never_echoes_secret() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -20,7 +32,7 @@ fn bearer_token_file_loader_validates_and_never_echoes_secret() {
     ));
 
     let empty = dir.path().join("empty.token");
-    std::fs::write(&empty, "  \n\t ").expect("write empty");
+    write_token_file(&empty, "  \n\t ", 0o600);
     assert!(matches!(
         load_bearer_token_file(&empty),
         Err(McpStdioBridgeError::InvalidBearerTokenFile(_))
@@ -28,26 +40,50 @@ fn bearer_token_file_loader_validates_and_never_echoes_secret() {
 
     let oversized = dir.path().join("oversized.token");
     let big_secret = "x".repeat(4097);
-    std::fs::write(&oversized, &big_secret).expect("write oversized");
+    write_token_file(&oversized, &big_secret, 0o600);
     let err = load_bearer_token_file(&oversized).expect_err("oversized must fail");
     assert!(!err.to_string().contains("xxxx"));
 
     let invalid = dir.path().join("invalid.token");
-    std::fs::write(&invalid, "sb_mcp_bad\x7fsecret").expect("write invalid");
+    write_token_file(&invalid, "sb_mcp_bad\x7fsecret", 0o600);
     let err = load_bearer_token_file(&invalid).expect_err("control char must fail");
     assert!(!err.to_string().contains("sb_mcp_bad"));
 
     let valid = dir.path().join("valid.token");
-    std::fs::write(&valid, "sb_mcp_0123456789abcdef\n").expect("write valid");
-    let loaded = load_bearer_token_file(&valid).expect("valid token loads");
+    write_token_file(&valid, "sb_mcp_0123456789abcdef\n", 0o600);
+    let loaded = load_bearer_token_file(&valid).expect("valid 0600 token loads");
     assert_eq!(loaded.as_str(), "sb_mcp_0123456789abcdef");
+
+    #[cfg(unix)]
+    {
+        // Insecure group/world-readable file (0644) MUST fail closed.
+        let world_readable = dir.path().join("insecure.token");
+        write_token_file(&world_readable, "sb_mcp_0123456789abcdef\n", 0o644);
+        let err =
+            load_bearer_token_file(&world_readable).expect_err("0644 token file must be rejected");
+        assert!(
+            err.to_string().contains("permissions"),
+            "expected permissions error, got: {err}"
+        );
+        assert!(!err.to_string().contains("sb_mcp_0123456789abcdef"));
+
+        // Symlink pointing to a 0600 token file MUST fail closed.
+        let symlink_path = dir.path().join("symlink.token");
+        std::os::unix::fs::symlink(&valid, &symlink_path).expect("create symlink");
+        let err = load_bearer_token_file(&symlink_path).expect_err("symlink must be rejected");
+        assert!(
+            err.to_string().contains("regular file"),
+            "expected regular file error, got: {err}"
+        );
+        assert!(!err.to_string().contains("sb_mcp_0123456789abcdef"));
+    }
 }
 
 #[tokio::test]
 async fn stdio_bridge_attaches_bearer_token_header_on_every_post() {
     let dir = tempfile::tempdir().expect("tempdir");
     let token_path = dir.path().join("session.token");
-    std::fs::write(&token_path, "sb_mcp_bridge_secret_token").expect("write token");
+    write_token_file(&token_path, "sb_mcp_bridge_secret_token", 0o600);
     let token = load_bearer_token_file(&token_path).expect("load token");
 
     let seen_headers: Arc<Mutex<Vec<Option<String>>>> = Arc::default();

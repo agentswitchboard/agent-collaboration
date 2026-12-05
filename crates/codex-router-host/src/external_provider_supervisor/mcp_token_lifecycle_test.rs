@@ -29,7 +29,16 @@ const fs = require('node:fs');
 const readline = require('node:readline');
 const capturePath = process.argv[1];
 const httpMcp = process.argv[2] === 'http';
+const behavior = process.argv[3] || 'normal';
 let seq = 0;
+function readStdioToken(servers) {
+  const args = (servers[0] && servers[0].args) || [];
+  const idx = args.indexOf('--bearer-token-file');
+  if (idx >= 0 && args[idx + 1] && fs.existsSync(args[idx + 1])) {
+    return { tokenFile: args[idx + 1], token: fs.readFileSync(args[idx + 1], 'utf8').trim() };
+  }
+  return {};
+}
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {
   if (!line.trim()) return;
@@ -41,6 +50,7 @@ rl.on('line', (line) => {
       result: {
         protocolVersion: 1,
         agentCapabilities: {
+          loadSession: behavior === 'fail-load',
           mcpCapabilities: { http: httpMcp },
           sessionCapabilities: { close: {} },
         },
@@ -48,26 +58,46 @@ rl.on('line', (line) => {
     }) + '\n');
   } else if (msg.method === 'session/new') {
     seq += 1;
+    const mcpServers = msg.params.mcpServers ?? [];
     fs.appendFileSync(capturePath, JSON.stringify({
       method: 'session/new',
-      mcpServers: msg.params.mcpServers ?? [],
+      mcpServers,
+      ...readStdioToken(mcpServers),
+    }) + '\n');
+    const result = behavior === 'fail-create'
+      ? {
+          sessionId: `peer-session-${seq}`,
+          modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: 'Plan' }] },
+        }
+      : { sessionId: `peer-session-${seq}` };
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\n');
+  } else if (msg.method === 'session/load') {
+    const mcpServers = msg.params.mcpServers ?? [];
+    fs.appendFileSync(capturePath, JSON.stringify({
+      method: 'session/load',
+      mcpServers,
+      ...readStdioToken(mcpServers),
     }) + '\n');
     process.stdout.write(JSON.stringify({
       jsonrpc: '2.0',
       id: msg.id,
-      result: { sessionId: `peer-session-${seq}` },
+      error: { code: -32000, message: 'simulated restore failure' },
     }) + '\n');
   } else if (msg.method === 'session/close') {
-    process.stdout.write(JSON.stringify({
-      jsonrpc: '2.0',
-      id: msg.id,
-      result: {},
-    }) + '\n');
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\n');
   }
 });
 "#;
 
 fn peer_launch(capture_path: &Path, supports_http_mcp: bool) -> ExternalProviderLaunch {
+    peer_launch_with_behavior(capture_path, supports_http_mcp, "normal")
+}
+
+fn peer_launch_with_behavior(
+    capture_path: &Path,
+    supports_http_mcp: bool,
+    behavior: &str,
+) -> ExternalProviderLaunch {
     ExternalProviderLaunch {
         persistence_target: ProviderPersistenceTarget::Unspecified,
         executable: std::path::PathBuf::from("node"),
@@ -76,6 +106,7 @@ fn peer_launch(capture_path: &Path, supports_http_mcp: bool) -> ExternalProvider
             PEER_SCRIPT.to_owned(),
             capture_path.to_string_lossy().into_owned(),
             if supports_http_mcp { "http" } else { "stdio" }.to_owned(),
+            behavior.to_owned(),
         ],
         environment: Vec::new(),
     }
@@ -433,3 +464,6 @@ async fn stdio_mcp_sessions_receive_0600_token_file_and_unlink_on_shutdown() {
         "0600 stdio token file must be unlinked on shutdown"
     );
 }
+
+#[path = "mcp_token_lifecycle_failure_test.rs"]
+mod failure_revocation_tests;

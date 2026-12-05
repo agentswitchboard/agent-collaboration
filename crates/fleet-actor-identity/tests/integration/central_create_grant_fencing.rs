@@ -130,10 +130,31 @@ async fn owner_grant_is_single_use_create_only_and_bound_to_target_machine() {
         )
         .await
         .unwrap();
-    assert!(matches!(
-        ok,
-        SessionCallOutcome::Answered(RegisterFleetSessionReply::Registered { .. })
-    ));
+    let SessionCallOutcome::Answered(RegisterFleetSessionReply::Registered {
+        central_session_id,
+        address,
+        ..
+    }) = ok
+    else {
+        panic!("expected Registered reply, got {ok:?}");
+    };
+    assert!(
+        _guard.verify_settled(&central_session_id, &mac_b, &address.session_id),
+        "committed grant registration must verify against exact committed session identity"
+    );
+    let wrong_session: workspace_ids::SessionId = "other-agent-session".parse().unwrap();
+    assert!(
+        !_guard.verify_settled(&central_session_id, &mac_b, &wrong_session),
+        "mismatched agent session ID must not verify against grant guard"
+    );
+    assert!(
+        !_guard.verify_settled(
+            &central_session_id,
+            mac_a_conn.machine_id(),
+            &address.session_id
+        ),
+        "mismatched target machine ID must not verify against grant guard"
+    );
 
     // Replay of consumed grant is refused with WrongSecret.
     let replay = fixture

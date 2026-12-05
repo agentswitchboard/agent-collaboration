@@ -19,8 +19,8 @@ mod session_state;
 pub use authenticated_session::{AuthenticatedSession, ScopedSession};
 pub use central_create_grant::{
     AuthenticatedRemoteCreateParent, CentralCreateGrantAuthority, CentralCreateGrantConsumer,
-    ConsumedCentralCreateGrant, NoCentralCreateGrants, ParentAttachmentFence,
-    RemoteCreateAuthorizationRefusal,
+    ConsumedCentralCreateGrant, NoCentralCreateGrants, ParentAttachmentFence, PendingGrantCommit,
+    PendingGrantSettlementRecorder, RemoteCreateAuthorizationRefusal, SettledRemoteCreateGrant,
 };
 pub use pending_create_grants::{
     DEFAULT_REMOTE_CREATE_GRANT_TTL_MS, PendingCreateGrantBinding, PendingCreateGrantGuard,

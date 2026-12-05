@@ -23,28 +23,38 @@ pub trait RemoteCreateExecutionPort: Send + Sync {
 }
 
 /// Receives incoming `MacCall::CreateSession` calls and dispatches each onto its own
-/// task so session startup and `RegisterFleetSession` never block other `CallMac` traffic.
+/// tracked task so session startup and `RegisterFleetSession` never block other `CallMac`
+/// traffic, completed task handles are reaped promptly, and shutdown aborts in-flight work.
 pub(crate) async fn run_remote_create_calls(
     mac_calls: MacCallHandle,
     this_mac: ScheduleRunTarget,
     executor: Arc<dyn RemoteCreateExecutionPort>,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let mut tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
     loop {
+        while tasks.try_join_next().is_some() {}
         tokio::select! {
             biased;
-            _ = shutdown.wait_for(|stopped| *stopped) => return,
+            _ = shutdown.wait_for(|stopped| *stopped) => {
+                tasks.abort_all();
+                return;
+            }
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
             incoming = mac_calls.next_call() => {
                 let Some(call) = incoming else {
+                    tasks.abort_all();
                     return;
                 };
-                dispatch_one_create_call(call, &this_mac, Arc::clone(&executor));
+                while tasks.try_join_next().is_some() {}
+                dispatch_one_create_call(&mut tasks, call, &this_mac, Arc::clone(&executor));
             }
         }
     }
 }
 
 fn dispatch_one_create_call(
+    tasks: &mut tokio::task::JoinSet<()>,
     call: IncomingMacCall,
     this_mac: &ScheduleRunTarget,
     executor: Arc<dyn RemoteCreateExecutionPort>,
@@ -62,7 +72,7 @@ fn dispatch_one_create_call(
     }
     let body = envelope.body;
     let answer = call.answer;
-    tokio::spawn(async move {
+    tasks.spawn(async move {
         let reply = executor.execute_create_session(target.clone(), body).await;
         let _ = answer.answer(MacCallReply::create_session(target, reply));
     });

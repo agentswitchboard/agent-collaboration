@@ -67,9 +67,11 @@ impl SessionOwnerExecution {
                 },
             )));
         };
+        let mcp_tokens = self.mcp_tokens.clone();
+        let target = self.target.clone();
         let completion = completions
             .reserve(owner)?
-            .map_if(move |fact| restore_reply(run, via, fact));
+            .map_if(move |fact| restore_reply(run, via, fact, mcp_tokens.as_deref(), &target));
         let cwd = self
             .storage
             .explicit_working_directory(run.attempt)
@@ -322,6 +324,9 @@ impl Drop for SessionOwnerExecution {
         for route in self.routes.values() {
             route.cancel.cancel();
         }
+        if let Some(registry) = &self.mcp_tokens {
+            registry.revoke_session(&self.target);
+        }
     }
 }
 
@@ -338,6 +343,8 @@ fn restore_reply(
     expected: RunAttempt<LoadAttempt>,
     via: RestoreVia,
     fact: OpeningFact,
+    mcp_tokens: Option<&collaboration_service::SessionMcpTokenRegistry>,
+    target: &collaboration_protocol::SessionRef,
 ) -> Option<OwnerEvent> {
     match fact {
         OpeningFact::Restored { run, opening } if expected == run => {
@@ -349,7 +356,12 @@ fn restore_reply(
                     },
                 ) => (readback, Some(replay)),
                 (RestoreVia::Resume, RestoredOpening::Resumed { readback, .. }) => (readback, None),
-                _ => return None,
+                _ => {
+                    if let Some(registry) = mcp_tokens {
+                        registry.revoke_session(target);
+                    }
+                    return None;
+                }
             };
             Some(OwnerEvent::Wire(SessionWireResult::Restore {
                 run,
@@ -366,23 +378,30 @@ fn restore_reply(
                 ),
             }))
         }
-        OpeningFact::RestoreFailed { run, failure } if expected == run => Some(restore_failed(
-            run,
-            match failure {
-                OpeningFailure::Lost { reported } => RestoreFailure::Lost { reported },
-                OpeningFailure::Refused(failure) => RestoreFailure::Refused(failure),
-                OpeningFailure::ProviderError(failure) => RestoreFailure::ProviderError(failure),
-                OpeningFailure::NoAnswer => RestoreFailure::NoAnswer,
-                OpeningFailure::Closed => RestoreFailure::Closed,
-                OpeningFailure::ReplayNotKnown => RestoreFailure::LocalPrerequisite {
-                    stage: PreparationStage::Route,
+        OpeningFact::RestoreFailed { run, failure } if expected == run => {
+            if let Some(registry) = mcp_tokens {
+                registry.revoke_session(target);
+            }
+            Some(restore_failed(
+                run,
+                match failure {
+                    OpeningFailure::Lost { reported } => RestoreFailure::Lost { reported },
+                    OpeningFailure::Refused(failure) => RestoreFailure::Refused(failure),
+                    OpeningFailure::ProviderError(failure) => {
+                        RestoreFailure::ProviderError(failure)
+                    }
+                    OpeningFailure::NoAnswer => RestoreFailure::NoAnswer,
+                    OpeningFailure::Closed => RestoreFailure::Closed,
+                    OpeningFailure::ReplayNotKnown => RestoreFailure::LocalPrerequisite {
+                        stage: PreparationStage::Route,
+                    },
+                    OpeningFailure::Disconnected => RestoreFailure::Disconnected,
+                    OpeningFailure::OutcomeUnknown | OpeningFailure::Unavailable { .. } => {
+                        RestoreFailure::OutcomeUnknown
+                    }
                 },
-                OpeningFailure::Disconnected => RestoreFailure::Disconnected,
-                OpeningFailure::OutcomeUnknown | OpeningFailure::Unavailable { .. } => {
-                    RestoreFailure::OutcomeUnknown
-                }
-            },
-        )),
+            ))
+        }
         _ => None,
     }
 }

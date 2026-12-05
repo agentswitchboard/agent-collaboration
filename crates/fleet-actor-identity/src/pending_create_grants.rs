@@ -4,7 +4,10 @@
 //! zero Central SQL migrations. Grants are stored only as SHA-256 digests and automatically
 //! removed on atomic consume, expiry, or RAII guard drop.
 
-use crate::{CentralCreateGrantAuthority, CentralCreateGrantConsumer, ConsumedCentralCreateGrant};
+use crate::{
+    CentralCreateGrantAuthority, CentralCreateGrantConsumer, ConsumedCentralCreateGrant,
+    PendingGrantSettlementRecorder,
+};
 use central_engine_model::EngineTime;
 use fleet_identity_protocol::{EnrollmentId, HarnessKind, OrganizationId, SessionCreateGrant};
 use sha2::{Digest as _, Sha256};
@@ -12,7 +15,7 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
-use workspace_ids::{MachineId, WorkspaceId};
+use workspace_ids::{CentralSessionId, MachineId, SessionId, WorkspaceId};
 
 /// Default lifetime of a single-use central remote-create grant (60 seconds).
 pub const DEFAULT_REMOTE_CREATE_GRANT_TTL_MS: i64 = 60_000;
@@ -39,6 +42,7 @@ struct StoredCreateGrant {
     agent_program: HarnessKind,
     authority: CentralCreateGrantAuthority,
     expires_at: EngineTime,
+    settlement: PendingGrantSettlementRecorder,
 }
 
 /// Thread-safe, wasm32-compatible single-use store of pending remote-create grants.
@@ -48,10 +52,28 @@ pub struct PendingRemoteCreateGrants {
 }
 
 /// RAII guard that revokes an unconsumed grant when the originating `CreateSession`
-/// call finishes, times out, fails, or is cancelled.
+/// call finishes, times out, fails, or is cancelled, and cryptographically verifies
+/// that a returned remote-create session was actually committed under THIS grant.
 pub struct PendingCreateGrantGuard {
     store: Arc<PendingRemoteCreateGrants>,
     digest: [u8; 32],
+    settlement: PendingGrantSettlementRecorder,
+}
+
+impl PendingCreateGrantGuard {
+    /// Returns `true` iff THIS exact grant was consumed by `RegisterFleetSession` AND
+    /// the organization SQL transaction committed a new session matching
+    /// `(central_session_id, target_machine_id, agent_session_id)`.
+    #[must_use]
+    pub fn verify_settled(
+        &self,
+        central_session_id: &CentralSessionId,
+        target_machine_id: &MachineId,
+        agent_session_id: &SessionId,
+    ) -> bool {
+        self.settlement
+            .verify(central_session_id, target_machine_id, agent_session_id)
+    }
 }
 
 impl Drop for PendingCreateGrantGuard {
@@ -80,6 +102,7 @@ impl PendingRemoteCreateGrants {
         binding: PendingCreateGrantBinding,
     ) -> PendingCreateGrantGuard {
         let digest = grant_digest(grant);
+        let settlement = PendingGrantSettlementRecorder::new();
         let stored = StoredCreateGrant {
             organization_id: binding.organization_id,
             target_machine_id: binding.target_machine_id,
@@ -88,6 +111,7 @@ impl PendingRemoteCreateGrants {
             agent_program: binding.agent_program,
             authority: binding.authority,
             expires_at: binding.expires_at,
+            settlement: settlement.clone(),
         };
         let mut entries = self
             .entries
@@ -98,10 +122,11 @@ impl PendingRemoteCreateGrants {
         PendingCreateGrantGuard {
             store: Arc::clone(self),
             digest,
+            settlement,
         }
     }
 
-    /// Current number of active pending grants (intended for diagnostics and tests).
+    #[cfg(test)]
     #[must_use]
     pub fn pending_count(&self) -> usize {
         self.entries
@@ -140,6 +165,7 @@ impl CentralCreateGrantConsumer for PendingRemoteCreateGrants {
             workspace_id: entry.workspace_id,
             agent_program: entry.agent_program,
             authority: entry.authority,
+            settlement: entry.settlement,
         })
     }
 }

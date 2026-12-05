@@ -168,6 +168,27 @@ async fn owner_person_ws_creates_session_on_target_mac_b_and_enforces_refusals()
         }
     );
 
+    // Case 1f: Replaying an already-used operationId on Mac B must be REFUSED (never returns earlier session).
+    let reused_op = stack
+        .owner_create(TwoMacRemoteCreateStack::owner_request(
+            "019a0000-0000-7000-8000-000000001001",
+            stack.mac_b.machine_id.clone(),
+            Some(stack.workspace_a.clone()),
+            work_dir,
+            "acceptEdits",
+            false,
+        ))
+        .await;
+    assert!(
+        matches!(
+            reused_op,
+            CreateRemoteSessionReply::Refused {
+                reason: CreateRemoteSessionRefusal::ExecutionFailed { .. }
+            }
+        ),
+        "reused operationId must be refused instead of projecting an earlier session: {reused_op:?}"
+    );
+
     stack.close().await;
 }
 

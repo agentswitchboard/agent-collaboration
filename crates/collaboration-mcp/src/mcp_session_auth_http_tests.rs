@@ -166,3 +166,61 @@ async fn bound_session_rejects_spoofed_caller_session_id_on_coordination_and_wor
 
     api.stop().await;
 }
+
+#[tokio::test]
+async fn bearerless_http_call_cannot_impersonate_hop1_bound_session_on_coordination_or_workspace() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let registry = Arc::new(SessionMcpTokenRegistry::new());
+    let _bound = registry
+        .mint_bound(test_session("session-protected"), None)
+        .expect("mint bound");
+    let mut config = api_config(test_identity().build(), directory.path());
+    config.mcp_token_authenticator = Some(Arc::clone(&registry) as _);
+    let api = ServedApi::tcp(&config).await;
+
+    // Bearerless call to /mcp/coordination claiming a Hop-1-bound session's callerSessionId -> refused!
+    let coord_url = api.url(McpEndpoint::Coordination);
+    let impersonate_coord = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "message_inbox",
+            "arguments": { "callerSessionId": "session-protected" }
+        }
+    });
+    let (status, body) = post_mcp(&coord_url, None, impersonate_coord).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["isError"], json!(true));
+    assert_eq!(
+        body["result"]["structuredContent"]["kind"],
+        json!("authenticationRequired"),
+        "bearerless coordination call must not impersonate a Hop-1-bound session: {body}"
+    );
+
+    // Bearerless call to /mcp/workspace claiming a Hop-1-bound session's callerSessionId -> refused!
+    let ws_url = api.url(McpEndpoint::Workspace);
+    let impersonate_ws = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "workspace_list",
+            "arguments": {
+                "callerSessionId": "session-protected",
+                "cursor": { "order": "newestFirst" },
+                "limit": 10
+            }
+        }
+    });
+    let (status, body) = post_mcp(&ws_url, None, impersonate_ws).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["isError"], json!(true));
+    assert_eq!(
+        body["result"]["structuredContent"]["kind"],
+        json!("authenticationRequired"),
+        "bearerless workspace call must not impersonate a Hop-1-bound session: {body}"
+    );
+
+    api.stop().await;
+}

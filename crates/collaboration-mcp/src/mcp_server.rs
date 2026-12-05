@@ -182,6 +182,9 @@ pub(crate) struct CollaborationMcpServer {
     router_executable_check: Arc<dyn crate::RouterExecutableCheck>,
     /// The listener's running calls, which its shutdown aborts and joins.
     tool_calls: crate::tool_call_registry::ToolCallRegistry,
+    /// Optional Hop 1 per-session bearer token authenticator used to reject
+    /// bearerless impersonation of token-bound sessions on coordination/workspace tools.
+    mcp_token_authenticator: Option<Arc<dyn collaboration_contracts::SessionMcpTokenAuthenticator>>,
     /// True only when this server copy is served on the owner-only local Unix control socket.
     owner_socket: bool,
 }
@@ -200,6 +203,7 @@ impl CollaborationMcpServer {
             carrier_access: carrier_access(&config.application, &config.service_directory),
             router_executable_check: Arc::clone(&config.router_executable_check),
             tool_calls,
+            mcp_token_authenticator: config.mcp_token_authenticator.clone(),
             owner_socket,
         }
     }
@@ -242,6 +246,7 @@ impl CollaborationMcpServer {
             tool_calls: crate::tool_call_registry::ToolCallRegistry::new(
                 tokio_util::sync::CancellationToken::new(),
             ),
+            mcp_token_authenticator: None,
             owner_socket: true,
         }
     }
@@ -415,7 +420,9 @@ impl ServerHandler for CollaborationMcpServer {
         let authenticated = caller_auth::authenticated_caller(&context);
         if let Err(refused) = caller_auth::enforce_bound_caller_session_id(
             self.surface.endpoint,
+            request.name.as_ref(),
             &authenticated,
+            self.mcp_token_authenticator.as_deref(),
             &mut request.arguments,
         ) {
             return Ok(CallToolResponse::Complete(*refused));

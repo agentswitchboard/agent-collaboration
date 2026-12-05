@@ -39,7 +39,7 @@ impl SessionStoreFixture {
                     ids: &mut self.ids,
                 };
                 match SessionService::in_transaction(&mut lent)
-                    .register_with_grants(
+                    .register_with_grants_staged(
                         admitted,
                         request,
                         &mut context,
@@ -48,14 +48,19 @@ impl SessionStoreFixture {
                     )
                     .await
                 {
-                    Ok(outcome) => Ok(ControlFlow::Continue(outcome)),
+                    Ok(staged) => Ok(ControlFlow::Continue(staged)),
                     Err(error) => Ok(ControlFlow::Break(error)),
                 }
             })
             .await;
         store.close().await;
         match result {
-            Ok(ControlFlow::Continue(outcome)) => Ok(outcome),
+            Ok(ControlFlow::Continue((outcome, commit))) => {
+                if let Some(commit) = commit {
+                    commit.record_committed();
+                }
+                Ok(outcome)
+            }
             Ok(ControlFlow::Break(error)) => Err(error),
             Err(store_error) => Err(SessionServiceError::Store(store_error)),
         }

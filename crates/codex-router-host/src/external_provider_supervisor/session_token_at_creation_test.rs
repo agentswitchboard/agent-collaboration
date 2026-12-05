@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use collaboration_contracts::{
     ProviderConversationBackend, SessionTokenAtCreation, SessionTokenIssuance,
-    SessionTokenIssuanceFuture, SessionTokenNotIssued, V0SessionTokenIssuer,
+    SessionTokenIssuanceFuture, SessionTokenNotIssued,
 };
 use collaboration_protocol::{
     ConversationAdmissionState, ConversationCreateRequest, ConversationOperationSettlement,
@@ -10,6 +10,7 @@ use collaboration_protocol::{
     OperationId, PositiveSeconds, ProviderBindingId, ProviderKind, ProviderRequestedPolicy,
     ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess, SessionRef,
 };
+use collaboration_service::SessionMcpTokenRegistry;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::{
@@ -25,6 +26,7 @@ struct IssuanceCall {
 }
 
 struct ObservedIssuer {
+    registry: Arc<SessionMcpTokenRegistry>,
     result: Option<SessionTokenNotIssued>,
     calls: mpsc::UnboundedSender<IssuanceCall>,
 }
@@ -37,7 +39,7 @@ impl SessionTokenAtCreation for ObservedIssuer {
         Box::pin(async move {
             let outcome = match self.result {
                 Some(reason) => SessionTokenIssuance::NotIssued(reason),
-                None => V0SessionTokenIssuer.request(session).await,
+                None => self.registry.request(session).await,
             };
             let (release, held) = oneshot::channel();
             self.calls
@@ -103,6 +105,7 @@ impl CreatedSessionFixture {
             None,
             clock,
             Arc::new(ObservedIssuer {
+                registry: Arc::new(SessionMcpTokenRegistry::new()),
                 result: not_issued,
                 calls: called,
             }),
@@ -140,7 +143,7 @@ impl CreatedSessionFixture {
         }
     }
 
-    async fn complete_create(&mut self, expected: SessionTokenNotIssued) -> SessionRef {
+    async fn complete_create(&mut self, expected: SessionTokenIssuance) -> SessionRef {
         let submitted = self.backend.create(self.request.clone()).await.unwrap();
         assert_eq!(submitted.admission, ConversationAdmissionState::Admitted);
 
@@ -151,7 +154,7 @@ impl CreatedSessionFixture {
             result = &mut settlement => panic!("create settled before its token request: {result:?}"),
         };
         assert_eq!(called.session.endpoint, self.request.endpoint);
-        assert_eq!(called.outcome, SessionTokenIssuance::NotIssued(expected));
+        assert_eq!(called.outcome, expected);
         let before_handoff = self
             .backend
             .lookup_existing(self.request.operation_id.clone())
@@ -187,11 +190,10 @@ impl CreatedSessionFixture {
 }
 
 #[tokio::test]
-async fn managed_claude_creation_calls_v0_once_before_handoff_and_replay_does_not_call_it() {
+async fn managed_claude_creation_calls_session_token_port_once_before_handoff_and_replay_does_not_call_it()
+ {
     let mut fixture = CreatedSessionFixture::claude(None).await;
-    fixture
-        .complete_create(SessionTokenNotIssued::DeferredInV0)
-        .await;
+    fixture.complete_create(SessionTokenIssuance::Issued).await;
     let replay = fixture
         .backend
         .create(fixture.request.clone())
@@ -212,7 +214,9 @@ async fn managed_claude_creation_ignores_a_token_refusal_and_unavailability() {
         SessionTokenNotIssued::Unavailable,
     ] {
         let mut fixture = CreatedSessionFixture::claude(Some(reason)).await;
-        let target = fixture.complete_create(reason).await;
+        let target = fixture
+            .complete_create(SessionTokenIssuance::NotIssued(reason))
+            .await;
         let inspected = fixture
             .backend
             .inspect_session(collaboration_protocol::ProviderSessionInspectRequest {

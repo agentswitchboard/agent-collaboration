@@ -316,37 +316,61 @@ where
                 .into()),
                 CentralCall::RegisterFleetSession(request) => {
                     let grants = Arc::clone(&self.pending_create_grants);
-                    self.apply::<RegisterFleetSessionRpc>(
-                        machine,
-                        request,
-                        move |request, loan, machine, inputs, time| {
-                            Box::pin(async move {
-                                dispatch_fallible_correlated_central_call(request, |body| async {
-                                    let mut ids = ApplyingIds(inputs.ids.as_ref());
-                                    let mut context = Context {
-                                        now: time,
-                                        ids: &mut ids,
-                                    };
-                                    let mut service = SessionService::in_transaction(loan);
-                                    session_reply(
-                                        service
-                                            .register_with_grants(
-                                                &machine,
-                                                body,
-                                                &mut context,
-                                                &mut ApplyingSecrets(inputs.fill_secret),
-                                                grants.as_ref(),
-                                            )
-                                            .await,
+                    let staged_commit: Arc<
+                        std::sync::Mutex<Option<fleet_actor_identity::PendingGrantCommit>>,
+                    > = Arc::new(std::sync::Mutex::new(None));
+                    let commit_writer = Arc::clone(&staged_commit);
+                    let result = self
+                        .apply::<RegisterFleetSessionRpc>(
+                            machine,
+                            request,
+                            move |request, loan, machine, inputs, time| {
+                                Box::pin(async move {
+                                    dispatch_fallible_correlated_central_call(
+                                        request,
+                                        |body| async {
+                                            let mut ids = ApplyingIds(inputs.ids.as_ref());
+                                            let mut context = Context {
+                                                now: time,
+                                                ids: &mut ids,
+                                            };
+                                            let mut service = SessionService::in_transaction(loan);
+                                            let staged = service
+                                                .register_with_grants_staged(
+                                                    &machine,
+                                                    body,
+                                                    &mut context,
+                                                    &mut ApplyingSecrets(inputs.fill_secret),
+                                                    grants.as_ref(),
+                                                )
+                                                .await;
+                                            let (outcome, commit) = match staged {
+                                                Ok(pair) => pair,
+                                                Err(error) => return session_reply(Err(error)),
+                                            };
+                                            if let Some(commit) = commit {
+                                                *commit_writer.lock().unwrap_or_else(
+                                                    std::sync::PoisonError::into_inner,
+                                                ) = Some(commit);
+                                            }
+                                            session_reply(Ok(outcome))
+                                        },
                                     )
+                                    .await
+                                    .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
                                 })
-                                .await
-                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
-                            })
-                        },
-                    )
-                    .await
-                    .map(CentralCallWork::from)
+                            },
+                        )
+                        .await;
+                    if let Ok(TypedCallResult::Answered { .. }) = &result
+                        && let Some(commit) = staged_commit
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .take()
+                    {
+                        commit.record_committed();
+                    }
+                    result.map(CentralCallWork::from)
                 }
                 CentralCall::CreateSession(request) => {
                     self.dispatch_machine_create_session(machine, request).await

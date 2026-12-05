@@ -354,7 +354,7 @@ where
         )
         .ok_or(StoreFailure::Unavailable)?;
 
-        let _grant_guard = self.pending_create_grants.register(
+        let grant_guard = self.pending_create_grants.register(
             &grant,
             PendingCreateGrantBinding {
                 organization_id: organization.clone(),
@@ -373,6 +373,7 @@ where
             machine_id: request.target_machine_id,
             enrollment_id: target_enrollment_id,
         };
+        let target_machine_id = target.machine_id.clone();
         let execute = ExecuteCreateSession {
             operation_id: request.operation_id,
             grant,
@@ -396,10 +397,25 @@ where
             Ok(ExecuteCreateSessionReply::Created {
                 session,
                 central_session_id,
-            }) => Ok(CreateRemoteSessionReply::Created {
-                target: session,
-                central_session_id,
-            }),
+            }) => {
+                if session.machine_id != target_machine_id
+                    || !grant_guard.verify_settled(
+                        &central_session_id,
+                        &target_machine_id,
+                        &session.session_id,
+                    )
+                {
+                    return Ok(CreateRemoteSessionReply::Refused {
+                        reason: CreateRemoteSessionRefusal::execution_failed(
+                            "remote create reply did not match a session committed under this Central grant",
+                        ),
+                    });
+                }
+                Ok(CreateRemoteSessionReply::Created {
+                    target: session,
+                    central_session_id,
+                })
+            }
             Ok(ExecuteCreateSessionReply::Refused { reason }) => {
                 Ok(CreateRemoteSessionReply::Refused { reason })
             }
@@ -456,3 +472,7 @@ fn map_transport_error(error: RemoteCreateTransportError) -> CreateRemoteSession
         }
     }
 }
+
+#[cfg(test)]
+#[path = "session_create_dispatch_test.rs"]
+mod tests;

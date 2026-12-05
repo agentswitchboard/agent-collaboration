@@ -49,6 +49,5 @@ pub use session_model_catalog::{
     SessionModelCatalog, SessionModelCatalogError,
 };
 pub use session_token_at_creation::{
-    SessionTokenAtCreation, SessionTokenIssuance, SessionTokenIssuanceFuture,
-    SessionTokenNotIssued, V0SessionTokenIssuer,
+    SessionTokenAtCreation, SessionTokenIssuance, SessionTokenIssuanceFuture, SessionTokenNotIssued,
 };
