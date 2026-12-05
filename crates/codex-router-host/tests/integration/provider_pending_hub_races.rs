@@ -36,30 +36,32 @@ async fn start_host(root: &Path) -> TestResult<CollaborationRuntime> {
         &serde_json::Value::Null,
     )?;
     std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700))?;
-    Ok(CollaborationRuntime::start_with_external_providers(
-        CollaborationRuntimeInputs {
-            owner_human_id: None,
-            directory: root.to_owned(),
-            codex_home: root.to_owned(),
-            backend_socket: root.join("backend.sock"),
-            mcp_bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
-            native_schema: None,
-            peer_registry_directory: None,
-            remote_control_server_name: None,
-        },
-        vec![ExternalProviderStartup::Launch({
-            let mut binding = ExternalProviderLaunchBinding::claude(
-                provider,
-                vec![root.join("exit.sock").display().to_string()],
-            )?;
-            codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-                root,
-                &mut binding.launch.environment,
-            )?;
-            binding
-        })],
+    Ok(
+        CollaborationRuntime::start_isolated_fixture_without_central_auth(
+            CollaborationRuntimeInputs {
+                owner_human_id: None,
+                directory: root.to_owned(),
+                codex_home: root.to_owned(),
+                backend_socket: root.join("backend.sock"),
+                mcp_bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+                native_schema: None,
+                peer_registry_directory: None,
+                remote_control_server_name: None,
+            },
+            vec![ExternalProviderStartup::Launch({
+                let mut binding = ExternalProviderLaunchBinding::claude(
+                    provider,
+                    vec![root.join("exit.sock").display().to_string()],
+                )?;
+                codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
+                    root,
+                    &mut binding.launch.environment,
+                )?;
+                binding
+            })],
+        )
+        .await?,
     )
-    .await?)
 }
 
 async fn create_session(

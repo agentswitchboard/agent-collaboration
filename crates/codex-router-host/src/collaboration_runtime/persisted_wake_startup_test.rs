@@ -96,8 +96,9 @@ async fn shipping_host_wake(defer_first_handoff: bool) {
         session_id: SESSION.to_owned().try_into().unwrap(),
     };
     let session = provider_session(&root, target.clone(), &clock);
+    let load_wire = root.join("wake-load.json");
     let wire = root.join("wake-prompt.json");
-    let startup_provider = scripted_provider(&root, &wire);
+    let startup_provider = scripted_provider(&root, &load_wire, &wire);
     let link = DialAddress::test_loopback(
         &central
             .url(central.organization_id.as_str())
@@ -157,10 +158,12 @@ async fn shipping_host_wake(defer_first_handoff: bool) {
         observed_at: clock.monotonic_now(),
     };
     load_registered_provider(&runtime, &session).await;
+    let bearer_token = extract_load_bearer_token(&load_wire);
 
     let client = CollaborationClient::connect_fixture(&root, SESSION, clock.clone())
         .await
-        .unwrap();
+        .unwrap()
+        .with_fixture_bearer_token(bearer_token);
     session_request::assert_persisted_request_admitted(&client, &central, &central_id).await;
     let input: WakeSendArguments = serde_json::from_value(json!({
         "callerSessionId": SESSION,
@@ -473,7 +476,7 @@ fn launch_facts() -> ProviderRegistrationLaunch {
     }
 }
 
-fn scripted_provider(root: &Path, wire: &Path) -> ExternalProviderStartup {
+fn scripted_provider(root: &Path, load_wire: &Path, wire: &Path) -> ExternalProviderStartup {
     let launch = AcpFixtureScript::new()
         .expect_request("initialize", "initialize", json!({"protocolVersion": 1}))
         .respond(
@@ -483,7 +486,12 @@ fn scripted_provider(root: &Path, wire: &Path) -> ExternalProviderStartup {
                 "agentCapabilities": {"loadSession": true, "mcpCapabilities": {"http": true}},
             }),
         )
-        .expect_request("load", "session/load", json!({"sessionId": SESSION}))
+        .expect_recorded_request(
+            "load",
+            "session/load",
+            json!({"sessionId": SESSION}),
+            load_wire,
+        )
         .respond("load", json!({}))
         .expect_recorded_request(
             "wake",
@@ -606,4 +614,25 @@ async fn assert_provider_prompt(wire: &Path, row: &WakeHandoffRow) {
     let notice = parse_push_line(prompt).expect("provider received the rendered Wake notice");
     assert_eq!(notice.kind, collaboration_protocol::PushKind::Wake);
     assert_eq!(notice.link.push_id().as_str(), row.message_id.as_str());
+}
+
+fn extract_load_bearer_token(load_wire: &Path) -> String {
+    let request: Value = serde_json::from_slice(
+        &std::fs::read(load_wire).expect("recorded ACP session/load request"),
+    )
+    .expect("valid ACP session/load JSON");
+    request["params"]["mcpServers"]
+        .as_array()
+        .expect("mcpServers array")
+        .iter()
+        .filter_map(|server| server["headers"].as_array())
+        .flatten()
+        .find_map(|header| {
+            let name = header["name"].as_str()?;
+            let value = header["value"].as_str()?;
+            name.eq_ignore_ascii_case("authorization")
+                .then(|| value.strip_prefix("Bearer ").map(str::to_owned))
+                .flatten()
+        })
+        .expect("Hop 1 Bearer token delivered on ACP session/load")
 }

@@ -52,7 +52,7 @@ async fn protocol_door_create_succeeds_in_auto() {
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private runtime root");
     let (provider, provider_arguments) = claude_permission_fixture(root.path());
-    let runtime = CollaborationRuntime::start_with_external_providers(
+    let runtime = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         CollaborationRuntimeInputs {
             owner_human_id: Some(
                 message_board::HumanId::try_from("acp-owner".to_owned()).expect("owner"),

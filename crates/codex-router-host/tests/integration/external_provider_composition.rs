@@ -35,7 +35,7 @@ async fn collaboration_api_reaches_host_owned_provider_and_reuses_target() {
     std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700))
         .expect("provider executable");
 
-    let runtime = CollaborationRuntime::start_with_external_providers(
+    let runtime = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         CollaborationRuntimeInputs {
             directory: root.path().to_owned(),
             codex_home: root.path().to_owned(),

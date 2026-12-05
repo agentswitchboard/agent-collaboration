@@ -21,31 +21,33 @@ const HUMAN_CREATOR: &str = r#"{"kind":"human","humanId":"cli-owner"}"#;
 async fn start_host(root: &Path, fixture: &str, arguments: Vec<String>) -> CollaborationRuntime {
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))
         .expect("private Host root");
-    Box::pin(CollaborationRuntime::start_with_external_providers(
-        CollaborationRuntimeInputs {
-            directory: root.to_owned(),
-            codex_home: root.to_owned(),
-            backend_socket: root.join("backend.sock"),
-            mcp_bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
-            native_schema: None,
-            peer_registry_directory: None,
-            remote_control_server_name: None,
-            owner_human_id: Some("cli-owner".to_owned().try_into().expect("owner human id")),
-        },
-        vec![ExternalProviderStartup::Launch(
-            ExternalProviderLaunchBinding::cursor(
-                node_test_fixture::node_executable().expect("Node"),
-                std::iter::once(
-                    node_test_fixture::fixture_program(fixture)
-                        .to_string_lossy()
-                        .into_owned(),
+    Box::pin(
+        CollaborationRuntime::start_isolated_fixture_without_central_auth(
+            CollaborationRuntimeInputs {
+                directory: root.to_owned(),
+                codex_home: root.to_owned(),
+                backend_socket: root.join("backend.sock"),
+                mcp_bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+                native_schema: None,
+                peer_registry_directory: None,
+                remote_control_server_name: None,
+                owner_human_id: Some("cli-owner".to_owned().try_into().expect("owner human id")),
+            },
+            vec![ExternalProviderStartup::Launch(
+                ExternalProviderLaunchBinding::cursor(
+                    node_test_fixture::node_executable().expect("Node"),
+                    std::iter::once(
+                        node_test_fixture::fixture_program(fixture)
+                            .to_string_lossy()
+                            .into_owned(),
+                    )
+                    .chain(arguments)
+                    .collect(),
                 )
-                .chain(arguments)
-                .collect(),
-            )
-            .expect("Cursor ACP binding"),
-        )],
-    ))
+                .expect("Cursor ACP binding"),
+            )],
+        ),
+    )
     .await
     .expect("real Host startup")
 }

@@ -37,15 +37,33 @@ pub(crate) enum ToolAnswer {
 #[derive(Clone)]
 pub(crate) struct ApiConnection {
     client: UnixSocketHttpClient,
+    config: Arc<ApiConnectionConfig>,
+}
+
+struct ApiConnectionConfig {
     clock: Arc<dyn router_clock::RuntimeClock>,
+    #[cfg(feature = "test-support")]
+    bearer_token: Option<String>,
 }
 
 impl ApiConnection {
     pub(crate) fn new(socket: &str, clock: Arc<dyn router_clock::RuntimeClock>) -> Self {
         Self {
             client: UnixSocketHttpClient::new(socket, API_AUTHORITY),
-            clock,
+            config: Arc::new(ApiConnectionConfig {
+                clock,
+                #[cfg(feature = "test-support")]
+                bearer_token: None,
+            }),
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn set_bearer_token(&mut self, token: String) {
+        self.config = Arc::new(ApiConnectionConfig {
+            clock: Arc::clone(&self.config.clock),
+            bearer_token: Some(token),
+        });
     }
 
     /// Calls `tool`, answering its structured result; a tool error becomes the rejection the
@@ -84,7 +102,7 @@ impl ApiConnection {
         timeout: Duration,
     ) -> Result<ToolAnswer, ClientError> {
         router_clock::timeout(
-            self.clock.as_ref(),
+            self.config.clock.as_ref(),
             timeout,
             self.exchange(endpoint, tool, arguments, None),
         )
@@ -103,7 +121,7 @@ impl ApiConnection {
         notified: &(dyn Fn(ServerNotification) + Send + Sync),
     ) -> Result<Value, ClientError> {
         let answer = router_clock::timeout(
-            self.clock.as_ref(),
+            self.config.clock.as_ref(),
             timeout,
             self.exchange(endpoint, tool, arguments, Some(notified)),
         )
@@ -139,6 +157,12 @@ impl ApiConnection {
             http::HeaderName::from_static("mcp-protocol-version"),
             http::HeaderValue::from_static(API_PROTOCOL_VERSION),
         );
+        #[cfg(feature = "test-support")]
+        if let Some(token) = &self.config.bearer_token
+            && let Ok(value) = http::HeaderValue::from_str(&format!("Bearer {token}"))
+        {
+            headers.insert(http::header::AUTHORIZATION, value);
+        }
         let response = self
             .client
             .post_message(

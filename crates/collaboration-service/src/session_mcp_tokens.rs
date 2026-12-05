@@ -438,6 +438,9 @@ impl SessionMcpTokenRegistry {
         for file in files {
             let _removed = fs::remove_file(file);
         }
+        if let Some(dir) = &self.stdio_token_dir {
+            let _removed = fs::remove_dir(dir);
+        }
     }
 
     #[must_use]

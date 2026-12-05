@@ -335,7 +335,7 @@ async fn dropped_human_mcp_waiter_does_not_cancel_or_redispatch_the_released_tur
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
     let receipt = root.path().join("wire.jsonl");
     let release = root.path().join("release");
-    let runtime = CollaborationRuntime::start_with_external_providers(
+    let runtime = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         CollaborationRuntimeInputs {
             owner_human_id: Some(message_board::HumanId::try_from(
                 "fixture-operator".to_owned(),
