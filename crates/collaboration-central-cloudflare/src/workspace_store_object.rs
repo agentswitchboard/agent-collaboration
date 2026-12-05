@@ -20,6 +20,8 @@ pub struct WorkspaceStoreObject {
     migrated: Cell<bool>,
     #[cfg(feature = "test-support")]
     typed_dispatches: Cell<u32>,
+    #[cfg(feature = "test-support")]
+    crash_cut: statement_store::crash_cut::StoreCrashCutSlot,
 }
 
 impl WorkspaceStoreObject {
@@ -76,6 +78,17 @@ impl WorkspaceStoreObject {
     ) -> StoreAnswer {
         let connection = self.open_store(migrator).await?;
         match call {
+            #[cfg(feature = "test-support")]
+            OwnedStoreCall::Batch(batch) => statement_store::crash_cut::run_batch_at_armed_cut(
+                connection,
+                batch,
+                AlarmPolicy::Ignore,
+                &self.crash_cut,
+                &self.env,
+            )
+            .await
+            .map(StoreReply::Batch),
+            #[cfg(not(feature = "test-support"))]
             OwnedStoreCall::Batch(batch) => {
                 statement_store::run_batch(connection, batch, AlarmPolicy::Ignore)
                     .await
@@ -97,6 +110,8 @@ impl DurableObject for WorkspaceStoreObject {
             migrated: Cell::new(false),
             #[cfg(feature = "test-support")]
             typed_dispatches: Cell::new(0),
+            #[cfg(feature = "test-support")]
+            crash_cut: statement_store::crash_cut::StoreCrashCutSlot::default(),
         }
     }
 
@@ -142,6 +157,11 @@ impl DurableObject for WorkspaceStoreObject {
                     )
                 })?;
             return Response::from_json(&reply);
+        }
+        #[cfg(feature = "test-support")]
+        if request.path() == statement_store::crash_cut::WORKSPACE_ARM_PATH {
+            self.crash_cut.arm(&self.env, request.json().await?)?;
+            return Response::from_json(&true);
         }
         #[cfg(feature = "test-support")]
         if request.path() == "/test/crash" {

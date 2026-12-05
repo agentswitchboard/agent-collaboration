@@ -132,6 +132,8 @@ export const workerdSignInPlanSchema = z
     textBindings: z.record(z.string(), z.string()),
     jwksFixtureUrl: z.string().optional(),
     publicTrapJwks: z.json().optional(),
+    /** Binds the statement-batch crash-cut barrier and reports the workerd process. */
+    approvalCrashCut: z.literal(true).optional(),
   })
   .strict();
 
@@ -170,6 +172,7 @@ export const workerdBridgeCommandSchema = z.union([
     })
     .strict(),
   z.object({ setExternalTimeMs: workerdLauncherTimeSchema }).strict(),
+  z.object({ crashCutContinue: z.literal(true) }).strict(),
 ]);
 
 // Row contents are owned and validated by Rust; the bridge relays opaque JSON.
