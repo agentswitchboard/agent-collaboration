@@ -35,10 +35,6 @@ impl ExternalProviderSupervisor {
         &self.inner.queued_operations
     }
 
-    pub(crate) fn revoke_session_mcp_token(&self, session: &SessionRef) {
-        self.inner.revoke_session_mcp_token(session);
-    }
-
     /// Sets the work-roots rule sessions on `endpoint` start with (D1 R18);
     /// the binding keeps it, so every path that restores one of its
     /// sessions rebuilds the same roots.

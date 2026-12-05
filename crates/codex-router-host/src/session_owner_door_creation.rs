@@ -540,13 +540,13 @@ impl SessionOwnerPorts for ProvisionalCreate {
                 };
                 let progress = match ports.activate(setup, accepted) {
                     Ok(()) => {
-                        let active_target = matches!(
-                            settings.settings_failure,
-                            None | Some(CreatedSettingsFailure::Partial { .. })
-                        )
-                        .then(|| ports.target().clone());
+                        let retains_live_session = settings
+                            .settings_failure
+                            .as_ref()
+                            .is_none_or(CreatedSettingsFailure::retains_live_session);
                         if let Some(custody) = self.mcp_token_custody.take()
-                            && let Some(lease) = custody.settle(active_target)
+                            && let Some(lease) = custody
+                                .settle_for_activation(ports.target().clone(), retains_live_session)
                         {
                             ports.adopt_active_lease(generation.number(), lease);
                         }

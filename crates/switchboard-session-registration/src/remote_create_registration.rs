@@ -224,14 +224,20 @@ fn build_local_create_request(
         .collect::<Result<Vec<_>, _>>()?;
     // Record remote Central creators as non-session attributions rather than synthetic
     // local Mac sessions so they can never be claimed by a local session caller under D76.
-    // When Mac B knows its configured Owner `HumanId`, persist that real Owner identity
-    // for `RemoteCreateCreator::Owner`. Cross-Mac Parent->Mac B settings RPC is out of
-    // scope for Slice 1c+2a; remote Parent creators stay non-session `central-parent:<id>`
-    // attributions, which Model TCP unconditionally refuses under D76.
+    // Remote Owner creates require Mac B to know its resolved Owner `HumanId` (fail closed
+    // rather than fabricating a synthetic owner string). Cross-Mac Parent->Mac B settings
+    // RPC is out of scope for Slice 1c+2a; remote Parent creators stay non-session
+    // `central-parent:<id>` attributions, which Model TCP unconditionally refuses under D76.
     let actor_label = match &request.creator {
         RemoteCreateCreator::Owner {} => owner_human_id
-            .filter(|id| !id.trim().is_empty())
-            .map_or_else(|| "central-owner".to_owned(), str::to_owned),
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                CreateRemoteSessionRefusal::execution_failed(
+                    "target Mac has no resolved owner identity for remote Owner session creation",
+                )
+            })?,
         RemoteCreateCreator::ParentSession {
             parent_central_session_id,
         } => format!("central-parent:{}", parent_central_session_id.as_str()),
@@ -355,3 +361,7 @@ impl ProviderSessionRegistration {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "remote_create_registration_test.rs"]
+mod tests;

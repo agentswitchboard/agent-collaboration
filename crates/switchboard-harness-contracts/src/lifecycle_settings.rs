@@ -72,6 +72,13 @@ pub enum CreatedSettingsFailure<Reason> {
 }
 
 impl<Reason> CreatedSettingsFailure<Reason> {
+    /// Whether this settings failure still leaves a live created session retained
+    /// (`Partial` settles as `CreatedWithoutSettings`; `Invalid` does not).
+    #[must_use]
+    pub const fn retains_live_session(&self) -> bool {
+        matches!(self, Self::Partial { .. })
+    }
+
     #[must_use]
     pub const fn valid_moves(&self) -> &'static [LifecycleMove] {
         match self {

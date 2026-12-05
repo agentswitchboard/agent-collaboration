@@ -6,7 +6,10 @@ use super::{
     workspace_pending_mac_calls::PendingMacCalls,
     workspace_socket_attachment::{SOCKET_TAG_PREFIX, socket_open, socket_tag},
 };
-use central_link_protocol::{PersonLinkCloseCode, encode_central_egress};
+use central_link_protocol::{
+    CentralCall, DataFrame, FrameDirection, LinkFrame, PersonLinkCloseCode, decode_text,
+    encode_central_egress,
+};
 use collaboration_central_core::{
     PersonClientType, PersonConnectionState, PersonLinkAdmission, PersonLinkReply, PersonRevision,
     PersonSocketAttachment, PersonSocketRegistration,
@@ -99,21 +102,25 @@ impl CentralObject {
         let Some(text) = self.machine_text(&socket, incoming)? else {
             return Ok(());
         };
-        let Some(tag) = socket_tag(&self.state, &socket) else {
-            return self.close_person_reconnect(&socket);
-        };
-        let stopped = self.pending_mac_calls.socket_ended(tag);
-        if !socket_open(&socket) {
-            return Ok(());
-        }
-        let outcome = match select(
-            stopped,
-            pin!(runtime.handle_person_link_text(attachment, &text)),
-        )
-        .await
-        {
-            Either::Left(_) => return Ok(()),
-            Either::Right((outcome, _)) => outcome,
+        let outcome = if is_person_create_session_call(&text) {
+            let Some(tag) = socket_tag(&self.state, &socket) else {
+                return self.close_person_reconnect(&socket);
+            };
+            let stopped = self.pending_mac_calls.socket_ended(tag);
+            if !socket_open(&socket) {
+                return Ok(());
+            }
+            match select(
+                stopped,
+                pin!(runtime.handle_person_link_text(attachment, &text)),
+            )
+            .await
+            {
+                Either::Left(_) => return Ok(()),
+                Either::Right((outcome, _)) => outcome,
+            }
+        } else {
+            runtime.handle_person_link_text(attachment, &text).await
         };
         match outcome {
             Ok(PersonLinkReply::Frames(frames)) => {
@@ -171,6 +178,14 @@ pub(super) fn close_affected(
             );
         }
     }
+}
+
+fn is_person_create_session_call(text: &str) -> bool {
+    matches!(
+        decode_text(text, FrameDirection::ToCentral),
+        Ok(LinkFrame::Data(DataFrame::CallCentral { request, .. }))
+            if matches!(request.as_ref(), CentralCall::CreateSession(_))
+    )
 }
 
 fn read_attachment(socket: &WebSocket) -> Option<PersonSocketAttachment> {

@@ -47,6 +47,17 @@ impl PendingCreateTokenCustody {
         ))
     }
 
+    /// Settles create custody according to whether activation retains a live session:
+    /// binds and returns the active lease when `retains_live_session` is `true`, or
+    /// revokes the pending credential immediately when `false`.
+    pub fn settle_for_activation(
+        self,
+        target: SessionRef,
+        retains_live_session: bool,
+    ) -> Option<SessionMcpTokenLease> {
+        self.settle(retains_live_session.then_some(target))
+    }
+
     /// Settles create custody: binds on an active created session, or revokes immediately on failure.
     pub fn settle(self, active_session: Option<SessionRef>) -> Option<SessionMcpTokenLease> {
         let guard = self.guard?;

@@ -50,7 +50,7 @@ rl.on('line', (line) => {
       result: {
         protocolVersion: 1,
         agentCapabilities: {
-          loadSession: behavior === 'fail-load' || behavior === 'fail-restore-activation',
+          loadSession: behavior === 'fail-load' || behavior === 'fail-restore-activation' || behavior === 'restore-after-close',
           mcpCapabilities: { http: httpMcp },
           sessionCapabilities: { close: {} },
         },
@@ -106,6 +106,12 @@ rl.on('line', (line) => {
         result: {
           modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: 'Plan' }] },
         },
+      }) + '\n');
+    } else if (behavior === 'restore-after-close') {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {},
       }) + '\n');
     } else {
       process.stdout.write(JSON.stringify({

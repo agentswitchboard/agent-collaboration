@@ -282,3 +282,56 @@ fn generation_custody_adopt_initial_lease_revokes_only_initial_generation() {
     );
     assert!(file_gen2.exists());
 }
+
+#[test]
+fn settle_for_activation_binds_only_when_live_session_is_retained() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = Arc::new(
+        SessionMcpTokenRegistry::with_stdio_token_dir(dir.path().to_path_buf()).expect("registry"),
+    );
+    let session = test_session("settle-for-activation");
+
+    // Non-retained activation revokes immediately and returns None.
+    let (prepared_invalid, custody_invalid) = crate::PendingCreateTokenCustody::mint_for_create(
+        Some(&registry),
+        session.endpoint.clone(),
+        OperationId::try_from("019c0000-0000-7000-8000-00000000009b".to_owned()).expect("op"),
+    )
+    .expect("mint invalid");
+    let prepared_invalid = prepared_invalid.expect("prepared invalid");
+    let file_invalid = prepared_invalid.stdio_token_file.expect("file invalid");
+    assert!(
+        custody_invalid
+            .settle_for_activation(session.clone(), false)
+            .is_none()
+    );
+    assert_eq!(
+        registry.authenticate(prepared_invalid.bearer_token.as_str()),
+        McpTokenAuthOutcome::Rejected
+    );
+    assert!(!file_invalid.exists());
+
+    // Retained activation binds and returns the active lease.
+    let (prepared_live, custody_live) = crate::PendingCreateTokenCustody::mint_for_create(
+        Some(&registry),
+        session.endpoint.clone(),
+        OperationId::try_from("019c0000-0000-7000-8000-00000000009c".to_owned()).expect("op"),
+    )
+    .expect("mint live");
+    let prepared_live = prepared_live.expect("prepared live");
+    let file_live = prepared_live.stdio_token_file.expect("file live");
+    let lease = custody_live
+        .settle_for_activation(session.clone(), true)
+        .expect("bound lease");
+    assert_eq!(
+        registry.authenticate(prepared_live.bearer_token.as_str()),
+        McpTokenAuthOutcome::Authenticated(session.clone())
+    );
+    assert!(file_live.exists());
+    registry.revoke_lease(&session, &lease);
+    assert_eq!(
+        registry.authenticate(prepared_live.bearer_token.as_str()),
+        McpTokenAuthOutcome::Rejected
+    );
+    assert!(!file_live.exists());
+}
