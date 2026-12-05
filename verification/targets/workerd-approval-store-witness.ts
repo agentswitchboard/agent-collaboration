@@ -135,11 +135,20 @@ export function commandPath(database: string): string {
   return `/test-support/storage/${database}/approval-store`;
 }
 
+/** Any running Workerd host that answers the witness's control path. */
+export interface ApprovalWitnessDispatch {
+  dispatchJson(path: string, command: unknown): Promise<unknown>;
+}
+
+/** Where the witness holds its approval commit until the test kills workerd. */
+export type WitnessCrashCut = "beforeCommit" | "afterCommit";
+
 interface InvokeApprovalWitness {
-  readonly central: ApprovalWorkerdHost;
+  readonly central: ApprovalWitnessDispatch;
   readonly database: string;
   readonly atMs?: number;
   readonly failAfterWrite?: number;
+  readonly crashCut?: WitnessCrashCut;
   readonly command: Record<string, unknown>;
 }
 
@@ -149,6 +158,7 @@ export async function invokeApprovalWitness(props: InvokeApprovalWitness): Promi
       atMs: props.atMs ?? 0,
       command: props.command,
       failAfterWrite: props.failAfterWrite,
+      crashCut: props.crashCut,
     }),
   );
 }
@@ -164,7 +174,7 @@ export function typedResult(reply: WitnessReply): unknown {
 }
 
 export async function initializeApprovals(
-  central: ApprovalWorkerdHost,
+  central: ApprovalWitnessDispatch,
   database: string,
   delegated = false,
 ): Promise<void> {
@@ -223,7 +233,7 @@ export function personDecision(
 }
 
 export async function assertRollbackAtEachWrite(
-  props: InvokeApprovalWitness & { readonly writes: number },
+  props: InvokeApprovalWitness & { readonly central: ApprovalWorkerdHost; readonly writes: number },
 ): Promise<WitnessReply> {
   const before = await snapshot(props.central, props.database);
   for (let write = 1; write <= props.writes; write += 1) {

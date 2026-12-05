@@ -14,6 +14,8 @@ use workspace_ids::{
 pub(super) struct ApprovalWitnessInput {
     pub at_ms: i64,
     pub fail_after_write: Option<usize>,
+    #[serde(default)]
+    pub crash_cut: Option<super::crash_cut::WitnessCrashCut>,
     pub command: ApprovalWitnessCommand,
 }
 
@@ -161,6 +163,11 @@ pub(super) enum ApprovalWitnessCommand {
     Deadline {
         subject: String,
         deadline_ms: i64,
+    },
+    /// The engine's due work for an approval subject, including erasure.
+    DueWork {
+        subject: String,
+        occurrence_ms: i64,
     },
     DueRows {
         cutoff_ms: i64,

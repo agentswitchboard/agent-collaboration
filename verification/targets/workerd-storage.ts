@@ -35,6 +35,8 @@ export interface WorkerdBundle {
   readonly textBindings: Readonly<Record<string, string>>;
   readonly c2Witness?: C2WitnessRecorder;
   readonly c2OrdinaryAcceptProbe?: boolean;
+  /** Bound as `TEST_APPROVAL_CRASH_CUT`, where the approval witness holds a crash cut. */
+  readonly approvalCrashCut?: V4FetchHandler;
 }
 
 const jwksMappingSchema = z
@@ -249,9 +251,12 @@ function workerOptions(bundle: WorkerdBundle): V4WorkerOptions {
     ],
     bindings: { ...bundle.textBindings },
     durableObjects,
-    ...(bundle.c2Witness === undefined
-      ? {}
-      : { serviceBindings: { TEST_C2_WITNESS: bundle.c2Witness.deliver } }),
+    serviceBindings: {
+      ...(bundle.c2Witness === undefined ? {} : { TEST_C2_WITNESS: bundle.c2Witness.deliver }),
+      ...(bundle.approvalCrashCut === undefined
+        ? {}
+        : { TEST_APPROVAL_CRASH_CUT: bundle.approvalCrashCut }),
+    },
     outboundService: (): never => {
       throw new Error("unexpected external workerd fetch");
     },

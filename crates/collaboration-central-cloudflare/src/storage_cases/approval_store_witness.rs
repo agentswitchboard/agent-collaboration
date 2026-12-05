@@ -8,7 +8,7 @@ use std::{
 };
 
 use approval_request_protocol::CentralTime;
-use central_engine_model::{DueListKind, IdSource, InstanceKey, due_list_query};
+use central_engine_model::{IdSource, InstanceKey};
 use fleet_approvals::{
     AdmittedDecider, ApprovalApplyFailure, ApprovalApplyingStore, ApprovalCommitOwner,
     ApprovalCommitProof, ApprovalCommitScope, ApprovalDecideInput, ApprovalDecisionReply,
@@ -19,8 +19,12 @@ use fleet_runtime_ports::{Clock, SyncTime};
 use serde_json::{Value, json};
 use sqlx_durable_object::DoConnection;
 use uuid::{NoContext, Timestamp, Uuid};
-use worker::{Response, State};
+use worker::{Env, Response, State, send::SendWrapper};
 
+#[path = "approval_store_witness/crash_cut.rs"]
+mod crash_cut;
+#[path = "approval_store_witness/due_rows.rs"]
+mod due_rows;
 #[path = "approval_store_witness/fixture_commands.rs"]
 mod fixture_commands;
 #[path = "approval_store_witness/fixture_transaction.rs"]
@@ -28,6 +32,7 @@ mod fixture_transaction;
 #[path = "approval_store_witness/session_authority.rs"]
 mod session_authority;
 
+use crash_cut::{ArmedCrashCut, WitnessCrashCut};
 use fixture_commands::{
     ApprovalWitnessCommand, ApprovalWitnessInput, StoredCorruption, WitnessDecider,
 };
@@ -43,8 +48,6 @@ const NOISE_PROVENANCE: &str =
     include_str!("../../../fleet-approvals/tests/fixtures/approval_noise_provenance.sql");
 const NOISE_DUE_ENTRIES: &str =
     include_str!("../../../fleet-approvals/tests/fixtures/approval_noise_due_entries.sql");
-const INDEXED_DUE_QUERY: &str =
-    include_str!("../../../fleet-engine/src/queries/read_projected_due_items.sql");
 
 struct WitnessClock(i64);
 impl Clock for WitnessClock {
@@ -72,6 +75,8 @@ enum WitnessFailure {
     Clock,
     EmptyPage,
     Release,
+    /// An armed crash cut was unavailable or released instead of held.
+    CrashCut,
 }
 
 impl From<ApprovalApplyFailure> for WitnessFailure {
@@ -89,11 +94,15 @@ impl From<sqlx::Error> for WitnessFailure {
 
 pub(super) async fn apply_fixture(
     state: &State,
+    env: &Env,
     connection: &DoConnection,
     opened: &Cell<bool>,
     mut request: worker::Request,
 ) -> worker::Result<Response> {
     let input: ApprovalWitnessInput = request.json().await?;
+    let crash_cut = ArmedCrashCut::arm(env, input.crash_cut)
+        .map_err(|failure| witness_error(format!("{failure:?}")))?
+        .map(|armed| Arc::new(SendWrapper::new(armed)));
     if !opened.get() {
         crate::statement_store::migrate(
             connection,
@@ -105,13 +114,14 @@ pub(super) async fn apply_fixture(
         opened.set(true);
     }
     if let ApprovalWitnessCommand::DueRows { cutoff_ms, limit } = input.command {
-        return observe_due_rows(state, cutoff_ms, limit).await;
+        return due_rows::observe_due_rows(state, cutoff_ms, limit).await;
     }
     let evidence = Arc::new(Mutex::new(FixtureEvidence::default()));
     let outcome = complete_approval_commit(WorkerApprovalCommit {
         connection,
         input,
         evidence: Arc::clone(&evidence),
+        crash_cut,
     })
     .await
     .and_then(|(proof, (reply, holder_effects))| {
@@ -148,40 +158,6 @@ pub(super) async fn apply_fixture(
         "rowsChanged": evidence.rows_changed,
         "committed": error.is_none(),
     }))
-}
-
-async fn observe_due_rows(state: &State, cutoff_ms: i64, limit: usize) -> worker::Result<Response> {
-    let cutoff = CentralTime::from_timestamp_millis(cutoff_ms)
-        .ok_or_else(|| witness_error("deadline cutoff is out of range"))?;
-    let bounds =
-        due_list_query(DueListKind::ApprovalExpiries, cutoff, limit).map_err(witness_error)?;
-    let billed_rows = Arc::new(Mutex::new(Vec::new()));
-    let observed = Arc::clone(&billed_rows);
-    let connection =
-        DoConnection::new(state.storage()).with_fetch_observer(move |sql, rows_read| {
-            if sql == INDEXED_DUE_QUERY
-                && let Ok(mut observations) = observed.lock()
-            {
-                observations.push(rows_read);
-            }
-        });
-    let entries = crate::statement_store::read_timed_due_entries(&connection, bounds)
-        .await
-        .map_err(witness_error)?;
-    let rows = central_engine_model::readable_due_rows(entries)
-        .map_err(|reason| witness_error(central_storage::StoreFailure::Corrupt { reason }))?;
-    let reads = billed_rows.lock().map_err(witness_error)?;
-    let rows: Vec<_> = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "subject": row.key.0,
-                "occurrenceMs": row.occurrence_ms,
-                "effectiveDueMs": row.effective_due_ms,
-            })
-        })
-        .collect();
-    Response::from_json(&json!({ "rows": rows, "rowsRead": *reads }))
 }
 
 async fn apply_command(
@@ -327,6 +303,17 @@ async fn apply_command(
                 CentralTime::from_timestamp_millis(deadline_ms).ok_or(WitnessFailure::Clock)?;
             let offers = applying_store
                 .apply_approval_deadline(&InstanceKey(subject), deadline)
+                .await?;
+            witness_json(offers, |(), offers| json!(offers))
+        }
+        ApprovalWitnessCommand::DueWork {
+            subject,
+            occurrence_ms,
+        } => {
+            let occurrence =
+                CentralTime::from_timestamp_millis(occurrence_ms).ok_or(WitnessFailure::Clock)?;
+            let offers = applying_store
+                .apply_approval_due_work(&InstanceKey(subject), occurrence)
                 .await?;
             witness_json(offers, |(), offers| json!(offers))
         }
@@ -484,6 +471,7 @@ struct WorkerApprovalCommit<'storage> {
     connection: &'storage DoConnection,
     input: ApprovalWitnessInput,
     evidence: Arc<Mutex<FixtureEvidence>>,
+    crash_cut: Option<Arc<SendWrapper<ArmedCrashCut>>>,
 }
 
 impl<'owner> ApprovalCommitOwner<PendingWitnessApply> for WorkerApprovalCommit<'owner> {
@@ -498,8 +486,10 @@ impl<'owner> ApprovalCommitOwner<PendingWitnessApply> for WorkerApprovalCommit<'
                 connection,
                 input,
                 evidence,
+                crash_cut,
             } = self;
-            connection
+            let held_in_transaction = crash_cut.clone();
+            let applied = connection
                 .transaction(move |transaction| async move {
                     let mut transaction = WorkerApprovalTransaction {
                         organization_id: fleet_identity_protocol::OrganizationId::try_from(
@@ -510,9 +500,23 @@ impl<'owner> ApprovalCommitOwner<PendingWitnessApply> for WorkerApprovalCommit<'
                         fail_after_write: input.fail_after_write,
                         evidence,
                     };
-                    apply_command(&mut transaction, input, &commit).await
+                    let applied = apply_command(&mut transaction, input, &commit).await?;
+                    ArmedCrashCut::hold_at(
+                        held_in_transaction.as_deref().map(|armed| &**armed),
+                        WitnessCrashCut::BeforeCommit,
+                    )
+                    .await?;
+                    Ok::<_, WitnessFailure>(applied)
                 })
-                .await
+                .await?;
+            // The object runs on one thread; the withheld reply waits on it.
+            let applied = SendWrapper::new(applied);
+            ArmedCrashCut::hold_at(
+                crash_cut.as_deref().map(|armed| &**armed),
+                WitnessCrashCut::AfterCommit,
+            )
+            .await?;
+            Ok(applied.0)
         })
     }
 }
