@@ -198,7 +198,6 @@ jobs:
       - name: Test cargo debug signing runner
         run: bash scripts/tests/test_cargo_debug_signing_runner.sh
       - name: Wait for runner disk cleanup
-        if: needs.plan.outputs.run_rust == 'true'
         wait-all:
       - name: Check Rust formatting
         id: format
@@ -262,7 +261,6 @@ jobs:
             tmp/rust-tools/bin/cargo-sqlx
           key: ${{ steps.sqlx_tools.outputs.cache-primary-key }}
       - name: Wait for background static checks
-        if: needs.plan.outputs.run_rust == 'true'
         wait-all:
       - name: Prepare E2E runtime roots and build local entry points
         if: needs.plan.outputs.run_e2e == 'true'
